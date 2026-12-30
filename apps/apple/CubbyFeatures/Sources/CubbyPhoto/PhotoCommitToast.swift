@@ -171,11 +171,9 @@ private struct PhotoCommitToast: View {
         switch job.phase {
         case .needsReconciliation:
             Button("Check status") { coordinator.queue.reconcile(jobID: job.id) }
-        case .failed, .interrupted:
-            Button("Retry") { coordinator.queue.retry(jobID: job.id) }
-            Button("Discard", role: .destructive) { coordinator.discard(jobID: job.id) }
-        case .partiallyCommitted:
-            Button("Continue") { coordinator.queue.retry(jobID: job.id) }
+        case .failed, .interrupted, .partiallyCommitted:
+            let retryLabel = if case .partiallyCommitted = job.phase { "Continue" } else { "Retry" }
+            Button(retryLabel) { coordinator.queue.retry(jobID: job.id) }
             Button("Discard", role: .destructive) { coordinator.discard(jobID: job.id) }
         default:
             EmptyView()

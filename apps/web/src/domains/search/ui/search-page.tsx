@@ -53,7 +53,6 @@ import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { splitHighlightTerms } from "~/ui/primitives/highlight-match";
 import { Input } from "~/ui/primitives/input";
-import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
@@ -209,7 +208,7 @@ function searchIncomplete(
   mode: SearchMode,
   related: { error: unknown; data?: { status: string } },
   media: ReturnType<typeof useMediaSearch>,
-  primaryError: unknown,
+  photoError: unknown,
 ) {
   if (mode === "related")
     return Boolean(related.error) || related.data?.status === "unavailable";
@@ -217,7 +216,7 @@ function searchIncomplete(
     return (
       Boolean(media.photosError) ||
       media.photosStatus === "unavailable" ||
-      Boolean(primaryError)
+      Boolean(photoError)
     );
   if (mode === "documents")
     return (
@@ -414,8 +413,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
     primary.data,
     primary.isPending,
   );
-  const isRefreshing =
-    hasQuery && !isInitialLoading && (waitingForDraft || primary.isFetching);
+  const isRefreshing = hasQuery && !isInitialLoading && primary.isFetching;
   const queryTerms = useMemo(() => splitHighlightTerms(draft), [draft]);
 
   const relatedResults = useMemo(() => {
@@ -479,12 +477,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
     photos: photoCount,
     documents: media.documents.length,
   };
-  const incomplete = searchIncomplete(
-    mode,
-    related,
-    media,
-    mode === "photos" ? photoError : primary.error,
-  );
+  const incomplete = searchIncomplete(mode, related, media, photoError);
   const countText = incomplete
     ? "Results incomplete"
     : searchCountText(
@@ -560,7 +553,6 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
     enabled: hasQuery,
     visibleGroups,
     selection,
-    inputRef: inputElementRef,
     onSelect: setSelectedId,
     onOpen: openDestination,
   });
@@ -592,9 +584,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
-                if (event.currentTarget.value.trim()) {
-                  recordRecent(event.currentTarget.value);
-                }
+                recordRecent(event.currentTarget.value);
                 if (activeGroup && !waitingForDraft) {
                   event.preventDefault();
                   openDestination(activeGroup.primary);
@@ -623,11 +613,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
               >
                 <CloseIcon className="size-3.5" />
               </button>
-            ) : (
-              <Kbd className="hidden border border-border bg-muted/60 font-mono sm:inline-flex">
-                /
-              </Kbd>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -763,20 +749,26 @@ function useSearchPageKeyboard({
   enabled,
   visibleGroups,
   selection,
-  inputRef,
   onSelect,
   onOpen,
 }: {
   enabled: boolean;
   visibleGroups: readonly SearchResultGroup[];
   selection: SearchSelection | null;
-  inputRef: React.RefObject<HTMLInputElement | null>;
   onSelect: (id: string) => void;
   onOpen: (destination: SearchDestination) => void;
 }) {
   useEffect(() => {
     if (!enabled) return;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      )
+        return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (
         target?.closest("button, summary, a, select") &&
@@ -787,13 +779,6 @@ function useSearchPageKeyboard({
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
         target?.isContentEditable === true;
-
-      if (event.key === "/" && !inInput && !event.metaKey && !event.ctrlKey) {
-        event.preventDefault();
-        inputRef.current?.focus();
-        inputRef.current?.select();
-        return;
-      }
 
       if (visibleGroups.length === 0) return;
 
@@ -823,7 +808,7 @@ function useSearchPageKeyboard({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [enabled, inputRef, onOpen, onSelect, selection, visibleGroups]);
+  }, [enabled, onOpen, onSelect, selection, visibleGroups]);
 }
 
 function SearchPageMainContent({
@@ -1591,14 +1576,12 @@ function SearchRow({
             ) : null}
           </div>
           <SearchMatchOrigin hit={item} />
-          {subtitleParts.length > 0 ? (
-            <span className="block truncate text-xs text-muted-foreground">
-              <HighlightMatch
-                text={subtitleParts.join(" · ")}
-                terms={queryTerms}
-              />
-            </span>
-          ) : null}
+          <span className="block truncate text-xs text-muted-foreground">
+            <HighlightMatch
+              text={subtitleParts.join(" · ")}
+              terms={queryTerms}
+            />
+          </span>
           {snippet ? (
             <span className="mt-0.5 block truncate text-xs text-muted-foreground">
               <MatchSnippet snippet={snippet} />
@@ -1738,7 +1721,7 @@ function ProductSearchRow({
     entities.product.label,
     group.primary.typeHint && formatSearchContextText(group.primary.typeHint),
     formatSearchContextText(searchHitContext(group.primary) ?? ""),
-    productFamilySummary(group) || null,
+    productFamilySummary(group),
   ].filter((part): part is string => Boolean(part));
 
   return (
@@ -1810,14 +1793,12 @@ function ProductSearchRow({
             ) : null}
           </div>
           <SearchMatchOrigin hit={group.bestMatch} />
-          {summaryParts.length > 0 ? (
-            <span className="block truncate text-xs text-muted-foreground">
-              <HighlightMatch
-                text={summaryParts.join(" · ")}
-                terms={queryTerms}
-              />
-            </span>
-          ) : null}
+          <span className="block truncate text-xs text-muted-foreground">
+            <HighlightMatch
+              text={summaryParts.join(" · ")}
+              terms={queryTerms}
+            />
+          </span>
           {snippet ? (
             <span className="mt-0.5 block truncate text-xs text-muted-foreground">
               <MatchSnippet snippet={snippet} />

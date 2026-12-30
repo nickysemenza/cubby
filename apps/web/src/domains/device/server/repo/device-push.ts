@@ -82,7 +82,7 @@ export async function registerDevicePush(
           pushLastError: null,
         })
         .where(eq(deviceInstall.id, existing.id));
-      // Turning off or changing login/token never transfers a queued digest to another registration.
+      // Pending deliveries may move between registrations for the same member.
       if (!same && previous?.userId === actor.userId && input.enabled) {
         await getDb(tx)
           .update(deviceAlertDelivery)

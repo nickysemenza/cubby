@@ -139,137 +139,149 @@ describe("evaluateWholeOrderCancellationMailProof", () => {
     },
   );
 
-  it("refuses 'cancelled in part', multi-order plural notices, and truncated bodies", () => {
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+  it.each<
+    [
+      string,
+      Partial<Parameters<typeof evaluateWholeOrderCancellationMailProof>[0]>,
+      "partial" | "unproved",
+    ]
+  >([
+    [
+      "partly cancelled order",
+      {
         subject: "Your order SYN-1001 was cancelled in part",
         text: "Your order SYN-1001 was cancelled in part.",
-      }),
-    ).toMatchObject({ proved: false, scope: "partial" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "partial",
+    ],
+    [
+      "plural order notice",
+      {
         subject: "Your orders have been cancelled",
         text: "Your orders SYN-1001 have been cancelled.",
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "unproved",
+    ],
+    [
+      "multiple order references",
+      {
         subject: "Order SYN-1001 cancelled",
         text: "Your order SYN-1001 has been cancelled. Also see order SYN-1002.",
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "unproved",
+    ],
+    [
+      "negated cancellation",
+      {
         subject: "Order SYN-1001 update",
         text: "We haven't cancelled your order SYN-1001.",
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "unproved",
+    ],
+    [
+      "conditional notice",
+      {
         subject: "Order SYN-1001 policy",
         text: "If your order SYN-1001 is cancelled, you will receive an email.",
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "unproved",
+    ],
+    [
+      "cancelled item",
+      {
         subject: "Order SYN-1001 update",
         text: "One item in order SYN-1001 was cancelled.",
-      }),
-    ).toMatchObject({ proved: false, scope: "partial" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "partial",
+    ],
+    [
+      "negated confirmation",
+      {
         subject: "Order SYN-1001 update",
         text: "We did not confirm that your order SYN-1001 was cancelled.",
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "unproved",
+    ],
+    [
+      "payment policy",
+      {
         subject: "Order SYN-1001 policy",
         text: "Your order SYN-1001 is cancelled if your payment fails.",
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "unproved",
+    ],
+    [
+      "out-of-stock item",
+      {
         subject: "Order SYN-1001 update",
         text: "We cancelled your order SYN-1001's out-of-stock item.",
-      }),
-    ).toMatchObject({ proved: false, scope: "partial" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "partial",
+    ],
+    [
+      "multi-order footer",
+      {
         subject: "Order SYN-1001 cancelled",
         text: "Your order SYN-1001 was cancelled. Orders: SYN-1001 and SYN-1002.",
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "unproved",
+    ],
+    [
+      "truncated body",
+      {
         truncated: true,
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-  });
-
-  it("refuses multi-target links, ambiguous/missing order IDs, unproven vendors, and unproven purchasers", () => {
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "unproved",
+    ],
+    [
+      "multiple targets",
+      {
         targetCount: 2,
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "unproved",
+    ],
+    [
+      "multiple order keys",
+      {
         orderKeys: ["SYN-1001", "SYN-1002"],
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "unproved",
+    ],
+    [
+      "order key mismatch",
+      {
         orderKeys: ["SYN-9999"],
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "unproved",
+    ],
+    [
+      "vendor mismatch",
+      {
         provenVendorId: VENDOR_B,
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-
-    expect(
-      evaluateWholeOrderCancellationMailProof({
-        ...validInput(),
+      },
+      "unproved",
+    ],
+    [
+      "missing purchaser",
+      {
         provenPurchaserPartyId: null,
-      }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
-
+      },
+      "unproved",
+    ],
+    [
+      "purchaser mismatch",
+      {
+        provenPurchaserPartyId: PARTY_B,
+      },
+      "unproved",
+    ],
+  ])("refuses whole-order proof for %s", (_label, overrides, scope) => {
     expect(
       evaluateWholeOrderCancellationMailProof({
         ...validInput(),
-        provenPurchaserPartyId: PARTY_B,
+        ...overrides,
       }),
-    ).toMatchObject({ proved: false, scope: "unproved" });
+    ).toMatchObject({ proved: false, scope });
   });
 
   it("preserves the fast-path safeguard excluding cancellation mail from ordinary rules", () => {

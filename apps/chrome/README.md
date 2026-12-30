@@ -117,8 +117,8 @@ nothing.
 Each observation can include 24,000 characters of text, 200 links in reading
 order, 40 image references and parsed tables. Menus come after the page's own
 links. Pi sees the text with each link and photo marked where it stands. The
-usual navigation checks still apply. Capture stages at most four image files per
-page. A reference alone doesn't establish a Product match.
+usual navigation checks still apply. Capture stages up to ten image files for an order observation
+and up to four for other observations. A reference alone doesn't establish a Product match.
 Pi chooses which visible link to follow from its label and destination. A
 product-shaped path alone cannot establish a listing. Capture looks for
 an explicit Product URL in the page's structured markup. Pi can also

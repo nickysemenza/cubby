@@ -1,8 +1,6 @@
 /** Classification rules used by the decision-tier suggestions. */
 import type { ExternalIdKind } from "@cubby/schemas/external-id";
 
-/** The location-type rules; the types themselves are the decision choices. */
-
 export const EXTERNAL_ID_KIND_DESCRIPTIONS = {
   asin: "Amazon's own catalog id: 'B0' followed by 8 letters/digits",
   retailer_sku:
@@ -27,11 +25,3 @@ Rules:
 4. A source that is a professional parts distributor (McMaster-Carr, Grainger, DigiKey, and similar) is "catalog_number".
 5. A source that is a consumer retailer (Lowe's, Target, Walmart, Costco, and similar) is "retailer_sku".
 6. A URL containing "/dp/" suggests Amazon ("asin"); "/p/" or "/pd/" suggest a retailer product page ("retailer_sku").`;
-
-/**
- * One candidate tag at a time, judged against the product's own brandName,
- * classification path, category feature, and aliases (shown in the subject
- * above it). A `control.suggest.mode: "prune"` target proposes *removals*, so
- * this only ever answers "does this tag carry no information beyond what's
- * already on the record" — it never invents a replacement tag.
- */

@@ -1,7 +1,7 @@
 import {
   generatedAttachmentOwnerRelations,
   generatedRelations,
-  relationTables,
+  relationTables as tables,
 } from "~/server/generated/entity-tables.gen";
 // Canonical definitions are shared; relational query assembly stays here.
 export * from "~/server/db/retained-tables";
@@ -12,8 +12,6 @@ import {
   type RelationsBuilder,
   type ExtractTablesFromSchema,
 } from "drizzle-orm";
-
-const tables = relationTables;
 
 const entityExternalIdRelations = (
   r: RelationsBuilder<ExtractTablesFromSchema<typeof tables>>,

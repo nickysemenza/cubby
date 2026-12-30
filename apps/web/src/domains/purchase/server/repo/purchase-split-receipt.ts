@@ -41,6 +41,7 @@ type SplitReceipt = z.output<typeof splitReceipt>;
 export async function readSplitEvidence(
   db: Database | DrizzleTransaction,
   { originalId, partIds }: { originalId: ExpenseId; partIds: ExpenseId[] },
+  { checkReferences = true }: { checkReferences?: boolean } = {},
 ) {
   const q = unwrapDb(db);
   const ids = [originalId, ...partIds];
@@ -69,59 +70,63 @@ export async function readSplitEvidence(
       ),
     )
     .orderBy(asc(decisionCurrentState.decisionId));
-  const references = await Promise.all([
-    q
-      .select({ id: auditLog.id })
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entityKind, "expense"),
-          inArray(auditLog.entityId, partIds),
-          ne(auditLog.action, "create"),
-        ),
-      )
-      .limit(1),
-    q
-      .select({ id: ledgerSourceClaim.id })
-      .from(ledgerSourceClaim)
-      .where(
-        and(
-          inArray(ledgerSourceClaim.expenseId, partIds),
-          notDeleted(ledgerSourceClaim),
-        ),
-      )
-      .limit(1),
-    q
-      .select({ id: expense.id })
-      .from(expense)
-      .where(and(inArray(expense.offsetsExpenseId, ids), notDeleted(expense)))
-      .limit(1),
-    q
-      .select({ id: inventoryEntry.id })
-      .from(inventoryEntry)
-      .where(
-        and(
-          inArray(inventoryEntry.sourceExpenseId, partIds),
-          notDeleted(inventoryEntry),
-        ),
-      )
-      .limit(1),
-    q
-      .select({ id: shipmentItem.id })
-      .from(shipmentItem)
-      .where(inArray(shipmentItem.expenseId, partIds))
-      .limit(1),
-    q
-      .select({ id: importSourceProduct.expenseId })
-      .from(importSourceProduct)
-      .where(inArray(importSourceProduct.expenseId, partIds))
-      .limit(1),
-    q
-      .select({ id: dataExceptionRecord.entityId })
-      .from(dataExceptionRecord)
-      .where(inArray(dataExceptionRecord.entityId, partIds))
-      .limit(1),
-  ]);
+  const references = checkReferences
+    ? await Promise.all([
+        q
+          .select({ id: auditLog.id })
+          .from(auditLog)
+          .where(
+            and(
+              eq(auditLog.entityKind, "expense"),
+              inArray(auditLog.entityId, partIds),
+              ne(auditLog.action, "create"),
+            ),
+          )
+          .limit(1),
+        q
+          .select({ id: ledgerSourceClaim.id })
+          .from(ledgerSourceClaim)
+          .where(
+            and(
+              inArray(ledgerSourceClaim.expenseId, partIds),
+              notDeleted(ledgerSourceClaim),
+            ),
+          )
+          .limit(1),
+        q
+          .select({ id: expense.id })
+          .from(expense)
+          .where(
+            and(inArray(expense.offsetsExpenseId, ids), notDeleted(expense)),
+          )
+          .limit(1),
+        q
+          .select({ id: inventoryEntry.id })
+          .from(inventoryEntry)
+          .where(
+            and(
+              inArray(inventoryEntry.sourceExpenseId, partIds),
+              notDeleted(inventoryEntry),
+            ),
+          )
+          .limit(1),
+        q
+          .select({ id: shipmentItem.id })
+          .from(shipmentItem)
+          .where(inArray(shipmentItem.expenseId, partIds))
+          .limit(1),
+        q
+          .select({ id: importSourceProduct.expenseId })
+          .from(importSourceProduct)
+          .where(inArray(importSourceProduct.expenseId, partIds))
+          .limit(1),
+        q
+          .select({ id: dataExceptionRecord.entityId })
+          .from(dataExceptionRecord)
+          .where(inArray(dataExceptionRecord.entityId, partIds))
+          .limit(1),
+      ])
+    : [];
   const stable = <T extends { updatedAt: Date }>({
     updatedAt: _touched,
     ...row
@@ -153,7 +158,9 @@ export async function recordSplitReceipt(
 ): Promise<string> {
   const { purchaseId, ...receipt } = split;
   const splitId = crypto.randomUUID();
-  const { digest } = await readSplitEvidence(tx, receipt);
+  const { digest } = await readSplitEvidence(tx, receipt, {
+    checkReferences: false,
+  });
   await logAuditEntry(tx, actor, {
     entityKind: "purchase",
     entityId: purchaseId,

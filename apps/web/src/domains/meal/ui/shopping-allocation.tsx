@@ -11,17 +11,16 @@ import { cn } from "cn";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCalendarDay } from "~/lib/date-format";
-import type { UnitSystemPreference } from "~/lib/quantity-presentation";
+import {
+  formatDisplayQuantity,
+  type UnitSystemPreference,
+} from "~/lib/quantity-presentation";
 import { QuantityDisplay } from "~/ui/data-ink/quantity-display";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { PurchaseIcon } from "~/ui/icons/purchase.gen";
 import { Button } from "~/ui/primitives/button";
 
-import {
-  formatAmount,
-  stockRangeText,
-  UNALLOCATED_LABELS,
-} from "./meal-format";
+import { stockRangeText, UNALLOCATED_LABELS } from "./meal-format";
 import {
   hasShortfallAction,
   keyedContributions,
@@ -135,7 +134,7 @@ export const stockNotes = (
     incomparable:
       stock.incomparable.length > 0
         ? `${stock.incomparable
-            .map((entry) => formatAmount(entry.value, entry.unit))
+            .map((entry) => formatDisplayQuantity(entry.value, entry.unit))
             .join(" + ")} not counted`
         : null,
   };

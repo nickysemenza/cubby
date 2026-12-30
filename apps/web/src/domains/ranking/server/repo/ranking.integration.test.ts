@@ -310,6 +310,9 @@ describe("ranking show attendance and fixed clock parity", () => {
 
     // Fixed clock parity: full leaderboard matches pure computeRanking at the same asOf.
     const fullLeaderboard = await leaderboard(false);
+    expect(
+      fullLeaderboard.entries.map(({ target }) => target.id).sort(),
+    ).toEqual(allTargetsA.map(({ id }) => id).sort());
     const storedRows = await loadComparisonRows(
       ctx.db,
       [memberA.id],

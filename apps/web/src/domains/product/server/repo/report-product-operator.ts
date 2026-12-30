@@ -7,6 +7,7 @@ import type {
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { worseOperatorHealth } from "@cubby/schemas/entity-report";
+import { ImageRenderStatus, ImageStorageStatus } from "@cubby/schemas/image";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -52,6 +53,22 @@ const attachedImageSchema = z.object({
 });
 export type AttachedImage = z.infer<typeof attachedImageSchema>;
 
+const attachedImageCounts = z.object({
+  total: z.number(),
+  missing: z.number(),
+  mismatched: z.number(),
+  broken: z.number(),
+  unverified: z.number(),
+});
+
+const emptyImageCounts = {
+  total: 0,
+  missing: 0,
+  mismatched: 0,
+  broken: 0,
+  unverified: 0,
+};
+
 const groupEntryRow = z.object({
   shortcode: z.string(),
   name: z.string(),
@@ -77,38 +94,48 @@ const preBoundProposalRow = z.object({
   matchedAt: z.string().nullable(),
 });
 
-/** One record's live attached files with their R2 integrity state, primary first. */
-export const readAttachedImages = (
+/** A bounded display of live attached files and integrity counts for the entire set. */
+export const readAttachedImages = async (
   db: Database,
   entity: string,
   entityId: string,
-) =>
-  operatorRows(
+) => {
+  const rows = await operatorRows(
     db,
-    attachedImageSchema,
+    attachedImageSchema.extend({ counts: attachedImageCounts }),
     sql`SELECT i.shortcode, i.filename, a.purpose, a.role, i."storageStatus", i."renderStatus",
-      ${isoText(sql`i."verifiedAt"`)} AS "verifiedAt", i.source, i."sourcePageUrl", i.width, i.height
+      ${isoText(sql`i."verifiedAt"`)} AS "verifiedAt", i.source, i."sourcePageUrl", i.width, i.height,
+      jsonb_build_object(
+        'total', count(*) OVER (),
+        'missing', count(*) FILTER (WHERE i."storageStatus" = ${ImageStorageStatus.enum.missing}) OVER (),
+        'mismatched', count(*) FILTER (WHERE i."storageStatus" = ${ImageStorageStatus.enum.metadata_mismatch}) OVER (),
+        'broken', count(*) FILTER (WHERE i."renderStatus" = ${ImageRenderStatus.enum.failed}) OVER (),
+        'unverified', count(*) FILTER (
+          WHERE i."storageStatus" IS NULL OR i."storageStatus" = ${ImageStorageStatus.enum.unverified}
+        ) OVER ()
+      ) AS counts
     FROM ${sql.identifier(entityAttachmentStorage.table)} a JOIN "Image" i ON i.id = a."imageId"
     WHERE a."entityId" = ${entityId}::uuid AND a."entityKind" = ${entity} AND ${notDeleted("a")} AND ${notDeleted("i")}
     ORDER BY a."sortOrder", a."createdAt" LIMIT 24`,
   );
+  const counts = rows[0]?.counts ?? emptyImageCounts;
+  return {
+    images: rows.map(({ counts: _counts, ...image }) => image),
+    total: counts.total,
+    integrity: attachedImageHealth(counts),
+  };
+};
 
 /** The worst integrity state among attached files, worded for a summary. */
-export const attachedImageHealth = (
-  images: readonly AttachedImage[],
-): { health: OperatorHealth; notes: string[] } => {
-  const missing = images.filter(
-    (image) => image.storageStatus === "missing",
-  ).length;
-  const mismatched = images.filter(
-    (image) => image.storageStatus === "metadata_mismatch",
-  ).length;
-  const broken = images.filter(
-    (image) => image.renderStatus === "failed",
-  ).length;
-  const unverified = images.filter(
-    (image) => !image.storageStatus || image.storageStatus === "unverified",
-  ).length;
+const attachedImageHealth = ({
+  missing,
+  mismatched,
+  broken,
+  unverified,
+}: z.infer<typeof attachedImageCounts>): {
+  health: OperatorHealth;
+  notes: string[];
+} => {
   const notes = [
     ...(missing ? [`${countLabel(missing, "file")} missing from storage`] : []),
     ...(mismatched ? [`${mismatched} metadata mismatch`] : []),
@@ -192,7 +219,7 @@ export async function productOperatorReport(
   const [
     [catalog],
     [cover],
-    images,
+    { images, integrity, total: imageCount },
     duplicateQuestions,
     preBoundProposals,
     groupEntries,
@@ -269,7 +296,6 @@ export async function productOperatorReport(
     ),
   ]);
 
-  const integrity = attachedImageHealth(images);
   let health = integrity.health;
   const notes = [...integrity.notes];
   const reviewCatalog =
@@ -546,7 +572,7 @@ export async function productOperatorReport(
       summary:
         notes.length > 0
           ? notes.join(" · ")
-          : `${countLabel(images.length, "image")} verified`,
+          : `${countLabel(imageCount, "image")} verified`,
       sentryUrl: null,
       cloudflareUrl: null,
       durationMs: null,

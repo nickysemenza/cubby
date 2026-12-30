@@ -170,9 +170,10 @@ describe("commitPreparedInput", () => {
 // listed candidate counted as answered without its Source; a Source or reason outside the commit's
 // bounds sent anyway; feedback worded differently from native.
 describe("Distinct-from Sources", () => {
+  const baseChoice = decisionChoice("o1/l1");
   const choice: ReportChoice = {
-    ...decisionChoice("o1/l1"),
-    options: decisionChoice("o1/l1").options.map((option) =>
+    ...baseChoice,
+    options: baseChoice.options.map((option) =>
       option.id === "new"
         ? {
             ...option,

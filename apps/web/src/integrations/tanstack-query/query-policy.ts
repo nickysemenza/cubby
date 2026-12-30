@@ -36,10 +36,8 @@ export type OperationFreshnessPolicy = {
   gcTime?: number;
 };
 
-export type OperationCacheProfile = CacheProfile;
-
 export type ResolvedOperationCachePolicy = {
-  profile: OperationCacheProfile;
+  profile: CacheProfile;
   freshness?: OperationFreshnessPolicy;
 };
 
@@ -52,7 +50,7 @@ export type ResolvedOperationCachePolicy = {
  * (avoiding duplicating settled SSR data).
  */
 const OPERATION_CACHE_PROFILES: Readonly<
-  Record<OperationCacheProfile, ResolvedOperationCachePolicy>
+  Record<CacheProfile, ResolvedOperationCachePolicy>
 > = Object.freeze({
   browse: Object.freeze({
     profile: "browse",
@@ -65,5 +63,5 @@ const OPERATION_CACHE_PROFILES: Readonly<
 });
 
 export const operationCachePolicy = (
-  profile: OperationCacheProfile = "browse",
+  profile: CacheProfile = "browse",
 ): ResolvedOperationCachePolicy => OPERATION_CACHE_PROFILES[profile];

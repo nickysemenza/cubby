@@ -52,7 +52,6 @@ describe("Pi's mail of an order that has the other number", () => {
       });
       const runId = await syntheticMailImportRun(ctx.db, ctx.actor, {
         mailboxId,
-        ledgerPartyId: party.id,
       });
       const generation = crypto.randomUUID();
       await getDb(ctx.db)
@@ -115,7 +114,8 @@ describe("Pi's mail of an order that has the other number", () => {
             },
           },
         );
-        expect(JSON.stringify(result)).not.toContain("cubby/error");
+        // oxlint-disable-next-line vitest/valid-expect -- Assertion label for MCP tool check.
+        expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
         return result.structuredContent;
       };
       const order = async (orderId: string) => {

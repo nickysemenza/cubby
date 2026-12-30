@@ -11,7 +11,6 @@ import {
   fieldSettlement,
   lineBrandId,
   selectPageBackfills,
-  SetBackfillUnsupported,
   type AgreedStructuredIdentity,
   type BackfillGuards,
   type BackfillProductRow,
@@ -284,13 +283,10 @@ describe("fieldSettlement", () => {
 
   it("records an assignment only for a filled `fields` column", () => {
     const productId = product(1).id;
-    const settled = fieldSettlement(
-      plan,
-      member,
-      productId,
-      { brandId: null, model: null },
-      { brandId: BRAND_A, model: "M-1" },
-    );
+    const settled = fieldSettlement(plan, member, productId, {
+      brandId: BRAND_A,
+      model: "M-1",
+    });
     expect(settled.decisions).toEqual([
       expect.objectContaining({
         channel: "assignment",
@@ -303,35 +299,7 @@ describe("fieldSettlement", () => {
       }),
     ]);
     expect(
-      fieldSettlement(plan, member, productId, { model: null }, { model: "M" })
-        .decisions,
+      fieldSettlement(plan, member, productId, { model: "M" }).decisions,
     ).toEqual([]);
-  });
-
-  it("refuses a fill over a value Cubby held, which needs a veto", () => {
-    const autoPlan = {
-      ...plan!,
-      fields: [
-        {
-          key: "model",
-          mode: "fill" as const,
-          apply: "auto" as const,
-          fillOnly: false,
-          undecided: null,
-          reference: null,
-          basis: [],
-          parents: [],
-        },
-      ],
-    };
-    expect(() =>
-      fieldSettlement(
-        autoPlan,
-        member,
-        product(1).id,
-        { model: "Old" },
-        { model: "New" },
-      ),
-    ).toThrow(SetBackfillUnsupported);
   });
 });

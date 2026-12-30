@@ -55,7 +55,7 @@ export const problemsContract = defineContract(
       invalidates: ["ingredientCleanup"],
     }),
     /**
-     * Counts, one paged problem type, or the complete report (MCP `activity`).
+     * Counts or one paged problem type (MCP `activity`).
      * Counts are the snapshot computation and keep its authoritative detector
      * reads; a requested type is a paged detail read.
      */
@@ -88,14 +88,6 @@ export const problemsContract = defineContract(
   },
   { exposure: "view", mcpToolGroup: "activity" },
 );
-
-/** Whether a `report` call is the counts read rather than a detail read. */
-export const problemReportWantsCounts = (input: {
-  countsOnly?: boolean;
-  type?: string;
-}) =>
-  input.countsOnly === true ||
-  (input.countsOnly === undefined && input.type === undefined);
 
 export const problemsStreamsContract = defineContract("problems", {
   reparseStale: subscription({

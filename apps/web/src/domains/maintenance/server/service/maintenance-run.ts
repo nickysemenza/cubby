@@ -3,6 +3,7 @@ import {
   parseEntityId,
   type ImageId,
 } from "@cubby/schemas/identifiers";
+import { CULL_PENDING_IMAGES_DEFAULT_HOURS } from "@cubby/schemas/image";
 import type { RunStepError, RunStepMeta } from "@cubby/schemas/run-step";
 import { searchableEntitySchema } from "@cubby/schemas/search";
 import { z } from "zod";
@@ -57,8 +58,6 @@ import {
 } from "~/server/workflows/catch-up";
 import { runFailureText } from "~/server/workflows/runs/lifecycle";
 
-/** Uploads abandoned after presign; the same threshold the presign cull uses. */
-const PENDING_UPLOAD_HOURS = 24;
 /** Pause briefly and yield the next page when another writer holds the household gate. */
 const GATE_BUSY_WAIT_SECONDS = 15;
 const MAX_GATE_BUSY_RETRIES = 12;
@@ -411,29 +410,27 @@ const RETENTION_ACTIONS = {
   shipmentSourceCaptures: "Offloading legacy shipment capture HTML to R2",
 } as const satisfies Record<MachineryRetentionPhase, string>;
 
-const runsStepCursor = z
-  .object({
-    phase: z.enum(["expire", "reconcile", "retention"]),
-    expireAfter: expireRunsCursor.nullable().default(null),
-    /** Where retention resumes; a retired Ask phase restarts at the first. */
-    retention: machineryRetentionCursor.nullable().catch(null).default(null),
-    expired: z.number().int().nonnegative().default(0),
-    reconciled: z.number().int().nonnegative().default(0),
-    answersPruned: z.number().int().nonnegative().default(0),
-    aiUsageRolledUp: z.number().int().nonnegative().default(0),
-    runInputsStripped: z.number().int().nonnegative().default(0),
-    runProgressCompacted: z.number().int().nonnegative().default(0),
-    runLiveProgressCleared: z.number().int().nonnegative().default(0),
-    answerRawCleared: z.number().int().nonnegative().default(0),
-    runOperationsCompacted: z.number().int().nonnegative().default(0),
-    mailHandlingReceiptsPruned: z.number().int().nonnegative().default(0),
-    classificationObservationsPruned: z.number().int().nonnegative().default(0),
-    shipmentCapturesOffloaded: z.number().int().nonnegative().default(0),
-    gateRetries: z.number().int().nonnegative().default(0),
-  })
-  .nullable();
+const runsStepCursor = z.object({
+  phase: z.enum(["expire", "reconcile", "retention"]),
+  expireAfter: expireRunsCursor.nullable().default(null),
+  /** Where retention resumes; a retired Ask phase restarts at the first. */
+  retention: machineryRetentionCursor.nullable().catch(null).default(null),
+  expired: z.number().int().nonnegative().default(0),
+  reconciled: z.number().int().nonnegative().default(0),
+  answersPruned: z.number().int().nonnegative().default(0),
+  aiUsageRolledUp: z.number().int().nonnegative().default(0),
+  runInputsStripped: z.number().int().nonnegative().default(0),
+  runProgressCompacted: z.number().int().nonnegative().default(0),
+  runLiveProgressCleared: z.number().int().nonnegative().default(0),
+  answerRawCleared: z.number().int().nonnegative().default(0),
+  runOperationsCompacted: z.number().int().nonnegative().default(0),
+  mailHandlingReceiptsPruned: z.number().int().nonnegative().default(0),
+  classificationObservationsPruned: z.number().int().nonnegative().default(0),
+  shipmentCapturesOffloaded: z.number().int().nonnegative().default(0),
+  gateRetries: z.number().int().nonnegative().default(0),
+});
 
-type RunsStepState = NonNullable<z.infer<typeof runsStepCursor>>;
+type RunsStepState = z.infer<typeof runsStepCursor>;
 
 const RETENTION_COUNT_KEYS = [
   "answersPruned",
@@ -568,25 +565,8 @@ function runsStep(): StepDriver {
   return {
     page: async ({ db, step }) => {
       const state: RunsStepState = runsStepCursor.parse(
-        step.cursor ?? null,
-      ) ?? {
-        phase: "expire" as const,
-        expireAfter: null,
-        retention: null,
-        expired: 0,
-        reconciled: 0,
-        answersPruned: 0,
-        aiUsageRolledUp: 0,
-        runInputsStripped: 0,
-        runProgressCompacted: 0,
-        runLiveProgressCleared: 0,
-        answerRawCleared: 0,
-        runOperationsCompacted: 0,
-        mailHandlingReceiptsPruned: 0,
-        classificationObservationsPruned: 0,
-        shipmentCapturesOffloaded: 0,
-        gateRetries: 0,
-      };
+        step.cursor ?? { phase: "expire" },
+      );
       if (state.phase === "expire" || state.phase === "reconcile") {
         const history = await maintainRunHistory(db, state);
         return {
@@ -648,28 +628,19 @@ const retiredAttachmentCursor = z.object({
   id: z.uuid(),
 });
 
-const originalDisposalCursor = z
-  .object({
-    unrelatedAfter: z.uuid().nullable().default(null),
-    retiredAfter: retiredAttachmentCursor.nullable().default(null),
-    unrelatedDone: z.boolean().default(false),
-    expiredAfter: z.uuid().nullable().default(null),
-    expiredDone: z.boolean().default(false),
-    gateRetries: z.number().int().nonnegative().default(0),
-  })
-  .nullable();
+const originalDisposalCursor = z.object({
+  unrelatedAfter: z.uuid().nullable().default(null),
+  retiredAfter: retiredAttachmentCursor.nullable().default(null),
+  unrelatedDone: z.boolean().default(false),
+  expiredAfter: z.uuid().nullable().default(null),
+  expiredDone: z.boolean().default(false),
+  gateRetries: z.number().int().nonnegative().default(0),
+});
 
 function originalDisposalStep(): StepDriver {
   return {
     page: async ({ db, step }) => {
-      const state = originalDisposalCursor.parse(step.cursor ?? null) ?? {
-        unrelatedAfter: null,
-        retiredAfter: null,
-        unrelatedDone: false,
-        expiredAfter: null,
-        expiredDone: false,
-        gateRetries: 0,
-      };
+      const state = originalDisposalCursor.parse(step.cursor ?? {});
       // Run unrelated and expired disposal sequentially so their mail-lane
       // household gate writes never contend with each other.
       const unrelatedResult = state.unrelatedDone
@@ -890,11 +861,11 @@ export function maintenanceStepDrivers(
       // The age cutoff is fixed when the step counts, so the cull removes the
       // counted uploads rather than ones that aged past it since.
       count: async ({ db }) => {
-        const before = pendingCullCutoff(PENDING_UPLOAD_HOURS);
+        const before = pendingCullCutoff(CULL_PENDING_IMAGES_DEFAULT_HOURS);
         return {
           total: await countCullablePendingImages(
             db,
-            PENDING_UPLOAD_HOURS,
+            CULL_PENDING_IMAGES_DEFAULT_HOURS,
             before,
           ),
           boundary: before.toISOString(),
@@ -905,7 +876,7 @@ export function maintenanceStepDrivers(
         const before = z.iso.datetime().nullable().parse(boundary);
         const culled = await cullPendingImageStorage(
           db,
-          PENDING_UPLOAD_HOURS,
+          CULL_PENDING_IMAGES_DEFAULT_HOURS,
           before ? new Date(before) : undefined,
         );
         return {

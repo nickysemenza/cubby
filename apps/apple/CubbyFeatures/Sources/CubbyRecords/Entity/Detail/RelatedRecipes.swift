@@ -43,7 +43,7 @@ struct RelatedRecipes: View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("Used in recipes · " + String(recipes.count)).cubbyEyebrow().accessibilityAddTraits(
                     .isHeader)
-                if recipes.count > 3 {
+                if recipes.count > 3 || !query.isEmpty {
                     TextField("Find a recipe or ingredient line", text: $query).textFieldStyle(.roundedBorder)
                 }
                 if matches.isEmpty {

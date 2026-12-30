@@ -156,13 +156,15 @@ describe("renderIcs wire format", () => {
   });
 
   it("never splits a multi-byte character across a fold", () => {
-    const ics = render([meal({ title: "é".repeat(80) })]);
-    // A split mid-sequence would make this throw or produce U+FFFD.
-    const roundTripped = new TextDecoder("utf-8", { fatal: true }).decode(
-      new TextEncoder().encode(ics),
-    );
-    expect(roundTripped).toContain("é");
-    expect(unfold(ics)).toContain(`SUMMARY:${"é".repeat(80)}`);
+    const title = "x".repeat(64) + "🌱".repeat(32);
+    const ics = render([meal({ title })]);
+    const wireLines = ics.split("\r\n");
+    for (const line of wireLines) {
+      const bytes = new TextEncoder().encode(line);
+      expect(bytes.length).toBeLessThanOrEqual(75);
+      expect(new TextDecoder().decode(bytes)).toBe(line);
+    }
+    expect(unfold(ics)).toContain(`SUMMARY:${title}`);
   });
 
   it("escapes backslash, semicolon, comma and newline in TEXT values", () => {

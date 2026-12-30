@@ -14,18 +14,12 @@ import {
 import { eq, notInArray, sql, type SQL } from "drizzle-orm";
 
 import { openRunImportReviews } from "~/domains/run/server/repo/import-review-read";
-import {
-  runPassOwed,
-  runHasLivePass,
-} from "~/domains/run/server/repo/run-execution";
+import { runHasLivePass } from "~/domains/run/server/repo/run-execution";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { related } from "~/server/db/helpers/related";
 import { imageProcessingJob } from "~/server/db/retained-tables";
 
 const RUN = runStatus.enum;
-
-/** A retained execution obligation: an owned live Job or the Run's owed Pass. */
-const runHasLiveWork = (runId: SQL): SQL<boolean> => runPassOwed(runId);
 
 export const parkedMailDiscoveryPredicate = (input: {
   purpose: SQL;
@@ -92,14 +86,12 @@ export function historicalRoutineRunPredicate(input: {
   failureCode: SQL;
 }): SQL<boolean> {
   // CASE keeps obligation probes off unrelated Run kinds on every Work poll.
-  // Keep the Ask probe correlated so these few Runs use their indexed roster.
   return sql<boolean>`CASE WHEN ${input.purpose} = ${runPurpose.enum.agent_work} THEN true
     WHEN ${input.purpose} = ANY(${textArrayParam(historicalRoutineStepPurposes)})
     AND ${input.trigger} = ${runTrigger.enum.scheduled} AND ${input.endedAt} IS NOT NULL
     AND ${input.status} IN (${RUN.failed}, ${RUN.dispatch_failed}, ${RUN.needs_review})
     AND ${input.failureCode} IS DISTINCT FROM 'execution_limit'
-  THEN NOT ${runHasLiveWork(input.id)}
-    AND NOT ${unresolvedImageWorkExists(input.id)}
+  THEN NOT ${unresolvedImageWorkExists(input.id)}
     AND NOT ${openRunImportReviews(input.id)}
     AND NOT EXISTS (SELECT 1 FROM "PhotoGroupProposal" historical_proposal WHERE historical_proposal."runId" = ${input.id} AND historical_proposal.state = ${photoGroupProposalState.enum.proposed})
   ELSE false END`;
@@ -115,6 +107,5 @@ export function settledAiRunPredicate(input: {
   return sql<boolean>`(${input.purpose} = ${runPurpose.enum.ai_refresh}
     AND ${input.status} = ${RUN.failed}
     AND ${input.failureCode} IS NOT DISTINCT FROM ${"ai_work_failed"}
-    AND NOT ${runHasLiveWork(input.id)}
     AND NOT ${unresolvedImageWorkExists(input.id)})`;
 }

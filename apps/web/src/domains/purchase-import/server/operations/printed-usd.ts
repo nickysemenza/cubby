@@ -1,6 +1,5 @@
 const MAX_SAFE_CENTS = BigInt(Number.MAX_SAFE_INTEGER);
 
-/** A run of ASCII digits whose length is within `[min, max]`, exactly. */
 function digits(text: string, min: number, max: number): bigint | null {
   if (text.length < min || text.length > max || !/^[0-9]+$/u.test(text))
     return null;

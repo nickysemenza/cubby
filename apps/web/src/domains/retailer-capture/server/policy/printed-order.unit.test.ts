@@ -326,6 +326,13 @@ You're saving $9.95`;
   const BAG = { kind: "fee" as const, label: "Bag Fee", amount: 0.5 };
   const TIP = { kind: "tip" as const, label: "Driver tip", amount: 5 };
   const unclear = expect.objectContaining({ reason: "unclear_evidence" });
+  it("distinguishes a single mismatch from multiple printed orders", () => {
+    const different = TEXT.replace("TEST-1001", "TEST-1002");
+    expect(() => check(different)).toThrow("The page names a different order");
+    expect(() => check(`${TEXT}\nOrder #: TEST-1002`)).toThrow(
+      "The page names more than one order",
+    );
+  });
   function check(
     text: string,
     charges: ItemizedOrderClaim["charges"] = [],
@@ -634,14 +641,19 @@ You're saving $9.95`;
     ["a struck price", "$0.00", [FEE, off("Fee")]],
     ["a struck price before a word", "$0.00 (waived)", [FEE, off("Fee")]],
     ["a struck price before a currency", "$0.00 USD", [FEE, off("Fee")]],
-    [
-      "a savings summary, though its amount is printed elsewhere",
-      "$0.00\nMember price $9.95",
-      [FEE, off("You're saving")],
-    ],
   ])("refuses %s as a charge", (_what, price, charges) => {
     const text = TEXT.replace("$9.95 $0.00", `$9.95 ${price}`);
     expect(() => check(text, charges)).toThrow(
+      expect.objectContaining({ reason: "claim_mismatch", field: "charges" }),
+    );
+  });
+
+  it("refuses a savings summary even with a single printed fee", () => {
+    const text = TEXT.replace(
+      "Delivery Fee: $9.95 $0.00",
+      "Delivery Fee: $9.95",
+    );
+    expect(() => check(text, [FEE, off("You're saving")])).toThrow(
       expect.objectContaining({ reason: "claim_mismatch", field: "charges" }),
     );
   });
@@ -734,7 +746,6 @@ describe("the day an order was placed", () => {
 describe("a title that one reading gives longer", () => {
   const BOWL = "Garden Bowl  LARGE   No onion";
   const SIDE = "Side of Beans  Red";
-  const MAIL = `Your order\n1x\n${BOWL}\n$12.00\n1x\n${SIDE}\n$8.00`;
   /** Two items by title, as one reader gave them. */
   const reading = (bowl: string, side = SIDE) =>
     fromPartial<BrowserExtractedOrder>({
@@ -754,9 +765,7 @@ describe("a title that one reading gives longer", () => {
     });
   const agree = (claimed: BrowserExtractedOrder, read: BrowserExtractedOrder) =>
     checkReadingsAgree(claimed, read, {
-      lines: MAIL.split("\n").map((line) =>
-        line.toLowerCase().replace(/\s+/gu, " "),
-      ),
+      lines: [],
       cardEndings: ["4242"],
       yearInferred: false,
     });
@@ -816,15 +825,19 @@ describe("a title that one reading gives longer", () => {
     expect(() => agree(read, claimed)).toThrow(refused);
   });
 
-  it("refuses prices swapped beside a title that both readings give", () => {
-    const priced = (...items: [string, number][]) => ({
-      ...reading(BOWL),
+  const priced = (...items: [[string, number], [string, number]]) => {
+    const base = reading(BOWL);
+    return {
+      ...base,
       lines: items.map(([title, amount], at) => ({
-        ...reading(BOWL).lines[at]!,
+        ...base.lines[at]!,
         title,
         amount,
       })),
-    });
+    };
+  };
+
+  it("refuses prices swapped beside a title that both readings give", () => {
     const claimed = priced(["Garden Bowl", 8], ["Garden Bowl Large Hot", 12]);
     const read = priced(["Garden Bowl", 12], ["Garden Bowl Large", 8]);
     expect(() => agree(claimed, read)).toThrow(refused);
@@ -832,14 +845,6 @@ describe("a title that one reading gives longer", () => {
   });
 
   describe("where only case or a sign tells two items apart", () => {
-    const priced = (...[one, two]: [string, number][]) => ({
-      ...reading(BOWL),
-      lines: [one!, two!].map(([title, amount], at) => ({
-        ...reading(BOWL).lines[at]!,
-        title,
-        amount,
-      })),
-    });
     it.each([
       ["1 MΩ", "1 mΩ"],
       ["100 Mb/s", "100 MB/s"],
@@ -908,8 +913,8 @@ describe("a charge that one reading names longer", () => {
       charges: [{ kind: "shipping", label, amount: 8 }],
       payments: [],
     });
-  const agree = (...[own, other]: BrowserExtractedOrder[]) =>
-    checkReadingsAgree(own!, other!, {
+  const agree = (own: BrowserExtractedOrder, other: BrowserExtractedOrder) =>
+    checkReadingsAgree(own, other, {
       lines: [],
       cardEndings: [],
       yearInferred: false,
@@ -1161,6 +1166,23 @@ describe("the pairs a model made of two readings' names", () => {
     expect(await pairsHold(one, more, [])).toBe(false);
   });
 
+  it("refuses a duplicate target even when both items have the same price", async () => {
+    const left = items(["Acme pine mug", 12], ["Acme oak tray", 12]);
+    const right = items(["Tray, oak", 12], ["Mug, pine", 12]);
+    expect(
+      await pairsHold(left, right, [
+        { a: 1, b: 2 },
+        { a: 2, b: 1 },
+      ]),
+    ).toBe(true);
+    expect(
+      await pairsHold(left, right, [
+        { a: 1, b: 2 },
+        { a: 2, b: 2 },
+      ]),
+    ).toBe(false);
+  });
+
   it.each<[string, Item[], Pairs]>([
     [
       "prices are swapped",
@@ -1195,14 +1217,6 @@ describe("the pairs a model made of two readings' names", () => {
       ],
     ],
     ["an item is left out", read, [{ a: 1, b: 2 }]],
-    [
-      "one item stands for two",
-      items(["Tray, oak", 12], ["Mug, pine", 12]),
-      [
-        { a: 1, b: 2 },
-        { a: 2, b: 2 },
-      ],
-    ],
     [
       "a number is no item's",
       read,

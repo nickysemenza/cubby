@@ -8,6 +8,14 @@ import { z } from "zod";
 
 import { defineContract, mutation } from "~/contracts/define";
 
+const DATA_EXCEPTION_INVALIDATES = [
+  "product",
+  "vendor",
+  "purchase",
+  "financialTransaction",
+  "expense",
+] as const;
+
 /**
  * Explicit negative knowledge on a completeness check of any exceptions-enabled
  * entity (product, vendor, purchase, financialTransaction, expense)
@@ -22,13 +30,7 @@ export const dataQualityContract = defineContract(
         "Record why a fact is absent or a mismatch is expected. For research that found no public source or could not identify the record, use research_unresolvable on each checked gap, with the sources searched in the note. Include the evidence read time (checkedAt) or an optional batch Run. The research gap waits for new evidence on that record.",
       input: setDataExceptionInput,
       output: dataQuality,
-      invalidates: [
-        "product",
-        "vendor",
-        "purchase",
-        "financialTransaction",
-        "expense",
-      ],
+      invalidates: DATA_EXCEPTION_INVALIDATES,
     }),
     reportResearchDuplicate: mutation({
       description:
@@ -49,13 +51,7 @@ export const dataQualityContract = defineContract(
         "Clear exactly one explicit exception; any still-missing fact immediately reappears as a gap.",
       input: clearDataExceptionInput,
       output: dataQuality,
-      invalidates: [
-        "product",
-        "vendor",
-        "purchase",
-        "financialTransaction",
-        "expense",
-      ],
+      invalidates: DATA_EXCEPTION_INVALIDATES,
     }),
   },
   { exposure: "capability", mcpToolGroup: "data_exception" },

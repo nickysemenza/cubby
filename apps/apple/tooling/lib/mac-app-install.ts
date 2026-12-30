@@ -55,6 +55,9 @@ export async function installMacApp(
   }
 }
 
+const processHasExited = (error: unknown): boolean =>
+  error instanceof Error && "code" in error && error.code === "ESRCH";
+
 export async function stopMacAppProcesses(
   pids: readonly number[],
   kill: typeof process.kill = process.kill,
@@ -64,8 +67,7 @@ export async function stopMacAppProcesses(
       kill(pid, 0);
       return true;
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ESRCH")
-        return false;
+      if (processHasExited(error)) return false;
       throw error;
     }
   };
@@ -74,12 +76,7 @@ export async function stopMacAppProcesses(
       kill(pid, "SIGTERM");
     } catch (error) {
       // Exit after PID discovery is successful shutdown, not an install failure.
-      if (!(
-        error instanceof Error &&
-        "code" in error &&
-        error.code === "ESRCH"
-      ))
-        throw error;
+      if (!processHasExited(error)) throw error;
     }
   }
   const deadline = Date.now() + 10_000;

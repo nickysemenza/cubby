@@ -24,6 +24,12 @@ const inputOf = (entity: string, field: string) =>
     .find((vector) => vector.entity === entity && vector.field === field)
     ?.input;
 
+const firstSourceClaimKey = () =>
+  z
+    .array(z.object({ sourceKey: z.string() }))
+    .min(1)
+    .parse(inputOf("expense", "sourceClaims"))[0]!.sourceKey;
+
 function Harness({
   entity,
   field,
@@ -48,10 +54,7 @@ function Harness({
   const form = useForm<FieldValues>({ defaultValues: { [field]: initial } });
   return (
     <FormProvider {...form}>
-      <form
-        data-dirty={Object.keys(form.formState.dirtyFields).length > 0}
-        onSubmit={form.handleSubmit((values) => onSubmit(values[field]))}
-      >
+      <form onSubmit={form.handleSubmit((values) => onSubmit(values[field]))}>
         <StructuredValueField
           form={form}
           name={field}
@@ -105,7 +108,7 @@ describe("StructuredValueField", () => {
     expect(onSubmit.mock.calls[0]?.[0]).toMatchObject([
       {
         source: "synthetic-provider",
-        sourceKey: expect.stringMatching(/^v1:/u),
+        sourceKey: firstSourceClaimKey(),
         reconciliation: { decision: "accept_target_amount", note: "Reviewed" },
       },
     ]);
@@ -126,10 +129,15 @@ describe("StructuredValueField", () => {
     const picker = screen.getByRole("combobox", { name: "Identity" });
     expect(picker).toHaveValue("");
     // No kind is chosen, so none of a kind's fields is drawn yet.
-    expect(screen.queryByRole("textbox", { name: "Issuer" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Account type" })).toBeNull();
+
+    choose("Identity", "Bank account");
+    expect(
+      await screen.findByRole("combobox", { name: "Account type" }),
+    ).toBeInTheDocument();
 
     choose("Identity", "Credit card");
-    expect(screen.queryByRole("textbox", { name: "Issuer" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Account type" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
@@ -140,7 +148,7 @@ describe("StructuredValueField", () => {
     });
   });
 
-  it("adds and removes rows of a list", async () => {
+  it("adds and submits rows of a list", async () => {
     const onSubmit = vi.fn();
     render(
       <Harness
@@ -271,7 +279,7 @@ describe("StructuredValueField", () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     expect(onSubmit.mock.calls[0]?.[0]).toMatchObject([
       {
-        sourceKey: expect.stringMatching(/^v1:/u),
+        sourceKey: firstSourceClaimKey(),
         normalizedEvidence: { description: "Corrected description" },
       },
     ]);

@@ -17,6 +17,7 @@ import {
   type ScoredEntity,
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
+import { entitySchema } from "@cubby/schemas/entity-core";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import { getTableName, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -39,7 +40,6 @@ import type { PurchaseVisibility } from "./stored-registry";
 import {
   heldHistoryChecks,
   storedCheckStateSql,
-  storedDefectRankSql,
   storedGapCountSql,
   storedQualitySortKeySql,
   storedScoreBandSql,
@@ -78,6 +78,24 @@ export const openResearchDuplicateSql = (entity: SQL, id: SQL) => sql`EXISTS (
     AND ${liveQuestionRecord(sql`held."primaryEntity"`, sql`held."primaryEntityId"`)}
     AND ${liveQuestionRecord(sql`held."secondaryEntity"`, sql`held."secondaryEntityId"`)})`;
 
+/** The latest identity decision between two live roots, in either orientation. */
+export const currentPairDecisionSql = (
+  kind: "product" | "vendor",
+  left: SQL,
+  right: SQL,
+) => sql`
+  WITH RECURSIVE aliases(root, id) AS (
+    VALUES (1, ${left}::uuid), (2, ${right}::uuid)
+    UNION
+    SELECT aliases.root, e.id FROM aliases
+    JOIN "Entity" e ON e."mergedIntoId" = aliases.id AND e.kind = ${kind}
+  )
+  SELECT d.kind, d.id::text FROM "Decision" d
+  JOIN aliases a ON d.subject = ${kind} || ':' || a.id::text
+  JOIN aliases b ON d.slot = ${kind} || ':' || b.id::text AND a.root <> b.root
+  WHERE d.channel = ${"identity"} ORDER BY d.at DESC, d.id DESC LIMIT 1
+`;
+
 const changedAuditFields = (fields: SQL) => sql`EXISTS (
   SELECT FROM jsonb_each(change.changes) AS field(key, value)
   WHERE field.key IN (SELECT unnest(${fields}))
@@ -89,6 +107,8 @@ export const checksOf = (entity: ScoredEntity): readonly DataCheck[] =>
 
 const state = (name: z.infer<typeof entityQualityCheckState>) =>
   sqlEnumConstant(entityQualityCheckState, name);
+
+const productEntity = sqlEnumConstant(entitySchema, entitySchema.enum.product);
 
 /** A published waiver; `null` when the check cannot be waived. */
 export const activeExceptionSql = (
@@ -169,15 +189,29 @@ export const currentQualityException = (visible?: PurchaseVisibility) => {
   )`;
   // This predicate only interpolates code-owned constants and SQL identifiers.
   return sql<boolean>`CASE WHEN ${outer(dataExceptionRecord.reason)} = ${researchDistinctReason} THEN EXISTS (
-      SELECT FROM "Decision" answer JOIN "Product" peer ON
-        'product:' || peer.id::text = CASE WHEN answer.subject = 'product:' || ${entityId}::text
-          THEN answer.slot ELSE answer.subject END
-      WHERE answer.id = CASE WHEN pg_input_is_valid(split_part(${outer(dataExceptionRecord.note)}, 'Decision ', 2), ${"uuid"})
-        THEN split_part(${outer(dataExceptionRecord.note)}, 'Decision ', 2)::uuid END
-        AND answer.kind = ${"distinct"} AND answer.channel = ${"identity"} AND ${notDeleted("peer")}
-        AND NOT EXISTS (SELECT FROM "Decision" newer WHERE newer.channel = answer.channel
-          AND newer.subject = answer.subject AND newer.slot = answer.slot
-          AND (newer.at, newer.id) > (answer.at, answer.id))
+      WITH RECURSIVE endpoints(side, id, merged_into) AS (
+        SELECT endpoint.side, e.id, e."mergedIntoId"
+        FROM "Decision" answer
+        CROSS JOIN LATERAL (VALUES (1, answer.subject), (2, answer.slot)) endpoint(side, ref)
+        JOIN "Entity" e ON e.kind = ${productEntity} AND e.id = CASE
+          WHEN split_part(endpoint.ref, ':', 1) = ${productEntity}
+            AND pg_input_is_valid(split_part(endpoint.ref, ':', 2), 'uuid')
+            AND split_part(endpoint.ref, ':', 3) = ''
+          THEN split_part(endpoint.ref, ':', 2)::uuid END
+        WHERE answer.id = CASE WHEN pg_input_is_valid(split_part(${outer(dataExceptionRecord.note)}, 'Decision ', 2), 'uuid')
+          THEN split_part(${outer(dataExceptionRecord.note)}, 'Decision ', 2)::uuid END
+          AND answer.kind = ${"distinct"} AND answer.channel = ${"identity"}
+        UNION
+        SELECT endpoints.side, e.id, e."mergedIntoId"
+        FROM endpoints JOIN "Entity" e ON e.id = endpoints.merged_into AND e.kind = ${productEntity}
+      )
+      SELECT FROM endpoints owner
+      JOIN endpoints other ON other.side <> owner.side AND other.merged_into IS NULL
+      JOIN "Product" peer ON peer.id = other.id AND ${notDeleted("peer")}
+      JOIN LATERAL (${currentPairDecisionSql("product", entityId, sql`peer.id`)}) latest ON true
+      WHERE owner.id = ${entityId} AND owner.merged_into IS NULL AND peer.id <> owner.id
+        AND latest.kind = ${"distinct"}
+        AND latest.id = split_part(${outer(dataExceptionRecord.note)}, 'Decision ', 2)
         AND NOT EXISTS (SELECT FROM "AuditLog" change
           WHERE change."entityId" IN (${entityId}, peer.id) AND change."createdAt" > ${updatedAt}
             AND ${changedAuditFields(textArrayParam(["name", "brandId", "model", "externalIds"]))})
@@ -344,12 +378,6 @@ export const scoreSql = (
   t: ScoredTable = storedEntryFor(entity).table,
 ): SQL => group(storedScoreSql(entity, t));
 
-/** 0 for a record with an unresolved defect, else 1. */
-export const defectRankSql = (
-  entity: ScoredEntity,
-  t: ScoredTable = storedEntryFor(entity).table,
-): SQL => group(storedDefectRankSql(entity, t));
-
 /** `qualityScoreBand` in SQL, one snapshot read per row; null unscored. */
 export const scoreBandSql = (
   entity: ScoredEntity,
@@ -425,21 +453,12 @@ export const relatedGapCondition = (
   )`);
 };
 
-/** Own checks first, then each related entity's, matching the filter options. */
-export const filterableChecks = (
-  entity: ScoredEntity,
-): readonly DataCheck[] => [
-  ...checksOf(entity),
-  ...relatedDataQualityEntities[entity].flatMap((related) => checksOf(related)),
-];
-
 const oneOrManyList = <T extends z.ZodType<string>>(schema: T) =>
   z
     .union([schema, z.array(schema)])
     .optional()
     .transform((value) => (value === undefined ? [] : [value].flat()));
 
-/** Only the two keys this module owns; every other filter passes through. */
 // `dataQualityExclude` / `dataGapsExclude` are the filters' generated
 // Exclude keys (named for their column ids).
 const dataQualityFilterValues = z

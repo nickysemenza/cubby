@@ -12,7 +12,6 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { sourceTransactionRecord as searchTablesourceTransactionRecord } from "~/server/db/schema";
 import { sourceTransactionRecord } from "~/server/db/schema";
 import { storedKeywords } from "~/server/generic/search/repo/search-read-port";
 import type {
@@ -75,7 +74,7 @@ export const sourceTransactionRecordSearch = {
       SELECT 'sourceTransactionRecord', r.id::text, r.shortcode,
         COALESCE(NULLIF(r."rawDescription", ''), r.merchant, r."accountDescriptor"), r."accountDescriptor",
         r.source, ARRAY[r."externalId"]::text[], ${storedKeywords("sourceTransactionRecord", "r")} || ARRAY[r.notes]::text[]
-      FROM ${sourceObservationFacts} r WHERE ${notDeleted(alias(searchTablesourceTransactionRecord, "r"))} AND 'sourceTransactionRecord' IN (${types}) AND ${requested?.match({ entity: "sourceTransactionRecord", id: sql`r.id` }) ?? sql`TRUE`} AND ${bounded(sql`r."createdAt"`)}`,
+      FROM ${sourceObservationFacts} r WHERE ${notDeleted(alias(sourceTransactionRecord, "r"))} AND 'sourceTransactionRecord' IN (${types}) AND ${requested?.match({ entity: "sourceTransactionRecord", id: sql`r.id` }) ?? sql`TRUE`} AND ${bounded(sql`r."createdAt"`)}`,
   embedding: loadEmbeddingText,
   // Observation facts add only joins that cannot drop a record (`eventId` is a
   // required reference), so soft deletion alone decides existence.

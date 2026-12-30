@@ -19,6 +19,7 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import { mock } from "~/lib/test/mock-schema";
 import { Button } from "~/ui/primitives/button";
 
+import { applyListSearchPatch } from "./catalog-preview-search.fixtures";
 import { productListSlots } from "./product-catalog-slot";
 
 installFeatures();
@@ -163,12 +164,7 @@ function VersionsPage({ initial }: { readonly initial: ListSearch }) {
           <Slot
             search={search}
             navigate={(patch) =>
-              setSearch((current) => {
-                const next: ListSearch = { ...current, ...patch };
-                for (const [key, value] of Object.entries(next))
-                  if (value === undefined) delete next[key];
-                return next;
-              })
+              setSearch((current) => applyListSearchPatch(current, patch))
             }
           />
         </Page>

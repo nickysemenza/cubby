@@ -12,6 +12,7 @@ import {
 } from "@cubby/schemas/entities/recipe";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { ingredientWithFoodLeanOut } from "@cubby/schemas/ingredient";
+import { mcpUsdaFoodListItemOut } from "@cubby/schemas/mcp";
 import { rawProductOutput } from "@cubby/schemas/product-raw-read";
 import {
   recipeTopLevel,
@@ -260,5 +261,23 @@ describe("USDA linked Product compact references", () => {
     const references = [{ id: product.id, name: product.name }];
     expect(slimUsdaFood(food).linkedProducts).toEqual(references);
     expect(slimUsdaFoodListItem(food).linkedProducts).toEqual(references);
+  });
+
+  it("accepts upstream USDA branded food barcodes whose check digit is malformed", () => {
+    const parsed = mcpUsdaFoodListItemOut.parse({
+      fdc_id: 999999,
+      description: "SYNTHETIC GARAM MASALA",
+      data_type: "branded_food",
+      brand_owner: "Synthetic Spices",
+      brand_name: "Synthetic",
+      gtin_upc: "001234567890", // intentionally invalid GS1 check digit
+      ndb_number: null,
+      ingredients: "SPICES",
+      serving: null,
+      nutrientsPer100: { "208": 350 },
+      portionInfoRaw: [],
+      linkedProducts: [],
+    });
+    expect(parsed.gtin_upc).toBe("001234567890");
   });
 });

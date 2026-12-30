@@ -65,7 +65,8 @@ export function ChoiceControl({
   );
   // The picker shows a name; an answer made from a suggestion carries only the code.
   const [picked, setPicked] = useState<ComboboxItem | null>(null);
-  const pickEntity = option?.pick?.entity;
+  const pick = option?.pick;
+  const pickEntity = pick?.entity;
   const picker = useMemo(
     () =>
       pickEntity !== undefined && isReferencePickerEntity(pickEntity)
@@ -76,9 +77,13 @@ export function ChoiceControl({
         : null,
     [pickEntity],
   );
+  const answerFor = (optionId: string): ChoiceAnswer => ({
+    ...(answer?.optionId === optionId ? answer : {}),
+    optionId,
+  });
   const choosePick = (item: ComboboxItem | null, optionId: string) => {
     setPicked(item);
-    onAnswer(item ? { optionId, pickId: item.id } : undefined);
+    onAnswer({ ...answerFor(optionId), pickId: item?.id });
   };
   return (
     <Stack gap="sm">
@@ -121,7 +126,8 @@ export function ChoiceControl({
             if (!next) return onAnswer(undefined);
             // A pick or reason already given survives while the new option still asks for it.
             const kept: ChoiceAnswer = { optionId: next.id };
-            if (next.pick && answer?.pickId) kept.pickId = answer.pickId;
+            if (next.pick && next.pick.entity === pickEntity && answer?.pickId)
+              kept.pickId = answer.pickId;
             if (next.text && answer?.text) kept.text = answer.text;
             if (next.distinctFrom && answer?.distinctFrom)
               kept.distinctFrom = distinctFromForOption(
@@ -132,16 +138,18 @@ export function ChoiceControl({
           }}
         />
       </div>
-      {option?.pick && picker ? (
+      {option && pick && picker ? (
         <picker.Search>
           {({ items, onSearchChange, onOpenChange, isLoading, ...paging }) => (
             <Picker
               entity={picker.entity}
-              label={option.pick?.label ?? choice.label}
+              label={pick.label}
               items={items}
               value={
                 answer?.pickId
-                  ? (picked ?? { id: answer.pickId, name: answer.pickId })
+                  ? picked?.id === answer.pickId
+                    ? picked
+                    : { id: answer.pickId, name: answer.pickId }
                   : null
               }
               setValue={(item) => choosePick(item, option.id)}
@@ -153,6 +161,11 @@ export function ChoiceControl({
             />
           )}
         </picker.Search>
+      ) : pick ? (
+        <StatusText tone="destructive">
+          No picker is available for {pick.entity}. Choose a different option if
+          available.
+        </StatusText>
       ) : null}
       {option?.hint ? <StatusText>{option.hint}</StatusText> : null}
       {option?.text ? (
@@ -163,7 +176,7 @@ export function ChoiceControl({
             value={answer?.text ?? ""}
             disabled={disabled}
             onChange={(event) =>
-              onAnswer({ optionId: option.id, text: event.target.value })
+              onAnswer({ ...answerFor(option.id), text: event.target.value })
             }
           />
         </label>
@@ -175,7 +188,7 @@ export function ChoiceControl({
         };
         const setSource = (next: typeof source) =>
           onAnswer({
-            optionId: option.id,
+            ...answerFor(option.id),
             distinctFrom: distinctFromForOption(option, {
               ...answer?.distinctFrom,
               [record.id]: next,

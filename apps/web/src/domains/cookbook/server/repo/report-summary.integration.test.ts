@@ -1,3 +1,4 @@
+import { cookbookRunReportSchema } from "@cubby/schemas/cookbook";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -8,6 +9,7 @@ import { mealRecipe } from "~/server/db/schema";
 import { makeCookbookExtraction } from "~/server/testing/repo.fixtures";
 
 import { prepareCookbookReprocessing } from "./cookbook";
+import { cookbookExtractionReport } from "./report-cookbook";
 import { cookbookRecentRecipesSummary } from "./report-summary";
 
 const sourceRecipe = (id: string, name: string) => ({
@@ -24,6 +26,35 @@ const sourceRecipe = (id: string, name: string) => ({
 
 describe("a cookbook's recently cooked recipes", () => {
   const ctx = withTestDb();
+
+  it("distinguishes unknown historical pricing coverage from confirmed unpriced calls", async () => {
+    const book = await insertFieldsFixture(ctx.db, "cookbook", {
+      name: "Synthetic cookbook with historical report",
+      rawJson: makeCookbookExtraction(),
+      sourceLabel: "synthetic.epub",
+      report: cookbookRunReportSchema.parse({
+        run_id: "synthetic",
+        started_at: "2026-01-01T00:00:00Z",
+        finished_at: "2026-01-01T00:00:01Z",
+        wall_ms: 1_000,
+        incomplete: false,
+        cancelled: false,
+        total_cost_usd: 0,
+        cost_complete: false,
+        calls: [{ model: "synthetic", cost_usd: 0 }],
+        crosscheck: { nav_titles: 0, matched: 0, missing: [], phantom: [] },
+      }),
+    });
+    const blocks = await cookbookExtractionReport(ctx.db, book.id);
+    expect(blocks).toContainEqual({
+      kind: "note",
+      text: "The stored report does not establish complete charged pricing coverage.",
+    });
+    const stats = blocks.find((block) => block.kind === "stats");
+    expect(
+      stats?.figures.find((figure) => figure.label === "Charged cost"),
+    ).toMatchObject({ text: expect.stringContaining("coverage unknown") });
+  });
 
   it("holds ambiguous stored recipes outside the reprocess and extra lists", async () => {
     const book = await insertFieldsFixture(ctx.db, "cookbook", {

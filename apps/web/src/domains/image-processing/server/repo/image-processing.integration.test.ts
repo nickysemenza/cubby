@@ -1,4 +1,8 @@
-import { type ImageJobId, parseEntityId } from "@cubby/schemas/identifiers";
+import {
+  type ImageId,
+  type ImageJobId,
+  parseEntityId,
+} from "@cubby/schemas/identifiers";
 import {
   IMAGE_DESCRIPTION_PROMPT_REVISION,
   IMAGE_CLOUD_DESCRIPTION_PROMPT_REVISION,
@@ -11,7 +15,6 @@ import { eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { imageExecutionReceipts } from "~/domains/image-processing/server/repo/execution-receipts";
 import {
   imageDescriptionInputFingerprint,
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
@@ -19,6 +22,8 @@ import {
   IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 } from "~/domains/image-processing/server/repo/processor-policy";
 import {
+  imageExecutionReceipts,
+  seedSubjectLiftWithDerivative,
   readImageExecutions,
   releaseImageFixture,
   updateImageExecution,
@@ -64,7 +69,6 @@ import { dispatchImageProcessingWakeup } from "../service/dispatch";
 import {
   claimImageProcessingJob,
   completeImageProcessingJob,
-  createTransparentDerivativeAndJob,
   loadImageRepresentations,
   getImageProcessingReadProjection,
   saveImageDescriptionAnalysis,
@@ -73,12 +77,16 @@ import {
   retryImageProcessingNow,
 } from "./image-processing";
 import { loadImageProcessingIssues } from "./image-processing-issues";
-import { persistImageProcessingSubmission } from "./image-processing-submission";
+import {
+  ensureCurrentImageWork,
+  persistImageProcessingSubmission,
+  scheduleAutomaticSubjectLiftIfEligible,
+} from "./image-processing-submission";
 
 describe("durable image representations", () => {
   const ctx = withTestDb();
   const hash = "a".repeat(64);
-  async function source() {
+  async function uploadedSource() {
     const row = await createUploadedImageRecord(ctx.db, {
       key: `tests/${crypto.randomUUID()}.jpg`,
       filename: "object.jpg",
@@ -89,12 +97,31 @@ describe("durable image representations", () => {
       .update(image)
       .set({ sha256: hash })
       .where(eq(image.id, row.id));
-    const scheduled = await createTransparentDerivativeAndJob(ctx.db, {
+    return row;
+  }
+
+  const scheduleLift = (imageId: ImageId, sourceContentHash: string) =>
+    createImageProcessingJob(ctx.db, {
+      imageId,
+      kind: "subject_lift",
+      sourceContentHash,
+      processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
+    });
+
+  async function source() {
+    const row = await uploadedSource();
+    const jobId = await scheduleLift(parseEntityId("image", row.id), hash);
+    if (!jobId) throw new Error("Expected persisted job");
+    return { ...row, jobId };
+  }
+
+  async function sourceWithDerivative() {
+    const row = await uploadedSource();
+    const scheduled = await seedSubjectLiftWithDerivative(ctx.db, {
       imageId: parseEntityId("image", row.id),
       sourceContentHash: hash,
       key: `pending/${crypto.randomUUID()}.png`,
     });
-    if (!scheduled) throw new Error("Expected persisted job");
     return { ...row, ...scheduled };
   }
 
@@ -113,14 +140,20 @@ describe("durable image representations", () => {
         createImageProcessingJob(ctx.db, identity),
       ),
     );
-    expect(new Set(ids).size).toBe(1);
     const rows = await getDb(ctx.db)
-      .select({ shortcode: imageProcessingJob.shortcode })
+      .select({
+        id: imageProcessingJob.id,
+        kind: imageProcessingJob.kind,
+        shortcode: imageProcessingJob.shortcode,
+      })
       .from(imageProcessingJob)
       .where(eq(imageProcessingJob.imageId, identity.imageId));
-    const descriptions = rows.filter((job) => job.shortcode.startsWith("IPR-"));
-    expect(descriptions.length).toBe(2); // the subject lift from source() and this description
-    expect(new Set(descriptions.map((job) => job.shortcode)).size).toBe(2);
+    const descriptions = rows.filter((job) => job.kind === "describe_image");
+    expect(descriptions).toHaveLength(1);
+    expect(ids).toEqual(Array.from({ length: 4 }, () => descriptions[0]!.id));
+    expect(rows).toHaveLength(2);
+    expect(rows.every((job) => job.shortcode.startsWith("IPR-"))).toBe(true);
+    expect(new Set(rows.map((job) => job.shortcode)).size).toBe(2);
   });
 
   // Retiring a source must settle its old intent without producing a remote
@@ -138,8 +171,6 @@ describe("durable image representations", () => {
       .update(image)
       .set({ sha256: "b".repeat(64) })
       .where(eq(image.id, row.id));
-    const execution = async (jobId: ImageJobId) =>
-      (await readImageExecutions(ctx.db, jobId))[0]!;
     const payload = async (jobId: ImageJobId) =>
       (
         await getDb(ctx.db)
@@ -149,8 +180,10 @@ describe("durable image representations", () => {
       )[0]!;
     // Cloud work is settled by the claim of its drain.
     await dispatchImageProcessingWakeup(ctx.db, cloudJobId);
-    expect((await payload(cloudJobId)).state).toBe("skipped");
-    expect((await execution(cloudJobId)).state).toBe("completed");
+    expect(await payload(cloudJobId)).toMatchObject({
+      state: "skipped",
+      leaseUntil: null,
+    });
     // Parked device work no device would claim is settled by the watchdog.
     expect(await retireObsoleteImageProcessingJobs(ctx.db, { limit: 10 })).toBe(
       1,
@@ -158,8 +191,8 @@ describe("durable image representations", () => {
     expect(await payload(row.jobId)).toMatchObject({
       state: "skipped",
       attemptId: null,
+      leaseUntil: null,
     });
-    expect((await execution(row.jobId)).state).toBe("completed");
   });
 
   it("defers a cloud description using funding holds without loading dashboard status", async () => {
@@ -333,126 +366,123 @@ describe("durable image representations", () => {
     }
   });
 
-  it.each(["released", "stopped"])(
-    "rotates %s attempt output keys and rejects stale completion without orphaning the current result",
-    async (_transition) => {
-      const row = await source();
-      const first = await claimImageProcessingJob(ctx.db, {
+  it("rotates released attempt output keys and rejects stale completion without orphaning the current result", async () => {
+    const row = await source();
+    const first = await claimImageProcessingJob(ctx.db, {
+      jobId: row.jobId,
+      kinds: ["subject_lift"],
+      leaseMs: 60000,
+    });
+    if (!first) throw new Error("Expected first lease");
+    expect(
+      await claimImageProcessingJob(ctx.db, {
         jobId: row.jobId,
         kinds: ["subject_lift"],
         leaseMs: 60000,
-      });
-      if (!first) throw new Error("Expected first lease");
-      expect(
-        await claimImageProcessingJob(ctx.db, {
-          jobId: row.jobId,
-          kinds: ["subject_lift"],
-          leaseMs: 60000,
-        }),
-      ).toBeNull();
-      await releaseImageFixture(ctx.db, row.jobId);
-      expect(
-        (
-          await getDb(ctx.db)
-            .select()
-            .from(imageProcessingJob)
-            .where(eq(imageProcessingJob.id, row.jobId))
-        )[0],
-      ).toMatchObject({ state: "pending", attemptId: first.attemptId });
-      const second = await claimImageProcessingJob(ctx.db, {
+      }),
+    ).toBeNull();
+    await releaseImageFixture(ctx.db, row.jobId);
+    expect(
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(imageProcessingJob)
+          .where(eq(imageProcessingJob.id, row.jobId))
+      )[0],
+    ).toMatchObject({ state: "pending", attemptId: first.attemptId });
+    const second = await claimImageProcessingJob(ctx.db, {
+      jobId: row.jobId,
+      kinds: ["subject_lift"],
+      leaseMs: 60000,
+    });
+    if (!second) throw new Error("Expected second lease");
+    expect(second.attemptId).not.toBe(first.attemptId);
+    expect(second.derivativeKey).not.toBe(first.derivativeKey);
+    const stale = await completeImageProcessingJob(ctx.db, {
+      result: {
         jobId: row.jobId,
-        kinds: ["subject_lift"],
-        leaseMs: 60000,
-      });
-      if (!second) throw new Error("Expected second lease");
-      expect(second.attemptId).not.toBe(first.attemptId);
-      expect(second.derivativeKey).not.toBe(first.derivativeKey);
-      const stale = await completeImageProcessingJob(ctx.db, {
-        result: {
-          jobId: row.jobId,
-          attemptId: first.attemptId,
-          completedAt: new Date().toISOString(),
-          outcome: {
-            kind: "subject_lift",
-            status: "skipped",
-            reason: "no_subject",
-          },
-        },
-      });
-      expect(stale).toEqual({ adopted: false, orphanKey: null });
-      const result = {
-        jobId: second.id,
-        attemptId: second.attemptId,
+        attemptId: first.attemptId,
         completedAt: new Date().toISOString(),
         outcome: {
-          kind: "subject_lift" as const,
-          status: "completed" as const,
-          sha256: "b".repeat(64),
-          width: 10,
-          height: 10,
-          contentType: "image/png" as const,
+          kind: "subject_lift",
+          status: "skipped",
+          reason: "no_subject",
         },
-      };
-      expect(
-        (
-          await completeImageProcessingJob(ctx.db, {
-            result,
-            verifiedDerivative: result.outcome,
-          })
-        ).adopted,
-      ).toBe(true);
-      expect(
+      },
+    });
+    expect(stale).toEqual({ adopted: false, orphanKey: null });
+    const result = {
+      jobId: second.id,
+      attemptId: second.attemptId,
+      completedAt: new Date().toISOString(),
+      outcome: {
+        kind: "subject_lift" as const,
+        status: "completed" as const,
+        sha256: "b".repeat(64),
+        width: 10,
+        height: 10,
+        contentType: "image/png" as const,
+      },
+    };
+    expect(
+      (
         await completeImageProcessingJob(ctx.db, {
           result,
           verifiedDerivative: result.outcome,
-        }),
-      ).toEqual({ adopted: false, orphanKey: null });
-      const representations = (
-        await loadImageRepresentations(ctx.db, [row.shortcode])
-      ).get(row.shortcode);
-      expect(representations?.preferredKind).toBe("transparent");
-      expect(representations?.transparent).toContain(second.derivativeKey);
-      const originalUrl = representations!.original;
-      const date = new Date();
-      const projected = await hydrateImageReadProjection(ctx.db, {
-        updatedAt: date,
-        related: [
-          {
-            image: {
-              id: row.shortcode,
-              url: originalUrl,
-              representations: {
-                original: originalUrl,
-                transparent: null,
-                preferred: originalUrl,
-                preferredKind: "original" as const,
-              },
+        })
+      ).adopted,
+    ).toBe(true);
+    expect(
+      await completeImageProcessingJob(ctx.db, {
+        result,
+        verifiedDerivative: result.outcome,
+      }),
+    ).toEqual({ adopted: false, orphanKey: null });
+    const representations = (
+      await loadImageRepresentations(ctx.db, [row.shortcode])
+    ).get(row.shortcode);
+    expect(representations?.preferredKind).toBe("transparent");
+    expect(representations?.transparent).toContain(second.derivativeKey);
+    const originalUrl = representations!.original;
+    const date = new Date();
+    const projected = await hydrateImageReadProjection(ctx.db, {
+      updatedAt: date,
+      related: [
+        {
+          image: {
+            id: row.shortcode,
+            url: originalUrl,
+            representations: {
+              original: originalUrl,
+              transparent: null,
+              preferred: originalUrl,
+              preferredKind: "original" as const,
             },
           },
-        ],
-      });
-      expect(projected.updatedAt).toBe(date);
-      expect(projected.related[0]?.image.url).toBe(originalUrl);
-      expect(projected.related[0]?.image.representations?.preferred).toBe(
-        representations?.transparent,
-      );
+        },
+      ],
+    });
+    expect(projected.updatedAt).toBe(date);
+    expect(projected.related[0]?.image.url).toBe(originalUrl);
+    expect(projected.related[0]?.image.representations?.preferred).toBe(
+      representations?.transparent,
+    );
 
-      await getDb(ctx.db)
-        .update(image)
-        .set({ useOriginal: true })
-        .where(eq(image.id, row.id));
-      expect(
-        (await loadImageRepresentations(ctx.db, [row.shortcode])).get(
-          row.shortcode,
-        )?.preferredKind,
-      ).toBe("original");
-      const orphanRows = await getDb(ctx.db)
-        .select()
-        .from(imageProcessingOrphan)
-        .where(eq(imageProcessingOrphan.key, second.derivativeKey!));
-      expect(orphanRows).toHaveLength(0);
-    },
-  );
+    await getDb(ctx.db)
+      .update(image)
+      .set({ useOriginal: true })
+      .where(eq(image.id, row.id));
+    expect(
+      (await loadImageRepresentations(ctx.db, [row.shortcode])).get(
+        row.shortcode,
+      )?.preferredKind,
+    ).toBe("original");
+    const orphanRows = await getDb(ctx.db)
+      .select()
+      .from(imageProcessingOrphan)
+      .where(eq(imageProcessingOrphan.key, second.derivativeKey!));
+    expect(orphanRows).toHaveLength(0);
+  });
 
   it("claims device work even with legacy disabled and paused settings", async () => {
     const row = await source();
@@ -478,7 +508,7 @@ describe("durable image representations", () => {
   });
 
   it("retains a successful earlier cutout when the new policy job fails", async () => {
-    const row = await source();
+    const row = await sourceWithDerivative();
     await getDb(ctx.db)
       .update(imageDerivative)
       .set({
@@ -511,7 +541,7 @@ describe("durable image representations", () => {
   });
 
   it("lifts an earlier revision's image again only when asked, keeping its cutout until then", async () => {
-    const row = await source();
+    const row = await sourceWithDerivative();
     await getDb(ctx.db)
       .update(imageDerivative)
       .set({
@@ -551,10 +581,6 @@ describe("durable image representations", () => {
     expect(await schedule(true)).toEqual(rerun);
     expect(await displayed()).toContain("synthetic/earlier-cutout.png");
 
-    const [original] = await getDb(ctx.db)
-      .select({ sha256: image.sha256 })
-      .from(image)
-      .where(eq(image.id, parseEntityId("image", row.id)));
     await getDb(ctx.db)
       .insert(imageDerivative)
       .values({
@@ -562,7 +588,7 @@ describe("durable image representations", () => {
         purpose: "transparent",
         status: "ready",
         key: "synthetic/current-cutout.png",
-        sourceContentHash: original!.sha256!,
+        sourceContentHash: hash,
         processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
         sha256: "f".repeat(64),
         width: 10,
@@ -631,7 +657,7 @@ describe("durable image representations", () => {
   });
 
   it("keeps immutable analysis history and confirmed corrections while refreshing image search", async () => {
-    const row = await source();
+    const row = await sourceWithDerivative();
     const imageId = parseEntityId("image", row.id);
     const provider = providerFor(IMAGE_DESCRIPTION_FEATURE.model);
     const inputFingerprint = imageDescriptionInputFingerprint({
@@ -986,8 +1012,8 @@ describe("durable image representations", () => {
     expect(analyses[0]?.result).toEqual(result.outcome.description);
   });
 
-  // Negative cutout evidence is final for these inputs; explicit retry and changed inputs
-  // create new work without weakening real processing failures or discarding prior attempts.
+  // Negative cutout evidence remains current until the input changes.
+  // Processing failures can still be retried.
   it.each(["no_subject", "not_suitable"] as const)(
     "retains %s as accepted evidence and keeps real failures retryable",
     async (reason) => {
@@ -1031,15 +1057,9 @@ describe("durable image representations", () => {
         .from(imageExecutionReceipts)
         .where(eq(imageExecutionReceipts.id, lease.attemptId));
       expect(attempt).toMatchObject({ state: "skipped", error: reason });
-      expect(
-        (
-          await createTransparentDerivativeAndJob(ctx.db, {
-            imageId: parseEntityId("image", row.id),
-            sourceContentHash: hash,
-            key: "tests/unchanged-source.png",
-          })
-        )?.jobId,
-      ).toBe(row.jobId);
+      expect(await scheduleLift(parseEntityId("image", row.id), hash)).toBe(
+        row.jobId,
+      );
       expect(
         await claimImageProcessingJob(ctx.db, {
           jobId: row.jobId,
@@ -1065,12 +1085,11 @@ describe("durable image representations", () => {
         .update(image)
         .set({ sha256: replacementHash })
         .where(eq(image.id, row.id));
-      const changed = await createTransparentDerivativeAndJob(ctx.db, {
-        imageId: parseEntityId("image", row.id),
-        sourceContentHash: replacementHash,
-        key: "tests/replaced-source.png",
-      });
-      expect(changed?.jobId).not.toBe(row.jobId);
+      const changed = await scheduleLift(
+        parseEntityId("image", row.id),
+        replacementHash,
+      );
+      expect(changed).not.toBe(row.jobId);
       expect(changed).not.toBeNull();
       const revised = await createImageProcessingJob(ctx.db, {
         imageId: parseEntityId("image", row.id),
@@ -1079,14 +1098,15 @@ describe("durable image representations", () => {
         processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION + 1,
       });
       expect(revised).not.toBeNull();
-      expect(revised).toBe(changed?.jobId);
+      expect(revised).toBe(changed);
       const failed = await source();
       const failedLease = await claimImageProcessingJob(ctx.db, {
         jobId: failed.jobId,
         kinds: ["subject_lift"],
         leaseMs: 60000,
       });
-      if (!failedLease?.derivativeKey) throw new Error("Expected output lease");
+      if (!failedLease?.derivativeKey || !failedLease.derivativeId)
+        throw new Error("Expected output lease");
       await completeImageProcessingJob(ctx.db, {
         orphanOutputKey: failedLease.derivativeKey,
         result: {
@@ -1147,7 +1167,7 @@ describe("durable image representations", () => {
             height: 1,
             sha256: hash,
           })
-          .where(eq(imageDerivative.id, failed.derivativeId)),
+          .where(eq(imageDerivative.id, failedLease.derivativeId)),
       ).rejects.toThrow(/check constraint|Failed query/);
     },
   );
@@ -1219,8 +1239,6 @@ describe("durable image representations", () => {
       purpose: "item",
     });
 
-    const { ensureCurrentImageWork } =
-      await import("./image-processing-submission");
     for (const img of [gardenEntryImg, screenshotImg, labelImg]) {
       const ids = await ensureCurrentImageWork(
         ctx.db,
@@ -1242,6 +1260,39 @@ describe("durable image representations", () => {
       { automatic: true },
     );
     expect(eligibleIds).toHaveLength(1);
+
+    // Attaching a batch must reuse the existing eligible job, create the
+    // other eligible job once, and leave labels and screenshots untouched.
+    const anotherEligible = await makeUploaded({ source: "own" });
+    await insertEntityAttachments(ctx.db, {
+      entityId: screenshotProduct.entityId,
+      imageId: anotherEligible.id,
+      purpose: "item",
+    });
+    const automaticBatch = [
+      eligibleImg.id,
+      anotherEligible.id,
+      labelImg.id,
+      screenshotImg.id,
+    ];
+    const batchIds = await scheduleAutomaticSubjectLiftIfEligible(
+      ctx.db,
+      automaticBatch,
+    );
+    expect(batchIds).toHaveLength(2);
+    expect(batchIds).toContain(eligibleIds[0]);
+    const replayed = await scheduleAutomaticSubjectLiftIfEligible(
+      ctx.db,
+      automaticBatch,
+    );
+    expect([...replayed].sort()).toEqual([...batchIds].sort());
+    const batchJobs = await getDb(ctx.db)
+      .select({ imageId: imageProcessingJob.imageId })
+      .from(imageProcessingJob)
+      .where(inArray(imageProcessingJob.id, batchIds));
+    expect(batchJobs.map((job) => job.imageId).sort()).toEqual(
+      [eligibleImg.id, anotherEligible.id].sort(),
+    );
 
     const lease = await claimImageProcessingJob(ctx.db, {
       jobId: eligibleIds[0]!,
@@ -1329,6 +1380,7 @@ describe("durable image representations", () => {
         imageStatus: [row.shortcode],
       });
 
+      const beforeDescribe = messages.length;
       const describeDone = await completeImageProcessingJob(ctx.db, {
         result: {
           jobId: describeJobId,
@@ -1364,7 +1416,7 @@ describe("durable image representations", () => {
         },
       });
       expect(describeDone.adopted).toBe(true);
-      expect(messages.at(-1)).toEqual({
+      expect(messages.slice(beforeDescribe).at(-1)).toEqual({
         imageJob: [describeJobRow?.shortcode],
         imageStatus: [row.shortcode],
       });
@@ -1381,8 +1433,9 @@ describe("durable image representations", () => {
         imageStatus: [row.shortcode],
       });
 
+      const beforeRelease = messages.length;
       await releaseImageFixture(ctx.db, row.jobId);
-      expect(messages.at(-1)).toEqual({
+      expect(messages.slice(beforeRelease).at(-1)).toEqual({
         imageJob: [liftJobRow?.shortcode],
         imageStatus: [row.shortcode],
       });
@@ -1434,6 +1487,7 @@ describe("durable image representations", () => {
         leaseMs: 60_000,
       });
       if (!skippedLease) throw new Error("Expected skipped lease");
+      const beforeSkip = messages.length;
       const skipDone = await completeImageProcessingJob(ctx.db, {
         result: {
           jobId: skippedRow.jobId,
@@ -1447,7 +1501,7 @@ describe("durable image representations", () => {
         },
       });
       expect(skipDone.adopted).toBe(true);
-      expect(messages.at(-1)).toEqual({
+      expect(messages.slice(beforeSkip).at(-1)).toEqual({
         imageJob: [skippedJobRow?.shortcode],
         imageStatus: [skippedRow.shortcode],
       });

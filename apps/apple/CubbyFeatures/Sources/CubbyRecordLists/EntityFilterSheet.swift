@@ -181,17 +181,20 @@ struct EntityFilterDraft: Hashable {
             let labels = Dictionary(
                 options(for: filter, in: descriptor).map { ($0.value, $0.label) },
                 uniquingKeysWith: { first, _ in first })
-            var values = draft.values(filter).map {
+            let values = draft.values(filter).map {
                 labels[$0] ?? displayName(forFilterValue: $0, in: filter, recordName: recordName)
             }
+            var alternatives: [String] = []
+            if !values.isEmpty {
+                alternatives.append(values.joined(separator: draft.matchesAll(filter) ? " and " : " or "))
+            }
             switch draft.presence(filter) {
-            case anyValue: values.append("Any value")
-            case noValue: values.append("No value")
+            case anyValue: alternatives.append("Any value")
+            case noValue: alternatives.append("No value")
             default: break
             }
-            if !values.isEmpty {
-                parts.append(
-                    "\(label) is \(values.joined(separator: draft.matchesAll(filter) ? " and " : " or "))")
+            if !alternatives.isEmpty {
+                parts.append("\(label) is \(alternatives.joined(separator: " or "))")
             }
             if !draft.includesSubtree(filter) {
                 let target = filter.targetEntity.map { EntityCatalog[$0].plural.lowercased() } ?? "records"
@@ -385,6 +388,8 @@ package extension RecordSelectionResolver {
 final class EntityFilterCounts {
     struct Total: Hashable {
         let filters: EntityFilterState
+        let query: String?
+        let revision: Int
         let known: Int
         /// Records whose membership still waits on a derived result.
         let unresolved: Int
@@ -429,9 +434,11 @@ final class EntityFilterCounts {
         descriptor.key.nativeReadKind == .kernel && descriptor.key.httpActions.contains(.list)
     }
 
-    /// The total for exactly `filters`; nil while it is still being counted.
-    func total(for filters: EntityFilterState) -> Total? {
-        total.flatMap { $0.filters == filters ? $0 : nil }
+    /// The total for the current criteria; nil while a new scope is being counted.
+    func total(for filters: EntityFilterState, query: String?, revision: Int) -> Total? {
+        guard let total, total.filters == filters, total.query == query, total.revision == revision
+        else { return nil }
+        return total
     }
 
     /// How many records hold `value` under the other filters. Nil when the server did not count
@@ -440,7 +447,6 @@ final class EntityFilterCounts {
         scope.flatMap { choices[$0]?[value] }
     }
 
-    /// Runs inside `.task(id:)`, which cancels a superseded count; a cancelled load changes nothing.
     private static func scoped(_ filters: EntityFilterState, descriptor: EntityDescriptor, query: String?)
         -> EntityFilterState
     {
@@ -450,8 +456,11 @@ final class EntityFilterCounts {
         return result
     }
 
+    /// Starts a count for the current scope. The sheet's `.task(id:)` cancels superseded loads,
+    /// so results and errors are applied only after checking cancellation.
     func load(
-        _ filters: EntityFilterState, of descriptor: EntityDescriptor, query: String?, client: CubbyClient
+        _ filters: EntityFilterState, of descriptor: EntityDescriptor, query: String?, revision: Int,
+        client: CubbyClient
     ) async {
         guard Self.supports(descriptor) else { return }
         isLoading = true
@@ -471,7 +480,9 @@ final class EntityFilterCounts {
                 return
             }
             recoveries = []
-            total = Total(filters: filters, known: known, unresolved: meta.unresolvedCount ?? 0)
+            total = Total(
+                filters: filters, query: query, revision: revision, known: known,
+                unresolved: meta.unresolvedCount ?? 0)
             if known == 0 {
                 let found = try await Self.recoveries(
                     from: filters, of: descriptor, query: query, client: client)
@@ -482,6 +493,8 @@ final class EntityFilterCounts {
         } catch {
             guard !Task.isCancelled else { return }
             Diagnostics.report(error, context: "list.filterCount")
+            total = nil
+            recoveries = []
             failure = error.userMessage
             isLoading = false
         }
@@ -621,8 +634,8 @@ struct EntityFilterSheet: View {
         self.initial = filters
         // Presented via `.sheet(isPresented:)` at a fixed call site (`EntityListView`) —
         // dismissing tears the subtree down, so re-presenting rebuilds this seed fresh.
-        _draft = State(initialValue: EntityFilterDraft(filters))  // state-init-ok
         let seed = EntityFilterDraft(filters)
+        _draft = State(initialValue: seed)  // state-init-ok
         let active = EntityFilterDraft.sections(of: descriptor).filter { seed.isActive($0) }
         _opened = State(initialValue: Set(active.map(\.columnId)))  // state-init-ok
     }
@@ -662,14 +675,19 @@ struct EntityFilterSheet: View {
             .task(id: draft.state) {
                 await names.resolve(filters: draft.state, of: descriptor, client: appModel.client)
             }
-            .task(id: CountKey(filters: draft.state, attempt: countAttempt)) {
-                await counts.load(draft.state, of: descriptor, query: query, client: appModel.client)
+            .task(
+                id: CountKey(
+                    filters: draft.state, query: query, revision: countRevision, attempt: countAttempt)
+            ) {
+                await counts.load(
+                    draft.state, of: descriptor, query: query, revision: countRevision,
+                    client: appModel.client)
             }
             .task(id: choiceScopes) {
                 await counts.loadChoices(choiceScopes, of: descriptor, query: query, client: appModel.client)
             }
             .onChange(of: counts.total) { _, total in
-                if total?.known == 0 {
+                if total?.known == 0, total?.unresolved == 0 {
                     AccessibilityNotification.Announcement(
                         "No matching \(descriptor.plural.lowercased())"
                     ).post()
@@ -687,6 +705,8 @@ struct EntityFilterSheet: View {
                     Button("Reset") {
                         draft = EntityFilterDraft()
                         opened = []
+                        excluding = []
+                        pendingTokens = [:]
                     }
                     .disabled(draft.state.isEmpty)
                 }
@@ -720,8 +740,12 @@ struct EntityFilterSheet: View {
 
     private struct CountKey: Hashable {
         let filters: EntityFilterState
+        let query: String?
+        let revision: Int
         let attempt: Int
     }
+
+    private var countRevision: Int { appModel.entityRevision(of: [descriptor.key]) }
 
     private var choiceScopes: [EntityFilterCounts.ChoiceScope] {
         EntityFilterDraft.sections(of: descriptor)
@@ -734,7 +758,7 @@ struct EntityFilterSheet: View {
     @ViewBuilder
     private var matches: some View {
         if EntityFilterCounts.supports(descriptor) {
-            let current = counts.total(for: draft.state)
+            let current = counts.total(for: draft.state, query: query, revision: countRevision)
             Section {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     Text(unresolved ? "Known matches" : query == nil ? "Matches" : "Search matches")
@@ -1119,11 +1143,7 @@ struct EntityFilterSheet: View {
     private func rangeControl(_ filter: FilterDescriptor) -> some View {
         let from = rangeBinding(\.from, for: filter)
         let to = rangeBinding(\.to, for: filter)
-        let hasPresence: Bool = {
-            if case .range(_, _, let presence) = filter.wire { return presence != nil }
-            return false
-        }()
-        if hasPresence {
+        if case .range(_, _, .some) = filter.wire {
             ChoiceStrip(
                 "Presence", selection: rangeBinding(\.presence, for: filter),
                 options: [("", "Any"), ("has", "Has"), ("none", "None")], showsTitle: true)

@@ -2,7 +2,6 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { TaskFilters } from "@cubby/schemas/project";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { match } from "ts-pattern";
 
 import { FieldEnumValue } from "~/domains/fields/ui/field-enum-value";
 import { SubtaskProgress } from "~/domains/task/ui/subtask-progress";
@@ -46,22 +45,14 @@ function ChainNodeLink({
     displayImages[
       entityDisplayImageKey({ entityKind: node.type, entityId: node.id })
     ] ?? null;
-  return match(node.type)
-    .with("task", () => (
-      <EntityRefLink
-        displayImage={displayImage}
-        entity="task"
-        data={{ id: node.id, name: node.name }}
-      />
-    ))
-    .with("project", () => (
-      <EntityRefLink
-        displayImage={displayImage}
-        entity="project"
-        data={{ id: node.id, name: node.name }}
-      />
-    ))
-    .exhaustive();
+  return (
+    <EntityRefLink
+      displayImage={displayImage}
+      entity={node.type}
+      id={node.id}
+      name={node.name}
+    />
+  );
 }
 
 /** One blocked reason: a "marked blocked" badge (manual) or a chain of breadcrumb chips. */
@@ -203,19 +194,14 @@ export function NextTasks({ filters }: { filters: TaskFilters }) {
 function NextTasksBody({ data }: { data: ActionableTasksOut }) {
   const imageRefs = useMemo(
     () => [
-      ...data.next.map((task) => ({
-        entityKind: "task" as const,
-        entityId: task.id,
-      })),
-      ...data.later.map((task) => ({
-        entityKind: "task" as const,
-        entityId: task.id,
-      })),
       ...[...data.next, ...data.later].flatMap((task) => {
         const projectId = fieldValueOf(task.fields.projectId);
-        return projectId
-          ? [{ entityKind: "project" as const, entityId: projectId }]
-          : [];
+        return [
+          { entityKind: "task" as const, entityId: task.id },
+          ...(projectId
+            ? [{ entityKind: "project" as const, entityId: projectId }]
+            : []),
+        ];
       }),
       ...data.blocked.flatMap((blocked) => [
         { entityKind: "task" as const, entityId: blocked.task.id },
@@ -298,9 +284,9 @@ function NextTasksBody({ data }: { data: ActionableTasksOut }) {
                   />
                 </Row>
                 <Stack gap="tight" className="pl-6">
-                  {bt.reasons.map((reason, i) => (
+                  {bt.reasons.map((reason) => (
                     <BlockedReasonChips
-                      key={`${reason.kind}-${reason.chain[0]?.id ?? i}`}
+                      key={`${reason.kind}:${reason.chain.map(({ id }) => id).join(":")}`}
                       reason={reason}
                       displayImages={displayImages}
                     />

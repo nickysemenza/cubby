@@ -1,14 +1,10 @@
-import {
-  expectedProblemKeys,
-  problemQuery,
-} from "@cubby/schemas/entity-definitions/problems/problem-registry";
+import { expectedProblemKeys } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import { problemsTypeSliceOut } from "@cubby/schemas/mcp";
 import { referentialLivenessViolationsMcpOut } from "@cubby/schemas/problems";
 import { z } from "zod";
 
 import { integrityProblemsContract } from "~/contracts/entity-integrity.contract";
 import {
-  problemReportWantsCounts,
   problemsContract,
   problemsStreamsContract,
 } from "~/contracts/problems.contract";
@@ -37,7 +33,7 @@ export const problemsHandlers = implementOperationDomain(problemsContract, {
   deleteUnused: (context, input) =>
     deleteUnusedIngredientsWorkflow(context, input),
   report: async (context, input) => {
-    if (problemReportWantsCounts(input) || input.type === undefined)
+    if (input.countsOnly === true || input.type === undefined)
       return readProblemCounts(context);
     const key = z.enum(expectedProblemKeys).safeParse(input.type);
     if (!key.success)
@@ -45,13 +41,11 @@ export const problemsHandlers = implementOperationDomain(problemsContract, {
         error: `Unknown problem type '${input.type}'`,
         availableTypes: expectedProblemKeys,
       };
-    const definition = problemQuery(key.data);
-    if (!definition) throw new Error("Problem query registry is incomplete");
     const slice = await publicProblemSlice(
       context.db,
       await findProblemByType(
         context.db,
-        definition.key,
+        key.data,
         context.upcLookupClient,
         context.usdaClient,
         input,
@@ -105,8 +99,8 @@ export const problemsStreamHandlers = implementSubscriptionDomain(
   problemsStreamsContract,
   {
     reparseStale: (context, _input, signal) =>
-      reparseStaleWorkflow(context, undefined, signal),
+      reparseStaleWorkflow(context, signal),
     pruneAllUnusedAliases: (context, _input, signal) =>
-      pruneAllUnusedAliasesWorkflow(context, undefined, signal),
+      pruneAllUnusedAliasesWorkflow(context, signal),
   },
 );

@@ -17,8 +17,7 @@ it("collapses nested JS files under .js directories only for an exact manifest",
 
   writeFileSync(join(root, "extra.js"), "");
   expect(esmGlobs(root, files)).toEqual(files);
-  rmSync(join(root, "index.js"));
-  expect(esmGlobs(root, files)).toEqual(files);
   rmSync(join(root, "extra.js"));
+  rmSync(join(root, "index.js"));
   expect(esmGlobs(root, files)).toEqual(files);
 });

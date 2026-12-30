@@ -192,12 +192,7 @@ package struct EntityEditorSheet: View {
     private func form(_ model: GenericEntityEditModel) -> some View {
         ScrollViewReader { proxy in
             formContent(model)
-                .onAppear {
-                    if !model.isLoading, let target = initialField ?? resolutionAction?.field {
-                        scrollToField(target, model: model, proxy: proxy)
-                    }
-                }
-                .onChange(of: model.isLoading) { _, loading in
+                .onChange(of: model.isLoading, initial: true) { _, loading in
                     if !loading, let target = initialField ?? resolutionAction?.field {
                         scrollToField(target, model: model, proxy: proxy)
                     }

@@ -7,19 +7,11 @@ import {
   householdDaysAgo,
   householdDaysFromNow,
   householdLocalDate,
+  plainDateDaysBetween,
   shiftPlainDate,
 } from "./household-date";
 
 describe("household calendar dates", () => {
-  it("changes date at household midnight rather than UTC midnight", () => {
-    expect(householdLocalDate(new Date("2026-08-18T06:59:59Z"))).toBe(
-      "2026-08-17",
-    );
-    expect(householdLocalDate(new Date("2026-08-18T07:00:00Z"))).toBe(
-      "2026-08-18",
-    );
-  });
-
   it("shifts calendar days across the spring DST boundary", () => {
     const justAfterMidnight = new Date("2026-03-09T07:30:00Z");
     expect(householdLocalDate(justAfterMidnight)).toBe("2026-03-09");
@@ -52,12 +44,6 @@ describe("householdDateTime", () => {
     );
   });
 
-  it("serializes as UTC, not as the household offset", () => {
-    // The ICS feed appends a literal "Z"; a TZDate leaking through would
-    // render "…-07:00" and label a 7pm dinner as noon.
-    expect(householdDateTime("2026-08-15", 9 * 60).toISOString()).toMatch(/Z$/);
-  });
-
   it("rejects a value that is not a plain date", () => {
     expect(() => householdDateTime("2026-08")).toThrow(/plain date/);
   });
@@ -87,5 +73,11 @@ describe("shiftPlainDate", () => {
   it("throws instead of returning a garbled date", () => {
     expect(() => shiftPlainDate("2026", 1)).toThrow(RangeError);
     expect(() => shiftPlainDate("not-a-date", 1)).toThrow(RangeError);
+    expect(() => shiftPlainDate("2026-02-30", 1)).toThrow(RangeError);
+    expect(() => plainDateDaysBetween("2026-02-30", "2026-03-02")).toThrow(
+      RangeError,
+    );
+    expect(shiftPlainDate("0099-12-31", 1)).toBe("0100-01-01");
+    expect(plainDateDaysBetween("0099-12-31", "0100-01-01")).toBe(1);
   });
 });

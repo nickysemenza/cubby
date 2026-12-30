@@ -354,9 +354,8 @@ const { definition, readSchemas } = defineEntityModel(
           validation: defaultVal(purchaseShortcode.nullable(), null),
         },
         {
-          output: false,
-          // Hosts the purchase-presence header filter: whether the charge is
-          // linked to a purchase, read from the mirror column above.
+          // Live-allocation purchase presence (true for single and split
+          // charges alike, false when all linked Purchases are soft-deleted).
           key: "purchasePresence",
           kind: "boolean",
           label: "Linked",
@@ -365,7 +364,6 @@ const { definition, readSchemas } = defineEntityModel(
             detail: false,
             listHidden: true,
             width: "xs",
-            readPath: "purchaseId",
             format: "presence",
             valueOptions: [
               {
@@ -386,6 +384,12 @@ const { definition, readSchemas } = defineEntityModel(
             kind: "derived",
             sources: [{ entity: "purchase", relation: "purchase" }],
           },
+          explanation: {
+            ruleId: "financialTransaction.purchasePresence",
+            description:
+              "True when the transaction settles at least one live Purchase, including split charges.",
+          },
+          validation: readOnly(z.boolean().default(false)),
         },
         {
           key: "kind",

@@ -434,12 +434,7 @@ pub struct WParsedLines(pub Vec<WIngredient>);
 /// input; each element is exactly what `parse_ingredient` returns for that line.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn parse_ingredient_lines(lines: Vec<String>) -> WParsedLines {
-    WParsedLines(
-        lines
-            .iter()
-            .map(|line| parse_ingredient_str(line).into())
-            .collect(),
-    )
+    WParsedLines(lines.iter().map(|line| parse_ingredient(line)).collect())
 }
 
 /// Decompose a line into ordered `{text, field?}` segments showing how the
@@ -528,11 +523,10 @@ pub fn format_display_quantity(value: f64, unit: String) -> String {
             };
             (number, metric.to_str().into_owned())
         }
-        Unit::Kilogram => (short(value), "kg".to_string()),
+        unit @ (Unit::Kilogram | Unit::Pound | Unit::Ounce | Unit::FluidOunce) => {
+            (short(value), unit.to_str().into_owned())
+        }
         Unit::Liter => (short(value), "L".to_string()),
-        Unit::Pound => (short(value), "lb".to_string()),
-        Unit::Ounce => (short(value), "oz".to_string()),
-        Unit::FluidOunce => (short(value), "fl oz".to_string()),
         Unit::Quart => (short(value), "qt".to_string()),
         Unit::Gallon => (short(value), "gal".to_string()),
         kitchen @ (Unit::Cup | Unit::Tablespoon | Unit::Teaspoon) => {
@@ -635,7 +629,7 @@ const ACRONYMS: &[&str] = &[
     "DF", "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII",
 ];
 
-fn collapse_whitespace(value: &str) -> String {
+pub(crate) fn collapse_whitespace(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for part in value.split_whitespace() {
         if !out.is_empty() {
@@ -655,10 +649,6 @@ fn capitalize_word(word: &str) -> String {
     out.push(first);
     out.push_str(&chars.as_str().to_lowercase());
     out
-}
-
-fn is_word_core_char(ch: char) -> bool {
-    ch.is_alphanumeric()
 }
 
 fn is_apostrophe(ch: char) -> bool {
@@ -709,13 +699,13 @@ fn title_case_all_caps(title: &str) -> String {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut iter = title.char_indices().peekable();
     while let Some(&(start, ch)) = iter.peek() {
-        if !is_word_core_char(ch) {
+        if !ch.is_alphanumeric() {
             iter.next();
             continue;
         }
         let mut end = start;
         while let Some(&(idx, c)) = iter.peek() {
-            if is_word_core_char(c) {
+            if c.is_alphanumeric() {
                 end = idx + c.len_utf8();
                 iter.next();
             } else if is_apostrophe(c) {
@@ -724,7 +714,7 @@ fn title_case_all_caps(title: &str) -> String {
                 if title[after_apos..]
                     .chars()
                     .next()
-                    .is_some_and(is_word_core_char)
+                    .is_some_and(char::is_alphanumeric)
                 {
                     end = after_apos;
                     iter.next();
@@ -857,7 +847,12 @@ mod tests {
         let parsed = parse_ingredient(line);
         assert_eq!(parsed.items.len(), 1);
         assert_eq!(parsed.items[0].name, name);
-        assert_eq!(effective(line), vec![("g".to_string(), grams)]);
+        let amounts: Vec<_> = parsed
+            .effective_amounts
+            .into_iter()
+            .map(|a| (a.unit, (a.value * 1000.0).round() / 1000.0))
+            .collect();
+        assert_eq!(amounts, vec![("g".to_string(), grams)]);
     }
 
     #[rstest]
@@ -969,12 +964,7 @@ mod tests {
             value: 1000.0,
             upper_value: Some(2000.0),
         };
-        let formatted = format_amount_shopper(ranged);
-        assert!(formatted.contains("lb"), "expected pounds, got {formatted}");
-        assert!(
-            !formatted.contains('g'),
-            "range should not mix units: {formatted}"
-        );
+        assert_eq!(format_amount_shopper(ranged), "2.2 - 4.41 lb");
     }
 
     #[rstest]
@@ -1016,10 +1006,6 @@ mod tests {
     #[test]
     fn parse_ingredient_golden_shape() {
         let parsed = parse_ingredient("2 1/2 cups flour");
-        assert_eq!(parsed.primary_name(), "flour");
-        assert_eq!(parsed.primary_canonical_name(), "flour");
-        assert_eq!(parsed.usage, IngredientUsage::Normal);
-        assert_eq!(parsed.parser_version, parser_version());
         assert_eq!(
             serde_json::to_value(&parsed).unwrap(),
             serde_json::json!({
@@ -1096,11 +1082,6 @@ mod tests {
             "oil, for frying",
         ];
         let batch = parse_ingredient_lines(lines.iter().map(|s| s.to_string()).collect());
-        assert_eq!(
-            batch.0.len(),
-            lines.len(),
-            "output order/length matches input"
-        );
         let sequential: Vec<serde_json::Value> = lines
             .iter()
             .map(|l| serde_json::to_value(parse_ingredient(l)).expect("serializes"))

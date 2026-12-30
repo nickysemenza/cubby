@@ -32,13 +32,17 @@ import {
   useSheetDetentHeights,
 } from "~/ui/primitives/sheet";
 import {
+  buildPanelDrillCrumbs,
   type PanelDrillController,
   type PanelDrillEntry,
   PanelCrumbs,
-  PanelDrillProvider,
+  PanelDrillContext,
   usePanelDrillState,
 } from "~/ui/surfaces/panel-drill";
-import { useContinuumKeys } from "~/ui/surfaces/peek-popover";
+import {
+  PEEK_DESKTOP_QUERY,
+  useContinuumKeys,
+} from "~/ui/surfaces/peek-popover";
 
 /* -------------------------------------------------------------------------- */
 /* Width                                                                       */
@@ -63,13 +67,21 @@ const widthListeners = new Set<() => void>();
 let currentWidth: number | null = null;
 let restored = false;
 
-function clampWidth(width: number) {
-  const viewport = globalThis.window?.innerWidth ?? MAX_WIDTH_PX / 0.6;
-  const max = Math.max(
-    MIN_WIDTH_PX,
-    Math.min(MAX_WIDTH_PX, viewport * MAX_VIEWPORT_SHARE),
+function maxInspectorWidth() {
+  const viewport =
+    globalThis.window?.innerWidth ?? MAX_WIDTH_PX / MAX_VIEWPORT_SHARE;
+  return Math.round(
+    Math.max(
+      MIN_WIDTH_PX,
+      Math.min(MAX_WIDTH_PX, viewport * MAX_VIEWPORT_SHARE),
+    ),
   );
-  return Math.round(Math.min(max, Math.max(MIN_WIDTH_PX, width)));
+}
+
+function clampWidth(width: number) {
+  return Math.round(
+    Math.min(maxInspectorWidth(), Math.max(MIN_WIDTH_PX, width)),
+  );
 }
 
 function writeWidth(width: number | null) {
@@ -124,7 +136,40 @@ const gripSign = (card: HTMLElement | null) =>
  * double-click or Home/0 restores the default width.
  */
 export function InspectorResizeHandle() {
-  const { width, setWidth } = useInspectorWidth();
+  const { setWidth } = useInspectorWidth();
+  const handle = useRef<HTMLDivElement>(null);
+  const [geometry, setGeometry] = useState({
+    width: DEFAULT_WIDTH_PX,
+    max: MAX_WIDTH_PX,
+  });
+
+  useLayoutEffect(() => {
+    const card = handle.current?.closest<HTMLElement>(
+      "[data-floating-inspector], [data-peek-popover]",
+    );
+    const measure = () => {
+      const width = Math.round(
+        card?.getBoundingClientRect().width || DEFAULT_WIDTH_PX,
+      );
+      const max = maxInspectorWidth();
+      setGeometry((previous) =>
+        previous.width === width && previous.max === max
+          ? previous
+          : { width, max },
+      );
+    };
+    measure();
+    const observer =
+      card && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(measure)
+        : null;
+    if (card) observer?.observe(card);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
   const drag = useRef<{
     x: number;
     width: number;
@@ -159,7 +204,6 @@ export function InspectorResizeHandle() {
     start.latest = next;
     // Only the card follows the pointer; the page reflows once, on release.
     start.card?.style.setProperty(SIDE_PANEL_WIDTH_VAR, `${next}px`);
-    event.currentTarget.setAttribute("aria-valuenow", String(next));
   };
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     const start = drag.current;
@@ -191,9 +235,10 @@ export function InspectorResizeHandle() {
       role="separator"
       aria-orientation="vertical"
       aria-label="Resize panel"
-      aria-valuenow={width ?? DEFAULT_WIDTH_PX}
-      aria-valuemin={MIN_WIDTH_PX}
-      aria-valuemax={MAX_WIDTH_PX}
+      ref={handle}
+      aria-valuenow={geometry.width}
+      aria-valuemin={Math.min(MIN_WIDTH_PX, geometry.width)}
+      aria-valuemax={Math.max(geometry.max, geometry.width)}
       tabIndex={0}
       title="Drag to resize · double-click or Home/0 to reset"
       data-side-panel-resize=""
@@ -215,7 +260,7 @@ export function InspectorResizeHandle() {
 /* -------------------------------------------------------------------------- */
 
 /** The single breakpoint: the card floats from here up, a sheet below. */
-export const INSPECTOR_FLOAT_QUERY = "(min-width: 768px)";
+export const INSPECTOR_FLOAT_QUERY = PEEK_DESKTOP_QUERY;
 
 /** Whether inspectors float as a card (tablet and up) or sit in a sheet. */
 function useInspectorFloats(): boolean {
@@ -398,20 +443,10 @@ export function InspectorStack({
       })),
     [depth, floating, drill, setRoot, onClose, onMinimize, pin],
   );
-  const crumbs =
-    depth > 1
-      ? [
-          { key: "\u0000root", label: rootCrumb, onSelect: drill.clear },
-          ...drill.stack.map((entry, index) => ({
-            key: entry.levelKey,
-            label: entry.title,
-            onSelect: () => drill.popTo(index + 1),
-          })),
-        ]
-      : null;
+  const crumbs = depth > 1 ? buildPanelDrillCrumbs(rootCrumb, drill) : null;
 
   return (
-    <PanelDrillProvider controller={drill}>
+    <PanelDrillContext value={drill}>
       <div
         ref={ref}
         tabIndex={-1}
@@ -458,7 +493,7 @@ export function InspectorStack({
           </InspectorLevelContext>
         ))}
       </div>
-    </PanelDrillProvider>
+    </PanelDrillContext>
   );
 }
 
@@ -492,12 +527,18 @@ export function MinimizeButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-function CloseButton({ onClick }: { onClick: () => void }) {
+export function CloseButton({
+  onClick,
+  label = "Close panel",
+}: {
+  onClick: () => void;
+  label?: string;
+}) {
   return (
     <Button
       variant="ghost"
       size="icon-xs"
-      aria-label="Close panel"
+      aria-label={label}
       aria-keyshortcuts="Escape"
       onClick={onClick}
     >
@@ -722,9 +763,6 @@ export function FloatingInspectorLayout({
   const anchored = pin?.pinned === false;
   const docked = cardVisible && !anchored;
 
-  const toggleMinimized = useCallback(() => {
-    setMinimized((previous) => !previous);
-  }, []);
   useReturnFocus(
     open,
     () => [cardRef.current, pillRef.current, sheetRef.current],
@@ -738,8 +776,8 @@ export function FloatingInspectorLayout({
     focusAfterToggle.current =
       (cardRef.current?.contains(active) ?? false) ||
       (pillRef.current?.contains(active) ?? false);
-    toggleMinimized();
-  }, [toggleMinimized]);
+    setMinimized((previous) => !previous);
+  }, []);
   useEffect(() => {
     if (!focusAfterToggle.current) return;
     focusAfterToggle.current = false;
@@ -773,8 +811,9 @@ export function FloatingInspectorLayout({
       root.style.removeProperty(TOAST_INSET_VAR);
       return;
     }
-    const read = selectionRef.current?.() ?? null;
-    if (read && read.width + read.height > 0) lastTarget.current = read;
+    const read = selectionRef.current?.();
+    const target = read && read.width + read.height > 0 ? read : null;
+    if (target) lastTarget.current = target;
     // A virtualized row can unmount under its card; the card holds its place.
     if (anchored && lastTarget.current) {
       root.style.removeProperty(TOAST_INSET_VAR);
@@ -788,9 +827,8 @@ export function FloatingInspectorLayout({
     const width = card.offsetWidth;
     const viewport = root.clientWidth;
     const restLeft = viewport - GAP_PX - width;
-    const target = read;
     let shift = 0;
-    if (target && target.width + target.height > 0) {
+    if (target) {
       const x = target.left + target.width / 2;
       const y = target.top + target.height / 2;
       const covered =

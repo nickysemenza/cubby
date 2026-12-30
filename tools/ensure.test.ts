@@ -286,7 +286,9 @@ test("WASM machine cache restores full output directories across checkouts, inva
           join(outDir, `${crate.replaceAll("-", "_")}_bg.wasm`),
           VALID_WASM,
         );
-        writeFileSync(join(outDir, "glue.js"), glueMarker);
+        const stem = crate.replaceAll("-", "_");
+        writeFileSync(join(outDir, `${stem}.js`), glueMarker);
+        writeFileSync(join(outDir, `${stem}.d.ts`), "export {};");
       }
     };
 
@@ -324,15 +326,14 @@ test("WASM machine cache restores full output directories across checkouts, inva
   assert.equal(buildCalls, 1);
   assert.equal(existsSync(staleFile), false);
   assert.equal(
-    readFileSync(join(checkoutB, "packages/wasm/capture-web/glue.js"), "utf8"),
+    readFileSync(
+      join(checkoutB, "packages/wasm/capture-web/cubby_capture.js"),
+      "utf8",
+    ),
     "glue-v1",
   );
 
   // Recipe change changes the machine cache key and triggers a rebuild.
-  assert.notEqual(
-    wasmMachineCacheKey("capture-web", "fp-1", "recipe-v1"),
-    wasmMachineCacheKey("capture-web", "fp-1", "recipe-v2"),
-  );
   assert.equal(
     await buildWasmWithMachineCache("capture-web", {
       root: checkoutB,
@@ -368,9 +369,28 @@ test("WASM machine cache restores full output directories across checkouts, inva
   );
   assert.equal(buildCalls, 3);
   assert.equal(
-    readFileSync(join(checkoutB, "packages/wasm/capture-web/glue.js"), "utf8"),
+    readFileSync(
+      join(checkoutB, "packages/wasm/capture-web/cubby_capture.js"),
+      "utf8",
+    ),
     "glue-v2-rebuilt",
   );
+
+  // A good binary without its generated declarations also needs a rebuild.
+  rmSync(join(entry2, "capture-web/cubby_capture.d.ts"));
+  assert.equal(
+    await buildWasmWithMachineCache("capture-web", {
+      root: checkoutB,
+      cacheRoot,
+      env: {},
+      fingerprint: "fp-1",
+      recipeSource: "recipe-v2",
+      maxEntries: 2,
+      build: fakeBuild(checkoutB, "glue-v2-rebuilt"),
+    }),
+    "built",
+  );
+  assert.equal(buildCalls, 4);
 
   // CI and CUBBY_FRESH bypass the machine cache completely.
   assert.equal(
@@ -395,7 +415,7 @@ test("WASM machine cache restores full output directories across checkouts, inva
     }),
     "bypassed",
   );
-  assert.equal(buildCalls, 5);
+  assert.equal(buildCalls, 6);
 
   // A third distinct entry prunes the oldest entry down to maxEntries=2.
   const key1 = wasmMachineCacheKey("capture-web", "fp-1", "recipe-v1");

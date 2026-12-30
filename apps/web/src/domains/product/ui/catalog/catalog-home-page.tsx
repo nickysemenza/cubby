@@ -18,10 +18,7 @@ export function CatalogHomePage() {
         ) : homeQuery.isError ? (
           <QueryError query={homeQuery} title="catalog" />
         ) : (
-          <CatalogHomeSections
-            categories={homeQuery.data.categories}
-            headingAs="h2"
-          />
+          <CatalogHomeSections categories={homeQuery.data.categories} />
         )}
       </div>
     </Page>

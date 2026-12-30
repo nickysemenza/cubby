@@ -72,7 +72,7 @@ pub fn parse_pack_mass(size: &str) -> Option<f64> {
         (PER_PIECE.replace(mass, ""), count)
     } else if let Some(parts) = MULTIPACK.captures(size) {
         let count = parts[1].parse::<u32>().ok()?;
-        (parts.get(2)?.as_str().into(), count)
+        return positive(parse_mass_lb(&parts[2])? * f64::from(count));
     } else {
         return parse_mass_lb(size);
     };

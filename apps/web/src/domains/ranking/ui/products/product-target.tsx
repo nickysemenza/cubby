@@ -417,12 +417,12 @@ export function ProductTargetFields({
 export function CandidateList({
   candidates,
   profile,
-  disabled,
+  disabled = false,
   onPick,
 }: {
   candidates: readonly RatedProductOut[];
   profile: ProductRatingProfile;
-  disabled: boolean;
+  disabled?: boolean;
   onPick: (product: RatedProductOut) => void;
 }) {
   return (

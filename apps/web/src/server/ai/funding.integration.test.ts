@@ -351,40 +351,38 @@ describe("AI funding availability", () => {
       const deviceJob = jobs.find((j) => j.kind === "subject_lift")!;
 
       const future = new Date(Date.now() + 6 * 60 * 60_000);
-      // Park cloud job via deferImageProcessingJob
-      const cloudClaimed = await claimImageProcessingJob(ctx.db, {
-        kinds: ["describe_image"],
-        jobId: parseEntityId("imageJob", cloudJob.id),
-        leaseMs: 60_000,
-      });
-      expect(cloudClaimed).not.toBeNull();
-      expect(
-        await deferImageProcessingJob(ctx.db, {
-          jobId: cloudClaimed!.id,
-          attemptId: cloudClaimed!.attemptId,
-          until: future,
+      for (const spec of [
+        {
+          job: cloudJob,
+          kind: "describe_image" as const,
           reason: "Synthetic cloud funding wait",
-          waitReason: "ai_funding_window",
-        }),
-      ).toBe(true);
-
-      // Park device job via deferImageProcessingJob
-      const deviceClaimed = await claimImageProcessingJob(ctx.db, {
-        kinds: ["subject_lift"],
-        jobId: parseEntityId("imageJob", deviceJob.id),
-        leaseMs: 60_000,
-        processorRevisions: [deviceJob.processorRevision],
-      });
-      expect(deviceClaimed).not.toBeNull();
-      expect(
-        await deferImageProcessingJob(ctx.db, {
-          jobId: deviceClaimed!.id,
-          attemptId: deviceClaimed!.attemptId,
-          until: future,
+        },
+        {
+          job: deviceJob,
+          kind: "subject_lift" as const,
           reason: "Synthetic device funding wait",
-          waitReason: "ai_funding_window",
-        }),
-      ).toBe(true);
+          processorRevisions: [deviceJob.processorRevision],
+        },
+      ]) {
+        const claimed = await claimImageProcessingJob(ctx.db, {
+          kinds: [spec.kind],
+          jobId: parseEntityId("imageJob", spec.job.id),
+          leaseMs: 60_000,
+          ...(spec.processorRevisions
+            ? { processorRevisions: spec.processorRevisions }
+            : {}),
+        });
+        expect(claimed).not.toBeNull();
+        expect(
+          await deferImageProcessingJob(ctx.db, {
+            jobId: claimed!.id,
+            attemptId: claimed!.attemptId,
+            until: future,
+            reason: spec.reason,
+            waitReason: "ai_funding_window",
+          }),
+        ).toBe(true);
+      }
       ring.mockClear();
 
       const now = new Date();

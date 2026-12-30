@@ -12,8 +12,9 @@ import { CloseIcon } from "~/ui/icons/close.gen";
 import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import {
+  buildPanelDrillCrumbs,
   PanelCrumbs,
-  PanelDrillProvider,
+  PanelDrillContext,
   usePanelDrillState,
 } from "~/ui/surfaces/panel-drill";
 
@@ -76,7 +77,7 @@ export function useContinuumKeys(
   );
 }
 
-const PEEK_DESKTOP_QUERY = "(min-width: 768px)";
+export const PEEK_DESKTOP_QUERY = "(min-width: 768px)";
 
 /**
  * Moves focus into the dialog on open (when desktop-visible) and hands focus
@@ -163,7 +164,7 @@ export function PeekPopover({
   });
   useDialogFocus(ref, isDesktop);
   return (
-    <PanelDrillProvider controller={drill}>
+    <PanelDrillContext value={drill}>
       {/* A non-modal <dialog open>: the list under it stays live. */}
       <dialog
         open
@@ -179,14 +180,7 @@ export function PeekPopover({
           <>
             <div className="-mx-3.5 -mt-3.5">
               <PanelCrumbs
-                crumbs={[
-                  { key: "root", label: title, onSelect: drill.clear },
-                  ...drill.stack.map((entry, index) => ({
-                    key: entry.levelKey,
-                    label: entry.title,
-                    onSelect: () => drill.popTo(index + 1),
-                  })),
-                ]}
+                crumbs={buildPanelDrillCrumbs(title, drill)}
                 trailing={
                   <Button
                     variant="ghost"
@@ -271,6 +265,6 @@ export function PeekPopover({
           </>
         )}
       </dialog>
-    </PanelDrillProvider>
+    </PanelDrillContext>
   );
 }

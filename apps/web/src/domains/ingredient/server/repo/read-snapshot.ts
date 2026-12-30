@@ -24,18 +24,15 @@ const INGREDIENT_SNAPSHOT_DIRTY_COMPUTES = sql`
 
 /**
  * Set-based computation of `"IngredientReadSnapshot"` rows for a scoped set of
- * live Ingredient IDs (or all live Ingredients when `ingredientIdsSql` is omitted).
+ * live Ingredient IDs.
  */
-function computeIngredientReadSnapshotRowsSql(ingredientIdsSql?: SQL): SQL {
-  const scopeFilter = ingredientIdsSql
-    ? sql`AND i.id IN (${ingredientIdsSql})`
-    : sql``;
+function computeIngredientReadSnapshotRowsSql(ingredientIdsSql: SQL): SQL {
   return sql`
     WITH scoped AS MATERIALIZED (
       SELECT i.id
       FROM "Ingredient" i
       WHERE ${notDeleted("i")}
-        ${scopeFilter}
+        AND i.id IN (${ingredientIdsSql})
     ),
     recipe_links AS (
       SELECT DISTINCT
@@ -57,12 +54,9 @@ function computeIngredientReadSnapshotRowsSql(ingredientIdsSql?: SQL): SQL {
         ingredient_id,
         count(*)::int AS "appearsInRecipesCount",
         count(*) FILTER (WHERE "cookbookId" IS NULL)::int AS "ownRecipeCount",
-        coalesce(
-          jsonb_agg(
-            jsonb_build_object('id', shortcode, 'name', name)
-            ORDER BY name, shortcode
-          ),
-          '[]'::jsonb
+        jsonb_agg(
+          jsonb_build_object('id', shortcode, 'name', name)
+          ORDER BY name, shortcode
         ) AS "appearsInRecipesRefs"
       FROM recipe_links
       GROUP BY ingredient_id
@@ -150,9 +144,7 @@ export async function refreshIngredientReadSnapshots(
 export const ingredientReadSnapshotSink = derivedSink({
   preparationBatchSize: 200,
   prepare: async (_db, ids) => ids,
-  publish: async (tx, ids) => {
-    await refreshIngredientReadSnapshots(tx, ids);
-  },
+  publish: refreshIngredientReadSnapshots,
 });
 
 const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(

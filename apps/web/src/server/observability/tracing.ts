@@ -12,6 +12,7 @@ import {
   enterManualSpan,
   enterSpan,
   enterSynchronousManualSpan,
+  exceptionType,
   NOOP_TRACE_SPAN,
   type SpanAttr,
   type TraceSpan,
@@ -131,12 +132,7 @@ const safeErrorAttributes = (
   error: unknown,
 ): { type: string; message?: string; code?: string } => {
   try {
-    const type =
-      error instanceof Error
-        ? error.name || "Error"
-        : typeof error === "string"
-          ? "string"
-          : "NonErrorThrow";
+    const type = exceptionType(error);
     let rawMessage: string | undefined;
     try {
       rawMessage =
@@ -429,17 +425,12 @@ const CLOUDFLARE_RAY_ID = /^[\da-f]{8,32}(?:-[a-z]{3,4})?$/iu;
  * without Cloudflare rewriting them, so a forged `cf-ray` must never reach an
  * error message or diagnostic.
  */
-export const cloudflareRayId = (
+export const getRequestId = (
   headers?: Pick<Headers, "get">,
 ): string | undefined => {
   const ray = headers?.get("cf-ray");
   return ray && CLOUDFLARE_RAY_ID.test(ray) ? ray : undefined;
 };
-
-/** Request correlation uses the Cloudflare ray recorded on the request span. */
-export const getRequestId = (
-  headers?: Pick<Headers, "get">,
-): string | undefined => cloudflareRayId(headers);
 
 /** Annotate the native active span when the caller has no span reference. */
 export const annotateActiveSpan = (
@@ -455,7 +446,7 @@ export const annotateActiveSpan = (
 /** {@link annotateActiveSpan}, additionally marking the span as failed. */
 export const annotateActiveSpanError = (
   attributes: Record<string, SpanAttr>,
-  failure?: { message: string; exception?: unknown },
+  failure?: { exception?: unknown },
 ): void => {
   const span = annotateActiveSpan(attributes);
   if (!span) return;

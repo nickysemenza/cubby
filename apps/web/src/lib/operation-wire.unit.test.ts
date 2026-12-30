@@ -11,6 +11,28 @@ import {
   wireRegistry,
 } from "./operation-wire";
 
+it("generates valid narrow mock inputs and applies pipe transforms once", () => {
+  const formats = z.object({
+    nanoid: z.nanoid(),
+    cuid: z.cuid(),
+    cuid2: z.cuid2(),
+    ulid: z.ulid(),
+    date: z.iso.date(),
+    empty: z.string().length(0),
+    singleton: z.int().min(-3).max(-3),
+    negative: z.number().max(-1),
+    transformed: z
+      .string()
+      .length(0)
+      .transform(() => 42),
+  });
+  expect(mock(formats, { seed: 1 })).toMatchObject({
+    empty: "",
+    singleton: -3,
+    transformed: 42,
+  });
+});
+
 interface WireCase {
   name: string;
   io: "input" | "output";
@@ -19,10 +41,11 @@ interface WireCase {
 
 /**
  * Every query and mutation schema carried over the shared operation route,
- * once per identity.
+ * once per identity and direction.
  */
 const cases = (() => {
-  const seen = new Map<z.ZodType, WireCase>();
+  const inputs = new Map<z.ZodType, WireCase>();
+  const outputs = new Map<z.ZodType, WireCase>();
   for (const contract of Object.values(contracts)) {
     for (const [member, operation] of Object.entries(contract.ops)) {
       if (operation.kind === "subscription") continue;
@@ -35,21 +58,21 @@ const cases = (() => {
         operation.nativeModels?.output === "json" ? z.json() : output;
       if (operation.operationWire?.nullable)
         outputSchema = outputSchema.nullable();
-      if (!seen.has(inputSchema) && !(inputSchema instanceof z.ZodUndefined))
-        seen.set(inputSchema, {
+      if (!inputs.has(inputSchema) && !(inputSchema instanceof z.ZodUndefined))
+        inputs.set(inputSchema, {
           name: `${name} input`,
           io: "input",
           schema: inputSchema,
         });
-      if (!seen.has(outputSchema))
-        seen.set(outputSchema, {
+      if (!outputs.has(outputSchema))
+        outputs.set(outputSchema, {
           name: `${name} output`,
           io: "output",
           schema: outputSchema,
         });
     }
   }
-  return [...seen.values()];
+  return [...inputs.values(), ...outputs.values()];
 })();
 
 // oxlint-disable-next-line unicorn/prefer-structured-clone -- models the JSON wire round-trip, not a deep clone
@@ -88,10 +111,9 @@ describe("toWire parity with the JSON wire", () => {
     // Refinement-heavy schemas cannot be sampled generically; keep the
     // unsampled share small so the round trip stays representative.
     expect(
-      unmockable
-        .map((entry) => entry.name)
-        .filter(() => unmockable.length > cases.length / 4),
-    ).toEqual([]);
+      unmockable.length,
+      `Unmockable schemas: ${unmockable.map((entry) => entry.name).join(", ")}`,
+    ).toBeLessThanOrEqual(cases.length / 4);
   });
 
   it.each(cases)("builds a wire schema: $name", ({ schema, io }) => {

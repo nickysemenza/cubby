@@ -28,10 +28,6 @@ import { useColumnFilterEditRequests } from "~/ui/data-ink/table/table-meta";
 import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";
 import { Popover, PopoverContent } from "~/ui/primitives/popover";
 
-function isColumnLabel(value: unknown): value is string {
-  return typeof value === "string";
-}
-
 /**
  * The table-backed manifest filter bar: fields come from the mounted columns'
  * `meta.filterConfig` plus the table's `meta.filterFields` (declared filters
@@ -49,7 +45,7 @@ function getLedgerFields<TData extends RowData>(
     const header = column.columnDef.header;
     const label =
       config.label ??
-      (isColumnLabel(header) ? header : mobileColumnLabel(column));
+      (typeof header === "string" ? header : mobileColumnLabel(column));
     let hints = optionHints?.[column.id];
     if (!hints && config.facetCount && table.options.meta?.completeLocalData) {
       // Only complete bounded lists may count locally. A server page is not

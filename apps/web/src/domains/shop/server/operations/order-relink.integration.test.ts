@@ -21,6 +21,7 @@ import {
 } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { retainOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
 import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
+import { shopOrderOperatorReport } from "~/domains/shop/server/repo/report-shop-order-operator";
 import { findPurchaseForShopOrderViaEmails } from "~/domains/shop/server/repo/shop-order-emails";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
@@ -287,6 +288,48 @@ const links = async () =>
         .orderBy(asc(shopOrder.id))
     ).map((row) => [row.id, row.linked]),
   );
+
+it("shows a shipment on a Shop order that reobserved an existing parcel", async () => {
+  const original = await addOrder();
+  const repeated = await addOrder();
+  const parcel = await addParcel(await addPurchase());
+  const observation = await attach(original, parcel);
+  await attach(repeated, parcel, { observedBy: observation });
+  await updateShipmentRowWithIdentity(ctx.db, parcel, {
+    trackingNumber: TRACKING,
+  });
+  await getDb(ctx.db)
+    .update(shopOrder)
+    .set({
+      rawPayload: {
+        fulfillment: {
+          events: [
+            {
+              tracking_number: TRACKING,
+              line_items: [
+                { id: "synthetic-line", title: "Synthetic item", quantity: 1 },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    .where(eq(shopOrder.id, repeated.id));
+
+  const report = await shopOrderOperatorReport(ctx.db, repeated.shortcode);
+  const rows = report.blocks.flatMap((block) =>
+    block.kind === "records" && block.key === "operator:parcels"
+      ? block.rows
+      : [],
+  );
+  expect(rows).toEqual([
+    expect.objectContaining({
+      entity: "shipment",
+      id: expect.any(String),
+      title: TRACKING,
+    }),
+  ]);
+});
 
 /** A deadline that expires after `checks` reads, whatever the clock says. */
 function deadlineAfter(checks: number) {

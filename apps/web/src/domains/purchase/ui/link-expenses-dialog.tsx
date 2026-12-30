@@ -10,7 +10,11 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import type { RowSelectionState, Updater } from "@tanstack/react-table";
+import {
+  functionalUpdate,
+  type RowSelectionState,
+  type Updater,
+} from "@tanstack/react-table";
 import { useMemo, useState } from "react";
 import type { z } from "zod";
 
@@ -52,15 +56,9 @@ import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-/** The table shows every candidate the server returns (it caps the list at 100). */
-const CANDIDATE_PAGE_SIZE = 100;
 type Candidate = z.output<typeof purchaseLinkExpenseCandidate>;
 const NO_CANDIDATES: Candidate[] = [];
 const NO_SCOPES: { value: LinkExpenseScope; label: string }[] = [];
-const isUpdater = (
-  updater: Updater<RowSelectionState>,
-): updater is (previous: RowSelectionState) => RowSelectionState =>
-  typeof updater === "function";
 
 /** What the selection amounts to, in the server's words, and why it cannot be attached. */
 function AttachSummary({
@@ -99,9 +97,7 @@ export function LinkExpensesDialog({
   onOpenChange: (open: boolean) => void;
   purchase: PurchaseOut;
 }) {
-  const [selectedRows, setSelectedRows] = useState<
-    Map<ExpenseShortcode, Candidate>
-  >(new Map());
+  const [selectedIds, setSelectedIds] = useState(new Set<ExpenseShortcode>());
   const [scope, setScope] = useState<LinkExpenseScope>("vendorOrUnattached");
   const [searchInput, setSearchInput] = useState("");
   const [search] = useDebouncedValue(searchInput, { wait: 300 });
@@ -131,7 +127,7 @@ export function LinkExpensesDialog({
     [candidates],
   );
   const projectImages = useEntityDisplayImages(projectRefs);
-  const selected = useMemo(() => [...selectedRows.keys()], [selectedRows]);
+  const selected = useMemo(() => [...selectedIds], [selectedIds]);
   // What the selection does to the purchase, and whether it can be attached, is the server's.
   const check = useQuery({
     ...purchaseOperations.checkLinkExpenses.queryOptions({
@@ -156,7 +152,7 @@ export function LinkExpensesDialog({
     if (!next) {
       setShown(null);
       setAttachError(null);
-      setSelectedRows(new Map());
+      setSelectedIds(new Set());
       setSearchInput("");
       setScope("vendorOrUnattached");
     }
@@ -206,16 +202,16 @@ export function LinkExpensesDialog({
     [selected],
   );
   const onRowSelectionChange = (updater: Updater<RowSelectionState>) => {
-    const next = isUpdater(updater) ? updater(rowSelection) : updater;
-    setSelectedRows((previous) => {
-      const rows = new Map(previous);
-      for (const id of rows.keys()) {
-        if (!next[id]) rows.delete(id);
+    const next = functionalUpdate(updater, rowSelection);
+    setSelectedIds((previous) => {
+      const ids = new Set(previous);
+      for (const id of ids) {
+        if (!next[id]) ids.delete(id);
       }
-      for (const candidate of candidates) {
-        if (next[candidate.id]) rows.set(candidate.id, candidate);
+      for (const { id } of candidates) {
+        if (next[id]) ids.add(id);
       }
-      return rows;
+      return ids;
     });
   };
 
@@ -311,14 +307,17 @@ export function LinkExpensesDialog({
               className: "w-36",
               menuLabel: "Purchase",
             },
-            cell: (info) =>
-              info.row.original.filed ? (
-                <span className="text-muted-foreground">{info.getValue()}</span>
-              ) : (
-                <span className="text-xs font-medium text-slate">
-                  {info.getValue()}
-                </span>
-              ),
+            cell: (info) => (
+              <span
+                className={
+                  info.row.original.filed
+                    ? "text-muted-foreground"
+                    : "text-xs font-medium text-slate"
+                }
+              >
+                {info.getValue()}
+              </span>
+            ),
           }),
         );
       }),
@@ -331,11 +330,11 @@ export function LinkExpensesDialog({
     isLoading: candidatesQuery.isPending,
     getRowId: (row) => row.id,
     enableRowSelection: true,
-    state: { rowSelection },
-    onRowSelectionChange,
-    initialState: {
-      pagination: { pageIndex: 0, pageSize: CANDIDATE_PAGE_SIZE },
+    state: {
+      rowSelection,
+      pagination: { pageIndex: 0, pageSize: Math.max(1, candidates.length) },
     },
+    onRowSelectionChange,
   });
 
   return (

@@ -2,13 +2,11 @@ import {
   type ImageDescriptionResult,
   imageDescriptionResult,
 } from "@cubby/schemas/image-processing";
-import { productLabelNutrition } from "@cubby/schemas/nutrition";
 import {
   TIER1_NUTRIENT_KEYS,
   TIER1_NUTRIENTS,
   type NutrientKey,
 } from "@cubby/schemas/usda-food";
-import type { SupportedExtractionModel } from "@cubby/schemas/values/ai/models";
 
 import {
   type ClairicFieldsSchema,
@@ -44,20 +42,6 @@ export const NUTRITION_FACTS_CLAIRIC_FIELDS = {
     instructions:
       "Unit for serving_amount exactly as printed (e.g. 'g' or 'ml'). Return null if unreadable or absent.",
   },
-  household_serving: {
-    type: "text",
-    source_only: true,
-    nullable: true,
-    instructions:
-      "Household serving measure as printed (e.g. '1 cup', '2 tortillas', '1 tbsp'). Return null if absent.",
-  },
-  servings_per_container: {
-    type: "number",
-    source_only: true,
-    nullable: true,
-    instructions:
-      "Numeric servings per container printed on the Nutrition Facts panel. Return null if absent or unreadable.",
-  },
   calories: {
     type: "number",
     decimals: 0,
@@ -80,13 +64,6 @@ export const NUTRITION_FACTS_CLAIRIC_FIELDS = {
     source_only: true,
     nullable: true,
     instructions: `Saturated Fat in grams (g). ${PRINTED_NUMERIC_NOTE}`,
-  },
-  trans_fat_g: {
-    type: "number",
-    unit: "g",
-    source_only: true,
-    nullable: true,
-    instructions: `Trans Fat in grams (g). ${PRINTED_NUMERIC_NOTE}`,
   },
   cholesterol_mg: {
     type: "number",
@@ -115,20 +92,6 @@ export const NUTRITION_FACTS_CLAIRIC_FIELDS = {
     source_only: true,
     nullable: true,
     instructions: `Dietary Fiber in grams (g). ${PRINTED_NUMERIC_NOTE}`,
-  },
-  total_sugars_g: {
-    type: "number",
-    unit: "g",
-    source_only: true,
-    nullable: true,
-    instructions: `Total Sugars in grams (g). ${PRINTED_NUMERIC_NOTE}`,
-  },
-  added_sugars_g: {
-    type: "number",
-    unit: "g",
-    source_only: true,
-    nullable: true,
-    instructions: `Added Sugars in grams (g). ${PRINTED_NUMERIC_NOTE}`,
   },
   protein_g: {
     type: "number",
@@ -295,12 +258,9 @@ function mapClairicAnswersToNutritionFacts(
     inferredZeroNutrients,
     inferenceEvidence: inferredZeroNutrients.length > 0 ? footnote : null,
   };
-  if (
-    !productLabelNutrition.safeParse({ ...candidate, source: null }).success
-  ) {
-    return null;
-  }
-  return imageDescriptionResult.shape.nutritionFacts.parse(candidate) ?? null;
+  const validated =
+    imageDescriptionResult.shape.nutritionFacts.safeParse(candidate);
+  return validated.success ? (validated.data ?? null) : null;
 }
 
 /**
@@ -313,12 +273,7 @@ export async function extractNutritionFactsWithClairic(args: {
   image: DecisionImage;
   usage: AiRunContext;
   port?: ClairicPort;
-}): Promise<{
-  nutritionFacts: ExtractedNutritionFacts | null;
-  model: SupportedExtractionModel;
-  escalated: boolean;
-  escalatedFields: NutritionFactsClairicField[];
-}> {
+}): Promise<ExtractedNutritionFacts | null> {
   const extraction = await runClairicWithEscalation({
     feature: NUTRITION_FACTS_EXTRACTION_FEATURE,
     state: NUTRITION_FACTS_CLAIRIC_STATE,
@@ -329,10 +284,5 @@ export async function extractNutritionFactsWithClairic(args: {
     port: args.port,
   });
 
-  return {
-    nutritionFacts: mapClairicAnswersToNutritionFacts(extraction.answers),
-    model: extraction.model,
-    escalated: extraction.escalated,
-    escalatedFields: extraction.escalatedFields,
-  };
+  return mapClairicAnswersToNutritionFacts(extraction.answers);
 }

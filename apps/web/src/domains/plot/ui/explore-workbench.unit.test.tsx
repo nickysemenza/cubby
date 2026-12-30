@@ -305,13 +305,11 @@ describe("ExploreWorkbench Market desk", () => {
       </Wrapper>,
     );
 
-    // Wait for both linked panels to render
     await waitFor(() => {
       expect(screen.getByText("Select Parcel Alpha")).toBeTruthy();
       expect(screen.getByText("Select Category Alpha")).toBeTruthy();
     });
 
-    // Click Parcel Alpha -> Highlight first (no applied report filters yet!)
     fireEvent.click(screen.getByText("Select Parcel Alpha"));
 
     await waitFor(() => {
@@ -322,27 +320,23 @@ describe("ExploreWorkbench Market desk", () => {
     });
     expect(screen.queryByText("Report filters")).toBeNull();
 
-    // Pressing Escape clears highlight
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByText("Highlighted")).toBeNull();
     });
 
-    // Highlight again and click explicit "Filter report"
     fireEvent.click(screen.getByText("Select Parcel Alpha"));
     const filterBtn = await screen.findByRole("button", {
       name: /Filter report/,
     });
     fireEvent.click(filterBtn);
 
-    // Filter chip appears and incompatible finance panel shows "Unfiltered"
     await waitFor(() => {
       expect(screen.getByText("Report filters")).toBeTruthy();
       expect(screen.getByText("Carrier: Parcel Alpha")).toBeTruthy();
       expect(screen.getAllByText("Unfiltered").length).toBeGreaterThan(0);
     });
 
-    // Reset filters clears chips
     fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
     await waitFor(() => {
       expect(screen.queryByText("Report filters")).toBeNull();
@@ -373,6 +367,70 @@ describe("ExploreWorkbench Market desk", () => {
       expect(screen.getByText("Custom 3-way pivot")).toBeTruthy();
     });
   });
+
+  it.each([
+    { kind: "generated", customTitle: undefined },
+    { kind: "custom", customTitle: "Synthetic spending and deliveries" },
+  ])(
+    "handles a $kind panel title when removing its first measure",
+    async ({ customTitle }) => {
+      const { wrapper: Wrapper } = setupHarness();
+      const title =
+        customTitle ??
+        PLOT_METRICS.find((metric) => metric.id === "shipment.count")!.label;
+      const initialSearch: ExploreSearch = {
+        v: 2,
+        desk: "pair",
+        panels: JSON.stringify([
+          {
+            id: "p1",
+            title,
+            series: [
+              { metric: "shipment.count", seriesKey: "s0" },
+              { metric: "expense.spending_net", seriesKey: "s1" },
+            ],
+          },
+          {
+            id: "p2",
+            title: "Synthetic deliveries",
+            series: [{ metric: "shipment.count" }],
+          },
+        ]),
+      };
+      render(
+        <Wrapper>
+          <Harness initialSearch={initialSearch} />
+        </Wrapper>,
+      );
+      expect(
+        await screen.findByRole("heading", { name: title, level: 3 }),
+      ).toBeVisible();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Remove Shipments" }),
+      );
+      const remaining = PLOT_METRICS.find(
+        (metric) => metric.id === "expense.spending_net",
+      )!.shortLabel;
+      await waitFor(() => {
+        const search = JSON.parse(
+          screen.getByTestId("serialized-search").textContent ?? "{}",
+        ) as ExploreSearch;
+        const panels = JSON.parse(search.panels ?? "[]");
+        expect(panels[0]?.series).toEqual([
+          { metric: "expense.spending_net", seriesKey: "s1" },
+        ]);
+      });
+      expect(
+        await screen.findByRole("heading", {
+          name: customTitle ?? remaining,
+          level: 3,
+        }),
+      ).toBeVisible();
+      expect(
+        screen.getByRole("heading", { name: "Synthetic deliveries", level: 3 }),
+      ).toBeVisible();
+    },
+  );
 
   it("protects referenced measures before removing a watchlist row", async () => {
     const { wrapper: Wrapper } = setupHarness();

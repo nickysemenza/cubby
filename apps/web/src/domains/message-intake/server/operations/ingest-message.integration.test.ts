@@ -154,6 +154,44 @@ describe("imports.ingestMessage", () => {
     expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(0);
   });
 
+  it("reports an unreadable Toast receipt without fetching a malformed link", async () => {
+    const who = await member();
+    const input = message("Receipt: https://www.toasttab.com/receipts/short");
+    const dryRun = await ingestMessage(
+      ctx.db,
+      who,
+      { ...input, dryRun: true },
+      deps(),
+    );
+    expect(dryRun).toMatchObject({
+      status: "failed",
+      domain: "receipt",
+      parserStage: "receipt_fetch",
+      receiptId: null,
+    });
+    expect(await receipts()).toHaveLength(0);
+
+    let fetches = 0;
+    const result = await ingestMessage(
+      ctx.db,
+      who,
+      input,
+      deps({
+        fetchPage: async (url, options) => {
+          fetches++;
+          return fetchPage(TOAST_PAGE)(url, options);
+        },
+      }),
+    );
+    expect(result).toMatchObject({
+      status: "failed",
+      domain: "receipt",
+      parserStage: "receipt_fetch",
+    });
+    expect(result.summary).toContain("link missing");
+    expect(fetches).toBe(0);
+  });
+
   it("records a carrier text inline once per day and reports it on the Shipment", async () => {
     const who = await member();
     const text = `UPS: Your package ${TRACKING} was delivered today at 2:14 PM.`;
@@ -983,6 +1021,24 @@ describe("imports.ingestMessage", () => {
     const mealRef = result.entityRefs.find((ref) => ref.entity === "meal")!;
     const report = await messageIntakeOperatorReport(ctx.db, mealRef);
     expect(report.blocks).not.toHaveLength(0);
+  });
+
+  it("returns the conflicting Vendor when a Toast name has a compact collision", async () => {
+    const who = await member();
+    const existing = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic NoodleHouse",
+    });
+    const result = await ingestMessage(
+      ctx.db,
+      who,
+      message("Receipt: https://www.toasttab.com/receipts/synthetic-collision"),
+      deps({ fetchPage: fetchPage(TOAST_PAGE) }),
+    );
+    expect(result).toMatchObject({
+      status: "unmatched",
+      candidates: [{ entity: "vendor", id: existing.shortcode }],
+    });
+    expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(0);
   });
 
   it("books a Toast receipt under the Vendor already holding its bank charge", async () => {

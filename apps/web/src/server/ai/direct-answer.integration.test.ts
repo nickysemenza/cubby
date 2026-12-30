@@ -80,6 +80,10 @@ describe("withDirectAnswer", () => {
     expect(await ask("never asked", undefined, accepts)).toEqual({
       text: "accepted",
     });
-    expect(await storedOutputs("synthetic-rejected-race")).toHaveLength(2);
+    const stored = await storedOutputs("synthetic-rejected-race");
+    expect(stored).toHaveLength(2);
+    expect(stored).toEqual(
+      expect.arrayContaining([{ text: "rejected" }, { text: "accepted" }]),
+    );
   });
 });

@@ -143,19 +143,6 @@ export const expenseAcquisitionSql = (alias: string): string =>
  * expense notes say so. Without the COALESCE they would render blank while
  * their eBay disposal supplied a "purchase date".
  *
- * Stated once, projected twice, because the two roles must spell the product
- * id differently and neither spelling works in the other's position:
- *
- * - {@link productAcquisitionDateSql} hand-qualifies the alias, for the list
- *   cell and the ORDER BY. An interpolated `PgColumn` there is prefix-stripped
- *   by `buildSelection` into a silent self-join (see `db/helpers/related.ts`).
- * - {@link productAcquisitionDateFilterSql} interpolates the real column, for
- *   the shared `whereClause` — which reaches the relational query builder
- *   (alias `"product"`), `$count`, and a plain `select().from(product)`
- *   (alias `"Product"`), so no single hand-written alias is correct there.
- *
- * Everything else in the body is a literal chunk, so both projections survive
- * the alias rewriting each builder applies.
  */
 const acquisitionDateBody = (productRef: SQL): SQL<string | null> => sql`(
   SELECT max(COALESCE(pad_p."date", pad_e."date"))
@@ -168,11 +155,6 @@ const acquisitionDateBody = (productRef: SQL): SQL<string | null> => sql`(
      AND ${sql.raw(actualExpenseSql("pad_e"))}
      AND ${sql.raw(expenseAcquisitionSql("pad_e"))})`;
 
-/** Correlated scalar for the list cell and ORDER BY. See the body's doc. */
-export const productAcquisitionDateSql = (
-  productAlias = '"product"',
-): SQL<string | null> => acquisitionDateBody(sql.raw(`${productAlias}."id"`));
-
 /** WHERE-clause form for the shared filter builder. See the body's doc. */
 export const productAcquisitionDateFilterSql = (
   productId: AnyColumn,
@@ -183,16 +165,11 @@ export const productAcquisitionDateFilterSql = (
  * basis.
  *
  * Both are plain sums over EVERY live line, acquisitions and exits alike —
- * unlike {@link productAcquisitionDateSql}, which is directional. A negative
+ * unlike {@link productAcquisitionDateFilterSql}, which is directional. A negative
  * row (refund, disposal) is real money in this ledger, so the net basis is
  * `SUM(Expense.cost)` with no sign filter; `COALESCE` matters because a product
  * with no expenses nets $0, not null.
  *
- * Same two-projection shape as the acquisition date above, and for the same
- * reason: the cell and ORDER BY need a hand-qualified alias, the shared
- * whereClause needs a real interpolated column. They were three hand copies
- * each until this — correct, but structurally the arrangement that let
- * `purchaseDate` ship wrong in all three places at once.
  */
 const expenseCountBody = (productRef: SQL): SQL<number> =>
   sql`(SELECT count(*) FROM "Expense" pec_e
@@ -204,20 +181,10 @@ const expenseTotalBody = (productRef: SQL): SQL<number> =>
         WHERE pet_e."productId" = ${productRef}
           AND ${notDeleted("pet_e")})`;
 
-/** Correlated scalar for the list cell and ORDER BY. */
-export const productExpenseCountSql = (
-  productAlias = '"product"',
-): SQL<number> => expenseCountBody(sql.raw(`${productAlias}."id"`));
-
 /** WHERE-clause form for the shared filter builder. */
 export const productExpenseCountFilterSql = (
   productId: AnyColumn,
 ): SQL<number> => expenseCountBody(sql`${productId}`);
-
-/** Correlated scalar for the list cell and ORDER BY. */
-export const productExpenseTotalSql = (
-  productAlias = '"product"',
-): SQL<number> => expenseTotalBody(sql.raw(`${productAlias}."id"`));
 
 /** WHERE-clause form for the shared filter builder. */
 export const productExpenseTotalFilterSql = (

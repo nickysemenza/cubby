@@ -19,24 +19,23 @@ const bundleFor = (primary: (typeof slices)[number]) => ({
   ),
 });
 
-export function seedEditorTestMetadata(queryClient: QueryClient) {
-  for (const slice of slices)
-    queryClient.setQueryData(
-      entityMetadataQueryOptions(slice.entity).queryKey,
-      bundleFor(slice),
-    );
-}
-
-export function createEditorTestQueryClient(entities?: readonly Entity[]) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+export function seedEditorTestMetadata(
+  queryClient: QueryClient,
+  entities?: readonly Entity[],
+) {
   for (const slice of slices)
     if (!entities || entities.includes(slice.entity))
       queryClient.setQueryData(
         entityMetadataQueryOptions(slice.entity).queryKey,
         bundleFor(slice),
       );
+}
+
+export function createEditorTestQueryClient(entities?: readonly Entity[]) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  seedEditorTestMetadata(queryClient, entities);
   return queryClient;
 }
 

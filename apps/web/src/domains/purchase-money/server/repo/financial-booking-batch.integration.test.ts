@@ -67,8 +67,8 @@ describe("atomic booking batch", () => {
             isNull(financialTransactionAllocation.deletedAt),
           ),
         );
-    const preview = async (codes: string[]) => {
-      const previewed = await previewFinancialBookingBatch(
+    const preview = (codes: string[]) =>
+      previewFinancialBookingBatch(
         ctx.db,
         financialBookingBatchPreviewInput.parse({
           items: codes.map((transactionId) => ({
@@ -77,8 +77,6 @@ describe("atomic booking batch", () => {
           })),
         }),
       );
-      return previewed;
-    };
     const ready = (previewed: Awaited<ReturnType<typeof preview>>) =>
       financialBookingBatchInput.parse({
         items: previewed.items.map((item) => {
@@ -201,9 +199,10 @@ describe("atomic booking batch", () => {
     const code = await charge(5);
     const previewed = await preview([code, code]);
     expect(previewed.ready).toBe(false);
-    expect(previewed.items.every((item) => item.status === "refused")).toBe(
-      true,
-    );
+    expect(previewed.items).toMatchObject([
+      { index: 0, status: "refused", transactionId: code },
+      { index: 1, status: "refused", transactionId: code },
+    ]);
     const single = ready(await preview([code]));
     const result = await commitFinancialBookingBatch(
       ctx.db,

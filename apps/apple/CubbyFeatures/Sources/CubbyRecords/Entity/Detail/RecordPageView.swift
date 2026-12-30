@@ -17,7 +17,6 @@ import SwiftUI
 struct RecordPageContent: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
-    var requestedID: String? = nil
     let relationSections: [RelationSectionModel]
     let connectedRecords: ConnectedRecordsPreviewModel?
     let quality: DetailQualityModel?
@@ -65,7 +64,6 @@ struct RecordPageContent: View {
     @State private var showingCategorySpendingSheet = false
     @State private var creating: RecordPageCreate?
     @State private var trace: RecordTraceModel?
-    @State private var pageNotices: [RecordPageNoticeItem] = []
     /// Per-target entity mutation revisions last seen by this page, so returning from editing a
     /// related record (e.g. a Planting's garden entry) refreshes only matching relation sections.
     @State private var seenRelationTargetRevisions: [EntityKey: Int] = [:]
@@ -73,7 +71,6 @@ struct RecordPageContent: View {
     init(
         descriptor: EntityDescriptor,
         row: EntityRow,
-        requestedID: String? = nil,
         relationSections: [RelationSectionModel],
         connectedRecords: ConnectedRecordsPreviewModel?,
         quality: DetailQualityModel?,
@@ -96,7 +93,6 @@ struct RecordPageContent: View {
     ) {
         self.descriptor = descriptor
         self.row = row
-        self.requestedID = requestedID
         self.relationSections = relationSections
         self.connectedRecords = connectedRecords
         self.quality = quality
@@ -225,10 +221,6 @@ struct RecordPageContent: View {
     var body: some View {
         let currentPlan = plan
         recordViewport(plan: currentPlan)
-            .environment(\.hasRecordPageNoticeHost, true)
-            .onPreferenceChange(RecordPageNoticePreferenceKey.self) { notices in
-                if pageNotices != notices { pageNotices = notices }
-            }
             .background(CubbyTokens.canvas)
             #if os(macOS)
                 .inspector(
@@ -251,11 +243,7 @@ struct RecordPageContent: View {
                                 .background(CubbyTokens.canvas)
                                 .accessibilityIdentifier("detail.\(descriptor.key.rawValue).properties")
                                 .onChange(of: scrollRevision) { _, _ in
-                                    guard let target = scrollTargetID else { return }
-                                    Task { @MainActor in
-                                        await Task.yield()
-                                        inspectorProxy.scrollTo(target, anchor: .top)
-                                    }
+                                    scrollToTarget(in: inspectorProxy)
                                 }
                             }
                         }
@@ -370,8 +358,18 @@ struct RecordPageContent: View {
                 syncSeenRelationTargetRevisions(for: keys)
             }
             .reloadsForEntityChanges(of: relationTargetKeys) {
-                let changed = consumeChangedRelationTargets(for: relationTargetKeys)
+                let revisions = Dictionary(
+                    uniqueKeysWithValues: relationTargetKeys.map {
+                        ($0, appModel.entityRevision(of: [$0]))
+                    })
+                let changed = Set(
+                    revisions.keys.filter { key in
+                        guard let seen = seenRelationTargetRevisions[key] else { return false }
+                        return revisions[key] != seen
+                    })
                 await loads.refreshRelations(for: changed, in: relationSections)
+                guard !Task.isCancelled else { return }
+                seenRelationTargetRevisions.merge(revisions) { max($0, $1) }
             }
             .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
     }
@@ -386,18 +384,6 @@ struct RecordPageContent: View {
         }
     }
 
-    private func consumeChangedRelationTargets(for keys: Set<EntityKey>) -> Set<EntityKey> {
-        var changed: Set<EntityKey> = []
-        for key in keys {
-            let current = appModel.entityRevision(of: [key])
-            if let seen = seenRelationTargetRevisions[key], current != seen {
-                changed.insert(key)
-            }
-            seenRelationTargetRevisions[key] = current
-        }
-        return changed
-    }
-
     /// Identifies one page load. The row can arrive before its relation sections, so a section that
     /// appears later starts the load again instead of staying on its loading line forever.
     static func loadKey(rowID: String, relationSections: [RelationSectionModel]) -> [String] {
@@ -407,15 +393,13 @@ struct RecordPageContent: View {
     // MARK: Layout (iPhone / Wide iPad / Mac)
 
     private var effectiveNotices: [RecordPageNoticeItem] {
-        RecordPageNotice.merged(
-            pageLevel: RecordPageNotice.pageLevelNotices(
-                descriptor: descriptor,
-                row: row,
-                reportBatch: reportBatch,
-                runCommands: runCommands,
-                busyRunCommandID: busyRunCommandID,
-                onRunCommand: onRunCommand),
-            sectionPublished: pageNotices)
+        RecordPageNotice.pageLevelNotices(
+            descriptor: descriptor,
+            row: row,
+            reportBatch: reportBatch,
+            runCommands: runCommands,
+            busyRunCommandID: busyRunCommandID,
+            onRunCommand: onRunCommand)
     }
 
     @ViewBuilder
@@ -473,11 +457,7 @@ struct RecordPageContent: View {
                     .contentMargins(.bottom, usesInlinePurchaseReceipt ? 0 : 88, for: .scrollContent)
                 #endif
                 .onChange(of: scrollRevision) { _, _ in
-                    guard let target = scrollTargetID else { return }
-                    Task { @MainActor in
-                        await Task.yield()
-                        proxy.scrollTo(target, anchor: .top)
-                    }
+                    scrollToTarget(in: proxy)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -497,11 +477,7 @@ struct RecordPageContent: View {
                                 .contentMargins(.bottom, 88, for: .scrollContent)
                             #endif
                             .onChange(of: scrollRevision) { _, _ in
-                                guard let target = scrollTargetID else { return }
-                                Task { @MainActor in
-                                    await Task.yield()
-                                    sideProxy.scrollTo(target, anchor: .top)
-                                }
+                                scrollToTarget(in: sideProxy)
                             }
                         }
                     }
@@ -512,6 +488,14 @@ struct RecordPageContent: View {
                     Rectangle().fill(CubbyTokens.hairline).frame(width: CubbyTokens.hairlineWidth)
                 }
             }
+        }
+    }
+
+    private func scrollToTarget(in proxy: ScrollViewProxy) {
+        guard let target = scrollTargetID else { return }
+        Task { @MainActor in
+            await Task.yield()
+            proxy.scrollTo(target, anchor: .top)
         }
     }
 
@@ -541,7 +525,6 @@ struct RecordPageContent: View {
                     descriptor: descriptor,
                     row: row,
                     hidesStateReason: suppressesHeaderStateReason,
-                    requestedID: requestedID,
                     onAddPhoto: onAddPhoto,
                     title: usesCompactInventory ? row.raw.pathText("product.name") : nil,
                     showsHeaderCaption: !usesCompactInventory
@@ -777,7 +760,6 @@ struct RecordPageContent: View {
                 RecordPageFiguresView(
                     descriptor: descriptor,
                     row: row,
-                    title: figSection.title,
                     retry: figSection.retry,
                     figures: figures,
                     loads: loads,
@@ -963,13 +945,10 @@ struct RecordPageContent: View {
             loads: loads,
             relationSections: relationSections,
             connectedRecords: connectedRecords,
-            quality: quality,
+            missingFieldChecks: missingChecks(for: section.id),
             reportBatch: reportBatch,
             reportBatches: effectiveReportBatches,
             runSession: runSession,
-            runCommands: runCommands,
-            busyRunCommandID: busyRunCommandID,
-            onRunCommand: onRunCommand,
             factSlice: factSlice,
             excludedFactKeys: excludedFactKeys(for: section.id),
             showsUnrecordedSummary: showsUnrecordedSummary,

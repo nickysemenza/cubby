@@ -1,17 +1,19 @@
-import type { OutingShortcode } from "@cubby/schemas/identifiers";
 import type { PlotEventsOutput } from "@cubby/schemas/plot";
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
+
+import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 
 import {
   analyzeFestivalActivity,
   analyzeSleepAfterConcerts,
   plainDateWeekday,
+  wellnessHealthWindows,
   wellnessQueryWindow,
   wellnessReportEvents,
 } from "./event-wellness";
 
-const outId = (code: string) =>
-  `OUT-2${code.replaceAll("0", "A").replaceAll("1", "B")}` as OutingShortcode;
+const outId = (code: string) => testShortcode("outing", code);
 
 describe("wellnessQueryWindow", () => {
   it("pads wake-date and pre/post windows and clamps to MAX_PLOT_SPAN_DAYS", () => {
@@ -31,6 +33,33 @@ describe("wellnessQueryWindow", () => {
 });
 
 describe("analyzeSleepAfterConcerts", () => {
+  it("separates the paired concert mean from observed nights without a weekday baseline", () => {
+    const result = analyzeSleepAfterConcerts({
+      events: ["2030-06-07", "2030-06-18"].map((day, index) => ({
+        outingId: outId(`00${index}`),
+        name: `Synthetic concert ${index}`,
+        kind: "concert",
+        start: day,
+        end: day,
+        attendedSetDates: [day],
+      })),
+      sleepByWakeDate: new Map([
+        ["2030-06-01", 8],
+        ["2030-06-08", 6],
+        ["2030-06-19", 4],
+      ]),
+      dateFrom: "2030-06-01",
+      dateTo: "2030-06-30",
+    });
+    expect(result).toMatchObject({
+      concertMeanHours: 5,
+      pairedConcertMeanHours: 6,
+      matchedBaselineHours: 8,
+      unmatchedWeekdayNights: 1,
+      deltaHours: -2,
+    });
+  });
+
   it("flags adjacency to an attended date just before the reporting window", () => {
     const result = analyzeSleepAfterConcerts({
       events: [
@@ -308,9 +337,19 @@ describe("analyzeFestivalActivity", () => {
   });
 });
 
-it("includes the preceding outing day when requested", () => {
+it("covers the full padded health range with consecutive daily queries below the server cap", () => {
   const from = "2020-01-01";
   const to = "2025-12-31";
+  const windows = wellnessHealthWindows("sleep-after-concerts", from, to);
+  expect(windows).toHaveLength(2);
+  expect(windows[0]?.dateFrom).toBe(from);
+  expect(windows[1]?.dateFrom).toBe(shiftPlainDate(windows[0]!.dateTo, 1));
+  expect(windows[1]?.dateTo).toBe("2026-01-01");
+  for (const window of windows) {
+    expect(
+      plainDateDaysBetween(window.dateFrom, window.dateTo) + 1,
+    ).toBeLessThanOrEqual(1826);
+  }
   expect(
     wellnessQueryWindow("sleep-after-concerts", from, to, true).dateFrom,
   ).toBe("2019-12-31");

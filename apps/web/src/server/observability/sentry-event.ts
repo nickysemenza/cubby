@@ -40,7 +40,7 @@ function enrichTagsFromLogContext(
   const added: Record<string, string> = {};
   let changed = false;
   for (const [contextKey, tagKey] of CONTEXT_TAG_MAP) {
-    if (tags?.[tagKey] !== undefined || added[tagKey] !== undefined) continue;
+    if (tags?.[tagKey] !== undefined) continue;
     const value = nonEmptyString(context[contextKey]);
     if (!value) continue;
     added[tagKey] = value;

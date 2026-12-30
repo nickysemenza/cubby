@@ -1,8 +1,5 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
-import type {
-  AiUsageTelemetry,
-  TelemetryMessageV1,
-} from "@cubby/schemas/telemetry";
+import type { TelemetryMessageV1 } from "@cubby/schemas/telemetry";
 import { inArray } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
@@ -28,7 +25,7 @@ export async function persistTelemetryMessages(
     const requestedRuns = [
       ...new Set(messages.flatMap((event) => event.runId ?? [])),
     ].map((id) => runEntityId.parse(id));
-    const knownRuns = new Set(
+    const knownRuns = new Map(
       requestedRuns.length === 0
         ? []
         : (
@@ -36,9 +33,9 @@ export async function persistTelemetryMessages(
               .select({ id: runTable.id })
               .from(runTable)
               .where(inArray(runTable.id, requestedRuns))
-          ).map((row): string => row.id),
+          ).map((row) => [String(row.id), row.id] as const),
     );
-    const ai: AiUsageTelemetry[] = [];
+    const ai: TelemetryMessageV1[] = [];
     for (const message of messages) {
       if (
         message.runId &&
@@ -60,9 +57,7 @@ export async function persistTelemetryMessages(
             model: event.model,
             operation: event.operation,
             runId:
-              event.runId && knownRuns.has(event.runId)
-                ? runEntityId.parse(event.runId)
-                : null,
+              (event.runId ? knownRuns.get(event.runId) : undefined) ?? null,
             jobKind: event.jobKind ?? null,
             jobId: event.jobId ?? null,
             inputTokens: event.inputTokens,

@@ -16,13 +16,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             contentHandler(request.content)
             return
         }
+        guard let value = request.content.userInfo["imageUrl"] as? String,
+            let url = URL(string: value), url.scheme == "https", url.user == nil, url.password == nil
+        else { contentHandler(mutable); return }
         lock.lock()
         handler = contentHandler
         content = mutable
-        lock.unlock()
-        guard let value = request.content.userInfo["imageUrl"] as? String,
-            let url = URL(string: value), url.scheme == "https", url.user == nil, url.password == nil
-        else { finish(); return }
         work = Task { [weak self] in
             do {
                 var request = URLRequest(url: url)
@@ -37,30 +36,40 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                     if Task.isCancelled || data.count >= 5_000_000 { self?.finish(); return }
                     data.append(byte)
                 }
-                let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-                    UUID().uuidString)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let file = directory.appendingPathComponent("cover.jpg")
+                let file = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString).appendingPathExtension("jpg")
+                var handedOff = false
+                defer {
+                    if !handedOff { try? FileManager.default.removeItem(at: file) }
+                }
+                try Task.checkCancellation()
                 try data.write(to: file)
                 let attachment = try UNNotificationAttachment(identifier: "cover", url: file)
-                self?.finish(attachment: attachment)
+                handedOff = self?.finish(attachment: attachment) ?? false
             } catch { self?.finish() }
         }
+        lock.unlock()
     }
 
     override func serviceExtensionTimeWillExpire() {
-        work?.cancel()
-        finish()
+        finish(cancelWork: true)
     }
 
-    private func finish(attachment: UNNotificationAttachment? = nil) {
+    @discardableResult
+    private func finish(attachment: UNNotificationAttachment? = nil, cancelWork: Bool = false) -> Bool {
         lock.lock()
         let callback = handler
         let result = content
+        let task = work
         handler = nil
         content = nil
-        if let attachment { result?.attachments = [attachment] }
+        work = nil
         lock.unlock()
-        if let callback, let result { callback(result) }
+
+        if cancelWork { task?.cancel() }
+        guard let callback, let result else { return false }
+        if let attachment { result.attachments = [attachment] }
+        callback(result)
+        return true
     }
 }

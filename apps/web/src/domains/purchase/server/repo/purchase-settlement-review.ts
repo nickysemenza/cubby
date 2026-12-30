@@ -7,6 +7,11 @@ import {
 } from "@cubby/schemas/purchase";
 
 import { proposeSettlementAllocations } from "./purchase-settlement-allocation";
+import {
+  SETTLEMENT_CANDIDATE_WINDOW_DAYS,
+  SETTLEMENT_FX_MINIMUM_TOLERANCE_CENTS,
+  SETTLEMENT_FX_TOLERANCE_PERCENT,
+} from "./settlement-predicates";
 
 type PublicReview = typeof purchaseSettlementCandidatesOut._output;
 type Review = Omit<PublicReview, "candidates"> & {
@@ -24,8 +29,7 @@ const conflictLine = {
   tender: "Account is not one this order's payment evidence names",
 } as const satisfies Record<SettlementConflictKind, string>;
 
-const dayCount = (days: number) =>
-  `${Math.round(days)} ${Math.round(days) === 1 ? "day" : "days"}`;
+const dayCount = (days: number) => `${days} ${days === 1 ? "day" : "days"}`;
 
 /**
  * The reviewable statement entries for one Purchase as every client shows
@@ -48,7 +52,7 @@ export function composeSettlementReview(
     message: !purchase.date
       ? "Add the order date to see likely statement activity."
       : ranked.length === 0
-        ? "No spending transaction within 45 days. You can still add a transaction manually."
+        ? `No spending transaction within ${SETTLEMENT_CANDIDATE_WINDOW_DAYS} days. You can still add a transaction manually.`
         : null,
     candidates: ranked.map((candidate) => {
       const {
@@ -72,7 +76,11 @@ export function composeSettlementReview(
             merchantMatches ? "vendor name matches" : "vendor differs"
           }`,
           ...(nearAmount ? ["One cent off the stated total"] : []),
-          ...(fxBandMatch ? ["Within 6% FX estimate band"] : []),
+          ...(fxBandMatch
+            ? [
+                `Full or remaining amount within FX tolerance (${SETTLEMENT_FX_TOLERANCE_PERCENT}%, rounded up to a cent, with a $${SETTLEMENT_FX_MINIMUM_TOLERANCE_CENTS / 100} minimum)`,
+              ]
+            : []),
           ...conflicts.map((kind) => conflictLine[kind]),
         ],
         proposedAllocations: proposeSettlementAllocations(

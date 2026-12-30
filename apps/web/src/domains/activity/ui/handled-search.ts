@@ -12,9 +12,13 @@ const shortcodeEntity = z.enum(shortcodeEntities);
 
 /** `<entityKind>:<SHORTCODE>` as its parts, or null when malformed. */
 export function parseRecordParam(value: string | undefined) {
-  const [kind, code] = value?.split(":") ?? [];
+  const [kind, code, extra] = value?.split(":") ?? [];
+  if (!code || extra !== undefined) return null;
   const entity = shortcodeEntity.safeParse(kind).data;
-  return entity && code && parseShortcode(code) ? { entity, code } : null;
+  const parsed = parseShortcode(code);
+  return entity && parsed?.type === entity
+    ? { entity, code: parsed.shortcode }
+    : null;
 }
 
 /**
@@ -26,6 +30,7 @@ export const handledSearchSchema = z.object({
   /** `automatic` (or the legacy `applied_automatically`) shows Cubby's changes. */
   status: z
     .enum(["applied_automatically", "automatic"])
+    .transform(() => "automatic" as const)
     .optional()
     .catch(undefined),
   /** Whose orders to include; omitted opens on `mine`. */

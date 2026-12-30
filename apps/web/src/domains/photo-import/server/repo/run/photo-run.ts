@@ -25,7 +25,7 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { runTargetEntityKind } from "@cubby/schemas/run-fields";
 import { PHOTO_RUN_IMAGE_LIMIT } from "@cubby/schemas/values/client-constants";
-import { and, count, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { retireCancelledImageProcessingJobs } from "~/domains/image-processing/server/repo/image-processing";
@@ -43,10 +43,6 @@ import type {
   PhotoRunFinalizeUploadInput,
   PhotoRunStageUploadInput,
 } from "~/domains/photo-import/photo-import.contract";
-import {
-  photoRunImageOrder,
-  withPhotoImportTransaction,
-} from "~/domains/photo-import/server/repo/photo-import";
 import {
   productionPhotoImportCommitPorts,
   sameStagedRow,
@@ -72,6 +68,7 @@ import {
   databaseForTransaction,
   getDb,
   withTransaction,
+  withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -91,6 +88,7 @@ import {
   requireHostedPhotoGrouping,
   requirePhotoUploadMember,
 } from "./lifecycle";
+import { photoRunImageOrder } from "./photo-run-lookup";
 import { schedulePhotoRunImageProcessing } from "./photo-run-schedule";
 import { loadPhotoRun } from "./run-state";
 
@@ -323,7 +321,7 @@ export async function stagePhotoRunUpload(
   if (new Set(clientIds).size !== clientIds.length)
     throw new Error("Each upload file needs a distinct clientId");
 
-  const staged = await withPhotoImportTransaction(db, async (transactionDb) => {
+  const staged = await withTransactionDatabase(db, async (transactionDb) => {
     const tx = getDb(transactionDb);
     const [run] = await tx
       .select({
@@ -562,27 +560,21 @@ async function verifyPhotoRunUploads(
           );
       };
       if (row.status === "UPLOADED") checkCapture(metadata.get(item.imageId));
-      const [entry] = await verifyStagedImages(
-        db,
-        [item],
-        { reuseAllowed: true },
-        {
-          ...ports,
-          getImages: async () => [row],
-          inspect: async (bytes, contentType) => {
-            const integrity = await ports.inspect(bytes, contentType);
-            const capture = readMetadata(bytes, contentType);
-            checkCapture(capture);
-            metadata.set(item.imageId, capture);
-            return integrity;
-          },
+      const [entry] = await verifyStagedImages(db, [item], {
+        ...ports,
+        getImages: async () => [row],
+        inspect: async (bytes, contentType) => {
+          const integrity = await ports.inspect(bytes, contentType);
+          const capture = readMetadata(bytes, contentType);
+          checkCapture(capture);
+          metadata.set(item.imageId, capture);
+          return integrity;
         },
-      );
-      if (!entry) throw new Error("Staged photo was not verified");
-      verified.push(entry);
-      if (entry.integrity.sha256 !== item.sha256)
+      });
+      verified.push(entry!);
+      if (entry!.integrity.sha256 !== item.sha256)
         throw new Error(`Staged photo ${item.imageId} has a different SHA-256`);
-      return entry;
+      return entry!;
     });
     return { staged, metadata };
   } catch (error) {
@@ -666,13 +658,8 @@ export async function finalizePhotoRun(
     }
   }
 
-  const detailByShortcode = new Map(
-    input.images.map((item) => [
-      // SAFETY: widening the branded ImageShortcode to plain string so this
-      // map can be looked up by ImportImageRow.shortcode (unbranded) below.
-      item.imageId as string,
-      { position: item.position, sha256: item.sha256 },
-    ]),
+  const detailByShortcode = new Map<string, (typeof input.images)[number]>(
+    input.images.map((item) => [item.imageId, item]),
   );
 
   // Same preflight seam `commitPhotoImport` uses: bytes/dimensions are
@@ -687,19 +674,14 @@ export async function finalizePhotoRun(
         fileUpload.readMetadata,
       )
     : {
-        staged: await verifyStagedImages(
-          db,
-          input.images,
-          { reuseAllowed: true },
-          ports,
-        ),
+        staged: await verifyStagedImages(db, input.images, ports),
         metadata: null,
       };
 
   // Native finalize is exact-hash reuse, unlike manifest commits that can
   // reuse an explicitly chosen near-duplicate.
   const finalizeInTransaction = () =>
-    withPhotoImportTransaction(db, async (transactionDb) => {
+    withTransactionDatabase(db, async (transactionDb) => {
       const imageCodes = staged.map((entry) => entry.row.shortcode);
       const lockedRows = await ports.lockImages(transactionDb, imageCodes);
       const lockedByCode = new Map(
@@ -817,21 +799,15 @@ export async function finalizePhotoRun(
             };
           }),
         )
-        // Conflicts land on the `(runId, entityId)` unique index — a
-        // retried chunk re-selecting an already-targeted image is a no-op,
-        // not a failure. The bare form matches every constraint on the
-        // table, same as `persistLocalImageAnalysis`'s idempotent upsert.
+        // A replay of the same Run, image and work key keeps the existing
+        // target. The unique index lets a different work key create a target.
         .onConflictDoNothing()
         .returning({ entityId: photoRunImage.imageId });
       const insertedIds = new Set(inserted.map((row) => row.entityId));
 
       await finalizeImportedImages(transactionDb, {
         runId: run.id,
-        pending: lockedStaged.map(({ row, integrity, boundKey }) => ({
-          row,
-          integrity,
-          boundKey,
-        })),
+        pending: lockedStaged,
         analyses: [],
       });
 
@@ -930,26 +906,24 @@ export async function claimPhotoInventoryWork(db: Database, runId: RunId) {
   if (scope.public.status === "paused_offline")
     return { kind: "paused_offline" as const };
   assertRunActive(scope.public.status);
-  const [run] = await getDb(db)
-    .select({ notes: runTable.notes })
+  const [claimed] = await getDb(db)
+    .select({
+      notes: runTable.notes,
+      pendingImages: sql<number>`(
+        SELECT count(*)::int FROM ${photoRunImage}
+        WHERE ${photoRunImage.runId} = ${runTable.id}
+          AND ${eq(photoRunImage.state, "pending")}
+      )`,
+    })
     .from(runTable)
     .where(eq(runTable.id, scope.public.runId))
     .limit(1);
-  const [pending] = await getDb(db)
-    .select({ count: count() })
-    .from(photoRunImage)
-    .where(
-      and(
-        eq(photoRunImage.runId, scope.public.runId),
-        eq(photoRunImage.state, "pending"),
-      ),
-    );
-  return pending?.count
+  return claimed?.pendingImages
     ? {
         kind: "photo_inventory" as const,
         runId: scope.public.shortcode,
-        pendingImages: pending.count,
-        notes: run?.notes ?? null,
+        pendingImages: Number(claimed.pendingImages),
+        notes: claimed.notes ?? null,
       }
     : { kind: "none" as const };
 }

@@ -1,12 +1,6 @@
 /**
- * Failures: a forwarded or uncertain Email prepares a booking event; a
- * model-reported amount, identifier or account label absent from the original
- * is accepted; an ambiguous amount literal is read one way; a forged or
- * mutated preparation, or one whose Email changed after inference, still
- * passes the booking assertion; another member's Email is prepared; a
- * vendor's direct mail to the owner's own address stays unverified when the
- * model is uncertain, or verifies when it confidently names a third party; a
- * forwarded copy to that address takes the owner default.
+ * Exercises recipient proof, amount literals, and booking-time revalidation
+ * of a retained Email. A foreign member's Email must fail before inference.
  */
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import type { MailFinancialEventModelOutput } from "@cubby/schemas/mailbox-research";

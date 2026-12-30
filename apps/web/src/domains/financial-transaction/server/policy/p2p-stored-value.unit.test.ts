@@ -101,22 +101,7 @@ describe("matchesP2pPassThrough", () => {
 });
 
 describe("planP2pBooking", () => {
-  const base = { vendorName: "Venmo" as const, passThrough: false };
-
-  it("ignores a pass-through before classification", () => {
-    expect(
-      planP2pBooking({
-        ...base,
-        amountMinor: 4_200n,
-        passThrough: true,
-        classification: null,
-      }),
-    ).toMatchObject({
-      kind: "pass_through_ignore",
-      disposition: "ignored",
-      dispositionReason: "duplicate_of_other_source",
-    });
-  });
+  const base = { vendorName: "Venmo" as const };
 
   it("books own-account and member movements as transfers", () => {
     expect(
@@ -174,7 +159,7 @@ describe("planP2pBooking", () => {
       economicRole: "reimbursement",
       settleUpVendorName: "Venmo",
       orderEvidence: "not_expected",
-      matchWindow: { daysBefore: 14, daysAfter: 2 },
+      matchWindow: { daysBefore: 30, daysAfter: 2 },
       name: "Robin Example",
     });
   });
@@ -266,9 +251,7 @@ describe("parseP2pDescriptor & matchHouseholdMemberP2p", () => {
       counterparty: "Robin Example",
       memo: "Dinner",
     });
-    expect(
-      parseP2pDescriptor("Pine Bank", "Transfer from Checking"),
-    ).toBeNull();
+    expect(parseP2pDescriptor(null, "Transfer from Checking")).toBeNull();
   });
 
   it("matches another household member by full name without matching a different surname", () => {
@@ -338,7 +321,7 @@ describe("matchP2pReimbursementToPurchase", () => {
           rawDescription: 'Robin Example "dinner"',
           notes: null,
         },
-        [bistro],
+        [{ ...bistro, vendorName: "Dinner", displayLabel: "Dinner" }],
       ),
     ).toBeNull();
     expect(

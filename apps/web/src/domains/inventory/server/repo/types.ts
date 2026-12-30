@@ -44,16 +44,9 @@ export type InventoryEntryDeepDB = typeof inventoryEntry.$inferSelect & {
   };
 };
 
-export interface UpdateInventoryEntryData {
-  amount?: Amount;
-  productId?: ProductId;
-  locationId?: LocationId;
-  placement?: InventoryPlacement;
-  ownershipMode?: InventoryOwnershipMode;
-  ownerLedgerPartyId?: LedgerPartyId | null;
-  sourceExpenseId?: ExpenseId | null;
-  sourcePurchaseId?: PurchaseId | null;
-}
+export type UpdateInventoryEntryData = Partial<
+  Omit<CreateInventoryEntryData, "verifiedAt">
+>;
 
 export interface CreateInventoryEntryData {
   amount: Amount;

@@ -9,9 +9,7 @@ import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
  * captures the dot, so `$feed` arrives as the literal "meals.ics".
  */
 
-const handler = createCalendarFeedHandler((origin) =>
-  externalCalendarFeedStateFor(origin),
-);
+const handler = createCalendarFeedHandler(externalCalendarFeedStateFor);
 
 export const handlers: ServerRouteHandlers<"/api/calendar/$token/$feed"> = {
   GET: handler,

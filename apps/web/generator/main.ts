@@ -14,12 +14,7 @@ import { EntityDeclarationError } from "./entities/source.ts";
 const ROOT = resolve(import.meta.dirname, "..", "..", "..");
 
 const validateConnectedViews = async (entities: readonly CompiledEntity[]) => {
-  const { z } = await import("zod");
-  // Traversable relationship provenance kinds; the schema module itself
-  // imports generated files, which do not exist yet when this validation runs.
-  const traversableProvenance = z.object({
-    kind: z.enum(["local-path", "query"]),
-  });
+  const { isTraversableProvenanceKind } = await import("./entities/compile.ts");
   const { curatedConnectionViews } =
     await import("@cubby/schemas/compiler/connected-view-definitions");
   const byKey = new Map(entities.map((entity) => [entity.key, entity]));
@@ -47,10 +42,9 @@ const validateConnectedViews = async (entities: readonly CompiledEntity[]) => {
             ?.relations.find((candidate) => candidate.key === key);
           if (
             !relation ||
-            (!traversableProvenance.safeParse(relation.provenance).success &&
-              !(relation.sources ?? []).some(
-                (source) =>
-                  traversableProvenance.safeParse(source.provenance).success,
+            (!isTraversableProvenanceKind(relation.provenance.kind) &&
+              !(relation.sources ?? []).some((source) =>
+                isTraversableProvenanceKind(source.provenance.kind),
               ))
           ) {
             throw new EntityDeclarationError(

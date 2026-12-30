@@ -32,7 +32,6 @@ export async function loadSelectedDescriptionEvidence(
   const [rows, corrections] = await Promise.all([
     unwrapDb(db)
       .select({
-        analysisId: aiAnalysis.id,
         createdAt: aiAnalysis.createdAt,
         shortcode: image.shortcode,
         hash: image.sha256,
@@ -88,7 +87,6 @@ export async function loadSelectedDescriptionEvidence(
       if (!result.success) return [];
       return [
         {
-          analysisId: entry.analysisId,
           provider: entry.provider,
           model: entry.model,
           createdAt: entry.createdAt.toISOString(),

@@ -7,6 +7,7 @@ import {
   type CalendarDateRange,
 } from "@cubby/schemas/date-range";
 import { type Entity, entitySchema } from "@cubby/schemas/entity";
+import { filterUrlKey } from "@cubby/schemas/entity-definitions/list-filters";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { fieldAssignmentActions } from "@cubby/schemas/field-envelope-presentation";
 import { tagFilterEntity } from "@cubby/schemas/filter-options";
@@ -31,7 +32,6 @@ import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-displa
 import { WhyValueContents } from "~/entity/fields/explanation/why-value";
 import { NotApplicableField } from "~/entity/fields/field-applicability";
 import { getEntityFilters } from "~/entity/filter-manifest";
-import { filterUrlKey } from "~/entity/filters";
 import { entityMetadata, listFieldPresentation } from "~/entity/metadata";
 import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";

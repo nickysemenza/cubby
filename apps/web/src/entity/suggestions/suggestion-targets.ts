@@ -11,7 +11,6 @@ type ManifestField = EntityFieldModel["fields"][number];
 /** A manifest field whose `control.suggest` opts it into auto-suggestion. */
 interface SuggestTarget {
   readonly key: string;
-  readonly label: string;
   readonly reference: ManifestField["reference"];
   /** The model fields (of the same entity) whose values feed this target. */
   readonly basis: readonly string[];
@@ -61,7 +60,6 @@ export function suggestTargetsFor(
     if (roster && !roster.has(field.key)) continue;
     targets.push({
       key: field.key,
-      label: field.label,
       reference: field.reference,
       basis: suggest.basis,
       mode: suggest.mode,

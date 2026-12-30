@@ -4,7 +4,7 @@ import { describeImageIdentificationCoverage } from "@cubby/schemas/image-identi
 import {
   imageProcessingStatusOutput,
   scheduleImageProcessingInput,
-  selectImageDescription,
+  selectImageDescriptionEvidence,
 } from "@cubby/schemas/image-processing";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -118,26 +118,36 @@ function DescriptionSummary({
   status: z.infer<typeof imageProcessingStatusOutput>;
   image: ImageWithEntity;
 }) {
-  const description = selectImageDescription(
+  const evidence = selectImageDescriptionEvidence(
     status.analyses,
     status.correction,
     image.sha256,
   );
-  const selected = status.analyses.find(
-    (analysis) => analysis.result.description === description,
-  );
+  const matchesEvidence = (
+    analysis: z.infer<typeof imageProcessingStatusOutput>["analyses"][number],
+  ) =>
+    evidence.analysis !== null &&
+    analysis.provider === evidence.analysis.provider &&
+    analysis.model === evidence.analysis.model &&
+    analysis.createdAt === evidence.analysis.createdAt &&
+    analysis.result.description === evidence.description;
+  const selected = evidence.analysis
+    ? (status.analyses.find(
+        (analysis) => analysis.preferred && matchesEvidence(analysis),
+      ) ?? status.analyses.find(matchesEvidence))
+    : undefined;
   return (
     <section className="space-y-2" aria-label="Selected image description">
       <h4 className="text-sm font-medium">Description</h4>
-      {description ? (
+      {evidence.description ? (
         <>
           <p className="text-sm">
-            <ShortcodeProse>{description}</ShortcodeProse>
+            <ShortcodeProse>{evidence.description}</ShortcodeProse>
           </p>
           <p className="text-xs text-muted-foreground">
-            {status.correction
+            {evidence.authority === "member"
               ? "Confirmed correction"
-              : `${selected?.provider ?? "Unknown provider"} description${selected?.preferred ? " · Preferred" : " · Available result"}`}
+              : `${evidence.analysis?.provider ?? "Unknown provider"} description${selected?.preferred ? " · Preferred" : " · Available result"}`}
           </p>
         </>
       ) : (

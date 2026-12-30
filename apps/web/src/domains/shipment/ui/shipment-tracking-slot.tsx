@@ -244,7 +244,6 @@ function ShipmentStatusHeader({
   const primaryEstimate = estimatesBlock?.rows[0];
   const conflicts = estimatesBlock?.rows.slice(1) ?? [];
 
-  const etaDay = expectedDeliveryDate;
   const latestDay = latestScan ? rowCalendarDay(latestScan) : lastEventDate;
   const formatDayLabel = (day: string) =>
     formatCalendarDay(
@@ -258,13 +257,14 @@ function ShipmentStatusHeader({
     }
     const estimateLabel = primaryEstimate?.title.includes("–")
       ? primaryEstimate.title
-      : etaDay
-        ? formatDayLabel(etaDay)
+      : expectedDeliveryDate
+        ? formatDayLabel(expectedDeliveryDate)
         : (primaryEstimate?.title ?? expectedDeliveryWindow);
     if (status === "exception" || status === "delayed") {
+      const statusLabel = SHIPMENT_STATUS_LABELS[status];
       return estimateLabel
-        ? `${label ?? SHIPMENT_STATUS_LABELS.delayed} · was ${estimateLabel}`
-        : (label ?? SHIPMENT_STATUS_LABELS.delayed);
+        ? `${statusLabel} · was ${estimateLabel}`
+        : statusLabel;
     }
     if (estimateLabel) return `Est. ${estimateLabel}`;
     return label ?? "Tracking";
@@ -275,8 +275,8 @@ function ShipmentStatusHeader({
       ? latestDay
         ? relativeDay(latestDay, today, "words")
         : null
-      : etaDay
-        ? relativeDay(etaDay, today, "words")
+      : expectedDeliveryDate
+        ? relativeDay(expectedDeliveryDate, today, "words")
         : null;
 
   const location = latestScanLocation(latestScan);

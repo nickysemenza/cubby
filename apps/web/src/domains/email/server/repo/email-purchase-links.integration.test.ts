@@ -24,6 +24,7 @@ import {
   cachedEmailLinkedSql,
   type EmailPurchaseScope,
 } from "~/domains/email/server/repo/email-purchase-links";
+import { syntheticEmailPurchaseLinkFixture } from "~/domains/email/server/repo/email-purchase-links.fixtures";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { emailReviewReport } from "~/domains/email/server/repo/report-email";
 import { emailOperatorReport } from "~/domains/email/server/repo/report-email-operator";
@@ -58,48 +59,30 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 
 describe("Email Purchase link decisions", () => {
   const ctx = withTestDb();
-  async function fixture() {
-    const party = await insert(ctx.db, "ledgerParty", {
-      name: "Synthetic link owner",
-      kind: "member",
-      userId: ctx.actor.userId,
-    });
-    const vendor = await insert(ctx.db, "vendor", {
-      name: "Synthetic link merchant",
-    });
-    const purchase = await insert(ctx.db, "purchase", {
-      vendorId: vendor.id,
-      orderId: "SYNTHETIC-ORDER",
-    });
-    const checksum = "e".repeat(64);
-    const original = await syntheticRetainedMail(ctx.db, {
-      ledgerPartyId: party.id,
-      vendorId: vendor.id,
-      mailboxId: "synthetic-mailbox",
-      messageId: "synthetic-link-message",
-      threadId: "synthetic-link-thread",
-      sender: "orders@example.test",
-      subject: "Synthetic order",
-      receivedAt: new Date("2026-10-01T12:00:00Z"),
-      rawChecksum: checksum,
-      content: { bodyText: "Synthetic order", bodyHtml: null, snippet: null },
-    });
-    const [event] = await getDb(ctx.db)
-      .insert(orderMailEvent)
-      .values({
-        orderMailId: original.id,
-        event: "placed",
-        orderId: "SYNTHETIC-ORDER",
-        sourceKey: "synthetic-link-event",
-      })
-      .returning();
-    const [mail] = await getDb(ctx.db)
-      .select()
-      .from(email)
-      .where(eq(email.orderMailId, original.id));
-    if (!event || !mail) throw new Error("Missing synthetic Email evidence");
-    return { party, vendor, purchase, event, mail, checksum, original };
-  }
+  const fixture = () => syntheticEmailPurchaseLinkFixture(ctx);
+  const publishAgentLink = (
+    f: Awaited<ReturnType<typeof fixture>>,
+    overrides?: Partial<
+      Pick<
+        Parameters<typeof publishEmailLinkDecision>[1],
+        "eventId" | "purchaseId"
+      >
+    >,
+  ) =>
+    publishEmailLinkDecision(
+      ctx.db,
+      {
+        eventId: f.event.id,
+        purchaseId: f.purchase.id,
+        decision: "linked",
+        evidenceChecksum: f.checksum,
+        decidedByUserId: ctx.actor.userId,
+        proposedBy: "agent",
+        ...overrides,
+      },
+      "automatic",
+    );
+
   async function replaceHolder(
     f: Awaited<ReturnType<typeof fixture>>,
     checksum: string,
@@ -202,19 +185,35 @@ describe("Email Purchase link decisions", () => {
         },
         "automatic",
       );
+      const [prior] = (await facts(mail.id)).purchaseLinks;
       await retractAutomaticEmailLinks(ctx.db, {
         emailId: mail.id,
         evidenceChecksum: checksum,
         decidedByUserId: ctx.actor.userId,
       });
+      for (const staleChoice of ["linked", "dismissed"] as const) {
+        await expect(
+          decideEmailPurchase(
+            ctx.db,
+            await command(
+              f,
+              staleChoice,
+              purchase.shortcode,
+              prior!.choiceBasis!,
+            ),
+            ctx.actor,
+          ),
+        ).rejects.toThrow("no longer current");
+      }
       if (choice !== "unanswered") {
         await decideEmailPurchase(
           ctx.db,
-          {
-            ...(await command(f, "dismissed")),
-            choiceBasis: (await facts(mail.id)).purchaseLinks[0]!.choiceBasis!,
-            decision: choice,
-          },
+          await command(
+            f,
+            choice,
+            f.purchase.shortcode,
+            (await facts(mail.id)).purchaseLinks[0]!.choiceBasis!,
+          ),
           ctx.actor,
         );
       }
@@ -413,6 +412,7 @@ describe("Email Purchase link decisions", () => {
           purchaseId: emailPurchaseLink.purchaseId,
           sourceOrderId: emailPurchaseLink.sourceOrderId,
           changed: emailPurchaseLink.changed,
+          acceptedAt: emailPurchaseLink.acceptedAt,
         })
         .from(emailPurchaseLink)
         .where(
@@ -438,8 +438,23 @@ describe("Email Purchase link decisions", () => {
       actorId: ctx.actor.userId,
     });
     const expected = [
-      { purchaseId: purchase.id, sourceOrderId: observation.id, changed: true },
+      {
+        purchaseId: purchase.id,
+        sourceOrderId: observation.id,
+        changed: true,
+        acceptedAt: observation.createdAt,
+      },
     ];
+    expect(await accepted()).toEqual(expected);
+    await q
+      .update(emailPurchaseLink)
+      .set({ acceptedAt: null })
+      .where(
+        and(
+          eq(emailPurchaseLink.emailId, mail.id),
+          eq(emailPurchaseLink.kind, "accepted"),
+        ),
+      );
     expect(await accepted()).toEqual(expected);
     expect(await report()).not.toContain(warning);
     expect((await operator()).operator?.summary).toContain(
@@ -564,10 +579,8 @@ describe("Email Purchase link decisions", () => {
     const [row] = await getDb(ctx.db)
       .select({
         id: email.id,
-        ledgerPartyId: email.ledgerPartyId,
         linkState: email.linkState,
         funnelLinked: email.funnelLinked,
-        projectionComputedAt: email.projectionComputedAt,
       })
       .from(email)
       .where(eq(email.id, id));
@@ -585,34 +598,23 @@ describe("Email Purchase link decisions", () => {
   }
   const command = async (
     f: Awaited<ReturnType<typeof fixture>>,
-    choice: "linked" | "dismissed",
+    choice: "linked" | "dismissed" | "distinct",
     targetShortcode = f.purchase.shortcode,
-  ) => {
-    const targetId = await resolveOrThrow(ctx.db, "purchase", targetShortcode);
-    const events = await getDb(ctx.db)
-      .select({ id: orderMailEvent.id })
-      .from(orderMailEvent)
-      .where(
-        and(
-          eq(orderMailEvent.orderMailId, f.original.id),
-          isNull(orderMailEvent.supersededAt),
-        ),
-      );
-    const event = events[0];
-    if (!event) throw new Error("Synthetic order event missing");
-    return {
-      id: parseShortcodeFor("email", f.mail.shortcode),
-      purchaseId: parseShortcodeFor("purchase", targetShortcode),
-      choiceBasis: emailPurchaseChoiceBasis({
+    observedBasis?: string,
+  ) => ({
+    id: parseShortcodeFor("email", f.mail.shortcode),
+    purchaseId: parseShortcodeFor("purchase", targetShortcode),
+    choiceBasis:
+      observedBasis ??
+      emailPurchaseChoiceBasis({
         emailId: f.mail.id,
-        purchaseId: targetId,
-        eventId: event.id,
+        purchaseId: await resolveOrThrow(ctx.db, "purchase", targetShortcode),
+        eventId: f.event.id,
         decisionId: null,
       }),
-      expectedChecksum: f.checksum,
-      decision: choice,
-    };
-  };
+    expectedChecksum: f.checksum,
+    decision: choice,
+  });
 
   it("finds an exact link when the printed order number differs only in formatting", async () => {
     const f = await fixture();
@@ -646,10 +648,12 @@ describe("Email Purchase link decisions", () => {
       decidedByUserId: ctx.actor.userId,
       proposedBy: "member",
     });
-    const replacement = {
-      ...(await command(f, "linked")),
-      choiceBasis: oldLink!.choiceBasis!,
-    };
+    const replacement = await command(
+      f,
+      "linked",
+      f.purchase.shortcode,
+      oldLink!.choiceBasis!,
+    );
     await expect(
       decideEmailPurchase(ctx.db, replacement, ctx.actor),
     ).rejects.toThrow("no longer current");
@@ -722,7 +726,6 @@ describe("Email Purchase link decisions", () => {
         id: "12345678-1234-f234-1234-123456789abc",
         at: new Date(stored.at.getTime() + 1),
       });
-    await reconcileEmail(ctx.db, f.mail.id);
     expect((await facts(f.mail.id)).facts).toContainEqual(
       expect.objectContaining({
         decisionId: "12345678-1234-f234-1234-123456789abc",
@@ -732,12 +735,16 @@ describe("Email Purchase link decisions", () => {
       .update(orderMailEvent)
       .set({ supersededAt: new Date() })
       .where(eq(orderMailEvent.id, f.event.id));
-    await getDb(ctx.db).insert(orderMailEvent).values({
-      orderMailId: f.original.id,
-      event: "shipped",
-      orderId: "SYNTHETIC-OTHER",
-      sourceKey: "synthetic-new-event",
-    });
+    const [newEvent] = await getDb(ctx.db)
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: f.original.id,
+        event: "shipped",
+        orderId: "SYNTHETIC-OTHER",
+        sourceKey: "synthetic-new-event",
+      })
+      .returning();
+    if (!newEvent) throw new Error("Missing replacement order event");
     expect(await facts(f.mail.id)).toMatchObject({
       linked: true,
       purchaseLinks: [{ purchaseId: f.purchase.shortcode, state: "linked" }],
@@ -759,9 +766,16 @@ describe("Email Purchase link decisions", () => {
     });
     await decideEmailPurchase(
       ctx.db,
-      {
-        ...(await command(f, "linked", replacement.shortcode)),
-      },
+      await command(
+        f,
+        "linked",
+        replacement.shortcode,
+        emailPurchaseChoiceBasis({
+          emailId: f.mail.id,
+          purchaseId: replacement.id,
+          eventId: newEvent.id,
+        }),
+      ),
       ctx.actor,
     );
     expect(await facts(f.mail.id)).toMatchObject({
@@ -777,18 +791,7 @@ describe("Email Purchase link decisions", () => {
   // review reads as a member decision.
   it("labels an agent link as agent work and a member's link as the member's", async () => {
     const f = await fixture();
-    await publishEmailLinkDecision(
-      ctx.db,
-      {
-        eventId: f.event.id,
-        purchaseId: f.purchase.id,
-        decision: "linked",
-        evidenceChecksum: f.checksum,
-        decidedByUserId: ctx.actor.userId,
-        proposedBy: "agent",
-      },
-      "automatic",
-    );
+    await publishAgentLink(f);
     const link = { purchaseId: f.purchase.shortcode, state: "linked" };
     const agentFacts = await facts(f.mail.id);
     expect(agentFacts).toMatchObject({
@@ -797,10 +800,7 @@ describe("Email Purchase link decisions", () => {
     const [agentLink] = agentFacts.purchaseLinks;
     await decideEmailPurchase(
       ctx.db,
-      {
-        ...(await command(f, "linked")),
-        choiceBasis: agentLink!.choiceBasis!,
-      },
+      await command(f, "linked", f.purchase.shortcode, agentLink!.choiceBasis!),
       ctx.actor,
     );
     expect(await facts(f.mail.id)).toMatchObject({
@@ -833,10 +833,12 @@ describe("Email Purchase link decisions", () => {
       active: true,
     });
     const [dismissedLink] = (await facts(f.mail.id)).purchaseLinks;
-    const survivorCommand = {
-      ...(await command(f, "linked", survivor.shortcode)),
-      choiceBasis: dismissedLink!.choiceBasis!,
-    };
+    const survivorCommand = await command(
+      f,
+      "linked",
+      survivor.shortcode,
+      dismissedLink!.choiceBasis!,
+    );
     await decideEmailPurchase(ctx.db, survivorCommand, ctx.actor);
     const survivorFacts = await facts(f.mail.id);
     expect(survivorFacts).toMatchObject({
@@ -872,18 +874,7 @@ describe("Email Purchase link decisions", () => {
       orderId: f.purchase.orderId,
     });
     await recordParcel(f.mail, parcel.id);
-    await publishEmailLinkDecision(
-      ctx.db,
-      {
-        eventId: f.event.id,
-        purchaseId: f.purchase.id,
-        decision: "linked",
-        evidenceChecksum: f.checksum,
-        decidedByUserId: ctx.actor.userId,
-        proposedBy: "agent",
-      },
-      "automatic",
-    );
+    await publishAgentLink(f);
     const decide = async (
       target: { shortcode: string },
       choice: "linked" | "dismissed" | "distinct",
@@ -893,15 +884,12 @@ describe("Email Purchase link decisions", () => {
       );
       await decideEmailPurchase(
         ctx.db,
-        {
-          ...(await command(
-            f,
-            "linked",
-            parseShortcodeFor("purchase", target.shortcode),
-          )),
-          choiceBasis: link!.choiceBasis!,
-          decision: choice,
-        },
+        await command(
+          f,
+          choice,
+          parseShortcodeFor("purchase", target.shortcode),
+          link!.choiceBasis!,
+        ),
         ctx.actor,
       );
     };
@@ -999,18 +987,7 @@ describe("Email Purchase link decisions", () => {
         sourceKey: "synthetic-printed-event",
       })
       .returning();
-    await publishEmailLinkDecision(
-      ctx.db,
-      {
-        eventId: printed!.id,
-        purchaseId: right.id,
-        decision: "linked",
-        evidenceChecksum: f.checksum,
-        decidedByUserId: ctx.actor.userId,
-        proposedBy: "agent",
-      },
-      "automatic",
-    );
+    await publishAgentLink(f, { eventId: printed!.id, purchaseId: right.id });
     await move(right);
     await decide(right, "linked");
     expect(await states()).toEqual([
@@ -1045,8 +1022,8 @@ describe("Email Purchase link decisions", () => {
       purchases: new Map([
         [purchaseId!, { id: purchaseId!, vendorId: vendorId!, ownerId: null }],
       ]),
-      scope: null,
     });
+    expect(shown?.proposedBy).toBe("agent");
     expect(shown?.choiceBasis).toBe(
       emailPurchaseChoiceBasis({
         emailId: emailId!,
@@ -1074,7 +1051,8 @@ describe("Email Purchase link decisions", () => {
     const holder = await replaceHolder(f, "d".repeat(64));
     for (const keys of [[holder.id], [f.mail.id, holder.id]]) {
       for (const key of keys) await reconcileEmail(ctx.db, key);
-      const linkMap = await readEmailPurchaseLinks(ctx.db, [holder.id], null);
+      const linkMap = await readEmailPurchaseLinks(ctx.db, keys);
+      expect([...linkMap.keys()]).toEqual([holder.id]);
       expect(linkMap.get(holder.id)).toMatchObject([
         {
           purchaseId: f.purchase.shortcode,
@@ -1255,7 +1233,7 @@ describe("Email Purchase link decisions", () => {
     const link = async (
       emailId: typeof mailOwn,
       purchaseId: typeof ownPurchase.id,
-      kind: "linked" | "suggested" = "linked",
+      kind: "linked" | "suggested",
     ) => {
       await getDb(ctx.db).insert(emailPurchaseLink).values({
         emailId,
@@ -1298,48 +1276,21 @@ describe("Email Purchase link decisions", () => {
         state: emailLinkStateSql(null),
       })
       .from(email)
-      .where(and(isNull(email.deletedAt)));
+      .where(isNull(email.deletedAt));
     const linkedById = new Map(linkedRows.map((row) => [row.id, row]));
-    expect(linkedById.get(mailOwn)).toEqual({
-      id: mailOwn,
-      linked: true,
-      state: "linked",
-    });
-    expect(linkedById.get(mailWrongOwner)).toEqual({
-      id: mailWrongOwner,
-      linked: false,
-      state: "none",
-    });
-    expect(linkedById.get(mailOverrideAllow)).toEqual({
-      id: mailOverrideAllow,
-      linked: true,
-      state: "linked",
-    });
-    expect(linkedById.get(mailOverrideDeny)).toEqual({
-      id: mailOverrideDeny,
-      linked: false,
-      state: "none",
-    });
-    expect(linkedById.get(mailDeletedAccount)).toEqual({
-      id: mailDeletedAccount,
-      linked: false,
-      state: "suggested",
-    });
-    expect(linkedById.get(mailDeletedPurchase)).toEqual({
-      id: mailDeletedPurchase,
-      linked: false,
-      state: "none",
-    });
-    expect(linkedById.get(mailUnownedB)).toEqual({
-      id: mailUnownedB,
-      linked: true,
-      state: "linked",
-    });
-    expect(linkedById.get(mailUncomputed)).toEqual({
-      id: mailUncomputed,
-      linked: null,
-      state: null,
-    });
+    const expectedStates = [
+      [mailOwn, true, "linked"],
+      [mailWrongOwner, false, "none"],
+      [mailOverrideAllow, true, "linked"],
+      [mailOverrideDeny, false, "none"],
+      [mailDeletedAccount, false, "suggested"],
+      [mailDeletedPurchase, false, "none"],
+      [mailUnownedB, true, "linked"],
+      [mailUncomputed, null, null],
+    ] as const;
+    for (const [id, linked, state] of expectedStates) {
+      expect(linkedById.get(id)).toEqual({ id, linked, state });
+    }
 
     // 2. emailInScopeFilterSql must match the exact same Email IDs as
     // emailInScopeSql for every scope kind (purchase, vendor, vendorAccount,

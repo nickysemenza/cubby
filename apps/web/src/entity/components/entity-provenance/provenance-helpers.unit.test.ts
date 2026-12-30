@@ -122,6 +122,37 @@ describe("precedence layers", () => {
     expect([...sources[1]!.shadows]).toEqual(["category"]);
   });
 
+  it("keeps blocked sources visible without merging label and evidence boundaries", () => {
+    const sources = sourcesOf({
+      sources: [],
+      facts: [
+        {
+          ...fact,
+          effectiveValue: null,
+          state: "unset",
+          winningLayer: null,
+          winningTier: null,
+          candidates: [
+            {
+              ...candidate("a", "order", "blocked", "one"),
+              sourceLabel: "A:B",
+              evidenceRef: "C",
+            },
+            {
+              ...candidate("b", "order", "blocked", "two"),
+              sourceLabel: "A",
+              evidenceRef: "B:C",
+            },
+          ],
+        },
+      ],
+    });
+    expect(sources.map((source) => source.label)).toEqual(["A:B", "A"]);
+    expect(
+      sources.every((source) => !source.supplies.size && !source.shadows.size),
+    ).toBe(true);
+  });
+
   it("credits the peeled winner, and keeps layers and evidence apart", () => {
     const peeled = sourcesOf(
       { facts: [fact], sources: [] },

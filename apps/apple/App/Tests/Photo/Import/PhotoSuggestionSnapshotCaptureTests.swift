@@ -30,7 +30,7 @@ struct PhotoSuggestionSnapshotCaptureTests {
     @Test func keepsTwentyPlusTheAssignedRecordWithBothRankings() throws {
         let ranking = try (1...30).map { (candidate: try candidate($0), score: score(1 - Double($0) / 40)) }
         let shared = [ranking[2], ranking[0]].map {
-            RankedPhotoSuggestion(candidate: $0.candidate, score: $0.score, photoScores: [:])
+            RankedPhotoSuggestion(candidate: $0.candidate, score: $0.score)
         }
         let snapshot = PhotoSuggestionSnapshotCapture(batch: shared, photoCount: 3, capturedAt: .now)
             .snapshot(ranking: ranking, assigned: EntityRef(entity: .product, id: "PRD-0027"))
@@ -46,8 +46,7 @@ struct PhotoSuggestionSnapshotCaptureTests {
 
     @Test func keepsVisibleBatchMatchesOutsideThePhotoCut() throws {
         let ranking = try (1...30).map { (candidate: try candidate($0), score: score($0 > 20 ? 0 : 0.8)) }
-        let shared = RankedPhotoSuggestion(
-            candidate: ranking[29].candidate, score: score(1), photoScores: [:])
+        let shared = RankedPhotoSuggestion(candidate: ranking[29].candidate, score: score(1))
         let snapshot = PhotoSuggestionSnapshotCapture(batch: [shared], photoCount: 2, capturedAt: .now)
             .snapshot(ranking: ranking, assigned: nil)
         #expect(snapshot.candidates.last?.rank == 30)

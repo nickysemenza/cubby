@@ -15,10 +15,7 @@ import {
 } from "~/domains/expense/server/repo/spending-category-root";
 
 import { OTHER_BUCKET } from "./fold";
-import {
-  DIRECT_PARENT_BUCKET,
-  UNATTRIBUTED_VENDOR_BUCKET,
-} from "./money-reconcile";
+import { DIRECT_PARENT_BUCKET } from "./money-reconcile";
 import type { PlotSourceContext } from "./types";
 
 export type { ExpensePlotDimension, ExpensePlotMetricId };
@@ -35,7 +32,7 @@ export const UNALLOCATED_TRADE_BUCKET = "__unallocated__";
 export const UNATTRIBUTED_BENEFICIARY_BUCKET = "__unattributed_beneficiary__";
 export const UNATTRIBUTED_FUNDER_BUCKET = "__unattributed_funder__";
 
-export const EXPENSE_GROUP_FILTER_IDS: Record<ExpensePlotDimension, string> = {
+const EXPENSE_GROUP_FILTER_IDS: Record<ExpensePlotDimension, string> = {
   vendor: "purchaseId",
   project: "projectId",
   spendingCategory: "spendingCategoryId",
@@ -54,12 +51,6 @@ export function isUnresolvedExpenseKey(key: string): boolean {
   return (
     key === UNCATEGORIZED_BUCKET ||
     key === UNCLASSIFIED_BUCKET ||
-    key === UNATTRIBUTED_VENDOR_BUCKET ||
-    key === UNATTRIBUTED_PROJECT_BUCKET ||
-    key === UNSPECIFIED_COST_TYPE_BUCKET ||
-    key === UNALLOCATED_TRADE_BUCKET ||
-    key === UNATTRIBUTED_BENEFICIARY_BUCKET ||
-    key === UNATTRIBUTED_FUNDER_BUCKET ||
     key.startsWith("__")
   );
 }
@@ -144,10 +135,6 @@ function applyPathSegmentToDrillFilters(
   }
 
   const value = unresolved ? FILTER_NONE : key;
-  if (dimension === "beneficiary" || dimension === "funder") {
-    if (unresolved) return true;
-    return intersect("ledgerPartyId", [value]);
-  }
   if (dimension === "project") {
     set("projectId", [value]);
     set("includeSubProjects", false);
@@ -209,9 +196,9 @@ export function buildExpenseDrillTarget(params: {
 
   // Honor gross/credit sign filters on drills.
   if (metric === "expense.spending_gross") {
-    if (!intersect("costSign", [expenseCostSign.enum.positive])) return null;
+    set("costSign", [expenseCostSign.enum.positive]);
   } else if (metric === "expense.spending_credits") {
-    if (!intersect("costSign", [expenseCostSign.enum.negative])) return null;
+    set("costSign", [expenseCostSign.enum.negative]);
   }
 
   for (const segment of path) {

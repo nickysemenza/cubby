@@ -68,7 +68,7 @@ package struct FieldExplanationLabel: View {
                     field: field, subject: subject, surface: surface, opensOnClick: opensOnClick,
                     displayed: displayed)
             )
-            .help(reading)
+            .help(reading(envelope: displayed))
         #else
             .modifier(
                 FieldExplanationPresenter(
@@ -77,8 +77,7 @@ package struct FieldExplanationLabel: View {
     }
 
     /// The actual value, who decided it, then what the field means.
-    private var reading: String {
-        let envelope = raw.flatMap { FieldEnvelope.of($0, field: field) }
+    private func reading(envelope: FieldEnvelope?) -> String {
         let value =
             raw.flatMap { EntityFieldValue.text(in: $0, field: field, surface: surface) }
             ?? envelope?.emptyLabel(field: field)

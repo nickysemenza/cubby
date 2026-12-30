@@ -6,35 +6,14 @@ import Testing
 
 @Suite("ImageTransform")
 struct ImageTransformTests {
-    @Test(
-        "snaps a rendered width up to the next rung",
-        arguments: [
-            (16.0, 128), (64.0, 128), (65.0, 640), (320.0, 640), (321.0, 2048), (1600.0, 2048),
-        ]
-    )
-    func snapsToRung(renderedWidth: Double, expectedRung: Int) {
-        #expect(ImageTransform.transformWidth(renderedWidth: CGFloat(renderedWidth)) == expectedRung)
-    }
-
-    private static let transformed =
-        "\(SharedConstants.mediaOrigin)/cdn-cgi/image/width=128,quality=80,format=auto,fit=scale-down"
-
-    /// Bucket URLs are rewritten with their query kept; any other host, or a URL already
-    /// transformed, is untouched.
-    @Test(
-        arguments: [
-            ("\(SharedConstants.mediaOrigin)/products/abc.jpg", "\(transformed)/products/abc.jpg"),
-            ("\(SharedConstants.mediaOrigin)/products/abc.jpg?v=2", "\(transformed)/products/abc.jpg?v=2"),
-            ("https://example.com/products/abc.jpg", nil),
-            (
-                "\(SharedConstants.mediaOrigin)/cdn-cgi/image/width=640,quality=80,format=auto,fit=scale-down/products/abc.jpg",
-                nil
-            ),
-        ] as [(String, String?)])
-    func rewritesOnlyUntransformedBucketURLs(source: String, expected: String?) throws {
-        let url = try #require(URL(string: source))
+    /// Covers the width-64 (rung 128) query-preserving rewrite alongside the shared golden vectors.
+    @Test func rewritesSmallRungBucketURLWithQuery() throws {
+        let url = try #require(URL(string: "\(SharedConstants.mediaOrigin)/products/abc.jpg?v=2"))
         let result = ImageTransform.transformed(url, renderedWidth: 64)
-        #expect(result.absoluteString == expected ?? source)
+        #expect(
+            result.absoluteString
+                == "\(SharedConstants.mediaOrigin)/cdn-cgi/image/width=128,quality=80,format=auto,fit=scale-down/products/abc.jpg?v=2"
+        )
     }
 
     @Test func hashSourceBoundsBothDimensionsAndPinsJPEG() throws {

@@ -401,7 +401,6 @@ async function selectStatementHistoryPage(
           date: row.date,
         },
         roster,
-        { recoverDescriptor: true },
       );
       if (match.kind === "matched") account = match.account;
     }
@@ -446,7 +445,6 @@ async function selectStatementHistoryPage(
         providerAmountMinor: BigInt(row.providerAmount),
         description: row.rawDescription,
         merchant: row.merchant,
-        sourceCategory: row.sourceCategory,
         loan: statementLoanInput(
           {
             source: row.source,

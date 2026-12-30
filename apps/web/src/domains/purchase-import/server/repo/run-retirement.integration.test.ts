@@ -40,7 +40,6 @@ import {
   assertRetirableLegacySession,
   assertRetirableRun,
   coordinatorRetired,
-  retireSettledCoordinators,
   retireSettledCoordinatorsPage,
 } from "./run-retirement";
 
@@ -161,7 +160,7 @@ describe("settled coordinator retirement", () => {
         })
       ).items;
     expect(await visible()).toEqual([]);
-    await retireSettledCoordinators(
+    await retireSettledCoordinatorsPage(
       ctx.db,
       () => ({ retire: async () => ({ disposed: true }) }),
       new Date(),
@@ -202,16 +201,16 @@ describe("settled coordinator retirement", () => {
 
     // Without an empty-inventory receipt, nothing is stamped yet.
     expect(
-      await retireSettledCoordinators(ctx.db, coordinator, before),
-    ).toEqual({ considered: 1, retired: 0 });
+      await retireSettledCoordinatorsPage(ctx.db, coordinator, before),
+    ).toMatchObject({ failures: [], considered: 1, retired: 0 });
     const settledAgent = importRunAgentIdentity(settled, "mail_import");
     expect(calls).toEqual([settledAgent, settledAgent]);
     expect(await coordinatorRetired(ctx.db, settled)).toBe(false);
 
     disposed = true;
     expect(
-      await retireSettledCoordinators(ctx.db, coordinator, before),
-    ).toEqual({ considered: 1, retired: 1 });
+      await retireSettledCoordinatorsPage(ctx.db, coordinator, before),
+    ).toMatchObject({ failures: [], considered: 1, retired: 1 });
     expect(await readRun(settled)).toMatchObject({
       retirementReason: "settled",
       retiredAt: expect.any(Date),
@@ -219,8 +218,8 @@ describe("settled coordinator retirement", () => {
     expect(await coordinatorRetired(ctx.db, settled)).toBe(true);
     // A retired Run is never offered to its coordinator again.
     expect(
-      await retireSettledCoordinators(ctx.db, coordinator, before),
-    ).toEqual({ considered: 0, retired: 0 });
+      await retireSettledCoordinatorsPage(ctx.db, coordinator, before),
+    ).toMatchObject({ failures: [], considered: 0, retired: 0 });
     for (const untouched of [live, fresh, holding]) {
       expect(await coordinatorRetired(ctx.db, untouched)).toBe(false);
     }
@@ -238,12 +237,12 @@ describe("settled coordinator retirement", () => {
       },
     });
     expect(
-      await retireSettledCoordinators(
+      await retireSettledCoordinatorsPage(
         ctx.db,
         coordinator,
         new Date(Date.now() - 1_000),
       ),
-    ).toEqual({ considered: 1, retired: 1 });
+    ).toMatchObject({ failures: [], considered: 1, retired: 1 });
     expect(calls).toEqual([importRunAgentIdentity(historical, "mail_import")]);
     expect(await coordinatorRetired(ctx.db, historical)).toBe(true);
   });
@@ -272,8 +271,10 @@ describe("settled coordinator retirement", () => {
     const before = new Date(Date.now() - 1_000);
 
     expect(
-      await retireSettledCoordinators(ctx.db, coordinator, before, 2),
-    ).toEqual({ considered: 2, retired: 2 });
+      await retireSettledCoordinatorsPage(ctx.db, coordinator, before, {
+        limit: 2,
+      }),
+    ).toMatchObject({ failures: [], considered: 2, retired: 2 });
     expect([...new Set(calls)]).toEqual(
       oldestFirst
         .slice(0, 2)
@@ -281,8 +282,8 @@ describe("settled coordinator retirement", () => {
     );
 
     expect(
-      await retireSettledCoordinators(ctx.db, coordinator, before),
-    ).toEqual({ considered: 28, retired: 28 });
+      await retireSettledCoordinatorsPage(ctx.db, coordinator, before),
+    ).toMatchObject({ failures: [], considered: 28, retired: 28 });
     for (const runId of runs)
       expect(await coordinatorRetired(ctx.db, runId)).toBe(true);
   });
@@ -301,13 +302,17 @@ describe("settled coordinator retirement", () => {
         return { disposed: true };
       },
     });
-    await expect(
-      retireSettledCoordinators(
-        ctx.db,
-        coordinator,
-        new Date(Date.now() - 1_000),
-      ),
-    ).rejects.toThrow("Synthetic coordinator failure");
+    const page = await retireSettledCoordinatorsPage(
+      ctx.db,
+      coordinator,
+      new Date(Date.now() - 1_000),
+    );
+    expect(page.failures).toEqual([
+      {
+        runId: failing,
+        error: expect.stringContaining("Synthetic coordinator failure"),
+      },
+    ]);
     expect(await coordinatorRetired(ctx.db, healthy)).toBe(true);
     expect(await coordinatorRetired(ctx.db, failing)).toBe(false);
   });
@@ -416,25 +421,26 @@ describe("settled coordinator retirement", () => {
       "paused_offline",
     ] as const;
 
-    const terminalRuns: string[] = [];
-    for (const status of terminalStatuses) {
-      const id = await agentRun();
-      await getDb(ctx.db)
-        .update(run)
-        .set({ status, updatedAt: oldDate })
-        .where(eq(run.id, runEntityId.parse(id)));
-      terminalRuns.push(id);
-    }
+    const seedStatuses = async (
+      statuses: readonly (
+        | (typeof terminalStatuses)[number]
+        | (typeof protectedStatuses)[number]
+      )[],
+    ) => {
+      const ids: string[] = [];
+      for (const status of statuses) {
+        const id = await agentRun();
+        await getDb(ctx.db)
+          .update(run)
+          .set({ status, updatedAt: oldDate })
+          .where(eq(run.id, runEntityId.parse(id)));
+        ids.push(id);
+      }
+      return ids;
+    };
 
-    const protectedRuns: string[] = [];
-    for (const status of protectedStatuses) {
-      const id = await agentRun();
-      await getDb(ctx.db)
-        .update(run)
-        .set({ status, updatedAt: oldDate })
-        .where(eq(run.id, runEntityId.parse(id)));
-      protectedRuns.push(id);
-    }
+    const terminalRuns = await seedStatuses(terminalStatuses);
+    const protectedRuns = await seedStatuses(protectedStatuses);
 
     const recentCompleted = await agentRun();
     await settle(recentCompleted, recentDate);
@@ -457,7 +463,7 @@ describe("settled coordinator retirement", () => {
     );
 
     const called: string[] = [];
-    const result = await retireSettledCoordinators(
+    const result = await retireSettledCoordinatorsPage(
       ctx.db,
       (agentId) => ({
         retire: async () => {
@@ -467,7 +473,8 @@ describe("settled coordinator retirement", () => {
       }),
       cutoff,
     );
-    expect(result).toEqual({
+    expect(result).toMatchObject({
+      failures: [],
       considered: terminalRuns.length,
       retired: terminalRuns.length,
     });
@@ -803,17 +810,24 @@ describe("retired coordinator operation fence", () => {
 
     // Keyset pagination returns the two eligible Runs in strict oldest-first order.
     const seen: string[] = [];
-    const firstPage = await retireSettledCoordinatorsPage(
-      ctx.db,
-      (agentId) => ({
-        retire: async () => {
-          seen.push(agentId);
-          return { disposed: true };
-        },
-      }),
-      new Date("2026-11-01T00:00:00.000Z"),
-      { limit: 1 },
-    );
+    const readPage = (
+      after?: NonNullable<
+        Parameters<typeof retireSettledCoordinatorsPage>[3]
+      >["after"],
+    ) =>
+      retireSettledCoordinatorsPage(
+        ctx.db,
+        (agentId) => ({
+          retire: async () => {
+            seen.push(agentId);
+            return { disposed: true };
+          },
+        }),
+        new Date("2026-11-01T00:00:00.000Z"),
+        { limit: 1, ...(after ? { after } : {}) },
+      );
+
+    const firstPage = await readPage();
     expect(firstPage).toMatchObject({
       considered: 1,
       retired: 1,
@@ -822,17 +836,7 @@ describe("retired coordinator operation fence", () => {
     });
     expect(firstPage.nextAfter?.id).toBe(retirableOld);
 
-    const secondPage = await retireSettledCoordinatorsPage(
-      ctx.db,
-      (agentId) => ({
-        retire: async () => {
-          seen.push(agentId);
-          return { disposed: true };
-        },
-      }),
-      new Date("2026-11-01T00:00:00.000Z"),
-      { limit: 1, after: firstPage.nextAfter },
-    );
+    const secondPage = await readPage(firstPage.nextAfter);
     expect(secondPage).toMatchObject({
       considered: 1,
       retired: 1,

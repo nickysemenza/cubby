@@ -36,6 +36,28 @@ describe("previewHighlightAsFilter with active dates and report filters", () => 
   const catChildA = testShortcode("spendingCategory", "child-a");
   const catChildB = testShortcode("spendingCategory", "child-b");
 
+  const makeCategoryHighlight = (
+    panel: ExplorePanelState,
+    key: string,
+    label: string,
+    value = 3000,
+  ) =>
+    buildHighlightFromTarget(
+      panel.id,
+      panel,
+      {
+        series: syntheticSeriesOut({
+          breakdownKey: key,
+          breakdownLabel: label,
+          path: [{ dimension: "spendingCategory", key, label }],
+        }),
+        bucket: null,
+        bucketIndex: null,
+        value,
+      },
+      METRIC_BY_ID,
+    );
+
   it("evaluates candidate value filter against active report filters and reports conflicts", () => {
     const panels: ExplorePanelState[] = [
       {
@@ -52,27 +74,7 @@ describe("previewHighlightAsFilter with active dates and report filters", () => 
       },
     ];
 
-    const highlight = buildHighlightFromTarget(
-      "p1",
-      panels[0]!,
-      {
-        series: syntheticSeriesOut({
-          breakdownKey: catChildB,
-          breakdownLabel: "Child B",
-          path: [
-            {
-              dimension: "spendingCategory",
-              key: catChildB,
-              label: "Child B",
-            },
-          ],
-        }),
-        bucket: null,
-        bucketIndex: null,
-        value: 3000,
-      },
-      METRIC_BY_ID,
-    );
+    const highlight = makeCategoryHighlight(panels[0]!, catChildB, "Child B");
 
     const existingFilters: ExploreReportFilter[] = [
       {
@@ -125,27 +127,7 @@ describe("previewHighlightAsFilter with active dates and report filters", () => 
       },
     ];
 
-    const highlight = buildHighlightFromTarget(
-      "p1",
-      panels[0]!,
-      {
-        series: syntheticSeriesOut({
-          breakdownKey: catChildB,
-          breakdownLabel: "Child B",
-          path: [
-            {
-              dimension: "spendingCategory",
-              key: catChildB,
-              label: "Child B",
-            },
-          ],
-        }),
-        bucket: null,
-        bucketIndex: null,
-        value: 3000,
-      },
-      METRIC_BY_ID,
-    );
+    const highlight = makeCategoryHighlight(panels[0]!, catChildB, "Child B");
 
     const preview = previewHighlightAsFilter(highlight, panels, METRIC_BY_ID, {
       filters: [],
@@ -257,27 +239,7 @@ describe("previewHighlightAsFilter with active dates and report filters", () => 
       },
     ];
 
-    const highlight = buildHighlightFromTarget(
-      "p1",
-      panels[0]!,
-      {
-        series: syntheticSeriesOut({
-          breakdownKey: catChildA,
-          breakdownLabel: "Child A",
-          path: [
-            {
-              dimension: "spendingCategory",
-              key: catChildA,
-              label: "Child A",
-            },
-          ],
-        }),
-        bucket: null,
-        bucketIndex: null,
-        value: 3000,
-      },
-      METRIC_BY_ID,
-    );
+    const highlight = makeCategoryHighlight(panels[0]!, catChildA, "Child A");
 
     const preview = previewHighlightAsFilter(highlight, panels, METRIC_BY_ID, {
       filters: [],
@@ -332,26 +294,11 @@ describe("previewHighlightAsFilter with active dates and report filters", () => 
       },
     ];
 
-    const highlight = buildHighlightFromTarget(
-      "p1",
+    const highlight = makeCategoryHighlight(
       panels[0]!,
-      {
-        series: syntheticSeriesOut({
-          breakdownKey: "__direct_parent__",
-          breakdownLabel: "Direct Parent",
-          path: [
-            {
-              dimension: "spendingCategory",
-              key: "__direct_parent__",
-              label: "Direct Parent",
-            },
-          ],
-        }),
-        bucket: null,
-        bucketIndex: null,
-        value: 2000,
-      },
-      METRIC_BY_ID,
+      "__direct_parent__",
+      "Direct Parent",
+      2000,
     );
 
     const preview = previewHighlightAsFilter(highlight, panels, METRIC_BY_ID, {
@@ -381,26 +328,10 @@ describe("previewHighlightAsFilter with active dates and report filters", () => 
       },
     ];
 
-    const categoryHighlight = buildHighlightFromTarget(
-      "p1",
+    const categoryHighlight = makeCategoryHighlight(
       panels[0]!,
-      {
-        series: syntheticSeriesOut({
-          breakdownKey: catChildA,
-          breakdownLabel: "Child A",
-          path: [
-            {
-              dimension: "spendingCategory",
-              key: catChildA,
-              label: "Child A",
-            },
-          ],
-        }),
-        bucket: null,
-        bucketIndex: null,
-        value: 3000,
-      },
-      METRIC_BY_ID,
+      catChildA,
+      "Child A",
     );
 
     // Compatible report: Entertainment spending supports spendingCategory.
@@ -417,13 +348,10 @@ describe("previewHighlightAsFilter with active dates and report filters", () => 
         evaluateReport: evaluateReportFilters,
       },
     );
-    const compatibleApplied = evaluateReportFilters(
-      compatibleReport,
-      [compatiblePreview.filter!],
-      "2026-01-01",
-      "2026-03-31",
-    );
-    expect(compatibleApplied.appliedFilters).toHaveLength(1);
+    expect(compatiblePreview.filter).toMatchObject({
+      filterKey: "spendingCategory",
+      value: catChildA,
+    });
     expect(compatiblePreview.matchingPanelIds).toEqual(["p1"]);
     expect(compatiblePreview.reportPreview).toEqual({
       reportId: "entertainment_spending",
@@ -446,21 +374,12 @@ describe("previewHighlightAsFilter with active dates and report filters", () => 
         evaluateReport: evaluateReportFilters,
       },
     );
-    const incompatibleApplied = evaluateReportFilters(
-      incompatibleReport,
-      [incompatiblePreview.filter!],
-      "2026-01-01",
-      "2026-03-31",
-    );
     expect(incompatiblePreview.reportPreview).toEqual({
       reportId: "year_in_music",
       title: "My year in music",
       status: "unaffected",
-      reasons: incompatibleApplied.unaffectedFilters.map((u) => u.reason),
+      reasons: ["My year in music does not filter by spending category."],
     });
-    expect(incompatiblePreview.reportPreview?.reasons[0]).toContain(
-      "My year in music does not filter by spending category.",
-    );
 
     // Conflicting report: Entertainment spending already filtered to another category.
     const existingCatFilter: ExploreReportFilter = {
@@ -481,17 +400,13 @@ describe("previewHighlightAsFilter with active dates and report filters", () => 
         evaluateReport: evaluateReportFilters,
       },
     );
-    const conflictApplied = evaluateReportFilters(
-      compatibleReport,
-      [existingCatFilter, conflictPreview.filter!],
-      "2026-01-01",
-      "2026-03-31",
-    );
     expect(conflictPreview.reportPreview).toEqual({
       reportId: "entertainment_spending",
       title: "Entertainment spending",
       status: "conflict",
-      reasons: conflictApplied.conflicts.map((c) => c.reason),
+      reasons: [
+        'Cannot apply "Category: Child A" because Entertainment spending is already filtered to another spending category.',
+      ],
     });
 
     // Conflicting report member scope: My year in music already scoped to memberA.

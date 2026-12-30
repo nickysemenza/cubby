@@ -19,7 +19,7 @@ let disposeHarness: (() => void) | null = null;
 function renderInHarness(ui: ReactNode) {
   const harness = createBrowserTestHarness();
   disposeHarness = harness.dispose;
-  const Wrapper = harness.routerWrapper;
+  const Wrapper = harness.wrapper;
   return render(<Wrapper>{ui}</Wrapper>);
 }
 

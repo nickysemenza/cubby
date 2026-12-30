@@ -21,10 +21,14 @@ final class PhotoPickerModel {
     private(set) var limitPulse = 0
     private(set) var isPreparing = false
     var message: String?
+    private(set) var categoryError: String?
 
     @ObservationIgnored let actions = PhotoGridActions()
     @ObservationIgnored private var categoryMembers: Set<String>?
     @ObservationIgnored private var categoryRevision = 0
+    @ObservationIgnored private var requestedCategory: PhotoCategory?
+    @ObservationIgnored private var categoryTask: Task<Void, Never>?
+    @ObservationIgnored private var categoryGeneration = 0
     @ObservationIgnored private var suggestionTask: Task<Void, Never>?
     @ObservationIgnored private var preparation: Task<Void, Never>?
     @ObservationIgnored private var preparationGeneration = UUID()
@@ -101,24 +105,53 @@ final class PhotoPickerModel {
         scheduleSuggestions(months: months, matches: matches)
     }
 
-    func setScope(_ scope: PhotoPickerScope) { grid.setScope(scope) }
-
-    /// Filters by an on-device category (`nil` clears). Unanalysed photos are left out while a
-    /// category is chosen; the sweep keeps classifying in the background.
+    /// Publishes a category and its membership together once the cache read succeeds.
     func setCategory(
         _ category: PhotoCategory?, analysisStore: PhotoAnalysisStore?, library: PhotoLibraryStore,
         matches: PhotoMatchStore
-    ) async {
-        self.category = category
-        if let category, let analysisStore {
-            categoryMembers =
-                (try? await analysisStore.ids(
-                    in: category.key, newerThan: PhotoClassificationSweep.classifyVersion)) ?? []
-        } else {
+    ) {
+        requestedCategory = category
+        refreshCategory(analysisStore: analysisStore, library: library, matches: matches)
+    }
+
+    func refreshCategory(
+        analysisStore: PhotoAnalysisStore?, library: PhotoLibraryStore, matches: PhotoMatchStore
+    ) {
+        categoryTask?.cancel()
+        categoryGeneration += 1
+        let generation = categoryGeneration
+        guard let requestedCategory else {
+            guard category != nil || categoryError != nil else { return }
+            category = nil
             categoryMembers = nil
+            categoryError = nil
+            categoryRevision += 1
+            refresh(library: library, matches: matches)
+            return
         }
-        categoryRevision += 1
-        refresh(library: library, matches: matches)
+        guard let analysisStore else {
+            categoryError = "Photo categories are unavailable."
+            return
+        }
+        categoryTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let members = try await analysisStore.ids(
+                    in: requestedCategory.key, newerThan: PhotoClassificationSweep.classifyVersion)
+                guard categoryGeneration == generation, !Task.isCancelled else { return }
+                category = requestedCategory
+                categoryMembers = members
+                categoryError = nil
+                categoryRevision += 1
+                refresh(library: library, matches: matches)
+            } catch {
+                guard categoryGeneration == generation, !error.isCancellation, !Task.isCancelled else {
+                    return
+                }
+                categoryError = "Couldn't load photo category. \(error.userMessage)"
+                Diagnostics.report(error, context: "photos.categories")
+            }
+        }
     }
 
     /// Attach mode's "Suggested for" strip, recomputed off the grid's body after match or library
@@ -202,7 +235,6 @@ final class PhotoGridActions {
     var onPreview: (String) -> Void = { _ in }
     var onOpenRecord: (String) -> Void = { _ in }
     var onInspect: (String) -> Void = { _ in }
-    var isSelected: (String) -> Bool = { _ in false }
     var onVisibleMonths: ([Date]) -> Void = { _ in }
     weak var library: PhotoLibraryStore?
     weak var matches: PhotoMatchStore?

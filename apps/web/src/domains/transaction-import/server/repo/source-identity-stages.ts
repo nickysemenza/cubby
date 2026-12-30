@@ -64,17 +64,15 @@ export async function lockAndLoadSourceIdentity(
         input.decision === "assign"
           ? eq(sourceTransactionRecord.shortcode, input.eventId)
           : undefined,
-      ) ?? sql`false`,
+      ),
     );
   const [chosenTransaction] =
     input.decision === "accept_existing"
       ? await db
-          .select()
+          .select({ id: financialTransaction.id })
           .from(financialTransaction)
           .where(eq(financialTransaction.shortcode, input.transactionId))
-          .then((rows) => rows.map(transactionDollars))
       : [];
-  await acquireMoneyLock(tx);
   const owners = initialOwners.length
     ? await db
         .select()
@@ -291,7 +289,6 @@ export async function lockAndLoadSourceIdentity(
     account,
     financialJudgment,
     closure,
-    head,
     history,
     target,
   };
@@ -324,10 +321,7 @@ export async function applySourceIdentity(
   for (const write of plan.writes) {
     switch (write.kind) {
       case "release_accepted_owner": {
-        await db
-          .insert(financialEvidenceAlias)
-          .values(write.alias)
-          .returning({ id: financialEvidenceAlias.id });
+        await db.insert(financialEvidenceAlias).values(write.alias);
         break;
       }
       case "retire_owner": {

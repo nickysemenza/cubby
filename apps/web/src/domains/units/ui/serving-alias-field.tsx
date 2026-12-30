@@ -156,7 +156,7 @@ export function ServingAliasField({
       </Button>
       {previewNutrients && (
         <div className="w-full">
-          <NutrientsSummary nutrients={previewNutrients} dense />
+          <NutrientsSummary nutrients={previewNutrients} />
         </div>
       )}
     </Row>

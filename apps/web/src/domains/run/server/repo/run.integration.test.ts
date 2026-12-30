@@ -307,7 +307,6 @@ describe("Run review authority query work", () => {
       },
     ]);
     const unresolved = retained[1];
-    expect(unresolved).toBeDefined();
     if (!unresolved) throw new Error("Missing synthetic deleted-account Run");
     const fenced = await readRecordWorkQueue(ctx.db, {
       id: unresolved.shortcode,
@@ -469,26 +468,33 @@ describe("Run review authority query work", () => {
     );
     const nodeSchema = z.object({
       "Relation Name": z.string().optional(),
-      "Actual Loops": z.number().default(0),
+      "Actual Loops": z.number().int().nonnegative().optional(),
       Plans: z.array(z.unknown()).optional(),
     });
     const plans = z
       .array(
         z.object({
-          "QUERY PLAN": z.array(z.object({ Plan: z.unknown() })),
+          "QUERY PLAN": z.array(z.object({ Plan: z.unknown() })).min(1),
         }),
       )
+      .min(1)
       .parse(result);
+    let runNodes = 0;
     let runReads = 0;
     const visit = (value: unknown) => {
       const node = nodeSchema.parse(value);
-      if (node["Relation Name"] === "Run") runReads += node["Actual Loops"];
+      if (node["Relation Name"] === "Run") {
+        runNodes++;
+        runReads += z.number().int().nonnegative().parse(node["Actual Loops"]);
+      }
       node.Plans?.forEach(visit);
     };
     plans.forEach((row) =>
       row["QUERY PLAN"].forEach(({ Plan }) => visit(Plan)),
     );
-    // One outer scan plus at most one indexed review lookup per candidate.
+    // At least one outer Run scan, plus at most one indexed review lookup per candidate.
+    expect(runNodes).toBeGreaterThanOrEqual(1);
+    expect(runReads).toBeGreaterThanOrEqual(1);
     expect(runReads).toBeLessThanOrEqual(additionalRuns + 3);
   });
 });

@@ -20,7 +20,7 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import {
   POSTING_WINDOW_DAYS,
@@ -62,7 +62,7 @@ type ImportMember = { actor: ActorContext; partyId: LedgerPartyId };
 type ImportOrder = PreparePurchaseImportInput["orders"][number];
 type Inspection = {
   entry: ParsedOrderExportRow;
-  amazon?: { targetFingerprint: string; order: ImportOrder };
+  amazon?: { order: ImportOrder };
   ebay?: Awaited<ReturnType<typeof ebayEvidence>>;
 };
 
@@ -340,7 +340,6 @@ async function inspectAmazon(
   return {
     entry,
     amazon: {
-      targetFingerprint: target.targetFingerprint,
       order: {
         vendorId: parseShortcodeFor("vendor", seller.shortcode),
         stableOrderId: row.key,
@@ -436,10 +435,15 @@ async function inspectPage(
   db: Database,
   member: ImportMember,
   input: OrderExportInput,
+  parsed = readExport(input.csv),
 ) {
-  const parsed = readExport(input.csv);
   const offset = input.page * ORDER_EXPORT_PAGE_SIZE;
-  const page = parsed.rows.slice(offset, offset + ORDER_EXPORT_PAGE_SIZE);
+  const page = parsed.rows
+    .slice(offset, offset + ORDER_EXPORT_PAGE_SIZE)
+    .map((entry) => ({
+      ...entry,
+      row: { ...entry.row },
+    }));
   if (!page.length) refuse("This page has no export rows.");
   let inspected: Inspection[];
   if (parsed.provider === "amazon") {
@@ -469,7 +473,7 @@ async function inspectPage(
       input.vendorId ?? null,
       inspected.map(({ entry, amazon, ebay }) => [
         entry.row,
-        amazon?.targetFingerprint,
+        amazon ? entry.row.targetFingerprint : undefined,
         ebay?.inputFingerprint,
       ]),
     ]),
@@ -543,6 +547,7 @@ async function commitAmazon(
   db: Database,
   member: ImportMember,
   input: OrderExportCommitInput,
+  parsed: ReturnType<typeof readExport>,
 ) {
   const operation = await sha256Hex(
     JSON.stringify([
@@ -556,7 +561,10 @@ async function commitAmazon(
   const operationId = `order-export:${operation}`;
   let prepared = await preparedOperation(db, member, operationId);
   if (!prepared) {
-    const selected = selectedPage(input, await inspectPage(db, member, input));
+    const selected = selectedPage(
+      input,
+      await inspectPage(db, member, input, parsed),
+    );
     const inspected = selected.map(
       ({ amazon }) =>
         amazon ?? refuse("Select Amazon rows with matching Purchases."),
@@ -632,30 +640,47 @@ async function commitEbay(
   db: Database,
   member: ImportMember,
   input: OrderExportCommitInput,
+  parsed: ReturnType<typeof readExport>,
 ) {
   const operationId = `report:${await sha256Hex(JSON.stringify([input.fingerprint, await sha256Hex(input.csv), input.page, input.selected]))}`;
   return repositoryTransactionDatabase(db, async (tx) => {
     const query = getDb(tx);
-    let [scope] = await query
-      .select({
-        id: run.id,
-        shortcode: run.shortcode,
-        retiredAt: run.retiredAt,
-      })
-      .from(run)
-      .where(eq(run.clientKey, ebayRunKey(member)))
-      .for("no key update");
-    if (scope?.retiredAt) refuse("The settlement evidence Run is retired.");
-    if (scope) {
+    const lockScopeOrReplay = async (
+      where: SQL,
+      retiredMessage: string,
+      requireRow = false,
+    ) => {
+      const [found] = await query
+        .select({
+          id: run.id,
+          shortcode: run.shortcode,
+          retiredAt: run.retiredAt,
+        })
+        .from(run)
+        .where(where)
+        .for("no key update");
+      if ((requireRow && !found) || found?.retiredAt) refuse(retiredMessage);
+      if (!found) return null;
       const replay = await getEbayReceipt(
         tx,
-        scope.id,
-        scope.shortcode,
+        found.id,
+        found.shortcode,
         operationId,
       );
-      if (replay) return replay;
-    }
-    const selected = selectedPage(input, await inspectPage(tx, member, input));
+      return replay
+        ? { kind: "replay" as const, replay }
+        : { kind: "scope" as const, scope: found };
+    };
+    const existing = await lockScopeOrReplay(
+      eq(run.clientKey, ebayRunKey(member)),
+      "The settlement evidence Run is retired.",
+    );
+    if (existing?.kind === "replay") return existing.replay;
+    let scope = existing?.scope;
+    const selected = selectedPage(
+      input,
+      await inspectPage(tx, member, input, parsed),
+    );
     if (!scope) {
       const id = await ensureRun(tx, member.actor, {
         purpose: "file_import",
@@ -664,26 +689,17 @@ async function commitEbay(
         clientKey: ebayRunKey(member),
         notes: "eBay transaction report evidence",
       });
-      [scope] = await query
-        .select({
-          id: run.id,
-          shortcode: run.shortcode,
-          retiredAt: run.retiredAt,
-        })
-        .from(run)
-        .where(eq(run.id, id))
-        .for("no key update");
-      if (!scope || scope.retiredAt)
-        return refuse("The settlement evidence Run is unavailable.");
-      const replay = await getEbayReceipt(
-        tx,
-        scope.id,
-        scope.shortcode,
-        operationId,
+      const created = await lockScopeOrReplay(
+        eq(run.id, id),
+        "The settlement evidence Run is unavailable.",
+        true,
       );
-      if (replay) return replay;
+      if (!created)
+        return refuse("The settlement evidence Run is unavailable.");
+      if (created.kind === "replay") return created.replay;
+      scope = created.scope;
       // Another report can establish the evidence run between the preview and the unique run insert.
-      selectedPage(input, await inspectPage(tx, member, input));
+      selectedPage(input, await inspectPage(tx, member, input, parsed));
     }
     const items = [];
     for (const {
@@ -730,7 +746,8 @@ export async function commitOrderExport(
   member: ImportMember,
   input: OrderExportCommitInput,
 ) {
-  return readExport(input.csv).provider === "amazon"
-    ? commitAmazon(db, member, input)
-    : commitEbay(db, member, input);
+  const parsed = readExport(input.csv);
+  return parsed.provider === "amazon"
+    ? commitAmazon(db, member, input, parsed)
+    : commitEbay(db, member, input, parsed);
 }

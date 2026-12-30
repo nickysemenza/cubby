@@ -265,7 +265,8 @@ export async function runAiTriageFunnel<TItem, TResult>(
   const { feature } = input;
   const maxCostMicros = input.maxCostMicros ?? DEFAULT_TRIAGE_MAX_COST_MICROS;
   const spent = input.spentCostMicros ?? { value: 0 };
-  const keys = [...new Set(input.items.map(input.keyFor))];
+  const itemKeys = input.items.map(input.keyFor);
+  const keys = [...new Set(itemKeys)];
   const hashes = await Promise.all(keys.map((key) => answerHash(feature, key)));
   const stored = await ports.readAnswers(hashes);
 
@@ -361,8 +362,8 @@ export async function runAiTriageFunnel<TItem, TResult>(
   }
 
   return {
-    items: input.items.map((item) => {
-      const key = input.keyFor(item);
+    items: input.items.map((item, index) => {
+      const key = itemKeys[index]!;
       return { item, key, ...answers.get(key)! };
     }),
     uniqueKeys: keys.length,

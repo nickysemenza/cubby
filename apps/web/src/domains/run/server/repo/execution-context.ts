@@ -21,7 +21,6 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 
 import { fundingWaitUntilSql } from "~/domains/run/server/repo/run-execution";
-import { requestHostedTurnRetirement } from "~/domains/run/server/repo/run-work-retirement";
 import type { AiBudgetExhaustedError } from "~/server/ai/budget";
 import type { Database } from "~/server/db";
 import {
@@ -85,10 +84,7 @@ export async function pauseExecutionRun(
               : eq(run.dispatchEventId, generation),
         ),
       )
-      .returning({ status: run.status });
-    if (paused[0]?.status === "needs_review") {
-      await requestHostedTurnRetirement(tx);
-    }
+      .returning({ id: run.id });
     return paused.length > 0;
   });
 }

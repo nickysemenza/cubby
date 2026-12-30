@@ -91,9 +91,6 @@ export const generatePresignedDownloadUrl = async ({
 }: Pick<PresignedUrlParams, "key" | "expiresIn">): Promise<string> =>
   signR2DownloadGrant({ key, expiresIn });
 
-/**
- * Map common content types to file extensions
- */
 export const contentTypeToExtension = (contentType: string): string => {
   switch (contentType) {
     case "image/jpeg":
@@ -116,19 +113,20 @@ export const contentTypeToExtension = (contentType: string): string => {
   }
 };
 
-/**
- * Generate a key for an image file
- */
 export const generateImageKey = (filename: string): string => {
   const timestamp = Date.now();
   const sanitizedFilename = filename.replace(/[^a-zA-Z0-9.-]/g, "_");
-  const extension = sanitizedFilename.split(".").pop() || "";
-  const baseName = sanitizedFilename.replace(`.${extension}`, "");
+  const dot = sanitizedFilename.lastIndexOf(".");
+  const hasExtension = dot > 0 && dot < sanitizedFilename.length - 1;
+  const extension = hasExtension ? sanitizedFilename.slice(dot) : "";
+  const baseName = hasExtension
+    ? sanitizedFilename.slice(0, dot)
+    : sanitizedFilename;
 
   const prefix = env.R2_KEY_PREFIX;
   // Distinct attempts must never share an object key: an idempotency loser is
   // allowed to clean up its own R2 object without risking the winner's bytes.
-  return `${prefix}/images/${baseName}-${timestamp}-${crypto.randomUUID()}.${extension}`;
+  return `${prefix}/images/${baseName}-${timestamp}-${crypto.randomUUID()}${extension}`;
 };
 
 /**
@@ -241,9 +239,7 @@ export const getS3ObjectRange = async (
       httpMetadata: object.httpMetadata,
       httpEtag: object.httpEtag,
       size: object.size,
-      range: isPartial
-        ? { offset: 0, length: Math.min(maxBytes, object.size) }
-        : undefined,
+      range: isPartial ? { offset: 0, length: maxBytes } : undefined,
     }),
   });
 };
@@ -257,14 +253,11 @@ export const uploadToS3 = async (params: {
   body: Buffer | Uint8Array;
   contentType: string;
 }): Promise<void> => {
-  const bytes =
-    params.body instanceof Uint8Array
-      ? new Uint8Array(
-          params.body.buffer,
-          params.body.byteOffset,
-          params.body.byteLength,
-        )
-      : new Uint8Array(params.body);
+  const bytes = new Uint8Array(
+    params.body.buffer,
+    params.body.byteOffset,
+    params.body.byteLength,
+  );
   await requireMediaBucket().put(params.key, bytes, {
     httpMetadata: {
       contentType: params.contentType,
@@ -301,13 +294,11 @@ export const fetchAndStoreImage = async (
       return null;
     }
 
-    // Get content type and validate it's an image
     const contentType = assertResponseContentType(
       response,
       ALLOWED_IMAGE_TYPES,
     );
 
-    // Read the image data, enforcing the byte cap during the stream.
     const buffer = Buffer.from(
       await readResponseWithLimit(response, MAX_EXTERNAL_IMAGE_BYTES),
     );

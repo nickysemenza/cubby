@@ -12,7 +12,6 @@ import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import {
   and,
   asc,
-  count,
   eq,
   gt,
   inArray,
@@ -21,6 +20,7 @@ import {
   notExists,
   or,
   sql,
+  type SQL,
 } from "drizzle-orm";
 import { z } from "zod";
 
@@ -75,7 +75,6 @@ type SellerVendor = {
 
 const normalizedSellerKey = (value: string) =>
   value
-    .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/gu, " ")
     .trim();
@@ -140,7 +139,7 @@ export async function orderVendor(
     if (matches.length > 1) {
       if (!row.sellerName) return null;
       const used = await q
-        .select({ vendorId: purchase.vendorId, count: count() })
+        .selectDistinct({ vendorId: purchase.vendorId })
         .from(purchase)
         .where(
           and(
@@ -150,12 +149,9 @@ export async function orderVendor(
               matches.map((match) => match.id),
             ),
           ),
-        )
-        .groupBy(purchase.vendorId);
+        );
       const vendorsWithPurchases = new Set(
-        used.flatMap(({ vendorId, count }) =>
-          vendorId && count > 0 ? [vendorId] : [],
-        ),
+        used.flatMap(({ vendorId }) => (vendorId ? [vendorId] : [])),
       );
       const distinct = used.length
         ? await readDistinctVendorPairs(db)
@@ -304,12 +300,8 @@ export async function legacyMailPurchase(
   vendorId: VendorId,
   member: LedgerPartyId,
 ) {
-  // The merchant's printed order number is the identity its mail cites; one
-  // unbridged Purchase of this Vendor printing it is the same order.
-  const payload = z.record(z.string(), z.json()).safeParse(row.rawPayload).data;
-  const printed = payload ? shopPrintedOrderNumber(payload) : null;
-  if (printed) {
-    const byNumber = await getDb(db)
+  const queryLegacyCandidates = (...evidencePredicates: SQL[]) =>
+    getDb(db)
       .select({ id: purchase.id, orderId: purchase.orderId })
       .from(purchase)
       .leftJoin(
@@ -334,16 +326,26 @@ export async function legacyMailPurchase(
           notDeleted(purchase),
           eq(purchase.vendorId, vendorId),
           isNull(entityExternalId.id),
-          vendorOrderIdsSql(purchase.orderId, [printed]),
+          // Never coalesce unknown owners to the Shop member on heuristic matches.
           purchaseOwnerMatchesPartySql({
             purchaserOverrideId: purchase.purchaserOverrideId,
             accountPartyId: vendorAccount.ledgerPartyId,
             partyId: sql`${member}::uuid`,
             mode: "requireKnownOwner",
           }),
+          ...evidencePredicates,
         ),
       )
       .limit(2);
+
+  // The merchant's printed order number is the identity its mail cites; one
+  // unbridged Purchase of this Vendor printing it is the same order.
+  const payload = z.record(z.string(), z.json()).safeParse(row.rawPayload).data;
+  const printed = payload ? shopPrintedOrderNumber(payload) : null;
+  if (printed) {
+    const byNumber = await queryLegacyCandidates(
+      vendorOrderIdsSql(purchase.orderId, [printed]),
+    );
     if (byNumber.length === 1 && byNumber[0]!.orderId)
       return { id: byNumber[0]!.id, orderId: byNumber[0]!.orderId };
     // A printed number vetoes a match to a different numbered purchase.
@@ -352,44 +354,11 @@ export async function legacyMailPurchase(
   if (!row.placedAt || row.total === null || row.currency !== "USD")
     return null;
   const day = householdLocalDate(row.placedAt);
-  const matches = await getDb(db)
-    .select({ id: purchase.id, orderId: purchase.orderId })
-    .from(purchase)
-    .leftJoin(
-      vendorAccount,
-      and(
-        eq(vendorAccount.id, purchase.vendorAccountId),
-        notDeleted(vendorAccount),
-      ),
-    )
-    .leftJoin(
-      entityExternalId,
-      and(
-        notDeleted(entityExternalId),
-        eq(entityExternalId.entityKind, "purchase"),
-        eq(entityExternalId.entityId, purchase.id),
-        eq(entityExternalId.source, "shopify"),
-        eq(entityExternalId.kind, "platform_order_id"),
-      ),
-    )
-    .where(
-      and(
-        notDeleted(purchase),
-        eq(purchase.vendorId, vendorId),
-        isNotNull(purchase.orderId),
-        isNull(entityExternalId.id),
-        eq(purchase.statedTotal, row.total),
-        // Never coalesce unknown owners to the Shop member on heuristic matches.
-        purchaseOwnerMatchesPartySql({
-          purchaserOverrideId: purchase.purchaserOverrideId,
-          accountPartyId: vendorAccount.ledgerPartyId,
-          partyId: sql`${member}::uuid`,
-          mode: "requireKnownOwner",
-        }),
-        sql`${purchase.date} BETWEEN ${day}::date - 2 AND ${day}::date + 2`,
-      ),
-    )
-    .limit(2);
+  const matches = await queryLegacyCandidates(
+    isNotNull(purchase.orderId),
+    eq(purchase.statedTotal, row.total),
+    sql`${purchase.date} BETWEEN ${day}::date - 2 AND ${day}::date + 2`,
+  );
   if (matches.length !== 1 || !matches[0]!.orderId) return null;
   return { id: matches[0]!.id, orderId: matches[0]!.orderId };
 }

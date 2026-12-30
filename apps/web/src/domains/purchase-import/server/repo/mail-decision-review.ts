@@ -182,7 +182,15 @@ function emailRelevanceApplication(
   };
 }
 
-function assertReviewable(handle: MailDecisionHandle, input: Review) {
+type RelevanceApplicationPlan = {
+  subject: z.infer<typeof emailEvidenceSubjects.email_relevance>;
+  correction: ReturnType<typeof emailRelevanceApplication>;
+};
+
+function assertReviewable(
+  handle: MailDecisionHandle,
+  input: Review,
+): RelevanceApplicationPlan | null {
   const { family } = handle;
   if (!REVIEW_ACTIONS[family].some((action) => action === input.verdict))
     throw new Error(`Unsupported ${family} review action ${input.verdict}`);
@@ -196,11 +204,10 @@ function assertReviewable(handle: MailDecisionHandle, input: Review) {
     );
   if (input.intent !== "history" && family === "mail_import_outcome")
     throw new Error("Mail import outcome grades are history only");
-  if (input.intent === "apply" && family === "email_relevance")
-    emailRelevanceApplication(
-      emailEvidenceSubjects.email_relevance.parse(handle.subject),
-      input,
-    );
+  if (input.intent === "apply" && family === "email_relevance") {
+    const subject = emailEvidenceSubjects.email_relevance.parse(handle.subject);
+    return { subject, correction: emailRelevanceApplication(subject, input) };
+  }
   if (input.correction.present) {
     if (family === "mail_import_outcome")
       parseInput(
@@ -212,6 +219,33 @@ function assertReviewable(handle: MailDecisionHandle, input: Review) {
     if (family === "email_relevance")
       parseInput(mailboxClassification, input.correction.value);
   }
+  return null;
+}
+
+async function recordEmailReviewStatus(
+  db: Database,
+  actorContext: EntityKernelContext["actorContext"],
+  handle: Pick<MailDecisionHandle, "id" | "emailId">,
+  value: string,
+) {
+  await repositoryQueries(db)
+    .insert(decisionTable)
+    .values({
+      channel: "assignment",
+      kind: "set",
+      subject: `email:${handle.emailId!}`,
+      slot: `review-status:${handle.id}`,
+      field: `review-status:${handle.id}`,
+      other: null,
+      value,
+      actorKind:
+        actorContext.channel === "system"
+          ? "system"
+          : actorContext.agentId
+            ? "agent"
+            : "member",
+      actorId: actorContext.agentId ?? actorContext.userId,
+    });
 }
 
 /** The label a relevance review states, the correction or else its acceptance. */
@@ -321,24 +355,7 @@ async function applyReview(
         originalId: subject.originalId,
       },
     );
-    await repositoryQueries(db)
-      .insert(decisionTable)
-      .values({
-        channel: "assignment",
-        kind: "set",
-        subject: `email:${handle.emailId!}`,
-        slot: `review-status:${handle.id}`,
-        field: `review-status:${handle.id}`,
-        other: null,
-        value: "applied",
-        actorKind:
-          context.actorContext.channel === "system"
-            ? "system"
-            : context.actorContext.agentId
-              ? "agent"
-              : "member",
-        actorId: context.actorContext.agentId ?? context.actorContext.userId,
-      });
+    await recordEmailReviewStatus(db, context.actorContext, handle, "applied");
   } else {
     const reviews = emailReviewsReadForFieldPrefix(
       sql`${`review:${handle.id}:command-application:%`}`,
@@ -400,16 +417,15 @@ async function prepareAndApplyRelevance(
   context: EntityKernelContext,
   handle: MailDecisionHandle,
   input: Review,
+  application: RelevanceApplicationPlan,
   execute: (
     prepared: PreparedEmailRelevanceCorrection | null,
   ) => Promise<Outcome>,
 ) {
-  // A committed receipt replays before any external preparation.
   const hasReceipt = async () =>
     Boolean(await applicationReceipt(db, handle, input.operationId));
   if (await hasReceipt()) return execute(null);
-  const subject = emailEvidenceSubjects.email_relevance.parse(handle.subject);
-  const correction = emailRelevanceApplication(subject, input);
+  const { subject, correction } = application;
   const [source] = await getDb(db)
     .select({ code: email.shortcode })
     .from(email)
@@ -465,7 +481,7 @@ export async function reviewEmailEvidence(
   if (!owned) throw new Error("Email evidence not found");
   if (input.checksum !== handle.checksum)
     throw new Error("Email evidence checksum changed");
-  assertReviewable(handle, input);
+  const relevanceApplication = assertReviewable(handle, input);
   const writeReview = (transactionDb: Database) =>
     appendEmailReviewWithInsertion(transactionDb, {
       family: handle.family,
@@ -508,8 +524,15 @@ export async function reviewEmailEvidence(
           ),
         emailScope,
       );
-    return handle.family === "email_relevance"
-      ? prepareAndApplyRelevance(db, context, handle, input, execute)
+    return relevanceApplication
+      ? prepareAndApplyRelevance(
+          db,
+          context,
+          handle,
+          input,
+          relevanceApplication,
+          execute,
+        )
       : execute(null);
   }
   const { event, status } = await withEmailReviewBoundary(
@@ -539,25 +562,12 @@ export async function reviewEmailEvidence(
           ["applied", "superseded"].includes(current.status)
         )
           return { event, status: current?.status ?? "historical" };
-        await repositoryQueries(transactionDb)
-          .insert(decisionTable)
-          .values({
-            channel: "assignment",
-            kind: "set",
-            subject: `email:${handle.emailId!}`,
-            slot: `review-status:${handle.id}`,
-            field: `review-status:${handle.id}`,
-            other: null,
-            value: next,
-            actorKind:
-              context.actorContext.channel === "system"
-                ? "system"
-                : context.actorContext.agentId
-                  ? "agent"
-                  : "member",
-            actorId:
-              context.actorContext.agentId ?? context.actorContext.userId,
-          });
+        await recordEmailReviewStatus(
+          transactionDb,
+          context.actorContext,
+          handle,
+          next,
+        );
         return { event, status: next };
       }),
     emailScope,

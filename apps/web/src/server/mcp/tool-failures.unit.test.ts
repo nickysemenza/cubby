@@ -260,7 +260,8 @@ describe("MCP tool work that settles after its deadline", () => {
             name: "late_write",
             arguments: { action: "run" },
           });
-          finish?.[settle]();
+          if (!finish) throw new Error("Expected the timed-out write to start");
+          finish[settle]();
           await new Promise((resolve) => setTimeout(resolve, 20));
           return answer;
         }),
@@ -623,7 +624,7 @@ describe("MCP HTTP handler", () => {
     expect(body.id).toBeNull();
     expect(body.error.code).toBe(-32600);
     expect(body.error.message).toContain("request body is over");
-    expect(pulled.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(pulled).not.toHaveBeenCalled();
   });
 
   it("stops reading an undeclared body once it passes the limit", async () => {

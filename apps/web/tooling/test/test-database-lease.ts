@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { Client } from "pg";
+import type { Client } from "pg";
 import {
   databaseIdentifier,
   databaseUrl,
@@ -35,12 +35,7 @@ export async function prepareTemplate(
   const name = `${prefix}${namespace}`;
   const preMigrated = process.env.CUBBY_TEST_PREMIGRATED_TEMPLATE;
   if (preMigrated) {
-    await prepareDatabaseTemplate(
-      url,
-      name,
-      async () => {},
-      databaseIdentifier(preMigrated).slice(1, -1),
-    );
+    await prepareDatabaseTemplate(url, name, async () => {}, preMigrated);
     return name;
   }
   await prepareDatabaseTemplate(url, name, runMigrations);
@@ -99,27 +94,13 @@ export async function leaseTemplateDatabase<T>(
 export async function withMigrationDatabase<T>(
   run: (client: Client, databaseUrl: string) => Promise<T>,
 ): Promise<T> {
-  const { lease, prepared: connection } = await leaseDatabase(
-    "migration",
-    async ({ databaseUrl }) => {
-      const connection = new Client({ connectionString: databaseUrl });
-      try {
-        await connection.connect();
-        return connection;
-      } catch (error) {
-        await connection.end();
-        throw error;
-      }
-    },
-  );
+  const { lease } = await leaseDatabase("migration", async () => {});
   try {
-    return await run(connection, lease.databaseUrl);
+    return await withPostgresClient(lease.databaseUrl, (client) =>
+      run(client, lease.databaseUrl),
+    );
   } finally {
-    try {
-      await connection.end();
-    } finally {
-      await lease.close();
-    }
+    await lease.close();
   }
 }
 

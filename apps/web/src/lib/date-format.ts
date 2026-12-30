@@ -109,12 +109,24 @@ const MONTH_NAMES = [
   "Dec",
 ] as const;
 
-/** Extract the literal calendar day (`YYYY-MM-DD`) of a local wall-clock string without zone math. */
-export function localWallTimeDay(value: string): string | null {
+function parseLocalWallTime(value: string) {
   const match = LOCAL_WALL_TIME.exec(value.trim());
   if (!match) return null;
-  const day = match[1]!;
-  return formatPlainDate(day) === day ? null : day;
+  const [, day, hour, minute, second] = match;
+  if (
+    !day ||
+    formatPlainDate(day) === day ||
+    Number(hour) > 23 ||
+    Number(minute) > 59 ||
+    Number(second) > 59
+  )
+    return null;
+  return { day, hour, minute };
+}
+
+/** Extract the literal calendar day (`YYYY-MM-DD`) of a local wall-clock string without zone math. */
+export function localWallTimeDay(value: string): string | null {
+  return parseLocalWallTime(value)?.day ?? null;
 }
 
 /**
@@ -126,17 +138,13 @@ export function formatLocalWallTime(
   value: string,
   options?: { omitDate?: boolean; currentYear?: string },
 ): string {
-  const match = LOCAL_WALL_TIME.exec(value.trim());
-  if (!match) return value;
-  const day = match[1]!;
-  if (formatPlainDate(day) === day) return value;
-  const hourRaw = match[2];
-  const minuteRaw = match[3];
+  const parsed = parseLocalWallTime(value);
+  if (!parsed) return value;
+  const { day, hour: hourRaw, minute: minuteRaw } = parsed;
   const clock = (() => {
     if (hourRaw === undefined || minuteRaw === undefined) return null;
     const hour = Number(hourRaw);
     const minute = Number(minuteRaw);
-    if (hour > 23 || minute > 59) return null;
     const period = hour >= 12 ? "PM" : "AM";
     const hour12 = hour % 12 === 0 ? 12 : hour % 12;
     return `${hour12}:${String(minute).padStart(2, "0")} ${period}`;

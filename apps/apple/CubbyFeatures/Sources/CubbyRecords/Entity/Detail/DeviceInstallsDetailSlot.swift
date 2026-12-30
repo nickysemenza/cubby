@@ -15,6 +15,7 @@ struct DeviceInstallsDetailSlot: View {
     @Environment(\.locale) private var locale
     @State private var installs: [EntityRow] = []
     @State private var loading = true
+    @State private var loadGeneration = 0
     @State private var loadError: String?
     @State private var actionError: String?
     @State private var busyIDs: Set<String> = []
@@ -59,19 +60,12 @@ struct DeviceInstallsDetailSlot: View {
                     .foregroundStyle(CubbyTokens.destructive)
             }
 
+            if let loadError {
+                InlineLoadFailure(message: loadError, isRetrying: loading) { await load() }
+            }
             if loading && installs.isEmpty {
                 LoadingIndicator(label: "Loading installs")
-            } else if let loadError, installs.isEmpty {
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Text(loadError)
-                        .font(.caption)
-                        .foregroundStyle(CubbyTokens.destructive)
-                    Button("Try again") {
-                        Task { await load() }
-                    }
-                    .controlSize(.small)
-                }
-            } else if installs.isEmpty {
+            } else if installs.isEmpty, loadError == nil {
                 Text("No app installs are registered on this device yet.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -168,22 +162,29 @@ struct DeviceInstallsDetailSlot: View {
     }
 
     private func load() async {
+        loadGeneration += 1
+        let generation = loadGeneration
         loading = true
-        loadError = nil
-        defer { loading = false }
+        defer {
+            if loadGeneration == generation { loading = false }
+        }
         do {
             let filters = EntityFilterState([
                 EntityKey.deviceInstall.filterParameter("deviceId"): [row.id]
             ])
-            let page = try await model.client.list(
-                EntityCatalog[.deviceInstall],
-                page: 1,
-                pageSize: 50,
-                sort: "-lastSeenAt",
-                filters: filters)
-            installs = page.items
+            let client = model.client
+            let fetched = try await ListPage<EntityRow>.collectAll(pageSize: 50) { page, size in
+                try await client.list(
+                    EntityCatalog[.deviceInstall], page: page, pageSize: size,
+                    sort: "-lastSeenAt", filters: filters)
+            }
+            try Task.checkCancellation()
+            guard generation == loadGeneration else { return }
+            var seen: Set<String> = []
+            installs = fetched.filter { seen.insert($0.id).inserted }
+            loadError = nil
         } catch {
-            guard !error.isCancellation else { return }
+            guard !Task.isCancelled, !error.isCancellation, generation == loadGeneration else { return }
             loadError = error.userMessage
             Diagnostics.report(error, context: "device.installs.load")
         }

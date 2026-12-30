@@ -99,7 +99,6 @@ export async function withStagedUploads<T>(
           transactionDb,
           upload.stagedImageId,
           row.contentType,
-          "image.stagedUpload",
         );
       }
       adopted = true;

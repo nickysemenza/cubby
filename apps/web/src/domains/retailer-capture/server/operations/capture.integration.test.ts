@@ -23,6 +23,7 @@ import {
 import {
   BROWSER_INSTANCE_HEADER,
   createCaptureHandlers,
+  isNativeBearerCaptureRequest,
   PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
@@ -74,16 +75,23 @@ describe("Member-bound capture", () => {
       db,
       { read: printedReceiptReader(printed) },
       {
-        authenticateSession: async (req) =>
-          req.headers.get("cookie") === `session=${actor.userId}`
+        authenticateSession: async (req) => {
+          if (isNativeBearerCaptureRequest(req)) {
+            return req.headers.get("authorization") === "Bearer synthetic"
+              ? { userId: actor.userId }
+              : null;
+          }
+          return req.headers.get("cookie") === `session=${actor.userId}`
             ? { userId: actor.userId }
-            : null,
+            : null;
+        },
       },
     );
     const clip = (
       orderId: string,
       total = "10.00",
       browser: Record<string, string> = {
+        cookie: `session=${actor.userId}`,
         origin: PINNED_CHROME_EXTENSION_ORIGIN,
       },
     ) => {
@@ -107,7 +115,6 @@ describe("Member-bound capture", () => {
         request: new Request("https://cubby.example.test/api/capture/clip", {
           method: "POST",
           headers: {
-            cookie: `session=${actor.userId}`,
             [BROWSER_INSTANCE_HEADER]: installationId,
             "content-type": "application/json",
             ...browser,
@@ -172,8 +179,21 @@ describe("Member-bound capture", () => {
     const captured = { party: party.id, route: "browser_capture" };
     expect(await observations("SYN-0001")).toEqual([captured]);
     expect((await listMemberGrants(db, actor.userId))[0]?.captureCount).toBe(1);
-    // Safari's extension sends its clips over the app's bearer token.
-    await clip("SYN-0002", "11.00", { authorization: "Bearer synthetic" });
+    // Safari's extension sends its clips over the app's bearer token without cookies.
+    expect(
+      (
+        await clip("SYN-0002", "11.00", {
+          authorization: "Bearer invalid-synthetic",
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await clip("SYN-0002", "11.00", {
+          authorization: "Bearer synthetic",
+        })
+      ).status,
+    ).toBe(200);
     expect(await observations("SYN-0002")).toEqual([captured]);
 
     // An order booked to another member's account at the store is refused,

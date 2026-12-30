@@ -147,7 +147,7 @@ describe("list editor metadata refresh", () => {
       };
       const { rerender } = render(
         <MetadataTable field={field} filterOptions={initial} />,
-        { wrapper: harness.routerWrapper },
+        { wrapper: harness.wrapper },
       );
       const recordField = within(
         screen.getByRole("group", { name: "Record field" }),

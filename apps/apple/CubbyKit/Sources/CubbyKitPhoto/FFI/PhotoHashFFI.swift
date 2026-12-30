@@ -14,7 +14,7 @@ enum PhotoHashFFI {
     static func evaluateMatch(
         distance: Int, leftAspectRatio: Double?, rightAspectRatio: Double?
     ) -> PhotoMatchVerdict {
-        guard distance >= 0, let clamped = UInt32(exactly: distance) else {
+        guard let clamped = UInt32(exactly: distance) else {
             return PhotoMatchVerdict(confidence: .rejected, reason: .distanceTooLarge)
         }
         let verdict = CubbyFFI.evaluatePhotoMatch(

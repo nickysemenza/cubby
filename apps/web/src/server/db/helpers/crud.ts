@@ -211,15 +211,13 @@ export async function updateManyAndReturn<
     Pick<InferSelectModel<T>, K | R>
   >();
   for (const group of groups.values()) {
-    const first = group[0];
-    if (!first) continue;
+    const first = group[0]!;
     for (let offset = 0; offset < group.length;) {
       let end = offset;
       let parameters = columnCount;
       let bytes = 0;
       while (end < group.length && end - offset < 128) {
-        const entry = group[end];
-        if (!entry) break;
+        const entry = group[end]!;
         if (
           end > offset &&
           (parameters + entry.parameters > parameterLimit ||
@@ -291,15 +289,14 @@ export const updateLiveAndReturn = async <
   values: PgUpdateSetSource<T>,
   id: string,
 ): Promise<InferSelectModel<T>> => {
-  return withTransactionOn(db, async (tx) => {
-    const updated = await updateAndReturn(
+  return withTransactionOn(db, (tx) =>
+    updateAndReturn(
       tx,
       table,
       values,
       and(eq(table.id, id), notDeleted(table)),
-    );
-    return updated;
-  });
+    ),
+  );
 };
 
 /**
@@ -378,33 +375,30 @@ export interface ImageJoinBinding<
   sortOrderUpdate: (sortOrder: number) => PgUpdateSetSource<TTable>;
 }
 
-const defineImageJoinBinding = <
-  TTable extends ImageJoinTable,
-  TParentColumn extends AnyColumn,
->(
-  binding: ImageJoinBinding<TTable, TParentColumn>,
-) => binding;
-
 /**
  * The gallery binding of an entity whose declaration says `images: "gallery"`.
  * Every binding targets the shared `EntityAttachment` table (ADR 0006); a null
  * Purchase document kind reads as `other`; Product galleries store `item`.
  */
-export const galleryBinding = (entityKind: GalleryEntity) =>
-  defineImageJoinBinding({
-    table: entityAttachment,
-    parentIdColumn: entityAttachment.entityId,
-    insertRow: (entityId, imageId, sortOrder) =>
-      ({
-        entityId,
-        entityKind,
-        imageId,
-        sortOrder,
-        role: "attachment",
-        purpose: entityKind === "product" ? "item" : null,
-      }) satisfies InferInsertModel<typeof entityAttachment>,
-    sortOrderUpdate: (sortOrder) => ({ sortOrder }),
-  });
+export const galleryBinding = (
+  entityKind: GalleryEntity,
+): ImageJoinBinding<
+  typeof entityAttachment,
+  typeof entityAttachment.entityId
+> => ({
+  table: entityAttachment,
+  parentIdColumn: entityAttachment.entityId,
+  insertRow: (entityId, imageId, sortOrder) =>
+    ({
+      entityId,
+      entityKind,
+      imageId,
+      sortOrder,
+      role: "attachment",
+      purpose: entityKind === "product" ? "item" : null,
+    }) satisfies InferInsertModel<typeof entityAttachment>,
+  sortOrderUpdate: (sortOrder) => ({ sortOrder }),
+});
 
 export async function associateUploadedImages<
   TTable extends ImageJoinTable,
@@ -592,9 +586,11 @@ export async function batchUpdateWithCaseWhen<TUpdate extends { id: string }>(
         // When all values are NULL, use simple SET column = NULL.
         // CASE WHEN with only NULL branches produces an untyped expression
         // that can fail type resolution for typed columns like real/float4.
-        const allNull = batch.every(
-          (update) => updateValueAt(update, columnName) === null,
-        );
+        const cells = batch.map((update) => ({
+          id: update.id,
+          value: updateValueAt(update, columnName),
+        }));
+        const allNull = cells.every(({ value }) => value === null);
 
         if (allNull) {
           caseStatements.push(sql`${sql.identifier(columnName)} = NULL`);
@@ -603,8 +599,7 @@ export async function batchUpdateWithCaseWhen<TUpdate extends { id: string }>(
 
         const cases: SQL[] = [];
 
-        for (const update of batch) {
-          const value = updateValueAt(update, columnName);
+        for (const { id, value } of cells) {
           // Cast values to head off Postgres type inference issues inside CASE:
           //   - numbers → ::double precision (preserves sparse ranks; float4 columns coerce on assignment)
           //   - objects/arrays → JSON-encoded ::jsonb (jsonb columns, e.g.
@@ -619,7 +614,7 @@ export async function batchUpdateWithCaseWhen<TUpdate extends { id: string }>(
                 ? sql`${JSON.stringify(value)}::jsonb`
                 : sql`${value}`;
           cases.push(
-            sql`WHEN ${sql.identifier("id")} = ${update.id} THEN ${typedValue}`,
+            sql`WHEN ${sql.identifier("id")} = ${id} THEN ${typedValue}`,
           );
         }
 

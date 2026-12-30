@@ -15,8 +15,8 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 // fast-scroll ghost-row guides key off it, and a mismatch makes them drift
 // from the rows.
 //
-// Phones, coarse pointers and hosted native workspaces always draw the 38px
-// touch row: 28px and 34px are below a touch target.
+// Phones, coarse pointers and hosted native workspaces use the 38px touch
+// row unless the explicit 112px photos mode is active.
 //
 // A table cell grows to fit its content, so the class height is only a
 // minimum. `cellContentClass` holds every cell's content to the row height

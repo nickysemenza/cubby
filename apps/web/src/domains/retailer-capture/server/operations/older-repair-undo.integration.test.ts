@@ -77,17 +77,8 @@ describe("undoing what an older repair Run applied", () => {
         costType: "materials",
         trade: "other",
       });
-    const store = (
-      changes: OlderChange[],
-      status?: Parameters<typeof storeOlderRepair>[4],
-    ) =>
-      storeOlderRepair(
-        ctx.db,
-        owned,
-        { purchaseId: order.id },
-        changes,
-        status,
-      );
+    const store = (changes: OlderChange[]) =>
+      storeOlderRepair(ctx.db, owned, { purchaseId: order.id }, changes);
     const undo = (proposalId: string) =>
       undoBrowserRepairProposal(
         ctx.db,

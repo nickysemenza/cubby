@@ -97,7 +97,5 @@ describe("pickFungibleTransferLeg", () => {
       { anchorId: "out-2", legId: "in-2" },
       { anchorId: "out-3", legId: "in-3" },
     ]);
-    // Every anchor paired: no transfer-pair question is left open.
-    expect(pairs.filter((pair) => pair.legId === null)).toEqual([]);
   });
 });

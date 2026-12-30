@@ -32,16 +32,11 @@ const schemaFor = (id: string) => {
 };
 
 describe("structured value", () => {
-  it.each(vectors.map((vector) => `${vector.entity}.${vector.field}`))(
-    "%s: an untouched read goes back as exactly the vector input",
-    (id) => {
-      const vector = vectors.find(
-        (candidate) => `${candidate.entity}.${candidate.field}` === id,
-      );
-      const schema = schemaFor(id);
-      expect(wireValue(project(vector?.read ?? null, schema), schema)).toEqual(
-        vector?.input,
-      );
+  it.each(vectors)(
+    "$entity.$field: an untouched read goes back as exactly the vector input",
+    ({ entity, field, read, input }) => {
+      const schema = schemaFor(`${entity}.${field}`);
+      expect(wireValue(project(read, schema), schema)).toEqual(input);
     },
   );
 
@@ -89,7 +84,7 @@ describe("structured value", () => {
     });
   });
 
-  it("leaves an unfilled optional claim field out and clears a range end", () => {
+  it("clears a range end and maps an empty yield amount to null", () => {
     const schema = schemaFor("recipe.yield");
     expect(
       wireValue({ value: 2, unit: "cups", upperValue: null }, schema),

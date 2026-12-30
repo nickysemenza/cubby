@@ -145,6 +145,7 @@ package struct SameBrandProductPickerSheet: View {
                 ? ((model.searchModel?.phase == .debouncing || model.searchModel?.phase == .loading)
                     && candidateRows.isEmpty)
                 : (model.phase == .idle || model.phase == .loading)
+            let hasMore = isSearching ? (model.searchModel?.hasMore ?? false) : model.hasMore
             let failure: String? =
                 isSearching
                 ? {
@@ -182,7 +183,7 @@ package struct SameBrandProductPickerSheet: View {
                     Section {
                         LoadingIndicator(label: "Loading same-brand products")
                     }
-                } else if candidateRows.isEmpty {
+                } else if candidateRows.isEmpty && !hasMore {
                     Section {
                         ContentUnavailableView(
                             isSearching ? "No matching products" : "No other same-brand products",
@@ -212,7 +213,7 @@ package struct SameBrandProductPickerSheet: View {
                             .disabled(isSaving)
                             .accessibilityIdentifier("productGroup.picker.row.\(row.id)")
                         }
-                        if isSearching ? (model.searchModel?.hasMore ?? false) : model.hasMore {
+                        if hasMore {
                             Button("Load more") {
                                 Task {
                                     if isSearching {

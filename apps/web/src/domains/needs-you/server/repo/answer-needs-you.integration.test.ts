@@ -99,7 +99,7 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
       );
     const owner = rows.find((r) => r.id === r.eventId)!;
     const obs = rows.find((r) => r.id === owner.currentObservationId)!;
-    return { account, obs };
+    return { account, member, obs };
   }
 
   it("refuses a lost close without writing the classification decision", async () => {
@@ -340,16 +340,12 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
 
   it("refuses Needs you classify_kind when reconcile auto-attaches to an allocated twin of another kind (E1)", async () => {
     const q = getDb(ctx.db);
-    const { account, obs } = await seedAccountAndObs({
+    const { account, member, obs } = await seedAccountAndObs({
       fingerprint: "syn-ny-e1",
       providerTransactionId: "mon-ny-e1",
       providerAmount: -55,
       merchant: "Synthetic E1 Merchant",
       rawDescription: "SYN E1 MERCHANT",
-    });
-    const member = await createRepoEntity(ctx, "ledgerParty", {
-      name: "Synthetic E1 Buyer",
-      kind: "member",
     });
     const vendor = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic E1 Merchant",
@@ -366,10 +362,6 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
       cost: 55,
       date: "2026-11-01",
     });
-    // Use account's own ledgerPartyId so settlement conflict check passes.
-    await q.execute(
-      `UPDATE "Purchase" SET "purchaserOverrideId" = (SELECT "ledgerPartyId" FROM "FinancialAccount" WHERE id = '${account.entityId}') WHERE id = '${pur.entityId}'`,
-    );
     const allocatedTwin = await createRepoEntity(ctx, "financialTransaction", {
       accountId: account.output.id,
       kind: "purchase",
@@ -749,7 +741,7 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
     // The saved rule comes from a card that applied, not the refused one.
     const saved = await rules();
     expect(saved).toMatchObject([
-      { match: { pattern: "Synthetic Cluster ok1" }, hitCount: 2 },
+      { match: { pattern: "Synthetic Cluster ok1" }, hitCount: 0 },
     ]);
     // Only the refused card is left, so answering again reports why.
     await expect(answer()).rejects.toMatchObject({

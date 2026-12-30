@@ -1,6 +1,7 @@
 import type {
   DiaryHistorySubject,
   DiaryPersonHistory,
+  DiaryRecipeUsage,
 } from "@cubby/schemas/diary";
 import type { MealFoodAmount } from "@cubby/schemas/meal";
 import {
@@ -26,6 +27,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
 import { formatDateSpan } from "~/lib/date-span";
 import { householdHour, householdLocalDate } from "~/lib/household-date";
+import { formatCount } from "~/lib/number-format";
 import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -76,17 +78,20 @@ function HistoryContents({ subject }: { subject: DiaryHistorySubject }) {
     );
   if (!history.data) return <LoadingLine label="Loading food history…" />;
   const { name, people, usedInRecipes, usedInRecipeCount } = history.data;
-  const usages = new Map(
-    usedInRecipes.map((usage) => [
-      JSON.stringify([
-        usage.recipeId,
-        usage.sectionName,
-        usage.role,
-        usage.quantityText,
-      ]),
-      usage,
-    ]),
-  );
+  const usages = new Map<string, DiaryRecipeUsage & { occurrences: number }>();
+  const shownRecipeCount = new Set(usedInRecipes.map((usage) => usage.recipeId))
+    .size;
+  for (const usage of usedInRecipes) {
+    const key = JSON.stringify([
+      usage.recipeId,
+      usage.sectionName,
+      usage.role,
+      usage.quantityText,
+    ]);
+    const existing = usages.get(key);
+    if (existing) existing.occurrences++;
+    else usages.set(key, { ...usage, occurrences: 1 });
+  }
   return (
     <Stack gap="lg">
       <h3 className="font-semibold">{name}</h3>
@@ -159,11 +164,23 @@ function HistoryContents({ subject }: { subject: DiaryHistorySubject }) {
         >
           <h4 className="text-sm font-medium">Used in recipes</h4>
           <Description size="xs">
-            {countLabel(usedInRecipeCount, "recipe")}
+            {shownRecipeCount < usedInRecipeCount
+              ? `Showing uses from ${formatCount(shownRecipeCount)} of ${countLabel(usedInRecipeCount, "recipe")}.`
+              : countLabel(usedInRecipeCount, "recipe")}
           </Description>
           <ul className="divide-y divide-hairline-soft">
             {[...usages].map(
-              ([key, { recipeId, name, sectionName, role, quantityText }]) => (
+              ([
+                key,
+                {
+                  recipeId,
+                  name,
+                  sectionName,
+                  role,
+                  quantityText,
+                  occurrences,
+                },
+              ]) => (
                 <li
                   key={key}
                   className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2"
@@ -177,6 +194,9 @@ function HistoryContents({ subject }: { subject: DiaryHistorySubject }) {
                       sectionName,
                       role === "option" ? "Alternative" : "Primary ingredient",
                       quantityText,
+                      occurrences > 1
+                        ? countLabel(occurrences, "occurrence")
+                        : null,
                     ]
                       .filter(Boolean)
                       .join(" · ")}
@@ -289,7 +309,16 @@ function LogAgain({
   if (!editing)
     return (
       <div>
-        <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            setAmount(initial);
+            setSlot(defaultSlotForHour(householdHour()));
+            setValid(true);
+            setEditing(true);
+          }}
+        >
           Log again
         </Button>
       </div>

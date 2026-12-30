@@ -2510,34 +2510,41 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       refused: { reason: "unclear_evidence", field: "payments" },
     },
   };
-  it.each(Object.entries(MISREADINGS))(
-    "refuses %s, then books the honest claim",
-    async (_what, { page, bank, reading, wrong, refused, honest }) => {
-      const home = await household();
-      const target = await bankPurchase(home, { amount: bank });
-      const options = { page: { text: page }, reading };
-      const { itemize } = await repairRun(home, target, options);
-      const before = await evidence();
-      expect(await itemize({ order: { ...claim, ...wrong } })).toMatchObject({
-        status: "refused",
-        ...refused,
-      });
-      expect(await evidence()).toEqual(before);
-      if (!honest) return;
-      const order = { ...claim, ...honest };
-      const again = await repairRun(home, target, options);
-      applied(await again.itemize({ order }));
-      const booked = await lines(target.id);
-      expect(booked.map(({ name }) => name)).toEqual(
-        expect.arrayContaining(
-          order.lines.map(({ title }) => expect.stringContaining(title)),
-        ),
-      );
-      expect(booked).toHaveLength(
-        order.lines.length + order.charges.filter((row) => row.amount).length,
-      );
-    },
-  );
+  it.each(
+    Object.entries(MISREADINGS).map(
+      ([what, spec]) =>
+        [
+          spec.honest
+            ? `refuses ${what}, then books the honest claim`
+            : `refuses ${what}`,
+          spec,
+        ] as const,
+    ),
+  )("%s", async (_title, { page, bank, reading, wrong, refused, honest }) => {
+    const home = await household();
+    const target = await bankPurchase(home, { amount: bank });
+    const options = { page: { text: page }, reading };
+    const { itemize } = await repairRun(home, target, options);
+    const before = await evidence();
+    expect(await itemize({ order: { ...claim, ...wrong } })).toMatchObject({
+      status: "refused",
+      ...refused,
+    });
+    expect(await evidence()).toEqual(before);
+    if (!honest) return;
+    const order = { ...claim, ...honest };
+    const again = await repairRun(home, target, options);
+    applied(await again.itemize({ order }));
+    const booked = await lines(target.id);
+    expect(booked.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(
+        order.lines.map(({ title }) => expect.stringContaining(title)),
+      ),
+    );
+    expect(booked).toHaveLength(
+      order.lines.length + order.charges.filter((row) => row.amount).length,
+    );
+  });
 
   // Both readings are the same and wrong. Money or the page still refuses.
   const noEnding = {
@@ -3298,10 +3305,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
       expect(await refusal(() => itemize())).toBe("unclear_evidence");
       await alsoRead(active.id, refunded);
-      const read = async () => readingOf();
+      const read = vi.fn(async () => readingOf());
       expect(await itemize({}, {}, { read })).toMatchObject({
         reason: "already_done",
       });
+      expect(read).not.toHaveBeenCalled();
       expect(reads).toHaveLength(1);
       expect(await lines(target.id)).toHaveLength(1);
     });
@@ -3870,16 +3878,14 @@ Visa ending in 4242 $61.39`;
       charge(label, amount, "discount");
     const PARTS = "Item discount -$10.00\nMember discount -$4.60";
     const unclear = "unclear_evidence";
-    const differs = "unclear_evidence";
-    it.each<[string, Claim, unknown, string?]>([
-      ["the subtotal", order([], early), unclear],
-      ["the discount and the subtotal", order([cut], early), differs],
-      ["a subtotal one cent off", order([], { subtotal: 66.01 }), unclear],
-      ["both, one cent off", order([cut], { subtotal: 66.01 }), differs],
+    it.each<[string, Claim, string?]>([
+      ["the subtotal", order([], early)],
+      ["the discount and the subtotal", order([cut], early)],
+      ["a subtotal one cent off", order([], { subtotal: 66.01 })],
+      ["both, one cent off", order([cut], { subtotal: 66.01 })],
       [
         "a discount one cent off",
         order([part("Item discount", -14.61)], { subtotal: 66.01 }),
-        differs,
       ],
       [
         "two discounts",
@@ -3887,26 +3893,22 @@ Visa ending in 4242 $61.39`;
           [part("Item discount", -10), part("Member discount", -4.6)],
           early,
         ),
-        differs,
         EARLY.replace("Item discount -$14.60", PARTS),
       ],
       [
         "the sum of two discounts",
         order([], early),
-        unclear,
         EARLY.replace("Item discount -$14.60", PARTS),
       ],
-      ["one discount twice", order([cut, cut], early), differs],
+      ["one discount twice", order([cut, cut], early)],
       [
         "a deduction that is no saving",
         order([part("Voucher", -14.6)], early),
-        differs,
         EARLY.replace("Item discount", "Voucher"),
       ],
       [
         "an item both miss",
         order([], early),
-        unclear,
         EARLY.replace("Subtotal", "Elm bowl $14.60\nSubtotal"),
       ],
       ...[
@@ -3915,35 +3917,25 @@ Visa ending in 4242 $61.39`;
         "Coupon book - $14.60",
         "Oak tray $20.00",
         "Elm bowl $9.99\nFir spoon $9.99",
-      ].map((missed): [string, Claim, unknown, string] => [
+      ].map((missed): [string, Claim, string] => [
         `the discount and both miss "${missed}"`,
         order([cut], early),
-        differs,
         EARLY.replace("Subtotal", `${missed}\nSubtotal`),
       ]),
       [
         "a saving that is not taken off",
         order([], early),
-        unclear,
         EARLY.replace("-$14.60", "$14.60"),
       ],
-      [
-        "another item price",
-        order([cut], { ...early, subtotal: 65, oak: 19 }),
-        differs,
-      ],
+      ["another item price", order([cut], { ...early, subtotal: 65, oak: 19 })],
       [
         "a discount that comes off the order",
         order([cut], { total: 46.79 }),
-        differs,
         page("Item discount -$14.60").replace("You saved $3.00", ""),
       ],
-    ])(
-      "still refuses when the reader gives %s",
-      async (_, read, reason, text) => {
-        expect(await answer(bare([]), read, text ?? EARLY)).toBe(reason);
-      },
-    );
+    ])("still refuses when the reader gives %s", async (_, read, text) => {
+      expect(await answer(bare([]), read, text ?? EARLY)).toBe(unclear);
+    });
 
     it("refuses a claim that leaves out a discount that comes off the order", async () => {
       const read = order([cut], { total: 46.79 });

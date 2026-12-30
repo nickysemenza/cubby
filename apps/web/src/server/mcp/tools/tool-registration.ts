@@ -87,10 +87,6 @@ import {
   withinCompositeBudget,
 } from "~/server/operation-runtime/operation.server";
 
-import {
-  type ActionInputSchema,
-  mergeActionInputSchemas,
-} from "./action-schema";
 import { inputRequiredFields } from "./input-required-fields";
 import { oneOrManyLists, pagedRead } from "./list-page";
 import {
@@ -417,12 +413,12 @@ function deadlineSuffix(write: boolean, elapsedMs: number) {
 
 /** What a refused input's caller does next; a compact tool names `describe`. */
 function inputNext(tool: CompiledTool, operationName: string) {
-  if (tool.compact && operationName === `${tool.name}.describe`)
+  if (operationName === `${tool.name}.describe`)
     return "Call describe with input.actions naming one or more available actions.";
   const action = tool.loaded
     ? tool.actions.get(operationName.split(".")[1] ?? "")
     : undefined;
-  return tool.compact && action
+  return action
     ? `Correct the input from issues, or call describe with input.actions ["${shortName(action)}"] for the full contract, then retry.`
     : "Correct the input from issues, then retry.";
 }
@@ -438,19 +434,20 @@ const overran = (detail: ToolErrorDetail) =>
  * as `run.start`'s purposes) publishes each variant beside `action`.
  */
 function memberInput(name: string, schema: z.ZodType) {
-  if (schema instanceof z.ZodObject)
-    return { object: schema, toMember: (args: ToolArguments) => args };
   const inner =
     schema instanceof z.ZodOptional || schema instanceof z.ZodDefault
       ? schema.unwrap()
       : undefined;
-  if (inner instanceof z.ZodObject)
-    return { object: inner, toMember: (args: ToolArguments) => args };
-  if (
-    schema instanceof z.ZodUnion &&
-    schema.options.every((option) => option instanceof z.ZodObject)
-  )
-    return { object: schema, toMember: (args: ToolArguments) => args };
+  const object =
+    schema instanceof z.ZodObject
+      ? schema
+      : inner instanceof z.ZodObject
+        ? inner
+        : schema instanceof z.ZodUnion &&
+            schema.options.every((option) => option instanceof z.ZodObject)
+          ? schema
+          : undefined;
+  if (object) return { object, toMember: (args: ToolArguments) => args };
   if (schema instanceof z.ZodUndefined || schema instanceof z.ZodVoid)
     return { object: z.strictObject({}), toMember: () => undefined };
   if (schema instanceof z.ZodNull)
@@ -743,7 +740,7 @@ function compileAction(
         return { ...listed, action: kernel.verb };
       },
       output: paged?.output ?? kernel.output,
-      parsesOutput: !kernel.composite,
+      parsesOutput: !kernel.composite && !paged,
       composite: kernel.composite === true,
       ...(paged && {
         check: (input: ActionValue) =>
@@ -772,16 +769,14 @@ function compileAction(
 
   const operation = memberSchemas.parse(spec.op);
   const operationId = binding.operation;
-  const rawEffectiveInput = spec.input ?? operation.input;
-  if (!(rawEffectiveInput instanceof z.ZodType))
+  const effectiveInput = spec.input ?? operation.input;
+  if (!(effectiveInput instanceof z.ZodType))
     throw new Error(`Expected ZodType input schema for ${toolAction}`);
-  const effectiveInput = rawEffectiveInput;
   const { object, toMember } = memberInput(toolAction, effectiveInput);
   const published = strictSchema(toolAction, object);
-  const rawMemberOutput = spec.output ?? operation.output;
-  if (!(rawMemberOutput instanceof z.ZodType))
+  const memberOutput = spec.output ?? operation.output;
+  if (!(memberOutput instanceof z.ZodType))
     throw new Error(`Expected ZodType output schema for ${toolAction}`);
-  const memberOutput = rawMemberOutput;
   // The runner parses the member's own input and output from the raw tool
   // arguments; the published parse here only names fields, refuses unknown
   // keys, and feeds telemetry and the purchase-agent fingerprint.
@@ -921,8 +916,8 @@ function compileAction(
       return { ...member, action: operationAction };
     },
     output: paged?.output ?? memberOutput,
-    // A projection changes the member's shape after the runner's parse.
-    parsesOutput: !spec.project,
+    // A projection or paged envelope changes the member's shape after the runner's parse.
+    parsesOutput: !spec.project && !paged,
     composite: false,
     ...(paged && {
       check: (input: ActionValue) =>
@@ -960,7 +955,6 @@ const shortName = (action: CompiledAction) => action.name.split(".")[1]!;
 function toolDescription(
   declaration: string,
   actions: readonly CompiledAction[],
-  compact: boolean,
 ): string {
   const lines = actions.map((action) => {
     const required = inputRequiredFields(action.publishedInput ?? action.input);
@@ -968,34 +962,18 @@ function toolDescription(
       required.length > 0 ? ` Requires: ${required.join(", ")}.` : "";
     return `- ${shortName(action)}: ${action.spec.description}${suffix}`;
   });
-  return compact
-    ? `${declaration}\n\nCall with {action, input}. Use action \`describe\` with input.actions to inspect full action schemas. Actions:\n${lines.join("\n")}`
-    : `${declaration}\n\nCall with {action, ...fields}. Actions:\n${lines.join("\n")}`;
+  return `${declaration}\n\nCall with {action, input}. Use action \`describe\` with input.actions to inspect full action schemas. Actions:\n${lines.join("\n")}`;
 }
 
 /**
  * A compact tool publishes a static `{ action, input }` envelope; `describe`
- * converts the actions a caller names. Only a flat tool merges every action's
- * converted input into its root.
+ * converts the actions a caller names.
  */
 function toolSchema(
   declaration: string,
   actions: readonly CompiledAction[],
-  compact: boolean,
 ): { description: string; inputJsonSchema: JsonObject } {
-  const description = toolDescription(declaration, actions, compact);
-  if (!compact)
-    return {
-      description,
-      inputJsonSchema: mergeActionInputSchemas(
-        actions.map((action): ActionInputSchema => ({
-          name: shortName(action),
-          description: action.spec.description,
-          schema: actionJsonSchema(action),
-        })),
-        { _runExecution: runExecutionJsonSchema },
-      ),
-    };
+  const description = toolDescription(declaration, actions);
   const actionNames = actions.map(shortName);
   return {
     description,
@@ -1057,7 +1035,6 @@ class CompiledTool implements ToolListing {
     readonly ui: { readonly resourceUri: string };
     readonly "openai/outputTemplate": string;
   };
-  readonly compact: boolean;
   readonly actionNames: readonly string[];
   #binding?: McpToolBindings[string];
   readonly #loadBinding: () => Promise<McpToolBindings[string]>;
@@ -1081,7 +1058,6 @@ class CompiledTool implements ToolListing {
     this.declaration = declaration;
     this.annotations = annotationsFor(source);
     this.actionNames = source.actionNames;
-    this.compact = true;
     if (source.uiResourceUri && this.actionNames.length !== 1)
       throw new Error(
         `MCP render tool ${name} must own one action and one UI resource`,
@@ -1135,11 +1111,9 @@ class CompiledTool implements ToolListing {
    * names.
    */
   #publish() {
-    this.#published ??= toolSchema(
-      this.declaration,
-      [...this.actions.values()],
-      this.compact,
-    );
+    this.#published ??= toolSchema(this.declaration, [
+      ...this.actions.values(),
+    ]);
     return this.#published;
   }
 
@@ -1162,23 +1136,20 @@ class CompiledTool implements ToolListing {
     const outputs = [
       ...new Set([...this.actions.values()].map((action) => action.output)),
     ];
-    this.#output = this.compact
-      ? z.union([
-          describeToolOutputSchema,
-          // SAFETY: generated compact tools always have at least one action output.
-          ...(outputs as [z.ZodType, ...z.ZodType[]]),
-        ])
-      : outputs.length === 1
-        ? outputs[0]!
-        : // SAFETY: a tool has at least one action; zod needs a tuple type.
-          z.union(outputs as [z.ZodType, z.ZodType, ...z.ZodType[]]);
+    this.#output = z.union([
+      describeToolOutputSchema,
+      // SAFETY: generated tools always have at least one action output.
+      ...(outputs as [z.ZodType, ...z.ZodType[]]),
+    ]);
     return this.#output;
   }
 }
 
+type ToolDescriptions = Readonly<Record<string, { description: string }>>;
+
 const compiledTools = new WeakMap<
   McpToolBindings | McpToolSources,
-  CompiledTool[]
+  WeakMap<ToolDescriptions, CompiledTool[]>
 >();
 
 const isBound = (
@@ -1212,9 +1183,14 @@ function boundSource(binding: McpToolBindings[string]): McpToolSource {
  */
 function compileTools(
   bindings: McpToolBindings | McpToolSources,
-  descriptions: Readonly<Record<string, { description: string }>>,
+  descriptions: ToolDescriptions,
 ): CompiledTool[] {
-  const cached = compiledTools.get(bindings);
+  let byDescription = compiledTools.get(bindings);
+  if (!byDescription) {
+    byDescription = new WeakMap();
+    compiledTools.set(bindings, byDescription);
+  }
+  const cached = byDescription.get(descriptions);
   if (cached) return cached;
   const tools = Object.entries(bindings).map(([name, tool]) => {
     const declaration = descriptions[name]?.description ?? name;
@@ -1222,7 +1198,7 @@ function compileTools(
       ? new CompiledTool(name, boundSource(tool), declaration, tool)
       : new CompiledTool(name, tool, declaration);
   });
-  compiledTools.set(bindings, tools);
+  byDescription.set(descriptions, tools);
   return tools;
 }
 
@@ -1246,7 +1222,7 @@ type ToolCall =
   | {
       kind: "action";
       action: CompiledAction;
-      /** The action's fields plus `_runExecution`; a compact tool's are parsed from `input`. */
+      /** The fields parsed from `input` plus the run envelope. */
       args: () => ToolArguments;
     };
 
@@ -1279,19 +1255,17 @@ const inputRefusal = (path: string[], message: string): z.ZodError =>
  */
 function toolCall(tool: CompiledTool, params: ToolArguments): ToolCall {
   const name = actionName.safeParse(params).data?.action;
-  if (tool.compact && name === "describe")
+  if (name === "describe")
     return {
       kind: "describe",
-      request: () => describeInputSchema.parse(params.input),
+      request: () => describeInputSchema.parse(compactCall.parse(params).input),
     };
   const action = name === undefined ? undefined : tool.actions.get(name);
   if (!action)
     throw inputRefusal(
       ["action"],
-      `${tool.name} needs an \`action\`: one of ${tool.actionNames.join(", ")}${tool.compact ? ", describe" : ""}.`,
+      `${tool.name} needs an \`action\`: one of ${tool.actionNames.join(", ")}, describe.`,
     );
-  const { action: _action, ...flat } = params;
-  if (!tool.compact) return { kind: "action", action, args: () => flat };
   return {
     kind: "action",
     action,
@@ -1447,7 +1421,6 @@ function handoffTask(
     if (startedRunId) {
       return cubbyTasksExtension.create(extra, {
         context: { runId: startedRunId },
-        pollIntervalMs: 5_000,
       });
     }
   }
@@ -1589,9 +1562,10 @@ function toolHandler(
             );
           if (!mutation && action.spec.modelBacked) {
             const [owner] = await getDb(principal.context.db)
-              .select({ purpose: runTable.purpose })
+              .select({ id: runTable.id })
               .from(runTable)
-              .where(eq(runTable.id, runEntityId.parse(delegation.runId)));
+              .where(eq(runTable.id, runEntityId.parse(delegation.runId)))
+              .limit(1);
             if (!owner)
               throw new Error(
                 "This model-backed read requires a member session.",

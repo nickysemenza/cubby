@@ -82,7 +82,10 @@ struct RecipeCookPlanTests {
 
     /// Governed servings arrive as a canonical envelope; the plan reads its effective result.
     @Test func readsEnvelopedServings() throws {
-        guard case .object(var object) = recipe() else { return }
+        guard case .object(var object) = recipe() else {
+            Issue.record("Expected object JSON for recipe fixture")
+            return
+        }
         object.removeValue(forKey: "servings")
         object["fields"] = [
             "servings": FieldEnvelopeFixture.envelope(

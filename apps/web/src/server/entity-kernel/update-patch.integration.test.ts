@@ -131,10 +131,9 @@ describe("entity kernel update patch", () => {
       await expect(updateAudits()).resolves.toHaveLength(2);
 
       // Repeating the same patch, or sending none, is not a change.
-      const repeated = await update(patch);
-      const empty = await update({});
-      await expect(updateAudits()).resolves.toHaveLength(2);
-      for (const unchanged of [repeated, empty]) {
+      for (const noop of [patch, {}]) {
+        const unchanged = await update(noop);
+        await expect(updateAudits()).resolves.toHaveLength(2);
         expect(unchanged).toMatchObject({
           action: "update",
           item: { id: output.id },

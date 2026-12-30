@@ -71,6 +71,7 @@ export type OperationCall = {
   input: OperationWireValue;
   /** Correlation only (request id, ray); never authority. */
   headers: Headers;
+  requestId?: string;
   signal: AbortSignal;
   /** A read that may wait on a model runs against the model-read budget. */
   modelBacked?: boolean;
@@ -176,7 +177,7 @@ export function createOperationDispatch(
     call: OperationCall,
     kinds?: readonly OperationKind[],
   ): Promise<DispatchedOperation> {
-    const requestId = getRequestId(call.headers);
+    const requestId = call.requestId ?? getRequestId(call.headers);
     const access = CHANNEL_ACCESS[principal.channel];
     const allowed: readonly OperationKind[] = access.kinds;
     const resolved = resolveOperation(
@@ -192,6 +193,7 @@ export function createOperationDispatch(
     const request = {
       principal,
       headers: call.headers,
+      requestId,
       signal: call.signal,
       modelBacked: call.modelBacked,
     };
@@ -287,7 +289,11 @@ export function createOperationDispatch(
         return refusal(challengeError(principal), "context", principal.status);
       authenticated = true;
       const authHeaders = principal.responseHeaders;
-      const call = { headers: request.headers, signal: request.signal };
+      const call = {
+        headers: request.headers,
+        requestId,
+        signal: request.signal,
+      };
       stage = "input";
       const body: unknown = await readJson(request);
 

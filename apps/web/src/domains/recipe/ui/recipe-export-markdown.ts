@@ -90,6 +90,13 @@ const prepMarkdown = (
   return `${lines.join("\n")}\n`;
 };
 
+const markdownCell = (text: string) =>
+  text
+    .replaceAll("\r\n", " ")
+    .replace(/[\r\n]/gu, " ")
+    .replaceAll("\\", "\\\\")
+    .replaceAll("|", "\\|");
+
 const matrixMarkdown = (tree: RecipeTreeNode): string => {
   const rows = buildIngredientMatrix(tree);
   const components = flattenComponents(tree);
@@ -100,7 +107,7 @@ const matrixMarkdown = (tree: RecipeTreeNode): string => {
 
   const header = [
     "Ingredient",
-    ...components.map((c) => c.recipe.name),
+    ...components.map((c) => markdownCell(c.recipe.name)),
     "Total",
   ];
   lines.push(
@@ -113,7 +120,7 @@ const matrixMarkdown = (tree: RecipeTreeNode): string => {
       return g != null ? `${Math.round(g)} g` : "";
     });
     lines.push(
-      `| ${row.name} | ${cells.join(" | ")} | ${Math.round(row.total)} g${
+      `| ${markdownCell(row.name)} | ${cells.join(" | ")} | ${Math.round(row.total)} g${
         row.estimated ? " ~" : ""
       } |`,
     );

@@ -3,12 +3,13 @@ import type {
   ProductBulkCandidatesInput,
   ProductBulkCandidatesOut,
 } from "@cubby/schemas/product";
-import { uniq } from "es-toolkit";
+import { uniq, uniqBy } from "es-toolkit";
 
 import {
   externalIdKey,
   findProductsByExternalIds,
   type ExternalIdPair,
+  type ProductHit,
 } from "~/domains/product/server/repo/find-by-external-ids";
 import { vendorSourceIssuers } from "~/domains/product/server/repo/product-identifier-source";
 import { findProductNameCandidatesByName } from "~/domains/product/server/repo/resolve-names";
@@ -17,23 +18,42 @@ import type { Database } from "~/server/db/database";
 const normalizeToken = (value: string): string =>
   value.trim().toLowerCase().replace(/\s+/gu, " ");
 
+type CandidateItem = ProductBulkCandidatesInput["items"][number];
+
+const normalizeExternalIds = (item: CandidateItem): ExternalIdPair[] =>
+  (item.externalIds ?? []).map(({ source, kind, externalId }) => ({
+    source: source.trim().toLowerCase(),
+    ...(kind ? { kind } : {}),
+    externalId: externalId.trim(),
+  }));
+
+const candidateSummary = ({
+  shortcode,
+  name,
+  brandName,
+  model,
+}: Pick<ProductHit, "shortcode" | "name" | "brandName" | "model">) => ({
+  id: parseShortcodeFor("product", shortcode),
+  name,
+  brandName,
+  model,
+});
+
 /**
  * Deterministic deduplication key for a bulk Product candidate query item so
  * repeated receipt titles/SKUs across a multi-order batch resolve once.
  */
-export function productCandidateDedupKey(
-  item: ProductBulkCandidatesInput["items"][number],
-): string {
+export function productCandidateDedupKey(item: CandidateItem): string {
+  return candidateKey(item, normalizeExternalIds(item));
+}
+
+function candidateKey(item: CandidateItem, pairs: readonly ExternalIdPair[]) {
   const name = normalizeToken(item.name);
   const brand = item.brandName ? normalizeToken(item.brandName) : "";
   const target = item.targetProductId ?? "";
   const ids = uniq(
-    (item.externalIds ?? []).map(({ source, kind, externalId }) =>
-      JSON.stringify([
-        source.trim().toLowerCase(),
-        kind ?? null,
-        externalId.trim(),
-      ]),
+    pairs.map(({ source, kind, externalId }) =>
+      JSON.stringify([source, kind ?? null, externalId]),
     ),
   ).sort();
   return JSON.stringify([name, brand, target, ids]);
@@ -55,7 +75,7 @@ export async function lookupBulkProductCandidates(
 ): Promise<ProductBulkCandidatesOut> {
   type Group = {
     dedupKey: string;
-    sample: ProductBulkCandidatesInput["items"][number];
+    sample: CandidateItem;
     normalizedExternalIds: ExternalIdPair[];
     requestIndices: number[];
     requestKeys: string[];
@@ -66,23 +86,11 @@ export async function lookupBulkProductCandidates(
 
   for (let index = 0; index < input.items.length; index++) {
     const item = input.items[index]!;
-    const dedupKey = productCandidateDedupKey(item);
+    const pairs = normalizeExternalIds(item);
+    const dedupKey = candidateKey(item, pairs);
     let group = groupsByKey.get(dedupKey);
     if (!group) {
-      const normalizedExternalIds: ExternalIdPair[] = [];
-      const seenIds = new Set<string>();
-      for (const ext of item.externalIds ?? []) {
-        const pair: ExternalIdPair = {
-          source: ext.source.trim().toLowerCase(),
-          ...(ext.kind ? { kind: ext.kind } : {}),
-          externalId: ext.externalId.trim(),
-        };
-        const key = externalIdKey(pair);
-        if (!seenIds.has(key)) {
-          seenIds.add(key);
-          normalizedExternalIds.push(pair);
-        }
-      }
+      const normalizedExternalIds = uniqBy(pairs, externalIdKey);
       group = {
         dedupKey,
         sample: item,
@@ -97,17 +105,10 @@ export async function lookupBulkProductCandidates(
     if (item.key) group.requestKeys.push(item.key);
   }
 
-  const allDistinctExternalIds: ExternalIdPair[] = [];
-  const seenGlobalExternalIds = new Set<string>();
-  for (const group of groups) {
-    for (const pair of group.normalizedExternalIds) {
-      const key = externalIdKey(pair);
-      if (!seenGlobalExternalIds.has(key)) {
-        seenGlobalExternalIds.add(key);
-        allDistinctExternalIds.push(pair);
-      }
-    }
-  }
+  const allDistinctExternalIds = uniqBy(
+    groups.flatMap((group) => group.normalizedExternalIds),
+    externalIdKey,
+  );
   const distinctSources = uniq(
     allDistinctExternalIds.map((pair) => pair.source),
   );
@@ -156,20 +157,10 @@ export async function lookupBulkProductCandidates(
     }
 
     const match = nameMatchesByName.get(group.sample.name.trim());
-    const exactNameHits = (match?.exact ?? []).map((row) => ({
-      id: parseShortcodeFor("product", row.shortcode),
-      name: row.name,
-      brandName: row.brandName,
-      model: row.model,
-    }));
+    const exactNameHits = (match?.exact ?? []).map(candidateSummary);
     const exactNameIds = new Set(exactNameHits.map((row) => row.id));
     const lexicalCandidates = (match?.candidates ?? [])
-      .map((row) => ({
-        id: parseShortcodeFor("product", row.shortcode),
-        name: row.name,
-        brandName: row.brandName,
-        model: row.model,
-      }))
+      .map(candidateSummary)
       .filter(
         (row) =>
           !exactNameIds.has(row.id) && !seenExactIdShortcodes.has(row.id),

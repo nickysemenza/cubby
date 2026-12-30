@@ -22,6 +22,12 @@ import {
 /** A `started` row younger than this belongs to a live attempt. */
 const LEASE_MS = 5 * 60_000;
 
+const replayConflictError = () =>
+  createAppError(
+    "RUN_OPERATION_REPLAY_CONFLICT",
+    "Operation id was replayed with different input. Reuse it only for the exact original request, or choose a new operation id for a changed request.",
+  );
+
 /**
  * The leased replay policy for agent tools whose work runs outside the ledger
  * row's transaction. A completed operation returns its original result even
@@ -72,10 +78,7 @@ export async function executeLeasedOperation<T extends object | null>(
       recorded.kind !== input.kind ||
       (recorded.inputFingerprint !== fingerprint && !takesOverFailed)
     )
-      throw createAppError(
-        "RUN_OPERATION_REPLAY_CONFLICT",
-        "Operation id was replayed with different input. Reuse it only for the exact original request, or choose a new operation id for a changed request.",
-      );
+      throw replayConflictError();
     exactRetry = recorded.inputFingerprint === fingerprint;
     if (recorded.state === "completed") {
       // SAFETY: the unique operation row is written only by this generic call
@@ -95,19 +98,34 @@ export async function executeLeasedOperation<T extends object | null>(
       throw new Error("Import operation is already in progress");
     leaseUpdatedAt = reclaimedAt;
   }
+  const recordFailureAndRethrow = async (
+    originalError: unknown,
+  ): Promise<never> => {
+    try {
+      await failOperation(
+        database,
+        key,
+        originalError instanceof Error ? originalError.message : "unknown",
+        undefined,
+        fingerprint,
+        leaseUpdatedAt,
+      );
+    } catch (failError) {
+      throw new AggregateError(
+        [originalError, failError],
+        originalError instanceof Error
+          ? `${originalError.message} (and failed to record operation failure)`
+          : "Operation failed (and failed to record operation failure)",
+        { cause: failError },
+      );
+    }
+    throw originalError;
+  };
   let result: T;
   try {
     result = await work({ exactRetry });
   } catch (error) {
-    await failOperation(
-      database,
-      key,
-      error instanceof Error ? error.message : "unknown",
-      undefined,
-      fingerprint,
-      leaseUpdatedAt,
-    );
-    throw error;
+    return recordFailureAndRethrow(error);
   }
   let completed: boolean;
   try {
@@ -119,15 +137,7 @@ export async function executeLeasedOperation<T extends object | null>(
       leaseUpdatedAt,
     );
   } catch (error) {
-    await failOperation(
-      database,
-      key,
-      error instanceof Error ? error.message : "unknown",
-      undefined,
-      fingerprint,
-      leaseUpdatedAt,
-    );
-    throw error;
+    return recordFailureAndRethrow(error);
   }
   if (!completed)
     throw new Error("Import operation lease was reclaimed by another attempt");
@@ -199,10 +209,7 @@ export async function executeAtomicOperation<T>(
         recorded.kind !== row.kind ||
         recorded.inputFingerprint !== row.inputFingerprint
       )
-        throw createAppError(
-          "RUN_OPERATION_REPLAY_CONFLICT",
-          "Operation id was replayed with different input. Reuse it only for the exact original request, or choose a new operation id for a changed request.",
-        );
+        throw replayConflictError();
       if (recorded.state !== "completed")
         throw createAppError(
           "RUN_OPERATION_OUTCOME_UNCERTAIN",

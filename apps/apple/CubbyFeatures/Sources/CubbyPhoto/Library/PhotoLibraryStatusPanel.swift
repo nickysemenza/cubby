@@ -133,7 +133,6 @@ extension PhotoLibraryStages {
 /// Copy Diagnostics. The caller decides visibility so no empty toolbar pill is drawn.
 struct PhotoLibraryStatusRing: View {
     @Environment(AppModel.self) private var appModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsDetails = false
 
     var body: some View {
@@ -185,7 +184,7 @@ private struct PhotoLibraryStatusPopover: View {
                 }
                 PhotoLibraryStagePanel(
                     status: .live(appModel), stages: PhotoLibraryStages.live(appModel),
-                    reduceMotion: reduceMotion, barWidth: barWidth, startsExpanded: true)
+                    reduceMotion: reduceMotion, barWidth: barWidth)
                 if developerOverlays {
                     CopyDiagnosticsButton { PhotoLibraryDiagnostics.capture(appModel) }
                         .font(.caption)
@@ -197,10 +196,8 @@ private struct PhotoLibraryStatusPopover: View {
     }
 }
 
-/// The once-per-install companion-work question, asked in the Photos status popover (which
-/// opens on its own the first time Photos shows with full access) rather than at sign-in. Until
-/// it is answered the master switch stays off; either answer sets `answeredAt`, so it does not
-/// return. Settings › Advanced changes the answer later.
+/// The once-per-install companion-work question in the Photos status popover. The master switch
+/// stays off until the member answers. Settings › Advanced can change the answer later.
 struct DeviceParticipationPrompt: View {
     @Environment(AppModel.self) private var appModel
 
@@ -268,8 +265,7 @@ struct PhotoLibraryStagePanel: View {
     let stages: [PhotoLibraryStages.Stage]
     let reduceMotion: Bool
     let barWidth: CGFloat
-    var startsExpanded = false
-    @State private var expanded = false
+    @State private var expanded = true
     @State private var eta = PhotoStageETA()
 
     /// The one line shown while collapsed: the derived status, else the first running stage so
@@ -296,7 +292,6 @@ struct PhotoLibraryStagePanel: View {
             ForEach(visibleStages) { stage in stageRow(stage) }
         }
         .onChange(of: stages, initial: true) { _, stages in eta.record(stages, at: .now) }
-        .onAppear { if startsExpanded { expanded = true } }
     }
 
     private var summaryRow: some View {

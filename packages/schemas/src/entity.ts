@@ -17,12 +17,9 @@ export { entitySchema, type Entity } from "./entity-core";
 // keys are the image-bearing entities. `entity-manifest.ts` imports `Entity`
 // above as a type only, so deriving this runtime roster has no module cycle.
 type EntityImageValue = Uppercase<(typeof imageEntities)[number]>;
-const isEntityImageValue = (value: string): value is EntityImageValue =>
-  imageEntities.some((entity) => entity.toUpperCase() === value);
 const entityImageValues = nonEmptyTuple<EntityImageValue | "INVENTORYSET">([
-  ...imageEntities
-    .map((entity) => entity.toUpperCase())
-    .filter(isEntityImageValue),
+  // String.toUpperCase is typed as string, but the inputs are exactly this slug union.
+  ...imageEntities.map((entity) => entity.toUpperCase() as EntityImageValue),
   // The native presign route accepts look inspiration uploads for their
   // dedicated save transaction. InventorySet has no generic image storage.
   "INVENTORYSET",

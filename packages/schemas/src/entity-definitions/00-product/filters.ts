@@ -302,7 +302,7 @@ export const productFilters = defineEntityFilters({
         {
           value: "negative",
           label: "Negative (sold more than bought)",
-          expand: { expectedQuantityMax: -1 },
+          expand: { expectedQuantitySignFilter: "negative" },
         },
         {
           value: "zero",
@@ -311,8 +311,8 @@ export const productFilters = defineEntityFilters({
         },
         {
           value: "positive",
-          label: "One or more expected",
-          expand: { expectedQuantityMin: 1 },
+          label: "Positive (more than zero expected)",
+          expand: { expectedQuantitySignFilter: "positive" },
         },
         {
           value: "gte5",
@@ -434,6 +434,21 @@ export const productFilters = defineEntityFilters({
       field: "unknownQuantityLinesFilter",
       kind: "presence",
       placeholder: "Filter lines with no quantity...",
+    },
+    {
+      columnId: "expectedQuantitySign",
+      field: "expectedQuantitySignFilter",
+      derived: "ledgerExpectedQuantitySign",
+      kind: "multiselect",
+      placeholder: "Filter expected quantity sign...",
+      deriveSchema: true,
+      schemaDescription:
+        "Strict sign of the product's expected ledger quantity: negative (< 0), zero (= 0), or positive (> 0), including fractional balances between -1 and 1.",
+      options: [
+        { value: "negative", label: "Negative (< 0)" },
+        { value: "zero", label: "Zero (= 0)" },
+        { value: "positive", label: "Positive (> 0)" },
+      ],
     },
     {
       columnId: "taskStatus",

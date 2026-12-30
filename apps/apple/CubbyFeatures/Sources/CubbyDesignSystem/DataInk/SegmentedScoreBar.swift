@@ -1,8 +1,7 @@
 import CubbyKitCore
 import SwiftUI
 
-/// One check's (or one grouped run's) share of a record's score, the same four states web draws.
-/// A diagnostic never counted, so it is never a segment.
+/// One check's or grouped run's share of a record's score. Diagnostics are excluded.
 package struct ScoreSegment: Identifiable, Hashable, Sendable {
     package enum State: Hashable, Sendable {
         case pass, gap, essentialGap, defect, exempt
@@ -21,14 +20,18 @@ package struct ScoreSegment: Identifiable, Hashable, Sendable {
     package let id: String
     package let label: String
     package let state: State
-    /// Relative width; every counted check weighs the same.
+    /// Relative width; an essential check can weigh more than another check.
     package let weight: Double
+    package let checkCount: Int
 
-    package nonisolated init(id: String, label: String, state: State, weight: Double = 1) {
+    package nonisolated init(
+        id: String, label: String, state: State, weight: Double = 1, checkCount: Int = 1
+    ) {
         self.id = id
         self.label = label
         self.state = state
         self.weight = weight
+        self.checkCount = checkCount
     }
 
     package var title: String { "\(label) · \(state.label)" }
@@ -56,20 +59,15 @@ package extension ScoreSegment.State {
     var symbol: CubbyIcon {
         switch self {
         case .pass: .check
-        case .gap, .essentialGap: .warning
-        case .defect: .warning
+        case .gap, .essentialGap, .defect: .warning
         case .exempt: .excluded
         }
     }
 }
 
-/// What one check contributes: every counted check is worth an equal share of 100, and an exempt
-/// check or a diagnostic is outside the denominator.
+/// A check's contribution out of 100, based on its share of the counted weight.
+/// Exempt checks and diagnostics are outside the denominator.
 package enum ScorePoints {
-    package nonisolated static func each(counted: Int) -> Double {
-        counted > 0 ? 100 / Double(counted) : 0
-    }
-
     package nonisolated static func share(weight: Double, totalWeight: Double) -> Double {
         totalWeight > 0 && weight > 0 ? (100 * weight) / totalWeight : 0
     }
@@ -92,10 +90,6 @@ package enum ScorePoints {
         }
     }
 
-    package nonisolated static func contribution(_ state: ScoreSegment.State?, counted: Int) -> String {
-        contribution(state, weight: 1, totalWeight: Double(counted))
-    }
-
     package nonisolated static func spoken(
         _ state: ScoreSegment.State?, weight: Double, totalWeight: Double
     ) -> String {
@@ -107,10 +101,6 @@ package enum ScorePoints {
         case .exempt: return "exempt from the score"
         case nil: return "outside the score"
         }
-    }
-
-    package nonisolated static func spoken(_ state: ScoreSegment.State?, counted: Int) -> String {
-        spoken(state, weight: 1, totalWeight: Double(counted))
     }
 }
 
@@ -216,7 +206,7 @@ package struct SegmentedScoreBar: View {
         }
         let rest: [ScoreSegment.State] = [.pass, .exempt]
         let counts = rest.compactMap { state -> String? in
-            let count = segments.filter { $0.state == state }.reduce(0) { $0 + $1.weight }
+            let count = segments.filter { $0.state == state }.reduce(0) { $0 + $1.checkCount }
             return count > 0 ? "\(ValueFormat.count(count)) \(state.label.lowercased())" : nil
         }
         return (open.map(\.title) + counts).joined(separator: ", ")

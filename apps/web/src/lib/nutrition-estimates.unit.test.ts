@@ -120,13 +120,39 @@ describe("nutrition estimate arithmetic", () => {
   });
 
   it("aggregates totals nutrient by nutrient", () => {
-    const aggregate = aggregateTotals([totals(2), totals(3)]);
+    const first = totals(2);
+    const second = totals(3);
+    const aggregate = aggregateTotals([
+      {
+        ...first,
+        nutrition: {
+          ...first.nutrition,
+          kcal: complete(100),
+          protein: complete(8),
+        },
+      },
+      {
+        ...second,
+        nutrition: {
+          ...second.nutrition,
+          kcal: complete(215),
+          protein: complete(14),
+        },
+      },
+    ]);
     expect(aggregate.cost).toEqual({
       status: "complete",
       lower: 5,
       upper: null,
       coverage: { covered: 2, total: 2 },
     });
-    expect(aggregate.nutrition.kcal).toEqual(aggregate.cost);
+    expect(aggregate.nutrition.kcal).toMatchObject({
+      lower: 315,
+      coverage: { covered: 2, total: 2 },
+    });
+    expect(aggregate.nutrition.protein).toMatchObject({
+      lower: 22,
+      coverage: { covered: 2, total: 2 },
+    });
   });
 });

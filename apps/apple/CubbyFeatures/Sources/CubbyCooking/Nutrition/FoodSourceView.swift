@@ -205,14 +205,15 @@ struct FoodSourceView: View {
         CubbySectionHeader("Ingredients in this recipe", style: .editorial) {
             if model.isLoading { LoadingIndicator.spinner(label: "Loading ingredients") }
         }
-        ForEach(model.ranked) { item in
+        let ranked = model.ranked
+        ForEach(ranked) { item in
             NavigationLink(
                 value: Route.entityDetail(item.isRecipe ? .recipe : .ingredient, id: item.id)
             ) {
                 ingredientRow(item)
             }
             .buttonStyle(.plain)
-            if item.id != model.ranked.last?.id { SheetCardDivider(inset: 0) }
+            if item.id != ranked.last?.id { SheetCardDivider(inset: 0) }
         }
         Text(
             "This is the recipe as written and what the catalog knows today. A batch cooked with swaps or omissions can differ."

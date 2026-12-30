@@ -45,10 +45,6 @@ function stockTotals(rows: readonly Cohort[]) {
   return { entries, valuation, unvalued, lastUnit };
 }
 
-/**
- * Current stock grouped by the month each entry was added. Repricing, use
- * and moves change these groups, so nothing here reads as a past balance.
- */
 export function StockCohorts() {
   const query = useQuery(inventory.insights.queryOptions({}));
   const through = householdLocalDate().slice(0, 7);
@@ -82,8 +78,6 @@ export function StockCohorts() {
       format={format}
     />
   );
-  const money = (value: number) => formatCurrency(value);
-  const count = (value: number) => formatCount(value);
   const items: KeyNumber[] = query.data
     ? [
         {
@@ -96,7 +90,7 @@ export function StockCohorts() {
             totals.unvalued > 0
               ? `Excludes ${formatCount(totals.unvalued)} unvalued`
               : "Every entry valued",
-          spark: spark(series.valuation, "Stock value", money),
+          spark: spark(series.valuation, "Stock value", formatCurrency),
         },
         {
           id: "entries",
@@ -104,7 +98,7 @@ export function StockCohorts() {
           icon: InventoryIcon,
           value: formatCount(totals.entries),
           context: "In stock now",
-          spark: spark(series.entries, "Stock entries", count),
+          spark: spark(series.entries, "Stock entries", formatCount),
         },
         {
           id: "unvalued",
@@ -115,7 +109,7 @@ export function StockCohorts() {
             totals.entries > 0
               ? `${formatPercent(totals.unvalued / totals.entries)} of entries`
               : undefined,
-          spark: spark(series.unvalued, "Unvalued entries", count),
+          spark: spark(series.unvalued, "Unvalued entries", formatCount),
         },
         {
           id: "single-unit",
@@ -123,7 +117,7 @@ export function StockCohorts() {
           icon: InventoryIcon,
           value: formatCount(totals.lastUnit),
           context: "Counted as 1 each · no reorder levels",
-          spark: spark(series.lastUnit, "Single-unit entries", count),
+          spark: spark(series.lastUnit, "Single-unit entries", formatCount),
         },
       ]
     : [];
@@ -148,7 +142,7 @@ export function StockCohorts() {
               values={series.valuation}
               through={through}
               label="Current stock value by month added"
-              format={money}
+              format={formatCurrency}
               total={`${formatCurrency(totals.valuation)} in ${formatCount(totals.entries)} entries`}
               detail={(i) => {
                 const row = filled.rows[i];

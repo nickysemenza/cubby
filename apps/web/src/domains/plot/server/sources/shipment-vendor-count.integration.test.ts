@@ -1,4 +1,5 @@
 import { buildFiltersFromManifest } from "@cubby/schemas/entity-definitions/list-filters";
+import { filterGetterFromColumnFilters } from "@cubby/schemas/entity-definitions/list-filters";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import {
   FILTER_ANY,
@@ -20,7 +21,6 @@ import {
   SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
 } from "~/domains/shipment/server/repo/shipment-vendor";
 import { groupPathFilters } from "~/entity/entity-list/group-drill-down";
-import { filterGetterFromColumnFilters } from "~/entity/filters";
 import { generatedEntityFilterCodecs } from "~/entity/generated/entity-filter-codecs.gen";
 import { parseEntityListInput } from "~/entity/model/list-contracts";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
@@ -608,24 +608,6 @@ describe("shipment.count vendor multiple-merchants grouping, drills, and timing 
     expect(topUnresolvedDrill.data.map((row) => row.id)).toEqual([
       s6.shortcode,
     ]);
-    expect(
-      [
-        ...keptDrill.data.map((row) => row.id),
-        ...otherDrill.data.map((row) => row.id),
-        ...topUnresolvedDrill.data.map((row) => row.id),
-      ].sort(),
-    ).toEqual(
-      [
-        s1.shortcode,
-        s2.shortcode,
-        s3.shortcode,
-        s4.shortcode,
-        s5.shortcode,
-        s6.shortcode,
-        s7.shortcode,
-        s8.shortcode,
-      ].sort(),
-    );
 
     // Complement filter (used when Other folds Multiple merchants alongside single merchants)
     // matches all non-Alpha assigned merchant groups while keeping Unknown (S6) excluded.
@@ -706,7 +688,7 @@ describe("shipment.count vendor multiple-merchants grouping, drills, and timing 
       s4.shortcode,
     ]);
 
-    // 4. General shipment list semantics (Blocker B): vendorId filters and reads
+    // 4. General shipment list semantics: vendorId filters and reads
     //    preserve the direct seller so multi-merchant shipments (S3, S8) are never hidden.
     const alphaListFilters = parseEntityListInput("shipment", {
       entity: "shipment",

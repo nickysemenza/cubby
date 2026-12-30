@@ -70,6 +70,9 @@ export function FailuresPanel({
           className="text-xs text-warning-ink"
         >
           <ErrorIcon className="size-3 shrink-0" />
+          {troubled.length === 0 &&
+            missing.length === 0 &&
+            "Extraction incomplete"}
           {failedCount > 0 &&
             `${countLabel(failedCount, "chunk")} failed — recipes in ${failedCount === 1 ? "it" : "them"} were lost`}
           {failedCount > 0 && troubled.length > failedCount && " · "}
@@ -168,12 +171,8 @@ function ChunkRecord({ chunk }: { chunk: ChunkRow }) {
     <RecordRow
       leading={
         <RecordDot
-          state={
-            failed ? "failed" : chunk.flags.length > 0 ? "warning" : "done"
-          }
-          label={
-            failed ? "Failed" : chunk.flags.length > 0 ? "Flagged" : "Done"
-          }
+          state={failed ? "failed" : "warning"}
+          label={failed ? "Failed" : "Flagged"}
         />
       }
       primary={<code className="font-mono text-xs">{chunk.id}</code>}

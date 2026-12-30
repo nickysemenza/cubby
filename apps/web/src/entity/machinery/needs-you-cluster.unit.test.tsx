@@ -1,5 +1,12 @@
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
@@ -95,63 +102,90 @@ async function chooseAction(label: string) {
 }
 
 describe("ClusterRecords", () => {
+  /** Serves `open()` a page at a time, as the server would. */
+  function serve(
+    open: () => NeedsYouQuestionWire[],
+    onDecide?: (
+      input: OperationWireValue & { questionIds: string[] },
+    ) => OperationWireValue | null,
+    options?: {
+      domain?: "finance";
+      onRead?: (input: OperationWireValue) => void;
+      conflictMessage?: string;
+    },
+  ) {
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "machinery.decideCluster") {
+        const data = onDecide?.(
+          input as OperationWireValue & { questionIds: string[] },
+        );
+        return data
+          ? { ok: true, data }
+          : {
+              ok: false,
+              error: {
+                code: "CONFLICT",
+                message: options?.conflictMessage ?? "Something changed",
+              },
+            };
+      }
+      if (operation !== "machinery.needsYou")
+        throw new Error(`Unexpected operation ${operation}`);
+      options?.onRead?.(input);
+      const { offset = 0, limit = 50 } = input as {
+        offset?: number;
+        limit?: number;
+      };
+      const items = open();
+      const page = items.slice(offset, offset + limit);
+      return {
+        ok: true,
+        data: {
+          totalCount: items.length,
+          alertCount: 0,
+          missingFactCount: items.length,
+          clusterCount: items.length ? 1 : 0,
+          items: page,
+          groups: page[0]
+            ? [
+                {
+                  clusterKey: CLUSTER_KEY,
+                  kind: page[0].kind,
+                  urgency: "missing_fact",
+                  count: items.length,
+                  sample: page[0],
+                },
+              ]
+            : [],
+        },
+      };
+    });
+    render(<ClusterRecords cluster={CLUSTER_KEY} domain={options?.domain} />, {
+      wrapper: harness.wrapper,
+    });
+  }
+
   it("scopes group detail and decideCluster to finance and only submits the 50 visible rows when row 51 is off-page", async () => {
     const allItems = Array.from({ length: 51 }, (_, i) => makeQuestion(i + 1));
     const reads: OperationWireValue[] = [];
     const writes: OperationWireValue[] = [];
     let answered = false;
 
-    harness = createBrowserTestHarness();
-    restore = overrideOperationDispatch(async (operation, input) => {
-      if (operation === "machinery.needsYou") {
-        reads.push(input);
-        const { offset = 0, limit = 50 } = input as {
-          offset?: number;
-          limit?: number;
-        };
-        const remaining = answered ? allItems.slice(50) : allItems;
-        const page = remaining.slice(offset, offset + limit);
-        return {
-          ok: true,
-          data: {
-            totalCount: remaining.length,
-            alertCount: 0,
-            missingFactCount: remaining.length,
-            clusterCount: remaining.length > 0 ? 1 : 0,
-            items: page,
-            groups: page[0]
-              ? [
-                  {
-                    clusterKey: CLUSTER_KEY,
-                    kind: "triage_decision",
-                    urgency: "missing_fact",
-                    count: remaining.length,
-                    sample: page[0],
-                  },
-                ]
-              : [],
-          },
-        };
-      }
-      if (operation === "machinery.decideCluster") {
+    serve(
+      () => (answered ? allItems.slice(50) : allItems),
+      (input) => {
         writes.push(input);
         answered = true;
         return {
-          ok: true,
-          data: {
-            applied: 50,
-            skipped: 0,
-            remaining: 1,
-            ruleShortcode: null,
-          },
+          applied: 50,
+          skipped: 0,
+          remaining: 1,
+          ruleShortcode: null,
         };
-      }
-      throw new Error(`Unexpected operation ${operation}`);
-    });
-
-    render(<ClusterRecords cluster={CLUSTER_KEY} domain="finance" />, {
-      wrapper: harness.wrapper,
-    });
+      },
+      { domain: "finance", onRead: (input) => reads.push(input) },
+    );
 
     expect(await screen.findByText("Classify synthetic row 1?")).toBeVisible();
     expect(reads[0]).toEqual({
@@ -191,21 +225,12 @@ describe("ClusterRecords", () => {
     await waitFor(() => {
       expect(writes).toHaveLength(1);
     });
-    const payload = writes[0] as {
-      clusterKey: string;
-      actionId: string;
-      questionIds: string[];
-      domain?: string;
-      saveAsStandingRule?: boolean;
-    };
-    expect(payload).toEqual({
+    expect(writes[0]).toEqual({
       clusterKey: CLUSTER_KEY,
       actionId: "classify:account_transfer",
       questionIds: allItems.slice(0, 50).map((item) => item.id),
       domain: "finance",
     });
-    expect(payload.questionIds).not.toContain(allItems[50]!.id);
-    expect(payload.saveAsStandingRule).toBeUndefined();
 
     // After refetch, row 51 remains untouched and no group Undo control exists.
     expect(await screen.findByText("Classify synthetic row 51?")).toBeVisible();
@@ -217,47 +242,18 @@ describe("ClusterRecords", () => {
     const items = [makeQuestion(1), makeQuestion(2), makeQuestion(3)];
     const writes: OperationWireValue[] = [];
 
-    harness = createBrowserTestHarness();
-    restore = overrideOperationDispatch(async (operation, input) => {
-      if (operation === "machinery.needsYou") {
-        return {
-          ok: true,
-          data: {
-            totalCount: items.length,
-            alertCount: 0,
-            missingFactCount: items.length,
-            clusterCount: 1,
-            items,
-            groups: [
-              {
-                clusterKey: CLUSTER_KEY,
-                kind: "triage_decision",
-                urgency: "missing_fact",
-                count: items.length,
-                sample: items[0]!,
-              },
-            ],
-          },
-        };
-      }
-      if (operation === "machinery.decideCluster") {
+    serve(
+      () => items,
+      (input) => {
         writes.push(input);
         return {
-          ok: true,
-          data: {
-            applied: 2,
-            skipped: 0,
-            remaining: 1,
-            ruleShortcode: "RUL-AA22",
-          },
+          applied: 2,
+          skipped: 0,
+          remaining: 1,
+          ruleShortcode: "RUL-AA22",
         };
-      }
-      throw new Error(`Unexpected operation ${operation}`);
-    });
-
-    render(<ClusterRecords cluster={CLUSTER_KEY} />, {
-      wrapper: harness.wrapper,
-    });
+      },
+    );
 
     expect(await screen.findByText("Classify synthetic row 1?")).toBeVisible();
     fireEvent.click(screen.getByLabelText(`Select ${makeCode("STR", 1)}`));
@@ -310,60 +306,27 @@ describe("ClusterRecords", () => {
     let currentItems = [q1, q2];
     const writes: OperationWireValue[] = [];
 
-    harness = createBrowserTestHarness();
-    restore = overrideOperationDispatch(async (operation, input) => {
-      if (operation === "machinery.needsYou") {
-        return {
-          ok: true,
-          data: {
-            totalCount: currentItems.length,
-            alertCount: 0,
-            missingFactCount: currentItems.length,
-            clusterCount: 1,
-            items: currentItems,
-            groups: currentItems[0]
-              ? [
-                  {
-                    clusterKey: CLUSTER_KEY,
-                    kind: "triage_decision",
-                    urgency: "missing_fact",
-                    count: currentItems.length,
-                    sample: currentItems[0],
-                  },
-                ]
-              : [],
-          },
-        };
-      }
-      if (operation === "machinery.decideCluster") {
+    serve(
+      () => currentItems,
+      (input) => {
         writes.push(input);
         if (writes.length === 1) {
           // Simulate row 1 changing/closing before submission.
           currentItems = [q2];
-          return {
-            ok: false,
-            error: {
-              code: "CONFLICT",
-              message: "One question changed before submission",
-            },
-          };
+          return null;
         }
         return {
-          ok: true,
-          data: {
-            applied: 1,
-            skipped: 0,
-            remaining: 0,
-            ruleShortcode: null,
-          },
+          applied: 1,
+          skipped: 0,
+          remaining: 0,
+          ruleShortcode: null,
         };
-      }
-      throw new Error(`Unexpected operation ${operation}`);
-    });
-
-    render(<ClusterRecords cluster={CLUSTER_KEY} domain="finance" />, {
-      wrapper: harness.wrapper,
-    });
+      },
+      {
+        domain: "finance",
+        conflictMessage: "One question changed before submission",
+      },
+    );
 
     expect(await screen.findByText("Classify synthetic row 1?")).toBeVisible();
     fireEvent.click(
@@ -415,57 +378,6 @@ describe("ClusterRecords", () => {
       ruleLabel: "Keep my draft",
     });
   });
-
-  /** Serves `open()` a page at a time, as the server would. */
-  function serve(
-    open: () => NeedsYouQuestionWire[],
-    onDecide?: (input: { questionIds: string[] }) => OperationWireValue | null,
-  ) {
-    harness = createBrowserTestHarness();
-    restore = overrideOperationDispatch(async (operation, input) => {
-      if (operation === "machinery.decideCluster") {
-        const data = onDecide?.(input as { questionIds: string[] });
-        return data
-          ? { ok: true, data }
-          : {
-              ok: false,
-              error: { code: "CONFLICT", message: "Something changed" },
-            };
-      }
-      if (operation !== "machinery.needsYou")
-        throw new Error(`Unexpected operation ${operation}`);
-      const { offset = 0, limit = 50 } = input as {
-        offset?: number;
-        limit?: number;
-      };
-      const items = open();
-      const page = items.slice(offset, offset + limit);
-      return {
-        ok: true,
-        data: {
-          totalCount: items.length,
-          alertCount: 0,
-          missingFactCount: items.length,
-          clusterCount: items.length ? 1 : 0,
-          items: page,
-          groups: page[0]
-            ? [
-                {
-                  clusterKey: CLUSTER_KEY,
-                  kind: page[0].kind,
-                  urgency: "missing_fact",
-                  count: items.length,
-                  sample: page[0],
-                },
-              ]
-            : [],
-        },
-      };
-    });
-    render(<ClusterRecords cluster={CLUSTER_KEY} />, {
-      wrapper: harness.wrapper,
-    });
-  }
 
   it("deselects a question that now asks something else under the same id", async () => {
     let items = [makeQuestion(1), makeQuestion(2)];
@@ -620,7 +532,7 @@ describe("ClusterRecords", () => {
     expect(name()).toHaveValue("");
   });
 
-  it("refuses to call decideCluster when questionIds is empty", async () => {
+  it("refuses to call decideCluster when questionIds is empty", () => {
     const writes: OperationWireValue[] = [];
     harness = createBrowserTestHarness();
     restore = overrideOperationDispatch(async (operation, input) => {
@@ -631,27 +543,17 @@ describe("ClusterRecords", () => {
       };
     });
 
-    function EmptyProbe() {
-      const bulk = useNeedsYouClusterDecision();
-      return (
-        <button
-          type="button"
-          onClick={() =>
-            bulk.apply({
-              clusterKey: CLUSTER_KEY,
-              actionId: "classify:account_transfer",
-              questionIds: [],
-            })
-          }
-        >
-          Trigger empty
-        </button>
-      );
-    }
-
-    render(<EmptyProbe />, { wrapper: harness.wrapper });
-    fireEvent.click(screen.getByRole("button", { name: "Trigger empty" }));
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    const { result } = renderHook(() => useNeedsYouClusterDecision(), {
+      wrapper: harness.wrapper,
+    });
+    act(() => {
+      result.current.apply({
+        clusterKey: CLUSTER_KEY,
+        actionId: "classify:account_transfer",
+        questionIds: [],
+      });
+    });
+    expect(harness.queryClient.getMutationCache().getAll()).toEqual([]);
     expect(writes).toEqual([]);
   });
 });

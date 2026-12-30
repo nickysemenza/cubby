@@ -27,8 +27,8 @@ struct NotificationSettingsSection: View {
             Toggle(
                 "Import notifications",
                 isOn: Binding(
-                    get: { preferences.importNotificationsEnabled || requestingPermission },
-                    set: setImportNotifications)
+                    get: { preferences.importNotificationsEnabled },
+                    set: { setPreference(\.importNotificationsEnabled, enabled: $0) })
             )
             .disabled(requestingPermission)
             .accessibilityIdentifier("settings.importNotifications")
@@ -36,11 +36,11 @@ struct NotificationSettingsSection: View {
                 "Background results",
                 isOn: Binding(
                     get: { preferences.backgroundResultsEnabled },
-                    set: setBackgroundResults)
+                    set: { setPreference(\.backgroundResultsEnabled, enabled: $0) })
             )
             .disabled(requestingPermission)
             .accessibilityIdentifier("settings.backgroundResults")
-            if requestingPermission { LoadingIndicator(label: "Enabling notifications") }
+            if requestingPermission { LoadingIndicator(label: "Updating notifications") }
             if let registrationError = PhotoImportNotificationCoordinator.shared.registrationError {
                 Text(registrationError).foregroundStyle(CubbyTokens.destructive)
             }
@@ -81,43 +81,23 @@ struct NotificationSettingsSection: View {
         #endif
     }
 
-    private func setImportNotifications(_ enabled: Bool) {
-        guard enabled else {
-            NotificationPreferences.shared.importNotificationsEnabled = false
-            return
-        }
+    private func setPreference(
+        _ preference: ReferenceWritableKeyPath<NotificationPreferences, Bool>, enabled: Bool
+    ) {
+        guard !requestingPermission else { return }
         requestingPermission = true
         permissionError = nil
         Task {
             defer { requestingPermission = false }
             do {
-                let allowed = try await NotificationSystemPermission.request()
-                NotificationPreferences.shared.importNotificationsEnabled = allowed
-                if !allowed { permissionError = "Notifications are disabled in system settings." }
+                let allowed = enabled ? try await NotificationSystemPermission.request() : false
+                NotificationPreferences.shared[keyPath: preference] = allowed
+                if enabled && !allowed { permissionError = "Notifications are disabled in system settings." }
             } catch {
                 Diagnostics.report(error, context: "settings.notifications.permission")
                 permissionError = error.userMessage
             }
             await refreshPermissions()
-        }
-    }
-
-    private func setBackgroundResults(_ enabled: Bool) {
-        requestingPermission = true
-        permissionError = nil
-        Task {
-            defer { requestingPermission = false }
-            do {
-                let allowed: Bool
-                if enabled {
-                    allowed = try await NotificationSystemPermission.request()
-                } else {
-                    allowed = false
-                }
-                NotificationPreferences.shared.backgroundResultsEnabled = allowed
-                if enabled && !allowed { permissionError = "Notifications are disabled in system settings." }
-                await PhotoImportNotificationCoordinator.shared.refreshRegistration()
-            } catch { permissionError = error.userMessage }
         }
     }
 

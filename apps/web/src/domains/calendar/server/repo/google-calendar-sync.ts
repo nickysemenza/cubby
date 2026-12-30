@@ -180,7 +180,6 @@ const eventRecordColumns = {
   startAt: googleCalendarEvent.startAt,
   endAt: googleCalendarEvent.endAt,
   startTimeZone: googleCalendarEvent.startTimeZone,
-  endTimeZone: googleCalendarEvent.endTimeZone,
   recurrence: googleCalendarEvent.recurrence,
   recurringEventId: googleCalendarEvent.recurringEventId,
   originalStartDate: googleCalendarEvent.originalStartDate,
@@ -276,7 +275,6 @@ async function insertOccurrences(
       .values(rows.slice(i, i + OCCURRENCE_BATCH))
       .onConflictDoNothing();
   }
-  return rows.length;
 }
 
 // --- Lease --------------------------------------------------------------------
@@ -352,6 +350,15 @@ type SyncProgress = {
   changed: boolean;
 };
 
+const syncSuccessReset = (now: Date) => ({
+  lastSuccessAt: now,
+  failureCount: 0,
+  nextAttemptAt: null,
+  lastErrorCode: null,
+  lastErrorMessage: null,
+  lastErrorAt: null,
+});
+
 async function fullImport(
   db: Database,
   client: GoogleCalendarClient,
@@ -377,22 +384,16 @@ async function fullImport(
         pageToken: null,
       });
       // A pending generation an earlier attempt abandoned starts over.
-      await getDb(tx)
-        .delete(googleCalendarEvent)
-        .where(
-          and(
-            eq(googleCalendarEvent.sourceId, source.id),
-            eq(googleCalendarEvent.generation, generation),
-          ),
-        );
-      await getDb(tx)
-        .delete(googleCalendarOccurrence)
-        .where(
-          and(
-            eq(googleCalendarOccurrence.sourceId, source.id),
-            eq(googleCalendarOccurrence.generation, generation),
-          ),
-        );
+      for (const table of [googleCalendarEvent, googleCalendarOccurrence]) {
+        await getDb(tx)
+          .delete(table)
+          .where(
+            and(
+              eq(table.sourceId, source.id),
+              eq(table.generation, generation),
+            ),
+          );
+      }
     });
   }
   let pageToken = resuming ? sync.pageToken : null;
@@ -438,12 +439,7 @@ async function fullImport(
         materializedStartDate: horizon.startDate,
         materializedEndDateExclusive: horizon.endDateExclusive,
         revision: sql`${googleCalendarSync.revision} + 1`,
-        lastSuccessAt: now,
-        failureCount: 0,
-        nextAttemptAt: null,
-        lastErrorCode: null,
-        lastErrorMessage: null,
-        lastErrorAt: null,
+        ...syncSuccessReset(now),
       });
       for (const table of [googleCalendarEvent, googleCalendarOccurrence]) {
         await getDb(tx)
@@ -602,12 +598,7 @@ async function incrementalSync(
               ...(pageChanged
                 ? { revision: sql`${googleCalendarSync.revision} + 1` }
                 : {}),
-              lastSuccessAt: now,
-              failureCount: 0,
-              nextAttemptAt: null,
-              lastErrorCode: null,
-              lastErrorMessage: null,
-              lastErrorAt: null,
+              ...syncSuccessReset(now),
             }
           : {
               mode: "incremental",
@@ -695,8 +686,6 @@ export type SyncGoogleCalendarsOptions = {
   sourceIds?: readonly string[];
   /** Only sources on this user's Google accounts. */
   userId?: string;
-  /** For `trigger: "stale"`: skip sources synced within this many minutes. */
-  staleAfterMinutes?: number;
   budgetMs?: number;
   now?: Date;
   /** The Calendar client for an account; defaults to its stored OAuth token. */
@@ -704,8 +693,6 @@ export type SyncGoogleCalendarsOptions = {
 };
 
 export type SyncGoogleCalendarsResult = SyncGoogleCalendarsOut & {
-  /** At least one source ran. */
-  synced: boolean;
   /** At least one source published a change. */
   changed: boolean;
 };
@@ -818,10 +805,7 @@ export async function syncGoogleCalendars(
   const deadline = Date.now() + (options.budgetMs ?? DEFAULT_BUDGET_MS);
   const horizon = materializedHorizon(now);
   const q = getDb(db);
-  const conditions: SQL[] = [
-    eq(googleCalendarSource.enabled, true),
-    isNotNull(googleCalendarSource.accountId),
-  ];
+  const conditions: SQL[] = [eq(googleCalendarSource.enabled, true)];
   if (options.sourceIds?.length)
     conditions.push(inArray(googleCalendarSource.id, [...options.sourceIds]));
   if (options.userId) conditions.push(eq(account.userId, options.userId));
@@ -840,11 +824,10 @@ export async function syncGoogleCalendars(
     .where(and(...conditions))
     .orderBy(googleCalendarSource.accountId, googleCalendarSource.id);
 
-  const staleMs = (options.staleAfterMinutes ?? DEFAULT_STALE_MINUTES) * 60_000;
+  const staleMs = DEFAULT_STALE_MINUTES * 60_000;
   const results: SyncGoogleCalendarsOut["results"] = [];
   const clients = new Map<string, Promise<GoogleCalendarClient>>();
   const authFailures = new Map<string, Error>();
-  let synced = false;
   let changed = false;
 
   for (const { source, sync } of rows) {
@@ -865,7 +848,6 @@ export async function syncGoogleCalendars(
     const started = Date.now();
     const claimed = await claimLease(db, source.id, new Date());
     if (!claimed?.leaseId) continue;
-    synced = true;
     const lease = { sourceId: source.id, leaseId: claimed.leaseId };
     const receipt = (
       status: GoogleCalendarReceiptStatus,
@@ -970,7 +952,7 @@ export async function syncGoogleCalendars(
     }
     changed ||= progress.changed;
   }
-  return { results, synced, changed };
+  return { results, changed };
 }
 
 // --- Sources: list, discover, update -----------------------------------------
@@ -1019,10 +1001,7 @@ const KIND_ORDER: Record<GoogleCalendarKind, number> = {
   us_holidays: 2,
 };
 
-async function readSourceRows(db: Database, where: SQL | undefined) {
-  const filter = where
-    ? and(isNotNull(googleCalendarSource.accountId), where)
-    : isNotNull(googleCalendarSource.accountId);
+async function readSourceRows(db: Database) {
   const rows = await getDb(db)
     .select({
       source: googleCalendarSource,
@@ -1035,7 +1014,7 @@ async function readSourceRows(db: Database, where: SQL | undefined) {
       eq(googleCalendarSync.sourceId, googleCalendarSource.id),
     )
     .leftJoin(ledgerParty, eq(ledgerParty.id, googleCalendarSource.memberId))
-    .where(filter);
+    .where(isNotNull(googleCalendarSource.accountId));
   return rows.sort(
     (a, b) =>
       Number(b.source.primary) - Number(a.source.primary) ||
@@ -1067,7 +1046,7 @@ export async function listGoogleCalendars(
     .innerJoin(user, eq(user.id, account.userId))
     .where(eq(account.providerId, "google"))
     .orderBy(account.createdAt);
-  const sources = await readSourceRows(db, undefined);
+  const sources = await readSourceRows(db);
   const connections = accounts.flatMap((row) => {
     const own = row.userId === actorUserId;
     const accountSources = sources.filter(
@@ -1091,15 +1070,7 @@ export async function listGoogleCalendars(
     ];
   });
   // The viewer's own connections lead.
-  connections.sort(
-    (a, b) =>
-      Number(
-        accounts.find((r) => r.id === b.accountId)?.userId === actorUserId,
-      ) -
-      Number(
-        accounts.find((r) => r.id === a.accountId)?.userId === actorUserId,
-      ),
-  );
+  connections.sort((a, b) => Number(b.canManage) - Number(a.canManage));
   return { connections };
 }
 
@@ -1175,18 +1146,21 @@ export async function discoverGoogleCalendars(
     const now = new Date();
     await withTransactionDatabase(db, async (tx) => {
       for (const calendar of calendars) {
+        const metadata = {
+          kind: calendar.kind,
+          name: calendar.name,
+          accessRole: calendar.accessRole,
+          primary: calendar.primary,
+          isCubbySubscription: calendar.isCubbySubscription,
+        };
         await getDb(tx)
           .insert(googleCalendarSource)
           .values({
             accountId: row.id,
             remoteCalendarId: calendar.remoteCalendarId,
-            kind: calendar.kind,
-            name: calendar.name,
+            ...metadata,
             backgroundColor: calendar.backgroundColor || "#4285f4",
             timeZone: calendar.timeZone,
-            accessRole: calendar.accessRole,
-            primary: calendar.primary,
-            isCubbySubscription: calendar.isCubbySubscription,
             enabled: false,
             memberId: calendar.kind === "google" ? ownerMemberId : null,
           })
@@ -1196,14 +1170,10 @@ export async function discoverGoogleCalendars(
               googleCalendarSource.remoteCalendarId,
             ],
             set: {
-              kind: calendar.kind,
-              name: calendar.name,
+              ...metadata,
               backgroundColor: sql`coalesce(nullif(${calendar.backgroundColor}, ''), ${googleCalendarSource.backgroundColor})`,
               // Events sync owns the stored timezone once the source exists,
               // so changing it and rebuilding occurrences happen together.
-              accessRole: calendar.accessRole,
-              primary: calendar.primary,
-              isCubbySubscription: calendar.isCubbySubscription,
               unavailableAt: null,
               updatedAt: now,
             },
@@ -1258,11 +1228,6 @@ async function bumpRevision(db: Database, sourceId: string) {
     .where(eq(googleCalendarSync.sourceId, sourceId));
 }
 
-export type UpdateGoogleCalendarOptions = {
-  /** Starts the first sync of a newly enabled calendar; defaults to inline. */
-  startInitialSync?: (sourceId: string) => Promise<void>;
-};
-
 /**
  * Enable a calendar or assign it to a member (`null` = shared). A member edits
  * only calendars on their own Google accounts. A newly enabled calendar that
@@ -1272,7 +1237,6 @@ export async function updateGoogleCalendar(
   db: Database,
   actorUserId: string,
   input: UpdateGoogleCalendarInput,
-  options: UpdateGoogleCalendarOptions = {},
 ): Promise<ListGoogleCalendarsOut> {
   const [row] = await getDb(db)
     .select({ source: googleCalendarSource, ownerUserId: account.userId })
@@ -1338,18 +1302,13 @@ export async function updateGoogleCalendar(
       .from(googleCalendarSync)
       .where(eq(googleCalendarSync.sourceId, source.id));
     if (!sync?.lastSuccessAt) {
-      const start =
-        options.startInitialSync ??
-        (async (sourceId: string) => {
-          await syncGoogleCalendars(db, {
-            trigger: "manual",
-            sourceIds: [sourceId],
-            userId: actorUserId,
-            budgetMs: 25_000,
-          });
-        });
       // Best effort: the scheduled pass picks up anything this misses.
-      await start(source.id).catch((error: unknown) =>
+      await syncGoogleCalendars(db, {
+        trigger: "manual",
+        sourceIds: [source.id],
+        userId: actorUserId,
+        budgetMs: 25_000,
+      }).catch((error: unknown) =>
         log.warn("google_calendar_initial_sync_failed", {
           sourceId: source.id,
           code: safeGoogleCalendarError(error).code,

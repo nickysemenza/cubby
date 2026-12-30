@@ -113,7 +113,6 @@ struct RecordPageReadTests {
         let read = Task { await draft.loadPreview(client: client) }
         await gate.arrivals()
         #expect(draft.work == .previewing)
-        #expect(draft.busy)
         draft.setCategory(EntityPick(id: "SPC-3333", title: "Second"))
         gate.open()
         await read.value

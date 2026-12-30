@@ -30,8 +30,6 @@ const FRESH_COUNTABLE_CATEGORY =
 const PACKAGED_CATEGORY =
   /\b(spices?|seasonings?|pantry|baking|condiments?|sauces?|snacks?|canned|beverages?|drinks?|frozen|cereals?|grains?|pasta|oils?|vinegars?|sweets?|candy|supplements?|dried)\b/u;
 
-const kindOf = (unit: string) => unitKindOrNull(unit);
-
 /** Grams one `whole` weighs through this single mapping, or null. */
 const gramsPerWhole = (mapping: StoredMapping): number | null => {
   const result = safeConvertAmount(
@@ -60,7 +58,7 @@ const wholeCounterpart = (mapping: StoredMapping): Amount | null => {
 const isHeavyWholeMapping = (mapping: StoredMapping): boolean => {
   const counterpart = wholeCounterpart(mapping);
   if (!counterpart) return false;
-  const kind = kindOf(counterpart.unit);
+  const kind = unitKindOrNull(counterpart.unit);
   if (kind === "volume") return true;
   if (kind !== "weight") return false;
   const grams = gramsPerWhole(mapping);
@@ -115,8 +113,8 @@ export const wholeMappingVerdict = (
 
 /** A stored mapping with an energy unit (`kcal`, `cal`, `calories`) on either side. */
 export const isEnergyMapping = (mapping: StoredMapping): boolean =>
-  kindOf(mapping.a.unit) === "calories" ||
-  kindOf(mapping.b.unit) === "calories";
+  unitKindOrNull(mapping.a.unit) === "calories" ||
+  unitKindOrNull(mapping.b.unit) === "calories";
 
 export type SiblingUnitPrice = {
   productId: string;

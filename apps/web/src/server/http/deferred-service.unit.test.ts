@@ -59,10 +59,13 @@ describe("deferred service lifecycle", () => {
 
   it("preserves the original load error", async () => {
     const error = new Error("synthetic module load failure");
+    let loads = 0;
     const service = lazy(async () => {
+      loads++;
       throw error;
     }, "request");
     await expect(service.read()).rejects.toBe(error);
     await expect(service.read()).rejects.toBe(error);
+    expect(loads).toBe(1);
   });
 });

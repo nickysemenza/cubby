@@ -111,11 +111,7 @@ export function buildUsdaQueryProfile(
  * 3. verbatim `rawName`
  * 4. parser head noun (>2 chars)
  */
-export function usdaQueryVariants(
-  name: string,
-  hint?: UsdaIngredientHint,
-): string[] {
-  const profile = buildUsdaQueryProfile(name, hint);
+function usdaQueryVariantsForProfile(profile: UsdaQueryProfile): string[] {
   const qualifiedParts: string[] = [profile.canonicalName];
   if (profile.form && !containsToken(profile.canonicalName, profile.form)) {
     qualifiedParts.push(profile.form);
@@ -136,6 +132,13 @@ export function usdaQueryVariants(
   ]);
 }
 
+export function usdaQueryVariants(
+  name: string,
+  hint?: UsdaIngredientHint,
+): string[] {
+  return usdaQueryVariantsForProfile(buildUsdaQueryProfile(name, hint));
+}
+
 function formatShortlistLine(food: UsdaFoodListRow): string {
   const brand = food.brandedFoodInfo?.brand_owner
     ? `, ${food.brandedFoodInfo.brand_owner}`
@@ -145,7 +148,7 @@ function formatShortlistLine(food: UsdaFoodListRow): string {
 
 interface SearchSpec {
   query: string;
-  dataType: DataType | undefined;
+  dataType: DataType;
   pageSize: number;
 }
 
@@ -161,9 +164,10 @@ export async function buildUsdaShortlist(
   name: string,
   limit = 25,
   hint?: UsdaIngredientHint,
+  precomputedProfile?: UsdaQueryProfile,
 ): Promise<UsdaShortlistEntry[]> {
-  const profile = buildUsdaQueryProfile(name, hint);
-  const variants = usdaQueryVariants(name, hint);
+  const profile = precomputedProfile ?? buildUsdaQueryProfile(name, hint);
+  const variants = usdaQueryVariantsForProfile(profile);
   const primaryQuery = variants[0] ?? profile.canonicalName;
   const secondaryQuery = variants[1];
   const fallbackQuery = variants[2];
@@ -239,8 +243,6 @@ export async function buildUsdaShortlist(
 
   collect(await runSpecs(initialSpecs));
 
-  // Only fall back to branded_food when no brand was declared AND generic
-  // sr_legacy_food + foundation_food queries returned sparse results.
   if (
     !brandedQuery &&
     primaryQuery &&

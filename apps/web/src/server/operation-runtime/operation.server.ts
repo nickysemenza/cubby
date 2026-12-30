@@ -82,11 +82,7 @@ import {
   observeOperation,
   parseObservedFailure,
 } from "~/server/observability/observed-request";
-import {
-  type AppSpan,
-  cloudflareRayId,
-  getRequestId,
-} from "~/server/observability/tracing";
+import { type AppSpan, getRequestId } from "~/server/observability/tracing";
 
 const log = createLogger("operation");
 
@@ -95,6 +91,7 @@ export type OperationRequest = {
   principal: Principal;
   /** Correlation only (request id, ray); never authority. */
   headers: Headers;
+  requestId?: string;
   signal: AbortSignal;
   /** A read that may wait on a model runs against the principal's model-read budget. */
   modelBacked?: boolean;
@@ -111,14 +108,12 @@ export type OperationStage =
 
 type ObservedStartResult<Output> = {
   result: OperationResult<Output>;
-  observedError?: OperationFailureCause;
+  observedError?: ObservedFailure;
 };
-
-type OperationFailureCause = ObservedFailure;
 
 type NormalizedOperationError = {
   publicError: PublicOperationError;
-  observedError: OperationFailureCause;
+  observedError: ObservedFailure;
 };
 
 /** What a deadline answer reports about the call it abandoned. */
@@ -129,7 +124,7 @@ type RunState = {
 };
 
 type OperationInspection = {
-  error?: OperationFailureCause;
+  error?: ObservedFailure;
   workload: Workload;
   reported?: boolean;
 };
@@ -335,7 +330,7 @@ export function normalizeOperationError<TError>(
     requestId,
     batchIndex: context.batchIndex,
   });
-  const cfRayId = cloudflareRayId(context.headers);
+  const cfRayId = getRequestId(context.headers);
   const chain = context.authenticated
     ? describeErrorCauses(error, { includeStacks: true })
     : { causes: [] };
@@ -451,9 +446,6 @@ export async function withinBudget<T>(
   deadline.abort(
     new DOMException(`exceeded its ${budgetMs} ms deadline`, "TimeoutError"),
   );
-  // SILENT: the abandoned work settles only after the abort above, and its
-  // outcome no longer reaches anyone.
-  void pending.catch(() => undefined);
   return expired(budgetMs);
 }
 
@@ -606,7 +598,7 @@ export function operationFailure<TError>(
       operation: context.operation,
       stage,
       requestId,
-      cfRayId: cloudflareRayId(context.headers),
+      cfRayId: getRequestId(context.headers),
       error: normalized.observedError,
     });
   }
@@ -712,8 +704,18 @@ function runnerDefinition(
   return { id: operation.id, kind: operation.kind, registered: undefined };
 }
 
-function hasNonEmptyArray(value: unknown): boolean {
-  return Array.isArray(value) && value.length > 0;
+function hasPendingImages(value: unknown): boolean {
+  if (!value || typeof value !== "object" || !("pendingImageIds" in value))
+    return false;
+  const ids = value.pendingImageIds;
+  return Array.isArray(ids) && ids.length > 0;
+}
+
+function readReportSlots(input: unknown) {
+  const single = reportSlotInputSchema.safeParse(input);
+  if (single.success) return [single.data.slot];
+  const multiple = reportSlotsInputSchema.safeParse(input);
+  return multiple.success ? multiple.data.slots : [];
 }
 
 /**
@@ -741,42 +743,21 @@ export function operationStagesExternalMedia(
     );
   }
   if (operation === "recipe.saveAsVariant") {
-    const recipe = record.recipe;
-    return (
-      Boolean(recipe && typeof recipe === "object") &&
-      hasNonEmptyArray((recipe as Record<string, unknown>).pendingImageIds)
-    );
+    return hasPendingImages(record.recipe);
   }
   if (operation === "product.createWithInventory") {
-    const product = record.product;
-    return (
-      Boolean(product && typeof product === "object") &&
-      hasNonEmptyArray((product as Record<string, unknown>).pendingImageIds)
-    );
+    return hasPendingImages(record.product);
   }
   if (
     operation === "entity.mutate" ||
     operation === "entity.create" ||
     operation === "entity.update"
   ) {
-    const data = record.data;
-    if (
-      data &&
-      typeof data === "object" &&
-      hasNonEmptyArray((data as Record<string, unknown>).pendingImageIds)
-    ) {
-      return true;
-    }
+    if (hasPendingImages(record.data)) return true;
     if (Array.isArray(record.commands)) {
       return record.commands.some((command) => {
         if (!command || typeof command !== "object") return false;
-        const commandData = (command as Record<string, unknown>).data;
-        return (
-          Boolean(commandData && typeof commandData === "object") &&
-          hasNonEmptyArray(
-            (commandData as Record<string, unknown>).pendingImageIds,
-          )
-        );
+        return hasPendingImages((command as Record<string, unknown>).data);
       });
     }
   }
@@ -846,7 +827,8 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
     const channel = CHANNEL_OBSERVATION[principal.channel];
     const workload = options.workload ?? channel.workload;
     const definition = runnerDefinition(options.operation, options.type);
-    const requestId = getRequestId(options.request.headers);
+    const requestId =
+      options.request.requestId ?? getRequestId(options.request.headers);
     const state: RunState = {
       stage: "context",
       mutationStarted: false,
@@ -880,23 +862,16 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
             ? entityInput.data.entity
             : undefined;
         if (state.entity) span.setAttribute("cubby.entity", state.entity);
-        const reportSlot = reportSlotInputSchema.safeParse(input);
-        const reportSlots = reportSlotsInputSchema.safeParse(input);
-        const slots = reportSlot.success
-          ? [reportSlot.data.slot]
-          : reportSlots.success
-            ? reportSlots.data.slots
-            : [];
         const readPolicy =
-          options.type !== "query" || options.request.modelBacked
+          options.type !== "query" ||
+          options.request.modelBacked ||
+          options.readPolicy === "strong"
             ? "strong"
-            : options.readPolicy === "strong"
-              ? "strong"
-              : options.readPolicy === "financialEntity"
-                ? inputReadPolicy(state.entity, slots)
-                : isShellBadgeRead(definition.id, input)
-                  ? "shell-badge"
-                  : "context";
+            : options.readPolicy === "financialEntity"
+              ? inputReadPolicy(state.entity, readReportSlots(input))
+              : isShellBadgeRead(definition.id, input)
+                ? "shell-badge"
+                : "context";
         const context = await selectOperationContext(
           principal.context,
           readPolicy,
@@ -946,25 +921,28 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
             "Supply the same operation key in the input and Idempotency-Key header.",
           );
         const supplied = inputKey ?? headerKey;
-        state.stage = "run";
         // A Mail settlement preview reads the financial evidence without opening a Run.
         const mailPreview =
           definition.id === "purchaseImport.mailResolve" &&
           z.object({ dryRun: z.literal(true) }).safeParse(input).success;
-        state.mutationStarted = options.type === "mutation" && !mailPreview;
+        const mutation = options.type === "mutation" && !mailPreview;
         const run = (selected: typeof context) =>
           withExternalOAuthMember(
             async () => (await selected.currentParty())?.id ?? null,
             () => options.run(selected, input, signal),
           );
-        const isSessionWrite =
-          state.mutationStarted &&
+        const operationId =
+          mutation &&
           // Health and coaching batches manage idempotency by sample identity
           // and must recheck live installation/consent before acknowledging.
           supportsSessionOperationReceipt(definition.id) &&
           supplied !== null &&
           !context.actorContext.receiptRunId &&
-          !principal.delegation;
+          !principal.delegation
+            ? operationReceiptKey.parse(supplied)
+            : null;
+        state.stage = "run";
+        state.mutationStarted = mutation;
         const outputSchema = isOutputSchemaResolver(options.outputSchema)
           ? options.outputSchema(input)
           : options.outputSchema;
@@ -976,7 +954,6 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
           retryableRead
             ? retryWithBackoff(
                 async (attempt) => {
-                  throwIfOperationAborted(options.request.signal);
                   throwIfOperationAborted(signal);
                   if (attempt > 0)
                     span.setAttribute("cubby.db.read_retries", attempt);
@@ -990,7 +967,6 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
                       outcome.ok ||
                       attempt + 1 >= READ_TRANSIENT_ATTEMPTS ||
                       signal.aborted ||
-                      options.request.signal.aborted ||
                       !canRetryTransientDatabaseRead(outcome.error)
                     )
                       return null;
@@ -1000,67 +976,70 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
               )
             : run(context);
         let replayedReceipt = false;
-        const rawOutput = isSessionWrite
-          ? await (async () => {
-              const { recordSessionOperation } =
-                // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- session recording loads only for session writes.
-                await import("~/domains/run/server/repo/session-operation");
-              const operationId = z
-                .string()
-                .trim()
-                .min(1)
-                .max(200)
-                .parse(supplied);
-              principal.responseHeaders.set("cubby-operation-id", operationId);
-              const externalSessionWrite = isExternalSessionWrite(
-                definition.id,
-                options.external,
-                input,
-              );
-              return recordSessionOperation(
-                context.db,
-                context.actorContext,
-                {
-                  operation: definition.id,
+        const rawOutput =
+          operationId !== null
+            ? await (async () => {
+                const { recordSessionOperation } =
+                  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- session recording loads only for session writes.
+                  await import("~/domains/run/server/repo/session-operation");
+                principal.responseHeaders.set(
+                  "cubby-operation-id",
                   operationId,
+                );
+                const externalSessionWrite = isExternalSessionWrite(
+                  definition.id,
+                  options.external,
                   input,
-                  onReplay: () => {
-                    replayedReceipt = true;
+                );
+                return recordSessionOperation(
+                  context.db,
+                  context.actorContext,
+                  {
+                    operation: definition.id,
+                    operationId,
+                    input,
+                    onReplay: () => {
+                      replayedReceipt = true;
+                    },
+                    // Sweeps and repairs call providers later. Starting them only files
+                    // database work. Its Run and replay receipt commit together.
+                    external: externalSessionWrite,
                   },
-                  // Sweeps and repairs call providers later. Starting them only files
-                  // database work. Its Run and replay receipt commit together.
-                  external: externalSessionWrite,
-                },
-                async (database, receiptRunId) => {
-                  let output: z.input<OutputSchema>;
-                  try {
-                    output = await run({
-                      ...bindWriteContext(context, database),
-                      actorContext: { ...context.actorContext, receiptRunId },
-                    });
-                  } catch (cause) {
-                    if (
-                      externalSessionWrite &&
-                      shouldWrapExternalFailureAsUncertain(cause, definition.id)
-                    ) {
-                      throw createAppError(
-                        "RUN_OPERATION_OUTCOME_UNCERTAIN",
-                        "Read back the first operation before retrying.",
-                        { cause },
-                      );
+                  async (database, receiptRunId) => {
+                    let output: z.input<OutputSchema>;
+                    try {
+                      output = await run({
+                        ...bindWriteContext(context, database),
+                        actorContext: { ...context.actorContext, receiptRunId },
+                      });
+                    } catch (cause) {
+                      if (
+                        externalSessionWrite &&
+                        shouldWrapExternalFailureAsUncertain(
+                          cause,
+                          definition.id,
+                        )
+                      ) {
+                        throw createAppError(
+                          "RUN_OPERATION_OUTCOME_UNCERTAIN",
+                          "Read back the first operation before retrying.",
+                          { cause },
+                        );
+                      }
+                      throw cause;
                     }
-                    throw cause;
-                  }
-                  parseValidatedOutput(
-                    outputSchema,
-                    output,
-                    externalSessionWrite,
-                  );
-                  return output;
-                },
-              );
-            })()
-          : await runQuery();
+                    if (!externalSessionWrite) state.stage = "output";
+                    parseValidatedOutput(
+                      outputSchema,
+                      output,
+                      externalSessionWrite,
+                    );
+                    state.stage = "run";
+                    return output;
+                  },
+                );
+              })()
+            : await runQuery();
         if (
           state.mutationStarted &&
           !replayedReceipt &&
@@ -1082,7 +1061,7 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
         const data = parseValidatedOutput(
           outputSchema,
           rawOutput,
-          isSessionWrite,
+          operationId !== null,
         );
         throwIfOperationAborted(options.request.signal);
         const result: OperationResult<z.output<OutputSchema>> = {
@@ -1209,7 +1188,6 @@ const productionOperationExecutorRuntime = {
   observe: observeOperation,
   markCalendarDirty: (reason, headers) =>
     scheduleCalendarFeedDirty(reason, { origin: calendarFeedOrigin(headers) }),
-  recordDatabaseWrite,
 } satisfies OperationExecutorRuntime;
 
 export const executeOperation = createOperationExecutor(

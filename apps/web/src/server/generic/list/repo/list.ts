@@ -446,7 +446,6 @@ const searchQueryFromFilters = <Filters extends object>(
   filters: Filters | undefined,
 ) => listSearchSchema.parse(filters ?? {}).searchQuery;
 
-/** A group order part as page ORDER BY: ascending, no-value last. */
 /**
  * The list a related scope (`presentation.list.scopes`) nests: its prepared
  * data for the nested filter record, and the live records that record

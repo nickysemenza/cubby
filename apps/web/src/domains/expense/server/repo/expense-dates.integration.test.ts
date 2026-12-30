@@ -14,6 +14,10 @@ import { loadProductQuantityLedgers } from "~/domains/product/server/repo/quanti
 import { UNKNOWN_OWNERSHIP } from "~/lib/tool-timeline";
 import { getDb } from "~/server/db/helpers/core";
 import { expense } from "~/server/db/schema";
+import {
+  findPgError,
+  type UnparsedDatabaseError,
+} from "~/server/errors/db-errors";
 import { bulkUpdateFor } from "~/server/testing/entity-kernel";
 import {
   createProductIdentityFixture,
@@ -25,6 +29,10 @@ import { expenseAnalytics, expenseMonthlySummary } from "./analytics";
 import { createExpense, readExpense, updateExpense } from "./crud";
 
 const updateExpensesInBulk = bulkUpdateFor("expense");
+const isMissingExpenseDateViolation = (error: UnparsedDatabaseError) => {
+  const pg = findPgError(error);
+  return pg?.code === "23514" && pg.constraint === "Expense_date_cost_check";
+};
 
 describe("unknown expense dates", () => {
   const ctx = withTestDb();
@@ -52,7 +60,7 @@ describe("unknown expense dates", () => {
           { cost: wholeCentToMinor(cost) },
           eq(expense.shortcode, undated.id),
         ),
-      ).rejects.toThrow(/Expense_date_cost_check|Failed query/);
+      ).rejects.toSatisfy(isMissingExpenseDateViolation);
       expect(await readExpense(ctx.db, undated.id)).toMatchObject({
         cost: 0,
         date: null,
@@ -86,7 +94,7 @@ describe("unknown expense dates", () => {
         { cost: 1200n },
         eq(expense.shortcode, unknown.id),
       ),
-    ).rejects.toThrow(/Expense_date_cost_check|Failed query/);
+    ).rejects.toSatisfy(isMissingExpenseDateViolation);
     // Unknown cost is never $0 spend in the date-based reports.
     const analytics = await expenseAnalytics(ctx.db, {});
     expect(analytics.summary.net).toBe(0);

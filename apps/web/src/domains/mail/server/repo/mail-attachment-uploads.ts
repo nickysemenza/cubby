@@ -19,12 +19,13 @@ const attachmentUploads = createUploadReservationStore({
       .from(orderMailAttachment)
       .where(eq(orderMailAttachment.pendingObjectKey, key))
       .limit(1);
+    if (attachment) return true;
     const [promoted] = await tx
       .select({ id: image.id })
       .from(image)
       .where(eq(image.key, key))
       .limit(1);
-    return Boolean(attachment || promoted);
+    return Boolean(promoted);
   },
 });
 

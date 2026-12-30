@@ -13,7 +13,7 @@ import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { taskStatusSchema } from "@cubby/schemas/task-fields";
 import { aiCostEvidenceSchema } from "@cubby/schemas/values/ai/pricing";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
-import { sql, type SQL } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { purchaseAssociatedEmailsSql } from "~/domains/email/server/repo/email-sql";
@@ -41,6 +41,7 @@ import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { isoTimestampSql } from "~/server/db/helpers/query";
 import {
   type EntityDisplayImageRef,
   resolveEntityDisplayCovers,
@@ -59,10 +60,6 @@ const facts = z.object({
   pausedWorkCount: z.int(),
   photo: z.string().nullable(),
 });
-
-/** A `timestamp` as ISO text with `Z`; raw driver strings carry no zone. */
-const isoText = (expression: SQL): SQL =>
-  sql`to_char(${expression}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 async function blockedProviderCount(nowMs: number): Promise<number | null> {
   try {
@@ -95,7 +92,7 @@ export async function pulseFacts(
       facts,
       // A running Run is stalled on its own heartbeat; no Ask holds it.
       sql`WITH runs AS (
-      SELECT ${runStalledSql({ now, hasStuckAsk: sql<boolean>`false`, hasActiveNonStuckAsk: sql<boolean>`false` })} AS stalled
+      SELECT ${runStalledSql({ now })} AS stalled
       FROM "Run"
       WHERE ${notDeleted("Run")} AND "retiredAt" IS NULL AND status=${runStatus.enum.running} AND ${memberRun}
       ), hourly AS (
@@ -106,9 +103,9 @@ export async function pulseFacts(
       )
       SELECT (SELECT json_agg(coalesce(volume,0) ORDER BY age DESC)
         FROM generate_series(0,23) AS slots(age) LEFT JOIN hourly USING(age)) AS "runsByHour",
-        (SELECT ${isoText(sql`max("lastPolledAt")`)} FROM "MailboxCursor" WHERE provider=${emailProvider.enum.gmail} AND "ledgerPartyId"=${member}::uuid) AS gmail,
-      (SELECT ${isoText(sql`max("completedAt") AT TIME ZONE 'UTC'`)} FROM "ShopSyncWindowReceipt" WHERE "ledgerPartyId"=${member}::uuid) AS shop,
-      (SELECT ${isoText(sql`max("completedAt")`)} FROM "TransactionImport" i WHERE ${notDeleted("i")}) AS bank,
+        (SELECT ${isoTimestampSql(sql`max("lastPolledAt")`)} FROM "MailboxCursor" WHERE provider=${emailProvider.enum.gmail} AND "ledgerPartyId"=${member}::uuid) AS gmail,
+      (SELECT ${isoTimestampSql(sql`max("completedAt") AT TIME ZONE 'UTC'`)} FROM "ShopSyncWindowReceipt" WHERE "ledgerPartyId"=${member}::uuid) AS shop,
+      (SELECT ${isoTimestampSql(sql`max("completedAt")`)} FROM "TransactionImport" i WHERE ${notDeleted("i")}) AS bank,
       (SELECT round(100*coalesce(sum("chargedCost"::numeric),0))::float8 FROM "AiUsage"
        WHERE "createdAt">=${now.toISOString()}::timestamp-interval '7 days' AND "createdAt"<=${now.toISOString()}::timestamp
        AND coalesce("costEvidence"->>'billingReason','') NOT IN (${billing.subscriber_credit},${billing.plan},${billing.included},${billing.cache},${billing.local})) AS "paidAiWeekCents",
@@ -255,8 +252,7 @@ export async function readArrivals(
     LEFT JOIN "Purchase" p ON p.id=a."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN LATERAL (
       SELECT count(*)::int AS "itemCount",
-        (jsonb_agg(jsonb_build_object('productShortcode',pr.shortcode,'name',pr.name,'quantity',si.quantity) ORDER BY si."createdAt",si.id)
-          FILTER (WHERE pr.id IS NOT NULL)) AS items,
+        jsonb_agg(jsonb_build_object('productShortcode',pr.shortcode,'name',pr.name,'quantity',si.quantity) ORDER BY si."createdAt",si.id) AS items,
         jsonb_agg(jsonb_build_object('expenseShortcode',x.shortcode,'expenseName',x.name,'productShortcode',pr.shortcode,'productName',pr.name) ORDER BY si."createdAt",si.id)
           FILTER (WHERE x.id IS NOT NULL AND pr."stockTracked" AND NOT EXISTS (
             SELECT FROM "InventoryEntry" ie WHERE ie."sourceExpenseId"=x.id AND ${notDeleted("ie")})) AS receivable

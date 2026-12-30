@@ -77,18 +77,17 @@ export function computeNutrientDensityFigures(
   const proteinDensity =
     protein != null && kcal != null ? proteinPer100Kcal(protein, kcal) : null;
 
-  const basisAmountPerEach = resolveBasisAmountPerEach(mappings, basis);
+  const needsBasis = price != null && protein != null && protein > 0;
+  const basisAmountPerEach = needsBasis
+    ? resolveBasisAmountPerEach(mappings, basis)
+    : null;
   const proteinGramsPerEach =
     basisAmountPerEach != null && protein != null
       ? (protein * basisAmountPerEach) / 100
       : null;
   const costPerGramProtein =
     price != null ? costPerNutrient(price, proteinGramsPerEach) : null;
-  const needsWeightMapping =
-    price != null &&
-    protein != null &&
-    protein > 0 &&
-    basisAmountPerEach == null;
+  const needsWeightMapping = needsBasis && basisAmountPerEach == null;
   const missingMappingKind = basis === "ml" ? "volume" : "weight";
 
   return {
@@ -136,9 +135,6 @@ export function NutrientDensityStats({
    */
   canSeeStoredMappings?: boolean;
 }) {
-  const displayImages = useEntityDisplayImages([
-    { entityKind: "product", entityId: mappingProduct.id },
-  ]);
   const {
     proteinDensity,
     costPerGramProtein,
@@ -146,7 +142,24 @@ export function NutrientDensityStats({
     missingMappingKind,
   } = computeNutrientDensityFigures(nutrients, mappings, price, basis);
 
-  if (proteinDensity == null && price == null) return null;
+  const showMappingNudge = needsWeightMapping && canSeeStoredMappings;
+  const showZeroProtein =
+    price != null && getNutrientValueByKey(nutrients, "protein") === 0;
+  const productRef = {
+    entityKind: "product",
+    entityId: mappingProduct.id,
+  } as const;
+  const displayImages = useEntityDisplayImages(
+    showMappingNudge ? [productRef] : [],
+  );
+
+  if (
+    proteinDensity == null &&
+    costPerGramProtein == null &&
+    !showZeroProtein &&
+    !showMappingNudge
+  )
+    return null;
 
   return (
     <Row gap="md" wrap align="baseline">
@@ -161,22 +174,17 @@ export function NutrientDensityStats({
           <MoneyIcon className={INLINE_GLYPH} aria-hidden />
           {formatCurrency(costPerGramProtein)} / g protein
         </Description>
-      ) : price != null && getNutrientValueByKey(nutrients, "protein") === 0 ? (
+      ) : showZeroProtein ? (
         <Description>
           Zero protein. Cost per gram of protein does not apply.
         </Description>
-      ) : needsWeightMapping && canSeeStoredMappings ? (
+      ) : showMappingNudge ? (
         <Description>
           Confirm {missingMappingKind === "weight" ? "grams" : "millilitres"}{" "}
           per package for{" "}
           <EntityRefLink
             displayImage={
-              displayImages[
-                entityDisplayImageKey({
-                  entityKind: "product",
-                  entityId: mappingProduct.id,
-                })
-              ] ?? null
+              displayImages[entityDisplayImageKey(productRef)] ?? null
             }
             entity="product"
             data={mappingProduct}

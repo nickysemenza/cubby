@@ -7,6 +7,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   userId as userIdSchema,
+  type ImageShortcode,
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
@@ -130,7 +131,7 @@ import {
 } from "./clip-handler";
 import { findProductMatch, lookupContext } from "./context-lookup";
 import { fillCharges } from "./fill-charges";
-import { clipPurchaseOf, clipVendorOf, readOrderMemory } from "./known-order";
+import { clipPurchaseOf, readOrderMemory } from "./known-order";
 import { phaseLog } from "./phase-log";
 import {
   admitProductCaptureResearch,
@@ -153,11 +154,101 @@ const actorFor = (member: CaptureMember) =>
     writeSource: "capture",
   });
 
+async function saveWishlistItem(
+  db: Database,
+  grant: ActiveGrant,
+  actor: ActorContext,
+  input: {
+    productShortcode: string;
+    partyShortcode: string;
+    note?: string;
+    tags?: readonly string[];
+  },
+) {
+  const shortcode = await withGrantFence(db, grant, (tx) =>
+    kernelCreate(tx, actor, "wishlistItem", {
+      productId: input.productShortcode,
+      ledgerPartyId: input.partyShortcode,
+      ...(input.note ? { note: input.note } : {}),
+      ...(input.tags?.length ? { tags: [...input.tags] } : {}),
+    }),
+  );
+  const [party] = await repositoryQueries(db)
+    .select({ name: ledgerParty.name })
+    .from(ledgerParty)
+    .where(
+      and(
+        eq(ledgerParty.shortcode, input.partyShortcode),
+        isNull(ledgerParty.deletedAt),
+      ),
+    )
+    .limit(1);
+  return { shortcode, partyName: party?.name ?? input.partyShortcode };
+}
+
+async function appendProjectNoteLink(
+  tx: Database,
+  actor: ActorContext,
+  projectShortcode: string,
+  existingNotes: string | null,
+  input: {
+    title: string;
+    url: string;
+    noteText: string | null;
+    taskShortcode?: string;
+  },
+) {
+  const currentNotes = existingNotes?.trim() ?? "";
+  const taskSuffix = input.taskShortcode ? ` (${input.taskShortcode})` : "";
+  const exactLinkMarker = `](${input.url})${taskSuffix}`;
+  const hasExactLink = currentNotes.includes(exactLinkMarker);
+  const refLine = `- [${input.title || input.url}](${input.url})${taskSuffix}${input.noteText ? ` — ${input.noteText}` : ""}`;
+  if (!hasExactLink || input.noteText) {
+    await executeEntity(
+      kernelContext(tx, actor),
+      entityBrowserMutationCommandSchema.parse({
+        action: "update",
+        entity: "project",
+        id: projectShortcode,
+        data: {
+          notes: currentNotes ? `${currentNotes}\n${refLine}` : refLine,
+        },
+      }),
+    );
+  }
+}
+
+async function releaseStagedMediaBestEffort(
+  db: Database,
+  grant: ActiveGrant,
+  keys: readonly ImageShortcode[],
+  source: string,
+) {
+  if (!keys.length) return;
+  try {
+    await releaseUnusedBrowserUploads(
+      db,
+      {
+        userId: grant.member.userId,
+        ledgerPartyId: grant.member.ledgerPartyId,
+        grantId: grant.grantId,
+      },
+      [...keys],
+    );
+  } catch (error) {
+    gapLog.warn("Failed to release unused browser uploads", {
+      source,
+      grantId: grant.grantId,
+      count: keys.length,
+      error,
+    });
+  }
+}
+
 function clipPorts(
   db: Database,
   grant: ActiveGrant,
   actor: ActorContext,
-  request: Request,
   /** Gains the photos a started Run owns, which this request must not release. */
   handedOver: Set<string>,
 ): ClipPorts {
@@ -211,7 +302,7 @@ function clipPorts(
     resolveStore: async (host) => {
       const found = await resolveStoreVendor(db, member, host);
       return found.kind === "resolved"
-        ? { kind: "resolved", vendor: clipVendorOf(found.vendor) }
+        ? { kind: "resolved", vendor: found.vendor }
         : found;
     },
     orderMemory: (input) => readOrderMemory(db, member, input),
@@ -330,32 +421,7 @@ function clipPorts(
         await savePrice(tx, productShortcode, { ...page, price: rounded });
         return "added";
       }),
-    saveToWishlist: async ({
-      productShortcode,
-      partyShortcode,
-      note,
-      tags,
-    }) => {
-      const shortcode = await withGrantFence(db, grant, (tx) =>
-        kernelCreate(tx, actor, "wishlistItem", {
-          productId: productShortcode,
-          ledgerPartyId: partyShortcode,
-          ...(note ? { note } : {}),
-          ...(tags?.length ? { tags: [...tags] } : {}),
-        }),
-      );
-      const [party] = await repositoryQueries(db)
-        .select({ name: ledgerParty.name })
-        .from(ledgerParty)
-        .where(
-          and(
-            eq(ledgerParty.shortcode, partyShortcode),
-            isNull(ledgerParty.deletedAt),
-          ),
-        )
-        .limit(1);
-      return { shortcode, partyName: party?.name ?? partyShortcode };
-    },
+    saveToWishlist: (input) => saveWishlistItem(db, grant, actor, input),
     reviewProductLabel: (shortcode, jsonLd) =>
       withGrantFence(db, grant, (tx) =>
         stageCapturedLabel(tx, shortcode, jsonLd),
@@ -403,7 +469,7 @@ function clipPorts(
     importRecipe: async ({ html, text, url, hasStagedImages }) => {
       const operation = requireActor(
         await createRequestContext({
-          headers: request.headers,
+          headers: new Headers(),
           actor: {
             userId: member.userId,
             sessionId: null,
@@ -752,35 +818,17 @@ export function captureDepsForDatabase(
       const handedOver = new Set<string>();
       try {
         return await handleClip(
-          {
-            ports: timing.timed({
-              ...clipPorts(
-                db,
-                grant,
-                actor,
-                new Request("https://cubby.invalid/"),
-                handedOver,
-              ),
-              ...readers,
-            }),
-          },
+          timing.timed({
+            ...clipPorts(db, grant, actor, handedOver),
+            ...readers,
+          }),
           input,
         );
       } finally {
         const submitted = collectSubmittedStagedMediaKeys(input).filter(
           (key) => !handedOver.has(key),
         );
-        if (submitted.length > 0) {
-          await releaseUnusedBrowserUploads(
-            db,
-            {
-              userId: grant.member.userId,
-              ledgerPartyId: grant.member.ledgerPartyId,
-              grantId: grant.grantId,
-            },
-            submitted,
-          ).catch(() => undefined);
-        }
+        await releaseStagedMediaBestEffort(db, grant, submitted, "clip");
         timing.done({ destination: input.destination });
       }
     },
@@ -911,27 +959,15 @@ export function captureDepsForDatabase(
         return work;
       }
       if (input.action === "save_product_to_wishlist") {
-        const wishlistShortcode = await withGrantFence(db, grant, (tx) =>
-          kernelCreate(tx, actor, "wishlistItem", {
-            productId: input.productShortcode,
-            ledgerPartyId: input.ledgerPartyId,
+        const { shortcode: wishlistShortcode, partyName } =
+          await saveWishlistItem(db, grant, actor, {
+            productShortcode: input.productShortcode,
+            partyShortcode: input.ledgerPartyId,
             ...(input.note ? { note: input.note } : {}),
-          }),
-        );
-        const [party] = await repositoryQueries(db)
-          .select({ name: ledgerParty.name })
-          .from(ledgerParty)
-          .where(
-            and(
-              eq(ledgerParty.shortcode, input.ledgerPartyId),
-              isNull(ledgerParty.deletedAt),
-            ),
-          )
-          .limit(1);
-        const partyLabel = party?.name ?? input.ledgerPartyId;
+          });
         return {
           ok: true,
-          summary: `Saved to ${partyLabel} wishlist`,
+          summary: `Saved to ${partyName} wishlist`,
           entityUrl: `/wishlist/${wishlistShortcode}`,
         };
       }
@@ -970,7 +1006,6 @@ export function captureDepsForDatabase(
               const [proj] = await repositoryQueries(tx)
                 .select({
                   id: project.id,
-                  shortcode: project.shortcode,
                   name: project.name,
                   notes: project.notes,
                 })
@@ -989,24 +1024,17 @@ export function captureDepsForDatabase(
                   `Project ${projectShortcode} was not found.`,
                 );
               }
-              const currentNotes = proj.notes?.trim() ?? "";
-              const exactLinkMarker = `](${input.url})`;
-              const hasExactLink = currentNotes.includes(exactLinkMarker);
-              const refLine = `- [${safeTitle || input.url}](${input.url})${noteText ? ` — ${noteText}` : ""}`;
-              if (!hasExactLink || noteText) {
-                const nextNotes = currentNotes
-                  ? `${currentNotes}\n${refLine}`
-                  : refLine;
-                await executeEntity(
-                  kernelContext(tx, actor),
-                  entityBrowserMutationCommandSchema.parse({
-                    action: "update",
-                    entity: "project",
-                    id: projectShortcode,
-                    data: { notes: nextNotes },
-                  }),
-                );
-              }
+              await appendProjectNoteLink(
+                tx,
+                actor,
+                projectShortcode,
+                proj.notes,
+                {
+                  title: safeTitle,
+                  url: input.url,
+                  noteText,
+                },
+              );
               if (input.productShortcode) {
                 const prodId = await resolveLiveShortcode(
                   tx,
@@ -1060,8 +1088,6 @@ export function captureDepsForDatabase(
           async (tx) => {
             const [tRow] = await repositoryQueries(tx)
               .select({
-                id: task.id,
-                shortcode: task.shortcode,
                 name: task.name,
                 projectId: task.projectId,
                 subjectProductId: task.subjectProductId,
@@ -1115,25 +1141,18 @@ export function captureDepsForDatabase(
                 .for("no key update")
                 .limit(1);
               if (proj) {
-                const currentNotes = proj.notes?.trim() ?? "";
-                const exactTaskLink = `](${input.url}) (${taskShortcode})`;
-                const hasExactTaskLink = currentNotes.includes(exactTaskLink);
-                const refLine = `- [${safeTitle || input.url}](${input.url}) (${taskShortcode})${noteText ? ` — ${noteText}` : ""}`;
-                if (!hasExactTaskLink || noteText) {
-                  await executeEntity(
-                    kernelContext(tx, actor),
-                    entityBrowserMutationCommandSchema.parse({
-                      action: "update",
-                      entity: "project",
-                      id: proj.shortcode,
-                      data: {
-                        notes: currentNotes
-                          ? `${currentNotes}\n${refLine}`
-                          : refLine,
-                      },
-                    }),
-                  );
-                }
+                await appendProjectNoteLink(
+                  tx,
+                  actor,
+                  proj.shortcode,
+                  proj.notes,
+                  {
+                    title: safeTitle,
+                    url: input.url,
+                    noteText,
+                    taskShortcode,
+                  },
+                );
                 notedOnProject = true;
               }
             }
@@ -1172,17 +1191,12 @@ export function captureDepsForDatabase(
           entityUrl: `/${taskShortcode}`,
         };
       } finally {
-        if (stagedKeys.length > 0) {
-          await releaseUnusedBrowserUploads(
-            db,
-            {
-              userId: grant.member.userId,
-              ledgerPartyId: grant.member.ledgerPartyId,
-              grantId: grant.grantId,
-            },
-            stagedKeys,
-          ).catch(() => undefined);
-        }
+        await releaseStagedMediaBestEffort(
+          db,
+          grant,
+          stagedKeys,
+          "quick_action",
+        );
       }
     },
     browserEvidence: (grant, request) =>

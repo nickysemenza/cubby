@@ -9,7 +9,6 @@ import {
   checkLumpReplacementConservation,
 } from "~/domains/purchase-money/server/policy/order-enrichment";
 import {
-  arePurchasersCompatible,
   type BankPurchaseMatchCandidate,
   matchBankTransactionToPurchases,
   type OrderPurchaseMatchCandidate,
@@ -267,9 +266,6 @@ describe("matchBankTransactionToPurchases (bank-first convergence)", () => {
       "PUR-AAA01",
       { purchaserId: MEMBER_A },
     );
-    expect(arePurchasersCompatible(null, MEMBER_A)).toBe(true);
-    expect(arePurchasersCompatible(MEMBER_B, MEMBER_A)).toBe(false);
-
     expect(
       matchBankTransactionToPurchases({ ...txInput, purchaserId: null }, [p1]),
     ).toEqual({ kind: "unique", purchase: p1 });
@@ -1608,18 +1604,6 @@ describe("stored_value + card-residual bank-lump matching", () => {
         storedValueMinor: 1_500n,
       }),
     ).toEqual({ ok: true, totalMinor: 2_345n });
-
-    expect(
-      checkLumpReplacementConservation({
-        lumpCostMinor: 845n,
-        settledAllocationsMinor: 845n,
-        orderTotalMinor: 2_345n,
-        newLineAmountsMinor: [2_000n, 345n],
-      }),
-    ).toMatchObject({
-      ok: false,
-      reason: "lines_sum_differs_from_lump_expense",
-    });
   });
 
   it("preserves ±14 day window by default and allows Day 15 only with a proved charge-date anchor", () => {

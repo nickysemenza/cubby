@@ -5,7 +5,7 @@ import { parseShipmentsInsightsSearch } from "~/domains/shipment/ui/shipments-in
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/shipments/insights")({
-  validateSearch: (raw) => parseShipmentsInsightsSearch(raw),
+  validateSearch: parseShipmentsInsightsSearch,
   component: ShipmentsInsightsPage,
   head: () => ({ meta: [{ title: pageTitle("Shipment insights") }] }),
 });

@@ -1,5 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { EmailPurchaseDecisionValue } from "@cubby/schemas/email-fields";
+import { ORDER_BANK_MATCH_WINDOW_DAYS } from "@cubby/schemas/financial-transaction";
 import {
   expenseShortcode,
   type FinancialTransactionId,
@@ -24,10 +25,7 @@ import {
   emailLinkDecisionsForPurchasesSql,
 } from "~/domains/email/server/repo/email-decision-sql";
 import { POSTING_WINDOW_DAYS } from "~/domains/financial-transaction/server/policy/settlement-window";
-import {
-  arePurchasersCompatible,
-  DEFAULT_MATCH_WINDOW_DAYS,
-} from "~/domains/purchase-money/server/policy/order-match";
+import { arePurchasersCompatible } from "~/domains/purchase-money/server/policy/order-match";
 import { orderOnStatement } from "~/domains/purchase-money/server/policy/partial-settlement";
 import {
   decisionActor,
@@ -150,19 +148,8 @@ const orderOwner = sql`coalesce(p."purchaserOverrideId", account."ledgerPartyId"
   WHERE link."purchaseId" = p.id AND link.active
     AND link.decision = ${"linked" satisfies EmailPurchaseDecisionValue}))`;
 
-/** The Purchases a member refused for each of these orders: on an Email of its
- * Vendor that carries its number, in the text or on an event. A number that was
- * withdrawn still says which mail the member refused. */
-export async function refusedPurchases(
-  db: Database,
-  orderIds: readonly PurchaseId[],
-) {
-  const refused = new Map<string, Set<PurchaseId>>();
-  if (!orderIds.length) return refused;
-  const { rows } = await repositoryQueries(db).execute<{
-    order: string;
-    id: string;
-  }>(sql`
+export const refusedPurchasesSql = (orderIds: readonly PurchaseId[]) =>
+  sql`
     WITH wanted AS MATERIALIZED (
       SELECT id, "vendorId", ${normalizedOrderIdSql(sql`"orderId"`)} AS key
       FROM "Purchase" WHERE id = ANY(${uuidArrayParam(orderIds)}) AND "orderId" IS NOT NULL
@@ -188,7 +175,21 @@ export async function refusedPurchases(
     FROM ${emailLinkDecisionsForEmailsSql(sql`ARRAY(SELECT id FROM mails)`)} refused
     JOIN mails ON mails.id = refused."emailId" AND mails.checksum = refused."evidenceChecksum"
     WHERE refused.active AND refused.authority = ${feedbackAuthority.enum.member}
-      AND refused.decision <> ${"linked" satisfies EmailPurchaseDecisionValue}`);
+      AND refused.decision <> ${"linked" satisfies EmailPurchaseDecisionValue}`;
+
+/** The Purchases a member refused for each of these orders: on an Email of its
+ * Vendor that carries its number, in the text or on an event. A number that was
+ * withdrawn still says which mail the member refused. */
+export async function refusedPurchases(
+  db: Database,
+  orderIds: readonly PurchaseId[],
+) {
+  const refused = new Map<string, Set<PurchaseId>>();
+  if (!orderIds.length) return refused;
+  const { rows } = await repositoryQueries(db).execute<{
+    order: string;
+    id: string;
+  }>(refusedPurchasesSql(orderIds));
   for (const { order, id } of rows)
     refused.set(
       order,
@@ -488,8 +489,8 @@ export async function matchOpenOrder(
 ) {
   if (charge.kind !== "purchase" || charge.amountMinor <= 0n)
     return { joins: false, orders: [] };
-  const first = shiftPlainDate(charge.date, -DEFAULT_MATCH_WINDOW_DAYS);
-  const last = shiftPlainDate(charge.date, DEFAULT_MATCH_WINDOW_DAYS);
+  const first = shiftPlainDate(charge.date, -ORDER_BANK_MATCH_WINDOW_DAYS);
+  const last = shiftPlainDate(charge.date, ORDER_BANK_MATCH_WINDOW_DAYS);
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`

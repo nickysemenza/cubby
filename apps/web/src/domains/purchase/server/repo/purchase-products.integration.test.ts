@@ -2,10 +2,8 @@ import { filterOptionsInput } from "@cubby/schemas/filter-options";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 /**
  * `PurchaseProduct` — the provenance link between an order and the Products it
- * bought. The cases that matter are the ones the partial-unique index makes
- * non-obvious: re-attaching after a detach, and what a merge does when both
- * sides already name the same pair (a bare re-point would abort the whole
- * transaction on the unique index rather than produce a wrong answer).
+ * bought. These tests cover idempotent attach and detach, and merging
+ * products that share a purchase link under the partial unique index.
  */
 import type { ProductShortcode, PurchaseId } from "@cubby/schemas/identifiers";
 import { and, eq } from "drizzle-orm";
@@ -14,8 +12,10 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createExpense } from "~/domains/expense/server/repo/crud";
-import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import {
+  createPurchaseEventRecord,
+  updatePurchaseEventWhere,
+} from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { getProductMovementTimeline } from "~/domains/product/server/repo/movement-timeline";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
@@ -766,12 +766,6 @@ describe("purchase ↔ product links", () => {
     );
     expect(again).toEqual({ changed: 0, attached: 1, alreadySatisfied: 1 });
   });
-
-  /**
-   * PRODUCT_NOT_FOUND: the shared `relation-preflight.ts` refusal for a
-   * target that plainly does not resolve any more — here, a soft-deleted
-   * product named by a stale id.
-   */
 
   it("folds to exactly one live pair when merging two products onto the same order", async () => {
     // Both products link the SAME purchase, so a blind re-point would violate

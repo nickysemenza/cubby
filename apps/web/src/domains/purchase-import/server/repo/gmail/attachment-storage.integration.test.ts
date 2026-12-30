@@ -341,6 +341,66 @@ describe("Gmail ingestion and attachment storage", () => {
     );
   });
 
+  it("retains attachment retrieval and staged body cleanup failures together", async () => {
+    const party = await seedParty();
+    const { storage, objects } = memoryStorage();
+    const retrieval = new Error("Synthetic Gmail attachment retrieval failure");
+    const cleanup = new Error("Synthetic staged body deletion failure");
+    const deleteBody = vi.fn(async (_key: string) => {
+      throw cleanup;
+    });
+    await expect(
+      ingestGmailMessages(
+        ctx.db,
+        provider({
+          getMessage: async (id) => {
+            const raw = message(id);
+            const receipt = {
+              mimeType: "text/plain",
+              body: {
+                data: Buffer.from("Synthetic receipt body").toString(
+                  "base64url",
+                ),
+              },
+            };
+            return {
+              ...raw,
+              payload: {
+                ...raw.payload,
+                parts: [receipt, ...(raw.payload?.parts ?? [])],
+              },
+            };
+          },
+          getAttachment: async () => {
+            throw retrieval;
+          },
+        }),
+        {
+          ledgerPartyId: party.id,
+          mailboxId: "synthetic-google-subject",
+          messageIds: ["msg-failed-retrieval"],
+          triage: async () => "related",
+          storage,
+          contentStorage: { ...storage, delete: deleteBody },
+        },
+      ),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof AggregateError &&
+        error.cause === retrieval &&
+        error.errors.length === 2 &&
+        error.errors[0] === retrieval &&
+        error.errors[1] === cleanup,
+    );
+    const [bodyKey] = [...objects.keys()];
+    expect(bodyKey).toMatch(/^order-mail-content\//u);
+    expect(deleteBody.mock.calls).toEqual([[bodyKey]]);
+    expect(await getDb(ctx.db).select().from(imageProcessingOrphan)).toEqual([
+      expect.objectContaining({ key: bodyKey }),
+    ]);
+    expect(await getDb(ctx.db).select().from(orderMail)).toEqual([]);
+  });
+
   it("retains preparation and cleanup errors while attempting every reserved key", async () => {
     const party = await seedParty();
     const { storage } = memoryStorage();
@@ -832,7 +892,6 @@ describe("Gmail ingestion and attachment storage", () => {
       messageIds: ["msg-1"],
       storage,
       runId: await syntheticMailImportRun(ctx.db, ctx.actor, {
-        ledgerPartyId: party.id,
         mailboxId: "synthetic-google-subject",
       }),
       relevance: async () => ({ classification: "unrelated" }),

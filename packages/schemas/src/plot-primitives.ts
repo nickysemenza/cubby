@@ -1,22 +1,27 @@
+import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
 
-/** Whether text is a real `YYYY-MM-DD` day, so `2026-02-30` fails. */
-export function isValidCalendarDate(value: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [y, m, d] = value.split("-").map(Number);
-  if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return (
-    dt.getUTCFullYear() === y &&
-    dt.getUTCMonth() === m - 1 &&
-    dt.getUTCDate() === d
-  );
-}
+import { plainDate } from "./base-entity";
+import { epochDayOf, plainDateOfEpochDay } from "./values/calendar-layout/days";
+
+const realPlotDay = (value: string): boolean =>
+  !value.startsWith("0000-") &&
+  plainDateOfEpochDay(epochDayOf(value)) === value;
+
+export const plotInputPlainDate = withNativeMeta(
+  plainDate.refine(realPlotDay, "Expected a valid calendar date"),
+  { swiftType: "CubbyAPISupport.PlainDate" },
+);
 
 export const plotDateSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD date")
-  .refine(isValidCalendarDate, "Expected a valid calendar date");
+  .refine(realPlotDay, "Expected a valid calendar date");
+
+/** Whether text is a real `YYYY-MM-DD` day within the supported year range. */
+export function isValidCalendarDate(value: string): boolean {
+  return plotDateSchema.safeParse(value).success;
+}
 
 export const plotGranularitySchema = z.enum(["day", "week", "month"]);
 export type PlotGranularity = z.infer<typeof plotGranularitySchema>;
@@ -220,6 +225,20 @@ export interface CompiledEntityAnalyticsMeasure {
 
 export type CompiledEntityAnalyticsMeasures =
   readonly CompiledEntityAnalyticsMeasure[];
+
+/** Report dates are ordered independently of any endpoint-specific span cap. */
+export function validatePlotDateOrder(
+  input: { dateFrom: string; dateTo: string },
+  ctx: z.RefinementCtx,
+): boolean {
+  if (input.dateFrom <= input.dateTo) return true;
+  ctx.addIssue({
+    code: "custom",
+    path: ["dateTo"],
+    message: "dateTo must be on or after dateFrom",
+  });
+  return false;
+}
 
 export const plotSeriesQualitySchema = z.enum([
   "observed",

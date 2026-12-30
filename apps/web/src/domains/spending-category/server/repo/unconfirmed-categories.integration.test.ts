@@ -8,6 +8,7 @@ import type {
   PurchaseId,
 } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { SHORTCODE_CHARS } from "@cubby/schemas/values/shortcode";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -507,7 +508,7 @@ describe("unconfirmed categories by seller", () => {
     ]);
   });
 
-  it("hints at the latest earlier charge large enough to be a refund's origin", async () => {
+  it("hints at the latest eligible charge, including dates equal to the refund date", async () => {
     const shop = await seller("shop");
     const donor = await seller("donor");
     const other = await seller("other");
@@ -544,6 +545,11 @@ describe("unconfirmed categories by seller", () => {
     });
     expect(shown.get(huge.code)).toBeNull();
     expect(shown.get(origin.code)).toBeNull();
+    const sameDay = await line(shop.purchaseId, 4500n, at("2026-09-01"));
+    expect((await origins()).get(refund.code)).toMatchObject({
+      id: sameDay.code,
+      date: "2026-09-01",
+    });
     // Money back through a payment app repays a person, not a charge.
     await getDb(ctx.db)
       .update(vendorTable)
@@ -771,7 +777,7 @@ describe("unconfirmed categories by seller", () => {
       assignments: Array.from({ length: 101 }, (_, index) => ({
         expenseId: parseShortcodeFor(
           "expense",
-          `EXP-${String(index).padStart(4, "2").replaceAll("0", "A").replaceAll("1", "B")}`,
+          `EXP-ZZ${SHORTCODE_CHARS[Math.floor(index / SHORTCODE_CHARS.length)]}${SHORTCODE_CHARS[index % SHORTCODE_CHARS.length]}`,
         ),
         spendingCategoryId: coffee.code,
       })),
@@ -789,7 +795,10 @@ describe("unconfirmed categories by seller", () => {
     // An ordinary assignment keeps its own limit and gets past this check.
     await expect(
       previewSpendingClassificationReview(ctx.db, request),
-    ).rejects.not.toThrow(/at most 100/u);
+    ).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      message: expect.stringContaining(request.assignments[0]!.expenseId),
+    });
   });
 
   it("reads 10,000 expenses without resolving categories once per line", async () => {

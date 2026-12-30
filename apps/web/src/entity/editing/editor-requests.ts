@@ -304,7 +304,6 @@ const bespokeEditRequests = {
 
 type BespokeEditRequest = (record: never) => UpdateRequest<EditableEntity>;
 
-/** One bespoke builder, read through the erased map. */
 const bespokeEditRequestFor = (
   entity: EditableEntity,
 ): BespokeEditRequest | undefined =>

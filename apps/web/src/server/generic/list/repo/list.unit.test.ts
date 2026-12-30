@@ -96,7 +96,6 @@ describe("listScaffold", () => {
   describe("orderBy", () => {
     it("falls back to the id tie-breaker with no sorts requested", () => {
       const clauses = scaffold.orderBy([]);
-      expect(clauses.length).toBeGreaterThan(0);
       expect(renderWhereSql(clauses.at(-1))).toContain('"id"');
     });
 
@@ -121,6 +120,10 @@ describe("listScaffold", () => {
         [{ orderBy: "name", direction: "asc" }],
         undefined,
         { searchQuery: "short task" },
+      );
+      expect(renderWhereSql(clauses[0])).toContain('"name"');
+      expect(clauses.map(renderWhereSql).join(" ")).not.toContain(
+        '"SearchDocument"',
       );
       expect(renderWhereSql(clauses.at(-2))).toContain('"shortcode"');
       expect(renderWhereSql(clauses.at(-1))).toContain('"id"');
@@ -459,6 +462,10 @@ describe("listScaffold", () => {
 });
 
 it("uses every declared lexical keyword in its search document", async () => {
+  expect(SEARCH_KEYWORDS).toMatchObject({
+    shipment: expect.arrayContaining(["orderId"]),
+    plant: expect.arrayContaining(["latinName"]),
+  });
   const lookup = await loadKernelScaffoldLookup();
   for (const [key, columns] of Object.entries(SEARCH_KEYWORDS)) {
     const port = lookup(entitySchema.parse(key))?.search;

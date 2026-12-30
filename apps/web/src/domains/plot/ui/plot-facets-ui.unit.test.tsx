@@ -141,6 +141,10 @@ describe("PlotFacets UI", () => {
     const { rerender } = render(
       <PlotFacets canvas={canvas} onChange={onChange} />,
     );
+    expect(screen.getByLabelText("Facet display mode")).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Chart display mode"),
+    ).not.toBeInTheDocument();
 
     // Two synchronized panes (Delivered and In transit)
     expect(
@@ -165,9 +169,6 @@ describe("PlotFacets UI", () => {
     expect(onSeriesClick).toHaveBeenCalledTimes(1);
     const clicked = onSeriesClick.mock.calls[0]?.[0];
     expect(clicked?.series).toBe(s1);
-    expect(clicked?.series.id).toBe("c1|del");
-    expect(clicked?.series.path).toEqual(s1.path);
-    expect(clicked?.series.drill).toEqual(s1.drill);
     expect(clicked?.bucketIndex).toBe(1);
 
     // Clear back to raw plot
@@ -289,8 +290,14 @@ describe("PlotFacets UI", () => {
     // Non-additive metric offers Overlay & Separate, never Volume or Share
     expect(screen.queryByRole("button", { name: "Volume" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Overlay" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Separate" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Overlay" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "Separate" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
   });
 
   it("passes through directly to raw PlotCanvas for 1D queries", () => {

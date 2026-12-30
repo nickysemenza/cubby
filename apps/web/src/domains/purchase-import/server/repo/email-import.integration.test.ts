@@ -193,7 +193,7 @@ describe("selected Email import", () => {
     const spent = {
       primaryCharged: 2,
       escalationCharged: 1,
-      hasPendingCommit: true,
+      hasPendingCommit: false,
     };
     expect(await budget()).toMatchObject(spent);
     await fail(first);

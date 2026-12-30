@@ -104,12 +104,9 @@ describe("mergesProductsDirectly", () => {
 
   it("leaves a research card's Review merge to the merge dialog", () => {
     expect(
-      mergesProductsDirectly(
-        { ...productPair, clusterKey: "researchDuplicate" },
-        {
-          researchMerge: { entity: "product", records: [] },
-        },
-      ),
+      mergesProductsDirectly(productPair, {
+        researchMerge: { entity: "product", records: [] },
+      }),
     ).toBe(false);
     expect(
       mergesProductsDirectly(
@@ -139,15 +136,18 @@ describe("resolveClusterAction", () => {
 
   it("allows only uniform keep-distinct or dismiss on duplicate cards", () => {
     const distinct = action("distinct:all", "keep_distinct");
+    const dismiss = action("dismiss", "dismiss");
     const row = {
       kind: "duplicate_or_conflict" as const,
       actions: [
         action(`same:${FT1}`, "merge_same"),
         action("upload_evidence", "upload_evidence"),
         distinct,
+        dismiss,
       ],
     };
     expect(resolveClusterAction("distinct:all", row)).toBe(distinct);
+    expect(resolveClusterAction("dismiss", row)).toBe(dismiss);
     expect(resolveClusterAction("distinct:x", row)).toBeNull();
     expect(resolveClusterAction(`same:${FT1}`, row)).toBeNull();
     expect(resolveClusterAction("upload_evidence", row)).toBeNull();

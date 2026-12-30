@@ -30,7 +30,7 @@ export function useLocalStorage<Schema extends z.ZodType>(
   const subscribe = useCallback(
     (callback: () => void) => {
       const handleStorageChange = (e: StorageEvent) => {
-        if (e.key === key) {
+        if (e.key === key || e.key === null) {
           callback();
         }
       };
@@ -45,10 +45,17 @@ export function useLocalStorage<Schema extends z.ZodType>(
     try {
       const item = window.localStorage.getItem(key);
       if (item !== cache.current.raw) {
-        cache.current.raw = item;
-        const parsed =
-          item === null ? null : schema.safeParse(JSON.parse(item));
-        cache.current.parsed = parsed?.success ? parsed.data : initialValue;
+        let value = initialValue;
+        if (item !== null) {
+          try {
+            const parsed = schema.safeParse(JSON.parse(item));
+            if (parsed.success) value = parsed.data;
+          } catch (error) {
+            // SILENT: corrupt localStorage JSON falls back to initialValue so the UI stays usable.
+            console.error(`Error parsing localStorage key "${key}":`, error);
+          }
+        }
+        cache.current = { raw: item, parsed: value };
       }
       return cache.current.parsed;
     } catch (error) {
@@ -83,9 +90,7 @@ export function useLocalStorage<Schema extends z.ZodType>(
           }),
         );
       } catch (error) {
-        // SILENT: private-mode/quota-exceeded localStorage throws on write; the
-        // updated value stays in the in-memory `cache` for this session only
-        // (already logged below via console.error).
+        // SILENT: a failed storage write (quota/privacy mode) leaves the previous value in place.
         console.error(`Error setting localStorage key "${key}":`, error);
       }
     },

@@ -109,7 +109,7 @@ struct LiveActivityTests {
             let state = DeliveryActivityAttributes.ContentState(
                 summary, thumbnailKeys: synced.keys, now: .now)
             #expect(state.items.map(\.title) == ["Synthetic Item 1", "Synthetic Item 2", "Synthetic Item 3"])
-            #expect(state.items.map(\.hasThumbnail) == [true, true, true])
+            #expect(state.items.allSatisfy { $0.thumbnailKey != nil })
             #expect(state.items.map { $0.isLogoThumbnail == true } == [false, true, false])
             #expect(state.items[0].subtitle == "Synthetic Vendor 1 · Carrier")
             #expect(state.items[0].statusText == "Out for delivery")
@@ -146,7 +146,6 @@ struct LiveActivityTests {
             #expect(updatedState != state)
             #expect(updatedState.items[0].thumbnailKey != state.items[0].thumbnailKey)
             #expect(updatedState.items[1].thumbnailKey == nil)
-            #expect(updatedState.items[1].hasThumbnail == false)
             #expect(updatedState.items[1].isLogoThumbnail == false)
             #expect(updatedState.items[1].subtitle == "Synthetic Vendor 2 · Carrier")
             #expect(updatedState.items[1].statusText == "Out for delivery")

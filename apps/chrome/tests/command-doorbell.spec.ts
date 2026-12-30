@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
 
 import {
-  DOORBELL_FALLBACK_POLL_MS,
   lastCommandPollKey,
   shouldPollCommandsOnTasksAlarm,
 } from "../src/background-tasks.ts";
@@ -14,6 +13,8 @@ import {
   type Harness,
 } from "./harness.ts";
 import type { MockCubby } from "./mock-cubby.ts";
+
+const FALLBACK_POLL_MS = 15 * 60_000;
 
 const ORDER_ONE = "https://shop.example/orders/501234";
 const ORDER_TWO = "https://shop.example/orders/501235";
@@ -50,9 +51,16 @@ async function waitForIdleRunner(harness: Harness) {
   );
 }
 
+async function drainInitialPollAndDisableAlarm(harness: Harness) {
+  await expect
+    .poll(() => harness.mock.callsTo("commands/next").length)
+    .toBeGreaterThanOrEqual(1);
+  await waitForIdleRunner(harness);
+  await disableTasksAlarm(harness);
+}
+
 async function installDoorbellHooks(harness: Harness) {
   type WorkerHooks = typeof globalThis & {
-    __doorbellPingTimers: Map<number, () => void>;
     __doorbellDelays: number[];
     __doorbellSockets: WebSocket[];
     __flushDoorbellPing: () => number;
@@ -65,7 +73,6 @@ async function installDoorbellHooks(harness: Harness) {
     const pingTimers = new Map<number, () => void>();
     const delays: number[] = [];
     let nextId = -1;
-    scope.__doorbellPingTimers = pingTimers;
     scope.__doorbellDelays = delays;
     globalThis.setTimeout = ((
       handler: TimerHandler,
@@ -241,11 +248,7 @@ test("sends 22s plain ping/pong, reconnects immediately on 1008 with since revis
     const options = await connect(harness);
     await expect.poll(() => mock.doorbell.connections.length).toBe(1);
     await expect.poll(() => hooks.countPing()).toBe(1);
-    await expect
-      .poll(() => mock.callsTo("commands/next").length)
-      .toBeGreaterThanOrEqual(1);
-    await waitForIdleRunner(harness);
-    await disableTasksAlarm(harness);
+    await drainInitialPollAndDisableAlarm(harness);
     await options.close();
 
     const firstConn = mock.doorbell.connections[0]!;
@@ -330,11 +333,7 @@ test("guards stale socket callbacks and cleans up promptly on pause, grant switc
     const hooks = await installDoorbellHooks(harness);
     const options = await connect(harness);
     await expect.poll(() => mock.doorbell.connections.length).toBe(1);
-    await expect
-      .poll(() => mock.callsTo("commands/next").length)
-      .toBeGreaterThanOrEqual(1);
-    await waitForIdleRunner(harness);
-    await disableTasksAlarm(harness);
+    await drainInitialPollAndDisableAlarm(harness);
 
     // Pause closes the socket promptly and ignores late ring/close events on it.
     const conn1 = mock.doorbell.connections[0]!;
@@ -422,11 +421,7 @@ test("closes the doorbell while activating a staged update and reconnects if act
     });
     const options = await connect(harness);
     await expect.poll(() => mock.doorbell.connections.length).toBe(1);
-    await expect
-      .poll(() => mock.callsTo("commands/next").length)
-      .toBeGreaterThanOrEqual(1);
-    await waitForIdleRunner(harness);
-    await disableTasksAlarm(harness);
+    await drainInitialPollAndDisableAlarm(harness);
 
     type UpdaterStub = typeof globalThis & {
       __activateStarted?: boolean;
@@ -592,7 +587,7 @@ test("shouldPollCommandsOnTasksAlarm gates idle polls on doorbell health and 15-
   expect(
     shouldPollCommandsOnTasksAlarm({
       doorbellHealthy: true,
-      lastCommandPollAt: now - (DOORBELL_FALLBACK_POLL_MS - 1),
+      lastCommandPollAt: now - (FALLBACK_POLL_MS - 1),
       nowMs: now,
     }),
   ).toBe(false);
@@ -600,7 +595,7 @@ test("shouldPollCommandsOnTasksAlarm gates idle polls on doorbell health and 15-
   expect(
     shouldPollCommandsOnTasksAlarm({
       doorbellHealthy: true,
-      lastCommandPollAt: now - DOORBELL_FALLBACK_POLL_MS,
+      lastCommandPollAt: now - FALLBACK_POLL_MS,
       nowMs: now,
     }),
   ).toBe(true);
@@ -658,7 +653,7 @@ for (const state of [
 
       const pollKey = lastCommandPollKey(mock.config.grant.id);
       const trackingKey = `lastTracking:${mock.config.grant.id}`;
-      const seeded = Date.now() - DOORBELL_FALLBACK_POLL_MS - 1000;
+      const seeded = Date.now() - FALLBACK_POLL_MS - 1000;
       await harness.worker.evaluate(
         async ({ pollKey, trackingKey, seeded, enabled }) => {
           await chrome.storage.local.set({
@@ -748,7 +743,7 @@ test("a config response after the deadline still leaves discovery due", async ()
           "trackingChoice:https://carrier.example": "on",
         });
       },
-      { grantId, pollKey, trackingAt: deadline - DOORBELL_FALLBACK_POLL_MS },
+      { grantId, pollKey, trackingAt: deadline - FALLBACK_POLL_MS },
     );
 
     const evidencePolls: unknown[] = [];
@@ -769,7 +764,7 @@ test("a config response after the deadline still leaves discovery due", async ()
       async (key) => (await chrome.storage.local.get(key))[key],
       pollKey,
     );
-    expect(earlyPoll).toBe(deadline - DOORBELL_FALLBACK_POLL_MS);
+    expect(earlyPoll).toBe(deadline - FALLBACK_POLL_MS);
 
     // Chrome schedules alarms against the real clock even while the worker's
     // discovery logic sees the simulated time.
@@ -840,7 +835,7 @@ test("skips idle cubby-tasks commands/next while doorbell is healthy, polls imme
           "trackingChoice:https://carrier.example": "on",
         });
       },
-      { key: pollKey, staleAt: Date.now() - DOORBELL_FALLBACK_POLL_MS - 1_000 },
+      { key: pollKey, staleAt: Date.now() - FALLBACK_POLL_MS - 1_000 },
     );
     queueReadCommand(mock, ORDER_ONE);
     await fireAlarm(harness, "cubby-tasks");
@@ -872,10 +867,25 @@ test("skips idle cubby-tasks commands/next while doorbell is healthy, polls imme
     await quiet(700);
     expect(evidenceClaims).toBe(fullPolls);
 
-    // 3. Disconnected doorbell: cubby-tasks polls commands/next immediately without waiting 15m.
+    // 3. Disconnected doorbell: cubby-tasks polls commands/next immediately without waiting 15m,
+    // sending a normal evidence-carrying poll (unlike the 2.5s continuation poll).
     mock.doorbell.setRejectStatus(400);
     mock.doorbell.connections[0]!.destroy();
     await expect.poll(() => mock.doorbell.connections.length).toBe(0);
+    // Observe the alarm independently of the read. A commands-only continuation
+    // can consume the read while the alarm is still waiting for the runner.
+    await waitForIdleRunner(harness);
+    const pollsBeforeDisconnect = mock.callsTo("commands/next").length;
+    await fireAlarm(harness, "cubby-tasks");
+    await expect
+      .poll(() =>
+        mock
+          .callsTo("commands/next")
+          .slice(pollsBeforeDisconnect)
+          .some((call) => "evidence" in ((call.body as object) ?? {})),
+      )
+      .toBe(true);
+    await waitForIdleRunner(harness);
     queueReadCommand(mock, ORDER_TWO);
     await fireAlarm(harness, "cubby-tasks");
     await expect.poll(() => mock.results.length).toBe(2);
@@ -913,7 +923,7 @@ test("a pending-only drain with carriers disabled leaves discovery due", async (
     const pollKey = lastCommandPollKey(grantId);
     const trackingKey = `lastTracking:${grantId}`;
     const choiceKey = `trackingChoice:${carrier}`;
-    const seeded = Date.now() - DOORBELL_FALLBACK_POLL_MS - 1000;
+    const seeded = Date.now() - FALLBACK_POLL_MS - 1000;
     await harness.worker.evaluate(
       ({ pollKey, trackingKey, choiceKey, seeded }) =>
         chrome.storage.local.set({

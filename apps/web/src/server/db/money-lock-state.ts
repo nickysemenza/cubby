@@ -122,12 +122,11 @@ const mergeMoneyLockHolds = (
  */
 export function activeMoneyLockOwner(client: object): object {
   if (!isNativeTransaction(client)) return client;
-  const seen = new Set<object>();
   let owner: object = transactionFrames.get(client) ?? client;
-  while (activeSavepointChildren.has(owner)) {
-    if (seen.has(owner)) break;
-    seen.add(owner);
-    owner = activeSavepointChildren.get(owner)!;
+  let next = activeSavepointChildren.get(owner);
+  while (next) {
+    owner = next;
+    next = activeSavepointChildren.get(owner);
   }
   return owner;
 }
@@ -183,7 +182,6 @@ export function instrumentTransactionForMoneyLock(client: object): void {
       );
     }
     const frame: SavepointFrame = { __moneyLockFrame: true };
-    const previousActive = activeSavepointChildren.get(parentOwner);
     activeSavepointChildren.set(parentOwner, frame);
     moneyLockParents.set(frame, parentOwner);
     let succeeded = false;
@@ -198,9 +196,7 @@ export function instrumentTransactionForMoneyLock(client: object): void {
       return result;
     } finally {
       frame.tx = undefined;
-      if (previousActive)
-        activeSavepointChildren.set(parentOwner, previousActive);
-      else activeSavepointChildren.delete(parentOwner);
+      activeSavepointChildren.delete(parentOwner);
       moneyLockParents.delete(frame);
       if (succeeded) {
         promoteMoneyLockHold(frame, parentOwner);

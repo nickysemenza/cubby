@@ -137,41 +137,21 @@ describe("resolveRecordPage refuses", () => {
       () => syntheticPage([facts("about", ["colour"])]),
       /names field colour, which is not a readable field/u,
     ],
-    [
-      "a generic section's id",
-      () => syntheticPage([facts("details", ["notes"])]),
+    ...(
+      [
+        ["a generic section's id", "details"],
+        ["reserved navigation, machinery and alias section ids", "overview"],
+        ["all as a section id", "all"],
+        ["machinery section id provenance", "provenance"],
+        ["machinery section id operator", "operator"],
+        ["retained alias images", "images"],
+        ["retained alias relations", "relations"],
+      ] as const
+    ).map(([label, id]): [string, () => unknown, RegExp] => [
+      label,
+      () => syntheticPage([facts(id, ["notes"])]),
       /reserved section id/u,
-    ],
-    [
-      "reserved navigation, machinery and alias section ids",
-      () => syntheticPage([facts("overview", ["notes"])]),
-      /reserved section id/u,
-    ],
-    [
-      "all as a section id",
-      () => syntheticPage([facts("all", ["notes"])]),
-      /reserved section id/u,
-    ],
-    [
-      "machinery section id provenance",
-      () => syntheticPage([facts("provenance", ["notes"])]),
-      /reserved section id/u,
-    ],
-    [
-      "machinery section id operator",
-      () => syntheticPage([facts("operator", ["notes"])]),
-      /reserved section id/u,
-    ],
-    [
-      "retained alias images",
-      () => syntheticPage([facts("images", ["notes"])]),
-      /reserved section id/u,
-    ],
-    [
-      "retained alias relations",
-      () => syntheticPage([facts("relations", ["notes"])]),
-      /reserved section id/u,
-    ],
+    ]),
     [
       "a figure jumping to itself",
       () =>
@@ -551,19 +531,23 @@ describe("resolveRecordPage", () => {
     ]);
   });
 
+  const directRelationSections = [
+    "seller",
+    "parent",
+    "brand",
+    "children",
+    "products",
+  ].map((relation) => ({
+    kind: "custom" as const,
+    id: relation,
+    title: relation,
+    draws: [`relation:${relation}` as const],
+  }));
+
   it("keeps Connected for links no single relation reaches", () => {
     // Every direct relation has a table, so only a view through them is left.
-    const relations = ["seller", "parent", "brand", "children", "products"];
     const shown = (indirectViews: string[]) =>
-      syntheticPage(
-        relations.map((relation) => ({
-          kind: "custom" as const,
-          id: relation,
-          title: relation,
-          draws: [`relation:${relation}` as const],
-        })),
-        { indirectViews },
-      );
+      syntheticPage(directRelationSections, { indirectViews });
     expect(shown([]).sections.map(({ id }) => id)).not.toContain("connected");
     const kept = shown(["vendors"]);
     const connected = kept.sections.find(({ id }) => id === "connected");
@@ -592,15 +576,9 @@ describe("resolveRecordPage", () => {
   });
 
   it("keeps an indirect view in Connected on surfaces without a dedicated owner", () => {
-    const relations = ["seller", "parent", "brand", "children", "products"];
     const page = syntheticPage(
       [
-        ...relations.map((relation) => ({
-          kind: "custom" as const,
-          id: relation,
-          title: relation,
-          draws: [`relation:${relation}` as const],
-        })),
+        ...directRelationSections,
         {
           kind: "custom" as const,
           id: "page-vendors",

@@ -62,9 +62,9 @@ async function openUrlInChrome(url: string) {
 
 function reportChromeFailure(
   res: { error: string; needsHuman?: boolean },
-  openUrl: string | null,
+  openUrl: string,
 ) {
-  if (res.needsHuman && openUrl) {
+  if (res.needsHuman) {
     toast.warning(res.error, {
       action: {
         label: "Open in Chrome",
@@ -115,7 +115,15 @@ function StartInvestigationButton({
             ? "Started public product research."
             : "Started Chrome product enrichment.",
       );
-      void navigate({ to: runHref(data.runId) });
+      try {
+        await navigate({ to: runHref(data.runId) });
+      } catch (navError) {
+        toast.error(
+          navError instanceof Error
+            ? navError.message
+            : "Could not open the investigation run.",
+        );
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : errorMessage);
     } finally {

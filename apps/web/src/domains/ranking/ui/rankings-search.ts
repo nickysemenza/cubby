@@ -6,10 +6,7 @@ import {
 import { rankingScopeSchema } from "@cubby/schemas/ranking";
 import { z } from "zod";
 
-/**
- * `/rankings` URL state. No token is a JSON literal, so TanStack's parseSearch
- * leaves each one a string and bare enums are safe.
- */
+/** `/rankings` URL state. */
 export const rankingsSearchSchema = z.object({
   scope: rankingScopeSchema.optional().catch(undefined),
   view: z.enum(["member", "consensus"]).optional().catch(undefined),

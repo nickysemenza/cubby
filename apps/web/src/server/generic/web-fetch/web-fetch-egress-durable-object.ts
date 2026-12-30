@@ -53,8 +53,6 @@ const PREVIEW_CHARS = 16_384;
 const DEFAULT_LIST_LIMIT = 50;
 const TOP_HOSTS = 12;
 
-const utcDay = webFetchBudgetDay;
-
 const parsedJson = <T>(
   schema: ParseableSchema<T>,
   raw: string | null,
@@ -136,7 +134,7 @@ export class WebFetchEgressDurableObject
   }
 
   private budgetRow(now: number): WebFetchBudget {
-    const day = utcDay(now);
+    const day = webFetchBudgetDay(now);
     const row = this.db
       .select()
       .from(webFetchDailyBudget)
@@ -163,7 +161,7 @@ export class WebFetchEgressDurableObject
     );
     this.db
       .delete(webFetchDailyBudget)
-      .where(lt(webFetchDailyBudget.day, utcDay(now - RETENTION_MS)))
+      .where(lt(webFetchDailyBudget.day, webFetchBudgetDay(now - RETENTION_MS)))
       .run();
     this.db
       .delete(webFetchHostCooldowns)
@@ -209,7 +207,7 @@ export class WebFetchEgressDurableObject
         this.db
           .insert(webFetchDailyBudget)
           .values({
-            day: utcDay(now),
+            day: webFetchBudgetDay(now),
             calls: 0,
             browserMs: input.browserMsUsed,
           })
@@ -298,7 +296,7 @@ export class WebFetchEgressDurableObject
     return this.db
       .select()
       .from(webFetchAttempts)
-      .where(where.length ? and(...where) : undefined)
+      .where(and(...where))
       .orderBy(desc(webFetchAttempts.createdAt), desc(webFetchAttempts.id))
       .limit(Math.min(filter.limit ?? DEFAULT_LIST_LIMIT, 200))
       .all()
@@ -354,7 +352,7 @@ export class WebFetchEgressDurableObject
       }
     >();
     for (const row of rows) {
-      const day = utcDay(row.createdAt);
+      const day = webFetchBudgetDay(row.createdAt);
       let bucket = buckets.get(day);
       if (!bucket) {
         bucket = { durations: [], outcomes: new Map(), rateLimitedCount: 0 };
@@ -399,17 +397,18 @@ export class WebFetchEgressDurableObject
         .orderBy(desc(count()), column);
       return limit ? query.limit(limit).all() : query.all();
     };
-    const [total] = this.db
+    const total = this.db
       .select({ count: count() })
       .from(webFetchAttempts)
-      .all();
+      .get();
+    if (!total) throw new Error("Expected web fetch attempt count row");
     const budget = this.budgetRow(now);
     const dailyBudget = this.db
       .select()
       .from(webFetchDailyBudget)
       .where(
         and(
-          gte(webFetchDailyBudget.day, utcDay(now - RETENTION_MS)),
+          gte(webFetchDailyBudget.day, webFetchBudgetDay(now - RETENTION_MS)),
           lt(webFetchDailyBudget.day, budget.day),
         ),
       )
@@ -432,7 +431,7 @@ export class WebFetchEgressDurableObject
         .where(gt(webFetchHostCooldowns.untilMs, now))
         .orderBy(desc(webFetchHostCooldowns.untilMs))
         .all(),
-      total: total?.count ?? 0,
+      total: total.count,
       byOutcome: grouped(webFetchAttempts.outcome),
       byCaller: grouped(webFetchAttempts.caller),
       byHost: grouped(webFetchAttempts.host, TOP_HOSTS),

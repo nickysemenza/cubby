@@ -1,7 +1,6 @@
 import type { Entity, EntityRef } from "@cubby/schemas/entity";
 import type {
   EntityGraphBranch,
-  EntityGraphEdge,
   EntityGraphNode,
 } from "@cubby/schemas/entity-graph";
 import type { ReactNode } from "react";
@@ -48,8 +47,6 @@ export interface GraphNodeViewModel {
 
 export interface GraphBranchNodeViewModel {
   key: string;
-  ownerKey: string;
-  owner: EntityGraphNode;
   branch: EntityGraphBranch;
   visibleCount: number;
   isBusy: boolean;
@@ -58,7 +55,6 @@ export interface GraphBranchNodeViewModel {
 export interface GraphGroupNodeViewModel {
   id: string;
   label: string;
-  subtitle?: string;
   entityKind?: Entity;
   memberCount: number;
   spendTotal?: number;
@@ -66,10 +62,7 @@ export interface GraphGroupNodeViewModel {
 }
 
 export interface GraphEdgeViewModel {
-  id: string;
-  edge: EntityGraphEdge;
-  source: string;
-  target: string;
+  label: string;
   /** Parallel edge curve offset index (0 = center, -1/1, -2/2, etc.). */
   parallelIndex: number;
   parallelCount: number;
@@ -77,8 +70,6 @@ export interface GraphEdgeViewModel {
   pathStep?: number;
   /** Direct FK / physical edge vs derived/inferred witness. */
   isDerived: boolean;
-  /** Cycle or warning state (used by dependency graphs and health lens). */
-  isWarning?: boolean;
   isStem?: boolean;
 }
 
@@ -92,7 +83,6 @@ export interface GraphSubgraphRollup {
 }
 
 export interface GraphCanvasActions {
-  onSelectNode: (key: string, center?: boolean) => void;
   onSelectEdge: (edgeId: string | undefined) => void;
   onHoverNode: (key: string | undefined) => void;
   onHoverEdge: (edgeId: string | undefined) => void;

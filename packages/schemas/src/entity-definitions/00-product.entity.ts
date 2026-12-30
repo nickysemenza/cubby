@@ -60,6 +60,7 @@ import {
   productPricingOut,
   productPricingEvidence,
   productCost,
+  productExpectedQuantitySign,
   productQuantityVarianceState,
 } from "@cubby/schemas/product-fields";
 import { unitMappingInput } from "@cubby/schemas/unitmapping";
@@ -77,7 +78,7 @@ const KIT_COMPONENT_LINK = {
   source: "fromEntityId",
   dependent: "toEntityId",
   where: { kind: "productComponent" },
-};
+} as const;
 import { productKindSchema, productPackageFormSchema } from "../product-fields";
 import { labelField, displayItemsField } from "./label-field";
 import { selectControlOptions } from "./select-control-options";
@@ -90,6 +91,69 @@ const clearableText = optionalVal(
     .nullable()
     .overwrite((value) => (value?.trim() ? value : null)),
 );
+const kitComponentHop = {
+  table: KIT_COMPONENT_LINK.table,
+  from: KIT_COMPONENT_LINK.source,
+  to: KIT_COMPONENT_LINK.dependent,
+  where: KIT_COMPONENT_LINK.where,
+};
+const conversionCoverageExpenseColumns = [
+  "costMinor",
+  "productQuantity",
+  "lineKind",
+  "future",
+  "date",
+  "deletedAt",
+];
+
+const acquisitionOrigin = z.enum([
+  "unknown",
+  "purchased",
+  "gift",
+  "previously_owned",
+]);
+const acquisitionOriginOptions = [
+  {
+    value: "unknown",
+    label: "Unclassified",
+    color: "neutral-status",
+    glyph: "unknown",
+  },
+  {
+    value: "purchased",
+    label: "Purchased",
+    color: "domain-finance",
+  },
+  {
+    value: "gift",
+    label: "Gift",
+    color: "domain-plan",
+  },
+  {
+    value: "previously_owned",
+    label: "Previously owned",
+    color: "domain-house",
+  },
+] as const satisfies readonly {
+  value: z.infer<typeof acquisitionOrigin>;
+  label: string;
+  color: string;
+  glyph?: string;
+}[];
+
+const COMPATIBILITY_TAG_DESCRIPTION =
+  "Compatibility or ecosystem tokens only — battery platform, mount, thread, size standard. Never the manufacturer, a classification word, or a path node; those belong in manufacturer/categoryId. Leave empty when nothing fits.";
+
+const apparelOptions = <const Value extends string>(values: readonly Value[]) =>
+  values.map((value) => ({
+    value,
+    label: value,
+    role: "category" as const,
+    color: "domain-house" as const,
+    glyph: "shapes" as const,
+  }));
+const colorFamilyOptions = apparelOptions(productColorFamily.options);
+
 const captureFields = [
   "name",
   "aliases",
@@ -141,14 +205,14 @@ const { definition, readSchemas } = defineEntityModel(
           role: "reference",
           label: "cookbooks",
           description:
-            "A Cookbook whose physical copy this Product is — the book on the shelf behind the imported EPUB. Deleting the Product leaves the cookbook and its recipes intact; only the shelf link goes.",
+            "A cookbook linked to this physical copy of the imported book.",
         },
         order: 0,
         onDelete: {
           code: "block-live-cookbook-copy",
           effect: "block",
           description:
-            "A product that is a cookbook's physical copy can't be deleted — unlink the cookbook first. Blocking rather than clearing the link because the policy vocabulary has no set-null effect, and a soft-delete here would take the cookbook and every recipe it imported with it.",
+            "Unlink the cookbook before deleting its physical copy. This preserves the cookbook and its imported recipes.",
           reason: "PRODUCT_HAS_COOKBOOKS",
           label: "cookbooks",
           handler: {
@@ -916,29 +980,7 @@ const { definition, readSchemas } = defineEntityModel(
           kind: "enum",
           control: {
             kind: "select",
-            options: [
-              {
-                value: "unknown",
-                label: "Unclassified",
-                color: "neutral-status",
-                glyph: "unknown",
-              },
-              {
-                value: "purchased",
-                label: "Purchased",
-                color: "domain-finance",
-              },
-              {
-                value: "gift",
-                label: "Gift",
-                color: "domain-plan",
-              },
-              {
-                value: "previously_owned",
-                label: "Previously owned",
-                color: "domain-house",
-              },
-            ],
+            options: [...acquisitionOriginOptions],
           },
           display: {
             columnGroup: "Purchasing",
@@ -952,15 +994,9 @@ const { definition, readSchemas } = defineEntityModel(
             optionGlyph: "item",
           },
           validation: {
-            read: z
-              .enum(["unknown", "purchased", "gift", "previously_owned"])
-              .default("unknown"),
-            create: z
-              .enum(["unknown", "purchased", "gift", "previously_owned"])
-              .default("unknown"),
-            update: z
-              .enum(["unknown", "purchased", "gift", "previously_owned"])
-              .optional(),
+            read: acquisitionOrigin.default("unknown"),
+            create: acquisitionOrigin.default("unknown"),
+            update: acquisitionOrigin.optional(),
           },
         },
         {
@@ -1031,8 +1067,7 @@ const { definition, readSchemas } = defineEntityModel(
           },
           kind: "text-array",
           collection: { key: "value" },
-          description:
-            "Compatibility or ecosystem tokens only — battery platform, mount, thread, size standard. Never the manufacturer, a classification word, or a path node; those belong in manufacturer/categoryId. Leave empty when nothing fits.",
+          description: COMPATIBILITY_TAG_DESCRIPTION,
           control: {
             kind: "specialized",
             renderer: "product-tags",
@@ -1060,15 +1095,11 @@ Rules:
             create: z
               .array(z.string())
               .default([])
-              .describe(
-                "Compatibility or ecosystem tokens only — battery platform, mount, thread, size standard. Never the manufacturer, a classification word, or a path node; those belong in manufacturer/categoryId. Leave empty when nothing fits.",
-              ),
+              .describe(COMPATIBILITY_TAG_DESCRIPTION),
             update: z
               .union([z.array(z.string()), valueCollectionPatch])
               .optional()
-              .describe(
-                "Compatibility or ecosystem tokens only — battery platform, mount, thread, size standard. Never the manufacturer, a classification word, or a path node; those belong in manufacturer/categoryId. Leave empty when nothing fits.",
-              ),
+              .describe(COMPATIBILITY_TAG_DESCRIPTION),
           },
         },
         {
@@ -1240,13 +1271,7 @@ Rules:
           nullable: true,
           control: {
             kind: "select",
-            options: productColorFamily.options.map((value) => ({
-              value,
-              label: value,
-              role: "category" as const,
-              color: "domain-house" as const,
-              glyph: "shapes" as const,
-            })),
+            options: colorFamilyOptions,
             suggest: {
               // A Product's own color, which overrides its brand's: Cubby
               // never sets it. Listed so that a person's choice, None
@@ -1267,13 +1292,7 @@ Rules:
           nullable: true,
           control: {
             kind: "select",
-            options: productColorFamily.options.map((value) => ({
-              value,
-              label: value,
-              role: "category" as const,
-              color: "domain-house" as const,
-              glyph: "shapes" as const,
-            })),
+            options: colorFamilyOptions,
             suggest: {
               basis: ["categoryId", "colorFamily"],
               apply: "offer",
@@ -1290,13 +1309,7 @@ Rules:
           nullable: true,
           control: {
             kind: "select",
-            options: garmentType.options.map((value) => ({
-              value,
-              label: value,
-              role: "category" as const,
-              color: "domain-house" as const,
-              glyph: "shapes" as const,
-            })),
+            options: apparelOptions(garmentType.options),
             suggest: {
               basis: ["categoryId", "name"],
               apply: "auto",
@@ -1695,12 +1708,8 @@ Rules:
           },
           kind: "json",
           nullable: true,
-          // No `display` — same as `unitMappings`, this keeps the generic
-          // detail/form renderer from touching it; a bespoke section owns the
-          // UI. Unlike `unitMappings` this has a real `readKey`/`read` schema
-          // (it's a physical Product column, not a synthesized child-table
-          // projection), so it still reaches `productTopLevelFields` (the
-          // output roster) for costing/API consumers.
+          // Label nutrition is stored on the Product and read by the API.
+          // Unit mappings are written through their related collection.
           control: { kind: "specialized", renderer: "label-nutrition" },
           validation: optionalVal(productLabelNutrition.nullable()),
         },
@@ -1752,9 +1761,6 @@ Rules:
           kind: "boolean",
           nullable: true,
           control: { kind: "checkbox" },
-          // Hidden by default via the page's `initialColumnVisibility` — this
-          // was already declared `list: true` before this migration, but the
-          // page never wired `createEntityDisplayColumns` up to render it.
           display: { columnGroup: "Food", detail: false, listHidden: true },
           validation: optionalVal(z.boolean().nullable()),
         },
@@ -2433,8 +2439,6 @@ Rules:
           key: "purchaseDate",
           kind: "date",
           nullable: true,
-          // Default label would be "Purchase Date"; the list column has
-          // always headed this "Purchase date".
           display: {
             columnGroup: "Purchasing",
             columnLabel: "Purchased",
@@ -2629,14 +2633,7 @@ Rules:
               table: "Product",
               match: { id: "id" },
               columns: ["price", "categoryId", "deletedAt"],
-              path: [
-                {
-                  table: "EntityLink",
-                  from: "fromEntityId",
-                  to: "toEntityId",
-                  where: { kind: "productComponent" },
-                },
-              ],
+              path: [kitComponentHop],
             },
 
             {
@@ -2657,14 +2654,7 @@ Rules:
             {
               table: "Expense",
               match: { productId: "id" },
-              columns: [
-                "costMinor",
-                "productQuantity",
-                "lineKind",
-                "future",
-                "date",
-                "deletedAt",
-              ],
+              columns: conversionCoverageExpenseColumns,
             },
             {
               table: "EntityLink",
@@ -2679,22 +2669,8 @@ Rules:
             {
               table: "Expense",
               match: { productId: "id" },
-              columns: [
-                "costMinor",
-                "productQuantity",
-                "lineKind",
-                "future",
-                "date",
-                "deletedAt",
-              ],
-              path: [
-                {
-                  table: "EntityLink",
-                  from: "fromEntityId",
-                  to: "toEntityId",
-                  where: { kind: "productComponent" },
-                },
-              ],
+              columns: conversionCoverageExpenseColumns,
+              path: [kitComponentHop],
             },
 
             { table: "Product", match: { id: "id" } },
@@ -2846,6 +2822,10 @@ Rules:
         // Live ledger SQL, so a member's own Expense or Inventory write
         // re-sorts and re-filters at once.
         ledgerExpectedQuantity: { type: "number" },
+        ledgerExpectedQuantitySign: {
+          type: "enum",
+          options: [...productExpectedQuantitySign.options],
+        },
         quantityVariance: { type: "number" },
         // Shelf against ledger, only where stock and comparable ledger history
         // both exist; no value otherwise.
@@ -3072,9 +3052,6 @@ Rules:
         // Locations that ARE an instance of this product (a bin, tote, rack).
         // Distinct from `inventoryEntry`, which is stock held AT a location.
         locations: { many: "location" },
-        // Cookbooks whose physical copy this product is. `many` only because
-        // Drizzle models the reverse of a nullable FK that way — in practice
-        // it's 0 or 1.
         cookbooks: { many: "cookbook" },
       },
     },

@@ -71,16 +71,13 @@ export function ShelfCard({
   to,
   params,
   image,
-  media,
   title,
   figure,
-  subtitle,
   facts,
   metaBadge,
   entity,
   record,
   extraCount = 0,
-  badgeSlot,
   compact = false,
   onInspect,
   onRowHover,
@@ -90,13 +87,9 @@ export function ShelfCard({
   to: string;
   params: Record<string, string>;
   image?: string;
-  /** Custom source-aware media; preferred over the single-image fallback. */
-  media?: ReactNode;
   title: string;
   /** Primary tabular figure (price, cost, amount) lifted to the leading meta slot. */
   figure?: ReactNode;
-  /** Fallback single-line subtitle when structured facts are not supplied. */
-  subtitle?: ReactNode;
   /** Up to 5 structured metadata facts (category, brand, location, person, date, note). */
   facts?: readonly {
     key: string;
@@ -109,8 +102,6 @@ export function ShelfCard({
   entity: Entity;
   record?: unknown;
   extraCount?: number;
-  /** Small overlay chip in the photo's top-left (e.g. a location-type icon). */
-  badgeSlot?: ReactNode;
   compact?: boolean;
   onInspect?: () => void;
   onRowHover?: () => void;
@@ -163,34 +154,27 @@ export function ShelfCard({
           compact ? "aspect-square" : "aspect-[16/11]",
         )}
       >
-        {media ?? (
-          <div
-            className={cn(
-              "relative h-full w-full",
-              image && (compact ? "p-1.5" : "p-3"),
-            )}
-          >
-            <Image
-              src={image ?? ""}
-              alt={title}
-              preview={false}
-              displayWidth={compact ? 140 : SHELF_CARD_DISPLAY_WIDTH}
-              className="h-full w-full rounded-[4px]"
-              fallback={
-                <ShelfIdentityFallback
-                  entity={entity}
-                  compact={compact}
-                  record={record}
-                />
-              }
-            />
-          </div>
-        )}
-        {badgeSlot != null && (
-          <div className="absolute top-2 left-2 z-10 rounded-chip bg-black/65 p-1 text-white backdrop-blur-[2px]">
-            {badgeSlot}
-          </div>
-        )}
+        <div
+          className={cn(
+            "relative h-full w-full",
+            image && (compact ? "p-1.5" : "p-3"),
+          )}
+        >
+          <Image
+            src={image ?? ""}
+            alt={title}
+            preview={false}
+            displayWidth={compact ? 140 : SHELF_CARD_DISPLAY_WIDTH}
+            className="h-full w-full rounded-[4px]"
+            fallback={
+              <ShelfIdentityFallback
+                entity={entity}
+                compact={compact}
+                record={record}
+              />
+            }
+          />
+        </div>
         <TileOverlay count={extraCount} />
       </div>
       <RecordPillHost host="strip">
@@ -239,10 +223,6 @@ export function ShelfCard({
                 {metaBadge != null && (
                   <span className="relative z-10 shrink-0">{metaBadge}</span>
                 )}
-              </div>
-            ) : subtitle != null && subtitle !== "" ? (
-              <div className="min-w-0 truncate text-xs leading-tight text-muted-foreground">
-                {subtitle}
               </div>
             ) : null}
           </div>

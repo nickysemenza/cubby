@@ -59,10 +59,10 @@ function asLocationType(hint: string | null | undefined) {
 
 function SearchHitIcon({
   item,
-  className = "size-4 shrink-0",
+  className,
 }: {
   item: SearchDestination;
-  className?: string;
+  className: string;
 }) {
   const entity = item.entityKind;
   if (item.emoji)
@@ -175,7 +175,7 @@ export function SearchMatchOrigin({ hit }: { hit: SearchHit }) {
       : hit.matchField === "imageCaption"
         ? "Photo text"
         : hit.matchKind === "semantic"
-          ? "Related"
+          ? matchKindLabel.semantic
           : null;
   return label ? (
     <span className="ms-1 rounded-sm bg-muted px-1 text-xs text-muted-foreground">

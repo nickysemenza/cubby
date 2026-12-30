@@ -336,9 +336,10 @@ function verifiedModelParcels(
   });
 }
 
-/** `ParcelDelivery` markup in the page HTML, as page parcels. */
-function markupParcels(html: string, today: string): TrackingPageParcel[] {
-  return jsonLdSignals(html).parcels.flatMap((parcel) =>
+/** `ParcelDelivery` markup in the page HTML, as page parcels plus raw JSON-LD entries. */
+function readMarkupParcels(html: string, today: string) {
+  const rawParcels = jsonLdSignals(html).parcels;
+  const parcels: TrackingPageParcel[] = rawParcels.flatMap((parcel) =>
     parcel.status || parcel.expectedArrivalUntil || parcel.expectedArrivalFrom
       ? [
           {
@@ -357,7 +358,13 @@ function markupParcels(html: string, today: string): TrackingPageParcel[] {
         ]
       : [],
   );
+  return { parcels, rawParcels };
 }
+
+type JudgedPageRead =
+  | { kind: "json_ld"; parcels: TrackingPageParcel[]; content: string }
+  | { kind: "page_text"; parcels: TrackingPageParcel[]; content: string }
+  | { kind: "unrecognized"; content: string };
 
 // Keep the gateway and both readers on whole tokens. A cut inside a
 // longer tracking number must never make a shorter number look complete.
@@ -380,52 +387,76 @@ function judgeTrackingPage(
   today: string,
   spa: boolean,
   trackingless: boolean,
-): WebFetchVerdict {
+): { verdict: WebFetchVerdict; read?: JudgedPageRead } {
   const html = document.format === "html";
   if (html && /<input[^>]+type=["']?password/iu.test(document.body))
     return {
-      accepted: false,
-      escalate: false,
-      outcome: "auth_wall",
-      reason: "shows a sign-in form",
+      verdict: {
+        accepted: false,
+        escalate: false,
+        outcome: "auth_wall",
+        reason: "shows a sign-in form",
+      },
     };
-  if (html && markupParcels(document.body, today).length)
-    return { accepted: true };
+  if (html) {
+    const markup = readMarkupParcels(document.body, today);
+    if (markup.parcels.length)
+      return {
+        verdict: { accepted: true },
+        read: {
+          kind: "json_ld",
+          parcels: markup.parcels,
+          content: JSON.stringify(markup.rawParcels),
+        },
+      };
+  }
   const head = document.markdown.slice(0, 4000);
   if (NOT_FOUND.test(head))
     return {
-      accepted: false,
-      escalate: false,
-      outcome: "not_found",
-      reason: "reports the order or tracking missing",
+      verdict: {
+        accepted: false,
+        escalate: false,
+        outcome: "not_found",
+        reason: "reports the order or tracking missing",
+      },
     };
   if (AUTH_WALL.test(head))
     return {
-      accepted: false,
-      escalate: false,
-      outcome: "auth_wall",
-      reason: "asks the reader to sign in",
+      verdict: {
+        accepted: false,
+        escalate: false,
+        outcome: "auth_wall",
+        reason: "asks the reader to sign in",
+      },
     };
-  if (
-    parseTrackingPageText(
-      trackingExcerpt(document.markdown, MAX_MARKDOWN_CHARS),
-      expectedNumbers,
-      today,
-      trackingless,
-    )
-  )
-    return { accepted: true };
+  const markdown = trackingExcerpt(document.markdown, MAX_MARKDOWN_CHARS);
+  const parsed = parseTrackingPageText(
+    markdown,
+    expectedNumbers,
+    today,
+    trackingless,
+  );
+  if (parsed)
+    return {
+      verdict: { accepted: true },
+      read: { kind: "page_text", parcels: parsed, content: markdown },
+    };
   const shell = html
     ? detectJsShellOrChallenge(document.markdown, document.body)
     : null;
-  if (shell) return { accepted: false, reason: shell };
+  if (shell) return { verdict: { accepted: false, reason: shell } };
   if (spa && document.tier === "direct_http")
     return {
-      accepted: false,
-      reason: "SPA portal served direct HTML without a tracking signal",
+      verdict: {
+        accepted: false,
+        reason: "SPA portal served direct HTML without a tracking signal",
+      },
     };
   // Readable but unrecognized: the model fallback may still read it.
-  return { accepted: true };
+  return {
+    verdict: { accepted: true },
+    read: { kind: "unrecognized", content: markdown },
+  };
 }
 
 /**
@@ -458,6 +489,7 @@ export async function readTrackingPage(
     // SILENT: the gateway's URL guard reports an unparseable URL below.
   }
   let result: WebFetchResult;
+  const judged = new WeakMap<WebFetchDocument, JudgedPageRead>();
   try {
     result = await fetchWebResource(
       {
@@ -474,20 +506,23 @@ export async function readTrackingPage(
         contentTypes: ["text/html", "application/xhtml+xml"],
         directTimeoutMs: DIRECT_TIMEOUT_MS,
         onRedirect: (target) => {
-          if (isUnsafeTrackingTarget(target.toString()))
+          if (isUnsafeTrackingTarget(target))
             throw new ExternalFetchError(
               "The tracking page redirects to an action link.",
               "blocked-url",
             );
         },
-        accept: (document) =>
-          judgeTrackingPage(
+        accept: (document) => {
+          const outcome = judgeTrackingPage(
             document,
             input.expectedNumbers,
             input.today,
             spa,
             input.trackingless,
-          ),
+          );
+          if (outcome.read) judged.set(document, outcome.read);
+          return outcome.verdict;
+        },
       },
       {
         fetchResponse: ports.fetchResponse,
@@ -531,32 +566,54 @@ export async function readTrackingPage(
       outcome: "auth_wall",
       detail: `${redacted} redirected to a sign-in or action page.`,
     };
-  if (page.format === "html") {
-    const parcels = markupParcels(page.body, input.today);
-    if (parcels.length)
-      return {
-        outcome: "read",
-        via: "json_ld",
-        parcels,
-        content: JSON.stringify(jsonLdSignals(page.body).parcels),
-        finalUrl: page.finalUrl,
-      };
-  }
-  const markdown = trackingExcerpt(page.markdown, MAX_MARKDOWN_CHARS);
-  const parsed = parseTrackingPageText(
-    markdown,
-    input.expectedNumbers,
-    input.today,
-    input.trackingless,
-  );
-  if (parsed)
+  const cached = judged.get(page);
+  if (cached?.kind === "json_ld")
+    return {
+      outcome: "read",
+      via: "json_ld",
+      parcels: cached.parcels,
+      content: cached.content,
+      finalUrl: page.finalUrl,
+    };
+  if (cached?.kind === "page_text")
     return {
       outcome: "read",
       via: "page_text",
-      parcels: parsed,
-      content: markdown,
+      parcels: cached.parcels,
+      content: cached.content,
       finalUrl: page.finalUrl,
     };
+  let markdown: string;
+  if (cached) {
+    markdown = cached.content;
+  } else {
+    if (page.format === "html") {
+      const markup = readMarkupParcels(page.body, input.today);
+      if (markup.parcels.length)
+        return {
+          outcome: "read",
+          via: "json_ld",
+          parcels: markup.parcels,
+          content: JSON.stringify(markup.rawParcels),
+          finalUrl: page.finalUrl,
+        };
+    }
+    markdown = trackingExcerpt(page.markdown, MAX_MARKDOWN_CHARS);
+    const parsed = parseTrackingPageText(
+      markdown,
+      input.expectedNumbers,
+      input.today,
+      input.trackingless,
+    );
+    if (parsed)
+      return {
+        outcome: "read",
+        via: "page_text",
+        parcels: parsed,
+        content: markdown,
+        finalUrl: page.finalUrl,
+      };
+  }
   if (!ports.usage)
     return {
       outcome: "no_match",

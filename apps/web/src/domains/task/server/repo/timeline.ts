@@ -19,7 +19,7 @@ export async function getTaskTimeline(
   const dateWindowActive = Boolean(filters.dueFrom || filters.dueTo);
 
   const datedPromise = explicitlyUndated
-    ? Promise.resolve({ data: [], count: 0 })
+    ? { data: [] }
     : listAll((pagination) =>
         taskScaffold.read(db, {
           filters: { ...filters, duePresenceFilter: "has" },
@@ -29,7 +29,7 @@ export async function getTaskTimeline(
       );
   const undatedPromise =
     filters.duePresenceFilter === "has" || dateWindowActive
-      ? Promise.resolve({ data: [], count: 0 })
+      ? { count: 0 }
       : taskScaffold.read(db, {
           filters: { ...filters, duePresenceFilter: "none" },
           sorts: [],

@@ -186,9 +186,9 @@ export interface SlopeItem {
   color?: string;
 }
 
-/** Percent change prior → current, or null when the prior is zero. */
+/** Percent change prior → current, or null for a nonzero change from zero. */
 export function slopeDeltaPct(item: Pick<SlopeItem, "prior" | "current">) {
-  if (item.prior === 0) return null;
+  if (item.prior === 0) return item.current === 0 ? 0 : null;
   return ((item.current - item.prior) / Math.abs(item.prior)) * 100;
 }
 

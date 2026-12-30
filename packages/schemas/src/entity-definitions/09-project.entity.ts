@@ -43,10 +43,32 @@ import {
   projectRollup,
   projectRollupResult,
 } from "@cubby/schemas/project-output-fields";
+
+const inheritedFieldExplanationPaths = <F extends string>(field: F) => ({
+  projections: {
+    list: field,
+    detail: field,
+    summary: field,
+  },
+  sourceDependencies: [
+    {
+      path: `fields.${field}.result.decision.provenance.source`,
+      label: "Source",
+    },
+    {
+      path: `fields.${field}.current.assignment.value`,
+      label: "Stored override",
+    },
+    {
+      path: `fields.${field}.current.controls.reset.preview.result.decision.outcome.value`,
+      label: "Inherited value",
+    },
+  ],
+});
 import {
   MAX_PROJECT_TREE_DEPTH,
   HOUSEHOLD_PROJECT_SHORTCODE,
-  projectStatusValues,
+  LIVE_PROJECT_STATUSES,
 } from "../project-fields.js";
 import { z } from "zod";
 import { TRADE_SUGGEST_RULE, tradeSchema } from "@cubby/schemas/task-fields";
@@ -263,7 +285,7 @@ const { definition, readSchemas } = defineEntityModel({
         role: "owned-child",
         label: "tasks",
         description:
-          "A task filed under this project; deleting the project takes its tasks with it.",
+          "Reassign or remove every live task before deleting its project.",
       },
       order: 1,
       onDelete: {
@@ -332,7 +354,7 @@ const { definition, readSchemas } = defineEntityModel({
         code: "soft-delete-association",
         effect: "soft-delete",
         description:
-          "Image associations are soft-deleted with the project, and each file is\n      deleted too unless something else still references it.",
+          "Image associations are soft-deleted with the project. Each file is deleted when nothing else references it.",
       },
     }),
     fkEdge({
@@ -572,7 +594,7 @@ const { definition, readSchemas } = defineEntityModel({
           filters: [
             {
               id: "status",
-              value: projectStatusValues.filter((status) => status !== "done"),
+              value: [...LIVE_PROJECT_STATUSES],
             },
           ],
         },
@@ -652,7 +674,10 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         control: { kind: "text", placeholder: "What are you working on?" },
         display: { standard: "name" },
-        validation: requiredVal(z.string().min(1)),
+        validation: {
+          ...requiredVal(z.string().trim().min(1)),
+          read: z.string().min(1),
+        },
       },
       {
         key: "status",
@@ -722,25 +747,7 @@ Rules:
           ruleId: "project.effective-locations",
           description:
             "Explicit project locations win; otherwise the nearest parent project with explicit locations supplies them.",
-          projections: {
-            list: "locations",
-            detail: "locations",
-            summary: "locations",
-          },
-          sourceDependencies: [
-            {
-              path: "fields.locations.result.decision.provenance.source",
-              label: "Source",
-            },
-            {
-              path: "fields.locations.current.assignment.value",
-              label: "Stored override",
-            },
-            {
-              path: "fields.locations.current.controls.reset.preview.result.decision.outcome.value",
-              label: "Inherited value",
-            },
-          ],
+          ...inheritedFieldExplanationPaths("locations"),
         },
         validation: {
           read: z.array(z.string()).describe("House/site names, free-form"),
@@ -779,25 +786,7 @@ Rules:
           ruleId: "project.effective-assignee",
           description:
             "An explicit default assignee or None wins; otherwise follow the parent project default.",
-          projections: {
-            list: "assigneeId",
-            detail: "assigneeId",
-            summary: "assigneeId",
-          },
-          sourceDependencies: [
-            {
-              path: "fields.assigneeId.result.decision.provenance.source",
-              label: "Source",
-            },
-            {
-              path: "fields.assigneeId.current.assignment.value",
-              label: "Stored override",
-            },
-            {
-              path: "fields.assigneeId.current.controls.reset.preview.result.decision.outcome.value",
-              label: "Inherited value",
-            },
-          ],
+          ...inheritedFieldExplanationPaths("assigneeId"),
         },
         validation: optionalVal(ledgerPartyShortcode.nullable()),
       },
@@ -831,25 +820,7 @@ Rules:
           ruleId: "project.effective-default-trade",
           description:
             "A project trade override wins; otherwise the nearest parent project with a default trade supplies it.",
-          projections: {
-            list: "defaultTrade",
-            detail: "defaultTrade",
-            summary: "defaultTrade",
-          },
-          sourceDependencies: [
-            {
-              path: "fields.defaultTrade.result.decision.provenance.source",
-              label: "Source",
-            },
-            {
-              path: "fields.defaultTrade.current.assignment.value",
-              label: "Stored override",
-            },
-            {
-              path: "fields.defaultTrade.current.controls.reset.preview.result.decision.outcome.value",
-              label: "Inherited value",
-            },
-          ],
+          ...inheritedFieldExplanationPaths("defaultTrade"),
         },
         validation: defaultVal(tradeSchema.nullable(), null),
       },
@@ -1426,16 +1397,10 @@ Rules:
           module: "@cubby/schemas/project-fields",
           export: "projectKindSchema",
         },
-        options: [
-          { value: "furniture", label: "Furniture" },
-          { value: "workshop", label: "Workshop" },
-          { value: "household", label: "Household" },
-          { value: "residence", label: "Residence" },
-          { value: "renovation", label: "Renovation" },
-          { value: "garden", label: "Garden" },
-          { value: "trip", label: "Trip" },
-          { value: "software", label: "Software" },
-        ],
+        options: selectControlOptions.projectKind.map(({ value, label }) => ({
+          value,
+          label,
+        })),
       },
       {
         columnId: "attention",
@@ -1700,7 +1665,7 @@ Rules:
         lifecycleFilters: [
           {
             field: "status",
-            oneOf: ["planning", "not_started", "in_progress"],
+            oneOf: [...LIVE_PROJECT_STATUSES],
           },
         ],
         signals: {
@@ -1814,96 +1779,6 @@ Rules:
         },
         ...attachedImageInputs([
           { table: "Product", from: "id", to: "id" },
-          {
-            table: "EntityLink",
-            from: "toEntityId",
-            to: "fromEntityId",
-            where: { kind: "projectTool" },
-          },
-          { table: "Project", from: "id", to: "id" },
-        ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [
-            { table: "Task", from: "subjectProductId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-          ],
-        },
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Product", from: "brandId", to: "id" },
-            { table: "Task", from: "subjectProductId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "id" },
-          { table: "Task", from: "subjectProductId", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-        ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [
-            { table: "Expense", from: "productId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-          ],
-        },
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Product", from: "brandId", to: "id" },
-            { table: "Expense", from: "productId", to: "projectId" },
-            { table: "Project", from: "id", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "id" },
-          { table: "Expense", from: "productId", to: "projectId" },
-          { table: "Project", from: "id", to: "id" },
-        ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [
-            {
-              table: "EntityLink",
-              from: "toEntityId",
-              to: "fromEntityId",
-              where: { kind: "projectTool" },
-            },
-            { table: "Project", from: "id", to: "id" },
-          ],
-        },
-        {
-          table: "Vendor",
-          match: { id: "id" },
-          columns: ["deletedAt", "id"],
-          path: [
-            { table: "Product", from: "brandId", to: "id" },
-            {
-              table: "EntityLink",
-              from: "toEntityId",
-              to: "fromEntityId",
-              where: { kind: "projectTool" },
-            },
-            { table: "Project", from: "id", to: "id" },
-          ],
-        },
-        ...attachedImageInputs([
-          { table: "Vendor", from: "id", to: "id" },
-          { table: "Product", from: "brandId", to: "id" },
           {
             table: "EntityLink",
             from: "toEntityId",

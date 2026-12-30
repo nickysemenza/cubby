@@ -20,28 +20,17 @@ import {
 import { isoPublicationDate } from "./assemble";
 import { buildRelease } from "./build-release";
 
-// Synthetic FDC-shaped fixtures. Real failure modes this guards:
-// - current revision chosen by fdc_id or by string-compared dates instead of the
-//   latest publication_date (food.csv mixes ISO and M/D/YYYY dates);
-// - equal publication dates not tie-broken by the highest fdc_id;
-// - barcode variants differing only in leading zeros not grouped;
-// - empty / non-digit barcodes grouped together under one null key;
-// - superseded revisions still emitted as their own lines or their nutrients
-//   leaking into another food;
-// - nutrients attached to the wrong food when food_nutrient.csv is not sorted;
-// - empty-amount nutrients, unknown nutrient ids, empty-gram portions, or
-//   portions with no fdc_id reaching the output;
-// - the USDA `market_acquistion` typo surviving into the release;
-// - quoted commas, quotes and newlines in ingredients breaking CSV parsing;
-// - short UPCs left unpadded so `barcodeDigits` rejects the line;
-// - manifest counting input rows instead of emitted foods, or omitting
-//   zero-count data types;
-// - a rebuild leaving stale shards from a larger previous build;
-// - an invalid line written silently instead of failing with its fdc_id.
-
 const quote = (value: string) => `"${value.replaceAll('"', '""')}"`;
 const csv = (header: readonly string[], rows: readonly (readonly string[])[]) =>
   [header, ...rows].map((row) => row.map(quote).join(",")).join("\n") + "\n";
+
+const FOOD_HEADER = [
+  "fdc_id",
+  "data_type",
+  "description",
+  "food_category_id",
+  "publication_date",
+] as const;
 
 const BRANDED_HEADER = [
   "fdc_id",
@@ -95,35 +84,26 @@ const FIXTURE = {
       ["2000", "Sugars, total", "G", "269", "1510.0"],
     ],
   ),
-  "food.csv": csv(
-    [
-      "fdc_id",
-      "data_type",
-      "description",
-      "food_category_id",
-      "publication_date",
-    ],
-    [
-      // Unsorted on purpose; USDA does not sort food.csv.
-      ["201", "branded_food", "SYNTH CRACKERS", "", "2023-06-15"],
-      ["100", "sr_legacy_food", "Synthetic grain, raw", "20", "2019-04-01"],
-      ["101", "market_acquistion", "Synthetic bean sample", "16", "2019-04-01"],
-      ["200", "branded_food", "SYNTH CRACKERS", "", "2021-01-01"],
-      // Newer fdc_id, older date, and a string compare would rank it latest.
-      ["202", "branded_food", "SYNTH CRACKERS", "", "6/1/2022"],
-      ["300", "branded_food", "SYNTH SODA", "", "2024-02-02"],
-      ["301", "branded_food", "SYNTH SODA", "", "2024-02-02"],
-      ["400", "branded_food", "SYNTH BAR", "", "2024-01-01"],
-      ["401", "branded_food", "SYNTH BAR", "", "2024-05-01"],
-      ["402", "branded_food", "SYNTH CHEW", "", "2024-05-01"],
-      ["403", "branded_food", "SYNTH CHEW", "", "2024-06-01"],
-      ["500", "foundation_food", "Synthetic leaf, raw", "11", "2020-01-01"],
-      ["501", "foundation_food", "Synthetic leaf, raw", "11", "2022-01-01"],
-      ["600", "survey_fndds_food", "Synthetic stew", "", "2021-10-28"],
-      ["700", "branded_food", "SYNTH MINT", "", "2022-03-03"],
-      ["800", "branded_food", "", "", "2022-03-03"],
-    ],
-  ),
+  "food.csv": csv(FOOD_HEADER, [
+    // Unsorted on purpose; USDA does not sort food.csv and mixes ISO and M/D/YYYY dates.
+    ["201", "branded_food", "SYNTH CRACKERS", "", "2023-06-15"],
+    ["100", "sr_legacy_food", "Synthetic grain, raw", "20", "2019-04-01"],
+    ["101", "market_acquistion", "Synthetic bean sample", "16", "2019-04-01"],
+    ["200", "branded_food", "SYNTH CRACKERS", "", "2021-01-01"],
+    // Newer fdc_id, older date, and a string compare would rank it latest.
+    ["202", "branded_food", "SYNTH CRACKERS", "", "6/1/2022"],
+    ["300", "branded_food", "SYNTH SODA", "", "2024-02-02"],
+    ["301", "branded_food", "SYNTH SODA", "", "2024-02-02"],
+    ["400", "branded_food", "SYNTH BAR", "", "2024-01-01"],
+    ["401", "branded_food", "SYNTH BAR", "", "2024-05-01"],
+    ["402", "branded_food", "SYNTH CHEW", "", "2024-05-01"],
+    ["403", "branded_food", "SYNTH CHEW", "", "2024-06-01"],
+    ["500", "foundation_food", "Synthetic leaf, raw", "11", "2020-01-01"],
+    ["501", "foundation_food", "Synthetic leaf, raw", "11", "2022-01-01"],
+    ["600", "survey_fndds_food", "Synthetic stew", "", "2021-10-28"],
+    ["700", "branded_food", "SYNTH MINT", "", "2022-03-03"],
+    ["800", "branded_food", "", "", "2022-03-03"],
+  ]),
   "branded_food.csv": csv(BRANDED_HEADER, [
     branded("200", "12345678905", { brand_name: "OLD NAME" }),
     branded("201", " 012345678905 ", {
@@ -433,6 +413,20 @@ describe("buildRelease", () => {
     },
   );
 
+  it("rejects a missing input file without publishing a release", async () => {
+    writeFixture(FIXTURE);
+    fs.rmSync(path.join(csvDir, "food_nutrient.csv"));
+
+    await expect(
+      buildRelease({ csvDir, outDir, release: "2026-04" }),
+    ).rejects.toMatchObject({
+      code: "ENOENT",
+      path: path.join(csvDir, "food_nutrient.csv"),
+    });
+
+    expect(fs.readdirSync(outDir)).toEqual([]);
+  });
+
   it("recovers an interrupted replacement before concurrent rebuilds stage input", async () => {
     writeFixture(FIXTURE);
     const options = { csvDir, release: "2026-04", outDir } as const;
@@ -604,19 +598,10 @@ describe("buildRelease", () => {
   it("fails with the fdc_id of a food that does not fit the shard line", async () => {
     writeFixture({
       ...FIXTURE,
-      "food.csv": csv(
-        [
-          "fdc_id",
-          "data_type",
-          "description",
-          "food_category_id",
-          "publication_date",
-        ],
-        [
-          ["100", "sr_legacy_food", "Synthetic grain, raw", "20", "2019-04-01"],
-          ["123", "mystery_food", "Synthetic unknown", "", "2019-04-01"],
-        ],
-      ),
+      "food.csv": csv(FOOD_HEADER, [
+        ["100", "sr_legacy_food", "Synthetic grain, raw", "20", "2019-04-01"],
+        ["123", "mystery_food", "Synthetic unknown", "", "2019-04-01"],
+      ]),
     });
     await expect(
       buildRelease({ csvDir, release: "2026-04", outDir }),

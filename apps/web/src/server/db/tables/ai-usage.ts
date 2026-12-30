@@ -1,6 +1,6 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import {
-  aiUsageTransportValues,
+  aiUsageTransport,
   type AiUsageTransport,
 } from "@cubby/schemas/telemetry";
 import type { AiCostEvidence } from "@cubby/schemas/values/ai/pricing";
@@ -20,6 +20,7 @@ import {
 } from "drizzle-orm/pg-core";
 
 import { entityRef, entityRefFk, pkUuid } from "~/server/db/schema-primitives";
+import { sqlEnumList } from "~/server/db/sql-enum";
 // oxlint-disable-next-line import/no-cycle -- Drizzle FK thunks between generated entity tables and hand-written tables
 import { run } from "~/server/generated/entity-table-definitions.gen";
 
@@ -31,8 +32,7 @@ export const aiUsage = pgTable(
     provider: text("provider").notNull(),
     model: text("model").notNull(),
     operation: text("operation").notNull(),
-    // Every AI call belongs to a Run, which carries the caller attribution.
-    /** The member or agent session that spent this; automatic work has none. */
+    /** Run carrying caller attribution, when the call belongs to a Run. */
     runId: uuid("runId")
       .$type<RunId>()
       .references(() => run.id, { name: "AiUsage_runId_Run_id_fk" }),
@@ -85,7 +85,7 @@ export const aiUsage = pgTable(
     index("AiUsage_createdAt_idx").on(table.createdAt),
     check(
       "AiUsage_transport_check",
-      sql`${table.transport} IN (${sql.raw(aiUsageTransportValues.map((value) => `'${value}'`).join(", "))})`,
+      sql`${table.transport} IN (${sqlEnumList(aiUsageTransport)})`,
     ),
     // Both columns are nullable (a call may have no subject entity); MATCH
     // SIMPLE skips the FK check whenever either is null (ADR 0006).
@@ -169,7 +169,7 @@ export const aiUsageDailyRollup = pgTable(
     }),
     check(
       "AiUsageDailyRollup_transport_check",
-      sql`${table.transport} IN (${sql.raw(aiUsageTransportValues.map((value) => `'${value}'`).join(", "))})`,
+      sql`${table.transport} IN (${sqlEnumList(aiUsageTransport)})`,
     ),
   ],
 );

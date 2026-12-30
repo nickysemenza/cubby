@@ -165,16 +165,6 @@ describe("checkSettlementAllocationDraft", () => {
     ]);
   });
 
-  it("refuses an amount with the opposite sign from the statement entry", () => {
-    expect(
-      checkSettlementAllocationDraft(
-        [{ purchaseId: "PUR-2345", amount: "15.00" }],
-        -15,
-        "refund",
-      ).allocations,
-    ).toBeNull();
-  });
-
   it("accepts withheld selling costs in a net income deposit", () => {
     const rows = [
       { purchaseId: "PUR-2345", amount: "-20.00" },

@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
 import type { ComponentProps } from "react";
 
 import { FieldProvenance } from "~/entity/fields/field-provenance";
@@ -26,7 +25,7 @@ import {
   PrimitiveSelectField,
   SourceCurrencyFormField,
 } from "./entity-select-controls";
-import { structuredSchemaFor } from "./structured-schema";
+import { useRequiredStructuredFieldSchema } from "./structured-schema";
 import { StructuredValueField } from "./structured-value-field";
 import { TagListField } from "./tag-list-field";
 
@@ -44,12 +43,7 @@ function SyncStructuredFieldRenderer({
   form,
   mode,
 }: SpecializedIntentRendererProps) {
-  const queryClient = useQueryClient();
-  const schema = structuredSchemaFor(queryClient, entity, field.key);
-  if (schema === undefined)
-    throw new Error(
-      `${entity}.${field.key} is a structured-field with no valueSchema; classify it in nativeCoverage.structuredField`,
-    );
+  const schema = useRequiredStructuredFieldSchema(entity, field.key);
   return (
     <StructuredValueField
       form={form}
@@ -70,17 +64,8 @@ const syncEntityFieldExtensions: EntityFieldExtensions = {
   EntityMultiSelectField,
   VendorNameField,
   StructuredFieldRenderer: SyncStructuredFieldRenderer,
-  AutoSuggestSlot: ({ form, name, field, disabled }) => (
-    <AutoSuggestSlot
-      form={form}
-      name={name}
-      field={field}
-      disabled={disabled}
-    />
-  ),
-  FormFieldResolution: ({ entity, form, field }) => (
-    <FormFieldResolution entity={entity} form={form} field={field} />
-  ),
+  AutoSuggestSlot,
+  FormFieldResolution,
   DateRangeField,
   FieldProvenance,
   suspendSpecializedInParent: false,

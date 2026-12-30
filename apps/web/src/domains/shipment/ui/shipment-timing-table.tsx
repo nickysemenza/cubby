@@ -118,7 +118,6 @@ function TimingRangePill({
   unit,
   ariaLabel,
   color,
-  width = 112,
 }: {
   p50: number | null;
   p90: number | null;
@@ -126,7 +125,6 @@ function TimingRangePill({
   unit: Extract<PlotUnit, "days" | "hours">;
   ariaLabel: string;
   color?: string;
-  width?: number;
 }) {
   if (p50 === null || p90 === null || scale <= 0) return null;
   return (
@@ -136,7 +134,7 @@ function TimingRangePill({
       low={p50}
       high={p90}
       p50={p50}
-      width={width}
+      width={112}
       height={16}
       color={color}
       label={`${ariaLabel} (${formatPlotValue(p50, unit)} median, ${formatPlotValue(p90, unit)} p90)`}
@@ -158,6 +156,7 @@ export interface CarrierBreakdownTableProps {
   unfilteredLabel?: string | null;
   isUpdating?: boolean;
   onSelectCarrier: (row: RankedCarrierRow) => void;
+  onClearHighlight: () => void;
   onInspectCarrier?: (row: RankedCarrierRow) => void;
 }
 
@@ -178,6 +177,7 @@ export function CarrierBreakdownTable({
   unfilteredLabel,
   isUpdating = false,
   onSelectCarrier,
+  onClearHighlight,
   onInspectCarrier,
 }: CarrierBreakdownTableProps) {
   const [showAllNamed, setShowAllNamed] = useState(false);
@@ -272,10 +272,7 @@ export function CarrierBreakdownTable({
               type="button"
               size="sm"
               variant="ghost"
-              onClick={() => {
-                const current = rows.find((r) => r.key === highlightedCarrier);
-                if (current) onSelectCarrier(current);
-              }}
+              onClick={onClearHighlight}
             >
               Clear highlight
             </Button>
@@ -562,9 +559,8 @@ function matchesHighlightedCarrier(
 
 function matchesHighlightedDeliveryRange(
   row: PlotShipmentRow,
-  range: { start: string; end: string } | null | undefined,
+  range: { start: string; end: string },
 ): boolean {
-  if (!range) return false;
   return row.cohortDate >= range.start && row.cohortDate <= range.end;
 }
 
@@ -737,6 +733,56 @@ function ShipmentContributingRow({
  * plots. Backed directly by `plot.shipmentRows` so counts, exclusions, Other
  * complement, and percentiles reconcile with the delivery-cohort timing metrics.
  */
+function ShipmentContributingEmptyState({
+  isLoading,
+  filteredTotal,
+  currentPage,
+  totalPages,
+  onPageChange,
+}: {
+  isLoading: boolean;
+  filteredTotal: number;
+  currentPage: number;
+  totalPages: number;
+  onPageChange: (page: number) => void;
+}) {
+  if (isLoading) {
+    return (
+      <div className="p-4">
+        <Skeleton className="h-44 w-full rounded-control" />
+      </div>
+    );
+  }
+  if (filteredTotal > 0) {
+    return (
+      <Stack
+        gap="xs"
+        className="items-center px-4 py-8 text-center text-xs text-muted-foreground"
+      >
+        <p>
+          Page {formatCount(currentPage)} is past the last page (
+          {formatCount(totalPages)} {totalPages === 1 ? "page" : "pages"} for{" "}
+          {formatCount(filteredTotal)} matching{" "}
+          {filteredTotal === 1 ? "shipment" : "shipments"}).
+        </p>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() => onPageChange(totalPages)}
+        >
+          Go to page {formatCount(totalPages)}
+        </Button>
+      </Stack>
+    );
+  }
+  return (
+    <div className="px-4 py-8 text-center text-xs text-muted-foreground">
+      No contributing shipments match the current selection.
+    </div>
+  );
+}
+
 export function ShipmentContributingTable({
   timingSpec,
   dateFrom,
@@ -972,14 +1018,14 @@ export function ShipmentContributingTable({
         ) : null}
       </Stack>
 
-      {isLoading && rows.length === 0 ? (
-        <div className="p-4">
-          <Skeleton className="h-44 w-full rounded-control" />
-        </div>
-      ) : rows.length === 0 ? (
-        <div className="px-4 py-8 text-center text-xs text-muted-foreground">
-          No contributing shipments match the current selection.
-        </div>
+      {rows.length === 0 ? (
+        <ShipmentContributingEmptyState
+          isLoading={isLoading}
+          filteredTotal={filteredTotal}
+          currentPage={rowsData?.page ?? page}
+          totalPages={totalPages}
+          onPageChange={onPageChange}
+        />
       ) : (
         <>
           <Table aria-label="Contributing shipment records">

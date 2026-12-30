@@ -17,13 +17,29 @@ const sseResponse = () =>
   );
 
 describe("withContextCapture", () => {
+  it("accounts for discovered tools as schemas rather than conversation", async () => {
+    const recorder = createContextRecorder();
+    const wrapped = withContextCapture(async () => sseResponse(), recorder);
+    await wrapped("https://example.invalid/responses", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "synthetic-model",
+        input: [
+          { type: "additional_tools", tools: [{ name: "first_tool" }] },
+          { type: "tool_search_output", tools: [{ name: "second_tool" }] },
+        ],
+      }),
+    });
+    await recorder.settled();
+    const sections = recorder.take()?.calls[0]?.sections;
+    expect(sections?.agentToolSchemas).toBeGreaterThan(0);
+    expect(sections?.conversation).toBe(0);
+  });
+
   it("records usage for normal-sized requests", async () => {
     const recorder = createContextRecorder();
     const fetchFn = vi.fn(async () => sseResponse());
-    const wrapped = withContextCapture(fetchFn, {
-      recorder,
-      scope: () => "scope-1",
-    });
+    const wrapped = withContextCapture(fetchFn, recorder);
 
     const body = JSON.stringify({
       model: "synthetic-model",
@@ -36,7 +52,7 @@ describe("withContextCapture", () => {
     expect(await response.text()).toContain("response.completed");
     await recorder.settled();
 
-    const breakdown = recorder.take("scope-1");
+    const breakdown = recorder.take();
     expect(breakdown?.calls).toHaveLength(1);
     expect(breakdown?.calls[0]).toMatchObject({
       model: "synthetic-model",
@@ -51,10 +67,7 @@ describe("withContextCapture", () => {
     const original = sseResponse();
     const fetchFn = vi.fn(async () => original);
     const parseSpy = vi.spyOn(JSON, "parse");
-    const wrapped = withContextCapture(fetchFn, {
-      recorder,
-      scope: () => "scope-large",
-    });
+    const wrapped = withContextCapture(fetchFn, recorder);
 
     const body = JSON.stringify({
       model: "synthetic-model",
@@ -68,7 +81,7 @@ describe("withContextCapture", () => {
       expect(response).toBe(original);
       expect(fetchFn).toHaveBeenCalledTimes(1);
       expect(parseSpy).not.toHaveBeenCalled();
-      expect(recorder.take("scope-large")).toBeUndefined();
+      expect(recorder.take()).toBeUndefined();
     } finally {
       parseSpy.mockRestore();
     }

@@ -28,7 +28,6 @@ describe("history category suggestion formula", () => {
     // probability = (k / k) * (1 / (1 + 0.25)) = 0.8
     const result = scoreHistorySuggestion(
       {
-        expenseId: "exp-1",
         purchaseId: "pur-target",
         amountMinor: 2000,
         date: "2026-06-01",
@@ -76,7 +75,6 @@ describe("history category suggestion formula", () => {
 
     const result = scoreHistorySuggestion(
       {
-        expenseId: "exp-1",
         purchaseId: "pur-target",
         amountMinor: 2000,
         date: "2026-07-01",
@@ -116,7 +114,6 @@ describe("history category suggestion formula", () => {
     // prob(CAT_B) = 0.75 * 8/9 = 2/3; prob(CAT_A) = 0.25 * 8/9 = 2/9
     const result = scoreHistorySuggestion(
       {
-        expenseId: "exp-1",
         purchaseId: "pur-target",
         amountMinor: 5000,
         date: "2026-06-01",
@@ -149,10 +146,9 @@ describe("history category suggestion formula", () => {
     expect(result.runnerUp?.confidence).toBeCloseTo(2 / 9, 12);
   });
 
-  it("excludes own purchase and zero-amount points, and clamps target amount to min 1 cent", () => {
+  it("excludes own-purchase and zero-amount points", () => {
     const result = scoreHistorySuggestion(
       {
-        expenseId: "exp-1",
         purchaseId: "pur-target",
         amountMinor: 0,
         date: "2026-06-01",
@@ -224,7 +220,6 @@ describe("history category suggestion formula", () => {
 
     const result = scoreHistorySuggestion(
       {
-        expenseId: "exp-1",
         purchaseId: "pur-target",
         amountMinor: 1000,
         date: "2026-06-01",
@@ -245,7 +240,6 @@ describe("history category suggestion formula", () => {
     // When every category is vetoed or dead, outcome is none.
     const exhausted = scoreHistorySuggestion(
       {
-        expenseId: "exp-1",
         purchaseId: "pur-target",
         amountMinor: 1000,
         date: "2026-06-01",
@@ -261,7 +255,6 @@ describe("history category suggestion formula", () => {
   it("breaks equal-score ties by lowest category id", () => {
     const result = scoreHistorySuggestion(
       {
-        expenseId: "exp-1",
         purchaseId: "pur-target",
         amountMinor: 1000,
         date: "2026-06-01",

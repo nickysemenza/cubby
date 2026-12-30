@@ -32,7 +32,7 @@ import { recordOpeningState } from "~/entity/navigation/record-opening-state";
 import { useIsInspected } from "~/entity/preview/inspected-record";
 import { useInspectorRecordClick } from "~/entity/preview/inspector-record-drill";
 import {
-  hoverPreviewEntities,
+  isHoverPreviewEntity,
   type HoverPreviewEntity,
 } from "~/entity/preview/preview-entities";
 import { useRecordOverlaySlots } from "~/entity/preview/record-overlay-slots";
@@ -70,11 +70,6 @@ type PreviewRefLinkProps = {
   children: ReactNode;
   /** Backend-enriched canonical image for this record, or an explicit null. */
   displayImage: ImageUrlSummary | null;
-  /** Preserve entity-specific marks while an image decodes or is unavailable. */
-  fallbackMark?: ReactNode;
-  /** An adjacent image/mark already supplies identity on this surface. */
-  showIdentityMark?: boolean;
-  openInNewTab?: boolean;
   className?: string;
   /** Replaces the drawn text as the link's name (a leaf-first path). */
   ariaLabel?: string;
@@ -197,20 +192,10 @@ function PreviewRefLink({
   title,
   children,
   displayImage,
-  fallbackMark,
-  showIdentityMark = true,
-  openInNewTab,
   className,
   ariaLabel,
   onClick,
 }: PreviewRefLinkProps) {
-  const linkClass = cn(
-    showIdentityMark && "inline-flex items-center gap-1",
-    className,
-  );
-  const newTab = openInNewTab
-    ? ({ target: "_blank", rel: "noopener noreferrer" } as const)
-    : {};
   const { triggerRef, triggerProps, hoverCard } =
     useEntityHoverPreview<HTMLAnchorElement>(entity, id);
   return (
@@ -219,24 +204,14 @@ function PreviewRefLink({
         {...browserEntityDetailLink(entity, id)}
         ref={triggerRef}
         state={recordOpeningState(id, { title, image: displayImage })}
-        className={linkClass}
+        className={className}
         aria-label={ariaLabel}
         onClick={(event) => {
           event.stopPropagation();
           onClick?.(event);
         }}
         {...triggerProps}
-        {...newTab}
       >
-        {showIdentityMark && (
-          <EntityIdentityMark
-            entity={entity}
-            id={id}
-            name={title}
-            displayImage={displayImage ?? null}
-            fallback={fallbackMark}
-          />
-        )}
         {children}
       </Link>
       {hoverCard}
@@ -419,11 +394,6 @@ export function TableRefLink({
 
 // ── chip ───────────────────────────────────────────────────────────────────
 
-const isHoverPreviewEntity = (
-  entity: BrowserRoutedEntity | "usda-food",
-): entity is HoverPreviewEntity =>
-  hoverPreviewEntities.some((candidate) => candidate === entity);
-
 type ChipRefLinkProps = {
   entity: BrowserRoutedEntity | "usda-food";
   id: string;
@@ -432,10 +402,10 @@ type ChipRefLinkProps = {
   parent?: string | null;
   bare?: boolean;
   emoji?: string | null;
+  record?: unknown;
   displayImage?: ImageUrlSummary | null;
   className?: string;
   shortLabel?: string;
-  openInNewTab?: boolean;
   /** The shared part of `name`, drawn muted after the title. */
   qualifier?: string | null;
   /** The record's declared fact, when the reference already carries it. */
@@ -459,10 +429,10 @@ export function ChipRefLink({
   name,
   displayImage,
   emoji,
+  record,
   bare,
   className,
   shortLabel,
-  openInNewTab,
   qualifier,
   fact,
   deleted,
@@ -503,12 +473,13 @@ export function ChipRefLink({
       replaced={replaced}
       displayImage={displayImage}
       emoji={emoji}
+      record={record}
       fallback={fallback}
       // Inside the hover-card link below, the card owns the preview.
       preview={state || !isHoverPreviewEntity(entity) ? undefined : false}
     />
   );
-  if (state && !identity)
+  if (deleted || (current && !identity))
     return (
       <span
         className={cn("inline-flex max-w-full min-w-0 align-middle", className)}
@@ -524,7 +495,6 @@ export function ChipRefLink({
       id={id}
       title={leaf}
       displayImage={displayImage ?? null}
-      showIdentityMark={false}
       className={cn(
         tableLinkVariants({ tone: identity ? "identity" : undefined }),
         "inline-flex max-w-full min-w-0 items-center gap-1 align-middle",
@@ -532,9 +502,8 @@ export function ChipRefLink({
         !identity && "hover:no-underline",
         className,
       )}
-      openInNewTab={openInNewTab}
       ariaLabel={accessibleLabel}
-      onClick={openInNewTab ? undefined : onClick}
+      onClick={onClick}
     >
       {content}
     </PreviewRefLink>
@@ -551,7 +520,7 @@ export function ChipRefLink({
         !identity && "hover:no-underline",
         className,
       )}
-      onClick={openInNewTab ? undefined : onClick}
+      onClick={onClick}
     >
       {content}
     </TableRefLink>
@@ -617,11 +586,7 @@ export function AuditRefLink({
               name={name}
               qualifier={declared?.qualifier}
               fact={declared?.fact}
-              displayImage={
-                displayImage !== undefined
-                  ? displayImage
-                  : declared?.displayImage
-              }
+              displayImage={displayImage}
             />
           </RecordPillHost>
           <span className="shrink-0 font-mono text-xs font-medium text-slate">

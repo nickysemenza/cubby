@@ -12,10 +12,6 @@ import type {
   SpecializedIntentRendererProps,
 } from "./entity-primitive-fields-core";
 
-function suggestFieldFor(hasSuggest: boolean, key: string): string | undefined {
-  return hasSuggest ? key : undefined;
-}
-
 export function SingularReferencePickerField({
   field,
   form,
@@ -43,7 +39,7 @@ export function SingularReferencePickerField({
       clearable={field.nullable}
       description={description}
       SearchProvider={
-        assignment?.searchProviderFor
+        assignment
           ? assignment.searchProviderFor(referenceEntity)
           : requireReferenceEntitySearch(
               referenceEntity,
@@ -51,7 +47,7 @@ export function SingularReferencePickerField({
             )
       }
       scope={scope}
-      suggestField={suggestFieldFor(Boolean(field.control?.suggest), field.key)}
+      suggestField={field.control?.suggest ? field.key : undefined}
     />
   );
 }
@@ -72,7 +68,7 @@ export function VendorNameField({
       form={form}
       name={field.key}
       label={field.label}
-      suggestField={suggestFieldFor(Boolean(field.control?.suggest), field.key)}
+      suggestField={field.control?.suggest ? field.key : undefined}
     />
   );
 }

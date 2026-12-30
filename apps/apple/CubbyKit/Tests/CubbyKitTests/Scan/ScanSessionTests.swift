@@ -170,13 +170,16 @@ struct ScanSessionTests {
     }
 
     @Test func chipsAreNewestFirstAndCapped() async throws {
-        let service = StubScanService { _, _ in StubScanService.result(.confirmed) }
+        let service = StubScanService { raw, _ in
+            StubScanService.result(.confirmed, name: "Item \(raw.suffix(2))")
+        }
         let session = ScanSession(service: service, location: shelf)
         for i in 0..<7 {
             session.submit("0000000000\(String(format: "%02d", i))", at: .now + Double(i) * 10)
         }
         await session.idle()
-        #expect(session.chips.count == ScanSession.recentLimit)
+        #expect(session.chips.count == 5)
+        #expect(session.chips.map(\.label) == ["Item 06", "Item 05", "Item 04", "Item 03", "Item 02"])
         #expect(session.tally.confirmed == 7)
         #expect(session.tally.added == 0)
     }

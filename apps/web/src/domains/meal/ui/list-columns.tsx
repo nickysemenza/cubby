@@ -18,6 +18,35 @@ import { NoneValue } from "~/ui/primitives/none-value";
 type MealListItem = ListRowOf<"meal">;
 const columnHelper = createCubbyColumnHelper<MealListItem>();
 
+const mealListOverrides = createCubbyColumnCollection<MealListItem>((add) => {
+  add(
+    columnHelper.display({
+      id: "cost",
+      header: "Cost",
+      size: 112,
+      meta: attachCubbyColumnMeta({ numeric: true }),
+      cell: (info) => {
+        const meal = info.row.original;
+        const estimate = meal.totals?.cost;
+        if (!estimate) return <NoneValue />;
+        if (!hasKnownEstimate(estimate)) {
+          return (
+            <NoneValue title={estimateStatusText(estimate) ?? undefined} />
+          );
+        }
+        return (
+          <span
+            className="font-mono whitespace-nowrap tabular-nums"
+            title={fieldValueOf(meal.fields.costTotalLabel) ?? undefined}
+          >
+            {compactCostText(estimate)}
+          </span>
+        );
+      },
+    }),
+  );
+});
+
 export function mealNameUpdate(newName: string) {
   return { name: newName.trim() || null };
 }
@@ -51,43 +80,6 @@ export const mealListOverride = defineListOverride<MealListItem, MealFilters>({
       [updateMealMutation.mutateAsync],
     );
 
-    const overrides = useMemo(
-      () =>
-        createCubbyColumnCollection<MealListItem>((add) => {
-          add(
-            columnHelper.display({
-              id: "cost",
-              header: "Cost",
-              size: 112,
-              meta: attachCubbyColumnMeta({ numeric: true }),
-              cell: (info) => {
-                const meal = info.row.original;
-                const estimate = meal.totals?.cost;
-                if (!estimate) return <NoneValue />;
-                if (!hasKnownEstimate(estimate)) {
-                  return (
-                    <NoneValue
-                      title={estimateStatusText(estimate) ?? undefined}
-                    />
-                  );
-                }
-                return (
-                  <span
-                    className="font-mono whitespace-nowrap tabular-nums"
-                    title={
-                      fieldValueOf(meal.fields.costTotalLabel) ?? undefined
-                    }
-                  >
-                    {compactCostText(estimate)}
-                  </span>
-                );
-              },
-            }),
-          );
-        }),
-      [],
-    );
-
     const list = useMemo(
       () => ({
         deletable: true as const,
@@ -96,6 +88,6 @@ export const mealListOverride = defineListOverride<MealListItem, MealFilters>({
       }),
       [nameEditable],
     );
-    return { overrides, list };
+    return { overrides: mealListOverrides, list };
   },
 });

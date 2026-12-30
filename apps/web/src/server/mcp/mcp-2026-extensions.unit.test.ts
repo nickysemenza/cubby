@@ -23,10 +23,8 @@ import { ENTITY_PREVIEW_RESOURCE } from "~/contracts/mcp.contract";
 import type { Principal } from "~/server/http/authenticate";
 
 import {
-  buildUrlElicitation,
   checkDestructiveConfirmation,
   clientSupportsFormElicitation,
-  clientSupportsUrlElicitation,
   deriveRequestStateKey,
   getCubbyRequestStateCodec,
   verifyCubbyRequestState,
@@ -196,7 +194,7 @@ describe("Bundle 1: SEP-2127 Server Card, SEP-973 metadata, SEP-2549 caching, SE
     expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
   });
 
-  it("parses and validates SEP-414 W3C traceparent/tracestate/baggage", () => {
+  it("parses and validates SEP-414 W3C traceparent and baggage", () => {
     const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
     const spanId = "00f067aa0ba902b7";
     const parsed = parseMcpTraceContext({
@@ -205,13 +203,11 @@ describe("Bundle 1: SEP-2127 Server Card, SEP-973 metadata, SEP-2549 caching, SE
       baggage: "env=test\u0000",
     });
     expect(parsed).toEqual({
-      traceparent: `00-${traceId}-${spanId}-01`,
       traceId,
       spanId,
       traceFlags: 1,
       sampled: true,
       sentryTrace: `${traceId}-${spanId}-1`,
-      tracestate: "vendor=value",
       baggage: "env=test",
     });
 
@@ -562,22 +558,11 @@ describe("Bundle 4: SEP-2663 Tasks, SEP-2322 MRTR Elicitation, Completions", () 
         message: "Confirm delete?",
       }),
     ).toEqual({ status: "unsupported" });
-    expect(
-      await buildUrlElicitation(delegatedCtx, {
-        operation: "mailbox.connect",
-        target: "mailbox",
-        message: "Connect mailbox",
-        url: "https://synthetic.example.com/settings/mail",
-      }),
-    ).toBeUndefined();
 
     // Capability detection
     expect(clientSupportsFormElicitation(aliceCtx)).toBe(true);
-    expect(clientSupportsUrlElicitation(aliceCtx)).toBe(true);
-    expect(clientSupportsUrlElicitation(bobCtx)).toBe(false);
     const noCapsCtx = syntheticServerContext({ userId: "user_alice" });
     expect(clientSupportsFormElicitation(noCapsCtx)).toBe(false);
-    expect(clientSupportsUrlElicitation(noCapsCtx)).toBe(false);
 
     // Non-eliciting client gets graceful unsupported fallback.
     expect(
@@ -632,24 +617,6 @@ describe("Bundle 4: SEP-2663 Tasks, SEP-2322 MRTR Elicitation, Completions", () 
         message: "Confirm delete?",
       }),
     ).toEqual({ status: "cancelled" });
-
-    // URL-mode elicitation is gated on elicitation.url capability.
-    expect(
-      await buildUrlElicitation(bobCtx, {
-        operation: "mailbox.connect",
-        target: "mailbox",
-        message: "Connect mailbox",
-        url: "https://synthetic.example.com/settings/mail",
-      }),
-    ).toBeUndefined();
-    const urlResult = await buildUrlElicitation(aliceCtx, {
-      operation: "mailbox.connect",
-      target: "mailbox",
-      message: "Connect mailbox",
-      url: "https://synthetic.example.com/settings/mail",
-    });
-    expect(urlResult?.resultType).toBe("input_required");
-    expect(urlResult?.requestState).toBeTruthy();
   });
 
   it("refuses completions cleanly over modern HTTP when unauthenticated", async () => {

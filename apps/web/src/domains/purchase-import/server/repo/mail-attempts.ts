@@ -529,7 +529,9 @@ export async function readMailAttemptBudget(
     primarySlots: STAGE_SLOTS.primary,
     escalationCharged: slots(receipts, "escalation"),
     escalationSlots: STAGE_SLOTS.escalation,
-    hasPendingCommit: unsettled(receipts).length > 0,
+    hasPendingCommit: unsettled(receipts).some(
+      (receipt) => receipt.commit !== undefined,
+    ),
   };
 }
 

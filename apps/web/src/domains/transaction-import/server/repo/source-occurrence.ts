@@ -18,7 +18,6 @@ import {
 } from "~/domains/transaction-import/server/repo/source-observation-state";
 import type { DrizzleTransaction } from "~/server/db";
 import { databaseForTransaction, unwrapDb } from "~/server/db/helpers/core";
-import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   sourceTransactionRecord,
@@ -43,25 +42,21 @@ export type SourceJudgmentPatch = {
 /** Explicit replacement decisions need cycle protection, never owner/state inheritance. */
 async function replacementDecisionClosure(
   tx: DrizzleTransaction,
-  ids: readonly SourceTransactionRecordId[],
+  id: SourceTransactionRecordId,
 ) {
-  if (!ids.length) return [];
-  const rows = await unwrapDb(tx).execute<{
-    id: SourceTransactionRecordId;
-    eventId: string | null;
-  }>(
+  const rows = await unwrapDb(tx).execute<{ id: SourceTransactionRecordId }>(
     sql`
     WITH RECURSIVE decisions AS (
-      SELECT r.id, r."eventId", r."supersededByRowId", ARRAY[r.id] AS visited FROM ${sourceObservationFacts} r
-      WHERE r.id = ANY(${uuidArrayParam(ids)})
+      SELECT r.id, r."supersededByRowId", ARRAY[r.id] AS visited FROM ${sourceObservationFacts} r
+      WHERE r.id = ${id}::uuid
       UNION ALL
-      SELECT r.id, r."eventId", r."supersededByRowId", decisions.visited || r.id
+      SELECT r.id, r."supersededByRowId", decisions.visited || r.id
       FROM decisions JOIN ${sourceObservationFacts} r ON r.id = decisions."supersededByRowId"
       WHERE NOT r.id = ANY(decisions.visited)
-    ) SELECT DISTINCT id, "eventId" FROM decisions`,
+    ) SELECT DISTINCT id FROM decisions`,
     "objects",
   );
-  return rows;
+  return new Set(rows.map((row) => row.id));
 }
 
 /** Member annotations and occurrence judgments are independent decision slots. */
@@ -121,7 +116,7 @@ export async function updateSourceObservationJudgments(
         (row) => row.eventId === successor.eventId,
       );
       // A reverse observation link still requires an explicit release.
-      const chain = await replacementDecisionClosure(tx, [successor.id]);
+      const chain = await replacementDecisionClosure(tx, successor.id);
       const crossOwnerIds = new Set(
         selected.flatMap((row) =>
           row.eventId === successor.eventId ? [] : [row.eventId],
@@ -143,11 +138,7 @@ export async function updateSourceObservationJudgments(
             )
           : [];
       if (
-        selected.some(
-          (row) =>
-            row.id === successor.id ||
-            chain.some((member) => member.id === row.id),
-        ) ||
+        selected.some((row) => row.id === successor.id || chain.has(row.id)) ||
         ownerChain.some(({ id }) => crossOwnerIds.has(id))
       )
         throw createAppError(

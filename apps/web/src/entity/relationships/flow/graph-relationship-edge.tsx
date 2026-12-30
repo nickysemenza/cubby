@@ -8,7 +8,6 @@ import { cn } from "cn";
 import { type CSSProperties, memo } from "react";
 
 import { parallelEdgeGeometry } from "~/ui/data-ink/graph-flow-primitives";
-import { WarningIcon } from "~/ui/icons/warning.gen";
 
 import { useFlowShowEdgeLabels } from "./flow-studio-shell";
 import {
@@ -29,49 +28,25 @@ export type GraphFlowEdge = Edge<
 function resolveStrokeStyle({
   isStem,
   isPath,
-  isWarning,
   isDerived,
   isActive,
-  isHovered,
   isDimmed,
   baseStyle,
 }: {
   isStem: boolean;
   isPath: boolean;
-  isWarning: boolean;
   isDerived: boolean;
   isActive: boolean;
-  isHovered: boolean;
   isDimmed: boolean;
   baseStyle?: CSSProperties;
 }): CSSProperties {
-  const stroke = isWarning
-    ? "var(--destructive)"
-    : isPath || isHovered || isActive
-      ? "var(--primary)"
-      : isStem
-        ? "var(--border)"
-        : "var(--muted-foreground)";
-
-  const strokeWidth = isPath
-    ? 2.75
-    : isWarning
-      ? isActive
-        ? 2.5
-        : 2
-      : isHovered || isActive
-        ? 2.25
-        : isStem
-          ? 1.5
-          : 1.5;
-
-  const opacity = isDimmed
-    ? 0.14
-    : isPath || isWarning || isActive || isHovered
-      ? 1
-      : isStem
-        ? 0.7
-        : 0.45;
+  const stroke = isActive
+    ? "var(--primary)"
+    : isStem
+      ? "var(--border)"
+      : "var(--muted-foreground)";
+  const strokeWidth = isPath ? 2.75 : isActive ? 2.25 : 1.5;
+  const opacity = isDimmed ? 0.14 : isActive ? 1 : isStem ? 0.7 : 0.45;
 
   const strokeDasharray = isPath ? "6 4" : isDerived ? "5 4" : undefined;
 
@@ -111,7 +86,6 @@ const GraphRelationshipEdge = memo(function GraphRelationshipEdge({
 
   const isStem = Boolean(data?.isStem);
   const isDerived = Boolean(data?.isDerived);
-  const isWarning = Boolean(data?.isWarning);
   const pathStep = data?.pathStep;
   const isPath = pathStep !== undefined;
 
@@ -138,23 +112,17 @@ const GraphRelationshipEdge = memo(function GraphRelationshipEdge({
   const strokeStyle = resolveStrokeStyle({
     isStem,
     isPath,
-    isWarning,
     isDerived,
     isActive,
-    isHovered,
     isDimmed,
     baseStyle: style,
   });
 
-  const labelText = data?.edge.label;
+  const labelText = data?.label;
   const showLabel =
     !isStem &&
     Boolean(labelText) &&
-    (Boolean(selected) ||
-      isHovered ||
-      isPath ||
-      isWarning ||
-      (showEdgeLabels && isActive));
+    (Boolean(selected) || isHovered || isPath || (showEdgeLabels && isActive));
 
   const showHoverFlow = !isStem && !isPath && (isHovered || Boolean(selected));
 
@@ -184,7 +152,7 @@ const GraphRelationshipEdge = memo(function GraphRelationshipEdge({
         <path
           d={edgePath}
           fill="none"
-          stroke={isWarning ? "var(--destructive)" : "var(--primary)"}
+          stroke="var(--primary)"
           strokeOpacity={0.6}
           strokeWidth={2}
           strokeDasharray="5 5"
@@ -217,22 +185,17 @@ const GraphRelationshipEdge = memo(function GraphRelationshipEdge({
               className={cn(
                 "inline-flex max-w-44 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium shadow-xs transition-colors",
                 isDerived && "border-dashed",
-                isWarning
-                  ? "border-destructive/60 bg-destructive/12 text-destructive hover:bg-destructive/18"
-                  : isPath || selected
-                    ? "border-primary bg-primary text-primary-foreground shadow-sm"
-                    : isHovered
-                      ? "border-primary/60 bg-card text-primary shadow-sm"
-                      : "border-border bg-card/95 text-foreground hover:border-primary/50 hover:text-primary",
+                isPath || selected
+                  ? "border-primary bg-primary text-primary-foreground shadow-sm"
+                  : isHovered
+                    ? "border-primary/60 bg-card text-primary shadow-sm"
+                    : "border-border bg-card/95 text-foreground hover:border-primary/50 hover:text-primary",
               )}
             >
               {pathStep !== undefined ? (
                 <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-primary-foreground/20 text-2xs font-bold tabular-nums">
                   {pathStep}
                 </span>
-              ) : null}
-              {isWarning ? (
-                <WarningIcon className="size-3 shrink-0" aria-hidden />
               ) : null}
               <span className="truncate">{labelText}</span>
             </button>

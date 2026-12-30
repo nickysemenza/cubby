@@ -498,7 +498,8 @@ function memberNext(
         );
         return more && limit ? { o: at.o + limit } : null;
       }
-      const next = output.nextOffset ?? output.nextCursor;
+      const next =
+        output.nextOffset === undefined ? output.nextCursor : output.nextOffset;
       if (typeof next === "number") return { o: next };
       if (next === null) return null;
       const total = totalOf(output);
@@ -579,7 +580,12 @@ export function oneOrManyLists(
   kind: "query" | "mutation",
   input: z.core.$ZodType,
 ) {
-  const keys = new Set<string>();
+  type Branch = {
+    original: z.ZodObject;
+    widened: z.ZodObject;
+    keys: ReadonlySet<string>;
+  };
+  const branches: Branch[] = [];
   const widen = (schema: z.core.$ZodType): z.core.$ZodType => {
     if (schema instanceof z.ZodUnion)
       return schema.clone(
@@ -587,30 +593,50 @@ export function oneOrManyLists(
         { parent: true },
       );
     if (!(schema instanceof z.ZodObject)) return schema;
+    const branchKeys = new Set<string>();
     const entries = Object.entries(schema.shape).map(([key, field]) => {
       const widened = oneOrMany(field);
-      if (widened) keys.add(key);
+      if (widened) branchKeys.add(key);
       return [key, widened ?? field] as const;
     });
-    return entries.some(([key]) => keys.has(key))
-      ? schema.clone(
-          { ...schema.def, shape: Object.fromEntries(entries) },
-          { parent: true },
-        )
-      : schema;
+    const widenedObject =
+      branchKeys.size > 0
+        ? schema.clone(
+            { ...schema.def, shape: Object.fromEntries(entries) },
+            { parent: true },
+          )
+        : schema;
+    branches.push({
+      original: schema,
+      widened: widenedObject,
+      keys: branchKeys,
+    });
+    return widenedObject;
   };
   const schema = kind === "query" ? widen(input) : input;
+  const wrapKeys = (args: Fields, targetKeys: ReadonlySet<string>) =>
+    targetKeys.size === 0
+      ? args
+      : Object.fromEntries(
+          Object.entries(args).map(([key, value]) => [
+            key,
+            targetKeys.has(key) && value != null && !Array.isArray(value)
+              ? [value]
+              : value,
+          ]),
+        );
   return {
     schema,
-    normalize: (args: Fields) =>
-      Object.fromEntries(
-        Object.entries(args).map(([key, value]) => [
-          key,
-          keys.has(key) && value != null && !Array.isArray(value)
-            ? [value]
-            : value,
-        ]),
-      ),
+    normalize: (args: Fields) => {
+      if (branches.length === 0) return args;
+      if (branches.length === 1) return wrapKeys(args, branches[0]!.keys);
+      if (branches.some((branch) => branch.original.safeParse(args).success))
+        return args;
+      const matched = branches.find(
+        (branch) => branch.widened.safeParse(args).success,
+      );
+      return matched ? wrapKeys(args, matched.keys) : args;
+    },
   };
 }
 
@@ -748,10 +774,6 @@ export function pagedRead(
       return {
         fits: true,
         incomplete: false,
-        byteCapped: false,
-        itemBytes: 0,
-        rowCount: 0,
-        more: false,
         value: result,
       };
     const data = parsed.data;
@@ -802,10 +824,6 @@ export function pagedRead(
       return {
         fits,
         incomplete,
-        byteCapped: !fits,
-        itemBytes: 0,
-        rowCount: selected.length,
-        more: next !== null && next !== "capped",
         value: complete,
       };
     }
@@ -851,10 +869,6 @@ export function pagedRead(
         return {
           fits: true,
           incomplete,
-          byteCapped: false,
-          itemBytes: accBytes,
-          rowCount: selected.length,
-          more: next !== null && next !== "capped",
           value: complete,
         };
       }
@@ -871,10 +885,6 @@ export function pagedRead(
     return {
       fits: true,
       incomplete: true,
-      byteCapped: true,
-      itemBytes: accBytes,
-      rowCount: selected.length,
-      more: true,
       value: render(selected, after(selected.length), true),
     };
   };
@@ -1090,27 +1100,19 @@ export function pagedRead(
           : effectiveDetail === "summary" && !fields
             ? PAGES_CHUNK_CAP_SUMMARY
             : PAGES_CHUNK_CAP_COMPACT;
-      const initialWindow =
-        paging.kind === "pages" &&
-        !spec.refetch &&
-        !hasGroupBy &&
-        requested !== undefined &&
-        requested > 0
-          ? Math.min(
-              requested,
-              size.max,
-              at.w !== undefined ? Math.min(at.w, detailCap) : detailCap,
-            )
-          : requested;
-
       if (
         paging.kind === "pages" &&
         !spec.refetch &&
         !hasGroupBy &&
         requested !== undefined &&
-        requested > 0 &&
-        initialWindow !== undefined
+        requested > 0
       ) {
+        const initialWindow = Math.min(
+          requested,
+          size.max,
+          at.w ?? detailCap,
+          detailCap,
+        );
         return readChunkedPages(
           at,
           requested,

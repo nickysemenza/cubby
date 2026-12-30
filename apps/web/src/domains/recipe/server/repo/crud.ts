@@ -858,8 +858,6 @@ export const findLexicalRecipeCandidatesBatch = async (
   return byQuery;
 };
 
-/** A nullable tag array is empty when null or zero-length. */
-
 /** Match totalsPreview exactly so hidden scalar previews never drive sorting.
  * Published legacy values stay readable while the catch-up job replaces them. */
 const recipeTotalSql = (path: string, digits: number) => {

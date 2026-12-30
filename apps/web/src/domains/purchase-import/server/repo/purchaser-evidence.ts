@@ -109,10 +109,6 @@ const purchaserEvidenceRequired = (
     }`,
   );
 
-/**
- * The proof for one source, with P1 read under this transaction. Callers
- * pass everything else as read before the transaction.
- */
 export async function connectedOrderPurchaserProof(
   db: Database,
   input: {
@@ -142,6 +138,10 @@ export async function connectedOrderPurchaserProof(
     : { absent: "ambiguous" };
 }
 
+/**
+ * The proof for one source, with P1 and seller context read under this
+ * transaction. Callers pass everything else as read before the transaction.
+ */
 export async function readPurchaserProof(
   tx: Database,
   input: Omit<PurchaserEvidenceInput, "decision" | "session"> & {
@@ -426,18 +426,20 @@ export async function readPurchaserGroup(
     .from(ledgerParty)
     .innerJoin(user, eq(user.id, ledgerParty.userId))
     .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)));
-  if (
-    !members.some(
-      (row) => row.partyId === mail.ledgerPartyId && row.addressVerified,
-    )
-  )
-    return;
+  const owner = members.find((row) => row.partyId === mail.ledgerPartyId);
+  if (!owner?.addressVerified) return;
   const seller = await mailProofVendor(db, mail);
-  return provePurchaserGroup(mail, members, seller?.vendor.id, htmlText);
+  return provePurchaserGroup(mail, owner, members, seller?.vendor.id, htmlText);
 }
 
 function provePurchaserGroup(
   mail: RetainedMail,
+  owner: {
+    partyId: LedgerPartyId;
+    name: string;
+    address: string;
+    addressVerified: boolean;
+  },
   members: readonly {
     partyId: LedgerPartyId;
     name: string;
@@ -448,8 +450,6 @@ function provePurchaserGroup(
   htmlText?: string | null,
 ) {
   if (!vendorId || (mail.vendorId && mail.vendorId !== vendorId)) return;
-  const owner = members.find((row) => row.partyId === mail.ledgerPartyId);
-  if (!owner?.addressVerified) return;
   const others = members
     .filter((row) => row.partyId !== owner.partyId)
     .map((row) => ({ ...row, addresses: [row.address], mailImport: false }));

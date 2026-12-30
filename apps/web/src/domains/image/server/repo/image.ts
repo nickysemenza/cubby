@@ -57,8 +57,8 @@ import {
   imageSightingMatchKind,
 } from "@cubby/schemas/image-sighting-fields";
 import { oneOrManyValues } from "@cubby/schemas/pagination";
-import { photoRunImageState } from "@cubby/schemas/photo-import-run";
 import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
+import { runTargetState } from "@cubby/schemas/purchase-import";
 import { searchableEntitySchema } from "@cubby/schemas/search";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { getColumnTable } from "drizzle-orm";
@@ -114,7 +114,7 @@ import { imageSearch } from "~/domains/image/server/repo/search-read-image";
 import { persistVerifiedUpload } from "~/domains/image/server/repo/verified-upload";
 import { mealTitleSql } from "~/domains/meal/server/repo/meal-title";
 import { localPhotoAnalysisSchema } from "~/domains/photo-import/photo-import.contract";
-import { photoRunImageOrder } from "~/domains/photo-import/server/repo/photo-import";
+import { photoRunImageOrder } from "~/domains/photo-import/server/repo/run/photo-run-lookup";
 import { cancelCoverLookupsForDeletedImages } from "~/domains/product/server/repo/cover-lookup-intent";
 import { imageRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.image.gen";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
@@ -490,8 +490,6 @@ export const createPendingImageRecords = async (
   records: readonly PendingImageParams[],
 ) => {
   if (records.length === 0) return [];
-  // `insertWithShortcode`, not a bare insert: Image now carries a public `IMG-`
-  // id, and minting is what turns a row into something addressable.
   return withTransaction(db, async (tx) => {
     const created = await insertManyWithShortcode(
       tx,
@@ -517,13 +515,7 @@ export const createPendingImageRecords = async (
       kind: "source",
       categories: ["image", "relatedData"],
     });
-    // Match by storage key rather than relying on SQL RETURNING row order.
-    const byKey = new Map(created.map((row) => [row.key, row]));
-    return records.map(({ key }) => {
-      const row = byKey.get(key);
-      if (!row) throw new Error("Pending image was not persisted");
-      return row;
-    });
+    return created;
   });
 };
 
@@ -600,9 +592,9 @@ export const getImageHashIndex = async (
         ),
     },
     orderBy: (table: PgTable) =>
-      [[desc(image.createdAt), desc(image.id)]]
-        .flat()
-        .map((value) => relationalSql(table, value)),
+      [desc(image.createdAt), desc(image.id)].map((value) =>
+        relationalSql(table, value),
+      ),
     with: imageEntityRelations,
   });
   return {
@@ -856,7 +848,7 @@ export async function listImageSightings(
   const rows = await unwrapDb(db)
     .select()
     .from(imageSighting)
-    .where(and(inArray(imageSighting.imageId, [...imageIds])))
+    .where(inArray(imageSighting.imageId, [...imageIds]))
     .orderBy(desc(imageSighting.observedAt), imageSighting.id);
   const [owners, devices] = await Promise.all([
     lookupEntityReferences(
@@ -925,7 +917,7 @@ export async function getLiveSightingsForCapture(
       addedAt: imageSighting.addedAt,
     })
     .from(imageSighting)
-    .where(and(eq(imageSighting.imageId, imageId)));
+    .where(eq(imageSighting.imageId, imageId));
 }
 
 /** Only the field `classifyImageProvenance` needs from a `photo-local-analysis` result. */
@@ -1031,8 +1023,9 @@ export async function publishImageSourceClassifications(
     let classified = 0;
     let capturedAtSeeded = 0;
     for (const row of rows) {
+      const hasSourceClassification = Boolean(row.source && row.sourceEvidence);
       const values = {
-        ...(row.source && row.sourceEvidence
+        ...(hasSourceClassification
           ? { source: row.source, sourceEvidence: row.sourceEvidence }
           : {}),
         ...(row.analysisCapturedAt
@@ -1055,7 +1048,7 @@ export async function publishImageSourceClassifications(
         )
         .returning({ id: image.id });
       if (updated) {
-        if (row.source) classified += 1;
+        if (hasSourceClassification) classified += 1;
         if (row.analysisCapturedAt) capturedAtSeeded += 1;
       }
     }
@@ -1134,7 +1127,9 @@ const attachmentAssociation = (
       : null;
   };
   const purchase = live(attachment.purchase);
-  if (purchase)
+  if (purchase) {
+    const orderId = purchase.orderId?.trim() || null;
+    const displayLabel = purchase.displayLabel?.trim() || null;
     return {
       entityKind: "purchase",
       entityId: purchase.shortcode,
@@ -1143,15 +1138,16 @@ const attachmentAssociation = (
       // so the "vendor + date" / "vendor alone" rungs of that ladder aren't
       // reproducible here. What IS reproducible — orderId, optionally
       // suffixed with a nonblank displayLabel, else displayLabel alone —
-      // is kept as-is.
+      // is kept as-is, falling back to shortcode when neither is nonblank.
       entityName:
-        (purchase.orderId
-          ? purchase.displayLabel?.trim()
-            ? `${purchase.orderId} (${purchase.displayLabel.trim()})`
-            : purchase.orderId
-          : purchase.displayLabel?.trim()) ?? purchase.shortcode,
+        (orderId
+          ? displayLabel
+            ? `${orderId} (${displayLabel})`
+            : orderId
+          : displayLabel) ?? purchase.shortcode,
       role,
     };
+  }
   const gardenEntry = live(attachment.gardenEntry);
   if (gardenEntry)
     return {
@@ -1262,7 +1258,6 @@ const imageReferenceCondition = (
   outerImage: typeof image,
   liveness: ImageReferenceLiveness,
 ): SQL => {
-  const dbc = qb;
   const joinReferenceWhere = (imageId: PgColumn, activeWhere: SQL) =>
     and(
       eq(imageId, outerImage.id),
@@ -1283,7 +1278,7 @@ const imageReferenceCondition = (
     "EntityHiddenImage.imageId": sql`FALSE`,
     "ImageSubject.imageId": sql`FALSE`,
     "SourceOrderObservation.primaryDocumentImageId": exists(
-      dbc
+      qb
         .select({ one: sql`1` })
         .from(sourceOrderObservation)
         .where(
@@ -1291,45 +1286,45 @@ const imageReferenceCondition = (
         ),
     ),
     "SourceOrderObservation.screenshotImageId": exists(
-      dbc
+      qb
         .select({ one: sql`1` })
         .from(sourceOrderObservation)
         .where(eq(sourceOrderObservation.screenshotImageId, outerImage.id)),
     ),
     "ImportPreparedOrder.primaryDocumentImageId": exists(
-      dbc
+      qb
         .select({ one: sql`1` })
         .from(importPreparedOrder)
         .where(eq(importPreparedOrder.primaryDocumentImageId, outerImage.id)),
     ),
     "ImportPreparedOrder.screenshotImageId": exists(
-      dbc
+      qb
         .select({ one: sql`1` })
         .from(importPreparedOrder)
         .where(eq(importPreparedOrder.screenshotImageId, outerImage.id)),
     ),
     "OrderMailAttachment.imageId": exists(
-      dbc
+      qb
         .select({ one: sql`1` })
         .from(orderMailAttachment)
-        .where(joinReferenceWhere(orderMailAttachment.imageId, sql`TRUE`)),
+        .where(eq(orderMailAttachment.imageId, outerImage.id)),
     ),
     // includes-deleted: Restoring a deleted look still needs its shared photo.
     "InventorySet.inspirationImageId": exists(
-      dbc
+      qb
         .select({ one: sql`1` })
         .from(inventorySet)
-        .where(joinReferenceWhere(inventorySet.inspirationImageId, sql`TRUE`)),
+        .where(eq(inventorySet.inspirationImageId, outerImage.id)),
     ),
     // A removed experience can be restored, so its photo is kept too.
     "ProductExperience.imageId": exists(
-      dbc
+      qb
         .select({ one: sql`1` })
         .from(productExperience)
-        .where(joinReferenceWhere(productExperience.imageId, sql`TRUE`)),
+        .where(eq(productExperience.imageId, outerImage.id)),
     ),
     "EntityAttachment.imageId": exists(
-      dbc
+      qb
         .select({ one: sql`1` })
         .from(entityAttachment)
         .where(
@@ -1381,9 +1376,8 @@ const requestedRunIds = (
  */
 const loadImportTargets = async (
   db: Database | DrizzleTransaction,
-  imageShortcodes: ImageReadScope,
+  shortcodes: ImageReadScope,
 ): Promise<Map<string, ImportTargetSummary>> => {
-  const shortcodes = imageShortcodes;
   if (imageScopeEmpty(shortcodes)) return new Map();
   const rows = await unwrapDb(db)
     .select({
@@ -1391,7 +1385,6 @@ const loadImportTargets = async (
       state: photoRunImage.state,
       position: photoRunImage.position,
       runShortcode: runTable.shortcode,
-      createdAt: photoRunImage.createdAt,
     })
     .from(photoRunImage)
     .innerJoin(runTable, eq(runTable.id, photoRunImage.runId))
@@ -1403,7 +1396,7 @@ const loadImportTargets = async (
     if (byImage.has(row.imageShortcode)) continue;
     byImage.set(row.imageShortcode, {
       runId: parseShortcodeFor("run", row.runShortcode),
-      state: photoRunImageState.parse(row.state),
+      state: runTargetState.parse(row.state),
       position: row.position,
     });
   }
@@ -1769,16 +1762,16 @@ export const pendingCullCutoff = (olderThanHours: number) =>
 
 const PENDING_IMAGE_CULL_LIMIT = 100;
 
-export const cullPendingImages = async (
+export const cullPendingImages = (
   db: Database,
   olderThanHours: number,
   createdBefore?: Date,
-) => {
+) =>
   // Claim and delete in one transaction. Commit holds the same image-row locks
   // while it creates associations and performs its final activation, so
   // SKIP LOCKED makes this culler leave in-flight imports untouched instead of
   // deleting rows selected by a stale pre-lock snapshot.
-  const result = await withTransaction(db, async (tx) => {
+  withTransaction(db, async (tx) => {
     const cutoffDate = createdBefore ?? pendingCullCutoff(olderThanHours);
     const pendingImages = await tx
       .select({ id: image.id })
@@ -1798,8 +1791,6 @@ export const cullPendingImages = async (
       deletedKeys: deleted.deletedKeys,
     };
   });
-  return result;
-};
 
 /**
  * Delete unconsumed PENDING browser-companion uploads belonging to one member
@@ -2446,6 +2437,13 @@ export const updateImageIntegrity = async (
   });
 };
 
+const missingDimensionsWhere = and(
+  eq(image.status, "UPLOADED"),
+  notDeleted(image),
+  displayableImageWhere,
+  or(isNull(image.width), isNull(image.height)),
+);
+
 export const selectImagesMissingDimensions = async (
   db: Database,
   limit: number,
@@ -2462,14 +2460,7 @@ export const selectImagesMissingDimensions = async (
       sha256: image.sha256,
     })
     .from(image)
-    .where(
-      and(
-        eq(image.status, "UPLOADED"),
-        notDeleted(image),
-        displayableImageWhere,
-        or(isNull(image.width), isNull(image.height)),
-      ),
-    )
+    .where(missingDimensionsWhere)
     .orderBy(asc(image.createdAt), asc(image.id))
     .limit(limit);
 
@@ -2479,14 +2470,7 @@ export const countImagesMissingDimensions = async (
   const [row] = await getDb(db)
     .select({ count: count() })
     .from(image)
-    .where(
-      and(
-        eq(image.status, "UPLOADED"),
-        notDeleted(image),
-        displayableImageWhere,
-        or(isNull(image.width), isNull(image.height)),
-      ),
-    );
+    .where(missingDimensionsWhere);
   return row?.count ?? 0;
 };
 
@@ -2620,13 +2604,11 @@ export async function countImageMetadataOutcomes(
   return counts;
 }
 
-// Hand-qualified `"Image"."id"`: an interpolated column renders unqualified on
-// a single-table select and would bind to the subquery's own `id`.
 const missingSearchDocumentWhere = and(
   notDeleted(image),
   sql`NOT EXISTS (
     SELECT 1 FROM "SearchDocument" sd
-    WHERE sd."entityKind" = ${searchableEntitySchema.enum.image} AND sd."entityId" = ${sql.raw('"Image"."id"')}
+    WHERE sd."entityKind" = ${searchableEntitySchema.enum.image} AND sd."entityId" = ${outer(image.id)}
       AND ${notDeleted("sd")}
   )`,
 );
@@ -2642,8 +2624,6 @@ export async function countImagesMissingSearchDocument(
   return row?.count ?? 0;
 }
 
-/** A single row's extraction inputs — the background task's freshness check
- * re-reads this by id rather than trusting the queue message's own age. */
 /** The ids among `imageIds` still awaiting metadata extraction, in one statement. */
 export async function selectImagesAwaitingMetadataExtraction(
   db: Database,
@@ -2662,6 +2642,8 @@ export async function selectImagesAwaitingMetadataExtraction(
   return new Set(rows.map((row) => parseEntityId("image", row.id)));
 }
 
+/** A single row's extraction inputs — the background task's freshness check
+ * re-reads this by id rather than trusting the queue message's own age. */
 export async function getImageMetadataExtractionRow(
   db: Database,
   imageId: ImageId,
@@ -2700,17 +2682,24 @@ export async function setImageEmbeddedMetadata(
     .where(eq(image.id, imageId));
 }
 
-/** Lock every live target, in id order per table; the result names the live ones. */
-const lockAttachableEntities = async (
-  tx: DrizzleTransaction,
+const groupAttachableEntityIdsByKind = (
   entities: readonly AttachableImageRef[],
-): Promise<Set<string>> => {
+): Map<AttachableImageEntity, Set<string>> => {
   const idsByKind = new Map<AttachableImageEntity, Set<string>>();
   for (const entity of entities)
     idsByKind.set(
       entity.entity,
       (idsByKind.get(entity.entity) ?? new Set()).add(entity.id),
     );
+  return idsByKind;
+};
+
+/** Lock every live target, in id order per table; the result names the live ones. */
+const lockAttachableEntities = async (
+  tx: DrizzleTransaction,
+  entities: readonly AttachableImageRef[],
+): Promise<Set<string>> => {
+  const idsByKind = groupAttachableEntityIdsByKind(entities);
   const live = new Set<string>();
   for (const kind of [...idsByKind.keys()].sort()) {
     const table: ShortcodeTable = SHORTCODE_TABLE[kind];
@@ -2751,12 +2740,7 @@ const countAttachmentPreconditionImagesByTarget = async (
   tx: DrizzleTransaction,
   entities: readonly AttachableImageRef[],
 ): Promise<Map<string, number>> => {
-  const idsByKind = new Map<AttachableImageEntity, Set<string>>();
-  for (const entity of entities)
-    idsByKind.set(
-      entity.entity,
-      (idsByKind.get(entity.entity) ?? new Set()).add(entity.id),
-    );
+  const idsByKind = groupAttachableEntityIdsByKind(entities);
   const counts = new Map<string, number>();
   for (const [kind, ids] of idsByKind) {
     const rows = await tx
@@ -2780,8 +2764,10 @@ const countAttachmentPreconditionImagesByTarget = async (
   return counts;
 };
 
-const idempotencyLookupKey = (entityId: string, idempotencyKey: string) =>
-  `${entityId}\u0000${idempotencyKey}`;
+export const idempotencyLookupKey = (
+  entityId: string,
+  idempotencyKey: string,
+) => `${entityId}\u0000${idempotencyKey}`;
 
 /**
  * Previous MCP attachment retries for many targets in one statement. The key
@@ -2794,8 +2780,7 @@ export const findAttachmentsByIdempotencyKeys = async (
 ): Promise<Map<string, typeof image.$inferSelect>> => {
   const winners = new Map<string, typeof image.$inferSelect>();
   if (lookups.length === 0) return winners;
-  const dbc = "query" in db ? db : getDb(db);
-  const rows = await dbc
+  const rows = await unwrapDb(db)
     .select({
       entityId: entityAttachment.entityId,
       idempotencyKey: entityAttachment.idempotencyKey,
@@ -3170,7 +3155,7 @@ export const createOrReuseAttachedImage = async (
 ): Promise<{
   row: typeof image.$inferSelect;
   reused: boolean;
-  detachedImageKeys?: string[];
+  detachedImageKeys: string[];
 }> => {
   const { outcomes, detachedImageKeys } = await publishAttachedImages(
     db,
@@ -3502,13 +3487,7 @@ export const attachExistingImageToProduct = async (
     await lockAttachableEntity(tx, entity);
     await lockLiveImageForNewOwner(tx, imageId);
     const binding = galleryBinding("product");
-    await associateUploadedImages(
-      tx,
-      binding,
-      productId,
-      [imageId],
-      await nextImageSortOrder(tx, binding, productId),
-    );
+    await associateUploadedImages(tx, binding, productId, [imageId]);
     await touchAttachableEntity(tx, entity, new Date());
     await logAuditEntry(tx, actor, {
       entityKind: "product",

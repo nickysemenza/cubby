@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { parseStepDurations } from "./recipe-cook-spread";
+import { cookIngredientPath, parseStepDurations } from "./recipe-cook-spread";
 
 describe("recipe step durations", () => {
   it("uses whole fractions and the upper end of a duration range", () => {
@@ -18,4 +18,25 @@ describe("recipe step durations", () => {
     ]);
     expect(parseStepDurations("Rest 1/0 hours.")).toEqual([]);
   });
+});
+
+it("prefers a section-local occurrence and leaves duplicate references ambiguous", () => {
+  const stock = { linePath: "stock/onion", resolved: { name: "onion" } };
+  const dressing = { linePath: "dressing/onion", resolved: { name: "onion" } };
+  const pepper = {
+    linePath: "dressing/pepper",
+    resolved: { name: "white pepper" },
+    authoredName: "black pepper",
+  };
+  const all = [stock, dressing, pepper];
+  expect(cookIngredientPath("Onion", [dressing, pepper], all)).toBe(
+    dressing.linePath,
+  );
+  expect(cookIngredientPath("onion", [], all)).toBeUndefined();
+  expect(cookIngredientPath("black pepper", [pepper], all)).toBe(
+    pepper.linePath,
+  );
+  expect(cookIngredientPath("pepper", [dressing, pepper], all)).toBe(
+    pepper.linePath,
+  );
 });

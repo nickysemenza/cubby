@@ -1,76 +1,38 @@
 import { coachingContract } from "~/domains/coaching/coaching.contract";
 import { createDefaultCoachingService } from "~/domains/coaching/server/service/coaching.service";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
+
+const coachingService = (context: AuthenticatedOperationContext) =>
+  createDefaultCoachingService(context.db, context.usdaClient);
 
 export const coachingHandlers = implementOperationDomain(coachingContract, {
   getOverview: (context, input) =>
-    createDefaultCoachingService(context.db, context.usdaClient).getOverview(
-      context.actorContext,
-      input,
-    ),
+    coachingService(context).getOverview(context.actorContext, input),
   getProgram: (context, input) =>
-    createDefaultCoachingService(context.db, context.usdaClient).getProgram(
-      context.actorContext,
-      input,
-    ),
+    coachingService(context).getProgram(context.actorContext, input),
   saveProgram: (context, input) =>
-    createDefaultCoachingService(context.db, context.usdaClient).saveProgram(
-      context.actorContext,
-      input,
-    ),
+    coachingService(context).saveProgram(context.actorContext, input),
   listDayReviews: (context, input) =>
-    createDefaultCoachingService(context.db, context.usdaClient).listDayReviews(
-      context.actorContext,
-      input,
-    ),
+    coachingService(context).listDayReviews(context.actorContext, input),
   saveDayReview: (context, input) =>
-    createDefaultCoachingService(context.db, context.usdaClient).saveDayReview(
-      context.actorContext,
-      input,
-    ),
+    coachingService(context).saveDayReview(context.actorContext, input),
   clearDayReview: (context, input) =>
-    createDefaultCoachingService(context.db, context.usdaClient).clearDayReview(
-      context.actorContext,
-      input,
-    ),
+    coachingService(context).clearDayReview(context.actorContext, input),
   previewCheckIn: (context, input) =>
-    createDefaultCoachingService(context.db, context.usdaClient).previewCheckIn(
-      context.actorContext,
-      input,
-    ),
+    coachingService(context).previewCheckIn(context.actorContext, input),
   decideCheckIn: (context, input) =>
-    createDefaultCoachingService(context.db, context.usdaClient).decideCheckIn(
-      context.actorContext,
-      input,
-    ),
+    coachingService(context).decideCheckIn(context.actorContext, input),
   listCheckIns: (context, input) =>
-    createDefaultCoachingService(context.db, context.usdaClient).listCheckIns(
-      context.actorContext,
-      input,
-    ),
+    coachingService(context).listCheckIns(context.actorContext, input),
   recompute: (context, input) =>
-    createDefaultCoachingService(context.db, context.usdaClient).recompute(
-      context.actorContext,
-      input,
-    ),
+    coachingService(context).recompute(context.actorContext, input),
   readSummary: (context, input) =>
-    createDefaultCoachingService(context.db, context.usdaClient).readSummary(
-      context.actorContext,
-      input,
-    ),
+    coachingService(context).readSummary(context.actorContext, input),
   readHistory: (context, input) =>
-    createDefaultCoachingService(context.db, context.usdaClient).readHistory(
-      context.actorContext,
-      input,
-    ),
+    coachingService(context).readHistory(context.actorContext, input),
   upsertHistoryBatch: (context, input) =>
-    createDefaultCoachingService(
-      context.db,
-      context.usdaClient,
-    ).upsertHistoryBatch(context.actorContext, input),
+    coachingService(context).upsertHistoryBatch(context.actorContext, input),
   deleteHistoryBatch: (context, input) =>
-    createDefaultCoachingService(
-      context.db,
-      context.usdaClient,
-    ).deleteHistoryBatch(context.actorContext, input),
+    coachingService(context).deleteHistoryBatch(context.actorContext, input),
 });

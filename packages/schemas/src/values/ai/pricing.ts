@@ -401,6 +401,22 @@ export function estimateAiUsageCost(
   return calculateAiUsagePrice(pricing, provider, model, usage)?.amount ?? null;
 }
 
+function tokenCostAtRates(
+  rates: z.infer<typeof aiPricingRatesSchema>,
+  input: number,
+  output: number,
+  cacheRead: number,
+  cacheWrite: number,
+): number {
+  return (
+    (input * rates.input +
+      output * rates.output +
+      cacheRead * (rates.cache_read ?? 0) +
+      cacheWrite * (rates.cache_write ?? 0)) /
+    1_000_000
+  );
+}
+
 function calculateAiUsagePrice(
   pricing: AiModelPricing | null,
   provider: string,
@@ -439,12 +455,7 @@ function calculateAiUsagePrice(
     price.cost;
   if (cacheRead > 0 && rates.cache_read === undefined) return null;
   if (cacheWrite > 0 && rates.cache_write === undefined) return null;
-  const amount =
-    (input * rates.input +
-      output * rates.output +
-      cacheRead * (rates.cache_read ?? 0) +
-      cacheWrite * (rates.cache_write ?? 0)) /
-    1_000_000;
+  const amount = tokenCostAtRates(rates, input, output, cacheRead, cacheWrite);
   return {
     amount,
     rates,
@@ -550,19 +561,23 @@ export function createAiModelPricing(options: AiModelPricingOptions) {
     return pricing;
   }
 
+  function cacheStoredSnapshot(
+    stored: NonNullable<Awaited<ReturnType<typeof readStoredSnapshot>>>,
+  ) {
+    const remainingMs = Math.min(
+      ttlMs,
+      Math.max(0, snapshotMaxAgeMs - stored.ageMs),
+    );
+    const { pricing } = stored.snapshot;
+    cached = { pricing, until: now() + remainingMs };
+    return pricing;
+  }
+
   async function load() {
     try {
       const stored = await readStoredSnapshot();
       if (stored) {
-        const remainingMs = Math.min(
-          ttlMs,
-          Math.max(0, snapshotMaxAgeMs - stored.ageMs),
-        );
-        cached = {
-          pricing: stored.snapshot.pricing,
-          until: now() + remainingMs,
-        };
-        return { pricing: stored.snapshot.pricing, fetched: false };
+        return { pricing: cacheStoredSnapshot(stored), fetched: false };
       }
       return { pricing: await fetchAndStore(timeoutMs), fetched: true };
     } catch (error) {
@@ -590,15 +605,7 @@ export function createAiModelPricing(options: AiModelPricingOptions) {
       if (minAgeMs > 0) {
         const stored = await readStoredSnapshot();
         if (stored && stored.ageMs < minAgeMs) {
-          const remainingMs = Math.min(
-            ttlMs,
-            Math.max(0, snapshotMaxAgeMs - stored.ageMs),
-          );
-          cached = {
-            pricing: stored.snapshot.pricing,
-            until: now() + remainingMs,
-          };
-          return stored.snapshot.pricing;
+          return cacheStoredSnapshot(stored);
         }
       }
       return await fetchAndStore(refreshOptions?.timeoutMs ?? timeoutMs);
@@ -805,11 +812,13 @@ export function accountAiUsage(
     (usage.inputTokens != null || usage.outputTokens != null) &&
     (!usage.cacheReadTokens || rates.cache_read !== undefined) &&
     (!usage.cacheWriteTokens || rates.cache_write !== undefined)
-      ? (tokenCount(usage.inputTokens) * rates.input +
-          tokenCount(usage.outputTokens) * rates.output +
-          tokenCount(usage.cacheReadTokens) * (rates.cache_read ?? 0) +
-          tokenCount(usage.cacheWriteTokens) * (rates.cache_write ?? 0)) /
-        1_000_000
+      ? tokenCostAtRates(
+          rates,
+          tokenCount(usage.inputTokens),
+          tokenCount(usage.outputTokens),
+          tokenCount(usage.cacheReadTokens),
+          tokenCount(usage.cacheWriteTokens),
+        )
       : null;
   const explicitAmount = billing.adjustment?.chargedAmount;
   const reportedAmount =

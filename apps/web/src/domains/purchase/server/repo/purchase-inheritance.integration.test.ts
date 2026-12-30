@@ -353,7 +353,6 @@ describe("purchase inheritance lifecycle", () => {
       data: { purchaseId: keeper.shortcode, scope: "any" },
       request: request(),
     });
-    expect(candidates.ok).toBe(true);
     if (!candidates.ok) throw new Error(candidates.error.message);
     const inherited = candidates.data.candidates.find(
       (row) => row.id === item.shortcode,

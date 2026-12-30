@@ -21,8 +21,6 @@ import { recipeUsageOut } from "./recipe-fields";
 import { unitMappingOut, unitMappingWithMetadata } from "./unitmapping";
 import { productPricingOut } from "./product-fields";
 import { nonNegativeQuantity } from "./expense-fields";
-const locationAncestorFields = locationListRefOut.shape;
-const locationPathRefFields = locationListRefOut.shape;
 export const productQuantityLedgerOut = z.object({
   acquiredUnits: nonNegativeQuantity,
   exitedUnits: nonNegativeQuantity,
@@ -94,8 +92,7 @@ const productInventoryFields = {
   ...timestampedFields,
 };
 
-const productLocationAncestorOut = z.object({
-  ...locationAncestorFields,
+const productLocationAncestorOut = locationListRefOut.extend({
   displayImage: imageUrlSummary.nullable(),
 });
 
@@ -113,9 +110,7 @@ export const productArtistRefOut = z
   })
   .meta({ id: "ProductArtistRefOut" });
 
-const productLocationRefOut = z.object({
-  ...locationPathRefFields,
-  displayImage: imageUrlSummary.nullable(),
+const productLocationRefOut = productLocationAncestorOut.extend({
   ancestors: z.array(productLocationAncestorOut),
 });
 

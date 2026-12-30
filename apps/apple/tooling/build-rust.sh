@@ -32,14 +32,8 @@
 # `tools/ensure.ts apple-ffi --bindgen-fingerprint`); otherwise the freshly
 # built tool is copied there. Unset, the tool comes from the Cargo target dir.
 #
-# Bindgen always runs from a host (macOS, no --target) build regardless of
-# --targets: the generated Swift API surface is architecture-independent, so
-# introspecting one cdylib is enough, and the host is the one guaranteed to
-# both build and run locally. On Apple Silicon that host build is pinned to
-# `--target aarch64-apple-darwin` — the same triple the `mac` slice below
-# uses — so cargo treats them as the same build graph and reuses every
-# dependency artifact between them instead of compiling twice; see the "host
-# (bindgen)" section further down. Intel keeps the old untargeted host build.
+# Bindgen runs from one host macOS build. The generated Swift API is
+# architecture-independent, so bindgen runs even for device-only slices.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -61,7 +55,11 @@ TARGETS_ARG="all"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile)
-      PROFILE="${2:-}"
+      if [[ -z "${2:-}" || "$2" == -* ]]; then
+        echo "error: --profile requires a value" >&2
+        exit 1
+      fi
+      PROFILE="$2"
       shift 2
       ;;
     --profile=*)
@@ -69,7 +67,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --targets)
-      TARGETS_ARG="${2:-}"
+      if [[ -z "${2:-}" || "$2" == -* ]]; then
+        echo "error: --targets requires a value" >&2
+        exit 1
+      fi
+      TARGETS_ARG="$2"
       shift 2
       ;;
     --targets=*)
@@ -100,6 +102,11 @@ triple_for() {
     mac) echo "aarch64-apple-darwin" ;;
   esac
 }
+
+if [[ -z "$TARGETS_ARG" || "$TARGETS_ARG" == *, ]]; then
+  echo "error: --targets requires a nonempty list of targets" >&2
+  exit 1
+fi
 
 if [[ "$TARGETS_ARG" == all ]]; then
   SELECTED_KEYS=(device sim mac)

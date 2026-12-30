@@ -198,8 +198,7 @@ export const runSummaryAnalysis = z.object({
 
 /** Bounded acquisition and independent full/scoped mailbox coverage. */
 type MailDiscoveryRunInput = z.infer<typeof mailboxDiscoveryInput>;
-export const mailDiscoveryRunProgress = mailboxDiscoveryProgress;
-type MailDiscoveryRunProgress = z.infer<typeof mailDiscoveryRunProgress>;
+type MailDiscoveryRunProgress = z.infer<typeof mailboxDiscoveryProgress>;
 /**
  * Admission freezes at most 50 targets; supporting originals a notice needs
  * append beyond them up to this backstop, so a full batch never strands a
@@ -339,13 +338,15 @@ const researchDateRange = z.strictObject({
   to: z.iso.date(),
 });
 
+const vendorPurchasesObjective = z.strictObject({
+  kind: z.literal("vendor_purchases"),
+  vendorId: z.uuid(),
+  range: researchDateRange.nullable(),
+});
+
 /** Host-frozen objectives; source identity is never supplied by the researcher. */
 const researchObjective = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("vendor_purchases"),
-    vendorId: z.uuid(),
-    range: researchDateRange.nullable(),
-  }),
+  vendorPurchasesObjective,
   z.object({
     kind: z.literal("account_history"),
     vendorAccountId: z.uuid(),
@@ -404,7 +405,7 @@ const runRestartChargeHuntsInput = z
     chargeCount: z.number().int().positive(),
   })
   .meta({ id: "RunRestartChargeHuntsInput" });
-const runRestartVendorPurchasesInput = researchObjective.options[0]
+const runRestartVendorPurchasesInput = vendorPurchasesObjective
   .extend({ vendorId: z.string().min(1) })
   .meta({ id: "RunRestartVendorPurchasesInput" });
 const runRestartMailResearchInput = mailResearchRunInput
@@ -459,11 +460,10 @@ export const isAiRefreshMailRun = (run: {
   purpose: string;
   input: unknown;
 }) => {
+  if (run.purpose !== "ai_refresh") return false;
   const input = aiRefreshRunInput.safeParse(run.input);
   return (
-    run.purpose === "ai_refresh" &&
-    input.success &&
-    Boolean(input.data.mailboxId && input.data.emails?.length)
+    input.success && Boolean(input.data.mailboxId && input.data.emails?.length)
   );
 };
 /** Entity and decision fields a field Sweep covers. */

@@ -1,4 +1,9 @@
 import {
+  compileFilterCodec,
+  filterGetterFromColumnFilters,
+  type FilterSpecCore,
+} from "@cubby/schemas/entity-definitions/list-filters";
+import {
   FILTER_EXACT,
   FILTER_NONE,
   FILTER_SUBTREE,
@@ -14,19 +19,14 @@ import type {
 } from "@cubby/schemas/product-group";
 
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
-import {
-  compileFilterCodec,
-  filterGetterFromColumnFilters,
-  type FilterSpecCore,
-} from "~/entity/filters";
 import type { PickerOption } from "~/ui/forms/picker-option";
 
 export type VersionsShow = "all" | "onHand" | "missing";
 export type VersionsSort = "default" | "lastPaid" | "unitPrice";
 
-function sortVersions(versions: readonly ProductVersion[], sort: VersionsSort) {
+function sortVersions(versions: ProductVersion[], sort: VersionsSort) {
   if (sort === "default") return versions;
-  return [...versions].sort((a, b) => {
+  return versions.sort((a, b) => {
     if (sort === "lastPaid")
       return (a.lastPaid?.price ?? Infinity) - (b.lastPaid?.price ?? Infinity);
     if (!a.unitPrice) return b.unitPrice ? 1 : 0;

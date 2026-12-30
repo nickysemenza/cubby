@@ -120,8 +120,13 @@ public actor PhotoUploader {
     {
         var saved = checkpoint
         do {
-            if saved == nil { saved = try await uploadBytes(request, progress: progress) }
-            guard var current = saved else { throw CocoaError(.fileWriteUnknown) }
+            var current: Checkpoint
+            if let checkpoint {
+                current = checkpoint
+            } else {
+                current = try await uploadBytes(request, progress: progress)
+                saved = current
+            }
             if !current.marked {
                 progress?(.marking)
                 try await service.markUploaded(current.outcome.imageID)

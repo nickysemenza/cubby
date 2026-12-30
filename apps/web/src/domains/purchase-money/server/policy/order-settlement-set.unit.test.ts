@@ -943,7 +943,6 @@ describe("planOrderSettlementSet", () => {
     );
     expect(distinctExtra.kind).toBe("proved");
 
-    // Ownership mismatch blocks with conflict
     const wrongOwner = planOrderSettlementSet(
       baseInput({
         candidates: [
@@ -966,7 +965,6 @@ describe("planOrderSettlementSet", () => {
       reason: "ownership_incompatible",
     });
 
-    // Pending charge blocks auto-fold
     const pending = planOrderSettlementSet(
       baseInput({
         candidates: [

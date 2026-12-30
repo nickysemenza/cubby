@@ -23,13 +23,11 @@ import type {
   ExternalAccountBurst,
   ExternalAccountCoreRpc,
   ExternalAccountGateOutcome,
-  ExternalAccountJson,
   ExternalAccountJsonObject,
   ExternalAccountMetaPatch,
   ExternalAccountProvider,
   ExternalAccountQuotaPolicy,
   ExternalAccountReserveOptions,
-  ExternalAccountStatePatch,
 } from "./rpc";
 
 const log = createLogger("external-account.do");
@@ -123,12 +121,6 @@ export class ExternalAccountDurableObjectCore
     return this.store.accountState();
   }
 
-  async setAccountState(patch: ExternalAccountStatePatch) {
-    this.store.writeAccount(patch);
-    await this.publishGateChange();
-    return this.store.accountState();
-  }
-
   async patchAccountMeta(input: {
     provider: ExternalAccountProvider;
     patch: ExternalAccountMetaPatch;
@@ -148,9 +140,7 @@ export class ExternalAccountDurableObjectCore
         provider: input.provider,
         credentials: input.credentials,
         connected: input.credentials !== null,
-        ...(input.accountLabel !== undefined && {
-          accountLabel: input.accountLabel,
-        }),
+        accountLabel: input.accountLabel,
       });
       this.store.bumpConnectionGenerationInTransaction(input.provider);
     });
@@ -253,18 +243,6 @@ export class ExternalAccountDurableObjectCore
     return this.store.quotaStatus(quotas);
   }
 
-  async getKv(key: string): Promise<ExternalAccountJson | null> {
-    return z.json().safeParse(this.store.getKv(key)).data ?? null;
-  }
-
-  async setKv(key: string, value: ExternalAccountJson) {
-    this.store.setKv(key, value);
-  }
-
-  async deleteKv(key: string) {
-    return this.store.deleteKv(key);
-  }
-
   private burst(): BurstEntry | null {
     return burstEntry.safeParse(this.store.getKv(BURST_KEY)).data ?? null;
   }
@@ -318,7 +296,11 @@ export class ExternalAccountDurableObjectCore
   private async runBurst(now: number) {
     const burst = this.burst();
     if (!burst || burst.nextAt > now) return;
-    if (burst.expiresAt <= now || this.store.provider() !== "parcel") {
+    if (
+      burst.expiresAt <= now ||
+      this.store.provider() !== "parcel" ||
+      !this.store.connected()
+    ) {
       this.store.deleteKv(BURST_KEY);
       return;
     }

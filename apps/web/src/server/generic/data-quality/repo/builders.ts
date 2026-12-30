@@ -12,7 +12,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entity-display-image";
-
+import { displayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 /** Ordinary check loaders share identity, liveness, bounded IDs and image presence.
  * Entity-specific joins and aggregate loaders retain their own query. */
 export const qualityRecords =
@@ -63,4 +63,16 @@ export const hasOpenNeedsYouQuestionSql = (
       (dq_nyq."primaryEntity" = ${entity} AND dq_nyq."primaryEntityId" = ${idExpr})
       OR (dq_nyq."secondaryEntity" = ${entity} AND dq_nyq."secondaryEntityId" = ${idExpr})
     )
+)`;
+
+/** A live, displayable attachment with the requested owner and role. */
+export const hasDisplayableAttachmentRoleSql = (
+  entityId: SQL,
+  role: SQL,
+) => sql<boolean>`EXISTS (
+  SELECT FROM "EntityAttachment" attachment
+  JOIN "Image" attached_image ON attached_image.id = attachment."imageId"
+  WHERE attachment."entityId" = ${entityId} AND attachment.role = ${role}
+    AND ${notDeleted("attachment")} AND ${notDeleted("attached_image")}
+    AND ${displayableImageSql("attached_image")}
 )`;

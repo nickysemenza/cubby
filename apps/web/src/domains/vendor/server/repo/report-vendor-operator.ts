@@ -17,7 +17,6 @@ import { z } from "zod";
 import { operationCommandRequest } from "~/contracts/define";
 import { readVendorEmailFunnel } from "~/domains/observability/server/repo/email";
 import {
-  attachedImageHealth,
   attachedImageRow,
   readAttachedImages,
 } from "~/domains/product/server/repo/report-product-operator";
@@ -100,13 +99,16 @@ export async function vendorOperatorReport(
         runId: null,
       },
     };
-  const senders = vendor.senders.map((sender) => sender.trim().toLowerCase());
-  const [mail, logos, emailFunnel] = await Promise.all([
-    senders.length
-      ? operatorRows(
-          db,
-          senderRow,
-          sql`SELECT s.sender, count(e.id)::int AS total,
+  const senders = [
+    ...new Set(vendor.senders.map((sender) => sender.trim().toLowerCase())),
+  ];
+  const [mail, { images: logos, integrity: logoIntegrity }, emailFunnel] =
+    await Promise.all([
+      senders.length
+        ? operatorRows(
+            db,
+            senderRow,
+            sql`SELECT s.sender, count(e.id)::int AS total,
             count(e.id) FILTER (WHERE e.classification = ${mailboxClassification.enum.related})::int AS related,
             count(e.id) FILTER (WHERE e.classification = ${mailboxClassification.enum.unrelated})::int AS unrelated,
             count(e.id) FILTER (WHERE e.classification = ${mailboxClassification.enum.uncertain})::int AS uncertain,
@@ -116,11 +118,11 @@ export async function vendorOperatorReport(
           FROM unnest(${textArrayParam(senders)}) AS s(sender)
           LEFT JOIN "Email" e ON ${senderAddressSql(sql`e.sender`)} = s.sender AND ${notDeleted("e")}
           GROUP BY s.sender ORDER BY count(e.id) DESC`,
-        )
-      : Promise.resolve([]),
-    readAttachedImages(db, "vendor", vendor.id),
-    readVendorEmailFunnel(db, vendor.id),
-  ]);
+          )
+        : Promise.resolve([]),
+      readAttachedImages(db, "vendor", vendor.id),
+      readVendorEmailFunnel(db, vendor.id),
+    ]);
 
   let health: OperatorHealth = "ok";
   const notes: string[] = [];
@@ -151,7 +153,6 @@ export async function vendorOperatorReport(
       "warning",
       `${countLabel(emailFunnel.failed, "order email")} failed to import`,
     );
-  const logoIntegrity = attachedImageHealth(logos);
   if (logoIntegrity.health !== "ok")
     raise(logoIntegrity.health, `Logo ${logoIntegrity.notes.join(", ")}`);
   if (!logos.length) notes.push("No logo");
@@ -336,7 +337,9 @@ export async function vendorOperatorReport(
       health,
       summary: notes.length
         ? notes.join(" · ")
-        : `${countLabel(senders.length, "sender")} matching`,
+        : hits > 0
+          ? `${countLabel(hits, "email")} classified as related`
+          : "No sender mail classified as related",
       sentryUrl: null,
       cloudflareUrl: null,
       durationMs: null,

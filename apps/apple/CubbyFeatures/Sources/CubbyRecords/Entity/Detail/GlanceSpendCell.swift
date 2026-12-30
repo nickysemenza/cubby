@@ -67,11 +67,8 @@ struct GlanceSpendCell: View {
     let label: String
     let source: EntityRef
     let viewKey: String
-    /// The record page's own read of this chart, which its figures draw too; nil reads here.
-    var shared: Shared?
-    @Environment(AppModel.self) private var appModel
-    @State private var ownPoints: [PeriodPoint]?
-    @State private var ownFailure: String?
+    /// The record page's own read of this chart, which its figures draw too.
+    let shared: Shared
     @State private var selection = MarkSelection()
     @State private var showingTrend = false
 
@@ -82,30 +79,21 @@ struct GlanceSpendCell: View {
         let reload: @MainActor () async -> Void
     }
 
-    private var points: [PeriodPoint]? { shared.map(\.points) ?? ownPoints }
-    private var failure: String? { shared == nil ? ownFailure : nil }
-
     var body: some View {
         GlanceCell(label: label, icon: .money) {
-            if let points {
+            if let points = shared.points {
                 GlanceFigure(figure: ValueFormat.currency(points.reduce(0) { $0 + ($1.value ?? 0) }))
                 PeriodSeriesChart(points: points, mark: .bar, label: label, selection: $selection)
                     .frame(maxWidth: 240, alignment: .leading)
                 footer(points)
-                if let failure { InlineLoadFailure(message: failure) { await load() } }
-            } else if let failure {
-                InlineLoadFailure(message: failure) { await load() }
-            } else if shared?.failed != true {
+            } else if !shared.failed {
                 LoadingIndicator(label: "Loading \(label)")
             }
         }
         .accessibilityElement(children: .contain)
-        .task(id: "\(source.stableKey)|\(viewKey)") {
-            if shared == nil { await load() }
-        }
         // A1: monthly Expense spend changes only when an Expense or the record itself does.
         .reloadsForEntityChanges(of: [source.entity, .expense]) {
-            if points != nil || failure != nil || shared?.failed == true { await load() }
+            if shared.points != nil || shared.failed { await shared.reload() }
         }
     }
 
@@ -145,23 +133,6 @@ struct GlanceSpendCell: View {
             .foregroundStyle(CubbyTokens.interaction)
             .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
             .contentShape(Rectangle())
-    }
-
-    private func load() async {
-        if let shared { return await shared.reload() }
-        do {
-            let next = try await appModel.client.monthlyExpenseSpend(
-                .init(
-                    source: EntityGraphRootInput(entityKind: source.entity, entityId: source.id),
-                    viewKey: viewKey))
-            try Task.checkCancellation()
-            ownPoints = next.map(SpendMonth.point)
-            ownFailure = nil
-        } catch {
-            guard !Task.isCancelled else { return }
-            Diagnostics.report(error, context: "detail.summary.chart")
-            ownFailure = error.userMessage
-        }
     }
 }
 
@@ -240,7 +211,7 @@ private struct SpendTrendView: View {
                 PeriodSeriesChart(
                     points: shown, mark: .bar, label: title, selection: $selection,
                     reference: average.map {
-                        PeriodReference(label: "Average", value: $0, valueText: ValueFormat.currency($0))
+                        PeriodReference(label: "Average", value: $0)
                     },
                     height: 120)
                 PeriodReadout(

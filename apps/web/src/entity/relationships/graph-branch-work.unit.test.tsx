@@ -60,7 +60,7 @@ beforeEach(() => {
 });
 afterEach(() => harness.dispose());
 
-it("keeps a branch collapsed when its in-flight page arrives", async () => {
+it("keeps a branch collapsed when its in-flight page arrives and skips its hidden history", async () => {
   const members = Array.from({ length: 13 }, (_, index) => member(index));
   let complete!: (page: EntityGraphExploreOutput) => void;
   const delayed = new Promise<EntityGraphExploreOutput>((resolve) => {
@@ -94,4 +94,9 @@ it("keeps a branch collapsed when its in-flight page arrives", async () => {
     graphRefKey(root),
   ]);
   expect(result.current.data.nodes).toHaveLength(14);
+  act(() => result.current.back(-1));
+  expect(result.current.selected).toBe(graphRefKey(root));
+  expect(result.current.history.trail[result.current.history.cursor]).toBe(
+    graphRefKey(root),
+  );
 });

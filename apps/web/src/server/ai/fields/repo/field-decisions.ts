@@ -11,7 +11,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { refreshLinkedEvidence } from "~/domains/financial-transaction/server/repo/spending-predictions";
-import type { FieldValue } from "~/server/ai/policy/field-rules";
+import { fieldJson, type FieldValue } from "~/server/ai/policy/field-rules";
 import { afterResponse, getBackgroundQueue } from "~/server/cf-env";
 import type { DrizzleTransaction } from "~/server/db";
 import { Database } from "~/server/db/database";
@@ -25,7 +25,10 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
 import { createLogger } from "~/server/observability/log";
-import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 import {
   fieldsPlanOf,
@@ -42,7 +45,7 @@ const log = createLogger("field-decisions");
 type FieldEdit = {
   field: string;
   /** The value the person chose, as JSON. */
-  to: FieldValue;
+  to: FieldValue | string[];
 };
 
 /** Coalesce edits to the same record across savepoints. Rolled-back
@@ -60,7 +63,7 @@ export async function enqueueFieldFillAfterCommit(
     flush: async () =>
       afterResponse(async () => {
         await enqueueBackgroundJob({
-          version: 4,
+          version: BACKGROUND_JOB_MESSAGE_VERSION,
           kind: "field_fill",
           entity,
           recordId,
@@ -158,13 +161,6 @@ async function recordFieldEdits(
   await repositoryQueries(db).insert(decision).values(rows);
 }
 
-const toJson = (value: unknown): FieldValue => {
-  if (value instanceof Date) return value.toISOString();
-  if (value === undefined) return null;
-  // SAFETY: fill fields are scalar columns (enums, references, text).
-  return value as FieldValue;
-};
-
 /**
  * Record an entity write's field edits directly in `Decision` and enqueue
  * async `field_fill` work for affected basis columns.
@@ -182,7 +178,7 @@ export async function settleFieldEdits(
   if (!plan) return;
   const edits = plan.fields.flatMap(({ key }) => {
     const change = changes[key];
-    return change ? [{ field: key, to: toJson(change.to) }] : [];
+    return change ? [{ field: key, to: fieldJson(change.to) }] : [];
   });
 
   const brand =

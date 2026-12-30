@@ -1,8 +1,4 @@
-import {
-  useQuery,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { z } from "zod";
@@ -17,27 +13,15 @@ import {
 import type { EditableEntity } from "~/entity/editing/types";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 import { entityDetailFor } from "~/entity/entity-detail";
+import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { PreviewQuery } from "~/entity/preview/preview-query";
 import { Button } from "~/ui/primitives/button";
 
 import { detailEditOverrideFor } from "./detail-edit-overrides";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
-import { permittedEdit } from "./page/page-actions";
+import { canHeroEdit, permittedEdit } from "./page/page-actions";
 import { RecordPageBody } from "./page/record-page-body";
-
-function presentationEditable(
-  queryClient: QueryClient,
-  entity: GenericDetailEntity,
-  hasOverride: boolean,
-) {
-  const actions: readonly string[] = entityMetadata(queryClient, entity).summary
-    .detail.hero.actions;
-  return (
-    actions.includes("edit") &&
-    (hasOverride || isGeneratedBrowserCrudEntity(entity))
-  );
-}
 
 function ResolvedInspectorRecord<E extends GenericDetailEntity>({
   entity,
@@ -71,9 +55,14 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
     if (usesDockedHost) dockedHost.setEditingRecord(next ? recordKey : null);
     else setLocalEditing(next);
   };
+  const presentation = entityMetadata(queryClient, entity).summary;
   const onEdit = permittedEdit(
     record,
-    presentationEditable(queryClient, entity, EditOverride !== undefined)
+    canHeroEdit(
+      entity,
+      presentation.detail.hero.actions,
+      EditOverride !== undefined,
+    )
       ? () => setEditing(true)
       : null,
   );
@@ -87,13 +76,12 @@ function ResolvedInspectorRecord<E extends GenericDetailEntity>({
           record as never,
         ) as EntityEditDialogRequest<EditableEntity>)
       : null;
-  const presentation = entityMetadata(queryClient, entity).summary;
-  const name = z.record(z.string(), z.unknown()).parse(record)[
-    presentation.titleField
-  ];
+  const name =
+    readRecordField(record, presentation.titleField, z.string().catch("")) ||
+    record.id;
   useEffect(() => {
     onRecordResolved(record);
-    onNameResolved(typeof name === "string" ? name : record.id);
+    onNameResolved(name);
   }, [record, name, onRecordResolved, onNameResolved]);
   useEffect(() => {
     if (wasEditingRef.current && !editing) {

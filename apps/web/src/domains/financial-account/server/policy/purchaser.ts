@@ -66,10 +66,8 @@ function liveHouseholdCard(
   },
 ): boolean {
   return (
-    !account.deletedAt &&
     account.identity.kind === financialAccountIdentityKind.enum.credit_card &&
-    account.ledgerParty?.kind === ledgerPartyKind.enum.household &&
-    !account.ledgerParty.deletedAt
+    liveHouseholdSpendingAccount(account)
   );
 }
 

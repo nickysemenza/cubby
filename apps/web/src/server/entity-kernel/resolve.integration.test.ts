@@ -10,6 +10,7 @@ import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { ingredient, product, searchDocument } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity, resolveEntity } from "~/server/entity-kernel/execute";
+import { resolveNames } from "~/server/entity-kernel/resolve";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
 import { buildAnyPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
 import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
@@ -119,6 +120,56 @@ describe("entity kernel resolve", () => {
       gardenGuideKey: "tomato",
       ingredientName: "Synthetic cherry tomato",
     });
+  });
+
+  it("preserves stored separator characters without creating alias fragments", async () => {
+    const name = "Synthetic\u001fFruit";
+    const alias = "Garden\u001fProduce";
+    await insertManyWithShortcode(ctx.db, "ingredient", [
+      { name, aliases: [alias] },
+    ]);
+    const [fullName, fullAlias, fragment] = await resolveNames(
+      ctx.db,
+      "ingredient",
+      [{ name }, { name: alias }, { name: "Produce" }],
+      { create: false },
+    );
+    expect(fullName?.row?.matchValues).toEqual([name, alias]);
+    expect(fullAlias?.row?.id).toBe(fullName?.row?.id);
+    expect(fragment?.row).toBeNull();
+  });
+
+  it("creates only the ingredient needed for the first matching plant", async () => {
+    const name = "Synthetic mixed-scope tomato";
+    const result = await resolveOrCreatePlants(
+      ctx.db,
+      {
+        plants: [
+          {
+            name,
+            gardenGuideKey: "tomato",
+            ingredientName: "Synthetic linked ingredient",
+          },
+          { name, ingredientName: "Synthetic unused ingredient" },
+        ],
+      },
+      ctx.actor,
+    );
+    expect(result.plants).toEqual([
+      expect.objectContaining({ name, created: true }),
+      expect.objectContaining({
+        name,
+        id: result.plants[0]?.id,
+        created: false,
+      }),
+    ]);
+    const ingredients = await getDb(ctx.db)
+      .select({ name: ingredient.name })
+      .from(ingredient)
+      .where(
+        sql`${ingredient.name} IN ('Synthetic linked ingredient', 'Synthetic unused ingredient')`,
+      );
+    expect(ingredients).toEqual([{ name: "Synthetic linked ingredient" }]);
   });
 
   it("resolves without creating when create is omitted", async () => {
@@ -407,13 +458,17 @@ describe("entity kernel resolve", () => {
       })),
     );
 
-    const assertBatchMatchesLegacy = async (names: readonly string[]) => {
+    const assertBatchMatchesLegacy = async (
+      names: readonly string[],
+      expectedMisses: readonly string[] = names,
+    ) => {
       const resolved = await resolveEntity(context(), {
         action: "resolve",
         entity: "product",
         names: [...names],
       });
       const misses = resolved.items.filter((item) => !item.matched);
+      expect(misses.map((item) => item.name)).toEqual([...expectedMisses]);
       const legacy = await runLegacyCandidates([
         ...new Set(misses.map((item) => item.name.toLowerCase())),
       ]);
@@ -426,7 +481,7 @@ describe("entity kernel resolve", () => {
     };
 
     // Main mixed batch: exercises Pass 1 completion, Pass 2a fallback, and Pass 2b (>= 3 trigram keys).
-    const mainResults = await assertBatchMatchesLegacy([
+    const mainNames = [
       "cafe creme",
       "café crème",
       "jalapeno salsa",
@@ -448,7 +503,12 @@ describe("entity kernel resolve", () => {
       "espresos tamper",
       "brioceh loaf",
       "zqxjvk plmnb",
-    ]);
+    ] as const;
+    const mainResults = await assertBatchMatchesLegacy(
+      mainNames,
+      mainNames.filter((name) => name !== "shared-tie-token"),
+    );
+    expect(mainResults.get("shared-tie-token")?.matched).toBe(true);
 
     // Sanity-check key invariants directly (not just agreement with legacy).
     // Wildcard chars (% / _ / \) stay escaped in Tier 0 ILIKE, so the literal

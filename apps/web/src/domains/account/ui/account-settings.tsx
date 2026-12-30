@@ -36,6 +36,7 @@ import { KeyIcon } from "~/ui/icons/key.gen";
 import { PersonIcon } from "~/ui/icons/person.gen";
 import { SecurityIcon } from "~/ui/icons/security.gen";
 import { Button } from "~/ui/primitives/button";
+import { showErrorToast } from "~/ui/primitives/error-details";
 import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
@@ -187,7 +188,6 @@ function ProfileSettings() {
 
 function SignInSettings() {
   const accounts = useQuery(authAccountsQuery);
-  const queryClient = useQueryClient();
   if (accounts.isError)
     return (
       <QueryError
@@ -213,16 +213,6 @@ function SignInSettings() {
           linkedAt={google?.createdAt}
           gmail={hasGmailReadonlyScope(google?.scopes)}
           calendarAccess={hasGoogleCalendarReadonlyScope(google?.scopes)}
-          onUnlinked={async () => {
-            // Unlinking drops the account's calendars and their events.
-            await Promise.all([
-              accounts.refetch(),
-              invalidateOperationTags(
-                queryClient,
-                rippleFor(["calendarGoogle", "calendarEvents"]),
-              ),
-            ]);
-          }}
         />
       </RecordList>
       {accounts.isSuccess && (
@@ -357,31 +347,42 @@ function ChangePasswordDialog({
   );
 }
 
+export function useUnlinkGoogle(onUnlinked?: () => void) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      unwrapAuth(authClient.unlinkAccount({ accountId: id })),
+    onSuccess: async () => {
+      onUnlinked?.();
+      toast.success("Google unlinked");
+      // Unlinking drops the account's calendars and their events.
+      await Promise.all([
+        queryClient.refetchQueries({ queryKey: authAccountsQuery.queryKey }),
+        invalidateOperationTags(
+          queryClient,
+          rippleFor(["calendarGoogle", "calendarEvents"]),
+        ),
+      ]);
+    },
+    onError: (error) => showErrorToast(error, "Could not unlink Google"),
+  });
+}
+
 function GoogleRow({
   accountId,
   linkedAt,
   gmail,
   calendarAccess,
-  onUnlinked,
 }: {
   accountId: string | undefined;
   linkedAt: Date | undefined;
   gmail: boolean;
   calendarAccess: boolean;
-  onUnlinked: () => Promise<void>;
 }) {
   const linked = accountId !== undefined;
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const link = useGrantGoogleCalendar("/settings/account#sign-in");
-  const unlink = useMutation({
-    mutationFn: (id: string) =>
-      unwrapAuth(authClient.unlinkAccount({ accountId: id })),
-    onSuccess: async () => {
-      setConfirmUnlink(false);
-      toast.success("Google unlinked");
-      await onUnlinked();
-    },
-  });
+  const unlink = useUnlinkGoogle(() => setConfirmUnlink(false));
 
   return (
     <>

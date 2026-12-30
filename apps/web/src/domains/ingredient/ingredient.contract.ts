@@ -12,8 +12,6 @@ const mergeOutput = z.object({
   sideEffects: mutationSideEffectsSchema,
 });
 
-export const ingredientManyRead = schemas.ingredientWithFoodLeanOut;
-
 export const ingredientContract = defineContract(
   "ingredient",
   {
@@ -30,7 +28,7 @@ export const ingredientContract = defineContract(
     getManyByIDs: query({
       note: "entity_read.get per id, or entity_read.list with an ids filter on ingredients",
       input: schemas.ingredientIdsInput,
-      output: z.array(ingredientManyRead),
+      output: z.array(schemas.ingredientWithFoodLeanOut),
     }),
     recipeUsages: query({
       exposure: "capability",

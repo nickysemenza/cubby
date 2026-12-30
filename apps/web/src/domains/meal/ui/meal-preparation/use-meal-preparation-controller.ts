@@ -17,8 +17,8 @@ import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import { formatYieldContainersLabel } from "~/lib/preparation-yield";
 
+import { recipeOrdinal } from "../meal-format";
 import type {
-  MealPreparationsView,
   PreparationEaterOption,
   PreparationSaveRequest,
   PreparationTargetOption,
@@ -29,7 +29,6 @@ export type PreparationSourceChoice = {
   mealId: MealShortcode;
   mealRecipeId: string;
   label: string;
-  servings: number | null;
 };
 
 export type PreparationDecisionReview = {
@@ -53,17 +52,7 @@ function sourceChoicesFor(
         target.recipes
           .filter((recipe) => recipe.closedAt == null)
           .map((recipe, index, openRecipes) => {
-            const duplicate =
-              openRecipes.filter(
-                (candidate) => candidate.recipeId === recipe.recipeId,
-              ).length > 1;
-            const ordinal = duplicate
-              ? openRecipes.filter(
-                  (candidate, candidateIndex) =>
-                    candidate.recipeId === recipe.recipeId &&
-                    candidateIndex < index,
-                ).length + 1
-              : null;
+            const ordinal = recipeOrdinal(openRecipes, recipe.recipeId, index);
             const containers = formatYieldContainersLabel(recipe.yieldDetails);
             const madeGrams =
               recipe.actualYieldGrams ?? recipe.estimatedYieldGrams;
@@ -78,7 +67,6 @@ function sourceChoicesFor(
               mealId: target.id,
               mealRecipeId: recipe.id,
               label: `${recipe.recipe.name}${ordinal ? ` · ${ordinal}` : ""} · ${target.name ?? target.date}${meta ? ` (${meta})` : ""}`,
-              servings: fieldValueOf(recipe.recipe.fields.servings) ?? null,
             };
           }),
       ) ?? []
@@ -136,19 +124,14 @@ export function useMealPreparationController({
     enabled: openMealRecipeId != null,
   });
   const targetMeals: PreparationTargetOption[] =
-    targetMealsQuery?.data
-      ?.flatMap((target): PreparationTargetOption[] => {
-        const mealKind = fieldValueOf(target.fields.mealKind);
-        return [
-          {
-            id: target.id,
-            date: target.date,
-            displayName: target.displayName,
-            mealKind,
-            mealKindEmptyLabel: fieldEmptyLabel(target.fields.mealKind),
-          },
-        ];
-      })
+    targetMealsQuery.data
+      ?.map((target): PreparationTargetOption => ({
+        id: target.id,
+        date: target.date,
+        displayName: target.displayName,
+        mealKind: fieldValueOf(target.fields.mealKind),
+        mealKindEmptyLabel: fieldEmptyLabel(target.fields.mealKind),
+      }))
       .sort((left, right) =>
         left.id === mealId ? -1 : right.id === mealId ? 1 : 0,
       ) ?? [];
@@ -193,7 +176,7 @@ export function useMealPreparationController({
         setSourceSelectionId(null);
         setDecisionReview(null);
         void preparationQuery.refetch();
-        void sourcePreparationQuery.refetch();
+        if (selectedSourceChoice) void sourcePreparationQuery.refetch();
         invalidate();
         toast.success("Portions saved");
         onSaved?.();
@@ -205,7 +188,7 @@ export function useMealPreparationController({
       onSuccess: () => {
         setDecisionReview(null);
         void preparationQuery.refetch();
-        void sourcePreparationQuery.refetch();
+        if (selectedSourceChoice) void sourcePreparationQuery.refetch();
         invalidate();
       },
     }),
@@ -219,13 +202,13 @@ export function useMealPreparationController({
     sourceChoices,
     selectedSourceChoice,
     selectedPreparation,
+    openMealRecipeId,
     sourcePickerOpen,
     isLoadingSourceChoices: sourceMealsQuery.isLoading,
     sourceChoicesError: sourceMealsQuery.error,
     refetchSourceChoices: () => sourceMealsQuery.refetch(),
     sourceOpenError,
     isLoadingSourcePreparation: sourcePreparationQuery.isFetching,
-    openMealRecipeId,
     isSaving: savePreparationMutation.isPending,
     isUpdatingDecisions: updateDecisionsMutation.isPending,
     decisionReview:
@@ -290,39 +273,6 @@ export function useMealPreparationController({
       });
     },
     refetchPreparations: () => preparationQuery.refetch(),
-  } satisfies {
-    view: MealPreparationsView | undefined;
-    loadError: typeof preparationQuery.error;
-    targetMeals: PreparationTargetOption[];
-    eaters: PreparationEaterOption[];
-    sourceChoices: PreparationSourceChoice[];
-    selectedSourceChoice: PreparationSourceChoice | undefined;
-    selectedPreparation:
-      | MealPreparationsView["preparations"][number]
-      | undefined;
-    sourcePickerOpen: boolean;
-    isLoadingSourceChoices: boolean;
-    sourceChoicesError: typeof sourceMealsQuery.error;
-    refetchSourceChoices: () => ReturnType<typeof sourceMealsQuery.refetch>;
-    sourceOpenError: string | null;
-    isLoadingSourcePreparation: boolean;
-    openMealRecipeId: string | null;
-    isSaving: boolean;
-    isUpdatingDecisions: boolean;
-    decisionReview: PreparationDecisionReview | null;
-    setDecisionReview: typeof setDecisionReview;
-    setSourcePickerOpen: typeof setSourcePickerOpen;
-    setSourceSelectionId: (value: string | null) => void;
-    openCurrentPreparation: (id: string) => void;
-    beginAddPreparedPortion: () => void;
-    chooseSource: () => Promise<void>;
-    closePreparation: () => void;
-    save: (request: PreparationSaveRequest) => Promise<void>;
-    saveDecisions: (
-      request: PreparationDecisionReview,
-      scale: number,
-    ) => Promise<void>;
-    refetchPreparations: typeof preparationQuery.refetch;
   };
 }
 

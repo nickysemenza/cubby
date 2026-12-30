@@ -199,17 +199,21 @@ export function refreshedUsdaNutrients(
   }
 }
 
+function validateUsdaAmountUnit(food: FoodSummary, amountUnit?: string) {
+  const unit = servingBasisUnit(food);
+  if (unit !== amountUnit)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `This USDA food uses ${unit}. Enter an amount in ${unit}.`,
+    );
+}
+
 function usdaFoodNutrients(
   food: FoodSummary,
   amount: Extract<SaveMealFoodInput, { sourceKind: "usda" }>["amount"],
   portionDescription?: string,
 ): StoredMealFoodNutrients {
-  const unit = servingBasisUnit(food);
-  if (unit !== amount.unit)
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      `This USDA food uses ${unit}. Enter an amount in ${unit}.`,
-    );
+  validateUsdaAmountUnit(food, amount.unit);
   const usda = usdaSnapshot(food, portionDescription);
   const { nutrients } = productEvidence(null, food);
   const portion = mealFoodNutrientValues.parse(
@@ -248,15 +252,8 @@ function foodSourceValues(
     !usdaFood
   )
     throw new Error("Missing resolved USDA diary food");
-  if (
-    input.sourceKind === "manual" &&
-    usdaFood &&
-    input.amount?.unit !== servingBasisUnit(usdaFood)
-  )
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      `This USDA food uses ${servingBasisUnit(usdaFood)}. Enter an amount in ${servingBasisUnit(usdaFood)}.`,
-    );
+  if (input.sourceKind === "manual" && usdaFood)
+    validateUsdaAmountUnit(usdaFood, input.amount?.unit);
   return {
     ...ids,
     sourceKind:
@@ -421,6 +418,12 @@ export async function insertMealFoodsTx(
   return rows.map((row) => row.id);
 }
 
+const unavailableFoodEntry = () =>
+  createAppError(
+    "CONSTRAINT_VIOLATION",
+    "This food entry is no longer available. Refresh the meal.",
+  );
+
 async function writeFood(
   tx: DrizzleTransaction,
   input: SaveMealFoodInput,
@@ -469,11 +472,7 @@ async function writeFood(
       ),
     )
     .for("update");
-  if (!existing)
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "This food entry is no longer available. Refresh the meal.",
-    );
+  if (!existing) throw unavailableFoodEntry();
   if (
     input.sourceKind === "manual" &&
     input.expectedRevision !== undefined &&
@@ -490,11 +489,10 @@ async function writeFood(
     ...foodSourceValues(input, { productId, ingredientId }, usdaSources),
   };
   baseValues.isEstimate = input.isEstimate ?? existing.isEstimate;
-  if (input.sourceKind === "manual" && input.amount === undefined)
-    Object.assign(
-      baseValues,
-      optionalAmountToColumns(optionalAmountFromColumns(existing)),
-    );
+  if (input.sourceKind === "manual" && input.amount === undefined) {
+    baseValues.amountValue = existing.amountValue;
+    baseValues.amountUnit = existing.amountUnit;
+  }
   // The manual editor submits portion totals, including explicit overrides.
   // Keep the USDA snapshot alongside those values when editing the same food.
   if (
@@ -592,11 +590,7 @@ export const removeMealFood = (
         ),
       )
       .returning({ id: mealFoodEntry.id });
-    if (!removed)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "This food entry is no longer available. Refresh the meal.",
-      );
+    if (!removed) throw unavailableFoodEntry();
     await logAuditEntry(tx, actor, {
       entityKind: "meal",
       entityId: mealId,
@@ -638,11 +632,7 @@ export const setMealFoodIntakeIntent = (
         id: mealFoodEntry.id,
         ledgerPartyId: mealFoodEntry.ledgerPartyId,
       });
-    if (!updated)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "This food entry is no longer available. Refresh the meal.",
-      );
+    if (!updated) throw unavailableFoodEntry();
     const [eater] = await tx
       .select({ shortcode: ledgerParty.shortcode })
       .from(ledgerParty)
@@ -873,8 +863,8 @@ export function mapMealFoodEntryRow(
     usda: usda?.food,
     isEstimate: entry.isEstimate,
     evidence: publicEvidence(entry.evidence),
-    intakeIntent: entry.intakeIntent ?? null,
-    intakeUpdatedAt: entry.intakeUpdatedAt ?? null,
+    intakeIntent: entry.intakeIntent,
+    intakeUpdatedAt: entry.intakeUpdatedAt,
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
   };

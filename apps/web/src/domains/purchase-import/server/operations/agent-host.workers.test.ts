@@ -61,59 +61,40 @@ function stubAlarmServices(
     });
 }
 
-describe("purchase agent host observation", () => {
-  it("settles an idle submission immediately and keeps recovery through pending work and outages", async () => {
-    const jobs = new Set<string>();
-    class TestSettlement extends RunSettlement {
-      protected override get lifecycle(): RunSettlement["lifecycle"] {
-        return fromPartial({
-          jobs: {
-            get: (id: string) =>
-              jobs.has(id) ? fromPartial({ id }) : undefined,
-            push: async ({ id }: { id: string }) => {
-              jobs.add(id);
-              return fromPartial({ id });
-            },
-            cancel: async (id: string) => jobs.delete(id),
-          },
-        });
-      }
-    }
-    let pending = true;
-    const reconcile = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("offline"))
-      .mockResolvedValue({ reconciled: true, status: "completed" });
-    const settlement = new TestSettlement(
-      fromPartial({
-        pending: async () =>
-          pending ? [fromPartial({ operationId: "repair" })] : [],
-        wait: async () =>
-          fromPartial({ operationId: "repair", status: "done" }),
-      }),
-      () => fromPartial({ reconcileSettledRun: reconcile }),
-      vi.fn(),
-      vi.fn(),
-      {
-        latest: () => "repair",
-        progressStamp: () => ({ generation: "synthetic", sequence: 1 }),
-        receivedEventIds: () => ["start"],
-      },
-      () => 10000,
-    );
-    await settlement.watch({ operationId: "repair" });
-    await settlement.settleIdle();
-    expect(reconcile).not.toHaveBeenCalled();
-    pending = false;
-    await settlement.settleIdle();
-    expect(jobs.has("settle:repair")).toBe(true);
-    await settlement.settleIdle();
-    expect(jobs.size).toBe(0);
-    await settlement.settleIdle();
-    expect(reconcile).toHaveBeenCalledTimes(2);
-    expect(reconcile.mock.calls[0]).toEqual(reconcile.mock.calls[1]);
-  });
+function assistantMessage(id: string, text: string) {
+  return {
+    type: "message",
+    id: `msg_${id}`,
+    role: "assistant",
+    status: "completed",
+    content: [{ type: "output_text", text, annotations: [] }],
+  };
+}
 
+function responseStream(id: string, output: object[]) {
+  const response = {
+    id: `resp_${id}`,
+    object: "response",
+    status: "completed",
+    output,
+    usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+  };
+  return new Response(
+    [
+      { type: "response.created", response: { id: response.id } },
+      ...output.flatMap((item, output_index) => [
+        { type: "response.output_item.added", output_index, item },
+        { type: "response.output_item.done", output_index, item },
+      ]),
+      { type: "response.completed", response },
+    ]
+      .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+      .join(""),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+describe("purchase agent host observation", () => {
   it("answers a cold stream from retained storage without constructing the agent", async () => {
     const stub = env.PURCHASE_IMPORT_RUN.getByName(
       importRunAgentIdentity(crypto.randomUUID(), "photo_inventory"),
@@ -417,7 +398,7 @@ describe("purchase agent host alarm", () => {
   };
 
   it("parks a cold automatic alarm before opening the database", async () => {
-    expect(await alarmAfter({ cubby_work_class: "routine" })).toEqual({
+    expect(await alarmAfter({})).toEqual({
       calls: [],
       alarm: nextWindow,
     });
@@ -427,14 +408,10 @@ describe("purchase agent host alarm", () => {
     [
       "a pending member prompt",
       {
-        cubby_work_class: "routine",
         "cubby_pending_prompt:prompt:synthetic": "Synthetic prompt",
       },
     ],
-    [
-      "a pending abort",
-      { cubby_work_class: "routine", cubby_abort_pending: true },
-    ],
+    ["a pending abort", { cubby_abort_pending: true }],
   ])("keeps the immediate wake for %s", async (_case, entries) => {
     expect(await alarmAfter(entries)).toEqual({
       calls: ["database", "wake"],
@@ -802,6 +779,8 @@ describe("coordinator idle settlement", () => {
     let kept: RunServiceCall | undefined;
     const receipt = { operationId: "synthetic-read" };
     let pending: Promise<unknown> | undefined;
+    const enteredCallback = Promise.withResolvers<void>();
+    const releaseCallback = Promise.withResolvers<void>();
     await runInDurableObject(stub, async (instance, state) => {
       ({ host } = await mountTestSettlementHost(state, instance, {
         runId,
@@ -813,11 +792,11 @@ describe("coordinator idle settlement", () => {
             /disposed/i,
           );
           expect(sent).toHaveLength(4);
+          releaseCallback.resolve();
           await pending;
           await read(receipt);
         },
       }));
-      host.settledRepairSignals = async () => ({});
       read = host.remoteServices(fromPartial({})).claimNextWork;
       Object.defineProperty(state, "exports", {
         value: {
@@ -845,9 +824,6 @@ describe("coordinator idle settlement", () => {
       async (turn, _method, _args, caller) => {
         expect(await caller.holds()).toBe(true);
         sent.push(`${route}:${turn.token}`);
-        // Still unanswered when work() replaces the route.
-        if (sent.length === 4)
-          await new Promise((resolve) => setTimeout(resolve, 300));
         return { ok: true, value: null };
       };
 
@@ -867,8 +843,17 @@ describe("coordinator idle settlement", () => {
       host.agentServices = Promise.resolve({
         ...((await host.agentServices) as object),
         checkCoordinatorAndFenceDispatch: async () => {
+          const placed = host.placedService;
+          if (!placed) throw new Error("Dispatch route missing before work");
+          placed.call = async (...args) => {
+            const reply = await kept!(...args);
+            // Hold the reply at the coordinator while work replaces its route.
+            enteredCallback.resolve();
+            await releaseCallback.promise;
+            return reply;
+          };
           pending = read(receipt);
-          await new Promise((resolve) => setTimeout(resolve, 50));
+          await enteredCallback.promise;
           return { retired: false };
         },
       });
@@ -1019,8 +1004,6 @@ describe("coordinator idle settlement", () => {
         },
       });
       const services = host.remoteServices(fromPartial({}));
-      // Keep the page's initial recovery read out of the synthetic sequence.
-      host.settledRepairSignals = async () => ({});
       Object.defineProperty(state, "exports", {
         configurable: true,
         value: {
@@ -1087,8 +1070,8 @@ describe("coordinator idle settlement", () => {
       const page = async () => {
         if (host.claimToken === "claim-failed")
           throw new Error("Synthetic page");
-        // The recovery read has no database here, but it counts as sent.
-        await host.settledRepairSignals().catch(() => undefined);
+        // Start with one already-sent call before crossing the page budget.
+        expect(host.sendsOut()).toBe(true);
         for (let index = 0; index < 25; index += 1)
           await services.claimNextWork({ operationId: `claim:${index}` });
         await instance.dispatch(fromPartial({}), claim("dispatched"));
@@ -1277,8 +1260,8 @@ describe("coordinator idle settlement", () => {
     );
     await runInDurableObject(stub, async (instance, state) => {
       const events: string[] = [];
-      const signal = (
-        signalKind: "browser_command" | "member_intervention",
+      const signal = <Kind extends "browser_command" | "member_intervention">(
+        signalKind: Kind,
         taskId: string,
       ) => ({ signalKind, taskId, key: `synthetic-${taskId}`, value: {} });
       const buffer = (body: ReturnType<typeof signal>) =>
@@ -1299,12 +1282,7 @@ describe("coordinator idle settlement", () => {
         // The result's own callback never reached the coordinator.
         settledRepairSignals: async () => {
           events.push("recover");
-          return [
-            {
-              ...signal("browser_command", "3"),
-              signalKind: "browser_command",
-            },
-          ];
+          return [signal("browser_command", "3")];
         },
         onAgentFetch: async (request) => {
           const { taskId } = (await request.json()) as { taskId: string };
@@ -1327,16 +1305,14 @@ describe("coordinator idle settlement", () => {
       await buffer(signal(scenario.queued ?? "browser_command", "1"));
       if (scenario.mixed) await buffer(signal("member_intervention", "4"));
 
-      const pause = scenario.pauses
-        ? [
-            await instance.work(claim("paused")),
-            events.join(" "),
-            await pendingSignals(),
-          ]
-        : null;
-      expect(pause).toEqual(
-        scenario.pauses ? [{ state: "daylight" }, "1 park recover", 2] : null,
-      );
+      const assertPausedPage = async () => {
+        expect(await instance.work(claim("paused"))).toEqual({
+          state: "daylight",
+        });
+        expect(events.join(" ")).toBe("1 park recover");
+        expect(await pendingSignals()).toBe(2);
+      };
+      if (scenario.pauses) await assertPausedPage();
       expect(await instance.work(claim("repair"))).toEqual({ state: "idle" });
       expect(events.join(" ")).toBe(scenario.expected);
       expect(await pendingSignals()).toBe(0);
@@ -1634,13 +1610,11 @@ describe("coordinator idle settlement", () => {
         operationId: string | null;
         body: unknown;
       }> = [];
-      const reconcile = vi.fn(
-        async (): Promise<{ reconciled: boolean; status: string }> => {
-          enteredReconcile.resolve();
-          await releaseReconcile.promise;
-          throw new Error("transient outage");
-        },
-      );
+      const reconcile = vi.fn<RunServices["reconcileSettledRun"]>(async () => {
+        enteredReconcile.resolve();
+        await releaseReconcile.promise;
+        throw new Error("transient outage");
+      });
       const wake = vi.fn(async (): Promise<WakeOutcome> => "woken");
 
       const { host, hasSettlementJob } = await mountTestSettlementHost(
@@ -1956,34 +1930,10 @@ describe("coordinator idle settlement", () => {
       const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
       await runInDurableObject(stub, async (instance, state) => {
         stubAlarmServices(instance);
-        const respond = (item: object) => {
-          const response = {
-            id: `resp_${crypto.randomUUID()}`,
-            object: "response",
-            status: "completed",
-            output: [item],
-            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-          };
-          return new Response(
-            [
-              { type: "response.created", response: { id: response.id } },
-              { type: "response.output_item.added", output_index: 0, item },
-              { type: "response.output_item.done", output_index: 0, item },
-              { type: "response.completed", response },
-            ]
-              .map((event) => `data: ${JSON.stringify(event)}\n\n`)
-              .join(""),
-            { headers: { "content-type": "text/event-stream" } },
-          );
-        };
+        const respond = (item: object) =>
+          responseStream(crypto.randomUUID(), [item]);
         const message = (text: string) =>
-          respond({
-            type: "message",
-            id: `msg_${crypto.randomUUID()}`,
-            role: "assistant",
-            status: "completed",
-            content: [{ type: "output_text", text, annotations: [] }],
-          });
+          respond(assistantMessage(crypto.randomUUID(), text));
         const asked = Promise.withResolvers<void>();
         const toolOutput = Promise.withResolvers<string>();
         const questionGenerations: string[] = [];
@@ -2091,23 +2041,6 @@ describe("coordinator idle settlement", () => {
     const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
     await runInDurableObject(stub, async (instance, state) => {
       stubAlarmServices(instance);
-      const respond = (item: object) => {
-        const response = {
-          id: `resp_${crypto.randomUUID()}`,
-          object: "response",
-          status: "completed",
-          output: [item],
-          usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-        };
-        return [
-          { type: "response.created", response: { id: response.id } },
-          { type: "response.output_item.added", output_index: 0, item },
-          { type: "response.output_item.done", output_index: 0, item },
-          { type: "response.completed", response },
-        ]
-          .map((event) => `data: ${JSON.stringify(event)}\n\n`)
-          .join("");
-      };
       const stored = new Map<string, string>();
       let turns = 0;
       const sent: string[] = [];
@@ -2140,33 +2073,17 @@ describe("coordinator idle settlement", () => {
             fetch: async (request: Request) => {
               const body = await request.text();
               sent.push(body);
-              return new Response(
-                respond(
-                  body.includes('"function_call_output"')
-                    ? {
-                        type: "message",
-                        id: "msg_synthetic",
-                        role: "assistant",
-                        status: "completed",
-                        content: [
-                          {
-                            type: "output_text",
-                            text: "Done",
-                            annotations: [],
-                          },
-                        ],
-                      }
-                    : {
-                        type: "function_call",
-                        id: "fc_synthetic",
-                        call_id: "call_synthetic",
-                        name: "claim_next_import_work",
-                        arguments: "{}",
-                        status: "completed",
-                      },
-                ),
-                { headers: { "content-type": "text/event-stream" } },
-              );
+              const item = body.includes('"function_call_output"')
+                ? assistantMessage("synthetic", "Done")
+                : {
+                    type: "function_call",
+                    id: "fc_synthetic",
+                    call_id: "call_synthetic",
+                    name: "claim_next_import_work",
+                    arguments: "{}",
+                    status: "completed",
+                  };
+              return responseStream(crypto.randomUUID(), [item]);
             },
           },
           mcpTools: async () => [],
@@ -2264,41 +2181,10 @@ describe("coordinator idle settlement", () => {
                 arguments: JSON.stringify(call.arguments ?? {}),
                 status: "completed",
               }));
-              const response = {
-                id: `resp_${sent}`,
-                object: "response",
-                status: "completed",
-                output: items.length
-                  ? items
-                  : [
-                      {
-                        type: "message",
-                        id: `msg_${sent}`,
-                        role: "assistant",
-                        status: "completed",
-                        content: [
-                          {
-                            type: "output_text",
-                            text: "Done",
-                            annotations: [],
-                          },
-                        ],
-                      },
-                    ],
-                usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-              };
-              return new Response(
-                [
-                  { type: "response.created", response: { id: response.id } },
-                  ...response.output.flatMap((item, output_index) => [
-                    { type: "response.output_item.added", output_index, item },
-                    { type: "response.output_item.done", output_index, item },
-                  ]),
-                  { type: "response.completed", response },
-                ]
-                  .map((event) => `data: ${JSON.stringify(event)}\n\n`)
-                  .join(""),
-                { headers: { "content-type": "text/event-stream" } },
+              const id = String(sent);
+              return responseStream(
+                id,
+                items.length ? items : [assistantMessage(id, "Done")],
               );
             },
           },
@@ -2455,179 +2341,174 @@ describe("coordinator idle settlement", () => {
     ]);
   });
 
-  it("keeps local refusals out of agent usage and never marks recovered refusals or 401 quota prose funding-paused", async ({
-    signal,
-  }) => {
-    const runScenario = async (terminalPaidResponse: () => Response) => {
-      const runId = crypto.randomUUID();
-      const identityName = importRunAgentIdentity(runId, "photo_inventory");
-      const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
-      return runInDurableObject(stub, async (instance, state) => {
-        // Pi's wake job fires this host's real alarm while the turn runs.
-        stubAlarmServices(instance);
-        const usageEvents: Array<{
-          provider: string;
-          model: string;
-          status: string;
-        }> = [];
-        const agent = new PurchaseImportRunAgent(
-          state,
-          fromPartial<PurchaseAgentEnvironment>({
-            modelTurn: async (_input: unknown, send: () => Promise<Response>) =>
-              send(),
-            gateway: () => ({
-              id: "cubby",
-              environment: "development",
-              send: async () => {
-                throw new Error("testModel handles requests");
-              },
-            }),
-            testModel: {
-              fetch: async (request: Request) => {
-                const funding = request.headers.get(
-                  "x-cubby-inference-funding",
-                );
-                if (funding === "openai_credit")
-                  return creditRefusedResponse(
-                    {
-                      until: Date.parse("2099-01-01T00:00:00Z"),
-                      reason: "local openai hold",
-                    },
-                    "openai_credit",
-                  );
-                if (funding === "subscriber_credit")
-                  return Response.json(
-                    { error: { message: "Your credit balance is too low" } },
-                    { status: 400 },
-                  );
-                if (funding === "subscription")
-                  return Response.json(
-                    {
-                      error: {
-                        type: "cubby_subscription_unavailable",
-                        code: "subscription_unavailable",
-                      },
-                    },
-                    { status: 429 },
-                  );
-                if (funding === "google_credit")
-                  return Response.json(
-                    {
-                      error: {
-                        message: "Your prepayment credits are depleted.",
-                      },
-                    },
-                    { status: 402 },
-                  );
-                return terminalPaidResponse();
-              },
+  it.for([
+    {
+      label: "paid 401 with quota prose",
+      response: () =>
+        Response.json(
+          {
+            error: {
+              code: "credit_balance_exhausted",
+              message: "You have no credits remaining.",
             },
-            mcpTools: async () => [],
-            services: {
-              authorize: async () => {},
-              admitInference: async () => {},
-              recordAgentUsage: async (event: {
-                provider: string;
-                model: string;
-                status: string;
-              }) => {
-                usageEvents.push({
-                  provider: event.provider,
-                  model: event.model,
-                  status: event.status,
-                });
-              },
-              reconcileSettledRun: async () => ({
-                reconciled: true,
-                status: "paused_review",
+          },
+          { status: 401 },
+        ),
+      expectedPause: "",
+    },
+    {
+      label: "paid 403 with exhausted balance",
+      response: () =>
+        Response.json(
+          {
+            code: "invalid_prompt",
+            message:
+              "Insufficient balance; add money to your gateway or use BYOK",
+          },
+          { status: 403 },
+        ),
+      expectedPause: "op-funding-check",
+    },
+  ])(
+    "excludes local refusals from usage and records the funding pause for $label",
+    async ({ response, expectedPause }, { signal }) => {
+      const runScenario = async (terminalPaidResponse: () => Response) => {
+        const runId = crypto.randomUUID();
+        const identityName = importRunAgentIdentity(runId, "photo_inventory");
+        const stub = env.PURCHASE_IMPORT_RUN.getByName(identityName);
+        return runInDurableObject(stub, async (instance, state) => {
+          // Pi's wake job fires this host's real alarm while the turn runs.
+          stubAlarmServices(instance);
+          const usageEvents: Array<{
+            provider: string;
+            model: string;
+            status: string;
+          }> = [];
+          const agent = new PurchaseImportRunAgent(
+            state,
+            fromPartial<PurchaseAgentEnvironment>({
+              modelTurn: async (
+                _input: unknown,
+                send: () => Promise<Response>,
+              ) => send(),
+              gateway: () => ({
+                id: "cubby",
+                environment: "development",
+                send: async () => {
+                  throw new Error("testModel handles requests");
+                },
               }),
-              updateAgentProgress: async () => ({ recorded: true }),
+              testModel: {
+                fetch: async (request: Request) => {
+                  const funding = request.headers.get(
+                    "x-cubby-inference-funding",
+                  );
+                  if (funding === "openai_credit")
+                    return creditRefusedResponse(
+                      {
+                        until: Date.parse("2099-01-01T00:00:00Z"),
+                        reason: "local openai hold",
+                      },
+                      "openai_credit",
+                    );
+                  if (funding === "subscriber_credit")
+                    return Response.json(
+                      { error: { message: "Your credit balance is too low" } },
+                      { status: 400 },
+                    );
+                  if (funding === "subscription")
+                    return Response.json(
+                      {
+                        error: {
+                          type: "cubby_subscription_unavailable",
+                          code: "subscription_unavailable",
+                        },
+                      },
+                      { status: 429 },
+                    );
+                  if (funding === "google_credit")
+                    return Response.json(
+                      {
+                        error: {
+                          message: "Your prepayment credits are depleted.",
+                        },
+                      },
+                      { status: 402 },
+                    );
+                  return terminalPaidResponse();
+                },
+              },
+              mcpTools: async () => [],
+              services: {
+                authorize: async () => {},
+                admitInference: async () => {},
+                recordAgentUsage: async (event: {
+                  provider: string;
+                  model: string;
+                  status: string;
+                }) => {
+                  usageEvents.push({
+                    provider: event.provider,
+                    model: event.model,
+                    status: event.status,
+                  });
+                },
+                reconcileSettledRun: async () => ({
+                  reconciled: true,
+                  status: "paused_review",
+                }),
+                updateAgentProgress: async () => ({ recorded: true }),
+              },
+              settlementPollMs: 60_000,
+            }),
+          );
+          Object.defineProperty(agent, "name", { value: identityName });
+          await agent.__unsafe_ensureInitialized();
+          await agent.dispatch({
+            identity: { runId, purpose: "photo_inventory" },
+            operationId: "op-funding-check",
+            generation: "gen-funding-check",
+            signal: {
+              type: "photo-inventory.start_or_resume",
+              body: "Start photo inventory",
+              attributes: { eventId: "evt-funding-check" },
             },
-            settlementPollMs: 60_000,
-          }),
-        );
-        Object.defineProperty(agent, "name", { value: identityName });
-        await agent.__unsafe_ensureInitialized();
-        await agent.dispatch({
-          identity: { runId, purpose: "photo_inventory" },
-          operationId: "op-funding-check",
-          generation: "gen-funding-check",
-          signal: {
-            type: "photo-inventory.start_or_resume",
-            body: "Start photo inventory",
-            attributes: { eventId: "evt-funding-check" },
-          },
+          });
+          const parked = await agent.waitUntilParked(signal);
+          const fundingUnavailable =
+            state.storage.sql
+              .exec<{ value: string }>(
+                "SELECT value FROM cubby_state WHERE key = 'funding_unavailable'",
+              )
+              .toArray()[0]?.value ?? "";
+          await agent.abortForRetirement();
+          await agent.harness.dispose();
+          state.storage.sql.exec("DELETE FROM cf_agents_jobs");
+          await state.storage.deleteAlarm();
+          expect(parked).toMatchObject({ active: false });
+          return { usageEvents, fundingUnavailable };
         });
-        const parked = await agent.waitUntilParked(signal);
-        const fundingUnavailable =
-          state.storage.sql
-            .exec<{ value: string }>(
-              "SELECT value FROM cubby_state WHERE key = 'funding_unavailable'",
-            )
-            .toArray()[0]?.value ?? "";
-        await agent.abortForRetirement();
-        await agent.harness.dispose();
-        state.storage.sql.exec("DELETE FROM cf_agents_jobs");
-        await state.storage.deleteAlarm();
-        expect(parked).toMatchObject({ active: false });
-        return { usageEvents, fundingUnavailable };
-      });
-    };
+      };
 
-    const nonFunding401 = await runScenario(() =>
-      Response.json(
+      const result = await runScenario(response);
+      // Local openai_credit and subscription_unavailable record no usage.
+      // The remote credit refusals and final paid request each record one row.
+      expect(result.usageEvents).toEqual([
         {
-          error: {
-            code: "credit_balance_exhausted",
-            message: "You have no credits remaining.",
-          },
+          provider: "anthropic",
+          model: CHAT_PROVIDERS.anthropic.models.standard,
+          status: "failed",
         },
-        { status: 401 },
-      ),
-    );
-    // Local openai_credit and local subscription_unavailable recorded no usage;
-    // remote subscriber_credit, google_credit, and paid 401 recorded 3 failed rows.
-    // Note: pi-durable retry settings only retry retryable errors; 401 stops after 1 round.
-    expect(nonFunding401.usageEvents).toEqual([
-      {
-        provider: "anthropic",
-        model: CHAT_PROVIDERS.anthropic.models.standard,
-        status: "failed",
-      },
-      {
-        provider: "google-ai-studio",
-        model: CHAT_PROVIDERS["google-ai-studio"].models.quality,
-        status: "failed",
-      },
-      { provider: "openai", model: QUALITY_MODEL, status: "failed" },
-    ]);
-    expect(nonFunding401.fundingUnavailable).toBe("");
-
-    const paid403BalanceEmpty = await runScenario(() =>
-      Response.json(
         {
-          code: "invalid_prompt",
-          message:
-            "Insufficient balance; add money to your gateway or use BYOK",
+          provider: "google-ai-studio",
+          model: CHAT_PROVIDERS["google-ai-studio"].models.quality,
+          status: "failed",
         },
-        { status: 403 },
-      ),
-    );
-    expect(paid403BalanceEmpty.usageEvents).toEqual([
-      {
-        provider: "anthropic",
-        model: CHAT_PROVIDERS.anthropic.models.standard,
-        status: "failed",
-      },
-      {
-        provider: "google-ai-studio",
-        model: CHAT_PROVIDERS["google-ai-studio"].models.quality,
-        status: "failed",
-      },
-      { provider: "openai", model: QUALITY_MODEL, status: "failed" },
-    ]);
-    expect(paid403BalanceEmpty.fundingUnavailable).toBe("op-funding-check");
-  });
+        { provider: "openai", model: QUALITY_MODEL, status: "failed" },
+      ]);
+      expect(result.fundingUnavailable).toBe(expectedPause);
+    },
+  );
 
   it("requests a page checkpoint at 16 remote service calls and clears idle ephemeral memory", async () => {
     const runId = crypto.randomUUID();

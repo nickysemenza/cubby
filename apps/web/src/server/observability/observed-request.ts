@@ -41,8 +41,7 @@ export function parseObservedFailure<TError>(error: TError): ObservedFailure {
   return new Error("A non-serializable value was thrown", { cause: error });
 }
 
-function isObservedCancellation<TError>(error: TError): boolean {
-  const failure = parseObservedFailure(error);
+function isObservedCancellation(failure: ObservedFailure): boolean {
   return (
     (failure instanceof DOMException && failure.name === "AbortError") ||
     (failure instanceof Error &&
@@ -50,37 +49,32 @@ function isObservedCancellation<TError>(error: TError): boolean {
   );
 }
 
-async function observeRequest<T>(options: {
-  system: "start";
-  method: string;
-  type: "query" | "mutation" | "subscription";
-  origin: RequestOrigin;
-  workload: Workload;
-  requestId?: string;
-  run: (span: AppSpan) => Promise<T>;
-  inspectResult?: (result: T) => ObservedResult;
-}): Promise<T> {
-  const traceName = `${options.system}.${options.type}.${options.method}`;
+export async function observeOperation<T>(
+  definition: Pick<OperationDefinition, "kind"> & { readonly id: string },
+  context: OperationObservation<T>,
+  run: (span: AppSpan) => Promise<T>,
+): Promise<T> {
+  const traceName = `start.${definition.kind}.${definition.id}`;
   return await withLogContext(
     {
-      operation: options.method,
-      operationKind: options.type,
-      workload: options.workload,
-      ...(options.requestId ? { requestId: options.requestId } : {}),
+      operation: definition.id,
+      operationKind: definition.kind,
+      workload: context.workload,
+      ...(context.requestId ? { requestId: context.requestId } : {}),
     },
     () =>
       withTrace(traceName, async (span) => {
         return await withDatabaseOperationMetrics(async (dbMetrics) => {
           span.setAttributes({
-            "rpc.system": options.system,
-            "rpc.method": options.method,
-            "rpc.type": options.type,
-            "cubby.request_origin": options.origin,
-            "cubby.workload": options.workload,
+            "rpc.system": "start",
+            "rpc.method": definition.id,
+            "rpc.type": definition.kind,
+            "cubby.request_origin": context.origin,
+            "cubby.workload": context.workload,
           });
           try {
-            const result = await options.run(span);
-            const inspection = options.inspectResult?.(result);
+            const result = await run(span);
+            const inspection = context.inspectResult?.(result);
             if (inspection?.workload) {
               span.setAttribute("cubby.workload", inspection.workload);
             }
@@ -96,7 +90,7 @@ async function observeRequest<T>(options: {
                 !isExpectedAppError(inspection.error)
               ) {
                 reportServerError(inspection.error, {
-                  operation: options.method,
+                  operation: definition.id,
                 });
               }
             }
@@ -108,29 +102,15 @@ async function observeRequest<T>(options: {
               throw error;
             }
             if (!isExpectedAppError(failure)) {
-              reportServerError(error, { operation: options.method });
+              reportServerError(error, { operation: definition.id });
             }
             throw error;
           } finally {
             span.setAttributes(databaseMetricAttributes(dbMetrics));
           }
-        }, options.requestId);
+        }, context.requestId);
       }),
   );
-}
-
-export function observeOperation<T>(
-  definition: Pick<OperationDefinition, "kind"> & { readonly id: string },
-  context: OperationObservation<T>,
-  run: (span: AppSpan) => Promise<T>,
-): Promise<T> {
-  return observeRequest({
-    system: "start",
-    method: definition.id,
-    type: definition.kind,
-    ...context,
-    run,
-  });
 }
 
 export async function observeOperationPhase<T>(

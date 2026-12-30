@@ -1,9 +1,6 @@
 import { ID_CHUNK_SIZE } from "@cubby/schemas/entity-media";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import type {
-  IngredientShortcode,
-  RecipeShortcode,
-} from "@cubby/schemas/identifiers";
+import type { IngredientShortcode } from "@cubby/schemas/identifiers";
 import type { RecipeGraphOut } from "@cubby/schemas/recipe";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
@@ -33,9 +30,7 @@ type RecipeCostingData = {
  * sub-recipes used as ingredients (`recipeMap`), walked transitively so nested
  * sub-recipes resolve too. The seen-set doubles as a cycle guard.
  *
- * Pure async (no React) so both the recipe list effect and {@link
- * useRecipeCostingData} can share it. Fetches are batched and cached via React
- * Query (`ensureQueryData`).
+ * Fetches are batched and cached via React Query (`ensureQueryData`).
  */
 async function loadRecipeCostingData(
   recipes: readonly RecipeGraphRecipe[],
@@ -58,12 +53,9 @@ async function loadRecipeCostingData(
       ),
     );
 
-    const next: RecipeShortcode[] = [];
-    for (const r of chunks.flat()) {
-      fetched[r.id] = r;
-      next.push(...collectSubRecipeIds([r]));
-    }
-    frontier = next;
+    const batch = chunks.flat();
+    for (const row of batch) fetched[row.id] = row;
+    frontier = collectSubRecipeIds(batch);
   }
 
   // 2. Ingredient data for every ingredient across the input recipes, every

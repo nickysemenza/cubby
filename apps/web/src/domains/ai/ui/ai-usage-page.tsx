@@ -8,13 +8,8 @@ import { AI_USAGE_TRANSPORT_LABELS as transportLabels } from "@cubby/schemas/tel
 import { mapRecord, recordKeys } from "@cubby/schemas/values/record";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useDebouncedValue } from "@tanstack/react-pacer";
-import {
-  hashKey,
-  keepPreviousData,
-  useQuery,
-  useSuspenseQuery,
-} from "@tanstack/react-query";
-import type { RowData } from "@tanstack/react-table";
+import { hashKey, useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import type { CellData, RowData } from "@tanstack/react-table";
 import { type ReactNode, useId, useMemo, useState } from "react";
 
 import {
@@ -27,7 +22,6 @@ import {
 } from "~/domains/ai/ui/ai-usage-chart";
 import { AI_USAGE_DEFAULT_DAYS } from "~/domains/system/ui/infra-search";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { categoryReference } from "~/entity/presentation/category-reference";
 import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { formatDuration } from "~/lib/format-duration";
@@ -41,6 +35,7 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   type CubbyColumnCollection,
+  type CubbyColumnDef,
   createCubbyColumnCollection,
   createCubbyColumnHelper,
   useCubbyTable,
@@ -201,7 +196,9 @@ function savingsBreakdown(totals: UsageTotals): string {
 
 function unpricedDetail(unpriced: number, totals: UsageTotals): string {
   const known =
-    unpriced > 0 && unpriced < totals.calls ? "Known subtotal · " : "";
+    unpriced > 0 && unpriced < totals.calls - totals.failedWithoutUsageCount
+      ? "Known subtotal · "
+      : "";
   return (
     known +
     (totals.failedWithoutUsageCount > 0
@@ -234,11 +231,7 @@ export function UsageEntityLink({
     );
   }
 
-  return (
-    categoryReference(row.entityKind, row.entityId) ?? (
-      <EntityRefLink entity={row.entityKind} id={row.entityId} />
-    )
-  );
+  return <EntityRefLink entity={row.entityKind} id={row.entityId} />;
 }
 
 function UsageSection({
@@ -329,6 +322,78 @@ export function aiUsageSummaryRowId(
   ]);
 }
 
+type SharedUsageRow = Pick<
+  AiUsageEntry,
+  | "applicationCacheStatus"
+  | "cacheStatus"
+  | "inputTokens"
+  | "outputTokens"
+  | "chargedCost"
+  | "standardCost"
+  | "durationMs"
+>;
+
+function addUsageColumns<
+  TRow extends SharedUsageRow,
+  TContext extends CellData,
+>(
+  add: <TValue extends CellData>(column: CubbyColumnDef<TRow, TValue>) => void,
+  contextColumn: CubbyColumnDef<TRow, TContext>,
+) {
+  const helper = createCubbyColumnHelper<TRow>();
+  add(
+    helper.accessor((row) => row.applicationCacheStatus ?? "-", {
+      id: "applicationCacheStatus",
+      header: "App cache",
+      size: 100,
+    }),
+  );
+  add(
+    helper.accessor((row) => row.cacheStatus ?? "-", {
+      id: "cacheStatus",
+      header: "Analysis cache",
+      size: 120,
+    }),
+  );
+  add(contextColumn);
+  add(
+    helper.accessor((row) => row.inputTokens, {
+      id: "inputTokens",
+      header: "Input",
+      size: 100,
+      meta: { numeric: true },
+      cell: ({ getValue }) => formatTokens(getValue()),
+    }),
+  );
+  add(
+    helper.accessor((row) => row.outputTokens, {
+      id: "outputTokens",
+      header: "Output",
+      size: 100,
+      meta: { numeric: true },
+      cell: ({ getValue }) => formatTokens(getValue()),
+    }),
+  );
+  add(
+    helper.accessor((row) => row.chargedCost, {
+      id: "chargedCost",
+      header: "Charged / standard",
+      size: 180,
+      meta: { numeric: true },
+      cell: ({ row }) => <AiCost cost={row.original} />,
+    }),
+  );
+  add(
+    helper.accessor((row) => row.durationMs, {
+      id: "durationMs",
+      header: "Duration",
+      size: 100,
+      meta: { numeric: true },
+      cell: ({ getValue }) => formatDuration(getValue()),
+    }),
+  );
+}
+
 function SummaryTable({
   rows,
   error,
@@ -381,58 +446,13 @@ function SummaryTable({
           meta: { mono: true },
         }),
       );
-      add(
-        helper.accessor((row) => row.applicationCacheStatus ?? "-", {
-          id: "applicationCacheStatus",
-          header: "App cache",
-          size: 100,
-        }),
-      );
-      add(
-        helper.accessor((row) => row.cacheStatus ?? "-", {
-          id: "cacheStatus",
-          header: "Analysis cache",
-          size: 120,
-        }),
-      );
-      add(
+      addUsageColumns(
+        add,
         helper.accessor("count", {
           header: "Calls",
           size: 90,
           meta: { numeric: true },
           cell: ({ getValue }) => formatTokens(getValue()),
-        }),
-      );
-      add(
-        helper.accessor("inputTokens", {
-          header: "Input",
-          size: 100,
-          meta: { numeric: true },
-          cell: ({ getValue }) => formatTokens(getValue()),
-        }),
-      );
-      add(
-        helper.accessor("outputTokens", {
-          header: "Output",
-          size: 100,
-          meta: { numeric: true },
-          cell: ({ getValue }) => formatTokens(getValue()),
-        }),
-      );
-      add(
-        helper.accessor("chargedCost", {
-          header: "Charged / standard",
-          size: 180,
-          meta: { numeric: true },
-          cell: ({ row }) => <AiCost cost={row.original} />,
-        }),
-      );
-      add(
-        helper.accessor("durationMs", {
-          header: "Duration",
-          size: 100,
-          meta: { numeric: true },
-          cell: ({ getValue }) => formatDuration(getValue()),
         }),
       );
     });
@@ -525,58 +545,13 @@ function RecentTable({
           meta: { mono: true },
         }),
       );
-      add(
-        helper.accessor((row) => row.applicationCacheStatus ?? "-", {
-          id: "applicationCacheStatus",
-          header: "App cache",
-          size: 100,
-        }),
-      );
-      add(
-        helper.accessor((row) => row.cacheStatus ?? "-", {
-          id: "cacheStatus",
-          header: "Analysis cache",
-          size: 120,
-        }),
-      );
-      add(
+      addUsageColumns(
+        add,
         helper.display({
           id: "entity",
           header: "Entity",
           size: 200,
           cell: ({ row }) => <UsageEntityLink row={row.original} />,
-        }),
-      );
-      add(
-        helper.accessor("inputTokens", {
-          header: "Input",
-          size: 100,
-          meta: { numeric: true },
-          cell: ({ getValue }) => formatTokens(getValue()),
-        }),
-      );
-      add(
-        helper.accessor("outputTokens", {
-          header: "Output",
-          size: 100,
-          meta: { numeric: true },
-          cell: ({ getValue }) => formatTokens(getValue()),
-        }),
-      );
-      add(
-        helper.accessor("chargedCost", {
-          header: "Charged / standard",
-          size: 180,
-          meta: { numeric: true },
-          cell: ({ row }) => <AiCost cost={row.original} />,
-        }),
-      );
-      add(
-        helper.accessor("durationMs", {
-          header: "Duration",
-          size: 100,
-          meta: { numeric: true },
-          cell: ({ getValue }) => formatDuration(getValue()),
         }),
       );
     });
@@ -650,7 +625,6 @@ const RECENT_LIMIT_OPTIONS: readonly PickerOption[] = [25, 50, 100, 200].map(
 
 const USAGE_METRICS = [
   "Calls",
-  "Tokens",
   "Charged cost",
   "Standard cost",
   "Savings",
@@ -678,7 +652,6 @@ export function AiUsagePage() {
       limit: recentLimit,
       filters: filtered ? recentFilters : undefined,
     }),
-    placeholderData: keepPreviousData,
   });
   const refreshRecent = async () => {
     await Promise.all([recentQuery.refetch(), filterOptionsQuery.refetch()]);
@@ -863,6 +836,7 @@ function UsageSummary({
   const summaryQuery = useSuspenseQuery(ai.usageSummary.queryOptions({ days }));
   const summaryRows = summaryQuery.error ? undefined : summaryQuery.data.items;
   const totals = useMemo(() => usageTotals(summaryRows ?? []), [summaryRows]);
+  const pricedEligibleCalls = totals.calls - totals.failedWithoutUsageCount;
   const selectedSummaryRows = useMemo(
     () =>
       selection
@@ -892,7 +866,8 @@ function UsageSummary({
               icon: MoneyIcon,
               money: true,
               value: formatUsageKpiCost(
-                totals.calls > 0 && totals.chargedUnpricedCount === totals.calls
+                pricedEligibleCalls > 0 &&
+                  totals.chargedUnpricedCount === pricedEligibleCalls
                   ? null
                   : totals.chargedCost,
               ),
@@ -904,8 +879,8 @@ function UsageSummary({
               icon: ProductCategoryIcon,
               money: true,
               value: formatUsageKpiCost(
-                totals.calls > 0 &&
-                  totals.standardUnpricedCount === totals.calls
+                pricedEligibleCalls > 0 &&
+                  totals.standardUnpricedCount === pricedEligibleCalls
                   ? null
                   : totals.standardCost,
               ),

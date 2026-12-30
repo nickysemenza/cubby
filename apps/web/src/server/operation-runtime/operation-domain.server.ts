@@ -71,20 +71,6 @@ export type OperationHandlerEntry<
   Descriptor extends OperationDomainDescriptor,
 > = OperationRun<Descriptor> | ConfiguredOperationHandler<Descriptor>;
 
-function isOperationRun<Descriptor extends OperationDomainDescriptor>(
-  entry: OperationHandlerEntry<Descriptor>,
-): entry is OperationRun<Descriptor> {
-  return typeof entry === "function";
-}
-
-function configuredOperationHandler<
-  Descriptor extends OperationDomainDescriptor,
->(
-  entry: OperationHandlerEntry<Descriptor>,
-): ConfiguredOperationHandler<Descriptor> {
-  return isOperationRun(entry) ? { run: entry } : entry;
-}
-
 type OperationDescriptorOf<
   Contract extends OperationContract,
   Member extends keyof Contract["ops"],
@@ -138,7 +124,8 @@ function operationHandlerFor<Descriptor extends OperationDomainDescriptor>(
   descriptor: Descriptor,
   entry: OperationHandlerEntry<Descriptor>,
 ): OperationHandler<DeclaredOutput<Descriptor>> {
-  const configured = configuredOperationHandler(entry);
+  const configured: ConfiguredOperationHandler<Descriptor> =
+    typeof entry === "function" ? { run: entry } : entry;
   const inputSchema = configured.input ?? declaredInputSchema(descriptor);
   const outputSchema = configured.output ?? declaredOutputSchema(descriptor);
   const run = resolvingCurrentMember(

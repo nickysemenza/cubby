@@ -1,19 +1,13 @@
 import type { QueryKey } from "@tanstack/react-query";
 import { z } from "zod";
 
-import type { CacheTag } from "~/contracts/cache-policy";
+import type { CacheProfile, CacheTag } from "~/contracts/cache-policy";
 import type { OperationTransport } from "~/lib/perf/perf-store";
 
 import type { InvalidationTagSet } from "./cache-tags";
-import type {
-  OperationCacheProfile,
-  OperationFreshnessPolicy,
-} from "./query-policy";
+import type { OperationFreshnessPolicy } from "./query-policy";
 
-export type {
-  OperationCacheProfile,
-  OperationFreshnessPolicy,
-} from "./query-policy";
+export type { OperationFreshnessPolicy } from "./query-policy";
 
 export interface CubbyOperationMeta extends Record<string, unknown> {
   transport?: OperationTransport;
@@ -27,7 +21,7 @@ export interface CubbyOperationMeta extends Record<string, unknown> {
   /** Cache tags invalidated after a successful mutation. */
   invalidates?: InvalidationTagSet;
   /** Named descriptor policy and the resolved timings copied onto query options. */
-  cacheProfile?: OperationCacheProfile;
+  cacheProfile?: CacheProfile;
   freshness?: OperationFreshnessPolicy;
   /**
    * Suppress the global error toast for this query. Suggestion queries are

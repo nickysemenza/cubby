@@ -26,10 +26,6 @@ export interface FetchFrankfurterOptions {
   today?: string;
   /** Override `fetch` for deterministic tests. */
   fetchFn?: typeof fetch;
-  /** Base URL override for tests. */
-  baseUrl?: string;
-  /** Timeout in ms (default 5000). */
-  timeoutMs?: number;
 }
 
 const ISO_CURRENCY = /^[A-Z]{3}$/;
@@ -73,10 +69,6 @@ export const FRANKFURTER_ECB_CURRENCIES = new Set([
   "ZAR",
 ]);
 
-function currentPlainDate(): string {
-  return householdLocalDate(new Date());
-}
-
 /**
  * Fetch an ECB daily reference rate from Frankfurter.
  * - For dates in the future (planned expenses) or `null`, requests `/latest`.
@@ -118,23 +110,21 @@ export async function fetchFrankfurterRate(
     return null;
   }
 
-  const today = options.today ?? currentPlainDate();
+  const today = options.today ?? householdLocalDate();
   const requestedDate = params.date ?? null;
   const endpointDate =
     requestedDate && ISO_DATE.test(requestedDate) && requestedDate <= today
       ? requestedDate
       : "latest";
 
-  const baseUrl = options.baseUrl ?? FRANKFURTER_BASE_URL;
-  const url = `${baseUrl}/${endpointDate}?base=${encodeURIComponent(baseCurrency)}&symbols=${encodeURIComponent(quoteCurrency)}`;
+  const url = `${FRANKFURTER_BASE_URL}/${endpointDate}?base=${encodeURIComponent(baseCurrency)}&symbols=${encodeURIComponent(quoteCurrency)}`;
   const fetchFn = options.fetchFn ?? fetch;
-  const timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
 
   try {
     const response = await fetchFn(url, {
       method: "GET",
       headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     if (!response.ok) return null;
 
@@ -142,9 +132,7 @@ export async function fetchFrankfurterRate(
     if (!parsed.success || parsed.data.base !== baseCurrency) return null;
 
     const rate = parsed.data.rates[quoteCurrency];
-    if (rate === undefined || !Number.isFinite(rate) || rate <= 0) {
-      return null;
-    }
+    if (rate === undefined) return null;
 
     return {
       rateDate: parsed.data.date,

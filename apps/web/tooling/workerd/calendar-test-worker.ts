@@ -36,16 +36,17 @@ export class RunServiceWireTest extends WorkerEntrypoint<Env> {
  */
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    if (new URL(request.url).pathname === "/chatgpt/authorize") {
+    const { pathname, hostname } = new URL(request.url);
+    if (pathname === "/chatgpt/authorize") {
       try {
-        const plan = env.CHATGPT_PLAN.getByName(new URL(request.url).hostname);
+        const plan = env.CHATGPT_PLAN.getByName(hostname);
         return Response.json(await plan.authorizePlan(await request.json()));
       } catch (error) {
         return Response.json({ error: String(error) }, { status: 400 });
       }
     }
-    if (new URL(request.url).pathname === "/dispatch-and-exit") {
-      const runId = new URL(request.url).hostname;
+    if (pathname === "/dispatch-and-exit") {
+      const runId = hostname;
       const stub = env.PURCHASE_IMPORT_RUN.getByName(
         importRunAgentIdentity(runId, "mail_import"),
       );
@@ -61,7 +62,7 @@ export default {
       );
       return new Response(null, { status: 204 });
     }
-    const object = env.CALENDAR_FEED.getByName(new URL(request.url).hostname);
+    const object = env.CALENDAR_FEED.getByName(hostname);
     return await object.fetch(request);
   },
 };

@@ -156,11 +156,15 @@ struct CategorySpendingReviewSheet: View {
                             pickingCategory = true
                         } label: {
                             LabeledContent("Spending category") {
-                                Text(draft.selectedCategory?.title ?? "Choose…")
-                                    .foregroundStyle(
-                                        draft.selectedCategory == nil
-                                            ? CubbyTokens.graphiteSecondary
-                                            : CubbyTokens.interaction)
+                                if let category = draft.selectedCategory {
+                                    if category.title == category.id || category.title.isEmpty {
+                                        StoredRecordSelection(id: category.id, entity: .spendingCategory)
+                                    } else {
+                                        Text(category.title).foregroundStyle(CubbyTokens.interaction)
+                                    }
+                                } else {
+                                    Text("Choose…").foregroundStyle(CubbyTokens.graphiteSecondary)
+                                }
                             }
                         }
                         .buttonStyle(.plain)

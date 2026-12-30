@@ -566,7 +566,7 @@ function CalendarDayEntry({
         className="group/entry flex w-full min-w-0 items-center gap-2 px-[var(--calendar-entry-inset,1rem)] py-1.5 text-start outline-none hover:bg-well/70 focus-visible:bg-well/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset pointer-coarse:min-h-11 pointer-coarse:py-2.5"
       >
         <EntityIdentityMark
-          entity={presentation.entity}
+          entity={item.kind}
           id={item.id}
           name={item.title}
           displayImage={image}

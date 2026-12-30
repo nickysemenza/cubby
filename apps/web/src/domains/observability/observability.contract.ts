@@ -28,7 +28,6 @@ export const observabilityContract = defineContract(
         doc: "Household activity retained during quiet hours.",
       },
       exposure: "view",
-      readPolicy: "strong",
       input: overviewInput,
       output: householdPulse,
       description:
@@ -45,7 +44,6 @@ export const observabilityContract = defineContract(
     }),
     financeAnomalies: query({
       exposure: "view",
-      readPolicy: "strong",
       input: financeAnomaliesInput,
       output: financeAnomalies,
       description:
@@ -57,14 +55,12 @@ export const observabilityContract = defineContract(
         doc: "Trace a record to its source evidence, booking and fulfillment.",
       },
       exposure: "view",
-      readPolicy: "strong",
       input: traceInput,
       output: recordTrace,
       description:
         "Trace a record to its source evidence, booking and fulfillment.",
     }),
     sourcesOverview: query({
-      readPolicy: "strong",
       input: overviewInput,
       output: sourcesOverview,
       description:
@@ -76,7 +72,6 @@ export const observabilityContract = defineContract(
     }),
     qualityRubric: query({
       exposure: "view",
-      readPolicy: "strong",
       input: qualityRubricInput,
       output: qualityRubric,
       description:
@@ -84,7 +79,6 @@ export const observabilityContract = defineContract(
       cache: { tags: [["workQueue"]], profile: "live-status" },
     }),
     recipeCoverage: query({
-      readPolicy: "strong",
       input: recipeCoverageInput,
       output: recipeCoveragePage,
       description:
@@ -95,7 +89,6 @@ export const observabilityContract = defineContract(
       },
     }),
     qualityOverview: query({
-      readPolicy: "strong",
       input: overviewInput
         .unwrap()
         .extend({ preferSnapshot: z.boolean().optional() })
@@ -106,7 +99,6 @@ export const observabilityContract = defineContract(
       cache: { tags: [], profile: "live-status" },
     }),
     projectionFreshness: query({
-      readPolicy: "strong",
       input: z.undefined(),
       output: projectionFreshness,
       description:
@@ -114,5 +106,9 @@ export const observabilityContract = defineContract(
       cache: { tags: [], profile: "live-status" },
     }),
   },
-  { exposure: "capability", mcpToolGroup: "observability_read" },
+  {
+    exposure: "capability",
+    mcpToolGroup: "observability_read",
+    readPolicy: "strong",
+  },
 );

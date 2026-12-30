@@ -128,6 +128,16 @@ export async function describeOriginalImage(
     throw new Error("Image must be uploaded and integrity-verified first");
   }
   const provider = providerFor(IMAGE_DESCRIPTION_FEATURE.model);
+  const receiptBase = {
+    attemptId: input.attemptId,
+    sourceHash: source.sha256,
+    sourceKey: source.key,
+    provider,
+    model: IMAGE_DESCRIPTION_FEATURE.model,
+    promptRevision: IMAGE_CLOUD_DESCRIPTION_PROMPT_REVISION,
+    schemaRevision: IMAGE_CLOUD_DESCRIPTION_RESULT_SCHEMA_REVISION,
+    normalizationRevision: IMAGE_ANALYSIS_NORMALIZATION_REVISION,
+  };
   let fingerprint = imageDescriptionInputFingerprint({
     sourceContentHash: source.sha256,
     contentType: source.contentType,
@@ -135,15 +145,8 @@ export async function describeOriginalImage(
     model: IMAGE_DESCRIPTION_FEATURE.model,
   });
   await recordImageDescriptionInput(db, {
-    attemptId: input.attemptId,
-    sourceHash: source.sha256,
-    sourceKey: source.key,
+    ...receiptBase,
     fingerprint,
-    provider,
-    model: IMAGE_DESCRIPTION_FEATURE.model,
-    promptRevision: IMAGE_CLOUD_DESCRIPTION_PROMPT_REVISION,
-    schemaRevision: IMAGE_CLOUD_DESCRIPTION_RESULT_SCHEMA_REVISION,
-    normalizationRevision: IMAGE_ANALYSIS_NORMALIZATION_REVISION,
     request: IMAGE_DESCRIPTION_FEATURE.request(
       imageAnalysisRenditionUrl(getR2PublicUrl(source.key)),
     ),
@@ -178,15 +181,8 @@ export async function describeOriginalImage(
     inputFingerprint: fingerprint,
   });
   await recordImageDescriptionInput(db, {
-    attemptId: input.attemptId,
-    sourceHash: source.sha256,
-    sourceKey: source.key,
+    ...receiptBase,
     fingerprint,
-    provider,
-    model: IMAGE_DESCRIPTION_FEATURE.model,
-    promptRevision: IMAGE_CLOUD_DESCRIPTION_PROMPT_REVISION,
-    schemaRevision: IMAGE_CLOUD_DESCRIPTION_RESULT_SCHEMA_REVISION,
-    normalizationRevision: IMAGE_ANALYSIS_NORMALIZATION_REVISION,
     request: IMAGE_DESCRIPTION_FEATURE.request(analysisUrl),
     cached: Boolean(exactCached),
     renditionKey: key,
@@ -247,19 +243,17 @@ export async function describeOriginalImage(
           })
         ).selectedIndex === 0;
   const extractedNutritionFacts = hasLegibleNutritionFactsPanel
-    ? (
-        await extractNutritionFactsWithClairic({
-          image: embeddedImage,
-          usage: {
-            db,
-            runId: input.runId,
-            ownAsk: true,
-            operation: "imageDescription.nutritionFacts",
-            job: { kind: "image_processing_attempt", id: input.attemptId },
-            entity: { entityKind: "image", entityId: source.id },
-          },
-        })
-      ).nutritionFacts
+    ? await extractNutritionFactsWithClairic({
+        image: embeddedImage,
+        usage: {
+          db,
+          runId: input.runId,
+          ownAsk: true,
+          operation: "imageDescription.nutritionFacts",
+          job: { kind: "image_processing_attempt", id: input.attemptId },
+          entity: { entityKind: "image", entityId: source.id },
+        },
+      })
     : null;
   const result = normalizeImageDescriptionResult(raw, source.shortcode, {
     nutritionFacts: extractedNutritionFacts,
@@ -317,11 +311,13 @@ export function normalizeImageDescriptionResult(
         rawNutritionFacts?.inferredZeroNutrients ?? [],
       )
     : [];
+  const sourceImageId =
+    claims.length > 0 ? parseShortcodeFor("image", sourceShortcode) : null;
   return imageDescriptionResult.parse({
     ...parsed,
     claims: claims.map((claim) => ({
       ...claim,
-      imageId: parseShortcodeFor("image", sourceShortcode),
+      imageId: sourceImageId!,
     })),
     nutritionFacts: rawNutritionFacts
       ? {

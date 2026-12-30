@@ -131,10 +131,8 @@ function clearShellBadgeStorage(options?: {
     for (let i = 0; i < storage.length; i += 1) {
       const key = storage.key(i);
       if (!key?.startsWith(SHELL_BADGE_STORAGE_ROOT)) continue;
-      if (options?.keepActorPrefix && key.startsWith(options.keepActorPrefix)) {
-        if (options.keepBarriers && key.endsWith(":barrier")) continue;
-        if (!options.keepBarriers) continue;
-      }
+      if (options?.keepActorPrefix && key.startsWith(options.keepActorPrefix))
+        continue;
       if (options?.keepBarriers && key.endsWith(":barrier")) continue;
       keys.push(key);
     }
@@ -380,10 +378,7 @@ export function noteBadgeWrite() {
 /** A sibling tab can change the shared cookie while the socket is disconnected. */
 export function observeBadgeWriteCookie() {
   if (typeof document === "undefined") return;
-  const value = document.cookie
-    ?.split(";")
-    .map((part) => part.trimStart())
-    .find((part) => part.startsWith(MEMBER_WRITE_COOKIE + "="));
+  const value = currentMemberWriteCookie() || undefined;
   if (value && value !== observedWriteCookie) noteBadgeWrite();
   observedWriteCookie = value;
 }

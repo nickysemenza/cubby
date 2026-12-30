@@ -48,7 +48,8 @@ export async function handleMcpHttpRequest(
   return withErrorReporting(async () => {
     const startedAt = performance.now();
     let actorVerified = false;
-    let body: string | undefined;
+    let bodyRead = false;
+    let parsedBody: JSONType | undefined;
     const progress: McpRequestProgress = {
       authenticated: () => {
         actorVerified = true;
@@ -66,10 +67,12 @@ export async function handleMcpHttpRequest(
             reason: "MCP_REQUEST_TOO_LARGE",
             message: `The MCP request body is over the ${DEFAULT_MAX_REQUEST_BODY_SIZE} byte limit`,
           });
-        body = read.text;
+        bodyRead = true;
+        // The SDK answers an unparseable body with its own parse error.
+        parsedBody = parseJsonAs(z.json(), read.text);
         return {
-          request: new Request(request, { method: "POST", body }),
-          parsedBody: parseJson(body),
+          request: new Request(request, { method: "POST", body: read.text }),
+          parsedBody,
         };
       },
     };
@@ -79,18 +82,14 @@ export async function handleMcpHttpRequest(
       log.error("Error", { error });
       return await jsonRpcFailure({
         headers: request.headers,
-        body,
+        bodyRead,
+        parsedBody,
         error,
         authenticated: actorVerified,
         elapsedMs: Math.round(performance.now() - startedAt),
       });
     }
   }, request.headers);
-}
-
-function parseJson(body: string): JSONType | undefined {
-  // The SDK answers an unparseable body with its own parse error.
-  return parseJsonAs(z.json(), body);
 }
 
 // Each field parses on its own, so a malformed tool hint never costs the id.
@@ -127,30 +126,35 @@ async function callWrites(
   return kind ? kind === "mutation" : !binding.readOnly;
 }
 
-const jsonString = z.string();
 const scrubStrings = <T>(value: T): JSONType =>
-  z.json().parse(
-    JSON.parse(JSON.stringify(value), (key, entry) => {
-      if (key === "stack") return undefined;
-      const text = jsonString.safeParse(entry);
-      return text.success ? text.data : entry;
-    }),
-  );
+  z
+    .json()
+    .parse(
+      JSON.parse(JSON.stringify(value), (key, entry) =>
+        key === "stack" ? undefined : entry,
+      ),
+    );
 
 /**
  * A failure that escaped the SDK still answers in JSON-RPC: a client proxy
  * reports an empty or non-JSON-RPC body only as "Invalid content from server",
  * losing the tool, cause, and request id.
  */
-async function jsonRpcFailure<TError>(failure: {
+async function jsonRpcFailure(failure: {
   headers: Headers;
-  body: string | undefined;
-  error: TError;
+  bodyRead: boolean;
+  parsedBody: JSONType | undefined;
+  error: unknown;
   authenticated: boolean;
   elapsedMs: number;
 }): Promise<Response> {
-  const { headers, error, authenticated, elapsedMs } = failure;
-  const message = failure.body ? parseJson(failure.body) : undefined;
+  const {
+    headers,
+    error,
+    authenticated,
+    elapsedMs,
+    parsedBody: message,
+  } = failure;
   const tool = toolName.safeParse(message).data?.params.name;
   const action = toolAction.safeParse(message).data?.params.arguments.action;
   const target = tool
@@ -167,8 +171,7 @@ async function jsonRpcFailure<TError>(failure: {
   const tooLarge = detail.reason === "MCP_REQUEST_TOO_LARGE";
   // 503 invites a client or proxy to replay the request, so answer it only
   // before the call was read: after that, a write may already have run.
-  const replayable =
-    failure.body === undefined && detail.code === "SERVICE_UNAVAILABLE";
+  const replayable = !failure.bodyRead && detail.code === "SERVICE_UNAVAILABLE";
   // SILENT: the write classification only adds a re-read hint to an error
   // that is already being reported; failing to classify omits the hint.
   const writes = await callWrites(tool, action).catch(() => undefined);
@@ -187,10 +190,6 @@ async function jsonRpcFailure<TError>(failure: {
       id: jsonRpcId.safeParse(message).data?.id ?? null,
       error: {
         code: tooLarge ? -32600 : -32603,
-        // Scrub and bound each untrusted part on its own: scrubbing the whole
-        // line let the 2,000-char cap or an `authorization:` redaction (which
-        // runs to end of line) swallow the elapsed time, request id, and
-        // write guidance appended after the cause.
         message: `${target ? `${target} failed` : "Cubby MCP request failed"}: ${detail.message} (after ${elapsedMs} ms${request}${sentry}).${next}`,
         data: scrubStrings({ ...detail, elapsedMs }),
       },

@@ -14,7 +14,6 @@ import type { z } from "zod";
 import { OPERATIONS } from "~/lib/generated/operation-registry.gen";
 import { publicOperationErrorSchema } from "~/lib/operation-result";
 
-/** Response header carrying the server's request id back to the client. */
 import {
   CLOUDFLARE_OBSERVABILITY_URL,
   describeErrorCauses,
@@ -23,7 +22,8 @@ import {
 } from "./error-diagnostics";
 import { notifyNativeWorkspaceResponse } from "./native-workspace/bridge";
 
-export const REQUEST_ID_HEADER = "x-request-id";
+/** Response header carrying the server's request id back to the client. */
+const REQUEST_ID_HEADER = "x-request-id";
 
 export type BrowserRequestDiagnostic = {
   operation?: string;
@@ -57,16 +57,17 @@ export async function fetchWithRequestDiagnostics(
       : undefined);
   const started = performance.now();
   const url = input instanceof Request ? input.url : String(input);
+  const signal =
+    init?.signal !== undefined
+      ? init.signal
+      : input instanceof Request
+        ? input.signal
+        : undefined;
   let response: Response;
   try {
     response = await fetchImpl(input, init);
   } catch (error) {
-    if (
-      !operation ||
-      init?.signal?.aborted ||
-      (input instanceof Request && input.signal.aborted)
-    )
-      throw error;
+    if (!operation || signal?.aborted) throw error;
     throw new ServerResponseError(
       error instanceof Error ? error.message : String(error),
       {
@@ -91,11 +92,7 @@ export async function fetchWithRequestDiagnostics(
     try {
       body = await response.text();
     } catch (error) {
-      if (
-        init?.signal?.aborted ||
-        (input instanceof Request && input.signal.aborted)
-      )
-        throw error;
+      if (signal?.aborted) throw error;
       bodyFailure = describeErrorCauses(error, { includeStacks: true });
     }
     let publicError: z.infer<typeof publicOperationErrorSchema> | undefined;

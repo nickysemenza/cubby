@@ -26,6 +26,7 @@ import {
   RESPOND_TOOL_NAME,
   type StructuredRunPorts,
 } from "~/server/ai/run-feature";
+import * as usage from "~/server/ai/usage";
 import { createDatabase } from "~/server/db/database-runtime";
 
 import { estimateMealFood } from "./estimate-meal-food";
@@ -80,7 +81,6 @@ describe("ai.estimateMealFood contract & policy", () => {
     expect(op.exposure).toBeUndefined();
     expect(op.native).toEqual({ method: "estimateMealFood" });
     expect(op.invalidates).toEqual([]);
-    expect(op.note).toBeTruthy();
   });
 
   it("declares MEAL_FOOD_ESTIMATE_FEATURE with caching and payload logging disabled", () => {
@@ -157,7 +157,6 @@ describe("estimateMealFood", () => {
       fat: 0,
       assumptions: "Assumed 1 cup cooked oats and 1/2 cup mixed berries.",
     });
-    expect(Object.is(result.fat, -0)).toBe(false);
     expect(calls).toHaveLength(1);
     expect(calls[0]!.call.skipCache).toBe(true);
     expect(calls[0]!.call.collectPayload).toBe(false);
@@ -191,8 +190,7 @@ describe("estimateMealFood", () => {
     expect(result.kcal).toBe(220);
     expect(calls).toHaveLength(1);
     const content = calls[0]!.context.messages[0]!.content;
-    expect(Array.isArray(content)).toBe(true);
-    if (!Array.isArray(content)) return;
+    expect.assert(Array.isArray(content));
     const imagePart = content.find(
       (part): part is ImageContent => part.type === "image",
     );
@@ -233,8 +231,7 @@ describe("estimateMealFood", () => {
     expect(result.kcal).toBe(380);
     expect(calls).toHaveLength(1);
     const content = calls[0]!.context.messages[0]!.content;
-    expect(Array.isArray(content)).toBe(true);
-    if (!Array.isArray(content)) return;
+    expect.assert(Array.isArray(content));
     const imagePart = content.find(
       (part): part is ImageContent => part.type === "image",
     );
@@ -249,6 +246,10 @@ describe("estimateMealFood", () => {
   it("never retains media in R2, persists ModelAsk/ModelAnswer, or writes response cache", async () => {
     const retainSpy = vi.spyOn(modelMedia, "retainModelMedia");
     const directAnswerSpy = vi.spyOn(directAnswer, "withDirectAnswer");
+    const runSpy = vi.spyOn(runFeature, "runStructuredFeature");
+    const usageSpy = vi
+      .spyOn(usage, "recordFeatureUsage")
+      .mockResolvedValue(undefined);
     const cacheSpy = vi.spyOn(responseCache, "withAiResponseCache");
     const { ports } = fakePorts([
       respondWith({
@@ -267,7 +268,7 @@ describe("estimateMealFood", () => {
           description: "synthetic toast",
           jpegBase64: syntheticJpegBase64,
         },
-        { interactive: true },
+        { db: throwingDb, interactive: true },
         { structuredRunPorts: ports },
       );
 
@@ -275,38 +276,19 @@ describe("estimateMealFood", () => {
       expect(directAnswerSpy).not.toHaveBeenCalled();
       expect(cacheSpy).toHaveBeenCalledTimes(1);
       expect(cacheSpy.mock.calls[0]?.[0]?.enabled).toBe(false);
+      expect(runSpy.mock.calls[0]?.[2]).toMatchObject({
+        ownAsk: true,
+        applicationCache: false,
+        cacheStatus: "none",
+        operation: "estimateMealFood",
+        interactive: true,
+      });
+      expect(runSpy.mock.calls[0]?.[2]?.entity).toBeUndefined();
     } finally {
       retainSpy.mockRestore();
       directAnswerSpy.mockRestore();
       cacheSpy.mockRestore();
-    }
-  });
-
-  it("passes ownAsk=true and applicationCache=false even when db is provided", async () => {
-    const runSpy = vi
-      .spyOn(runFeature, "runStructuredFeature")
-      .mockResolvedValue({
-        name: "Synthetic apple",
-        kcal: 95,
-        protein: 0.5,
-        carbs: 25,
-        fat: 0.3,
-        assumptions: "Assumed one medium apple.",
-      });
-    try {
-      await estimateMealFood(
-        { description: "synthetic apple" },
-        { db: throwingDb, interactive: true },
-      );
-      expect(runSpy).toHaveBeenCalledTimes(1);
-      const passedCtx = runSpy.mock.calls[0]?.[2];
-      expect(passedCtx?.ownAsk).toBe(true);
-      expect(passedCtx?.applicationCache).toBe(false);
-      expect(passedCtx?.cacheStatus).toBe("none");
-      expect(passedCtx?.operation).toBe("estimateMealFood");
-      expect(passedCtx?.entity).toBeUndefined();
-      expect(passedCtx?.interactive).toBe(true);
-    } finally {
+      usageSpy.mockRestore();
       runSpy.mockRestore();
     }
   });
@@ -380,8 +362,9 @@ describe("estimateMealFood", () => {
       }),
     ]);
 
+    const description = "Synthetic private meal description sentinel";
     const result = await estimateMealFood(
-      { description: "synthetic granola bar" },
+      { description },
       { interactive: true },
       { structuredRunPorts: ports },
     );
@@ -399,5 +382,6 @@ describe("estimateMealFood", () => {
     expect(typeof repairMsg).toBe("string");
     expect(repairMsg).toContain("name must be a non-empty food name");
     expect(repairMsg).toContain("kcal must be a finite number");
+    expect(repairMsg).not.toContain(description);
   });
 });

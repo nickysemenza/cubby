@@ -1,7 +1,7 @@
 import type { APIRequestContext } from "@playwright/test";
 import { browserOperationPath } from "#web/src/lib/browser-operation-path.ts";
 
-const requestOrigins = new WeakMap<APIRequestContext, Promise<string>>();
+import { resolveRequestOrigin } from "./entity-api";
 
 /**
  * Runs browser-only operations through the same dispatch as the app, from a
@@ -13,16 +13,9 @@ export async function operationCall(
   operation: string,
   input: unknown,
 ) {
-  let origin = requestOrigins.get(request);
-  if (!origin) {
-    origin = request
-      .get("/api/auth/get-session")
-      .then((response) => new URL(response.url()).origin);
-    requestOrigins.set(request, origin);
-  }
   const response = await request.post(browserOperationPath(operation), {
     headers: {
-      Origin: await origin,
+      Origin: await resolveRequestOrigin(request),
       "Content-Type": "application/json",
       "x-cubby-surface": "browser",
     },

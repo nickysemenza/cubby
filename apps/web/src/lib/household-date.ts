@@ -133,45 +133,41 @@ export function householdDaysFromNow(
  * Add whole calendar days to a plain date. Shift the household's calendar
  * date, never an instant by 24-hour multiples: spring-forward days are 23
  * hours and fall-back days 25, so elapsed-time arithmetic can skip or repeat a
- * local date near midnight. `Date.UTC` here is only a day-number function on
- * a value with no time component. Throws `RangeError` on a malformed date
- * rather than returning a garbled string.
+ * local date near midnight. Throws RangeError for invalid civil dates.
  */
 export function shiftPlainDate(value: string, days: number): string {
-  const [year, month, day] = value.split("-").map(Number);
-  if (year === undefined || month === undefined || day === undefined) {
+  const date = plainDateInUtc(value);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function plainDateInUtc(value: string): Date {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     throw new RangeError(`Invalid plain date: ${value}`);
   }
-  return new Date(Date.UTC(year, month - 1, day + days))
-    .toISOString()
-    .slice(0, 10);
+  const date = new Date(`${value}T00:00:00Z`);
+  if (
+    !Number.isFinite(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== value
+  ) {
+    throw new RangeError(`Invalid plain date: ${value}`);
+  }
+  return date;
 }
 
-/**
- * Whole calendar days from `from` to `to`, both household-local plain dates
- * (`"2026-07-22"`). Positive when `to` is later.
- *
- * Safe to do in UTC despite the warnings above: both operands are already
- * calendar dates with no time component, so `Date.UTC` is being used purely as
- * a day-number function — there is no instant to misplace across a timezone.
- */
+/** Whole household calendar days between two validated plain dates. */
 export function plainDateDaysBetween(from: string, to: string): number {
-  const toUtcDay = (date: string): number => {
-    const [year, month, day] = date.split("-").map(Number);
-    if (year == null || month == null || day == null) {
-      throw new Error(`Not a plain date: "${date}"`);
-    }
-    return Date.UTC(year, month - 1, day);
-  };
-  return Math.round((toUtcDay(to) - toUtcDay(from)) / (24 * 60 * 60 * 1000));
+  return (
+    (plainDateInUtc(to).getTime() - plainDateInUtc(from).getTime()) / 86_400_000
+  );
 }
 
-/** First local 07:00 after a closed night, including both DST changes. */
 export function admissionClockOffset(): number {
   const key = Symbol.for("cubby.test.admission-clock-offset");
   // SAFETY: the test harness alone installs this offset to exercise real SQL across midnight.
   return (globalThis as { [key]?: number })[key] ?? 0;
 }
+/** First local 07:00 after a closed night, including both DST changes. */
 export function quietHoursEnd(instant?: Date): Date | null {
   const offset = instant ? 0 : admissionClockOffset();
   const at = instant ?? new Date(Date.now() + offset);

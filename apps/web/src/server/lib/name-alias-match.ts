@@ -15,18 +15,6 @@ import {
  */
 const nameMatchKey = (value: string): string => value.trim().toLowerCase();
 
-export const matchesNameOrAlias = (input: {
-  name: string;
-  aliases: readonly string[];
-  query: string;
-}): boolean => {
-  const key = nameMatchKey(input.query);
-  return (
-    key.length > 0 &&
-    [input.name, ...input.aliases].some((value) => value.toLowerCase() === key)
-  );
-};
-
 /** One array-element owner for exact, lexical and domain-specific retrieval. */
 export const textArraySomeSql = (
   values: SQLWrapper,

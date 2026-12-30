@@ -325,7 +325,7 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
     });
   });
 
-  it("never completes on missing, malformed, or repeated pagination cursors and visibly pauses after bounded retries", async () => {
+  it("does not complete on a missing pagination cursor and pauses after bounded retries", async () => {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);
     const db = getDb(ctx.db);
 
@@ -579,10 +579,8 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);
     const db = getDb(ctx.db);
 
-    let releaseFirstSearch!: () => void;
-    const firstSearchBlocked = new Promise<void>((resolve) => {
-      releaseFirstSearch = resolve;
-    });
+    const firstSearchStarted = Promise.withResolvers<void>();
+    const firstSearchBlocked = Promise.withResolvers<void>();
     let inFlight = 0;
 
     const harness = makeShopTestEnv({
@@ -590,7 +588,8 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         if (!req.pagination?.cursor) {
           inFlight += 1;
           if (inFlight === 1) {
-            await firstSearchBlocked;
+            firstSearchStarted.resolve();
+            await firstSearchBlocked.promise;
           }
           return {
             ok: true,
@@ -633,28 +632,33 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         runId,
         purpose: "shop_sync",
       });
-      // Wait a tick so wake1 reads stepSeq=0 and blocks on searchOrders
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      const wake2Result = await executeRunStepJob(ctx.db, {
-        runId,
-        purpose: "shop_sync",
-      });
-      expect(wake2Result).toMatchObject({
-        status: "waiting",
-        detail: "shop_backfill_pace",
-      });
-      // Now advance page 2 -> completed (stepSeq=2)
-      const page2Result = await executeRunStepJob(ctx.db, {
-        runId,
-        purpose: "shop_sync",
-      });
-      expect(page2Result).toEqual({
-        status: "terminal",
-        runStatus: "completed",
-      });
-
-      // Now release stale Wake 1 (which still holds stepSeq=0 snapshot!)
-      releaseFirstSearch();
+      await Promise.race([
+        firstSearchStarted.promise,
+        wake1Promise.then(() => {
+          throw new Error("First wake finished before entering search");
+        }),
+      ]);
+      try {
+        const wake2Result = await executeRunStepJob(ctx.db, {
+          runId,
+          purpose: "shop_sync",
+        });
+        expect(wake2Result).toMatchObject({
+          status: "waiting",
+          detail: "shop_backfill_pace",
+        });
+        // Advance page 2 while Wake 1 still holds its page-1 snapshot.
+        const page2Result = await executeRunStepJob(ctx.db, {
+          runId,
+          purpose: "shop_sync",
+        });
+        expect(page2Result).toEqual({
+          status: "terminal",
+          runStatus: "completed",
+        });
+      } finally {
+        firstSearchBlocked.resolve();
+      }
       const wake1Result = await wake1Promise;
       expect(wake1Result).toEqual({
         status: "skipped",
@@ -846,8 +850,10 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         vendorId: null,
         linkedPurchaseId: null,
       });
-      expect(bookedClean?.vendorId).not.toBeNull();
-      expect(bookedClean?.linkedPurchaseId).not.toBeNull();
+      expect(bookedClean).toMatchObject({
+        vendorId: expect.any(String),
+        linkedPurchaseId: expect.any(String),
+      });
       expect(await db.select().from(purchase)).toHaveLength(1);
 
       const [datedRunRow] = await db
@@ -915,7 +921,9 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
           vendorId: null,
           linkedPurchaseId: null,
         });
-        expect(bookedAllClean?.linkedPurchaseId).not.toBeNull();
+        expect(bookedAllClean).toMatchObject({
+          linkedPurchaseId: expect.any(String),
+        });
 
         const [allRunRow] = await db
           .select({ progress: runTable.progress })
@@ -1014,7 +1022,9 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         .select()
         .from(shopOrder)
         .where(eq(shopOrder.shopOrderId, "syn-valid-sibling-1"));
-      expect(bookedSibling?.linkedPurchaseId).not.toBeNull();
+      expect(bookedSibling).toMatchObject({
+        linkedPurchaseId: expect.any(String),
+      });
 
       const [row] = await db
         .select({
@@ -1654,7 +1664,9 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
             },
           ]),
         ).toBeNull();
-        expect(bookedClean?.linkedPurchaseId).not.toBeNull();
+        expect(bookedClean).toMatchObject({
+          linkedPurchaseId: expect.any(String),
+        });
 
         const [completed] = await db
           .select({ progress: runTable.progress })
@@ -2493,11 +2505,15 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
       const byId = new Map(orders.map((o) => [o.shopOrderId, o]));
 
       // Normalized normal order and valid sibling both booked Purchases.
-      expect(byId.get("syn-ship-norm-1")?.linkedPurchaseId).not.toBeNull();
+      expect(byId.get("syn-ship-norm-1")).toMatchObject({
+        linkedPurchaseId: expect.any(String),
+      });
       expect(byId.get("syn-ship-norm-1")?.sellerName).toBe(
         "Synthetic ShipNorm Co",
       );
-      expect(byId.get("syn-ship-sibling-6")?.linkedPurchaseId).not.toBeNull();
+      expect(byId.get("syn-ship-sibling-6")).toMatchObject({
+        linkedPurchaseId: expect.any(String),
+      });
 
       // Fallback blank-loc order, normal remaining-Zod order, and fallback
       // remaining-Zod order were all retained as raw ShopOrders without rolling

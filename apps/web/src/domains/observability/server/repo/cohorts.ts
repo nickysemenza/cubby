@@ -17,6 +17,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
+import { entityKindLiveCountsSql } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { waitingQualitySql } from "~/server/generic/data-quality/repo/exception-reasons";
 import { heldHistoryStatesSql } from "~/server/generic/data-quality/repo/stored-sql";
@@ -53,15 +54,7 @@ export async function readCohorts(db: Database) {
    ARRAY(SELECT jsonb_array_elements_text(r."defectKeys")) AS defect_keys
  FROM jsonb_to_recordset(${JSON.stringify(entitySpecs)}::jsonb)
    AS r(kind text, label text, version int, "checkCount" int, keys jsonb, "defectKeys" jsonb)),
- records AS (
-   SELECT kind, GREATEST(0, sum(n))::int AS n
-   FROM (
-     SELECT kind, "liveCount" AS n FROM "EntityKindCount"
-     UNION ALL
-     SELECT kind, delta AS n FROM "EntityKindCountDelta"
-   ) counts
-   GROUP BY kind
- ),
+ records AS (${entityKindLiveCountsSql}),
  held_map AS MATERIALIZED (
    SELECT coalesce(jsonb_object_agg(mail.id::text, true), '{}'::jsonb) AS m
    FROM "Email" mail

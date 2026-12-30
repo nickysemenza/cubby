@@ -8,7 +8,10 @@ import { getInstanceByDom } from "echarts/core";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
+import { entityFilterOptions } from "~/integrations/tanstack-query/generated/domains/entityFilterOptions.gen";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
+import { useChartTokens } from "~/lib/chart-theme";
 
 import { MoneyFlowSankey } from "./money-flow-sankey";
 
@@ -17,14 +20,14 @@ const SYNTHETIC_FILTERS: ExpenseFilters = {};
 const SYNTHETIC_SANKEY: ExpenseFlowSankeyOut = {
   nodes: [
     {
-      id: "funder:party-a",
+      id: "funder:LPY-A234",
       column: "funder",
       label: "Funder Alpha",
       emoji: null,
       filter: null,
     },
     {
-      id: "funder:party-b",
+      id: "funder:LPY-B234",
       column: "funder",
       label: "Funder Beta",
       emoji: null,
@@ -61,13 +64,13 @@ const SYNTHETIC_SANKEY: ExpenseFlowSankeyOut = {
   ],
   links: [
     {
-      source: "funder:party-a",
+      source: "funder:LPY-A234",
       target: "project:proj-1",
       value: 320,
       filter: { project: "PRJ-1001" },
     },
     {
-      source: "funder:party-b",
+      source: "funder:LPY-B234",
       target: "project:none",
       value: 140,
       filter: { project: "none" },
@@ -87,7 +90,7 @@ const SYNTHETIC_SANKEY: ExpenseFlowSankeyOut = {
   ],
   nonPositivePaths: [
     {
-      funder: "funder:party-a",
+      funder: "funder:LPY-A234",
       project: "project:proj-1",
       category: "spendingCategory:cat-1",
       net: -25,
@@ -111,6 +114,28 @@ function countPaintedPixels(canvas: HTMLCanvasElement): number {
   return painted;
 }
 
+function FlowFixture({
+  width,
+  onOpenLedger,
+}: {
+  width: number;
+  onOpenLedger: (filter: Record<string, string>) => void;
+}) {
+  const tokens = useChartTokens();
+  return (
+    <div
+      style={{ width }}
+      data-household-color={tokens.resolveColor("var(--series-1)")}
+      data-first-member-color={tokens.resolveColor("var(--series-3)")}
+    >
+      <MoneyFlowSankey
+        filters={SYNTHETIC_FILTERS}
+        onOpenLedger={onOpenLedger}
+      />
+    </div>
+  );
+}
+
 function renderFlow(width: number) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -121,16 +146,33 @@ function renderFlow(width: number) {
     expense.flowSankey.queryOptions(SYNTHETIC_FILTERS).queryKey,
     SYNTHETIC_SANKEY,
   );
+  queryClient.setQueryData(
+    cursorQueryOptions(entityFilterOptions.filterOptions, {
+      source: "entity",
+      entity: "ledgerParty",
+      search: "",
+      selectedIds: [],
+      include: ["kind"],
+      limit: 1000,
+    }).queryKey,
+    {
+      pages: [
+        {
+          items: [
+            { id: "LPY-A234", label: "Funder Alpha", kind: "household" },
+            { id: "LPY-B234", label: "Funder Beta", kind: "member" },
+          ],
+          nextCursor: null,
+        },
+      ],
+      pageParams: [null],
+    },
+  );
   const onOpenLedger = vi.fn();
 
   render(
     <QueryClientProvider client={queryClient}>
-      <div style={{ width }}>
-        <MoneyFlowSankey
-          filters={SYNTHETIC_FILTERS}
-          onOpenLedger={onOpenLedger}
-        />
-      </div>
+      <FlowFixture width={width} onOpenLedger={onOpenLedger} />
     </QueryClientProvider>,
   );
 
@@ -160,6 +202,21 @@ async function expectFlowPainted() {
 
   const chart = getInstanceByDom(plot);
   expect(chart).toBeTruthy();
+  const { series } = chart!.getOption() as {
+    series: Array<{
+      data: Array<{ name: string; itemStyle: { color: string } }>;
+    }>;
+  };
+  const colors = new Map(
+    series[0]?.data.map((node) => [node.name, node.itemStyle.color]),
+  );
+  const expectedColors = plot.closest("[data-household-color]");
+  expect(colors.get("funder:LPY-A234")).toBe(
+    expectedColors?.getAttribute("data-household-color"),
+  );
+  expect(colors.get("funder:LPY-B234")).toBe(
+    expectedColors?.getAttribute("data-first-member-color"),
+  );
 }
 it("paints the Sankey canvas on cold mount and switches cleanly to Rows and back", async () => {
   await page.viewport(1280, 800);

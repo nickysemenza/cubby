@@ -60,18 +60,18 @@ export function scoreProposals(
       : (2 * precision * recall) / (precision + recall);
 
   const matched = expected.filter((group) => {
-    const best = proposals
-      .map((proposal) => ({
-        proposal,
-        overlap: proposal.photos.filter((photo) => group.photos.includes(photo))
-          .length,
-      }))
-      .sort((left, right) => right.overlap - left.overlap)[0];
-    return (
-      best !== undefined &&
-      best.overlap > 0 &&
-      acceptable(group.match, best.proposal.product)
-    );
+    let best: ScoredProposal | undefined;
+    let highestOverlap = 0;
+    for (const proposal of proposals) {
+      const overlap = proposal.photos.filter((photo) =>
+        group.photos.includes(photo),
+      ).length;
+      if (overlap > highestOverlap) {
+        best = proposal;
+        highestOverlap = overlap;
+      }
+    }
+    return best !== undefined && acceptable(group.match, best.product);
   }).length;
   const matchAccuracy = expected.length ? matched / expected.length : 1;
 

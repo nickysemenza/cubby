@@ -198,21 +198,14 @@ describe("deterministic cache rebuild", () => {
       .from(product)
       .limit(1);
     if (!subject) throw new Error("Synthetic Product was not created");
-    await seedFieldSuggestion(
-      ctx.db,
-      {
-        entity: "product",
-        recordId: subject.id,
-        field: "model",
-        currentValue: null,
-        suggestedValue: "Synthetic read-set model",
-        confidence: 0.9,
-        model: DECISION_MODEL,
-        kind: "addition",
-        status: "pending",
-      },
-      true,
-    );
+    await seedFieldSuggestion(ctx.db, {
+      entity: "product",
+      recordId: subject.id,
+      field: "model",
+      suggestedValue: "Synthetic read-set model",
+      confidence: 0.9,
+      model: DECISION_MODEL,
+    });
     // Attached descriptions must be traced for the owner as well as the Image.
     await getDb(ctx.db).insert(entityAttachment).values({
       entityKind: "product",

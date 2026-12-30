@@ -88,7 +88,6 @@ export const boundEmailLinkSql = () => sql<boolean>`(
 export const emailAcceptedEvidenceSql = (
   includeDeleted = false,
   accountOwnerScope: "respect" | "ignore" = "respect",
-  purchaseIds?: SQL,
 ): SQL => sql`
  SELECT accepted.id AS "sourceOrderId", p.id AS "purchaseId", accepted.checksum AS "evidenceChecksum",
    accepted."createdAt" AS "acceptedAt", NOT ${currentMailSourceSql(sql`accepted`, sql`"Email"`)} AS changed
@@ -104,7 +103,6 @@ export const emailAcceptedEvidenceSql = (
        })
      : sql`true`
  }
-   ${purchaseIds ? sql`AND p.id IN (${purchaseIds})` : sql``}
 `;
 
 const emailLinkedDecisionPurchasesSql = (

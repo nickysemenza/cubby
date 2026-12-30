@@ -46,7 +46,6 @@
         "recipe",
         "cookbook"
       ],
-      "enabled": true,
       "groupName": "ingredient-parser upstream",
       "groupSlug": "ingredient-parser-upstream",
       "matchUpdateTypes": [

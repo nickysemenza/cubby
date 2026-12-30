@@ -30,8 +30,6 @@ import { vendorSearchTerms } from "~/domains/purchase-import/server/repo/gmail/v
 import { readMailImportSettings } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/domains/purchase-import/server/repo/mail-source-identity";
 import { nextMailCheck } from "~/lib/household-date";
-import { householdLocalDate } from "~/lib/household-date";
-import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
@@ -179,7 +177,11 @@ async function controlledSelection(db: Database, runId: RunId) {
   const terms = vendorSearchTerms(seller);
   const { from, to } = policy.data.controlled;
   return {
-    owner: { ...owner, ledgerPartyId: owner.ledgerPartyId },
+    owner: {
+      ...owner,
+      vendorId: owner.vendorId,
+      ledgerPartyId: owner.ledgerPartyId,
+    },
     mailboxId: policy.data.mailboxId,
     from,
     to,
@@ -195,6 +197,15 @@ const selectedDate = (from?: string, to?: string) =>
       : undefined,
     to ? sql`${householdDaySql(email.receivedAt)} <= ${to}::date` : undefined,
   );
+const controlledSenderMatches = (terms: readonly string[]) =>
+  // oxlint-disable-next-line cubby/sql-parameter-shape -- terms are the configured controlled-sender domains, not requested records.
+  or(
+    ...terms.map((term) =>
+      term.includes("@")
+        ? sql`${controlledSender} = ${term}`
+        : sql`(right(${controlledSender}, ${term.length + 1}) IN (${"@" + term}, ${"." + term}))`,
+    ),
+  );
 
 /** Reuse local related originals even when the selected Gmail search already finished. */
 export async function retainedControlledMailIds(
@@ -204,13 +215,8 @@ export async function retainedControlledMailIds(
   const selection = await controlledSelection(db, runId);
   if (!selection) return [];
   const { owner, mailboxId, from, to, terms } = selection;
-  const sources = await getDb(db)
-    .select({
-      id: orderMail.id,
-      vendorId: orderMail.vendorId,
-      sender: email.sender,
-      receivedAt: email.receivedAt,
-    })
+  const rows = await getDb(db)
+    .select({ id: orderMail.id })
     .from(email)
     .innerJoin(
       orderMail,
@@ -233,29 +239,16 @@ export async function retainedControlledMailIds(
         ),
         notDeleted(email),
         inArray(email.status, CONTROLLED_MAIL_SOURCE_STATUSES),
+        selectedDate(from, to),
+        terms.length
+          ? or(
+              eq(orderMail.vendorId, owner.vendorId),
+              and(isNull(orderMail.vendorId), controlledSenderMatches(terms)),
+            )
+          : eq(orderMail.vendorId, owner.vendorId),
       ),
     );
-  return sources
-    .filter((source) => {
-      if (source.vendorId && source.vendorId !== owner.vendorId) return false;
-      const address = senderAddress(source.sender);
-      const matches =
-        source.vendorId === owner.vendorId ||
-        terms.some((term) =>
-          term.includes("@")
-            ? address === term
-            : address?.endsWith(`@${term}`) || address?.endsWith(`.${term}`),
-        );
-      if (!matches) return false;
-      const date = source.receivedAt
-        ? householdLocalDate(source.receivedAt)
-        : null;
-      return (
-        (!from && !to) ||
-        Boolean(date && (!from || date >= from) && (!to || date <= to))
-      );
-    })
-    .map((source) => source.id);
+  return rows.map(({ id }) => id);
 }
 
 /** Held metadata enters classification only when this explicit scope selects it. */
@@ -278,14 +271,7 @@ export async function controlledDeferredMailIds(
         historyDeferredEmailSql(),
         selectedDate(from, to),
         after ? gt(email.messageId, after) : undefined,
-        // oxlint-disable-next-line cubby/sql-parameter-shape -- terms are the configured controlled-sender domains, not requested records.
-        or(
-          ...terms.map((term) =>
-            term.includes("@")
-              ? sql`${controlledSender} = ${term}`
-              : sql`(right(${controlledSender}, ${term.length + 1}) IN (${"@" + term}, ${"." + term}))`,
-          ),
-        ),
+        controlledSenderMatches(terms),
       ),
     )
     .orderBy(asc(email.messageId))

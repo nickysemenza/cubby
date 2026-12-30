@@ -313,8 +313,9 @@ describe("background result alerts", () => {
         .select()
         .from(deviceAlertDelivery)
         .where(eq(deviceAlertDelivery.deviceId, install.id));
-    expect(await pending()).toHaveLength(1);
-    const first = (await pending())[0]!;
+    const initialPending = await pending();
+    expect(initialPending).toHaveLength(1);
+    const first = initialPending[0]!;
     expect(first.availableAt.getTime() - first.createdAt.getTime()).toBe(
       120_000,
     );
@@ -426,10 +427,6 @@ describe("background result alerts", () => {
       deviceId: phone.id,
       deviceInstallId: install.id,
     };
-    await getDb(ctx.db)
-      .update(run)
-      .set({ trigger: "discovery" })
-      .where(eq(run.id, runId));
     await createRepoEntity(unattended, "task", {
       name: "Next background task",
       trade: "other",

@@ -597,7 +597,9 @@ describe("Browser Companion guards", () => {
         actor,
       },
     );
-    expect(settled.every((outcome) => outcome.status === "waiting")).toBe(true);
+    expect(settled.map((outcome) => outcome.status)).toEqual(
+      heldIds.map(() => "waiting"),
+    );
     for (const row of held)
       expect(
         await withTransactionDatabase(db, (tx) =>
@@ -2994,13 +2996,12 @@ describe("Browser Companion guards", () => {
           name: "Synthetic widget",
         });
         const order = await a.ownPurchase("SYN-7101");
-        const lines = new Map<string, string>();
         for (const [name, cost, productId] of [
           ["Synthetic gadget", 1200n, gadget.id],
           ["Synthetic widget", 800n, widget.id],
           ["Synthetic loose item", 300n, null],
         ] as const) {
-          const row = await createPurchaseEventRecord(db, "expense", {
+          await createPurchaseEventRecord(db, "expense", {
             lineKind: "principal",
             name,
             cost,
@@ -3009,7 +3010,6 @@ describe("Browser Companion guards", () => {
             purchaseId: order.id,
             ...(productId ? { productId } : {}),
           });
-          lines.set(name, (row as { id: string }).id);
         }
         const money = async () => ({
           purchase: await repositoryQueries(db)
@@ -3276,13 +3276,12 @@ describe("Browser Companion guards", () => {
       const { db, first: a } = t;
       const gadget = await insert(db, "product", { name: "Synthetic gadget" });
       const order = await a.ownPurchase("SYN-7201");
-      const lines = new Map<string, string>();
       for (const [name, cost, productId] of [
         ["Synthetic gadget", 1200n, gadget.id],
         ["Synthetic sku item", 400n, null],
         ["Synthetic bare item", 300n, null],
       ] as const) {
-        const row = await createPurchaseEventRecord(db, "expense", {
+        await createPurchaseEventRecord(db, "expense", {
           lineKind: "principal",
           name,
           cost,
@@ -3291,7 +3290,6 @@ describe("Browser Companion guards", () => {
           purchaseId: order.id,
           ...(productId ? { productId } : {}),
         });
-        lines.set(name, (row as { id: string }).id);
       }
       const pageUrl = `https://${SHOP_HOST}/account/orders/5550007201`;
       const evidenceDoc: BrowserEvidenceDocument = {
@@ -3578,13 +3576,12 @@ describe("Browser Companion guards", () => {
       await insert(db, "product", { name: "Synthetic ambiguous kettle" });
       await insert(db, "product", { name: "Synthetic ambiguous kettle" });
       const order = await a.ownPurchase("SYN-7202");
-      const lines = new Map<string, string>();
       for (const [name, cost] of [
         ["Synthetic matched widget", 1500n],
         ["Synthetic fresh carafe", 2500n],
         ["Synthetic ambiguous kettle", 900n],
       ] as const) {
-        const row = await createPurchaseEventRecord(db, "expense", {
+        await createPurchaseEventRecord(db, "expense", {
           lineKind: "principal",
           name,
           cost,
@@ -3593,7 +3590,6 @@ describe("Browser Companion guards", () => {
           costType: "materials",
           purchaseId: order.id,
         });
-        lines.set(name, (row as { id: string }).id);
       }
       await createPurchaseEventRecord(db, "expense", {
         lineKind: "unclassified",

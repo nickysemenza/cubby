@@ -47,13 +47,11 @@ nonisolated enum HealthSpecializedReaders {
             if let quantitySample = sample as? HKQuantitySample {
                 encoded.append(
                     serializeQuantitySample(
-                        quantitySample, descriptor: descriptor, preferredUnitString: preferredUnitString,
+                        quantitySample, preferredUnitString: preferredUnitString,
                         series: series[quantitySample.uuid]))
             } else {
                 encoded.append(
-                    try await serializeSample(
-                        sample, descriptor: descriptor, healthStore: healthStore,
-                        preferredUnitString: preferredUnitString, expandQuantitySeries: expandQuantitySeries))
+                    try await serializeSample(sample, healthStore: healthStore))
             }
         }
         return encoded
@@ -87,26 +85,10 @@ nonisolated enum HealthSpecializedReaders {
 
     // MARK: - Generic HKSample Dispatch
 
-    static func serializeSample(
+    private static func serializeSample(
         _ sample: HKSample,
-        descriptor: HealthTypeDescriptor,
-        healthStore: HKHealthStore,
-        preferredUnitString: String?,
-        expandQuantitySeries: Bool
+        healthStore: HKHealthStore
     ) async throws -> HealthSyncSample {
-        if let quantitySample = sample as? HKQuantitySample {
-            let series =
-                expandQuantitySeries && quantitySample.count > 1
-                ? try await readQuantitySeries([quantitySample], healthStore: healthStore)[
-                    quantitySample.uuid]
-                : nil
-            return serializeQuantitySample(
-                quantitySample,
-                descriptor: descriptor,
-                preferredUnitString: preferredUnitString,
-                series: series
-            )
-        }
         if let categorySample = sample as? HKCategorySample {
             return serializeCategorySample(categorySample)
         }
@@ -144,31 +126,17 @@ nonisolated enum HealthSpecializedReaders {
 
     private static func serializeQuantitySample(
         _ sample: HKQuantitySample,
-        descriptor: HealthTypeDescriptor,
         preferredUnitString: String?,
         series: [(DateInterval, HKQuantity)]?
     ) -> HealthSyncSample {
         let qtyID = HKQuantityTypeIdentifier(rawValue: sample.quantityType.identifier)
-        let canonical = HealthKitCatalog.canonicalUnit(for: qtyID)
-        let resolvedUnit: HKUnit
-        let numericValue: Double?
-
-        if sample.quantity.is(compatibleWith: canonical) {
-            resolvedUnit = canonical
-            numericValue = finiteDouble(sample.quantity.doubleValue(for: canonical))
-        } else if let fallbackString = descriptor.canonicalUnit {
-            let fallbackUnit = HKUnit(from: fallbackString)
-            if sample.quantity.is(compatibleWith: fallbackUnit) {
-                resolvedUnit = fallbackUnit
-                numericValue = finiteDouble(sample.quantity.doubleValue(for: fallbackUnit))
+        let resolvedUnit = HealthKitCatalog.canonicalUnit(for: qtyID)
+        let numericValue: Double? =
+            if sample.quantity.is(compatibleWith: resolvedUnit) {
+                finiteDouble(sample.quantity.doubleValue(for: resolvedUnit))
             } else {
-                resolvedUnit = canonical
-                numericValue = nil
+                nil
             }
-        } else {
-            resolvedUnit = canonical
-            numericValue = nil
-        }
 
         var detail = HealthProvenanceEncoder.baseDetail(for: sample)
         detail["aggregationStyle"] = .string(aggregationStyleLabel(sample.quantityType.aggregationStyle))

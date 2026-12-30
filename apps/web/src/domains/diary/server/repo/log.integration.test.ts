@@ -185,7 +185,6 @@ describe("logging in a meal slot", () => {
         mealType: "lunch",
         date: "2024-07-25",
         limit: 5,
-        stock: () => null,
       });
       expect(suggestions[0]?.draft).toMatchObject({
         portionDescription: "One scoop",

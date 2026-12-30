@@ -36,6 +36,19 @@ const original = normalizeMessage("synthetic-mailbox", {
     },
   },
 });
+const imageAttachments = (count: number) =>
+  normalizeMessage("synthetic-mailbox", {
+    id: "synthetic-source",
+    payload: {
+      mimeType: "multipart/mixed",
+      parts: Array.from({ length: count }, (_, index) => ({
+        partId: String(index),
+        filename: `synthetic-${index}.png`,
+        mimeType: "image/png",
+        body: { data: bytes.toString("base64url"), size: bytes.length },
+      })),
+    },
+  });
 const imagePorts = () => ({
   fetcher: vi.fn(
     async () =>
@@ -313,21 +326,9 @@ describe("bounded Email image evidence", () => {
       bytes: Buffer.alloc(128 * 1024),
       mimeType: "image/jpeg",
     });
-    const many = normalizeMessage("synthetic-mailbox", {
-      id: "synthetic-source",
-      payload: {
-        mimeType: "multipart/mixed",
-        parts: Array.from({ length: 12 }, (_, index) => ({
-          partId: String(index),
-          filename: `synthetic-${index}.png`,
-          mimeType: "image/png",
-          body: { data: bytes.toString("base64url"), size: bytes.length },
-        })),
-      },
-    });
     const result = await interpretMailRelevance(
       provider,
-      many,
+      imageAttachments(12),
       async () => ({
         classification: "unrelated",
         imageReadability: "sufficient",
@@ -342,25 +343,13 @@ describe("bounded Email image evidence", () => {
 
   it("caps supplied attachment images and keeps the omitted seventh image uncertain", async () => {
     const ports = imagePorts();
-    const many = normalizeMessage("synthetic-mailbox", {
-      id: "synthetic-source",
-      payload: {
-        mimeType: "multipart/mixed",
-        parts: Array.from({ length: 7 }, (_, i) => ({
-          partId: String(i),
-          filename: `synthetic-${i}.png`,
-          mimeType: "image/png",
-          body: { data: bytes.toString("base64url"), size: bytes.length },
-        })),
-      },
-    });
     const interpret = vi.fn<MailRelevance>(async () => ({
       classification: "unrelated",
       imageReadability: "sufficient",
     }));
     const result = await interpretMailRelevance(
       provider,
-      many,
+      imageAttachments(7),
       interpret,
       true,
       undefined,

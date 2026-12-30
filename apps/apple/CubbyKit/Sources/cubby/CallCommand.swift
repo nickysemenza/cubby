@@ -92,9 +92,7 @@ struct Call: AsyncParsableCommand {
 
     private static func parseBody(_ jsonBodyString: String?) throws -> Data? {
         guard let jsonBodyString else { return nil }
-        guard let data = jsonBodyString.data(using: .utf8) else {
-            throw CLIError.message("--json-body is not valid UTF-8.")
-        }
+        let data = Data(jsonBodyString.utf8)
         do {
             // Validated, not decoded: `CubbyDebugClient.call` sends the raw bytes on.
             _ = try JSONDecoder().decode(JSONValue.self, from: data)

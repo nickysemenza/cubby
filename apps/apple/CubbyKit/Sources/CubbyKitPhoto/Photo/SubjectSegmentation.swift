@@ -37,12 +37,14 @@ enum SubjectSegmentation {
 
     /// - Parameters:
     ///   - image: the subject with some margin, at `vision`'s size or larger.
+    ///   - frame: `image` rendered onto an opaque white canvas at `vision`'s dimensions.
     ///   - vision: Vision's foreground mask over the same area, at the output size.
     ///   - maskCell: output pixels covered by one native pixel of Vision's mask.
-    static func segment(_ image: CGImage, vision: MattePlane, maskCell: Double) async throws -> Masks {
+    static func segment(
+        _ image: CGImage, frame: CGImage, vision: MattePlane, maskCell: Double
+    ) async throws -> Masks {
         let width = vision.width
         let height = vision.height
-        let frame = try SubjectLift.resized(image, width: width, height: height)
         // Well inside and well outside the coarse outline, where it can be trusted.
         let inside = vision.boxMinimum(radius: max(2, subjectShortSide(vision) * 3 / 100))
         let outside = vision.boxMaximum(radius: max(2, Int((maskCell * 4).rounded(.up))))
@@ -129,14 +131,13 @@ enum SubjectSegmentation {
         let inputHeight = Int((Double(height) * enlargement).rounded())
         let input = try SubjectLift.resized(crop, width: inputWidth, height: inputHeight)
         let seeds = (
-            vision: mask.scaled(width: inputWidth, height: inputHeight),
             item: item.scaled(width: inputWidth, height: inputHeight),
             surroundings: surroundings.scaled(width: inputWidth, height: inputHeight)
         )
-        let sharpItem = try await perform(on: input, seededFrom: seeds.vision) {
+        let sharpItem = try await perform(on: input, seededFrom: seeds.item) {
             seeds.item.values[$0] > 0.8 && seeds.surroundings.values[$0] < 0.25
         }
-        let sharpSurroundings = try await perform(on: input, seededFrom: seeds.vision) {
+        let sharpSurroundings = try await perform(on: input, seededFrom: seeds.item) {
             seeds.surroundings.values[$0] > 0.9 && seeds.item.values[$0] < 0.1
         }
         return Masks(

@@ -82,6 +82,7 @@ function PhaseCard({
   return (
     <article
       data-report-phase={phase.key}
+      tabIndex={-1}
       aria-label={phase.name}
       className="flex min-w-0 scroll-mt-[calc(var(--app-chrome-top)+1rem)] break-inside-avoid flex-col gap-3"
     >

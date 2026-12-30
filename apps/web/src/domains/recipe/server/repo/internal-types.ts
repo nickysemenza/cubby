@@ -1,8 +1,3 @@
-/**
- * Internal type definitions for recipe repository.
- * Types used across recipe modules.
- */
-
 import type { CookbookShortcode } from "@cubby/schemas/identifiers";
 import type { PresenceFilter } from "@cubby/schemas/pagination";
 

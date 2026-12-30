@@ -25,8 +25,6 @@ import type { PlotTrendlineMode } from "./plot-trendline";
 
 export { drillListFilters, type PlotDrillRange };
 
-const fmtNum = (value: number, decimals = 0) => formatCount(value, decimals);
-
 /** Format a duration in hours as human-readable `6h 43m` (or `43m` / `7h`). */
 export function formatHoursMinutes(hours: number): string {
   const sign = hours < 0 ? "−" : "";
@@ -116,12 +114,16 @@ export function formatPlotValue(
       return formatCount(Math.round(value));
     case "steps":
       return compact
-        ? `${fmtNum(value, 0)} steps`
+        ? `${formatCount(value, 0)} steps`
         : `${formatCount(Math.round(value))} steps`;
-    case "points":
-      return `${formatCount(Math.round(value))} ${value === 1 ? "point" : "points"}`;
-    case "days":
-      return `${fmtNum(value, 1)} ${value === 1 ? "day" : "days"}`;
+    case "points": {
+      const rounded = Math.round(value);
+      return `${formatCount(rounded)} ${rounded === 1 ? "point" : "points"}`;
+    }
+    case "days": {
+      const displayed = formatCount(value, 1);
+      return `${displayed} ${displayed === formatCount(1) ? "day" : "days"}`;
+    }
     case "hours":
       return formatHoursMinutes(value);
     case "minutes":
@@ -131,23 +133,23 @@ export function formatPlotValue(
     case "kcal":
       return `${formatCount(Math.round(value))} kcal`;
     case "pounds":
-      return `${fmtNum(value, 1)} lb`;
+      return `${formatCount(value, 1)} lb`;
     case "kilograms":
-      return `${fmtNum(value, 1)} kg`;
+      return `${formatCount(value, 1)} kg`;
     case "grams":
-      return `${fmtNum(value, 0)} g`;
+      return `${formatCount(value, 0)} g`;
     case "bpm":
-      return `${fmtNum(value, 0)} bpm`;
+      return `${formatCount(value, 0)} bpm`;
     case "ms":
-      return `${fmtNum(value, 0)} ms`;
+      return `${formatCount(value, 0)} ms`;
     case "percent":
       return formatPercent(value / 100, { maximumFractionDigits: 1 });
     case "bmi":
-      return fmtNum(value, 1);
+      return formatCount(value, 1);
     case "kilowatt_hours":
-      return `${fmtNum(value, 1)} kWh`;
+      return `${formatCount(value, 1)} kWh`;
     case "therms":
-      return `${fmtNum(value, 1)} therms`;
+      return `${formatCount(value, 1)} therms`;
     case "gallons":
       return `${formatCount(Math.round(value))} gal`;
   }
@@ -162,36 +164,34 @@ export function formatPlotAxisTick(value: number, unit: PlotUnit): string {
     case "usd":
       return formatCompactCurrency(value);
     case "days":
-      return `${fmtNum(value, 1)}d`;
+      return `${formatCount(value, 1)}d`;
     case "hours":
-      return Number.isInteger(value)
-        ? `${fmtNum(value, 0)}h`
-        : `${fmtNum(value, 1)}h`;
+      return `${formatCount(value, 1)}h`;
     case "minutes":
-      return `${fmtNum(value, 0)}m`;
+      return `${formatCount(value, 0)}m`;
     case "kcal":
-      return fmtNum(value, 0);
+      return formatCount(value, 0);
     case "pounds":
     case "kilograms":
-      return fmtNum(value, 1);
+      return formatCount(value, 1);
     case "grams":
-      return `${fmtNum(value, 0)}g`;
+      return `${formatCount(value, 0)}g`;
     case "bpm":
-      return fmtNum(value, 0);
+      return formatCount(value, 0);
     case "ms":
-      return fmtNum(value, 0);
+      return formatCount(value, 0);
     case "steps":
     case "points":
       return Math.abs(value) >= 1000
-        ? `${fmtNum(value / 1000, 1)}k`
-        : fmtNum(value, 0);
+        ? `${formatCount(value / 1000, 1)}k`
+        : formatCount(value, 0);
     case "percent":
-      return `${fmtNum(value, 0)}%`;
+      return `${formatCount(value, 0)}%`;
     case "bmi":
-      return fmtNum(value, 1);
+      return formatCount(value, 1);
     case "kilowatt_hours":
     case "therms":
-      return fmtNum(value, 1);
+      return formatCount(value, 1);
     case "gallons":
       return formatCount(Math.round(value));
     case "count":
@@ -225,7 +225,7 @@ export function formatPlotDelta(
       ? Math.round(((current - previous) / Math.abs(previous)) * 1000) / 10
       : null;
   const pctText =
-    pct === null ? null : `${pct > 0 ? "+" : ""}${fmtNum(pct, 1)}%`;
+    pct === null ? null : `${pct > 0 ? "+" : ""}${formatCount(pct, 1)}%`;
   return {
     text: `${sign}${absText}`,
     pctText,
@@ -252,7 +252,6 @@ function escapeCsvCell(raw: string): string {
 export function plotCsvUnitLabel(unit: PlotUnit): string {
   // Cents are exported as dollars (`12.34`), so the header names dollars.
   if (unit === "currency_cents" || unit === "usd") return "USD";
-  if (unit === "count") return "count";
   return plotUnitLabel(unit);
 }
 

@@ -6,7 +6,7 @@ import { observability } from "~/integrations/tanstack-query/generated/domains/o
 import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/finance/spending")({
-  validateSearch: (raw) => spendingSearchSchema.parse(raw),
+  validateSearch: spendingSearchSchema,
   loader: ({ context }) => {
     void context.queryClient.prefetchQuery(
       observability.financeAnomalies.queryOptions({}),

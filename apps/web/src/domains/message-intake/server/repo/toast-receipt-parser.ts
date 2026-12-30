@@ -167,8 +167,6 @@ function moneyRowKind(
   return section === "summary" ? "fee" : "item";
 }
 
-const SECTION_ORDER: readonly ReceiptSection[] = ["items", "summary", "after"];
-
 /** The section a row opens: sections only move down the page. */
 const SECTION_AFTER: Partial<Record<MoneyRowKind, ReceiptSection>> = {
   subtotal: "summary",
@@ -278,8 +276,7 @@ export function parseToastReceiptMarkdown(
     const label = line.slice(0, amountMatch.index).trim();
     const kind = moneyRowKind(label.toLowerCase(), amount, section);
     const next = SECTION_AFTER[kind];
-    if (next && SECTION_ORDER.indexOf(next) > SECTION_ORDER.indexOf(section))
-      section = next;
+    if (next) section = next;
     switch (kind) {
       case "slip_amount":
         slip.amount = amount;

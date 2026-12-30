@@ -877,10 +877,8 @@ async function fillFields(
       outcomes.push(outcome("review", "The value waits for a person"));
       continue;
     }
-    if (verdict.kind === "keep" || field.apply !== "auto") {
-      outcomes.push(
-        outcome("kept", verdict.kind === "keep" ? verdict.reason : "Read only"),
-      );
+    if (verdict.kind === "keep") {
+      outcomes.push(outcome("kept", verdict.reason));
       continue;
     }
     if (inherited.has(field.key)) {

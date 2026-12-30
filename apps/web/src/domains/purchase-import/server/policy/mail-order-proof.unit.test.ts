@@ -174,7 +174,7 @@ it.each(["Card payment", "Charged to card", "Wallet balance applied"])(
     candidate.sourceReferences!.payments = [];
     expect(
       receiptCitationError(candidate, receipt(undefined, paymentRow)),
-    ).not.toBeNull();
+    ).toBe("Copy the printed amount and label for line 1 together.");
   },
 );
 

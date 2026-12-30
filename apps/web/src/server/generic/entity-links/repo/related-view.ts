@@ -393,7 +393,10 @@ const previewRowSchema = z.object({
   totalCount: z.coerce.number().int().nonnegative(),
 });
 
-const branchRowSchema = previewRowSchema.omit({ sourceId: true });
+const branchRowSchema = z.object({
+  totalCount: previewRowSchema.shape.totalCount,
+  items: previewRowSchema.omit({ sourceId: true, totalCount: true }).array(),
+});
 
 const optionRowSchema = z.object({
   id: z.string(),
@@ -599,17 +602,21 @@ export async function loadRelatedBranch(
       ${compiledRelatedJoins(input.relationKey, true)}
       WHERE s."shortcode" = ${input.sourceId} AND ${notDeleted("s")}
         ${viewWhere(view)}
-    ), ranked AS (
-      SELECT *, count(*) OVER ()::int AS "totalCount"
+    ), page AS (
+      SELECT "targetEntityId", "id", "label", "sortValue"
       FROM related
+      ORDER BY "sortValue" ${sql.raw(view.sortDirection)}, "label", "id"
+      LIMIT ${input.limit} OFFSET ${input.offset}
     )
-    SELECT "targetEntityId", "id", "label", "sortValue", "totalCount"
-    FROM ranked
-    ORDER BY "sortValue" ${sql.raw(view.sortDirection)}, "label", "id"
-    LIMIT ${input.limit} OFFSET ${input.offset}
+    SELECT (SELECT count(*)::int FROM related) AS "totalCount",
+      coalesce(jsonb_agg(
+        jsonb_build_object('targetEntityId', "targetEntityId", 'id', "id", 'label', "label")
+        ORDER BY "sortValue" ${sql.raw(view.sortDirection)}, "label", "id"
+      ), '[]'::jsonb) AS items
+    FROM page
   `;
   const result = await getDb(db).execute(query, "objects");
-  const rows = branchRowSchema.array().parse(result);
+  const { totalCount, items: rows } = branchRowSchema.parse(result[0]);
   const displayImages = await resolveEntityDisplayImages(
     db,
     rows.map((row) => ({
@@ -617,7 +624,6 @@ export async function loadRelatedBranch(
       entityId: row.targetEntityId,
     })),
   );
-  const totalCount = rows.length ? Number(rows[0]?.totalCount) : 0;
   const consumed = input.offset + rows.length;
   return {
     sourceId: input.sourceId,

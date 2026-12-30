@@ -11,7 +11,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ChangeEvent,
   type ComponentProps,
   type KeyboardEvent,
@@ -19,6 +18,8 @@ import {
 
 import { useChartTokens } from "~/lib/chart-theme";
 import { useColorScheme } from "~/lib/hooks/use-appearance";
+import { useDocumentHidden } from "~/lib/hooks/use-document-hidden";
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { formatDecimal } from "~/lib/number-format";
 import { browserOnlyLazy } from "~/ui/primitives/browser-only-lazy";
 
@@ -37,40 +38,6 @@ const LazyLiveline = browserOnlyLazy<ComponentProps<typeof Liveline>>(
     : () => import("liveline").then((module) => ({ default: module.Liveline })),
   LiveBox,
 );
-
-const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
-
-function subscribeReducedMotion(onChange: () => void) {
-  if (typeof window === "undefined") return () => {};
-  const media = window.matchMedia?.(REDUCED_MOTION);
-  media?.addEventListener?.("change", onChange);
-  return () => media?.removeEventListener?.("change", onChange);
-}
-
-function usePrefersReducedMotion() {
-  return useSyncExternalStore(
-    subscribeReducedMotion,
-    () =>
-      typeof window !== "undefined" &&
-      (window.matchMedia?.(REDUCED_MOTION).matches ?? false),
-    () => false,
-  );
-}
-
-function subscribeDocumentHidden(onChange: () => void) {
-  if (typeof document === "undefined") return () => {};
-  document.addEventListener("visibilitychange", onChange);
-  return () => document.removeEventListener("visibilitychange", onChange);
-}
-
-function useDocumentHidden() {
-  return useSyncExternalStore(
-    subscribeDocumentHidden,
-    () =>
-      typeof document !== "undefined" && document.visibilityState === "hidden",
-    () => false,
-  );
-}
 
 /**
  * Bound streaming point retention to the visible window (with a 1.5× lookback
@@ -115,7 +82,6 @@ export function retainLivelinePoints(
   }
 
   if (
-    maxPoints !== undefined &&
     Number.isFinite(maxPoints) &&
     maxPoints > 0 &&
     sliced.length > maxPoints
@@ -144,6 +110,7 @@ function defaultFormatTime(time: number): string {
  */
 function StaticLivelineFallback({
   data,
+  range,
   value,
   color,
   referenceLine,
@@ -153,6 +120,7 @@ function StaticLivelineFallback({
   emptyText,
 }: {
   data: readonly LivelinePoint[];
+  range: { min: number; max: number } | null;
   value: number;
   color: string;
   referenceLine?: ReferenceLine;
@@ -172,7 +140,7 @@ function StaticLivelineFallback({
       </div>
     );
   }
-  if (data.length === 0) {
+  if (!range) {
     return (
       <div
         data-slot="liveline-static"
@@ -195,12 +163,7 @@ function StaticLivelineFallback({
   const maxTime = data[data.length - 1]!.time;
   const timeSpan = Math.max(1e-6, maxTime - minTime);
 
-  let minVal = data[0]!.value;
-  let maxVal = data[0]!.value;
-  for (const pt of data) {
-    if (pt.value < minVal) minVal = pt.value;
-    if (pt.value > maxVal) maxVal = pt.value;
-  }
+  let { min: minVal, max: maxVal } = range;
   if (referenceLine && Number.isFinite(referenceLine.value)) {
     minVal = Math.min(minVal, referenceLine.value);
     maxVal = Math.max(maxVal, referenceLine.value);
@@ -314,7 +277,7 @@ export function LivelineCard({
   color,
   theme,
   window: windowSecs,
-  paused = false,
+  paused,
   onPausedChange,
   allowPauseToggle = false,
   loading = false,
@@ -331,7 +294,7 @@ export function LivelineCard({
 }: LivelineCardProps) {
   const tokens = useChartTokens();
   const scheme = useColorScheme();
-  const reducedMotion = usePrefersReducedMotion();
+  const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const documentHidden = useDocumentHidden();
   const summaryId = useId();
   const containerRef = useRef<HTMLElement>(null);
@@ -340,7 +303,7 @@ export function LivelineCard({
   const shouldObserve = deferOffscreen && supportsIO;
   const [isIntersecting, setIsIntersecting] = useState(!shouldObserve);
   const [internalPaused, setInternalPaused] = useState(false);
-  const effectivelyPaused = paused || internalPaused;
+  const effectivelyPaused = paused ?? internalPaused;
 
   useEffect(() => {
     if (!shouldObserve) {
@@ -391,19 +354,25 @@ export function LivelineCard({
       : maxIndex;
   const focusedPoint = displayedData[clampedFocus];
 
+  const displayedRange = useMemo(() => {
+    const first = displayedData[0];
+    if (!first) return null;
+    let min = first.value;
+    let max = first.value;
+    for (const point of displayedData) {
+      if (point.value < min) min = point.value;
+      if (point.value > max) max = point.value;
+    }
+    return { min, max };
+  }, [displayedData]);
+
   const summaryText = useMemo(() => {
     if (loading) return `${ariaLabel}: loading.`;
-    if (displayedData.length === 0) {
+    if (!displayedRange) {
       return `${ariaLabel}: ${emptyText ?? "no observations yet"}.`;
     }
-    let minVal = displayedData[0]!.value;
-    let maxVal = displayedData[0]!.value;
-    for (const pt of displayedData) {
-      if (pt.value < minVal) minVal = pt.value;
-      if (pt.value > maxVal) maxVal = pt.value;
-    }
     const status = effectivelyPaused ? "paused" : "live";
-    return `${ariaLabel}, ${status}. Latest ${formatValue(displayedValue)}, range ${formatValue(minVal)} to ${formatValue(maxVal)} across ${displayedData.length} observations.`;
+    return `${ariaLabel}, ${status}. Latest ${formatValue(displayedValue)}, range ${formatValue(displayedRange.min)} to ${formatValue(displayedRange.max)} across ${displayedData.length} observations.`;
   }, [
     ariaLabel,
     displayedData,
@@ -412,11 +381,12 @@ export function LivelineCard({
     emptyText,
     formatValue,
     loading,
+    displayedRange,
   ]);
 
   const handleTogglePause = () => {
     const next = !effectivelyPaused;
-    if (!paused) setInternalPaused(next);
+    if (paused === undefined) setInternalPaused(next);
     onPausedChange?.(next);
   };
 
@@ -519,6 +489,7 @@ export function LivelineCard({
       ) : (
         <StaticLivelineFallback
           data={displayedData}
+          range={displayedRange}
           value={displayedValue}
           color={resolvedColor}
           referenceLine={referenceLine}

@@ -259,10 +259,6 @@ struct MacroRollup: Hashable, Sendable {
         entryCount = 1
     }
 
-    mutating func add(food: MealNutritionFood) {
-        self = self + Self(food: food)
-    }
-
     /// Undecoded `totals` from a record payload.
     init(json totals: JSONValue?) {
         for nutrient in DiaryNutrient.allCases {
@@ -345,14 +341,11 @@ struct NutritionDayProgress: Sendable {
     let personID: String
     let personName: String
     let consumed: MacroRollup
-    let plannedOnly: MacroRollup
     let projected: MacroRollup
     let target: NutritionBudgetTarget?
     let loggedCount: Int
     let assumedCount: Int
     let plannedCount: Int
-    let skippedCount: Int
-    let hasEstimates: Bool
 
     var hasPlannedItems: Bool { plannedCount > 0 }
 
@@ -372,18 +365,15 @@ struct NutritionDayProgress: Sendable {
         guard let person else {
             return NutritionDayProgress(
                 personID: personID, personName: personName,
-                consumed: MacroRollup(), plannedOnly: MacroRollup(), projected: MacroRollup(),
-                target: target, loggedCount: 0, assumedCount: 0, plannedCount: 0, skippedCount: 0,
-                hasEstimates: false)
+                consumed: MacroRollup(), projected: MacroRollup(),
+                target: target, loggedCount: 0, assumedCount: 0, plannedCount: 0)
         }
 
         var consumed = MacroRollup()
-        var plannedOnly = MacroRollup()
         var projected = MacroRollup()
         var loggedCount = 0
         var assumedCount = 0
         var plannedCount = 0
-        var skippedCount = 0
 
         for food in person.foods {
             switch food.diaryState {
@@ -393,9 +383,8 @@ struct NutritionDayProgress: Sendable {
                 assumedCount += 1
             case .planned:
                 plannedCount += 1
-                plannedOnly.add(food: food)
             case .skipped:
-                skippedCount += 1
+                break
             }
         }
 
@@ -412,10 +401,8 @@ struct NutritionDayProgress: Sendable {
         }
         return NutritionDayProgress(
             personID: personID, personName: personName,
-            consumed: consumed, plannedOnly: plannedOnly, projected: projected,
-            target: target, loggedCount: loggedCount, assumedCount: assumedCount,
-            plannedCount: plannedCount, skippedCount: skippedCount,
-            hasEstimates: person.hasEstimates || projected.hasEstimates)
+            consumed: consumed, projected: projected,
+            target: target, loggedCount: loggedCount, assumedCount: assumedCount, plannedCount: plannedCount)
     }
 }
 
@@ -716,10 +703,6 @@ enum MealHistoryExtractor {
 enum NutritionFormat {
     static func kcal(_ value: Double) -> String {
         ValueFormat.count(value.rounded())
-    }
-
-    static func grams(_ value: Double) -> String {
-        ValueFormat.count(value, maxFractionDigits: value < 10 ? 1 : 0)
     }
 
     static func shiftDay(_ day: String, by offset: Int) -> String? {

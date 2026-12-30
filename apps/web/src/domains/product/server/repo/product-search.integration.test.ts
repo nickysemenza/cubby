@@ -4,6 +4,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
+import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -32,6 +33,7 @@ describe("product picker search", () => {
       makeProductInput({
         name: "Synthetic picker widget",
         aliases: ["synthetic gizmo"],
+        price: 5,
         brandId: await findOrCreateVendor(ctx.db, "Synthetic Picker Brand"),
         categoryId: child.output.id,
       }),
@@ -39,7 +41,7 @@ describe("product picker search", () => {
     );
     const other = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Synthetic picker widget plain" }),
+      makeProductInput({ name: "Synthetic picker widget plain", price: null }),
       ctx.actor,
     );
     const codes = async (
@@ -56,6 +58,13 @@ describe("product picker search", () => {
       branded.id,
     ]);
     expect(await codes({ brandFilter: "picker brand" })).toEqual([branded.id]);
+    await drainStoredDerived(ctx.db);
+    expect(
+      await codes({
+        nameFilter: "synthetic picker widget",
+        pricePresenceFilter: "none",
+      }),
+    ).toEqual([other.id]);
     // A parent category includes its subcategories' Products.
     expect(
       await codes({

@@ -105,30 +105,8 @@ const pathEdges = (
   paths: readonly EntityGraphPath[],
   edges: ReadonlyMap<string, EntityGraphEdge>,
 ): EntityGraphEdge[] => {
-  const pairs = new Set(
-    paths.flatMap((path) =>
-      path.nodeRefs.slice(1).map((node, index) => {
-        const previous = path.nodeRefs[index];
-        if (!previous) throw new Error("Path is missing its previous node");
-        return [
-          entityRefKey(previous.entityKind, previous.entityId),
-          entityRefKey(node.entityKind, node.entityId),
-        ]
-          .sort()
-          .join("|");
-      }),
-    ),
-  );
-  return [...edges.values()].filter((edge) =>
-    pairs.has(
-      [
-        entityRefKey(edge.source.entityKind, edge.source.entityId),
-        entityRefKey(edge.target.entityKind, edge.target.entityId),
-      ]
-        .sort()
-        .join("|"),
-    ),
-  );
+  const edgeIds = new Set(paths.flatMap((path) => path.edgeIds));
+  return [...edges.values()].filter((edge) => edgeIds.has(edge.id));
 };
 
 /**
@@ -205,6 +183,9 @@ export async function searchEntityGraphPaths(
 
     const next = new Map<string, EntityRef>();
     for (const roots of chunk(side.frontier, limits.maxRootsPerRead)) {
+      const rootKeys = new Set(
+        roots.map((root) => entityRefKey(root.entityKind, root.entityId)),
+      );
       let offset = 0;
       let hasMore = true;
       while (hasMore) {
@@ -227,9 +208,6 @@ export async function searchEntityGraphPaths(
           break;
         }
 
-        const rootKeys = new Set(
-          roots.map((root) => entityRefKey(root.entityKind, root.entityId)),
-        );
         for (const edge of page.edges) {
           const sourceKey = entityRefKey(
             edge.source.entityKind,
@@ -239,14 +217,14 @@ export async function searchEntityGraphPaths(
             edge.target.entityKind,
             edge.target.entityId,
           );
-          const orientations: [string, EntityRef, EntityRef][] = [];
+          const orientations: [string, EntityRef][] = [];
           if (rootKeys.has(sourceKey)) {
-            orientations.push([sourceKey, edge.source, edge.target]);
+            orientations.push([sourceKey, edge.target]);
           }
           if (rootKeys.has(targetKey)) {
-            orientations.push([targetKey, edge.target, edge.source]);
+            orientations.push([targetKey, edge.source]);
           }
-          for (const [rootKey, , neighbor] of orientations) {
+          for (const [rootKey, neighbor] of orientations) {
             const rootVisit = side.visits.get(rootKey);
             if (!rootVisit || rootVisit.distance !== side.depth) continue;
             const neighborKey = entityRefKey(

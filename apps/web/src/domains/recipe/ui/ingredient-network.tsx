@@ -47,68 +47,62 @@ export default function IngredientNetwork() {
 function IngredientNetworkRead() {
   const { data, error, refetch } = useSuspenseQuery(ingredientNetworkRead);
 
+  const view = useMemo(
+    () => buildIngredientNetworkView(data.nodes, data.edges),
+    [data],
+  );
   return (
     <Visualization
       state={visualizationState({
         data,
         isLoading: false,
         error,
-        empty: !data.nodes.length || !data.edges.length,
+        empty: view.sortedEdges.length === 0,
         onRetry: () => void refetch(),
       })}
       message="No ingredient relationships to display"
       subMessage="Add more recipes with shared ingredients to see connections"
       height={400}
     >
-      <NetworkGraph nodes={data.nodes} edges={data.edges} />
+      <NetworkGraph view={view} />
     </Visualization>
   );
 }
 
-export const MAX_CANVAS_EDGES = 120;
-
 export function buildIngredientNetworkView(
   nodes: readonly IngredientNode[],
   edges: readonly IngredientEdge[],
-  maxCanvasEdges = MAX_CANVAS_EDGES,
 ) {
-  const nodeNameById = new Map(nodes.map((node) => [node.id, node.name]));
-  const sortedEdges = [...edges].sort(
-    (a, b) =>
-      b.weight - a.weight ||
-      a.source.localeCompare(b.source) ||
-      a.target.localeCompare(b.target),
+  const cleanNodes = nodes.filter((node) => !isNoiseIngredientName(node.name));
+  const cleanIds = new Set(cleanNodes.map((node) => node.id));
+  const sortedEdges = edges
+    .filter((edge) => cleanIds.has(edge.source) && cleanIds.has(edge.target))
+    .sort(
+      (a, b) =>
+        b.weight - a.weight ||
+        a.source.localeCompare(b.source) ||
+        a.target.localeCompare(b.target),
+    );
+  const connectedIds = new Set(
+    sortedEdges.flatMap((edge) => [edge.source, edge.target]),
   );
-  const capped = sortedEdges.length > maxCanvasEdges;
-  const canvasEdges = capped
-    ? sortedEdges.slice(0, maxCanvasEdges)
-    : sortedEdges;
-  const connectedIds = capped
-    ? new Set(canvasEdges.flatMap((edge) => [edge.source, edge.target]))
-    : null;
-  const canvasNodes = connectedIds
-    ? nodes.filter((node) => connectedIds.has(node.id))
-    : nodes;
-
-  const data = {
-    nodes: canvasNodes.map((node) => ({
-      id: node.id,
-      label: node.name,
-      color: "var(--chart-3)",
-      size: 12 + Math.min(32, Math.sqrt(node.recipeCount) * 4),
-    })),
-    links: canvasEdges.map((edge) => ({
-      source: edge.source,
-      target: edge.target,
-      weight: edge.weight,
-    })),
+  const connectedNodes = cleanNodes.filter((node) => connectedIds.has(node.id));
+  const matrixNodes = connectedNodes
+    .toSorted(
+      (a, b) => b.recipeCount - a.recipeCount || a.name.localeCompare(b.name),
+    )
+    .slice(0, MATRIX_TOP_N);
+  return {
+    sortedEdges,
+    connectedNodes,
+    matrixNodes,
+    nodeNameById: new Map(connectedNodes.map((node) => [node.id, node.name])),
+    edgeByPair: new Map(
+      sortedEdges.map((edge) => [pairKey(edge.source, edge.target), edge]),
+    ),
+    maxWeight: sortedEdges[0]?.weight ?? 1,
+    filteredNoiseCount: nodes.length - cleanNodes.length,
   };
-
-  const summary = capped
-    ? `Showing the ${canvasEdges.length} strongest connections across ${canvasNodes.length} ingredients. All ${sortedEdges.length} pairs are listed below. Node size shows recipe count. Thicker lines mean more shared recipes.`
-    : `${canvasNodes.length} ingredients, ${canvasEdges.length} co-occurrence connections. Node size shows recipe count. Thicker lines mean more shared recipes.`;
-
-  return { data, summary, sortedEdges, nodeNameById, capped };
 }
 
 const NOISE_INGREDIENT_TOKENS = new Set([
@@ -125,8 +119,7 @@ const NOISE_INGREDIENT_TOKENS = new Set([
 
 function isNoiseIngredientName(name: string): boolean {
   const normalized = name.trim().toLowerCase();
-  if (normalized.length < 2) return true;
-  if (!/[a-z]/i.test(normalized)) return true;
+  if (!/\p{L}/u.test(normalized)) return true;
   return NOISE_INGREDIENT_TOKENS.has(normalized);
 }
 
@@ -137,51 +130,22 @@ function pairKey(a: string, b: string): string {
 }
 
 function NetworkGraph({
-  nodes,
-  edges,
+  view,
 }: {
-  nodes: IngredientNode[];
-  edges: IngredientEdge[];
+  view: ReturnType<typeof buildIngredientNetworkView>;
 }) {
   const [selection, setSelection] = useState<RelationalMatrixSelection | null>(
     null,
   );
   const {
     sortedEdges,
+    connectedNodes,
     nodeNameById,
     matrixNodes,
     edgeByPair,
     maxWeight,
     filteredNoiseCount,
-  } = useMemo(() => {
-    const cleanNodes = nodes.filter(
-      (node) => !isNoiseIngredientName(node.name),
-    );
-    const cleanIds = new Set(cleanNodes.map((node) => node.id));
-    const cleanEdges = edges.filter(
-      (edge) => cleanIds.has(edge.source) && cleanIds.has(edge.target),
-    );
-    const view = buildIngredientNetworkView(cleanNodes, cleanEdges);
-    const rankedNodes = [...cleanNodes]
-      .toSorted(
-        (a, b) => b.recipeCount - a.recipeCount || a.name.localeCompare(b.name),
-      )
-      .slice(0, MATRIX_TOP_N);
-    const byPair = new Map<string, IngredientEdge>();
-    let highest = 1;
-    for (const edge of view.sortedEdges) {
-      byPair.set(pairKey(edge.source, edge.target), edge);
-      if (edge.weight > highest) highest = edge.weight;
-    }
-    return {
-      sortedEdges: view.sortedEdges,
-      nodeNameById: view.nodeNameById,
-      matrixNodes: rankedNodes,
-      edgeByPair: byPair,
-      maxWeight: highest,
-      filteredNoiseCount: nodes.length - cleanNodes.length,
-    };
-  }, [nodes, edges]);
+  } = view;
 
   const matrixRows: FlattenedMatrixRow<IngredientNode>[] = useMemo(
     () =>
@@ -221,8 +185,8 @@ function NetworkGraph({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
         <span>
-          Top {formatCount(matrixNodes.length)} co-occurring ingredients by
-          shared recipe count. Click a cell to inspect shared recipes.
+          Top {formatCount(matrixNodes.length)} connected ingredients by recipe
+          count. Click a cell to inspect shared recipes.
           {filteredNoiseCount > 0
             ? ` (${formatCount(filteredNoiseCount)} parser-noise ${filteredNoiseCount === 1 ? "token" : "tokens"} hidden.)`
             : ""}
@@ -303,7 +267,7 @@ function NetworkGraph({
         className="border-t border-border p-2"
       >
         <IngredientPairs
-          nodes={nodes}
+          nodes={connectedNodes}
           sortedEdges={sortedEdges}
           nodeNameById={nodeNameById}
         />

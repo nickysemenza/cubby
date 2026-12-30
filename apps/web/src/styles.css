@@ -65,7 +65,6 @@
   }
 }
 @custom-variant data-disabled {
-  &:where([data-disabled="true"]),
   &:where([data-disabled]:not([data-disabled="false"])) {
     @slot;
   }
@@ -145,12 +144,6 @@
     border-color: var(--border, currentColor);
   }
 
-  h1,
-  h2,
-  h3,
-  h4 {
-    font-family: var(--font-heading);
-  }
   h1 {
     @apply scroll-m-20 font-display text-xl font-[650] tracking-[-0.025em] text-foreground-strong;
   }
@@ -210,24 +203,6 @@
   }
   .safe-bottom {
     padding-bottom: env(safe-area-inset-bottom);
-  }
-  .safe-left {
-    padding-left: env(safe-area-inset-left);
-  }
-  .safe-right {
-    padding-right: env(safe-area-inset-right);
-  }
-  .safe-x {
-    padding-left: env(safe-area-inset-left);
-    padding-right: env(safe-area-inset-right);
-  }
-  .safe-y {
-    padding-top: env(safe-area-inset-top);
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-  .safe-all {
-    padding: env(safe-area-inset-top) env(safe-area-inset-right)
-      env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
 }
 
@@ -390,16 +365,11 @@
   --shadow-overlay: var(--brand-elevation-popover);
   --shadow-pin-start: 3px 0 4px -3px rgb(26 25 22 / 0.25);
   --shadow-pin-end: -3px 0 4px -3px rgb(26 25 22 / 0.25);
-  --shadow-scan-scrim: 0 0 0 9999px oklch(0 0 0 / 0.55);
-  --shadow-scan-flash: 0 0 0 9999px oklch(0 0 0 / 0.55);
-  --text-shadow-chart: none;
   --table-section-surface: var(--tray);
 
   /* Sidebar: Everything-at-a-Glance ~200px expanded, 48px collapsed rail */
   --sidebar: var(--brand-tray);
   --sidebar-foreground: var(--brand-foreground);
-  --sidebar-primary: var(--brand-interaction);
-  --sidebar-primary-foreground: var(--brand-on-accent);
   --sidebar-accent: var(--row-current);
   --sidebar-accent-foreground: var(--brand-foreground);
   --sidebar-border: var(--brand-hairline);
@@ -480,8 +450,6 @@
   );
   --shadow-pin-start: 3px 0 4px -3px rgb(0 0 0 / 0.8);
   --shadow-pin-end: -3px 0 4px -3px rgb(0 0 0 / 0.8);
-  --shadow-scan-scrim: 0 0 0 9999px oklch(0 0 0 / 0.7);
-  --shadow-scan-flash: 0 0 0 9999px oklch(0 0 0 / 0.7);
   --phase-structure: oklch(0.72 0.085 45);
   --phase-mep: oklch(0.72 0.07 220);
   --phase-surfaces: oklch(0.72 0.075 75);
@@ -657,8 +625,6 @@
 
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
   --color-sidebar-accent: var(--sidebar-accent);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
@@ -805,9 +771,6 @@
     }
   }
 
-  /* Flatter paper-and-hairline surfaces live on Panel (ui/surfaces/panel.tsx)
-     and --shadow-sheet. */
-
   @keyframes progress-travel {
     from {
       transform: translateX(-100%);
@@ -881,7 +844,6 @@
       & :is(.table-pinned-cell, .table-row-surface) {
         --table-record-surface: var(--row-hover);
       }
-      background: var(--table-record-surface);
       box-shadow: none;
     }
   }
@@ -890,14 +852,12 @@
     & :is(.table-pinned-cell, .table-row-surface) {
       --table-record-surface: var(--row-current);
     }
-    background: var(--table-record-surface);
   }
   .table-record-row[data-state="selected"] {
     &,
     & :is(.table-pinned-cell, .table-row-surface) {
       --table-record-surface: var(--row-selected);
     }
-    background: var(--table-record-surface);
   }
   @media (hover: hover) and (pointer: fine) {
     .table-record-row[data-state="selected"]:hover {
@@ -1019,7 +979,6 @@
     :is(
       [data-slot="dropdown-menu-item"],
       [data-slot="dropdown-menu-submenu-trigger"],
-      [data-slot="dropdown-menu-sub-trigger"],
       [data-slot="dropdown-menu-checkbox-item"],
       [data-slot="dropdown-menu-radio-item"]
     ) {

@@ -3,7 +3,7 @@ import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { seedImageExecutionReceipts } from "~/domains/image-processing/server/repo/image-execution.fixtures";
+import { seedImageExecutionReceipts } from "~/domains/image-processing/server/testing/image-execution.fixtures";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { seedImageAnswerCost } from "~/server/ai/repo/image-answer-cost.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -79,7 +79,6 @@ describe("image job cost", () => {
     }));
   };
 
-  // Jobs have stored no cost Answer since 2026-12-09 and read as free.
   it("sums every call of every attempt when no Answer holds the cost", async () => {
     const [first, second, other] = [0, 1, 2].map(() => crypto.randomUUID());
     const job = await seedJob([first!, second!]);
@@ -112,5 +111,10 @@ describe("image job cost", () => {
     expect(await costOf(job)).toEqual([
       { chargedCost: 0.75, standardCost: 1.5 },
     ]);
+  });
+
+  it("reports zero when neither raw calls nor a saved answer record the cost", async () => {
+    const job = await seedJob([crypto.randomUUID()]);
+    expect(await costOf(job)).toEqual([{ chargedCost: 0, standardCost: 0 }]);
   });
 });

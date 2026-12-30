@@ -537,7 +537,6 @@ export async function loadDuplicatePurchaseCandidates(
         statedTotalMinor: effectiveTotal,
         date: row.date,
         allocationCount: allocationsBy.get(row.id) ?? 0,
-        expenseCount: lines.length,
         isReplaceableBankLump: isReplaceableBankLumpPurchase(
           lines,
           memberEditedExpenseIds,

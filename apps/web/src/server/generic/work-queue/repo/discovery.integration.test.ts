@@ -51,7 +51,7 @@ describe("household Work discovery", () => {
     const recent = await parcel("two", 1);
     await parcel("reviewed", 0, true);
     await parcel("stale", 40);
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const page = (cursor?: string) =>
       readWorkCausesWith(ctx.db, composition, {
         memberPartyId: member.id,
@@ -69,11 +69,14 @@ describe("household Work discovery", () => {
     expect(first.nextCursor).toBeTruthy();
     const second = await page(first.nextCursor ?? undefined);
     expect(second.items.map((row) => row.id)).toEqual([sibling.shortcode]);
-    expect(second.items[0]?.key.split(":")[1]).toEqual(
-      first.items[0]?.key.split(":")[1],
-    );
+    const siblingGroup = first.items[0]?.key.split(":")[1];
+    expect(siblingGroup).toBeTruthy();
+    expect(second.items[0]?.key.split(":")[1]).toBe(siblingGroup);
     const third = await page(second.nextCursor ?? undefined);
     expect(third.items.map((row) => row.id)).toEqual([older.shortcode]);
+    const olderGroup = third.items[0]?.key.split(":")[1];
+    expect(olderGroup).toBeTruthy();
+    expect(olderGroup).not.toBe(siblingGroup);
     expect(third.nextCursor).toBeFalsy();
     const item = await insertFieldsFixture(ctx.db, "product", {
       name: "Fixture product",
@@ -244,7 +247,7 @@ describe("household Work discovery", () => {
       future: false,
     });
 
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const expected = {
       "purchase-missing-items": order.shortcode,
       "shipment-missing-carrier": parcel.shipmentIds[0],
@@ -392,16 +395,14 @@ describe("household Work discovery", () => {
       amountMinor: moneyToMinor(20),
     });
     await publishQualityFixtures(ctx.db, "purchase");
-    const invoiceReasons = async (memberOnly: boolean) =>
-      (
-        await readRecordWorkQueueWith(ctx.db, composition, {
-          ...viewer,
-          memberOnly,
-          id: invoice.shortcode,
-        })
-      ).items.flatMap((item) => item.reasonKeys);
-    expect(await invoiceReasons(false)).toContain("paperwork_mismatch");
-    expect(await invoiceReasons(true)).not.toContain("paperwork_mismatch");
+    const allInvoiceWork = await readRecordWorkQueueWith(ctx.db, composition, {
+      ...viewer,
+      memberOnly: false,
+      id: invoice.shortcode,
+    });
+    expect(allInvoiceWork.items.flatMap((item) => item.reasonKeys)).toContain(
+      "paperwork_mismatch",
+    );
     // A source-owned check must not carry the entire household score or
     // another member's settlement result in its drill-down.
     const scoped = await readRecordWorkQueueWith(ctx.db, composition, {
@@ -409,6 +410,9 @@ describe("household Work discovery", () => {
       id: invoice.shortcode,
     });
     expect(scoped.items.length).toBeGreaterThan(0);
+    expect(scoped.items.flatMap((item) => item.reasonKeys)).not.toContain(
+      "paperwork_mismatch",
+    );
     expect(scoped.items.every((item) => item.dataQuality === null)).toBe(true);
     expect(JSON.stringify(scoped.items)).not.toContain("paperwork_mismatch");
     const checks = await readWorkCausesWith(ctx.db, composition, {
@@ -455,8 +459,9 @@ describe("household Work discovery", () => {
         .filter((row) => row.key.startsWith("waiting:"))
         .flatMap((row) => row.reasonKeys);
     expect(await waitReasons(false)).toContain("settlement_reference");
-    expect(await waitReasons(true)).not.toContain("settlement_reference");
-    expect(await waitReasons(true)).toContain("purchase_itemization");
+    const memberWaitReasons = await waitReasons(true);
+    expect(memberWaitReasons).not.toContain("settlement_reference");
+    expect(memberWaitReasons).toContain("purchase_itemization");
     const box = await insertFieldsFixture(ctx.db, "shipment", {
       name: "Box without contents",
       purpose: "incoming",

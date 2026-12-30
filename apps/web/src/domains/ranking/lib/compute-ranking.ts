@@ -14,7 +14,7 @@ import type {
 
 import {
   fitBradleyTerry,
-  outcomesFromComparisons,
+  outcomeFromComparison,
   type BradleyTerryFit,
 } from "./bradley-terry";
 import {
@@ -104,8 +104,6 @@ export interface CachedRankingFit {
 export interface RankingFitCache {
   get(key: string): CachedRankingFit | undefined;
   set(key: string, value: CachedRankingFit): void;
-  readonly size: number;
-  clear(): void;
 }
 
 interface RankingComputationInput {
@@ -220,12 +218,8 @@ export function computeRanking(
     seedTheta: target.seedTheta,
     alpha: target.alpha,
   }));
-  const known = new Set(fitItems.map((item) => item.id));
   const fitUnder = (comparisons: readonly TimedComparison[]) =>
-    fitBradleyTerry(
-      fitItems,
-      outcomesFromComparisons(comparisons, known).outcomes,
-    );
+    fitBradleyTerry(fitItems, comparisons.map(outcomeFromComparison));
 
   let cached =
     input.fitKey !== undefined ? input.cache?.get(input.fitKey) : undefined;
@@ -346,9 +340,8 @@ export function rankedTargetsFor<Kind extends keyof RankingTargetRefs>(
 
 /**
  * A fresh pair first (never-judged and never-skipped, outside the caller's
- * exclusions), favouring under-compared targets against near-equals. Once
- * every pair has been judged, re-ask the oldest judgement so stale opinions
- * get refreshed.
+ * exclusions), favouring under-compared targets against near-equals. When no
+ * fresh pair qualifies, re-ask the oldest eligible judgement.
  */
 export function chooseMatch(
   ranked: readonly RankingTarget[],
@@ -407,7 +400,7 @@ export function chooseMatch(
       a,
       b,
       isRecheck: true,
-      reason: "Every pair has been judged; rechecking the oldest judgement.",
+      reason: "Rechecking the oldest eligible judgement.",
     };
   }
   return null;

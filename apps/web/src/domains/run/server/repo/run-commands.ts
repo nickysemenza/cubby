@@ -183,7 +183,6 @@ const readRunRows = (client: Client, ids: readonly RunId[], viewer: string) =>
       status: runTable.status,
       failureCode: runTable.failureCode,
       retiredAt: runTable.retiredAt,
-      retirementReason: runTable.retirementReason,
       ledgerPartyId: runTable.ledgerPartyId,
       actorUserId: runTable.actorUserId,
       agentSessionId: runTable.agentSessionId,
@@ -205,10 +204,9 @@ const readRunRows = (client: Client, ids: readonly RunId[], viewer: string) =>
         SELECT s.id FROM "Run" s WHERE s."predecessorRunId" = ${outer(runTable.id)}
           AND ${notDeleted("s")}
         ORDER BY s."startedAt" DESC LIMIT 1)`,
-      waitCause: sql<string | null>`(
-        SELECT w.cause FROM (${runWaitSql(sql`${outer(runTable.id)}`)}) w)`,
-      waitUntil: sql<string | null>`(
-        SELECT w.until FROM (${runWaitSql(sql`${outer(runTable.id)}`)}) w)`,
+      wait: sql<{ cause: string | null; until: string | null } | null>`(
+        SELECT jsonb_build_object('cause', w.cause, 'until', w.until)
+        FROM (${runWaitSql(sql`${outer(runTable.id)}`)}) w)`,
       lastWakeEventId: sql<string | null>`(
         SELECT e.id FROM ${runControlEvent} e
         WHERE e."runId" = ${outer(runTable.id)} AND e.action = ${"wake_now"}
@@ -279,6 +277,8 @@ export async function loadRunCommandStates(
       const failedSteps = failedStepsByRun.get(row.id) ?? [];
       const purpose = runPurpose.parse(row.purpose);
       const ownParty = !!party && row.ledgerPartyId === party.id;
+      const waitCause = row.wait?.cause ?? null;
+      const waitUntil = row.wait?.until ?? null;
       const facts: RunCommandFacts = {
         purpose,
         status: row.status,
@@ -297,7 +297,7 @@ export async function loadRunCommandStates(
         hosted: hostedRunStepPurposeSchema.safeParse(purpose).success,
         waiting:
           row.stalled ||
-          (row.waitCause !== null && row.waitCause !== SHOP_RATE_LIMIT_WAIT),
+          (waitCause !== null && waitCause !== SHOP_RATE_LIMIT_WAIT),
         failedSteps: failedSteps.length,
         blockedTargets: {
           retry: targets.blockedUnresolved,
@@ -354,8 +354,8 @@ export async function loadRunCommandStates(
                       : id === "wake_now"
                         ? [
                             row.stalled,
-                            row.waitCause,
-                            row.waitUntil,
+                            waitCause,
+                            waitUntil,
                             row.lastWakeEventId,
                           ]
                         : targets.roster,
@@ -383,12 +383,15 @@ export async function readRunCommands(
   return new Map(
     await Promise.all(
       [...states].map(async ([runId, { facts, revision }]) => {
+        const refusalById = new Map(
+          runCommandId.options.map((id) => [id, runCommandRefusal(id, facts)]),
+        );
         const offered = runCommandId.options.filter(
-          (id) => runCommandRefusal(id, facts) === null,
+          (id) => refusalById.get(id) === null,
         );
         const refusals: RunCommandRefusals = {};
         for (const id of RUN_ROW_COMMANDS) {
-          const refusal = runCommandRefusal(id, facts);
+          const refusal = refusalById.get(id) ?? null;
           if (refusal !== null) refusals[id] = refusal;
         }
         return [

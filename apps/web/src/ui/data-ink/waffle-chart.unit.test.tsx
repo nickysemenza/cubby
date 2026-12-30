@@ -19,6 +19,21 @@ describe("allocateWaffleCells", () => {
     expect(counts.get("b")).toBe(14);
     expect(counts.get("c")).toBe(16);
     expect(counts.get("d")).toBe(42);
+
+    // Fractional quotas: 1/3 (33.33), 1/6 (16.67), 1/2 (50.00) -> 1/6 has the
+    // largest remainder (.67 > .33 > .00) and wins the single extra cell.
+    const fractional = allocateWaffleCells(
+      [
+        { key: "third", value: 10 },
+        { key: "sixth", value: 5 },
+        { key: "half", value: 15 },
+      ],
+      30,
+    );
+    expect(fractional.filled).toBe(100);
+    expect(fractional.counts.get("third")).toBe(33);
+    expect(fractional.counts.get("sixth")).toBe(17);
+    expect(fractional.counts.get("half")).toBe(50);
   });
 
   it("gives a tiny non-zero segment at least one cell", () => {
@@ -52,8 +67,20 @@ describe("WaffleChart", () => {
     const grid = screen.getByRole("figure", {
       name: /Running low 14%, Stocked 62%/,
     });
-    expect(grid.children).toHaveLength(100);
-    expect(screen.getByText("Pantry")).toBeTruthy();
-    expect(screen.getByText("76 / 100")).toBeTruthy();
+    const cells = Array.from(grid.children);
+    expect(cells).toHaveLength(100);
+    expect(
+      cells.filter((cell) => (cell as HTMLElement).style.backgroundColor !== "")
+        .length,
+    ).toBe(76);
+    expect(
+      cells.filter((cell) => (cell as HTMLElement).style.backgroundColor === "")
+        .length,
+    ).toBe(24);
+    expect(
+      screen.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual(["Running low14 · 14%", "Stocked62 · 62%"]);
+    expect(screen.getByText("Pantry")).toBeInTheDocument();
+    expect(screen.getByText("76 / 100")).toBeInTheDocument();
   });
 });

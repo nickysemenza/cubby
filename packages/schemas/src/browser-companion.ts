@@ -437,34 +437,37 @@ export type BrowserContextInput = z.infer<typeof browserContextInput>;
 // Direct Pi investigation from the Chrome popup
 // ---------------------------------------------------------------------------
 
+const investigationTargetFields = {
+  url: httpsUrl.optional(),
+  mode: purchaseRepairMode.default("repair"),
+};
+const investigationInitialObservation = browserCommandObservation.optional();
+
 /** `POST /api/capture/investigate`: launch a Pi-durable browser Run from the popup. */
 export const browserInvestigateInput = z.discriminatedUnion("targetKind", [
   z.strictObject({
     targetKind: z.literal("purchase"),
     shortcode: purchaseShortcode,
-    url: httpsUrl.optional(),
-    mode: purchaseRepairMode.default("repair"),
+    ...investigationTargetFields,
     includedOnly: z.literal(true).optional(),
     reconciliation: reconciliationRequest.optional(),
-    initialObservation: browserCommandObservation.optional(),
+    initialObservation: investigationInitialObservation,
   }),
   z.strictObject({
     targetKind: z.literal("vendor_account"),
     shortcode: vendorAccountShortcode,
-    url: httpsUrl.optional(),
-    mode: purchaseRepairMode.default("repair"),
+    ...investigationTargetFields,
     focusOrderIds: z.array(z.string().trim().min(1).max(64)).max(30).optional(),
     focusPurchaseShortcodes: z.array(purchaseShortcode).max(20).optional(),
     includedOnly: z.literal(true).optional(),
     reconciliation: accountReconciliationRequest.optional(),
-    initialObservation: browserCommandObservation.optional(),
+    initialObservation: investigationInitialObservation,
   }),
   z.strictObject({
     targetKind: z.literal("product"),
     shortcode: productShortcode,
-    url: httpsUrl.optional(),
-    mode: purchaseRepairMode.default("repair"),
-    initialObservation: browserCommandObservation.optional(),
+    ...investigationTargetFields,
+    initialObservation: investigationInitialObservation,
   }),
 ]);
 export type BrowserInvestigateInput = z.infer<typeof browserInvestigateInput>;

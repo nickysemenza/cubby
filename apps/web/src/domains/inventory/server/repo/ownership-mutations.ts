@@ -7,7 +7,6 @@ import { readExpenseById } from "~/domains/expense/server/repo/crud";
 import { replaceExpenseAttributionRole } from "~/domains/expense/server/repo/expense-attribution";
 import {
   assertInventoryShelfCareOwnerChangeAllowed,
-  assertValidRawInventoryOwnership,
   type InventoryRawOwnership,
 } from "~/domains/inventory/server/repo/slot";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -98,7 +97,6 @@ const resolveRawOwnership = async (
     ownershipMode: selection.mode,
     ownerLedgerPartyId,
   };
-  assertValidRawInventoryOwnership(ownership);
   if (ownerLedgerPartyId) {
     await assertIndividualOwner(tx, ownerLedgerPartyId);
   }
@@ -111,6 +109,7 @@ export const applyInventoryOwnershipInTransaction = async (
   ownership: InventoryRawOwnership,
   quantity: number | undefined,
   actor: ActorContext,
+  options?: { refuseFold?: string },
 ): Promise<InventoryId[]> => {
   // The gate before the slot locks: a folded entry is reported removed.
   await enterRemovalGate(tx);
@@ -170,6 +169,9 @@ export const applyInventoryOwnershipInTransaction = async (
       row.ownershipMode === ownership.ownershipMode &&
       row.ownerLedgerPartyId === ownership.ownerLedgerPartyId,
   );
+  if (target && options?.refuseFold) {
+    throw createAppError("CONSTRAINT_VIOLATION", options.refuseFold);
+  }
   if (piPublicationCheck() && (target || quantity !== undefined))
     throw createAppError(
       "RUN_CONTROL_REFUSED",
@@ -270,15 +272,11 @@ export const applyInventoryOwnershipInTransaction = async (
   }
 
   if (fullTransfer && target) {
-    const removed = await tx
-      .delete(inventoryEntry)
-      .where(eq(inventoryEntry.id, source.id))
-      .returning();
+    await tx.delete(inventoryEntry).where(eq(inventoryEntry.id, source.id));
     await cascadeRemoval(tx, {
       entity: "inventory",
       ids: [source.id],
       audit: { into: audit },
-      removed,
     });
   } else if (transferValue < sourceAmount.value) {
     const remaining = {

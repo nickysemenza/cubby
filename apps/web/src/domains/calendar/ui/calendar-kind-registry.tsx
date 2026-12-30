@@ -57,7 +57,6 @@ type CalendarCardMarks = {
   /** Optional tiny brand mark shown beside `context` (e.g. carrier logo on shipments). */
   contextMark?: {
     entity: "vendor";
-    id: string;
     name: string;
     image: DisplayImageSummary | null;
   } | null;
@@ -98,13 +97,6 @@ const MONEY_ICONS = {
 // `satisfies` makes a newly-added CalendarItem arm a compile-time registry
 // decision rather than an accidental generic card.
 type CalendarKindSpec<K extends EntityCalendarItemKind> = {
-  // Optional: a kind with no calendar-originated creation flow (`planting`,
-  // whose records only ever start from the generic plantings pages, not the
-  // calendar) omits it entirely rather than supplying a throwing stub.
-  // `CREATE_KINDS` in unified-calendar.tsx is the day-sheet's own creatable-kind
-  // list and never includes such a kind, so `calendarItemCreateRequest` is
-  // never called with one in practice.
-  create?: (date?: string) => EntityEditDialogRequest;
   marks: (item: ItemOf<K>) => CalendarCardMarks;
 };
 
@@ -164,14 +156,12 @@ function projectKindOption(
 
 const calendarKindRegistry = {
   meal: {
-    create: (date) => mealCaptureRequest({ date }),
     marks: (item) => ({
       mark: mealTypeIcon(fieldValueOf(item.source.fields.mealType)),
       image: true,
     }),
   },
   task: {
-    create: (date) => taskCaptureRequest({ date }),
     marks: (item) => ({
       mark: STATUS_MARKS[item.status],
       markLabel: item.card?.statusLabel ?? undefined,
@@ -179,14 +169,12 @@ const calendarKindRegistry = {
     }),
   },
   expense: {
-    create: (date) => expenseCaptureRequest({ date, future: true }),
     marks: () => ({ mark: KIND_ICONS.expense, image: true }),
   },
   purchase: {
     marks: () => ({ mark: KIND_ICONS.purchase, image: true }),
   },
   project: {
-    create: (date) => projectCaptureRequest({ date }),
     marks: (item) => ({
       mark: KIND_ICONS.project,
       kindOption: projectKindOption(item),
@@ -194,8 +182,6 @@ const calendarKindRegistry = {
     }),
   },
   planting: {
-    // No `create`: a planting only ever starts from the Garden surface — see
-    // the optional-field note on `CalendarKindSpec.create`.
     marks: () => ({ mark: KIND_ICONS.planting, image: true }),
   },
   shipment: {
@@ -207,7 +193,6 @@ const calendarKindRegistry = {
         item.carrierId && item.carrierName
           ? {
               entity: "vendor",
-              id: item.carrierId,
               name: item.carrierName,
               image: item.carrierImage,
             }
@@ -249,7 +234,7 @@ function calendarItemMarks(item: EntityCalendarItem): CalendarCardMarks {
 }
 
 /** Entity items only: Google Calendar events have no entity card yet. */
-function calendarItemPresentation(item: EntityCalendarItem, today = "") {
+function calendarItemPresentation(item: EntityCalendarItem, today: string) {
   const text = item.card ?? NO_TEXT;
   const card: CalendarCard = {
     ...text,
@@ -260,40 +245,46 @@ function calendarItemPresentation(item: EntityCalendarItem, today = "") {
       icon: text.money.icon ? MONEY_ICONS[text.money.icon] : undefined,
     },
   };
-  const event = calendarItemEvent(item, today);
   return {
-    // The kind and the entity are the same thing here.
-    entity: item.kind,
     card,
     /** Line 2 and line 3 as one string, for headers that show a single line. */
     metadata: [card.context, card.detail].filter(Boolean).join(" · "),
-    event: {
-      /** The kind edge and bar tint: the record's domain hue, or its planned-spend state. */
-      color: `var(--brand-${event.colorToken})`,
-      /** Planned spend and delivery estimates draw a dashed edge. */
-      dashed: event.dashed,
-      priority: event.priority,
-    },
+    event: calendarItemEventStyle(item, today),
   };
 }
 
-function calendarItemCreateRequest(
-  kind: EntityCalendarItemKind,
-  date?: string,
+export function calendarItemEventStyle(
+  item: EntityCalendarItem,
+  today: string,
 ) {
-  // SAFETY: indexing the registry by a union key yields a union of specs
-  // whose `item` parameters are incompatible; only the `create` member is
-  // needed, and every member's `create` is optional with this same shape.
-  const { create } = calendarKindRegistry[kind] as {
-    create?: (date?: string) => EntityEditDialogRequest;
+  const event = calendarItemEvent(item, today);
+  return {
+    color: `var(--brand-${event.colorToken})`,
+    dashed: event.dashed,
+    priority: event.priority,
   };
-  if (!create) {
-    // Callers only ever pass a kind from a creatable-kind list (e.g.
-    // `CREATE_KINDS` in calendar-day-panel.tsx) — reaching here is a caller bug,
-    // not a state a user action can trigger.
-    throw new Error(`Calendar kind "${kind}" has no creation flow.`);
-  }
-  return create(date);
+}
+
+export const CALENDAR_CREATABLE_KINDS = [
+  "meal",
+  "task",
+  "expense",
+  "project",
+] as const;
+export type CalendarCreatableKind = (typeof CALENDAR_CREATABLE_KINDS)[number];
+
+const createRequest = {
+  meal: (date) => mealCaptureRequest({ date }),
+  task: (date) => taskCaptureRequest({ date }),
+  expense: (date) => expenseCaptureRequest({ date, future: true }),
+  project: (date) => projectCaptureRequest({ date }),
+} satisfies Record<
+  CalendarCreatableKind,
+  (date?: string) => EntityEditDialogRequest
+>;
+
+function calendarItemCreateRequest(kind: CalendarCreatableKind, date?: string) {
+  return createRequest[kind](date);
 }
 
 export { calendarItemCreateRequest, calendarItemPresentation };

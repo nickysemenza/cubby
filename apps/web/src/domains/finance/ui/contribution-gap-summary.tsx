@@ -114,10 +114,6 @@ export function groupContributionGaps(
 
 const EXPANDED_PAGE_SIZE = 20;
 
-/**
- * Reconciliation gaps grouped by reason and amount with expandable records.
- * The household ledger can switch between this summary and the shared records table.
- */
 export function ContributionGapReview({
   gaps,
   since,

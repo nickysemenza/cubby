@@ -88,11 +88,8 @@ export async function prepareRestoredOrderMailBody(
   const storage = input.storage ?? productionOrderMailContentStorage;
   const [existing] = await getDb(db)
     .select({
-      id: orderMail.id,
-      rawChecksum: orderMail.rawChecksum,
       contentObjectKey: orderMail.contentObjectKey,
       headers: orderMail.headers,
-      hasRetainedBody: orderMail.hasRetainedBody,
     })
     .from(orderMail)
     .where(

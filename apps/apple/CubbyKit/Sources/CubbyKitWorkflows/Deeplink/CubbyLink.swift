@@ -145,9 +145,7 @@ public enum CubbyLink: Sendable, Hashable {
         }
         var date: String?
         if let raw = dates.first {
-            guard let value = raw.value, let day = CalendarDays.epochDay(value),
-                CalendarDays.plainDate(day) == value
-            else { return nil }
+            guard let value = raw.value, CalendarDays.epochDay(value) != nil else { return nil }
             date = value
         }
         return (period, date)

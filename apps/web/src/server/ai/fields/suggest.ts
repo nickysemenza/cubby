@@ -50,6 +50,7 @@ import {
   prepareSuggestionClassification,
   type SuggestionClassification,
 } from "~/domains/spending-category/server/repo/classification-field-policy";
+import { parseJsonAs } from "~/lib/parse-json-as";
 import { classifyWithDecisionModel } from "~/server/ai/classify";
 import {
   DecisionChoiceViolationError,
@@ -75,7 +76,8 @@ import {
   type ResolvedBasis,
 } from "~/server/ai/policy/field-suggest";
 import { insideProduce } from "~/server/ai/produce-ledger";
-import { type AiSelectionUsage, runAiSelection } from "~/server/ai/selection";
+import { runAiSelection } from "~/server/ai/selection";
+import type { AiRunContext } from "~/server/ai/usage";
 import type { Database } from "~/server/db";
 import { createAppError } from "~/server/errors/app-error";
 import { buildFieldEnvelopeRow } from "~/server/generic/derived/repo/envelope";
@@ -95,6 +97,7 @@ import {
   type ProductCategoryOptionsReader,
   fieldSuggestSpecFor,
   type FieldSuggestSpec,
+  type ReferenceSuggestSpec,
 } from "./registry";
 import { independentCategory } from "./repo/field-answer";
 import { fieldPrecedents } from "./repo/precedents";
@@ -130,8 +133,8 @@ export const resolveFieldReferenceLabels: LabelResolverPort = async (
 
 export interface SuggestFieldsPorts {
   savedContext?: SavedSuggestionContext;
-  funding?: AiSelectionUsage["funding"];
-  onAnswered?: AiSelectionUsage["onAnswered"];
+  funding?: AiRunContext["funding"];
+  onAnswered?: AiRunContext["onAnswered"];
   /** The caller already resolved this saved subject in its finite batch. */
   recordId?: string;
   /** False replays a question without household precedents. */
@@ -141,9 +144,8 @@ export interface SuggestFieldsPorts {
    * them instead of loading its own, so the answer is keyed by them.
    */
   precedentText?: string | null;
-  /** Pure model evaluations and isolated unit mechanics may bypass correction lookup. */
   /** One accounting group per operation within a finite list batch. */
-  usageFor?: (operation: string) => AiSelectionUsage;
+  usageFor?: (operation: string) => AiRunContext;
   decisionPort?: DecisionPort;
   resolveLabels?: LabelResolverPort;
   /** Classification reads shared by one saved-field planning batch. */
@@ -177,7 +179,7 @@ function suggestionUsage(
   operation: string,
   ports: SuggestFieldsPorts | undefined,
   input: FieldSuggestionsInput,
-): AiSelectionUsage {
+): AiRunContext {
   if (ports?.usageFor) return ports.usageFor(operation);
   return {
     db: ports?.recordUsage === false ? undefined : db,
@@ -227,19 +229,16 @@ function suggestionDraftBasis(
   return normalizeSuggestionDraft(input.entity, draft);
 }
 
+const resolutionContextSchema = z.record(
+  z.string(),
+  fieldSuggestionResolutionEvidence,
+);
+const draftFieldNamesSchema = z.array(z.string());
+
 function fieldResolutionContext(
   raw: string | null | undefined,
 ): Record<string, FieldSuggestionResolutionEvidence> {
-  if (!raw) return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return z
-      .record(z.string(), fieldSuggestionResolutionEvidence)
-      .catch({})
-      .parse(parsed);
-  } catch {
-    return {};
-  }
+  return (raw ? parseJsonAs(resolutionContextSchema, raw) : undefined) ?? {};
 }
 
 function scalarBasisValue(value: FieldResolution["value"]): string | null {
@@ -248,12 +247,9 @@ function scalarBasisValue(value: FieldResolution["value"]): string | null {
 }
 
 function draftFieldNames(raw: string | null | undefined): ReadonlySet<string> {
-  if (!raw) return new Set();
-  try {
-    return new Set(z.array(z.string()).parse(JSON.parse(raw)));
-  } catch {
-    return new Set();
-  }
+  return new Set(
+    (raw ? parseJsonAs(draftFieldNamesSchema, raw) : undefined) ?? [],
+  );
 }
 
 /** Draft resolution uses the same concrete field contracts as saved reads. */
@@ -459,7 +455,7 @@ async function resolveEnumTarget(
   spec: Extract<FieldSuggestSpec, { kind: "enum" }>,
   subject: string,
   rawBasis: RawBasis,
-  usage: AiSelectionUsage,
+  usage: AiRunContext,
   decisionPort: DecisionPort | undefined,
   decisionModel?: SupportedDecisionModel,
   onTokenUsage?: (usage: {
@@ -500,30 +496,49 @@ async function resolveEnumTarget(
     detail: null,
     probability: alternative.probability,
   }));
-  if (result.value === null)
+  return enumTargetResolution(spec, {
+    value: result.value,
+    confidence: result.confidence,
+    probability: result.probability,
+    reasoning: result.reasoning,
+    alternatives,
+  });
+}
+
+function enumTargetResolution(
+  spec: Extract<FieldSuggestSpec, { kind: "enum" }>,
+  picked: {
+    value: string | null;
+    confidence: FieldSuggestion["confidence"];
+    probability: number | null;
+    reasoning: string;
+    alternatives: FieldSuggestion["alternatives"];
+  },
+): TargetResolution {
+  if (picked.value === null)
     return declined({
-      confidence: result.confidence,
-      probability: result.probability,
-      alternatives,
+      confidence: picked.confidence,
+      probability: picked.probability,
+      alternatives: picked.alternatives,
     });
   return {
     suggestion: {
-      value: result.value,
-      label: spec.labelOf?.(result.value) ?? result.value,
+      value: picked.value,
+      label: spec.labelOf?.(picked.value) ?? picked.value,
       detail: null,
-      confidence: result.confidence,
-      probability: result.probability,
-      reasoning: result.reasoning,
-      alternatives,
+      confidence: picked.confidence,
+      probability: picked.probability,
+      reasoning: picked.reasoning,
+      alternatives: picked.alternatives,
       operation: "set",
       removals: [],
     },
     outcome: {
       kind: "evaluated",
       answer: "pick",
-      confidence: result.confidence,
-      probability: result.probability,
-      alternatives,
+      confidence: picked.confidence,
+      probability: picked.probability,
+      alternatives: picked.alternatives,
     },
   };
 }
@@ -532,7 +547,7 @@ async function resolveEnumOverflow(
   spec: Extract<FieldSuggestSpec, { kind: "enum" }>,
   values: readonly string[],
   subject: string,
-  usage: AiSelectionUsage,
+  usage: AiRunContext,
   decisionModel?: SupportedDecisionModel,
 ): Promise<TargetResolution> {
   const outcome = await runAiSelection(
@@ -555,33 +570,13 @@ async function resolveEnumOverflow(
     (value) => value,
     (value) => spec.labelOf?.(value) ?? value,
   );
-  if (outcome.selected === null)
-    return declined({
-      confidence: outcome.confidence,
-      probability: outcome.probability,
-      alternatives,
-    });
-  const value = outcome.selected;
-  return {
-    suggestion: {
-      value,
-      label: spec.labelOf?.(value) ?? value,
-      detail: null,
-      confidence: outcome.confidence,
-      probability: outcome.probability,
-      reasoning: outcome.reasoning,
-      alternatives,
-      operation: "set",
-      removals: [],
-    },
-    outcome: {
-      kind: "evaluated",
-      answer: "pick",
-      confidence: outcome.confidence,
-      probability: outcome.probability,
-      alternatives,
-    },
-  };
+  return enumTargetResolution(spec, {
+    value: outcome.selected,
+    confidence: outcome.confidence,
+    probability: outcome.probability,
+    reasoning: outcome.reasoning,
+    alternatives,
+  });
 }
 
 /**
@@ -608,7 +603,7 @@ async function resolveReferenceTarget(
   resolvedBasis: ResolvedBasis,
   rawBasis: RawBasis,
   currentValue: string | null,
-  usage: AiSelectionUsage,
+  usage: AiRunContext,
   decisionPort: DecisionPort | undefined,
   categoryOptions: ProductCategoryOptionsReader,
   decisionModel?: SupportedDecisionModel,
@@ -639,14 +634,9 @@ async function resolveReferenceTarget(
     });
     if (!outcome.evaluated) return skipped("no_candidates");
     const ancestorIds =
-      spec.parentIdOf && currentValue !== null
-        ? currentAncestorIds(
-            candidates,
-            currentValue,
-            spec.idOf,
-            spec.parentIdOf,
-          )
-        : new Set<string>();
+      currentValue === null
+        ? new Set<string>()
+        : currentAncestorIds(candidates, currentValue, spec);
     if (outcome.selected === null) {
       if (spec.bestGuess) {
         const ranked = outcome.distribution.filter(
@@ -779,15 +769,22 @@ function distinctLines<C>(
 }
 
 /** IDs of the current reference's strict ancestors in this suggestion roster. */
-function currentAncestorIds<C>(
-  candidates: readonly C[],
+function currentAncestorIds(
+  candidates: readonly unknown[],
   currentValue: string,
-  idOf: (candidate: C) => string,
-  parentIdOf: (candidate: C) => string | null,
+  spec: Pick<
+    ReferenceSuggestSpec<unknown>,
+    "idOf" | "ancestorIdsOf" | "parentIdOf"
+  >,
 ): Set<string> {
-  const byId = new Map<string, C>(
-    candidates.map((candidate) => [idOf(candidate), candidate] as const),
+  const byId = new Map(
+    candidates.map((candidate) => [spec.idOf(candidate), candidate] as const),
   );
+  const selected = byId.get(currentValue);
+  if (selected && spec.ancestorIdsOf)
+    return new Set(spec.ancestorIdsOf(selected));
+  const parentIdOf = spec.parentIdOf;
+  if (!parentIdOf) return new Set();
   const ancestors = new Set<string>();
   let id: string | null = currentValue;
   for (let step = 0; id !== null && step < 16; step++) {
@@ -804,7 +801,7 @@ async function resolveTextTarget(
   spec: Extract<FieldSuggestSpec, { kind: "text" }>,
   subject: string,
   resolvedBasis: ResolvedBasis,
-  usage: AiSelectionUsage,
+  usage: AiRunContext,
   decisionPort: DecisionPort | undefined,
   decisionModel?: SupportedDecisionModel,
 ): Promise<TargetResolution> {
@@ -868,7 +865,7 @@ async function resolveSpec(
   resolvedBasis: ResolvedBasis,
   rawBasis: RawBasis,
   currentValue: string | null,
-  usage: AiSelectionUsage,
+  usage: AiRunContext,
   decisionPort: DecisionPort | undefined,
   categoryOptions: ProductCategoryOptionsReader,
   linkedSubject?: string,
@@ -924,7 +921,7 @@ async function resolveOneTarget(
   resolvedBasis: ResolvedBasis,
   rawBasis: RawBasis,
   currentValue: string | null,
-  usage: AiSelectionUsage,
+  usage: AiRunContext,
   decisionPort: DecisionPort | undefined,
   categoryOptions: ProductCategoryOptionsReader,
   decisionModel?: SupportedDecisionModel,
@@ -1002,7 +999,7 @@ async function resolvePruneTarget(
   spec: Extract<FieldSuggestSpec, { kind: "prune" }>,
   resolvedBasis: ResolvedBasis,
   rawBasis: RawBasis,
-  usage: AiSelectionUsage,
+  usage: AiRunContext,
   decisionPort: DecisionPort | undefined,
   categoryOptions: ProductCategoryOptionsReader,
   decisionModel?: SupportedDecisionModel,
@@ -1145,10 +1142,14 @@ function targetBasisKeysFor(
  * basis string's length — the same exemption `classificationEvidence`
  * already gets. */
 function basisValueLimitFor(entity: string, key: string): number {
-  if (entity !== "product") return MAX_BASIS_VALUE_LENGTH;
-  return key === "classificationEvidence" || key === "tags" || key === "aliases"
-    ? 8000
-    : MAX_BASIS_VALUE_LENGTH;
+  if (entity === "location" && (key === "tags" || key === "aliases"))
+    return 8000;
+  if (
+    entity === "product" &&
+    (key === "classificationEvidence" || key === "tags" || key === "aliases")
+  )
+    return 8000;
+  return MAX_BASIS_VALUE_LENGTH;
 }
 
 function reviewedSuggestion(
@@ -1203,11 +1204,9 @@ export async function suggestFields(
       rawInput.entityId,
       rawInput.targets,
     ));
-  const productContext = isProductSavedContext(savedContext)
-    ? savedContext
-    : null;
-  const financeContext =
-    savedContext && !isProductSavedContext(savedContext) ? savedContext : null;
+  const [productContext, financeContext] = isProductSavedContext(savedContext)
+    ? ([savedContext, null] as const)
+    : ([null, savedContext] as const);
   const classifiedInput = {
     ...rawInput,
     basis: normalizeSuggestionDraft(rawInput.entity, rawInput.basis),
@@ -1239,8 +1238,8 @@ export async function suggestFields(
   const model =
     entityFieldModels[input.entity as keyof typeof entityFieldModels];
 
-  // Production calls have no injected ports. Tests inject their the decision model/database
-  // seams and deliberately exercise suggestion mechanics in isolation.
+  // Isolated unit tests that inject a fake registry or decisionPort skip the
+  // DB draft-resolution query unless `resolveInheritance` is supplied.
   const draft = suggestionDraftBasis(rawInput);
   const fieldResolutions = ports?.resolveInheritance
     ? await ports.resolveInheritance(db, input)

@@ -13,7 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 
 import { keptSavedPage } from "../policy/saved-page";
-import { replayAliases, resolveEvidenceBindings } from "./clip-handler";
+import { resolveEvidenceBindings } from "./clip-handler";
 import { savedOrderEvidence, savedOrderPage } from "./saved-order-page";
 
 // Every store, order, item and address here is synthetic.
@@ -197,9 +197,13 @@ describe("an order clip as a stored page", () => {
     expect(doc?.blocks.slice(0, 2).map((b) => b.text)).toEqual([first, second]);
   });
 
-  it.each(["Total $10.00", "Total\n$10.00", "Grand total $10.00"])(
+  it.each([
+    ["Total $10.00", "Synthetic mug $10.00\nTotal $10.00"],
+    ["Total\n$10.00", "Synthetic mug $10.00\nTotal\n$10.00"],
+    ["Grand total $10.00", "Synthetic mug $10.00"],
+  ])(
     "never reads the card after %s as a legacy SKU",
-    async (total) => {
+    async (total, expectedText) => {
       const doc = savedOrderEvidence({
         ...(await savedOrderPage(clip())),
         text: ["Synthetic mug $10.00", total, "Card 4242 Navy"].join("\n"),
@@ -210,6 +214,7 @@ describe("an order clip as a stored page", () => {
         doc,
         HOST,
       );
+      expect(doc?.blocks[0]?.text).toBe(expectedText);
       expect(boundLines[0]?.sku).toBeUndefined();
       expect(rowTexts.get(0)).toContain("Synthetic mug");
       expect(rowTexts.get(0)).not.toContain("Navy");
@@ -251,16 +256,6 @@ describe("an order clip as a stored page", () => {
       ],
     });
     expect(doc?.blocks[0]?.text).toBe("Synthetic mug $10.00");
-  });
-
-  it("ends a legacy row before the grand total and payment", async () => {
-    const page = await savedOrderPage(clip());
-    const doc = savedOrderEvidence({
-      ...page,
-      text: "Pine mug $10.00\nGrand total $20.00\nCard 1234 Navy",
-      positions: [{ ref: "L1.g1", offset: 0 }],
-    });
-    expect(doc?.blocks[0]?.text).toBe("Pine mug $10.00");
   });
 
   it("fits the page a Run stores and keeps each row's link, photo and place", async () => {
@@ -876,13 +871,22 @@ describe("an order clip as a stored page", () => {
     const canonicalUrl = `https://${HOST}/orders/secret-canonical`;
     const orderLocatorUrl = `https://${HOST}/orders/secret-locator`;
     const page = await savedOrderPage(clip({ canonicalUrl, orderLocatorUrl }));
-    expect(page.identifiers).toEqual({
+    const aliases = (page.identifiers.aliases ?? "").split(" ").filter(Boolean);
+    expect(page.identifiers).toMatchObject({
       orderId: "SYN-1001",
       pageKey: expect.stringMatching(/^page:[a-f0-9]{40}$/u),
-      aliases: (
-        await replayAliases([PAGE, canonicalUrl, orderLocatorUrl], [])
-      ).join(" "),
     });
+    expect(aliases).toHaveLength(3);
+    expect(new Set(aliases).size).toBe(3);
+    for (const alias of aliases) {
+      expect(alias).toMatch(/^url:[a-f0-9]{40}$/u);
+    }
+    const pageOnly = await savedOrderPage(clip());
+    const pageOnlyAliases = (pageOnly.identifiers.aliases ?? "")
+      .split(" ")
+      .filter(Boolean);
+    expect(pageOnlyAliases).toHaveLength(1);
+    expect(aliases).toContain(pageOnlyAliases[0]);
     expect(JSON.stringify(page)).not.toContain("secret-");
   });
 

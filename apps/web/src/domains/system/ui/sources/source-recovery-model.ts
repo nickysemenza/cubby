@@ -6,6 +6,8 @@ import type {
 import type { workDiagnostics } from "@cubby/schemas/work-status";
 import type { z } from "zod";
 
+import { futureTimestampMs } from "./provider-gate-model";
+
 export type DataSourceKey = z.infer<typeof dataSourceKey>;
 
 /**
@@ -41,7 +43,7 @@ export function normalizeSourceId(
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (trimmed in SOURCE_ALIASES) return SOURCE_ALIASES[trimmed]!;
+  if (Object.hasOwn(SOURCE_ALIASES, trimmed)) return SOURCE_ALIASES[trimmed]!;
   if (
     DATA_SOURCE_KEYS.has(trimmed) ||
     trimmed === "bank" ||
@@ -62,18 +64,7 @@ export function focusKeyForGroup(type: string, kind: string, reason: string) {
 export function sourceIdForProviderGate(
   provider: ProviderGateState["provider"],
 ): SourceId {
-  switch (provider) {
-    case "gmail":
-      return "gmail";
-    case "shop":
-      return "shop";
-    case "parcel":
-      return "parcel";
-    case "caldav":
-      return "calendar_feed";
-    case "ai":
-      return "ai";
-  }
+  return provider === "caldav" ? "calendar_feed" : provider;
 }
 
 /**
@@ -106,8 +97,8 @@ export function sourceIdForDiagnosticKind(kind: string): SourceId | null {
   ) {
     return "gmail";
   }
-  if (kind === "shop_sync" || kind.startsWith("shop_")) return "shop";
-  if (kind === "parcel_sync" || kind.startsWith("parcel_")) return "parcel";
+  if (kind.startsWith("shop_")) return "shop";
+  if (kind.startsWith("parcel_")) return "parcel";
   if (kind === "calendar_sync" || kind.startsWith("google_calendar")) {
     return "google_calendar";
   }
@@ -116,7 +107,7 @@ export function sourceIdForDiagnosticKind(kind: string): SourceId | null {
   if (kind === "photo_inventory" || kind.startsWith("attachment_")) {
     return "attachments";
   }
-  if (kind === "file_import" || kind.startsWith("order_export")) {
+  if (kind.startsWith("order_export")) {
     return "order_export";
   }
   if (kind.startsWith("browser_capture") || kind.startsWith("page_capture")) {
@@ -198,9 +189,7 @@ export function isRetryWindowActive(
   untilIso: string | null | undefined,
   nowMs: number,
 ): boolean {
-  if (!untilIso) return false;
-  const untilMs = Date.parse(untilIso);
-  return Number.isFinite(untilMs) && untilMs > nowMs;
+  return futureTimestampMs(untilIso, nowMs) !== null;
 }
 
 /**
@@ -248,6 +237,13 @@ export interface SourceSetupMeta {
   /** Real member-scoped setup or workflow links. */
   links: readonly SourceSetupAction[];
 }
+
+const TRANSACTION_IMPORT_LINKS: readonly SourceSetupAction[] = [
+  {
+    label: "Transaction imports",
+    to: "/transaction-imports",
+  },
+];
 
 export const SOURCE_SETUP_META: Record<SourceId, SourceSetupMeta> = {
   gmail: {
@@ -353,34 +349,19 @@ export const SOURCE_SETUP_META: Record<SourceId, SourceSetupMeta> = {
     privateConnection: false,
     boundaryNote:
       "By-hand household bank sync. Imported transactions reconcile with shared accounts and purchases.",
-    links: [
-      {
-        label: "Transaction imports",
-        to: "/transaction-imports",
-      },
-    ],
+    links: TRANSACTION_IMPORT_LINKS,
   },
   statement_import: {
     privateConnection: false,
     boundaryNote:
       "By-hand household statement file import. Uploaded statements reconcile with shared accounts and purchases.",
-    links: [
-      {
-        label: "Transaction imports",
-        to: "/transaction-imports",
-      },
-    ],
+    links: TRANSACTION_IMPORT_LINKS,
   },
   bank: {
     privateConnection: false,
     boundaryNote:
       "Household bank and card statement imports reconcile with shared accounts and purchases.",
-    links: [
-      {
-        label: "Transaction imports",
-        to: "/transaction-imports",
-      },
-    ],
+    links: TRANSACTION_IMPORT_LINKS,
   },
   home_assistant: {
     privateConnection: false,

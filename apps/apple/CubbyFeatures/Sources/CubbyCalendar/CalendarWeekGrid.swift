@@ -35,7 +35,6 @@ struct CalendarGridLayout {
         let chips: [Chip]
         /// Per column: items left out under the cap.
         let overflow: [Int]
-        let lanes: Int
         let height: Double
         /// Spans left out of the bars under `maxSpanLanes`; the gutter counts them, the day card lists them.
         let hiddenSpans: Int
@@ -133,7 +132,7 @@ struct CalendarGridLayout {
             // gutter's "+N ongoing".
             func dayOverflow(_ row: CalendarLayout.StackedRow) -> [Int] {
                 var counts = Array(repeating: 0, count: placement.cols)
-                for placed in row.chips where placed.lane < 0 && counts.indices.contains(placed.chip.col) {
+                for placed in row.chips where placed.lane < 0 {
                     counts[placed.chip.col] += 1
                 }
                 return counts
@@ -173,8 +172,7 @@ struct CalendarGridLayout {
             }
             return Row(
                 id: stack.row, days: stack.cells, bars: bars, chips: chips, overflow: overflow,
-                lanes: cap,
-                height: fitted.heights.indices.contains(index) ? fitted.heights[index] : header,
+                height: fitted.heights[index],
                 hiddenSpans: stack.hiddenSpans + droppedSpans)
         }
     }
@@ -269,7 +267,7 @@ struct CalendarWeekGrid: View {
         ZStack(alignment: .topLeading) {
             HStack(spacing: 0) {
                 ForEach(row.days, id: \.col) { cell in
-                    dayCell(cell, overflow: row.overflow[cell.col], lanes: row.lanes)
+                    dayCell(cell, overflow: row.overflow[cell.col])
                         .frame(width: colWidth, height: row.height)
                 }
             }
@@ -288,7 +286,7 @@ struct CalendarWeekGrid: View {
         .clipped()
     }
 
-    private func dayCell(_ cell: CalendarLayout.Cell, overflow: Int, lanes: Int) -> some View {
+    private func dayCell(_ cell: CalendarLayout.Cell, overflow: Int) -> some View {
         let day = cell.day ?? 0
         let inActive = model.range.active.contains(day)
         let selected = model.selectedDay == day

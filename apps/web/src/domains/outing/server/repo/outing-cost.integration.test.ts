@@ -171,7 +171,7 @@ describe("loadOutingTicketCosts", () => {
       vendorId: vendor.id,
       date: "2026-09-20",
     });
-    const [confirmedTicket, futureExpense, futureRefund, futureOnlyTicket] =
+    const [confirmedTicket, , futureRefund, futureOnlyTicket] =
       await Promise.all([
         expense({
           name: "Confirmed outing ticket",
@@ -250,9 +250,8 @@ describe("loadOutingTicketCosts", () => {
         weight: 1,
       },
     ]);
-    // Deliberately leave `futureExpense` without explicit beneficiaries to confirm
+    // Deliberately leave the unallocated future line without explicit beneficiaries to confirm
     // excluded future lines do not trip the strict public beneficiary guard.
-    expect(futureExpense.id).toBeTruthy();
     const costs = await loadOutingTicketCosts(ctx.db, [
       activeOuting,
       futureOnlyOuting,

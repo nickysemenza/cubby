@@ -43,11 +43,6 @@ const upcitemdbOfferSchema = z.looseObject({
   // failed → transient `error` → the UPC was never cached. Leaving it off makes
   // the schema immune to upstream type changes on fields we don't consume.
   price: z.number(),
-  shipping: z.string().optional(),
-  condition: z.string().optional(),
-  availability: z.string().optional(),
-  link: z.string().optional(),
-  updated_t: z.number().optional(),
 });
 export type UPCitemdbOffer = z.infer<typeof upcitemdbOfferSchema>;
 
@@ -57,15 +52,8 @@ const upcitemdbItemSchema = z.looseObject({
   description: z.string().optional(),
   upc: z.string().optional(),
   brand: z.string().optional(),
-  model: z.string().optional(),
-  color: z.string().optional(),
-  size: z.string().optional(),
-  dimension: z.string().optional(),
-  weight: z.string().optional(),
   category: z.string().optional(),
   currency: z.string().optional(),
-  lowest_recorded_price: z.number().optional(),
-  highest_recorded_price: z.number().optional(),
   images: z.array(z.string()).optional(),
   offers: z.array(upcitemdbOfferSchema).optional(),
 });

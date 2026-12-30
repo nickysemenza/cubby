@@ -11,7 +11,10 @@ import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
 import { drizzleSchema as schema } from "~/server/db/drizzle-schema";
-import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
+import {
+  INCOMING_EDGES,
+  type IncomingEdge,
+} from "~/server/db/entity-incoming-edges";
 
 const entities = allEntities;
 type SchemaExport = (typeof schema)[keyof typeof schema];
@@ -538,11 +541,7 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
   // are NOT exempted here on purpose: both source purchase and
   // run, which are entities, so the guard below correctly
   // demands a real graph path for them (as it already does for
-  // `Run.ledgerPartyId`/`vendorAccountId`/`vendorId`) — declaring one
-  // needs a `relations` entry on the entity definitions plus `pnpm generate`,
-  // which is out of scope here; see the failing case this leaves in
-  // "accounts for every entity-targeting FK with a graph path or classified
-  // non-entity edge".
+  // `Run.ledgerPartyId`/`vendorAccountId`/`vendorId`).
   "RunOperation.runId": {
     classification: "ownership",
     reason: "one idempotent operation owned by its run",
@@ -760,12 +759,13 @@ function linkEndOfFk(
 }
 
 /** Every FK column in schema.ts, source table included (join tables too). */
-function introspectFkEdges(): IntrospectedEdge[] {
+const INTROSPECTED_FK_EDGES: readonly IntrospectedEdge[] = (() => {
   const edges: IntrospectedEdge[] = [];
   for (const table of ALL_TABLES) {
-    const sourceTableName = getTableConfig(table).name;
+    const config = getTableConfig(table);
+    const sourceTableName = config.name;
     const sourceEntity = ENTITY_BY_TABLE.get(sourceTableName);
-    for (const fk of getTableConfig(table).foreignKeys) {
+    for (const fk of config.foreignKeys) {
       const ref = fk.reference();
       const targetTableName = getTableConfig(ref.foreignTable).name;
       // `EntityLink`'s two composite FKs to `Entity(id, kind)` carry one edge
@@ -799,7 +799,7 @@ function introspectFkEdges(): IntrospectedEdge[] {
     }
   }
   return edges;
-}
+})();
 
 /** Every FK named by a local graph path or its declared inverse. */
 function graphPathEdgeKeys(): ReadonlySet<string> {
@@ -832,7 +832,7 @@ function graphPathEdgeKeys(): ReadonlySet<string> {
 
 describe("entity manifest FK guard", () => {
   it("every FK pointing at an entity's table is declared in INCOMING_EDGES", () => {
-    const edges = introspectFkEdges().filter(
+    const edges = INTROSPECTED_FK_EDGES.filter(
       (
         edge,
       ): edge is IntrospectedEdge & {
@@ -852,14 +852,25 @@ describe("entity manifest FK guard", () => {
   });
 
   it("every declared INCOMING_EDGES entry matches a real FK, or is marked unconstrained", () => {
-    const found = new Set(introspectFkEdges().map((e) => e.key));
+    const foundByTarget = new Map<Entity, Set<string>>();
+    const polymorphicEntityKeys = new Set<string>();
+    for (const edge of INTROSPECTED_FK_EDGES) {
+      if (edge.targetEntity !== undefined) {
+        const set = foundByTarget.get(edge.targetEntity) ?? new Set<string>();
+        set.add(edge.key);
+        foundByTarget.set(edge.targetEntity, set);
+      } else if (edge.targetTableName === "Entity") {
+        polymorphicEntityKeys.add(edge.key);
+      }
+    }
     const missing: string[] = [];
     for (const entity of entities) {
+      const targetKeys = foundByTarget.get(entity);
       for (const [key, edge] of Object.entries(INCOMING_EDGES[entity])) {
         if (edge.unconstrained) continue;
-        if (!found.has(key)) {
+        if (!targetKeys?.has(key) && !polymorphicEntityKeys.has(key)) {
           missing.push(
-            `INCOMING_EDGES.${entity}["${key}"] has no matching FK in schema.ts — a typo, a renamed column, or it should be marked \`unconstrained: true\`.`,
+            `INCOMING_EDGES.${entity}["${key}"] has no matching FK targeting ${entity} in schema.ts — a typo, wrong target entity, renamed column, or it should be marked \`unconstrained: true\`.`,
           );
         }
       }
@@ -868,19 +879,17 @@ describe("entity manifest FK guard", () => {
   });
 
   it("every FK target is either an entity or an allowlisted non-entity table", () => {
-    const unexplained = introspectFkEdges()
-      .filter(
-        (e) => !e.targetEntity && !(e.targetTableName in NON_ENTITY_FK_TARGETS),
-      )
-      .map(
-        (e) =>
-          `\`${e.key}\` references ${e.targetTableName}, which is neither an entity table nor in NON_ENTITY_FK_TARGETS — add it there with a one-line reason, or point it at an entity.`,
-      );
+    const unexplained = INTROSPECTED_FK_EDGES.filter(
+      (e) => !e.targetEntity && !(e.targetTableName in NON_ENTITY_FK_TARGETS),
+    ).map(
+      (e) =>
+        `\`${e.key}\` references ${e.targetTableName}, which is neither an entity table nor in NON_ENTITY_FK_TARGETS — add it there with a one-line reason, or point it at an entity.`,
+    );
     expect(unexplained).toEqual([]);
   });
 
   it("accounts for every entity-targeting FK with a graph path or classified non-entity edge", () => {
-    const edges = introspectFkEdges();
+    const edges = INTROSPECTED_FK_EDGES;
     const graphEdges = graphPathEdgeKeys();
     const edgesByKey = new Map(edges.map((edge) => [edge.key, edge]));
     const missing = edges
@@ -932,7 +941,7 @@ describe("entity manifest FK guard", () => {
 describe("relationship provenance", () => {
   /** `Table.column` -> the table that FK points AT. Every FK in schema.ts. */
   const FK_TARGET = new Map<string, string>();
-  for (const edge of introspectFkEdges()) {
+  for (const edge of INTROSPECTED_FK_EDGES) {
     FK_TARGET.set(edge.key, edge.targetTableName);
   }
 
@@ -983,55 +992,7 @@ describe("relationship provenance", () => {
     return table ?? "";
   };
 
-  it("walks every local path across real FKs, landing on the declared target", () => {
-    const failures: string[] = [];
-
-    for (const entity of entities) {
-      const startTable = entityManifest[entity].dbTable;
-      for (const rel of entityManifest[entity].relationships) {
-        if (rel.provenance.kind !== "local-path") continue;
-        const where = `${entity}.${rel.key}`;
-
-        if (!startTable) {
-          failures.push(
-            `${where}: source entity has no dbTable to start from.`,
-          );
-          continue;
-        }
-
-        // Walk it. `at` is the table we are standing on; each step must be an
-        // FK that actually touches it, and moves us to the other end.
-        let at: string = startTable;
-        let broke = false;
-        const finalTable = entityManifest[rel.target].dbTable;
-        for (const [index, step] of rel.provenance.steps.entries()) {
-          const next = stepFrom(
-            at,
-            step,
-            index === rel.provenance.steps.length - 1 ? finalTable : null,
-          );
-          if ("error" in next) {
-            failures.push(`${where}: ${next.error}`);
-            broke = true;
-            break;
-          }
-          at = next.at;
-        }
-        if (broke) continue;
-
-        const declared = entityManifest[rel.target].dbTable;
-        if (at !== declared) {
-          failures.push(
-            `${where}: path ends on ${at}, but target "${rel.target}" is ${declared}.`,
-          );
-        }
-      }
-    }
-
-    expect(failures).toEqual([]);
-  });
-
-  it("validates every named provenance source and its inverse path", () => {
+  it("walks every local path, named provenance source, and inverse across real FKs", () => {
     const failures: string[] = [];
     const walk = (
       start: string,
@@ -1057,7 +1018,6 @@ describe("relationship provenance", () => {
 
     for (const entity of entities) {
       const sourceTable = entityManifest[entity].dbTable;
-      if (!sourceTable) continue;
       for (const literal of entityManifest[entity].relationships) {
         const relationship = entityRelationshipSchema.parse(literal);
         const targetTable = entityManifest[relationship.target].dbTable;
@@ -1072,19 +1032,42 @@ describe("relationship provenance", () => {
         for (const source of sources) {
           if (source.provenance.kind !== "local-path") continue;
           const where = `${entity}.${relationship.key}[${source.key}]`;
+          if (!sourceTable) {
+            failures.push(
+              `${where}: source entity has no dbTable to start from.`,
+            );
+            continue;
+          }
+          if (!targetTable) {
+            failures.push(
+              `${where}: target "${relationship.target}" has no dbTable.`,
+            );
+            continue;
+          }
           expect(source.inverse, `${where} has no inverse`).toBeDefined();
-          if (!source.inverse || !targetTable) continue;
-          expect(
-            walk(sourceTable, source.provenance.steps, where, targetTable),
-          ).toBe(targetTable);
-          expect(
-            walk(
-              targetTable,
-              source.inverse.steps,
-              `${where}.inverse`,
-              sourceTable,
-            ),
-          ).toBe(sourceTable);
+          if (!source.inverse) continue;
+          const landed = walk(
+            sourceTable,
+            source.provenance.steps,
+            where,
+            targetTable,
+          );
+          if (landed !== null && landed !== targetTable) {
+            failures.push(
+              `${where}: path ends on ${landed}, but target "${relationship.target}" is ${targetTable}.`,
+            );
+          }
+          const returned = walk(
+            targetTable,
+            source.inverse.steps,
+            `${where}.inverse`,
+            sourceTable,
+          );
+          if (returned !== null && returned !== sourceTable) {
+            failures.push(
+              `${where}.inverse: path ends on ${returned}, but source "${entity}" is ${sourceTable}.`,
+            );
+          }
         }
       }
     }
@@ -1113,14 +1096,10 @@ describe("relationship provenance", () => {
             );
             continue;
           }
-          const declared = Object.entries(INCOMING_EDGES[rel.target]).find(
-            ([key]) => key === edge,
-          )?.[1];
-          if (
-            !declared ||
-            !("unconstrained" in declared) ||
-            declared.unconstrained !== true
-          ) {
+          const targetEdges: Readonly<Record<string, IncomingEdge>> =
+            INCOMING_EDGES[rel.target];
+          const declared = targetEdges[edge];
+          if (!declared?.unconstrained) {
             failures.push(
               `${entity}.${rel.key}[${source.key}]: \`${edge}\` is not marked \`unconstrained\` in INCOMING_EDGES.${rel.target}.`,
             );

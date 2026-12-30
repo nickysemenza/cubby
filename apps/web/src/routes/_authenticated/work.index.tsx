@@ -26,8 +26,8 @@ export const Route = createFileRoute("/_authenticated/work/")({
       .catch(undefined),
     /** Filter Needs you (and its group detail) to one entity domain. */
     domain: needsYouDomainSchema.optional().catch(undefined),
+    question: z.uuid().optional().catch(undefined),
     /** A Needs you cluster key to review question by question. */
-    question: z.uuid().optional(),
     cluster: z.string().min(1).max(512).optional().catch(undefined),
     /** Arrived from a retired Jobs link, which the page explains once. */
     from: z.literal("jobs").optional().catch(undefined),
@@ -44,31 +44,27 @@ export const Route = createFileRoute("/_authenticated/work/")({
       (!search.tab || search.tab === "decide"),
   }),
   loader: ({ context, deps }) => {
-    if (!deps.cluster && !deps.question)
-      void Promise.allSettled([
-        context.queryClient.prefetchQuery(workQueue.status.queryOptions({})),
-        ...(deps.decide
-          ? [
-              context.queryClient.prefetchInfiniteQuery(
-                machinery.needsYou.infiniteQueryOptions(
-                  {
-                    limit: GROUPS_PER_PAGE,
-                    ...(deps.domain ? { domain: deps.domain } : {}),
-                  },
-                  {
-                    pageParamSchema: z.number().int().nonnegative(),
-                    initialPageParam: 0,
-                    page: (input, offset) => ({ ...input, offset }),
-                    getNextPageParam: (last, _pages, offset) =>
-                      offset + GROUPS_PER_PAGE < last.clusterCount
-                        ? offset + GROUPS_PER_PAGE
-                        : undefined,
-                  },
-                ),
-              ),
-            ]
-          : []),
-      ]);
+    if (deps.cluster || deps.question) return;
+    void context.queryClient.prefetchQuery(workQueue.status.queryOptions({}));
+    if (deps.decide) {
+      void context.queryClient.prefetchInfiniteQuery(
+        machinery.needsYou.infiniteQueryOptions(
+          {
+            limit: GROUPS_PER_PAGE,
+            ...(deps.domain ? { domain: deps.domain } : {}),
+          },
+          {
+            pageParamSchema: z.number().int().nonnegative(),
+            initialPageParam: 0,
+            page: (input, offset) => ({ ...input, offset }),
+            getNextPageParam: (last, _pages, offset) =>
+              offset + GROUPS_PER_PAGE < last.clusterCount
+                ? offset + GROUPS_PER_PAGE
+                : undefined,
+          },
+        ),
+      );
+    }
   },
   head: () => ({ meta: [{ title: pageTitle("Work") }] }),
   component: WorkRoutePage,

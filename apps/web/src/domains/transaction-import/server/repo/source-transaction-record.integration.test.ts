@@ -232,10 +232,6 @@ describe("statement row ledger", () => {
         })
         .where(isNotNull(sourceTransactionRecord.identityKind)),
     );
-    const ignoredOwners = await getDb(ctx.db)
-      .select()
-      .from(sourceTransactionRecord)
-      .where(isNotNull(sourceTransactionRecord.identityKind));
     const ignoredEvidence = await getDb(ctx.db)
       .select()
       .from(sourceTransactionRecord);
@@ -264,12 +260,6 @@ describe("statement row ledger", () => {
       ignoredEvidence,
     );
     expect(
-      await getDb(ctx.db)
-        .select()
-        .from(sourceTransactionRecord)
-        .where(isNotNull(sourceTransactionRecord.identityKind)),
-    ).toEqual(ignoredOwners);
-    expect(
       await getDb(ctx.db).execute(
         sql`SELECT (SELECT count(*) FROM "FinancialTransaction") AS transactions,(SELECT count(*) FROM "Expense") AS expenses`,
         "objects",
@@ -288,8 +278,9 @@ describe("statement row ledger", () => {
       amount: 128.5,
       sourceRefs: [],
     });
-    const unresolvedOwner = ignoredOwners.find(
-      (owner) => owner.shortcode === unresolved.chargeKey,
+    const unresolvedOwner = ignoredEvidence.find(
+      (owner) =>
+        owner.identityKind !== null && owner.shortcode === unresolved.chargeKey,
     );
     if (!unresolvedOwner) throw new Error("Synthetic unresolved owner missing");
     const review = {
@@ -1302,21 +1293,16 @@ describe("statement row ledger", () => {
       fingerprint: "synthetic-reappeared",
       observedAt: "2026-06-02T00:00:00Z",
     });
-    const after = (
-      await getDb(ctx.db)
-        .select()
-        .from(sourceTransactionRecord)
-        .where(isNotNull(sourceTransactionRecord.identityKind))
-    )[0];
+    const retained = await getDb(ctx.db)
+      .select()
+      .from(sourceTransactionRecord)
+      .where(isNotNull(sourceTransactionRecord.identityKind));
+    const [after] = retained;
     expect(after).toMatchObject({
       reviewState: "reappeared",
       withdrawnAt: before?.withdrawnAt,
       acceptedTransactionId: null,
     });
-    const retained = await getDb(ctx.db)
-      .select()
-      .from(sourceTransactionRecord)
-      .where(isNotNull(sourceTransactionRecord.identityKind));
     await record([providerRow()], {
       fingerprint: "synthetic-reappeared",
       observedAt: "2026-06-02T00:00:00Z",

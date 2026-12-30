@@ -94,6 +94,16 @@ const accountColumns = {
   memberName: ledgerParty.name,
 };
 
+const liveMemberAccountWhere = (member: CaptureMember) =>
+  and(
+    isNull(vendorAccount.deletedAt),
+    isNull(vendor.deletedAt),
+    isNull(ledgerParty.deletedAt),
+    eq(ledgerParty.kind, ledgerPartyKind.enum.member),
+    eq(ledgerParty.userId, member.userId),
+    eq(vendorAccount.ledgerPartyId, member.ledgerPartyId),
+  );
+
 /** Live accounts held by the member's own party; never another member's. */
 export async function memberAccounts(
   db: Database,
@@ -101,7 +111,6 @@ export async function memberAccounts(
   filter?: {
     vendorAccountIds?: readonly VendorAccountId[];
     vendorIds?: readonly string[];
-    shortcodes?: string[];
   },
 ): Promise<AccountRow[]> {
   return repositoryQueries(db)
@@ -111,12 +120,7 @@ export async function memberAccounts(
     .innerJoin(ledgerParty, eq(ledgerParty.id, vendorAccount.ledgerPartyId))
     .where(
       and(
-        isNull(vendorAccount.deletedAt),
-        isNull(vendor.deletedAt),
-        isNull(ledgerParty.deletedAt),
-        eq(ledgerParty.kind, ledgerPartyKind.enum.member),
-        eq(ledgerParty.userId, member.userId),
-        eq(vendorAccount.ledgerPartyId, member.ledgerPartyId),
+        liveMemberAccountWhere(member),
         filter?.vendorAccountIds
           ? inArray(vendorAccount.id, [...filter.vendorAccountIds])
           : undefined,
@@ -125,9 +129,6 @@ export async function memberAccounts(
               vendorAccount.vendorId,
               filter.vendorIds.map((id) => parseEntityId("vendor", id)),
             )
-          : undefined,
-        filter?.shortcodes
-          ? inArray(vendorAccount.shortcode, filter.shortcodes)
           : undefined,
       ),
     )
@@ -153,17 +154,6 @@ export const toBinding = (
   ),
   accountLabel: accountLabelOf(row),
 });
-
-/** Re-read one bound account: still live, still the member's, same Vendor. */
-async function bindingStillValid(
-  db: Database,
-  binding: CaptureBinding,
-): Promise<boolean> {
-  const [row] = await memberAccounts(db, binding, {
-    vendorAccountIds: [binding.vendorAccountId],
-  });
-  return !!row && row.vendorId === binding.vendorId;
-}
 
 /** The member's member party, if the login is still linked to one. */
 async function memberPartyFor(
@@ -236,11 +226,10 @@ export async function resolveBrowserInstance(
     return row ?? null;
   };
 
-  const existing = await findExisting();
-  let grant = existing?.grant ?? null;
-  if (!grant && options.autoRegister) {
+  let found = await findExisting();
+  if (!found && options.autoRegister) {
     const label = options.deviceLabel?.trim().slice(0, 80) || "Chrome";
-    const [inserted] = await q
+    await q
       .insert(browserCompanionGrant)
       .values({
         userId,
@@ -249,11 +238,11 @@ export async function resolveBrowserInstance(
         deviceLabel: label,
         lastSeenAt: new Date(),
       })
-      .onConflictDoNothing()
-      .returning();
-    grant = inserted ?? (await findExisting())?.grant ?? null;
+      .onConflictDoNothing();
+    found = await findExisting();
   }
 
+  const grant = found?.grant ?? null;
   if (!grant) return { kind: "missing" };
   if (grant.revokedAt) return { kind: "revoked", grant };
   return {
@@ -261,7 +250,7 @@ export async function resolveBrowserInstance(
     grant,
     member: { userId, ledgerPartyId: party.id },
     memberName: party.name,
-    unattended: existing?.unattended ?? false,
+    unattended: found?.unattended ?? false,
   };
 }
 
@@ -357,37 +346,31 @@ export async function lockCapture(
   );
   if (!binding || !grantId) return null;
   const refusal = await lockLiveGrant(db, binding, grantId);
-  if (refusal === "grant_revoked") return refusal;
-  if (refusal) return "binding_invalid" as const;
-  const accountIds = [binding.vendorAccountId];
-  const owners = await q
+  if (refusal) return refusal;
+  const [owner] = await q
     .select({ id: vendorAccount.id })
     .from(vendorAccount)
     .innerJoin(ledgerParty, eq(ledgerParty.id, vendorAccount.ledgerPartyId))
     .innerJoin(vendor, eq(vendor.id, vendorAccount.vendorId))
     .where(
       and(
-        inArray(vendorAccount.id, accountIds),
-        isNull(vendorAccount.deletedAt),
-        eq(vendorAccount.ledgerPartyId, binding.ledgerPartyId),
-        eq(ledgerParty.userId, binding.userId),
+        eq(vendorAccount.id, binding.vendorAccountId),
+        eq(vendorAccount.vendorId, binding.vendorId),
+        liveMemberAccountWhere(binding),
       ),
     )
     .for("share");
-  if (
-    owners.length !== accountIds.length ||
-    !(await bindingStillValid(db, binding))
-  )
-    return "binding_invalid" as const;
+  if (!owner) return "binding_invalid" as const;
   return null;
 }
 
 export async function recordGrantCapture(db: Database, grantId: string) {
+  const now = new Date();
   await repositoryQueries(db)
     .update(browserCompanionGrant)
     .set({
-      lastCaptureAt: new Date(),
-      lastSeenAt: new Date(),
+      lastCaptureAt: now,
+      lastSeenAt: now,
       captureCount: sql`${browserCompanionGrant.captureCount} + 1`,
     })
     .where(
@@ -452,7 +435,7 @@ export async function touchGrant(
         isNull(browserCompanionGrant.revokedAt),
         or(
           isNull(browserCompanionGrant.lastSeenAt),
-          sql`${browserCompanionGrant.lastSeenAt} < now() - interval '5 minutes'`,
+          sql`${browserCompanionGrant.lastSeenAt} < now() - (${GRANT_LAST_SEEN_THROTTLE_MS} * interval '1 millisecond')`,
         ),
       ),
     )

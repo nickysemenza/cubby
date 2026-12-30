@@ -281,24 +281,39 @@ const importSlot = (
     };
   });
 
+const importProgressSlot = (live: boolean) =>
+  importSlot(async (execution, run) =>
+    isLiveRunStatus(run.status) === live
+      ? importProgressBlocks(await execution.read(runProgressEvidence))
+      : [],
+  );
+
 export const RUN_REPORTS = {
   "run.results": runSlot(async (execution) => {
     const db = execution.request.db;
     const blocks = await runResultsBlocks(
       execution.request.db,
       await execution.read(runId),
-      execution.request.id,
       await execution.read(runSteps),
     );
-    const refs = blocks.flatMap((block) =>
+    const rowRefs = blocks.flatMap((block) =>
       block.kind === "records"
         ? block.rows.flatMap((row) =>
             row.entity && row.id
-              ? [parseEntityRef(auditEntitySchema.parse(row.entity), row.id)]
+              ? [
+                  {
+                    row,
+                    ref: parseEntityRef(
+                      auditEntitySchema.parse(row.entity),
+                      row.id,
+                    ),
+                  },
+                ]
               : [],
           )
         : [],
     );
+    const refs = rowRefs.map(({ ref }) => ref);
     const [names, identities] = await Promise.all([
       lookupEntityLabels(db, refs),
       identityShortcodes(
@@ -306,20 +321,15 @@ export const RUN_REPORTS = {
         refs.map((ref) => ref.id),
       ),
     ]);
-    for (const block of blocks) {
-      if (block.kind !== "records") continue;
-      for (const row of block.rows) {
-        if (!row.entity || !row.id) continue;
-        const ref = parseEntityRef(auditEntitySchema.parse(row.entity), row.id);
-        const identity = identities.get(ref.id);
-        row.title =
-          names.get(entityRefKey(ref.entity, ref.id)) ??
-          identity?.shortcode ??
-          ref.entity;
-        const deleted = row.badges?.some((badge) => badge.label === "Deleted");
-        row.entity = identity?.shortcode && !deleted ? ref.entity : null;
-        row.id = identity?.shortcode && !deleted ? identity.shortcode : null;
-      }
+    for (const { row, ref } of rowRefs) {
+      const identity = identities.get(ref.id);
+      row.title =
+        names.get(entityRefKey(ref.entity, ref.id)) ??
+        identity?.shortcode ??
+        ref.entity;
+      const deleted = row.badges?.some((badge) => badge.label === "Deleted");
+      row.entity = identity?.shortcode && !deleted ? ref.entity : null;
+      row.id = identity?.shortcode && !deleted ? identity.shortcode : null;
     }
     return { blocks };
   }),
@@ -357,16 +367,8 @@ export const RUN_REPORTS = {
       targets: await execution.read(runTargetRoster),
     }),
   ),
-  "run.import-progress-live": importSlot(async (execution, run) =>
-    isLiveRunStatus(run.status)
-      ? importProgressBlocks(await execution.read(runProgressEvidence))
-      : [],
-  ),
-  "run.import-progress-stopped": importSlot(async (execution, run) =>
-    isLiveRunStatus(run.status)
-      ? []
-      : importProgressBlocks(await execution.read(runProgressEvidence)),
-  ),
+  "run.import-progress-live": importProgressSlot(true),
+  "run.import-progress-stopped": importProgressSlot(false),
   "run.import-purchases": importSlot(async (execution) =>
     importPurchasesBlocks({
       affectedPurchases: await loadRunPurchases(

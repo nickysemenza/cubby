@@ -26,6 +26,9 @@ import { ChevronUpIcon } from "~/ui/icons/chevron-up.gen";
  * `<button>` (`DayButton` only gets the `day_button` class) — so those
  * classNames use `[&_button]:…` to reach the button inside.
  */
+const NAV_BUTTON_CLASS =
+  "inline-flex size-6 items-center justify-center text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
+
 function Calendar({
   className,
   classNames,
@@ -44,10 +47,8 @@ function Calendar({
         month: "grid grid-cols-[auto_1fr_auto] items-center gap-y-1",
         month_caption:
           "col-span-1 flex items-center justify-center px-1 text-xs font-medium text-foreground",
-        button_previous:
-          "inline-flex size-6 items-center justify-center text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40",
-        button_next:
-          "inline-flex size-6 items-center justify-center text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40",
+        button_previous: NAV_BUTTON_CLASS,
+        button_next: NAV_BUTTON_CLASS,
         month_grid: "col-span-3 mt-1 w-full border-collapse",
         weekdays: "",
         weekday:

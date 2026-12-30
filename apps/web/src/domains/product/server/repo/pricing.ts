@@ -90,19 +90,18 @@ const pricingAggregateRowSchema = z.object({
 });
 
 /**
- * The weighted all-history unit cost, UNROUNDED.
+ * The weighted all-history unit cost, unrounded.
  *
  * `resolveProductPricing` rounds this to cents because `derivedPrice` is shown
- * as a price. Valuation must not: rounding the quotient BEFORE quantity
- * multiplies it is a real error. A kit split into 2 units at a $37.97 ledger
- * cost derives $18.985/unit, which rounds to $18.99 and re-multiplies to
- * $37.98 — two cents the ledger never spent.
+ * as a price. Valuation must not: rounding the quotient before quantity
+ * multiplies it introduces rounding error — a kit split into 2 units at a
+ * $37.97 ledger cost derives $18.985/unit, which rounds to $18.99 and
+ * re-multiplies to $37.98 (one cent the ledger never spent).
  *
- * Stated honestly, feeding the exact value to the valuation money edge fully
- * fixes only the case where ONE entry holds all N units (exact × N is exact).
- * Where the units span several entries it merely REDUCES the artifact: each
- * entry's `valuation` still rounds independently into a `real` column, so the
- * sum can still miss by cents.
+ * Feeding the exact value to the valuation money edge fixes the case where one
+ * entry holds all N units; when units span several entries, each entry's
+ * `valuation` still rounds independently into a `real` column, so the sum can
+ * still differ by cents.
  */
 const derivedPriceExact = (aggregate: PricingAggregate): number | null =>
   aggregate.knownUnitCount > 0
@@ -369,15 +368,8 @@ const loadPricingAggregates = async (
     ProductId,
     PricingAggregate & { derivedPrice: number | null }
   >();
-  for (const row of rows) {
-    aggregateById.set(row.productId, {
-      service: row.service,
-      derivedPrice: row.derivedPrice,
-      knownCost: Number(row.knownCost),
-      knownExpenseCount: Number(row.knownExpenseCount),
-      unknownExpenseCount: Number(row.unknownExpenseCount),
-      knownUnitCount: Number(row.knownUnitCount),
-    });
+  for (const { productId: id, ...rest } of rows) {
+    aggregateById.set(id, rest);
   }
   return aggregateById;
 };
@@ -568,10 +560,8 @@ export const loadEffectiveProductPricesById = async (
     .select({ id: product.id, price: product.price })
     .from(product)
     .where(and(inArray(product.id, [...ids]), notDeleted(product)));
-  const pricing = await loadProductPricing(db, rows);
-  return new Map(
-    rows.map((row) => [row.id, pricing.get(row.id)?.effectivePrice ?? null]),
-  );
+  const facts = await loadProductPriceFacts(db, rows);
+  return new Map(rows.map((row) => [row.id, facts.get(row.id)?.value ?? null]));
 };
 
 /** Ingredient identities whose recipe costs depend on these Products. */
@@ -681,8 +671,7 @@ export function storedProductPrice(
   row: Pick<typeof product.$inferSelect, "id" | "price"> & { service: boolean },
 ): number | null {
   if (row.service) return null;
-  if (row.price !== null)
-    return resolveProductPricing(row.price).effectivePrice;
+  if (row.price !== null) return row.price;
   const read = stored.get(row.id)?.get("price");
   return read?.resultExists &&
     read.decision?.provenance &&

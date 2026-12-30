@@ -88,7 +88,7 @@ describe("staged uploads on gallery writes", () => {
       detectedContentType: "image/png",
       storageStatus: "available",
     });
-    expect(row?.renderStatus).not.toBe("failed");
+    expect(row?.renderStatus).toBe("verified");
     expect(row?.key).not.toBe(staged.key);
     expect(storage.objects.get(row?.key ?? "")).toEqual(ONE_PIXEL_PNG);
     // The presigned-writable staged object is retired once the copy is owned.

@@ -1,6 +1,5 @@
 import { userId } from "@cubby/schemas/identifiers";
 import { rankingLeaderboardInput } from "@cubby/schemas/ranking";
-import { runStatusLabel } from "@cubby/schemas/run-fields";
 
 import { readDailyHealthQuantity } from "~/domains/health/server/repo/archive";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
@@ -50,15 +49,15 @@ async function buildPeriod(
     from: priorDay,
     to: priorDay,
   });
+  const scopedSets = attendance.sets.filter(({ day }) => inPeriod(day, range));
+  const setVisits = new Set(scopedSets.map(({ visit }) => visit));
   const scopedAttendance = {
     visits: attendance.visits.filter(
       (visit) =>
         (visit.attended && inPeriod(visit.start, range)) ||
-        attendance.sets.some(
-          ({ visit: id, day }) => id === visit.id && inPeriod(day, range),
-        ),
+        setVisits.has(visit.id),
     ),
-    sets: attendance.sets.filter(({ day }) => inPeriod(day, range)),
+    sets: scopedSets,
   };
   const { shows, travel, attendedDates } = summarizeAttendance(
     scopedAttendance,
@@ -107,10 +106,7 @@ async function buildPeriod(
     await readHousehold(viewer, range),
     projectCosts,
   );
-  const automation = summarizeRuns(
-    await readRuns(viewer, range),
-    runStatusLabel,
-  );
+  const automation = summarizeRuns(await readRuns(viewer, range));
   return {
     shows,
     walking,

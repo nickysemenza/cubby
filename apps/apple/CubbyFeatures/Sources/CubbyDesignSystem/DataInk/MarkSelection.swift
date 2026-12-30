@@ -41,8 +41,7 @@ package struct MarkSelection: Hashable, Sendable {
         } else {
             next = ids.count - 1
         }
-        locked = ids[next]
-        preview = nil
+        lock(ids[next])
     }
 
     package nonisolated mutating func lock(_ id: String) {

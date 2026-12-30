@@ -211,7 +211,7 @@ export async function trackinglessPurchaseCandidates(
       ),
     )
     .limit(20);
-  return [...new Set(rows.map((row) => row.shortcode))];
+  return rows.map(({ shortcode }) => shortcode);
 }
 
 /**

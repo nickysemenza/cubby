@@ -428,6 +428,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           () => item.save({ productShortcode: other }),
           "wrong_target",
         );
+        expect(await covers(other)).toEqual([]);
         saved(await item.save());
         const next = await item.stage(1);
         const again = {
@@ -444,7 +445,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(verifier).toHaveBeenCalledOnce();
       });
 
-      it.each<[string, string, (item: Photographed) => Promise<unknown>]>([
+      it.each<
+        [string, string | RegExp, (item: Photographed) => Promise<unknown>]
+      >([
         [
           "the photo is not the Product's",
           "Failed visual product verification",
@@ -458,7 +461,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ],
         [
           "the photo is used while the model looks",
-          "",
+          /(?:The photo is gone\.|no live member reservation)/u,
           async () =>
             verifier.mockImplementation(async () => {
               await q()
@@ -483,7 +486,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await expect(item.save()).resolves.toMatchObject({
           status: "refused",
           reason: "source_unusable",
-          detail: expect.stringContaining(detail),
+          detail: expect.stringMatching(detail),
         });
         expect(await covers(item.productShortcode)).toEqual([]);
         expect([...stored.keys()]).toEqual(files);

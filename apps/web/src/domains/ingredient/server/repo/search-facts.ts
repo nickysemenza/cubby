@@ -64,7 +64,7 @@ export const loadIngredientFacts: SearchFactLoader = async (db, refs) => {
       const conserved = source && row.nutritionMode === "conserved";
       const candidates = productsOf(conserved ? source.id : row.id);
       const provenance = productNutritionProvenance(
-        candidates.length === 1 ? selectNutritionProduct(candidates) : null,
+        selectNutritionProduct(candidates) ?? null,
       );
       const per100 = calculateFoodAmount(
         { value: 100, unit: "g" },

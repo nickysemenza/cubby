@@ -3,8 +3,6 @@ import type {
   FindSourceTransactionRecordDriftInput,
   SourceTransactionRecordDriftCandidate,
   SourceTransactionRecordLegacyFilters,
-  SourceTransactionRecordSelector,
-  UpdateSourceTransactionRecordsInput,
 } from "@cubby/schemas/source-transaction-record";
 import { sourceTransactionRecordMatchState } from "@cubby/schemas/source-transaction-record";
 import { sourceTransactionRecordProviderStatus } from "@cubby/schemas/source-transaction-record-fields";
@@ -16,7 +14,6 @@ import {
   sourceObservationFrom,
   sourceObservationIdentities,
 } from "~/domains/transaction-import/server/repo/source-observation-state";
-import { chargeKeyOf } from "~/domains/transaction-import/server/repo/statement-charge";
 import type { Database } from "~/server/db";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -27,7 +24,6 @@ import { createAppError } from "~/server/errors/app-error";
 
 import { updateSourceObservationJudgments } from "./source-occurrence";
 
-const FROM_WITH_REFS = sql`FROM ${sourceObservationFrom}`;
 const observationIdentities = sql`${sourceObservationIdentities} "SourceTransactionRecord"`;
 
 // External aliases retain their immutable observation's source.
@@ -167,30 +163,30 @@ export async function getSourceTransactionRecordSummary(
       count(DISTINCT charge) FILTER (WHERE ms = ${sourceTransactionRecordMatchState.enum.unmatched})::int AS "unmatchedCharges"
     FROM (
       SELECT cardinality(${sourceObservationColumns.historicalTransactionIds}) > 0 AS historical, ${matchStateSql} AS ms, ${sourceObservationColumns.amount} AS amount,
-        "SourceTransactionRecord".source || ':' || ${chargeKeyOf('"SourceTransactionRecord"')} AS charge
-      ${FROM_WITH_REFS}
+        "SourceTransactionRecord".source || ':' || "SourceTransactionRecord"."chargeKey" AS charge
+      FROM ${sourceObservationFrom}
       WHERE ${where}
     ) t
   `,
     "objects",
   );
-  const row = rows[0];
+  const row = rows[0]!;
   return {
-    total: Number(row?.total ?? 0),
-    matched: Number(row?.matched ?? 0),
-    held: Number(row?.held ?? 0),
-    heldHistorical: Number(row?.heldHistorical ?? 0),
-    heldWithoutHistoricalLinks: Number(row?.heldWithoutHistoricalLinks ?? 0),
-    unmatched: Number(row?.unmatched ?? 0),
-    ignored: Number(row?.ignored ?? 0),
-    superseded: Number(row?.superseded ?? 0),
-    amountTotal: Number(row?.amountTotal ?? 0),
-    matchedAmount: Number(row?.matchedAmount ?? 0),
-    heldAmount: Number(row?.heldAmount ?? 0),
-    unmatchedAmount: Number(row?.unmatchedAmount ?? 0),
-    ignoredAmount: Number(row?.ignoredAmount ?? 0),
-    supersededAmount: Number(row?.supersededAmount ?? 0),
-    unmatchedCharges: Number(row?.unmatchedCharges ?? 0),
+    total: row.total,
+    matched: row.matched,
+    held: row.held,
+    heldHistorical: row.heldHistorical,
+    heldWithoutHistoricalLinks: row.heldWithoutHistoricalLinks,
+    unmatched: row.unmatched,
+    ignored: row.ignored,
+    superseded: row.superseded,
+    amountTotal: Number(row.amountTotal),
+    matchedAmount: Number(row.matchedAmount),
+    heldAmount: Number(row.heldAmount),
+    unmatchedAmount: Number(row.unmatchedAmount),
+    ignoredAmount: Number(row.ignoredAmount),
+    supersededAmount: Number(row.supersededAmount),
+    unmatchedCharges: row.unmatchedCharges,
   };
 }
 
@@ -239,9 +235,7 @@ export async function findSourceTransactionRecordDrift(
 ) {
   const conditions: SQL[] = [
     notDeleted(sourceTransactionRecord),
-    // An already-linked predecessor is a settled question. Only the predecessor
-    // carries the link, so a resolved pair leaves one live row in its group and
-    // the `count(*) > 1` gate drops it.
+    // A linked predecessor already has its posted successor.
     isNull(sourceObservationColumns.supersededByRowId),
   ];
   if (input.source)
@@ -413,6 +407,26 @@ export async function findSourceTransactionRecordDrift(
   };
 }
 
+type SourceTransactionRecordSelector =
+  | { source: string; externalIds: string[] }
+  | { filter: SourceTransactionRecordLegacyFilters };
+
+type UpdateSourceTransactionRecordsInput = {
+  selector: SourceTransactionRecordSelector;
+  data: {
+    accountId?: NonNullable<
+      SourceTransactionRecordLegacyFilters["accountId"]
+    > | null;
+    disposition?: SourceTransactionRecordLegacyFilters["disposition"];
+    dispositionReason?:
+      | SourceTransactionRecordLegacyFilters["dispositionReason"]
+      | null;
+    dispositionNote?: string | null;
+    supersededByExternalId?: string | null;
+    notes?: string | null;
+  };
+};
+
 const selectorConditions = (selector: SourceTransactionRecordSelector): SQL => {
   if ("externalIds" in selector)
     return and(
@@ -426,14 +440,8 @@ const selectorConditions = (selector: SourceTransactionRecordSelector): SQL => {
       )`,
     )!;
   const conditions = buildConditions(selector.filter);
-  // The schema's non-empty refine is a fast reject, not the guarantee: it can
-  // only see whether a field was *supplied*, while `buildConditions` decides
-  // whether a field actually *restricts* — and the two disagree on a supplied
-  // but falsy value (`{search: ""}` is defined, yet skipped below). Checking the
-  // produced conditions instead of a parallel notion of emptiness is what makes
-  // this un-driftable: `buildConditions` always contributes `notDeleted`, so a
-  // length of one means nothing narrowed it, and a bulk write addressing every
-  // row is never what the caller meant.
+  // The live-row predicate is always present. Require a second condition that
+  // actually narrows the write, including when supplied filters are blank.
   if (conditions.length <= 1)
     throw createAppError(
       "CONSTRAINT_VIOLATION",

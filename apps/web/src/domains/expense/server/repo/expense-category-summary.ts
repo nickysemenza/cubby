@@ -49,9 +49,13 @@ function summaryState(
   return categoryCount > 1 ? "mixed" : "single";
 }
 
-function summarize(
-  lineIds: readonly ExpenseId[],
-  allocations: Map<ExpenseId, ExpenseSpendingAllocationRow[]>,
+type CategoryAllocation = Pick<
+  ExpenseSpendingAllocationRow,
+  "spendingCategoryShortcode" | "spendingCategoryName" | "amount"
+> & { incomplete: boolean | null; suggested?: boolean | null };
+
+export function summarizeCategoryAllocations(
+  lines: Iterable<readonly CategoryAllocation[]>,
   monetary: boolean,
 ): SpendingCategorySummary {
   const categories = new Map<
@@ -59,9 +63,10 @@ function summarize(
     SpendingCategorySummary["categories"][number]
   >();
   let categorizedLineCount = 0;
-  let amountsKnown = monetary && lineIds.length > 0;
-  for (const id of lineIds) {
-    const rows = allocations.get(id) ?? [];
+  let lineCount = 0;
+  let amountsKnown = monetary;
+  for (const rows of lines) {
+    lineCount++;
     if (
       rows.length &&
       rows.every(
@@ -93,17 +98,17 @@ function summarize(
       });
     }
   }
-  const uncategorizedLineCount = lineIds.length - categorizedLineCount;
+  const uncategorizedLineCount = lineCount - categorizedLineCount;
   return spendingCategorySummarySchema.parse({
     state: summaryState(categories.size, uncategorizedLineCount),
     categories: [...categories.values()].sort(
       (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
     ),
-    lineCount: lineIds.length,
+    lineCount,
     categorizedLineCount,
     uncategorizedLineCount,
-    complete: lineIds.length > 0 && uncategorizedLineCount === 0,
-    amountsKnown,
+    complete: lineCount > 0 && uncategorizedLineCount === 0,
+    amountsKnown: amountsKnown && lineCount > 0,
   });
 }
 
@@ -125,23 +130,42 @@ async function purchaseLines(
     );
 }
 
+async function loadPurchaseCategoryInputs(
+  db: Database | DrizzleTransaction,
+  ids: readonly PurchaseId[],
+) {
+  const lines = await purchaseLines(db, ids);
+  const lineIdsByPurchase = new Map<PurchaseId, ExpenseId[]>();
+  for (const { id, purchaseId } of lines) {
+    if (purchaseId === null) continue;
+    const lineIds = lineIdsByPurchase.get(purchaseId);
+    if (lineIds) lineIds.push(id);
+    else lineIdsByPurchase.set(purchaseId, [id]);
+  }
+  const allocations = lines.length
+    ? await loadExpenseSpendingAllocations(
+        db,
+        lines.map(({ id }) => id),
+      )
+    : new Map<ExpenseId, ExpenseSpendingAllocationRow[]>();
+  return { lineIdsByPurchase, allocations };
+}
+
 export async function loadPurchaseSpendingCategorySummaries(
   db: Database | DrizzleTransaction,
   ids: readonly PurchaseId[],
 ): Promise<Map<PurchaseId, SpendingCategorySummary>> {
-  const lines = await purchaseLines(db, ids);
-  const allocations = lines.length
-    ? await loadExpenseSpendingAllocations(
-        db,
-        lines.map((line) => line.id),
-      )
-    : new Map<ExpenseId, ExpenseSpendingAllocationRow[]>();
+  const { lineIdsByPurchase, allocations } = await loadPurchaseCategoryInputs(
+    db,
+    ids,
+  );
   return new Map(
     ids.map((id) => [
       id,
-      summarize(
-        lines.filter((line) => line.purchaseId === id).map((line) => line.id),
-        allocations,
+      summarizeCategoryAllocations(
+        (lineIdsByPurchase.get(id) ?? []).map(
+          (lineId) => allocations.get(lineId) ?? [],
+        ),
         true,
       ),
     ]),
@@ -188,15 +212,19 @@ export async function loadTransactionSpendingCategorySummaries(
         ),
       ),
   ]);
-  const lines = await purchaseLines(db, [
-    ...new Set(links.map((link) => link.purchaseId)),
-  ]);
-  const allocations = lines.length
-    ? await loadExpenseSpendingAllocations(
-        db,
-        lines.map((line) => line.id),
-      )
-    : new Map<ExpenseId, ExpenseSpendingAllocationRow[]>();
+  const { lineIdsByPurchase, allocations } = await loadPurchaseCategoryInputs(
+    db,
+    [...new Set(links.map((link) => link.purchaseId))],
+  );
+  const purchasesByTransaction = new Map<
+    (typeof links)[number]["transactionId"],
+    Set<(typeof links)[number]["purchaseId"]>
+  >();
+  for (const { transactionId, purchaseId } of links) {
+    const purchaseIds = purchasesByTransaction.get(transactionId);
+    if (purchaseIds) purchaseIds.add(purchaseId);
+    else purchasesByTransaction.set(transactionId, new Set([purchaseId]));
+  }
   return new Map(
     transactions.map((transaction) => {
       if (
@@ -206,21 +234,17 @@ export async function loadTransactionSpendingCategorySummaries(
         transaction.kind === "credit_card_payment"
       )
         return [transaction.id, emptySpendingCategorySummary(true)];
-      const purchaseIds = new Set(
-        links
-          .filter((link) => link.transactionId === transaction.id)
-          .map((link) => link.purchaseId),
+      const purchaseIds = purchasesByTransaction.get(transaction.id);
+      const lineIds = [...(purchaseIds ?? [])].flatMap(
+        (id) => lineIdsByPurchase.get(id) ?? [],
       );
-      const lineIds = [
-        ...new Set(
-          lines
-            .filter(
-              (line) => line.purchaseId && purchaseIds.has(line.purchaseId),
-            )
-            .map((line) => line.id),
+      return [
+        transaction.id,
+        summarizeCategoryAllocations(
+          lineIds.map((id) => allocations.get(id) ?? []),
+          false,
         ),
       ];
-      return [transaction.id, summarize(lineIds, allocations, false)];
     }),
   );
 }

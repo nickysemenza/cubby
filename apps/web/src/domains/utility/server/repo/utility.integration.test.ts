@@ -62,6 +62,9 @@ it("reloads a period without duplicates and checks bills against complete readin
     "match",
     "no_readings",
   ]);
+  expect(read.bills[0]!.lines[1]?.check.note).toContain(
+    "Missing readings for 2026-01-02.",
+  );
 
   await recordUtility(
     ctx.db,

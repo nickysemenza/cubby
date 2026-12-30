@@ -51,13 +51,7 @@ describe("MCP tool.action pointers in skills and guides", () => {
     }
     expect(actionsByTool.size).toBeGreaterThan(0);
 
-    const toolNames = [...actionsByTool.keys()].sort(
-      (a, b) => b.length - a.length,
-    );
-    const pattern = new RegExp(
-      `\`(?:cubby_)?(${toolNames.join("|")})\\.([a-z][a-z0-9_]*)\``,
-      "gu",
-    );
+    const pattern = /`(cubby_)?([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)`/gu;
 
     // Guides that discuss entity field slots (`image.url`, `run.progress`) or
     // internal oRPC paths (`search.similar`) rather than MCP tool.action names.
@@ -74,14 +68,18 @@ describe("MCP tool.action pointers in skills and guides", () => {
     expect(files.length).toBeGreaterThan(0);
 
     const invalid: string[] = [];
+    let checked = 0;
     for (const rel of files) {
       const content = readFileSync(path.join(REPO_ROOT, rel), "utf8");
       const lines = content.split("\n");
       for (let i = 0; i < lines.length; i++) {
         for (const match of lines[i]!.matchAll(pattern)) {
-          const tool = match[1]!;
-          const action = match[2]!;
+          const [, namespace, tool, action] = match;
+          if (!tool || !action) continue;
           const allowed = actionsByTool.get(tool);
+          const toolSuffix = tool.endsWith("_read") || tool.endsWith("_write");
+          if (!namespace && !toolSuffix && !allowed) continue;
+          checked++;
           if (!allowed || !allowed.has(action)) {
             invalid.push(`${rel}:${i + 1}: ${tool}.${action}`);
           }
@@ -89,6 +87,7 @@ describe("MCP tool.action pointers in skills and guides", () => {
       }
     }
 
+    expect(checked).toBeGreaterThan(0);
     expect(invalid).toEqual([]);
   });
 });

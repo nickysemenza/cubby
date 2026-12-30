@@ -34,15 +34,13 @@ function fieldInputPolicy(entity: string, field: string) {
   const backings =
     policy && "backedBy" in policy ? (policy.backedBy ?? []) : [];
   const keys = [
-    ...new Set(
-      fieldSuggestionContextKeys(kind, [
-        field,
-        ...(policy?.basis ?? []),
-        ...backings.map((backing) =>
-          "via" in backing ? backing.via : backing.column,
-        ),
-      ]),
-    ),
+    ...fieldSuggestionContextKeys(kind, [
+      field,
+      ...(policy?.basis ?? []),
+      ...backings.map((backing) =>
+        "via" in backing ? backing.via : backing.column,
+      ),
+    ]),
   ].sort();
   return {
     kind,
@@ -60,28 +58,6 @@ export async function fieldInputFingerprint(
   field: string,
   options: { lock?: boolean } = {},
 ) {
-  const fingerprint = await fieldInputFingerprintIfLive(
-    db,
-    entity,
-    recordId,
-    field,
-    options,
-  );
-  if (fingerprint === null)
-    throw new Error(
-      `Suggestion subject is no longer live: ${entity}:${recordId}`,
-    );
-  return fingerprint;
-}
-
-/** Discovery skips deleted subjects; write fences still require a live subject. */
-async function fieldInputFingerprintIfLive(
-  db: RepositoryQueryInput,
-  entity: string,
-  recordId: string,
-  field: string,
-  options: { lock?: boolean } = {},
-) {
   const { kind, table, backings, keys } = fieldInputPolicy(entity, field);
   const [source] = (
     await getDb(db).execute<{ value: unknown }>(sql`
@@ -90,7 +66,10 @@ async function fieldInputFingerprintIfLive(
       LIMIT 1 ${options.lock ? sql`FOR UPDATE` : sql``}
     `)
   ).rows;
-  if (!source) return null;
+  if (!source)
+    throw new Error(
+      `Suggestion subject is no longer live: ${entity}:${recordId}`,
+    );
   const row = z.record(z.string(), z.json()).parse(source.value);
   const basis = Object.fromEntries(keys.map((key) => [key, row[key] ?? null]));
   for (const backing of backings) {

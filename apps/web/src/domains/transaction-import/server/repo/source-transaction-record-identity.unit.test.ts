@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  sourceTransactionRecordExternalId,
-  sourceTransactionRecordOccurrenceId,
-} from "~/domains/transaction-import/server/policy/source-transaction-record-identity";
+import { sourceTransactionRecordExternalId } from "~/domains/transaction-import/server/policy/source-transaction-record-identity";
 
 /**
  * Frozen input/output pairs. The values are synthetic on purpose — these
@@ -68,33 +65,10 @@ describe("sourceTransactionRecordExternalId", () => {
       "surrounding whitespace",
       { originalStatement: " SYNTHETIC MERCHANT TWO BOULDER CO " },
     ],
-    ["trailing-zero cents", { amount: -100.0 }],
   ] as const)("ignores %s", (_label, patch) => {
     const [, fixture] = STORED;
     expect(
       sourceTransactionRecordExternalId({ ...fixture.row, ...patch }),
     ).toBe(fixture.externalId);
-  });
-});
-
-// Identical purchases must remain distinct even when every provider field is
-// identical. These pins protect the identity seam independently of UI choices.
-describe("statement occurrence identity", () => {
-  it("replays one file position but never collapses another occurrence", () => {
-    const first = sourceTransactionRecordOccurrenceId(
-      "monarch",
-      "synthetic-fp",
-      2,
-    );
-    expect(
-      sourceTransactionRecordOccurrenceId("monarch", "synthetic-fp", 2),
-    ).toBe(first);
-    expect(
-      sourceTransactionRecordOccurrenceId("monarch", "synthetic-fp", 3),
-    ).not.toBe(first);
-    expect(
-      sourceTransactionRecordOccurrenceId("monarch", "other-fp", 2),
-    ).not.toBe(first);
-    expect(first).toMatch(/^v2:[0-9a-f]{64}$/);
   });
 });

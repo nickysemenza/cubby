@@ -61,17 +61,12 @@ describe("nutrition-facts-clairic", () => {
         body: buildClairicBody({
           serving_amount: { value: 44 },
           serving_unit: { value: "g" },
-          household_serving: { value: "1 tortilla" },
-          servings_per_container: { value: 6 },
           calories: { value: 120 },
           total_fat_g: { value: 3.5 },
           saturated_fat_g: { value: 0.5 },
-          trans_fat_g: { value: 0 },
           sodium_mg: { value: 210 },
           total_carbs_g: { value: 18 },
           dietary_fiber_g: { value: 11 },
-          total_sugars_g: { value: 0 },
-          added_sugars_g: { value: 0 },
           protein_g: { value: 6 },
           calcium_mg: { value: 30 },
           // High p_null on potassium should be coerced to null by Clairic runner.
@@ -91,9 +86,7 @@ describe("nutrition-facts-clairic", () => {
     });
 
     expect(calledModels).toEqual([EXTRACTION_MODEL]);
-    expect(result.escalated).toBe(false);
-    expect(result.model).toBe(EXTRACTION_MODEL);
-    expect(result.nutritionFacts).toEqual({
+    expect(result).toEqual({
       servingGrams: 44,
       nutrients: {
         kcal: 120,
@@ -153,10 +146,7 @@ describe("nutrition-facts-clairic", () => {
       EXTRACTION_MODEL,
       EXTRACTION_ESCALATION_MODEL,
     ]);
-    expect(result.escalated).toBe(true);
-    expect(result.escalatedFields).toEqual(["serving_amount", "calories"]);
-    expect(result.model).toBe(EXTRACTION_ESCALATION_MODEL);
-    expect(result.nutritionFacts).toEqual({
+    expect(result).toEqual({
       servingGrams: 32,
       nutrients: { kcal: 160, protein: 5, sodium: 0 },
       inferredZeroNutrients: [],
@@ -164,14 +154,18 @@ describe("nutrition-facts-clairic", () => {
     });
   });
 
-  it("returns null when serving unit is volumetric (ml) or serving grams are missing", async () => {
-    const port: ClairicPort = vi.fn(async () => ({
-      body: buildClairicBody({
-        serving_amount: { value: 240, confidence: 0.95 },
-        serving_unit: { value: "ml", confidence: 0.95 },
-        calories: { value: 110, confidence: 0.95 },
-      }),
-    }));
+  it("returns null when serving unit is volumetric (ml)", async () => {
+    const calledModels: string[] = [];
+    const port: ClairicPort = vi.fn(async ({ model }) => {
+      calledModels.push(model);
+      return {
+        body: buildClairicBody({
+          serving_amount: { value: 240, confidence: 0.95 },
+          serving_unit: { value: "ml", confidence: 0.95 },
+          calories: { value: 110, confidence: 0.95 },
+        }),
+      };
+    });
 
     const result = await extractNutritionFactsWithClairic({
       image: SYNTHETIC_IMAGE,
@@ -179,8 +173,8 @@ describe("nutrition-facts-clairic", () => {
       port,
     });
 
-    expect(result.escalated).toBe(false);
-    expect(result.nutritionFacts).toBeNull();
+    expect(calledModels).toEqual([EXTRACTION_MODEL]);
+    expect(result).toBeNull();
   });
 
   it("ignores non-footnote text and nutrients outside the significant-source clause", () => {

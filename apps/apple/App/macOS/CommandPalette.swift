@@ -5,7 +5,7 @@ import CubbyRecordUI
 import SwiftUI
 
 /// ⌘K: one field over Go destinations (the sidebar's rows, in sidebar order and under the
-/// sidebar's names) and Search's own `search.find` results. Arrow keys move, Return opens, and
+/// sidebar's names) and grouped record results. Arrow keys move, Return opens, and
 /// ⌘Return opens a record in its own window. It only navigates; it never writes.
 struct CommandPalette: View {
     @Environment(AppModel.self) private var model
@@ -44,14 +44,18 @@ struct CommandPalette: View {
     }
 
     var body: some View {
+        let goItems = self.goItems
+        let recordItems = self.recordItems
+        let items = goItems + recordItems
+        let selectedItem = items.first { $0.id == selected } ?? items.first
         VStack(spacing: 0) {
             TextField("Go to or search", text: $query)
                 .textFieldStyle(.plain)
                 .font(.title3)
                 .padding(CubbyTokens.Space.md)
                 .focused($fieldFocused)
-                .onKeyPress(.downArrow) { move(1) }
-                .onKeyPress(.upArrow) { move(-1) }
+                .onKeyPress(.downArrow) { move(1, in: items) }
+                .onKeyPress(.upArrow) { move(-1, in: items) }
                 // The field holds focus the whole time, so Escape reaches it before the sheet.
                 .onKeyPress(.escape) {
                     dismiss()
@@ -66,10 +70,12 @@ struct CommandPalette: View {
             ScrollViewReader { proxy in
                 List(selection: $selected) {
                     if !goItems.isEmpty {
-                        Section("Go to") { ForEach(goItems) { row($0) } }
+                        Section("Go to") { ForEach(goItems) { row($0, selectedID: selectedItem?.id) } }
                     }
                     if !recordItems.isEmpty {
-                        Section(query.isEmpty ? "Recent" : "Records") { ForEach(recordItems) { row($0) } }
+                        Section(trimmedQuery.isEmpty ? "Recent" : "Records") {
+                            ForEach(recordItems) { row($0, selectedID: selectedItem?.id) }
+                        }
                     }
                     if case .failed(let message) = search?.phase {
                         Text(message).foregroundStyle(.secondary)
@@ -105,12 +111,10 @@ struct CommandPalette: View {
         }
     }
 
-    private func row(_ item: Item) -> some View {
+    private func row(_ item: Item, selectedID: Item.ID?) -> some View {
         Group {
             switch item {
-            case .go(let label, _, let symbol, _):
-                Label(label, icon: symbol)
-            case .health(let label, _, let symbol):
+            case .go(let label, _, let symbol, _), .health(let label, _, let symbol):
                 Label(label, icon: symbol)
             case .web(let destination):
                 HStack {
@@ -133,17 +137,13 @@ struct CommandPalette: View {
         // invisible); the row Return opens is marked here instead.
         .listRowBackground(
             RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
-                .fill(item.id == selectedItem?.id ? CubbyTokens.interaction.opacity(0.18) : .clear)
+                .fill(item.id == selectedID ? CubbyTokens.interaction.opacity(0.18) : .clear)
                 .padding(.horizontal, CubbyTokens.Space.xs)
         )
-        .accessibilityAddTraits(item.id == selectedItem?.id ? .isSelected : [])
+        .accessibilityAddTraits(item.id == selectedID ? .isSelected : [])
     }
 
-    private var items: [Item] { goItems + recordItems }
-
-    private var selectedItem: Item? {
-        items.first { $0.id == selected } ?? items.first
-    }
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// The five shared roots, the links the sidebar nests under them, native device tools,
     /// then the rest of the shared manifest catalogue (with alias search) and Design System.
@@ -206,7 +206,7 @@ struct CommandPalette: View {
 
         all.append(.designSystem)
 
-        let needle = query.trimmingCharacters(in: .whitespaces)
+        let needle = trimmedQuery
         guard !needle.isEmpty else { return all }
         return all.filter {
             switch $0 {
@@ -226,13 +226,13 @@ struct CommandPalette: View {
     private var recordItems: [Item] {
         guard let search else { return [] }
         switch search.phase {
-        case .results(let groups) where !query.isEmpty:
+        case .results(let groups) where !trimmedQuery.isEmpty:
             return groups.flatMap { group in
                 group.hits.map {
                     .hit(RecordSelection(key: group.key, id: $0.id), $0)
                 }
             }
-        case .idle where query.isEmpty:
+        case .idle where trimmedQuery.isEmpty:
             return search.recents.prefix(8).map {
                 .recent(RecordSelection(key: $0.key, id: $0.row.id), $0.row)
             }
@@ -241,10 +241,10 @@ struct CommandPalette: View {
         }
     }
 
-    private func move(_ offset: Int) -> KeyPress.Result {
+    private func move(_ offset: Int, in items: [Item]) -> KeyPress.Result {
         let ids = items.map(\.id)
         guard !ids.isEmpty else { return .ignored }
-        let current = selected.flatMap(ids.firstIndex(of:)) ?? -offset
+        let current = selected.flatMap(ids.firstIndex(of:)) ?? 0
         selected = ids[min(max(current + offset, 0), ids.count - 1)]
         return .handled
     }
@@ -263,7 +263,7 @@ struct CommandPalette: View {
             model.navigator.openDesignSystem()
         case .hit(let record, _), .recent(let record, _):
             if inNewWindow {
-                openWindow(id: RecordWindowScene.id, value: record)
+                openWindow(id: RecordSelection.windowID, value: record)
             } else {
                 model.navigator.open(.entity(record.key, id: record.id))
             }

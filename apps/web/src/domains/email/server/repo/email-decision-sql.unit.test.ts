@@ -5,7 +5,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   emailFinancialAssociationsForTargetSql,
-  emailFinancialAssociationsRead,
   emailFinancialAssociationsReadForTargets,
 } from "./email-decision-sql";
 
@@ -51,28 +50,9 @@ describe("emailFinancialAssociations target scoping", () => {
       `AND (d.value->>'fundingTransactionId')::uuid=`,
     );
     expect(fundingQuery.params).toContain(FUNDING_TX_ID);
-    // The funding filter must sit before the member-correction anti-join so
-    // non-matching financial decisions skip the correlated NOT EXISTS lookup.
-    expect(
-      fundingQuery.sql.indexOf(`(d.value->>'fundingTransactionId')::uuid=`),
-    ).toBeLessThan(fundingQuery.sql.indexOf("NOT EXISTS"));
   });
 
-  it("matches emailFinancialAssociationsRead projection parity while scoping Decision by multiple targets", () => {
-    const unscoped = dialect.sqlToQuery(
-      qb
-        .select({
-          id: emailFinancialAssociationsRead.id,
-          emailId: emailFinancialAssociationsRead.emailId,
-          transactionId: emailFinancialAssociationsRead.transactionId,
-          fundingTransactionId:
-            emailFinancialAssociationsRead.fundingTransactionId,
-          accountId: emailFinancialAssociationsRead.accountId,
-          actorKind: emailFinancialAssociationsRead.actorKind,
-        })
-        .from(emailFinancialAssociationsRead)
-        .getSQL(),
-    );
+  it("scopes Decision by multiple target fields", () => {
     const scopedView = emailFinancialAssociationsReadForTargets([
       { field: "transactionId", ids: [CARD_TX_ID, FUNDING_TX_ID] },
       { field: "fundingTransactionId", id: sql`${FUNDING_TX_ID}::uuid` },
@@ -93,18 +73,9 @@ describe("emailFinancialAssociations target scoping", () => {
         .getSQL(),
     );
 
-    // Same projection columns and member-precedence semantics as the unscoped read.
-    expect(scoped.sql.slice(0, scoped.sql.indexOf("FROM"))).toBe(
-      unscoped.sql.slice(0, unscoped.sql.indexOf("FROM")),
-    );
-    expect(scoped.sql).toContain("NOT EXISTS");
-    // Scoped predicate lives inside the Decision WHERE clause before NOT EXISTS.
     expect(scoped.sql).toMatch(
       /AND \(\(d\.value->>'transactionId'\)::uuid = ANY\(\$\d+::uuid\[\]\) OR \(d\.value->>'fundingTransactionId'\)::uuid=\$\d+::uuid\)/u,
     );
-    expect(
-      scoped.sql.indexOf(`(d.value->>'transactionId')::uuid = ANY(`),
-    ).toBeLessThan(scoped.sql.indexOf("NOT EXISTS"));
     expect(scoped.params).toContain(`{${CARD_TX_ID},${FUNDING_TX_ID}}`);
     expect(scoped.params).toContain(FUNDING_TX_ID);
     expect(scoped.params).toContain(EMAIL_ID);

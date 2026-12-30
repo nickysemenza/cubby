@@ -1,8 +1,10 @@
 import { productCategoryShortcode } from "@cubby/schemas/identifiers";
 
 import { defineCategoryListOverride } from "~/domains/finance/ui/category-list-override";
-import { ProductCategoryConnections } from "~/domains/product-category/ui/mapping-workspace";
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import {
+  MappingSourceText,
+  ProductCategoryConnections,
+} from "~/domains/product-category/ui/mapping-workspace";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import type { EntityPreviewRendererProps } from "~/entity/hooks/use-entity-preview";
 import { SidePanel } from "~/ui/surfaces/side-panel";
@@ -28,20 +30,14 @@ function ProductCategoryInspector({
 }
 
 function MappingSource({ row }: { row: CategoryRow }) {
-  const mapping = row.spendingCategoryMapping;
-  if (mapping?.state === "direct") return <>Direct</>;
-  if (mapping?.source)
-    return (
-      <span>
-        {mapping.state === "blocked" ? "Blocked at" : "Inherited from"}{" "}
-        <EntityRefLink
-          entity="productCategory"
-          id={mapping.source.id}
-          name={mapping.source.name}
-        />
-      </span>
-    );
-  return <>{mapping?.state === "blocked" ? "Blocked" : "Missing"}</>;
+  return (
+    <span>
+      <MappingSourceText
+        mapping={row.spendingCategoryMapping}
+        emptyLabel="Missing"
+      />
+    </span>
+  );
 }
 
 const PREVIEW = {

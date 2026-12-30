@@ -125,13 +125,20 @@ export function toolTimelineConflict(
   if (overlaps) return null;
 
   if (start !== null) {
-    const prior = intervals
-      .filter((interval) => interval.end < start)
-      .sort((left, right) => right.end.localeCompare(left.end))[0];
-    if (prior) {
+    let latestPriorEnd: string | null = null;
+    for (const interval of intervals) {
+      if (
+        interval.end < start &&
+        (latestPriorEnd === null ||
+          interval.end.localeCompare(latestPriorEnd) > 0)
+      ) {
+        latestPriorEnd = interval.end;
+      }
+    }
+    if (latestPriorEnd !== null) {
       return {
         kind: "disposed_before_start",
-        date: prior.end,
+        date: latestPriorEnd,
         boundary: start,
       };
     }

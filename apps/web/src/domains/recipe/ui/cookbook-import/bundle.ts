@@ -14,7 +14,6 @@ const safePath = (path: string) =>
   !path.includes("\0") &&
   !path.split("/").some((part) => part === "." || part === ".." || part === "");
 type ZipEntry = {
-  path: string;
   method: number;
   flags: number;
   crc: number;
@@ -32,7 +31,7 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
 const crc32 = (bytes: Uint8Array) => {
   let value = 0xffffffff;
   for (const byte of bytes)
-    value = (crcTable[(value ^ byte) & 255] ?? 0) ^ (value >>> 8);
+    value = crcTable[(value ^ byte) & 255]! ^ (value >>> 8);
   return (value ^ 0xffffffff) >>> 0;
 };
 
@@ -65,7 +64,6 @@ function readDirectory(
       throw new Error(`Unsafe ZIP path: ${path}`);
     if (entries.has(path)) throw new Error(`Duplicate ZIP path: ${path}`);
     const entry = {
-      path,
       flags: view.getUint16(position + 8, true),
       method: view.getUint16(position + 10, true),
       crc: view.getUint32(position + 16, true),
@@ -227,17 +225,22 @@ export async function openCookbookBundle(file: Blob, signal?: AbortSignal) {
     ...extraction,
     manifest: parsedManifest,
   });
+  const imagesBySource = new Map<
+    string,
+    (typeof metadata.manifest.images)[number]
+  >();
   for (const image of metadata.manifest.images) {
     const entry = entries.get(image.path);
     if (!entry || entry.size !== image.bytes)
       throw new Error(`Bundle image size differs from manifest: ${image.path}`);
+    if (!imagesBySource.has(image.source_path)) {
+      imagesBySource.set(image.source_path, image);
+    }
   }
   return {
     metadata,
     async readImage(sourcePath: string) {
-      const image = metadata.manifest.images.find(
-        (candidate) => candidate.source_path === sourcePath,
-      );
+      const image = imagesBySource.get(sourcePath);
       if (!image) throw new Error(`Bundle image is missing: ${sourcePath}`);
       const bytes = await readEntry(image.path, MAX_IMAGE_UPLOAD_BYTES);
       if ((await sha256Hex(bytes)) !== image.sha256)

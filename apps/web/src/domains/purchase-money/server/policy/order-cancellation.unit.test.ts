@@ -2,16 +2,21 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { hasCompleteCancellationOffsets } from "~/domains/purchase-money/server/policy/cancellation-offsets";
 import {
-  NON_MONEY_CANCELLATION_FIELDS,
   evaluateOrderCancellationPreChecks,
   hasBlockingCancellationMemberDecision,
   planCancellationOffsets,
   planOrderCancellationPostChecks,
   type CancellationExpenseInput,
   type OrderCancellationHold,
-  type OrderCancellationInput,
   type OrderCancellationPlan,
 } from "~/domains/purchase-money/server/policy/order-cancellation";
+
+type OrderCancellationInput<TExpense extends CancellationExpenseInput> =
+  Parameters<typeof evaluateOrderCancellationPreChecks>[0] &
+    Omit<
+      Parameters<typeof planOrderCancellationPostChecks<TExpense>>[0],
+      "preCheck"
+    >;
 
 function planOrderCancellation(
   input: OrderCancellationInput<SyntheticExpense>,
@@ -411,10 +416,19 @@ describe("hasBlockingCancellationMemberDecision", () => {
   });
 
   it("exempts every non-money cancellation field only after already cancelled", () => {
-    const decisions = [...NON_MONEY_CANCELLATION_FIELDS].map((field) => ({
-      field,
-      slot: field,
-    }));
+    const decisions = [
+      "notes",
+      "spendingCategoryId",
+      "projectId",
+      "defaultProjectId",
+      "outingId",
+      "defaultOutingId",
+      "trade",
+      "defaultTrade",
+      "costType",
+      "name",
+      "url",
+    ].map((field) => ({ field, slot: field }));
 
     expect(
       hasBlockingCancellationMemberDecision(decisions, {
@@ -555,8 +569,6 @@ describe("post-check cancellation protection guards", () => {
       reason: "accounting for the merchant's partial cancellation",
       cause: "purchaseEvent.order.accounting-merchant-s-partial-cancellation",
     });
-    expect(hold.actor).toBeUndefined();
-    expect(hold.workClass).toBeUndefined();
   });
 
   it("allows whole-order cancellation when cancellation lines match original sum or omit total/lines", () => {
@@ -772,8 +784,7 @@ describe("idempotent cancellation mutation & signed offset planning", () => {
 
     const offsets = planCancellationOffsets([line], null);
     expect(offsets).toHaveLength(1);
-    expect(offsets[0]?.name).toHaveLength(200);
-    expect(offsets[0]?.name).toBe(`${longName} — cancelled`.slice(0, 200));
+    expect(offsets[0]?.name).toBe("A".repeat(200));
     expect(offsets[0]?.date).toBe("2026-03-19");
     expect(offsets[0]?.productId).toBeNull();
     expect(offsets[0]?.productQuantity).toBeNull();

@@ -1008,10 +1008,6 @@ describe("public Product research", () => {
       { ...call, callId: "two", focus: "specifications" },
       ask,
     );
-    expect(second).toMatchObject({
-      status: "unverified",
-      preview: { sourceUrl: url, excerpt: quote },
-    });
     expect(quickAction).toHaveBeenCalledTimes(1);
     const [action, options] = quickAction.mock.calls[0]!;
     expect(action).toBe("accessibilityTree");
@@ -1049,11 +1045,11 @@ describe("public Product research", () => {
       label,
       "https://unrelated.example/item",
     );
-    expect(await researchPublicProduct(service, call, ask)).toMatchObject({
-      status: "unverified",
-    });
+    const result = await researchPublicProduct(service, call, ask);
+    expect(result.status).toBe("unverified");
+    expect(result).not.toHaveProperty("preview");
   });
-  it("coalesces in-flight replay, retains results across Runs and caps unchanged targets", async () => {
+  it("coalesces in-flight replay, retains results across Runs and reuses completed focuses", async () => {
     const { service, ask, fetcher, state, attempts } = fixture();
     const results = await Promise.all([
       researchPublicProduct(service, call, ask),

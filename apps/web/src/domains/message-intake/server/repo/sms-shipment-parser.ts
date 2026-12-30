@@ -2,11 +2,11 @@ import type {
   ShipmentObservationInput,
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
-import type { z } from "zod";
+import { z } from "zod";
 
 import {
+  CARRIER_HOSTS,
   carrierFamilyName,
-  carrierFromHost,
   carrierFromNumberInContext,
   normalizeTrackingNumber,
   prefixedTrackingInText,
@@ -44,10 +44,16 @@ export type SmsShipmentParse = {
 const URL_PATTERN =
   /(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}\/[^\s<>"')\]]*/giu;
 
-function linksIn(text: string): string[] {
-  return [...text.matchAll(URL_PATTERN)].map(([match]) =>
-    /^https?:\/\//iu.test(match) ? match : `https://${match}`,
-  );
+function* carrierLinksIn(text: string) {
+  for (const [href] of text.matchAll(URL_PATTERN)) {
+    const url = URL.parse(
+      /^https?:\/\//iu.test(href) ? href : `https://${href}`,
+    );
+    if (!url) continue;
+    const host = url.hostname.toLowerCase();
+    const match = CARRIER_HOSTS.find(({ pattern }) => pattern.test(host));
+    if (match) yield { url, carrier: match.carrier };
+  }
 }
 
 type Found = { number: string; carrier: string };
@@ -60,16 +66,7 @@ type Found = { number: string; carrier: string };
  */
 export function trackingNumbersInText(text: string): Found[] {
   const found: Found[] = [];
-  for (const href of linksIn(text)) {
-    const carrier = carrierFromHost(href);
-    if (!carrier) continue;
-    let url: URL;
-    try {
-      url = new URL(href);
-    } catch {
-      // SILENT: an unparseable link names no package.
-      continue;
-    }
+  for (const { carrier, url } of carrierLinksIn(text)) {
     const parts = [
       ...url.pathname.split("/"),
       ...[...url.searchParams.values()].flatMap((value) => value.split(",")),
@@ -108,10 +105,7 @@ function namedCarrier(text: string): string | null {
     const family = carrierFamilyName(word);
     if (family) return family;
   }
-  for (const href of linksIn(text)) {
-    const host = carrierFromHost(href);
-    if (host) return host;
-  }
+  for (const { carrier } of carrierLinksIn(text)) return carrier;
   return null;
 }
 
@@ -185,6 +179,7 @@ const MONTHS: Record<string, number> = {
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
 const pad = (value: number) => String(value).padStart(2, "0");
+const calendarDay = z.iso.date();
 
 function weekdayOf(day: string): number {
   const [year, month, date] = day.split("-").map(Number);
@@ -197,8 +192,7 @@ function nearestYear(base: string, month: number, day: number): string | null {
   const baseYear = Number(base.slice(0, 4));
   for (const year of [baseYear, baseYear + 1, baseYear - 1]) {
     const candidate = `${year}-${pad(month)}-${pad(day)}`;
-    const shifted = shiftPlainDate(candidate, 0);
-    if (shifted !== candidate) continue;
+    if (!calendarDay.safeParse(candidate).success) continue;
     const days =
       (Date.parse(`${candidate}T00:00:00Z`) - Date.parse(`${base}T00:00:00Z`)) /
       86_400_000;
@@ -220,12 +214,7 @@ export function statedDay(text: string, base: string): string | null {
           ? 2000 + Number(numeric[3])
           : Number(numeric[3]);
       const candidate = `${year}-${pad(month)}-${pad(day)}`;
-      if (
-        month >= 1 &&
-        month <= 12 &&
-        shiftPlainDate(candidate, 0) === candidate
-      )
-        return candidate;
+      if (calendarDay.safeParse(candidate).success) return candidate;
     } else {
       const resolved = nearestYear(base, month, day);
       if (resolved) return resolved;
@@ -240,7 +229,7 @@ export function statedDay(text: string, base: string): string | null {
     const day = Number(named[2]);
     if (named[3]) {
       const candidate = `${named[3]}-${pad(month)}-${pad(day)}`;
-      if (shiftPlainDate(candidate, 0) === candidate) return candidate;
+      if (calendarDay.safeParse(candidate).success) return candidate;
     } else {
       const resolved = nearestYear(base, month, day);
       if (resolved) return resolved;
@@ -255,10 +244,8 @@ export function statedDay(text: string, base: string): string | null {
     );
   if (weekday) {
     const target = WEEKDAYS.indexOf(weekday[1]!.slice(0, 3));
-    if (target >= 0) {
-      const offset = (target - weekdayOf(base) + 7) % 7;
-      return shiftPlainDate(base, offset);
-    }
+    const offset = (target - weekdayOf(base) + 7) % 7;
+    return shiftPlainDate(base, offset);
   }
   return null;
 }
@@ -358,19 +345,22 @@ export function parseSmsShipment(input: {
     timeBasis: "notification_received",
     rawStatus,
   });
-
-  if (status.estimate) {
-    // A window with no day ("Almost There… between 10:45 AM and 1:45 PM") is today's.
-    const etaDay = day ?? (clock ? notificationDay : null);
-    if (!etaDay) return null;
-    const time = at(etaDay, clock);
-    observations.push({
+  const estimateAt = (day: string): SmsShipmentObservation => {
+    const time = at(day, clock);
+    return {
       sourceEventKey: `sms:estimate:${time.value}`,
       kind: "delivered",
       time,
       timeBasis: "estimate",
       rawStatus,
-    });
+    };
+  };
+
+  if (status.estimate) {
+    // A window with no day ("Almost There… between 10:45 AM and 1:45 PM") is today's.
+    const etaDay = day ?? (clock ? notificationDay : null);
+    if (!etaDay) return null;
+    observations.push(estimateAt(etaDay));
   } else if (
     status.kind === "out_for_delivery" ||
     status.kind === "delayed" ||
@@ -380,27 +370,13 @@ export function parseSmsShipment(input: {
   ) {
     // The status is as of the notification; a printed day or time is the new ETA.
     observations.push(notified(status.kind));
-    if ((day && day !== notificationDay) || clock) {
-      const time = at(day ?? notificationDay, clock);
-      observations.push({
-        sourceEventKey: `sms:estimate:${time.value}`,
-        kind: "delivered",
-        time,
-        timeBasis: "estimate",
-        rawStatus,
-      });
-    }
-  } else if (day && day <= notificationDay) {
-    const time = at(day, clock);
-    observations.push({
-      sourceEventKey: `sms:${status.kind}:${time.value}`,
-      kind: status.kind,
-      time,
-      timeBasis: "stated_event",
-      rawStatus,
-    });
-  } else if (clock) {
-    const time = at(notificationDay, clock);
+    if ((day && day !== notificationDay) || clock)
+      observations.push(estimateAt(day ?? notificationDay));
+  } else if ((day && day <= notificationDay) || clock) {
+    const time = at(
+      day && day <= notificationDay ? day : notificationDay,
+      clock,
+    );
     observations.push({
       sourceEventKey: `sms:${status.kind}:${time.value}`,
       kind: status.kind,

@@ -4,7 +4,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   decideStatementKind as decideStatementKindMinor,
-  isLoanPayment,
   kindAgreed,
   ownAccountNamed,
   statementTransactionKind as statementTransactionKindMinor,
@@ -35,26 +34,6 @@ describe("statementTransactionKind", () => {
         rawDescription: "INTEREST PAYMENT",
       }),
     ).toEqual({ kind: "interest", kindSource: "rule" });
-  });
-  it("recognizes the loan payment entry without treating escrow tax as a payment", () => {
-    expect(
-      isLoanPayment(
-        { kind: "loan" },
-        { rawDescription: "PAYMENT", merchant: null },
-      ),
-    ).toBe(true);
-    expect(
-      isLoanPayment(
-        { kind: "loan" },
-        { rawDescription: "COUNTY TAX PMT", merchant: null },
-      ),
-    ).toBe(false);
-    expect(
-      isLoanPayment(
-        { kind: "other" },
-        { rawDescription: "PAYMENT", merchant: null },
-      ),
-    ).toBe(false);
   });
   it.each([
     ["Paychecks", -2500, "income", "rule"],

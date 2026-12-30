@@ -14,21 +14,6 @@ import { search as purchase } from "~/entity/generated/entity-search.purchase.ge
 import { search as recipe } from "~/entity/generated/entity-search.recipe.gen";
 import { search as task } from "~/entity/generated/entity-search.task.gen";
 
-const entitySearch = {
-  expense,
-  financialAccount,
-  financialTransaction,
-  image,
-  inventory,
-  location,
-  meal,
-  product,
-  project,
-  purchase,
-  recipe,
-  task,
-} as const;
-
 const allEntitySearchModules = import.meta.glob<{
   search: {
     schema: { shape: Record<string, unknown> };
@@ -39,7 +24,7 @@ const allEntitySearchModules = import.meta.glob<{
 describe("detail filter link route contracts", () => {
   it("keeps Product, Location, and exact Inventory facets across navigation", () => {
     expect(
-      entitySearch.product.schema.parse({
+      product.schema.parse({
         brandId: "VEN-ABCDE",
         model: "2853-20",
         category: "CAT-2224",
@@ -57,7 +42,7 @@ describe("detail filter link route contracts", () => {
     });
 
     expect(
-      entitySearch.location.schema.parse({
+      location.schema.parse({
         type: "shelf",
         product: "PRD-4K7M",
         parent: "LOC-2ABC",
@@ -69,7 +54,7 @@ describe("detail filter link route contracts", () => {
     });
 
     expect(
-      entitySearch.inventory.schema.parse({
+      inventory.schema.parse({
         productId: "prd-4k7m",
         locationId: " loc-2abc ",
       }),
@@ -81,7 +66,7 @@ describe("detail filter link route contracts", () => {
 
   it("keeps project and task cohort links on filter-aware renderers", () => {
     expect(
-      entitySearch.project.schema.parse({
+      project.schema.parse({
         statuses: "planning,in_progress",
         kinds: "garden,renovation",
         locations: "Home,Workshop",
@@ -95,7 +80,7 @@ describe("detail filter link route contracts", () => {
     });
 
     expect(
-      entitySearch.task.schema.parse({
+      task.schema.parse({
         status: "in_progress",
         trade: "electrical",
         project: "PRJ-4K7M",
@@ -113,7 +98,7 @@ describe("detail filter link route contracts", () => {
 
   it("keeps every linked Expense and Purchase facet", () => {
     expect(
-      entitySearch.expense.schema.parse({
+      expense.schema.parse({
         lineKind: "principal",
         costType: "materials",
         trade: "plumbing",
@@ -136,20 +121,20 @@ describe("detail filter link route contracts", () => {
       create: true,
     });
 
-    expect(
-      entitySearch.purchase.schema.parse({ vendor: "VEN-4K7M" }),
-    ).toMatchObject({ vendor: "VEN-4K7M" });
+    expect(purchase.schema.parse({ vendor: "VEN-4K7M" })).toMatchObject({
+      vendor: "VEN-4K7M",
+    });
   });
 
   it("keeps Finance, Meal, Recipe, and Image facets", () => {
     expect(
-      entitySearch.financialAccount.schema.parse({
+      financialAccount.schema.parse({
         identity: "credit_card",
       }),
     ).toMatchObject({ identity: "credit_card" });
 
     expect(
-      entitySearch.financialTransaction.schema.parse({
+      financialTransaction.schema.parse({
         merchant: "Hardware Store",
         kind: "purchase",
         status: "posted",
@@ -165,7 +150,7 @@ describe("detail filter link route contracts", () => {
     });
 
     expect(
-      entitySearch.meal.schema.parse({
+      meal.schema.parse({
         view: "table",
         mealType: "dinner",
         mealKind: "cooked",
@@ -177,7 +162,7 @@ describe("detail filter link route contracts", () => {
     });
 
     expect(
-      entitySearch.recipe.schema.parse({
+      recipe.schema.parse({
         tags: "weeknight",
         sourceType: "Book",
         source: "CKB-4K7M",
@@ -188,24 +173,52 @@ describe("detail filter link route contracts", () => {
       source: "CKB-4K7M",
     });
 
-    expect(
-      entitySearch.image.schema.parse({ status: "UPLOADED" }),
-    ).toMatchObject({ status: "UPLOADED" });
+    expect(image.schema.parse({ status: "UPLOADED" })).toMatchObject({
+      status: "UPLOADED",
+    });
   });
 
   it("exposes each entity's literal filter keys to typed links", () => {
-    const product = entitySearch.product.schema.parse({ brandId: "VEN-ABCDE" });
-    const location = entitySearch.location.schema.parse({ type: "shelf" });
-    const task = entitySearch.task.schema.parse({ status: "in_progress" });
+    const parsedProduct = product.schema.parse({ brandId: "VEN-ABCDE" });
+    const parsedLocation = location.schema.parse({ type: "shelf" });
+    const parsedTask = task.schema.parse({ status: "in_progress" });
 
-    // Property access is the assertion here: the keys survive in the *type* —
-    // where `Route.useSearch()` and `<Link search>` read them — because the
-    // generated schema spells every key as a literal.
-    expect(product.brandId).toBe("VEN-ABCDE");
-    expect(product.model).toBeUndefined();
-    expect(product.tags).toBeUndefined();
-    expect(location.type).toBe("shelf");
-    expect(task.status).toBe("in_progress");
+    // Compile-time proof that each generated search output spells literal keys
+    // without widening to a string index signature.
+    type Assert<T extends true> = T;
+    type IsLiteralKey<T, K extends PropertyKey> = string extends keyof T
+      ? false
+      : K extends keyof T
+        ? true
+        : false;
+    const _literalChecks: [
+      Assert<IsLiteralKey<typeof parsedProduct, "brandId">>,
+      Assert<IsLiteralKey<typeof parsedProduct, "model">>,
+      Assert<IsLiteralKey<typeof parsedProduct, "tags">>,
+      Assert<IsLiteralKey<typeof parsedLocation, "type">>,
+      Assert<IsLiteralKey<typeof parsedTask, "status">>,
+    ] = [true, true, true, true, true];
+    const _rejectUnknown = (
+      p: typeof parsedProduct,
+      l: typeof parsedLocation,
+      t: typeof parsedTask,
+    ) => [
+      // @ts-expect-error unknown filter keys must not typecheck on product search
+      p.unknownFilterKey,
+      // @ts-expect-error unknown filter keys must not typecheck on location search
+      l.unknownFilterKey,
+      // @ts-expect-error unknown filter keys must not typecheck on task search
+      t.unknownFilterKey,
+    ];
+    expect(_literalChecks).toEqual([true, true, true, true, true]);
+    expect(_rejectUnknown(parsedProduct, parsedLocation, parsedTask)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+
+    expect(parsedProduct.model).toBeUndefined();
+    expect(parsedProduct.tags).toBeUndefined();
   });
 
   it("names every schema key in defaults so stripSearchParams sees them all", () => {
@@ -221,83 +234,47 @@ describe("detail filter link route contracts", () => {
 
   it("keeps malformed filters safe without widening exact entity scopes", () => {
     const malformedKnownValues = [
-      [entitySearch.task.schema, { status: "almost_done" }, undefined],
+      [task.schema, { status: "almost_done" }, undefined],
       [
-        entitySearch.product.schema,
+        product.schema,
         { category: "not_a_category" },
         UNRESOLVABLE_ENTITY_FILTER,
       ],
       [
-        entitySearch.product.schema,
+        product.schema,
         { ingredient: "ingredient name" },
         UNRESOLVABLE_ENTITY_FILTER,
       ],
-      [entitySearch.location.schema, { type: "planet" }, undefined],
+      [location.schema, { type: "planet" }, undefined],
+      [location.schema, { parent: "Kitchen" }, UNRESOLVABLE_ENTITY_FILTER],
+      [project.schema, { statuses: "planning,almost_done" }, undefined],
+      [project.schema, { parent: "Project name" }, UNRESOLVABLE_ENTITY_FILTER],
+      [task.schema, { trade: "magic" }, undefined],
+      [task.schema, { project: "Project name" }, UNRESOLVABLE_ENTITY_FILTER],
+      [expense.schema, { lineKind: "subtotal" }, undefined],
+      [expense.schema, { costType: "unknown" }, undefined],
+      [expense.schema, { lineBasis: "guess" }, undefined],
+      [purchase.schema, { vendor: "Vendor name" }, UNRESOLVABLE_ENTITY_FILTER],
+      [financialAccount.schema, { identity: "mortgage" }, undefined],
+      [financialTransaction.schema, { kind: "withdrawal" }, undefined],
+      [financialTransaction.schema, { status: "settled" }, undefined],
       [
-        entitySearch.location.schema,
-        { parent: "Kitchen" },
-        UNRESOLVABLE_ENTITY_FILTER,
-      ],
-      [
-        entitySearch.project.schema,
-        { statuses: "planning,almost_done" },
-        undefined,
-      ],
-      [
-        entitySearch.project.schema,
-        { parent: "Project name" },
-        UNRESOLVABLE_ENTITY_FILTER,
-      ],
-      [entitySearch.task.schema, { trade: "magic" }, undefined],
-      [
-        entitySearch.task.schema,
-        { project: "Project name" },
-        UNRESOLVABLE_ENTITY_FILTER,
-      ],
-      [entitySearch.expense.schema, { lineKind: "subtotal" }, undefined],
-      [entitySearch.expense.schema, { costType: "unknown" }, undefined],
-      [entitySearch.expense.schema, { lineBasis: "guess" }, undefined],
-      [
-        entitySearch.purchase.schema,
-        { vendor: "Vendor name" },
-        UNRESOLVABLE_ENTITY_FILTER,
-      ],
-      [
-        entitySearch.financialAccount.schema,
-        { identity: "mortgage" },
-        undefined,
-      ],
-      [
-        entitySearch.financialTransaction.schema,
-        { kind: "withdrawal" },
-        undefined,
-      ],
-      [
-        entitySearch.financialTransaction.schema,
-        { status: "settled" },
-        undefined,
-      ],
-      [
-        entitySearch.financialTransaction.schema,
+        financialTransaction.schema,
         { accountId: "Visa" },
         UNRESOLVABLE_ENTITY_FILTER,
       ],
-      [entitySearch.meal.schema, { mealType: "supper" }, undefined],
-      [entitySearch.meal.schema, { mealKind: "delivery" }, undefined],
-      [entitySearch.recipe.schema, { sourceType: "Magazine" }, undefined],
+      [meal.schema, { mealType: "supper" }, undefined],
+      [meal.schema, { mealKind: "delivery" }, undefined],
+      [recipe.schema, { sourceType: "Magazine" }, undefined],
+      [recipe.schema, { source: "Joy of Cooking" }, UNRESOLVABLE_ENTITY_FILTER],
+      [image.schema, { status: "PROCESSING" }, undefined],
       [
-        entitySearch.recipe.schema,
-        { source: "Joy of Cooking" },
-        UNRESOLVABLE_ENTITY_FILTER,
-      ],
-      [entitySearch.image.schema, { status: "PROCESSING" }, undefined],
-      [
-        entitySearch.inventory.schema,
+        inventory.schema,
         { productId: "Milwaukee drill" },
         UNRESOLVABLE_ENTITY_FILTER,
       ],
       [
-        entitySearch.inventory.schema,
+        inventory.schema,
         { locationId: "LOC-0OIL" },
         UNRESOLVABLE_ENTITY_FILTER,
       ],

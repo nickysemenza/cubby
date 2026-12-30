@@ -92,12 +92,20 @@ describe("meal contributions", () => {
     fireEvent.click(trigger);
     expect(trigger).toHaveFocus();
     expect(trigger).toHaveAttribute("aria-expanded", "true");
-    const lists = screen.getAllByRole("list");
-    expect(within(lists[0]!).getByText(/^Oats/)).toBeVisible();
-    expect(within(lists[0]!).getByText("220 kilocalories")).toBeInTheDocument();
-    expect(within(lists[1]!).getByText(/^Milk/)).toBeVisible();
-    expect(within(lists[1]!).getByText(/40 kcal spread/)).toBeVisible();
-    expect(within(lists[2]!).getByText(/^Unknown addition/)).toBeVisible();
+    const listFor = (heading: string) =>
+      within(
+        screen.getByRole("heading", { name: heading }).parentElement!,
+      ).getByRole("list");
+    const largest = listFor("Largest contributions by lower value");
+    const widest = listFor("Widest individual ranges");
+    const gaps = listFor("Gaps and estimates");
+    expect(within(largest).getByText(/^Oats/)).toBeVisible();
+    expect(within(largest).getByText("220 kilocalories")).toBeInTheDocument();
+    expect(within(largest).queryByText(/Unknown addition/)).toBeNull();
+    expect(within(widest).getByText(/^Milk/)).toBeVisible();
+    expect(within(widest).getByText(/40 kcal spread/)).toBeVisible();
+    expect(within(widest).queryByText(/Unknown addition/)).toBeNull();
+    expect(within(gaps).getByText(/^Unknown addition/)).toBeVisible();
     expect(screen.queryByText("Input 1")).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: "Inputs and calculation" }),

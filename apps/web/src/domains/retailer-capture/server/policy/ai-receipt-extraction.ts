@@ -157,8 +157,7 @@ export const isCleanPaymentMethod = (method: string): boolean => {
  * status fields (`orderNumber`, `confirmationNumber`, `orderStatus`) so an
  * untyped `Invoice.referencesOrder` carrying `OrderCancelled` is never missed.
  */
-const jsonLdOrders = (documents: readonly unknown[]): JsonObject[] => {
-  const nodes = jsonLdNodes(documents);
+const ordersFromJsonLdNodes = (nodes: readonly JsonObject[]): JsonObject[] => {
   const out = new Set<JsonObject>();
   for (const node of nodes) {
     if (
@@ -174,6 +173,9 @@ const jsonLdOrders = (documents: readonly unknown[]): JsonObject[] => {
   }
   return [...out];
 };
+
+const jsonLdOrders = (documents: readonly unknown[]): JsonObject[] =>
+  ordersFromJsonLdNodes(jsonLdNodes(documents));
 
 /** The strings a JSON-LD value spells: plain, in arrays, or across `@value`/`value`/`@id`/`name`/`url`/`alternateName`. */
 const texts = (value: unknown, depth = 0): string[] => {
@@ -201,15 +203,17 @@ const texts = (value: unknown, depth = 0): string[] => {
  * an array, a nested value), as printed. Two distinct ones mean the page
  * names two orders.
  */
+const orderIdsFromOrders = (orders: readonly JsonObject[]): string[] => [
+  ...new Set(
+    orders.flatMap((order) => [
+      ...texts(order.orderNumber),
+      ...texts(order.confirmationNumber),
+    ]),
+  ),
+];
+
 export function jsonLdOrderIds(documents: readonly unknown[]): string[] {
-  return [
-    ...new Set(
-      jsonLdOrders(documents).flatMap((order) => [
-        ...texts(order.orderNumber),
-        ...texts(order.confirmationNumber),
-      ]),
-    ),
-  ];
+  return orderIdsFromOrders(jsonLdOrders(documents));
 }
 
 /** What a page's own `Order` markup states of its order. It never says what was
@@ -351,17 +355,18 @@ export function pageConflictCues({
 }: {
   jsonLd?: readonly unknown[] | undefined;
 }): string[] {
-  const orders = jsonLdOrders(jsonLd);
+  const nodes = jsonLdNodes(jsonLd);
+  const orders = ordersFromJsonLdNodes(nodes);
   // Every Order node's lifecycle counts, and every status each one prints.
   const cues = orders
     .flatMap(({ orderStatus }) => orderStatusNames(orderStatus))
     .filter((status) => !SETTLED_ORDER_STATUSES.has(status))
     .map((status) => `order_status_${status.toLowerCase()}`);
-  for (const { orderItemStatus, paymentStatus } of jsonLdNodes(jsonLd))
+  for (const { orderItemStatus, paymentStatus } of nodes)
     for (const status of orderStatusNames([orderItemStatus, paymentStatus]))
       if (UNDONE_STATUS.test(status))
         cues.push(`order_status_${status.toLowerCase()}`);
-  if (distinctOrderKeys(jsonLdOrderIds(jsonLd)) > 1)
+  if (distinctOrderKeys(orderIdsFromOrders(orders)) > 1)
     cues.push("order_identity_conflict");
   const paymentMethods = orders
     .flatMap((node) => asArray(node.paymentMethod))
@@ -500,14 +505,15 @@ export function productFromJsonLd(
     if (value) identifiers.push({ kind, value });
   }
   const priceState = markupProductPrice(products);
+  const title = text(node.name);
   return {
-    title: text(node.name),
+    title,
     brand: text(node.brand),
     variant: text(node.size ?? node.color),
     price: priceState.kind === "stated" ? priceState.price : null,
     currency: priceState.kind === "stated" ? "USD" : null,
     identifiers,
-    confidence: text(node.name) ? "high" : "low",
+    confidence: title ? "high" : "low",
     priceState,
   };
 }
@@ -582,33 +588,25 @@ const EVENT_TYPE_TO_OUTING_KIND: Record<string, OutingKind> = {
 export function outingFromJsonLd(
   documents: readonly unknown[],
 ): BrowserExtractedOuting | null {
-  const nodes = jsonLdNodes(documents);
-  const eventNode =
-    nodes.find((node) =>
-      asArray(node["@type"]).some(
-        (value) =>
-          typeof value === "string" &&
-          Object.hasOwn(
-            EVENT_TYPE_TO_OUTING_KIND,
-            value.replace(/^.*[/:]/u, ""),
-          ),
-      ),
-    ) ?? null;
-  if (!eventNode) return null;
+  let matched: { node: JsonObject; kind: OutingKind } | null = null;
+  for (const node of jsonLdNodes(documents)) {
+    for (const value of asArray(node["@type"])) {
+      if (typeof value !== "string") continue;
+      const key = value.replace(/^.*[/:]/u, "");
+      if (Object.hasOwn(EVENT_TYPE_TO_OUTING_KIND, key)) {
+        matched = { node, kind: EVENT_TYPE_TO_OUTING_KIND[key]! };
+        break;
+      }
+    }
+    if (matched) break;
+  }
+  if (!matched) return null;
+  const { node: eventNode, kind } = matched;
   const name = text(eventNode.name);
   const startDate = isoDay(eventNode.startDate);
   if (!name || !startDate) return null;
   const rawEnd = isoDay(eventNode.endDate);
-  const endDate =
-    rawEnd && rawEnd >= startDate && rawEnd !== startDate ? rawEnd : null;
-  const matchedType = asArray(eventNode["@type"])
-    .map((value) =>
-      typeof value === "string" ? value.replace(/^.*[/:]/u, "") : "",
-    )
-    .find((t) => Object.hasOwn(EVENT_TYPE_TO_OUTING_KIND, t));
-  const kind: OutingKind =
-    (matchedType ? EVENT_TYPE_TO_OUTING_KIND[matchedType] : undefined) ??
-    "other";
+  const endDate = rawEnd && rawEnd > startDate ? rawEnd : null;
   const location = isObject(eventNode.location) ? eventNode.location : null;
   const placeName = location ? text(location.name) : text(eventNode.location);
   const address =
@@ -897,14 +895,14 @@ export function tenderClean(
 ): boolean {
   if (order.refunds.length || order.total === null) return false;
   const [only] = order.payments;
+  if (order.payments.length !== 1 || !only || !CLEAN_TENDERS.has(only.tender))
+    return false;
+  const words = tenderWords(only);
   if (
-    order.payments.length !== 1 ||
-    !only ||
-    !CLEAN_TENDERS.has(only.tender) ||
-    TENDER_PATTERN.test(tenderWords(only)) ||
+    TENDER_PATTERN.test(words) ||
     // A card or wallet payment labelled cash, a check or a money order is
     // not the card it claims to be.
-    (only.tender !== "bank" && NON_CARD_LABEL.test(tenderWords(only))) ||
+    (only.tender !== "bank" && NON_CARD_LABEL.test(words)) ||
     only.amount === null ||
     !wholeCents(only.amount) ||
     cents(only.amount) !== cents(order.total)
@@ -1087,16 +1085,18 @@ export function captureInputFromExtraction(
           ...order.lines.map((line, index) => {
             const links = target.lineLinks?.get(index);
             const title = bookedLineTitle(line);
-            const quantityUnit =
+            const positiveQuantity =
               line.quantity !== null && line.quantity > 0
-                ? receiptMassUnit(line.unit)
-                : undefined;
+                ? line.quantity
+                : null;
+            const quantityUnit = positiveQuantity
+              ? receiptMassUnit(line.unit)
+              : undefined;
             return {
               title,
               amount: line.amount,
               lineKind: "principal" as const,
-              quantity:
-                line.quantity !== null && line.quantity > 0 ? line.quantity : 1,
+              quantity: positiveQuantity ?? 1,
               ...(quantityUnit ? { quantityUnit } : {}),
               ...(links?.color ? { color: links.color } : {}),
               ...(links?.size ? { size: links.size } : {}),

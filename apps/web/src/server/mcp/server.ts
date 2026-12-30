@@ -1,4 +1,5 @@
 import inlineDesignCss from "@cubby/design-tokens/inline-css.json";
+import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition-constants";
 import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 import { Client } from "@modelcontextprotocol/client";
 import {
@@ -17,10 +18,15 @@ import { MCP_TOOL_DECLARATIONS } from "~/server/generated/mcp-tool-data.gen";
 import entityPreviewTemplate from "~/server/mcp/entity-preview.html?raw";
 import { MCP_TOOL_SOURCES } from "~/server/mcp/tool-binding";
 
-const entityPreviewHtml = entityPreviewTemplate.replace(
-  "/* __CUBBY_DESIGN_TOKENS__ */",
-  `${inlineDesignCss.brandCss}\n${inlineDesignCss.orchardCss}`,
-);
+const entityPreviewHtml = entityPreviewTemplate
+  .replace(
+    "/* __CUBBY_DESIGN_TOKENS__ */",
+    `${inlineDesignCss.brandCss}\n${inlineDesignCss.orchardCss}`,
+  )
+  .replace(
+    "/* __CUBBY_WAYFINDING_DOMAINS__ */",
+    JSON.stringify(WAYFINDING_DOMAINS),
+  );
 
 const MCP_APPS_INSTRUCTIONS = `Cubby MCP Apps UI surface — compact Orchard inline preview cards for Cubby records.
 
@@ -224,8 +230,6 @@ export type McpServerSurface = "full" | "apps";
 
 export function createMcpServer(surface: McpServerSurface = "full") {
   const appsOnly = surface === "apps";
-
-  const fullSurface = surface === "full";
   const server = new McpServer(
     {
       name: appsOnly ? "cubby-apps" : "cubby",
@@ -239,7 +243,7 @@ export function createMcpServer(surface: McpServerSurface = "full") {
       instructions: appsOnly ? MCP_APPS_INSTRUCTIONS : MCP_SERVER_INSTRUCTIONS,
       capabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
       cacheHints: CATALOG_CACHE_HINTS,
-      ...(fullSurface
+      ...(!appsOnly
         ? {
             extensions: [
               cubbySkillsExtension,

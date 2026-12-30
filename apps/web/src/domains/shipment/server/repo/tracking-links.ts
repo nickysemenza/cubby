@@ -132,10 +132,10 @@ export async function registerTrackingLinks(
     purchaseId: string | null;
   }[],
   now = new Date(),
-): Promise<TrackingLinkRow[]> {
-  if (!links.length) return [];
+): Promise<void> {
+  if (!links.length) return;
   const unique = [...new Map(links.map((link) => [link.url, link])).values()];
-  return getDb(db)
+  await getDb(db)
     .insert(shipmentTrackingLink)
     .values(
       unique.map((link) => ({
@@ -160,8 +160,7 @@ export async function registerTrackingLinks(
         purchaseId: sql`coalesce(${shipmentTrackingLink.purchaseId}, excluded."purchaseId")`,
         updatedAt: now,
       },
-    })
-    .returning();
+    });
 }
 
 /** Registered links of one Email or one Shipment, oldest first. */

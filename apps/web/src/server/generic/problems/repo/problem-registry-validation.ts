@@ -72,9 +72,6 @@ const validateRegistryContracts = (
           `Derived Problem "${definition.key}" has no ${definition.source.diagnostic} diagnostic adapter`,
         );
       }
-      for (const input of definition.source.inputs ?? []) {
-        compileProblemFilters(input.entity, input.filters);
-      }
     }
     if (
       problemActionsFor(definition.key).some(

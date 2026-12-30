@@ -200,14 +200,9 @@ export async function assertPurchaseVendorOrderIdentity(
 
   const client = executableOf(tx);
   const entryPayload = entries.map(({ purchaseId, baseline }) => {
+    // Normalization already turns unqualified update baselines into inserts.
     const unchangedCandidate =
-      baseline.kind === "update" &&
-      baseline.before !== null &&
-      baseline.before.deletedAt === null &&
-      baseline.before.vendorId !== null &&
-      baseline.before.orderId !== null
-        ? baseline.before
-        : null;
+      baseline.kind === "update" ? baseline.before : null;
     return {
       id: purchaseId,
       priorVendorId: unchangedCandidate?.vendorId ?? null,
@@ -294,6 +289,11 @@ export async function assertPurchaseVendorOrderIdentity(
     printed,
   }));
   const peerPrintedExpr = normalizedOrderIdSql(sql`p."orderId"`);
+  const matchesPeer = sql`p."vendorId" = t."vendorId"
+        AND p."id" <> t."id"
+        AND p."orderId" IS NOT NULL
+        AND md5(${peerPrintedExpr}) = md5(t."printed")
+        AND ${peerPrintedExpr} = t."printed"`;
   const conflictRes = await client.execute<{ conflict: number }>(sql`
     WITH targets("id", "vendorId", "printed") AS (
       SELECT t."id", t."vendorId", t."printed"
@@ -305,12 +305,7 @@ export async function assertPurchaseVendorOrderIdentity(
     WHERE EXISTS (
       SELECT 1
       FROM "Purchase" p
-      WHERE p."vendorId" = t."vendorId"
-        AND p."id" <> t."id"
-        AND p."orderId" IS NOT NULL
-        AND ${liveAliasSql("p")}
-        AND md5(${peerPrintedExpr}) = md5(t."printed")
-        AND ${peerPrintedExpr} = t."printed"
+      WHERE ${liveAliasSql("p")} AND ${matchesPeer}
     )
     AND NOT EXISTS (
       SELECT 1
@@ -326,12 +321,7 @@ export async function assertPurchaseVendorOrderIdentity(
       ) choice
         ON choice."kind" = ${"distinct"}
        AND choice."actorKind" = ${"member"}
-      WHERE p."vendorId" = t."vendorId"
-        AND p."id" <> t."id"
-        AND p."orderId" IS NOT NULL
-        AND ${liveAliasSql("p")}
-        AND md5(${peerPrintedExpr}) = md5(t."printed")
-        AND ${peerPrintedExpr} = t."printed"
+      WHERE ${liveAliasSql("p")} AND ${matchesPeer}
     )
     LIMIT 1
   `);
@@ -487,11 +477,7 @@ export async function patchPurchaseRowsWithOrderIdentity(
         .orderBy(purchase.id)
         .for("no key update");
       for (const row of lockedRows) {
-        lockedBeforeById.set(row.id, {
-          vendorId: row.vendorId,
-          orderId: row.orderId,
-          deletedAt: row.deletedAt,
-        });
+        lockedBeforeById.set(row.id, row);
       }
     }
     await tx.execute(moneyPatchSql(purchase, patches));

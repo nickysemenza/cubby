@@ -2,7 +2,12 @@ import { computedFieldEnvelope, fieldValueOf } from "./field-envelope";
 import { z } from "zod";
 
 /** The ProductImage join's purpose, shared by attachment reads and edits. */
-export const productImagePurpose = z.enum(["item", "packaging", "label"]);
+export const productImagePurposeValues = [
+  "item",
+  "packaging",
+  "label",
+] as const;
+export const productImagePurpose = z.enum(productImagePurposeValues);
 export type ProductImagePurpose = z.infer<typeof productImagePurpose>;
 
 export const borrowedImageDisplaySourceClassValues = [

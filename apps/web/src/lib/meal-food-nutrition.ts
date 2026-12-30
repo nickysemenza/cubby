@@ -1,7 +1,6 @@
 import type {
   WFoodAmountInput,
   WFoodDerivedFrom,
-  WNutritionTotals,
   WProductInput,
 } from "@cubby/recipebridge";
 import type { DerivedNutritionMode } from "@cubby/schemas/codec";
@@ -11,23 +10,18 @@ import type {
   MealFoodNutrients,
   MealPreparationYieldBasis,
 } from "@cubby/schemas/meal";
-import {
-  type MeasureEstimate,
-  type NutritionTotals,
-  type StoredNutritionTotals,
-  withMacros,
+import type {
+  MeasureEstimate,
+  NutritionTotals,
 } from "@cubby/schemas/nutrition";
 import type { RecipeYield } from "@cubby/schemas/recipe-shared";
-import {
-  isNutrientKey,
-  TIER1_NUTRIENT_KEYS,
-  TIER1_NUTRIENTS,
-} from "@cubby/schemas/usda-food";
+import { isNutrientKey, TIER1_NUTRIENTS } from "@cubby/schemas/usda-food";
 
 import {
-  fromNamedEstimates,
   fromWMeasureEstimate,
+  fromWTotals,
   nutrientOptOutCodes,
+  toWTotals,
 } from "./nutrition-estimates";
 import { nutrientTargets, toWAmount, toWProductInput } from "./recipe-costing";
 import { wasm } from "./wasm";
@@ -71,20 +65,6 @@ export type FoodAmountCalculation = {
   /** Fraction of the current prepared batch; only recipe sources provide it. */
   batchShare: MeasureEstimate;
 };
-
-const toWTotals = (totals: StoredNutritionTotals): WNutritionTotals => ({
-  cost: totals.cost,
-  nutrition: TIER1_NUTRIENT_KEYS.map((key) => ({
-    code: TIER1_NUTRIENTS[key].code,
-    estimate: totals.nutrition[key],
-  })),
-});
-
-const fromWTotals = (totals: WNutritionTotals): NutritionTotals =>
-  withMacros({
-    cost: fromWMeasureEstimate(totals.cost),
-    nutrition: fromNamedEstimates(totals.nutrition),
-  });
 
 const toMappedProducts = (products: NutritionProduct[]): WProductInput[] =>
   products.map(toWProductInput);

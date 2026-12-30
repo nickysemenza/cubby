@@ -26,12 +26,10 @@ type WorkCauseIdentity = {
 };
 
 export interface WorkScope {
-  readonly summarize?: boolean;
   readonly cause?: {
     source: string;
     reconciler?: string;
     gapKind?: string;
-    workClass?: string;
   };
   readonly memberPartyId?: string | null;
   readonly memberOnly?: boolean;
@@ -47,13 +45,9 @@ export interface WorkScope {
   };
   /** True when evaluating Member-session eligibility/completion for a record. */
   readonly memberWorkOnly?: boolean;
-  /** Requested type filter over the source relation's unqualified entity column. */
-  readonly entityFilter?: SQL;
   /** Requested reason keys (any-of); a source keeps only these. */
   readonly reasons?: readonly string[];
   readonly reasonExclude?: readonly string[];
-  /** Static source admission, including family, executor and entity filters. */
-  readonly admittedSourceIds?: ReadonlySet<string>;
 }
 
 export interface WorkReason {
@@ -116,19 +110,9 @@ export interface WorkSource {
   readonly actions?: readonly WorkAction[];
   /** Admits gap reasons only; a reason filter of data checks keeps it. */
   readonly carriesGaps?: boolean;
-  /**
-   * A row's reasons are only those the read admits, and a record with none
-   * admitted is no row (pending suggestion families). Candidates prune them
-   * before counts and pagination.
-   */
-  readonly admittedReasonsOnly?: boolean;
   /** Names the published inputs when a source reports missingInputs. */
   readonly inputLabel?: string;
   readonly causeIdentity?: WorkCauseIdentity;
-  readonly listCauses?: (
-    db: Database,
-    scope: WorkScope,
-  ) => Promise<readonly WorkCauseIdentity[]>;
   readonly candidates: (
     db: Database,
     scope: WorkScope,

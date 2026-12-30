@@ -1,11 +1,12 @@
 import { and, inArray, isNull, lt, or, sql } from "drizzle-orm";
 
+import { effectiveTaskDueDateSql } from "~/domains/task/server/repo/helpers";
 import { householdLocalDate } from "~/lib/household-date";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { task } from "~/server/db/schema";
 import { recordWorkSource } from "~/server/generic/work-queue/repo/record-source";
 
-const due = sql`coalesce(${task.dueEndDate}, ${task.dueDate})`;
+const due = effectiveTaskDueDateSql();
 
 export const overdueTaskWorkSource = recordWorkSource({
   id: "task-overdue",

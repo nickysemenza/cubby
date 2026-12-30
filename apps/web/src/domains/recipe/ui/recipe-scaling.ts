@@ -80,14 +80,13 @@ export const resolveScaleFactor = (
     .exhaustive();
 
 export const scaleAmountList = (amounts: readonly Amount[], factor: number) =>
-  amounts.map((a) => ({
-    ...a,
+  amounts.map((a) => {
     // Multiplying `value` here would resize the pan: a "(9-inch)" crust, a
     // 350°F oven and a 20-minute rest are amounts too, and none of them
     // scale. `scale_amount` applies the kind rule (and carries the range
     // upper bound, else "2–3 cups" would scale to "4–3 cups").
-    ...fromWAmount(wasm.scale_amount(toWAmount(a), factor)),
-  }));
+    return fromWAmount(wasm.scale_amount(toWAmount(a), factor));
+  });
 
 const scaleYieldAmount = <T extends YieldAmount>(
   amount: T,
@@ -122,8 +121,8 @@ const scaleYield = (amount: RecipeYield, factor: number): RecipeYield => ({
 });
 
 /**
- * Produce a derived recipe with every amount (and yield/servings) multiplied by
- * `factor`. IDs are preserved so strike-through state and the costing data fetch
+ * Scale eligible amounts, yield and servings by `factor`. IDs are preserved so
+ * strike-through state and the costing data fetch
  * are unaffected. Returns the input untouched at 1×.
  */
 export const scaleRecipe = (recipe: RecipeOut, factor: number): RecipeOut => {

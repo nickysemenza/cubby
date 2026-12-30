@@ -215,21 +215,14 @@ struct DiaryLogDraft: Identifiable, Hashable, Sendable {
 
 /// A personalized food for one person's meal slot (`diary.suggestions`).
 struct DiaryFoodSuggestionItem: Identifiable, Hashable, Sendable {
-    enum Reason: Hashable, Sendable {
-        case frequent
-        case recent
-    }
-
     var id: String { key }
     let key: String
     let name: String
-    let reason: Reason
     let usualAmount: DiaryAmount?
     let timesLogged: Int
     let timesInMealType: Int
     let lastLoggedOn: String
     let onHand: Bool?
-    let stockEntries: Int?
     let draft: DiaryLogDraft
 
     var detail: String {
@@ -254,7 +247,6 @@ struct DiaryCombinationItem: Identifiable, Hashable, Sendable {
     let key: String
     let name: String
     let timesLogged: Int
-    let lastLoggedOn: String
     let drafts: [DiaryLogDraft]
 }
 
@@ -325,7 +317,6 @@ enum DiaryWeekMath {
         guard let date = HouseholdDay.date(from: day) else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = HouseholdDay.timeZone
-        calendar.firstWeekday = firstWeekday
         let weekday = calendar.component(.weekday, from: date)
         let offset = (weekday - firstWeekday + 7) % 7
         return NutritionFormat.shiftDay(day, by: -offset)

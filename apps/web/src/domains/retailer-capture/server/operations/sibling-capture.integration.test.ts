@@ -137,6 +137,30 @@ describe("Sibling retailer captures and observed Products", () => {
     );
     let day = 0;
     /** Clip one order page at `host`; a posted card charge corroborates it. */
+    /** Clip a raw page body with this read, as the extension would. */
+    const clipPage = async (
+      body: Record<string, unknown>,
+      pageRead: BrowserExtractedOrder | null,
+    ) => {
+      read = pageRead;
+      const response = await endpoint.clip.POST({
+        params: {},
+        request: new Request("https://cubby.example.test/api/capture/clip", {
+          method: "POST",
+          headers: {
+            cookie: `session=${actor.userId}`,
+            [BROWSER_INSTANCE_HEADER]: installationId,
+            origin: PINNED_CHROME_EXTENSION_ORIGIN,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        }),
+      });
+      return {
+        status: response.status,
+        body: (await response.json()) as BrowserClipOut,
+      };
+    };
     const submit = async (order: {
       orderId: string;
       host?: string;
@@ -188,63 +212,49 @@ describe("Sibling retailer captures and observed Products", () => {
             : [],
         ),
       };
-      read = {
-        orderId: order.orderId,
-        orderedAt,
-        merchantName: null,
-        currency: "USD",
-        subtotal: null,
-        total,
-        lines: lines.map((line, index) => ({
-          title: line.title,
-          quantity: line.quantity ?? 1,
-          unit: line.unit ?? null,
-          unitPrice: null,
-          amount: line.amount,
-          sku: line.sku ?? null,
-          sourceBlockIds: [`b${index + 1}`],
-          productLinkId: line.productUrl ? `L${index + 1}` : null,
-          imageId: line.imageUrl ? `I${index + 1}` : null,
-        })),
-        charges: order.charges ?? [],
-        payments: [
-          {
-            tender: "card",
-            label: "Card ending 0000",
-            amount: total,
-            cardLastFour: "0000",
-          },
-        ],
-        refunds: [],
-        tenderNotes: [],
-        tender: "single_payment",
-        confidence: "high",
-        warnings: [],
-      };
-      const response = await endpoint.clip.POST({
-        params: {},
-        request: new Request("https://cubby.example.test/api/capture/clip", {
-          method: "POST",
-          headers: {
-            cookie: `session=${actor.userId}`,
-            [BROWSER_INSTANCE_HEADER]: installationId,
-            origin: PINNED_CHROME_EXTENSION_ORIGIN,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({
-            destination: "order",
-            orderId: order.orderId,
-            pageUrl: `https://${host}/orders/${order.orderId}`,
-            title: `Order ${order.orderId}`,
-            compactText: `Order ${order.orderId}`,
-            evidenceDoc,
-          }),
-        }),
-      });
-      return {
-        status: response.status,
-        body: (await response.json()) as BrowserClipOut,
-      };
+      return clipPage(
+        {
+          destination: "order",
+          orderId: order.orderId,
+          pageUrl: `https://${host}/orders/${order.orderId}`,
+          title: `Order ${order.orderId}`,
+          compactText: `Order ${order.orderId}`,
+          evidenceDoc,
+        },
+        {
+          orderId: order.orderId,
+          orderedAt,
+          merchantName: null,
+          currency: "USD",
+          subtotal: null,
+          total,
+          lines: lines.map((line, index) => ({
+            title: line.title,
+            quantity: line.quantity ?? 1,
+            unit: line.unit ?? null,
+            unitPrice: null,
+            amount: line.amount,
+            sku: line.sku ?? null,
+            sourceBlockIds: [`b${index + 1}`],
+            productLinkId: line.productUrl ? `L${index + 1}` : null,
+            imageId: line.imageUrl ? `I${index + 1}` : null,
+          })),
+          charges: order.charges ?? [],
+          payments: [
+            {
+              tender: "card",
+              label: "Card ending 0000",
+              amount: total,
+              cardLastFour: "0000",
+            },
+          ],
+          refunds: [],
+          tenderNotes: [],
+          tender: "single_payment",
+          confidence: "high",
+          warnings: [],
+        },
+      );
     };
     const purchasesOf = (orderId: string) =>
       repositoryQueries(db)
@@ -351,30 +361,6 @@ describe("Sibling retailer captures and observed Products", () => {
             notDeleted(entityExternalId),
           ),
         );
-    /** Clip a raw page body with this read, as the extension would. */
-    const clipPage = async (
-      body: Record<string, unknown>,
-      pageRead: BrowserExtractedOrder | null,
-    ) => {
-      read = pageRead;
-      const response = await endpoint.clip.POST({
-        params: {},
-        request: new Request("https://cubby.example.test/api/capture/clip", {
-          method: "POST",
-          headers: {
-            cookie: `session=${actor.userId}`,
-            [BROWSER_INSTANCE_HEADER]: installationId,
-            origin: PINNED_CHROME_EXTENSION_ORIGIN,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify(body),
-        }),
-      });
-      return {
-        status: response.status,
-        body: (await response.json()) as BrowserClipOut,
-      };
-    };
     return {
       db,
       member,
@@ -568,8 +554,14 @@ describe("Sibling retailer captures and observed Products", () => {
     const productId = kettles[0]!.productId;
     expect(productId).not.toBeNull();
     expect(kettles[0]!.productQuantity).not.toBeNull();
-    for (const line of lines.filter((row) => !kettles.includes(row)))
-      expect(line.productId).toBeNull();
+    const otherLines = lines
+      .filter((row) => !kettles.includes(row))
+      .map(({ name, productId: linked }) => ({ name, productId: linked }))
+      .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    expect(otherLines).toEqual([
+      { name: "Synthetic loose item", productId: null },
+      { name: "Tip", productId: null },
+    ]);
     expect(await s.productsWithAsin("B0SYNTH001")).toEqual([{ productId }]);
     const q = repositoryQueries(s.db);
     expect(
@@ -768,7 +760,9 @@ describe("Sibling retailer captures and observed Products", () => {
       ).status,
     ).toBe(200);
     const [booked] = await s.purchasesOf(orderId);
-    expect(await s.linesOf(booked!.id)).toHaveLength(1);
+    expect(await s.linesOf(booked!.id)).toEqual([
+      expect.objectContaining({ name: "Synthetic Lamp", productId: null }),
+    ]);
     expect(await s.productsWithAsin("B0SYNTH003")).toEqual([]);
     expect(
       await repositoryQueries(s.db)
@@ -943,6 +937,50 @@ describe("Sibling retailer captures and observed Products", () => {
     ).toEqual([listed.id]);
   });
 
+  const syntheticCardReading = (input: {
+    orderId: string;
+    orderedAt: string;
+    merchantName: string | null;
+    total: number;
+    lines: readonly {
+      title: string;
+      amount: number;
+      sourceBlockIds: string[];
+    }[];
+  }): BrowserExtractedOrder => ({
+    orderId: input.orderId,
+    orderedAt: input.orderedAt,
+    merchantName: input.merchantName,
+    currency: "USD",
+    subtotal: input.total,
+    total: input.total,
+    lines: input.lines.map((line) => ({
+      title: line.title,
+      quantity: 1,
+      unit: null,
+      unitPrice: null,
+      amount: line.amount,
+      sku: null,
+      sourceBlockIds: line.sourceBlockIds,
+      productLinkId: null,
+      imageId: null,
+    })),
+    charges: [],
+    payments: [
+      {
+        tender: "card",
+        label: "Card ending 0000",
+        amount: input.total,
+        cardLastFour: "0000",
+      },
+    ],
+    refunds: [],
+    tenderNotes: [],
+    tender: "single_payment",
+    confidence: "high",
+    warnings: [],
+  });
+
   it("promotes an Amazon Purchase to Whole Foods Market on a WFM delivery page and restores it cleanly on undo", async () => {
     const s = await setup();
     const orderId = "111-0000000-0000201";
@@ -992,52 +1030,24 @@ describe("Sibling retailer captures and observed Products", () => {
           images: [],
         },
       },
-      {
+      syntheticCardReading({
         orderId,
         orderedAt: day,
         merchantName: null,
-        currency: "USD",
-        subtotal: 24,
         total: 24,
         lines: [
           {
             title: "Synthetic Apples",
-            quantity: 1,
-            unit: null,
-            unitPrice: null,
             amount: 14,
-            sku: null,
             sourceBlockIds: ["b2"],
-            productLinkId: null,
-            imageId: null,
           },
           {
             title: "Synthetic Oats",
-            quantity: 1,
-            unit: null,
-            unitPrice: null,
             amount: 10,
-            sku: null,
             sourceBlockIds: ["b3"],
-            productLinkId: null,
-            imageId: null,
           },
         ],
-        charges: [],
-        payments: [
-          {
-            tender: "card",
-            label: "Card ending 0000",
-            amount: 24,
-            cardLastFour: "0000",
-          },
-        ],
-        refunds: [],
-        tenderNotes: [],
-        tender: "single_payment",
-        confidence: "high",
-        warnings: [],
-      },
+      }),
     );
     expect(clipped.status).toBe(200);
     expect(clipped.body).toEqual(
@@ -1092,43 +1102,21 @@ describe("Sibling retailer captures and observed Products", () => {
           images: [],
         },
       },
-      {
+      // Even if an extractor pre-populates "Whole Foods Market" from the pickup
+      // address text, unverified page evidence must strip it and keep Amazon.
+      syntheticCardReading({
         orderId,
         orderedAt: day,
-        // Even if an extractor pre-populates "Whole Foods Market" from the pickup
-        // address text, unverified page evidence must strip it and keep Amazon.
         merchantName: "Whole Foods Market",
-        currency: "USD",
-        subtotal: 18,
         total: 18,
         lines: [
           {
             title: "Synthetic Cable",
-            quantity: 1,
-            unit: null,
-            unitPrice: null,
             amount: 18,
-            sku: null,
             sourceBlockIds: ["b2"],
-            productLinkId: null,
-            imageId: null,
           },
         ],
-        charges: [],
-        payments: [
-          {
-            tender: "card",
-            label: "Card ending 0000",
-            amount: 18,
-            cardLastFour: "0000",
-          },
-        ],
-        refunds: [],
-        tenderNotes: [],
-        tender: "single_payment",
-        confidence: "high",
-        warnings: [],
-      },
+      }),
     );
     expect(clipped.status).toBe(200);
     expect(clipped.body).toEqual(
@@ -1182,52 +1170,24 @@ describe("Sibling retailer captures and observed Products", () => {
           images: [],
         },
       },
-      {
+      syntheticCardReading({
         orderId,
         orderedAt: day,
         merchantName: "Whole Foods Market",
-        currency: "USD",
-        subtotal: 20,
         total: 20,
         lines: [
           {
             title: "Synthetic Spinach",
-            quantity: 1,
-            unit: null,
-            unitPrice: null,
             amount: 9,
-            sku: null,
             sourceBlockIds: ["b2"],
-            productLinkId: null,
-            imageId: null,
           },
           {
             title: "Synthetic Berries",
-            quantity: 1,
-            unit: null,
-            unitPrice: null,
             amount: 11,
-            sku: null,
             sourceBlockIds: ["b3"],
-            productLinkId: null,
-            imageId: null,
           },
         ],
-        charges: [],
-        payments: [
-          {
-            tender: "card",
-            label: "Card ending 0000",
-            amount: 20,
-            cardLastFour: "0000",
-          },
-        ],
-        refunds: [],
-        tenderNotes: [],
-        tender: "single_payment",
-        confidence: "high",
-        warnings: [],
-      },
+      }),
     );
     expect(second.status).toBe(200);
     expect(second.body).toEqual(expect.objectContaining({ stage: "itemized" }));

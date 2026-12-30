@@ -43,34 +43,6 @@ export async function writeRunningAttemptProgress(
     execution.generation !== attempt
   )
     throw new Error("Run checkpoint requires its current execution claim");
-  const write = async (target: Database) => {
-    const written = await getDb(target)
-      .update(run)
-      .set(set)
-      .where(and(eq(run.id, runId), eq(run.status, "running")))
-      .returning({
-        id: run.id,
-        shortcode: run.shortcode,
-        purpose: run.purpose,
-        trigger: run.trigger,
-      });
-    if (written[0]) {
-      await checkpointRunWorkProgress(target, written[0].shortcode);
-      if (set.endedAt) await queueRunSummary(target, runId);
-    }
-    if (
-      written[0] &&
-      (set.status !== undefined ||
-        set.endedAt !== undefined ||
-        set.startedAt !== undefined)
-    )
-      await recordChange(target, {
-        kind: "source",
-        categories: ["run"],
-        ringFromBackground: isMemberStartedRun(written[0]),
-      });
-    return written.length > 0;
-  };
   return withTransactionDatabase(db, async (tx) => {
     // Under READ COMMITTED an UPDATE that waits on the Run row rechecks only that
     // row, not its NOT EXISTS subquery. Taking the lock first gives the guarded
@@ -81,6 +53,29 @@ export async function writeRunningAttemptProgress(
       .where(eq(run.id, runId))
       .for("no key update");
     await assertWorkflowEffect(tx);
-    return write(tx);
+    const [written] = await getDb(tx)
+      .update(run)
+      .set(set)
+      .where(and(eq(run.id, runId), eq(run.status, "running")))
+      .returning({
+        id: run.id,
+        shortcode: run.shortcode,
+        purpose: run.purpose,
+        trigger: run.trigger,
+      });
+    if (!written) return false;
+    await checkpointRunWorkProgress(tx, written.shortcode);
+    if (set.endedAt) await queueRunSummary(tx, runId);
+    if (
+      set.status !== undefined ||
+      set.endedAt !== undefined ||
+      set.startedAt !== undefined
+    )
+      await recordChange(tx, {
+        kind: "source",
+        categories: ["run"],
+        ringFromBackground: isMemberStartedRun(written),
+      });
+    return true;
   });
 }

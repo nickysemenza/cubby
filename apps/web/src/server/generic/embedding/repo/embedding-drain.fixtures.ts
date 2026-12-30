@@ -10,28 +10,13 @@ import {
   prepareSearchDocuments,
   publishPreparedSearchDocuments,
 } from "~/server/generic/search/repo/search-document";
-import type {
-  DirectPageClaim,
-  PageJson,
-} from "~/server/workflows/background-tasks/direct-page";
+import type { PageJson } from "~/server/workflows/background-tasks/direct-page";
 import {
   scheduleEmbeddingSync,
   type EmbeddingRefreshPort,
 } from "~/server/workflows/background-tasks/embedding";
 
 import { syncEmbeddings } from "../service/embedding-sync";
-
-function makeDirectClaim(db: Database): DirectPageClaim {
-  const controller = new AbortController();
-  return {
-    deadline: new Date(Date.now() + 25_000),
-    signal: controller.signal,
-    fence: async () => {},
-    renew: async () => true,
-    fenced: async (work) =>
-      withTransaction(db, async (tx) => work(databaseForTransaction(tx))),
-  };
-}
 
 /** Publish search documents and schedule the direct embedding sync job. */
 export async function markEmbeddingFixture(
@@ -50,10 +35,10 @@ export async function advanceEmbeddingFixture(
 ) {
   let cursor: PageJson | null = null;
   for (let page = 0; page < 10; page++) {
-    const claim = makeDirectClaim(db);
-    const result = await syncEmbeddings(db, cursor, claim, port);
+    const result = await syncEmbeddings(db, cursor, undefined, port);
     if (result.publish) {
-      await claim.fenced(result.publish);
+      const publish = result.publish;
+      await withTransaction(db, (tx) => publish(databaseForTransaction(tx)));
     }
     cursor = result.cursor;
     if (result.done) break;

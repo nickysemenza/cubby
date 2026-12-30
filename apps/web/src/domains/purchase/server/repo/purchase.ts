@@ -1,15 +1,9 @@
 import type { EntityRelationPageInput } from "@cubby/schemas/common";
 import type { ActorContext } from "@cubby/schemas/context";
-import type { DataCheckOf } from "@cubby/schemas/data-quality";
-import { entitySchema } from "@cubby/schemas/entity";
 import {
   resolveExpenseLineKind,
   type ExpenseLineKind,
 } from "@cubby/schemas/expense-line-kind";
-import {
-  financialTransactionStatus,
-  purchaseSettlementKinds,
-} from "@cubby/schemas/financial-transaction";
 import type { FinancialTransactionId } from "@cubby/schemas/identifiers";
 import {
   type ExpenseId,
@@ -41,12 +35,9 @@ import {
   primaryPurchaseDocumentKinds,
   purchaseExpenseStatus,
   purchaseFinancialReconciliation,
-  purchaseReconciliation,
-  RECONCILIATION_TOLERANCE,
   purchasePaperwork,
   type PurchasePaperworkInput,
   reconcilePurchase,
-  sourceReconciliationToleranceMinor,
   splitExpenseDelta,
 } from "@cubby/schemas/purchase";
 import {
@@ -58,15 +49,9 @@ import {
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
-import {
-  spendingCategorySummarySchema,
-  type SpendingCategorySummary,
-} from "@cubby/schemas/spending-classification";
+import { type SpendingCategorySummary } from "@cubby/schemas/spending-classification";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import {
-  cents,
-  CURRENCY_MINOR_DIGITS,
-  dollars,
   moneyToMinor,
   minorToMoney,
   nullableWholeCentToMinor,
@@ -78,16 +63,7 @@ import {
   type RawExpenseOut,
   rawExpenseOut,
 } from "@cubby/schemas/work-raw-read";
-import {
-  and,
-  asc,
-  eq,
-  inArray,
-  isNull,
-  type SQL,
-  sql,
-  type SQLWrapper,
-} from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
@@ -97,6 +73,7 @@ import { assertExpensePurchaseMoves } from "~/domains/expense/server/repo/crud";
 import {
   emptySpendingCategorySummary,
   loadPurchaseSpendingCategorySummaries,
+  summarizeCategoryAllocations,
 } from "~/domains/expense/server/repo/expense-category-summary";
 import {
   validateExpenseInheritance,
@@ -114,15 +91,10 @@ import {
 } from "~/domains/expense/server/repo/line-role-classifier";
 import { expenseScaffold } from "~/domains/expense/server/repo/lookup";
 import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
-import { allocationIntegrityDefectSql } from "~/domains/financial-transaction/server/repo/financial-allocation-integrity";
 import {
   calculateFinancialReconciliation,
   hasPostedSettlementCharge,
   incurredExpenseCount,
-  outstandingSettlementSql,
-  partialSettlementProofTotalSql,
-  postedRefundPredicate,
-  postedRefundTotal,
   purchaseFinancialMismatch,
   settleableExpenseTotal,
   settleableUnpricedExpenseCount,
@@ -140,10 +112,7 @@ import {
   rethrowMoneyRefusal,
 } from "~/domains/financial-transaction/server/repo/money-patches";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import {
-  createPurchaseEventRecord,
-  createPurchaseEventRecords,
-} from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   rejectPurchaseEventWhere,
   updatePurchaseEventRecords,
@@ -169,7 +138,6 @@ import {
   canonicalOrderId,
   findVendorOrderOwner,
   purchaseOwnerFor,
-  normalizeOrderKey,
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import {
@@ -187,24 +155,27 @@ import {
 } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import {
   emptyPurchaseFinancialAggregate,
+  purchaseFinancialAggregateQuery,
   type PurchaseFinancialAggregate,
 } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { foldChargeInto } from "~/domains/purchase/server/repo/purchase-fold";
 import { readFoldSources } from "~/domains/purchase/server/repo/purchase-fold-evidence";
 import {
+  firstProductPills,
   loadShipmentsByPurchaseIds,
+  purchaseProductPillRows,
   type ProductPill,
   type ShipmentPill,
 } from "~/domains/purchase/server/repo/purchase-product-pills";
 import { purchasePurchasersSql } from "~/domains/purchase/server/repo/purchase-purchaser";
 import {
+  purchaseReconciliationVerdictSql,
   purchaseSnapshotOrLiveSql,
   refreshPurchaseReadSnapshots,
   WAIVED_RECONCILIATION_SENTINEL,
 } from "~/domains/purchase/server/repo/purchase-read-snapshot";
 import { resolveSplitPartClassification } from "~/domains/purchase/server/repo/purchase-split-draft";
 import { purchaseSearch } from "~/domains/purchase/server/repo/search-read-purchase";
-import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import {
   mergeDuplicateOrderSources,
   settleFoldSources,
@@ -212,14 +183,15 @@ import {
 import {
   deriveEffectiveDeliveryStatus,
   deriveShipmentDeliveryState,
-  etaCandidateSchema,
   shipmentEventKindPrecedenceSql,
   shipmentObservationDaySql,
   shipmentObservationEtaCandidatesSql,
   shipmentObservationEtaDaySql,
+  stateRow as purchaseDeliveryStateRowSchema,
   type EffectiveDeliveryStatus,
 } from "~/domains/shipment/server/repo/delivery-state";
 import {
+  emailPillLabel,
   loadEmailsByPurchaseIds,
   type EmailPill,
 } from "~/domains/shop/server/repo/shop-order-emails";
@@ -269,7 +241,6 @@ import {
   expense,
   expenseAttribution,
   financialAccount,
-  financialTransaction,
   financialTransactionAllocation,
   importSourceOrder,
   importSourceProduct,
@@ -281,7 +252,6 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import {
   readMutationById,
   savedAuthoredColumns,
@@ -318,10 +288,10 @@ import {
   resolveMergeTargets,
 } from "~/server/generic/merge/repo/core";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
-/** Purchase repository: one vendor event per row; Expense is the authoritative spend ledger. */
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import {
   resolveAllOrThrow,
+  resolveRowOrThrow,
   resolveRowsOrThrow,
   resolveOrThrow,
   resolveShortcodes,
@@ -338,8 +308,6 @@ import {
 import { recordSplitReceipt } from "./purchase-split-receipt";
 
 /** Actual spend is always `SUM(Expense.cost)` over incurred lines, never `statedTotal`. */
-const purchaseExpenses = () =>
-  related(expense, (e) => eq(e.purchaseId, outer(purchase.id)));
 const purchaseId = outer(purchase.id);
 
 // Declared rollups (`purchase.model.derived`); the manifest owns their SQL.
@@ -349,7 +317,9 @@ const purchaseExpenseCount = declaredRollup(
   purchase,
 );
 
-const purchaseUnpricedExpenseCount = purchaseExpenses()
+const purchaseUnpricedExpenseCount = related(expense, (line) =>
+  eq(line.purchaseId, purchaseId),
+)
   .where((e) => isNull(e.cost))
   .count();
 
@@ -361,26 +331,6 @@ const purchaseSettleableUnpricedExpenseCount =
   settleableUnpricedExpenseCount(purchaseId);
 
 const purchaseVendorExpenseTotal = vendorExpenseTotal(purchaseId);
-const purchasePostedRefundTotal = postedRefundTotal(purchaseId);
-
-const purchasePostedSettlementTotal = related(
-  financialTransactionAllocation,
-  (allocation) => eq(allocation.purchaseId, purchaseId),
-)
-  .where((allocation) =>
-    related(financialTransaction, (transaction) =>
-      eq(transaction.id, allocation.transactionId),
-    )
-      .where((transaction) =>
-        and(
-          inArray(transaction.kind, [...purchaseSettlementKinds]),
-          eq(transaction.status, financialTransactionStatus.enum.posted),
-        ),
-      )
-      .exists(),
-  )
-  .sum((allocation) => sql`${allocation.amountMinor}`);
-
 const purchaseDocumentCount = declaredRollup(
   "purchase",
   "documentCount",
@@ -438,14 +388,6 @@ const purchaseVendorOrderUrlTemplate = purchaseVendor().value<string>(
 
 const purchaseVendorLogoKey = vendorLogoKeySql(outer(purchase.vendorId));
 
-const purchasePostedTransaction = sqlEnumConstant(
-  financialTransactionStatus,
-  financialTransactionStatus.enum.posted,
-);
-
-const purchaseVerifiedPosting = sql`${financialTransaction.status} = ${purchasePostedTransaction}
-  AND NOT ${allocationIntegrityDefectSql('"FinancialTransaction"')}`;
-
 const purchaseImageRowSchema = z.object({
   shortcode: z.string(),
   filename: z.string(),
@@ -488,20 +430,8 @@ const decodePurchaseImages = (raw: unknown): RawPurchaseOut["images"] => {
   }));
 };
 
-const decodeProductPills = (raw: unknown): ProductPill[] => {
-  const rows = z.array(purchasePillRowSchema).parse(raw ?? []);
-  const seen = new Set<string>();
-  const out: ProductPill[] = [];
-  for (const row of rows) {
-    if (seen.has(row.shortcode)) continue;
-    seen.add(row.shortcode);
-    out.push({
-      id: parseShortcodeFor("product", row.shortcode),
-      name: row.name,
-    });
-  }
-  return out;
-};
+const decodeProductPills = (raw: unknown): ProductPill[] =>
+  firstProductPills(z.array(purchasePillRowSchema).parse(raw ?? []));
 
 const decodeShipmentPills = (raw: unknown): ShipmentPill[] =>
   z
@@ -516,93 +446,25 @@ const decodeEmailPills = (raw: unknown): EmailPill[] =>
   z
     .array(purchaseEmailRowSchema)
     .parse(raw ?? [])
-    .map((row) => {
-      const trimmed = row.subject?.trim();
-      return {
-        id: parseShortcodeFor("email", row.shortcode),
-        name: trimmed ? trimmed : row.shortcode,
-      };
-    });
+    .map((row) => ({
+      id: parseShortcodeFor("email", row.shortcode),
+      name: emailPillLabel(row.subject, row.shortcode),
+    }));
 
 const summarizePurchaseCategoryRows = (
   raw: unknown,
 ): SpendingCategorySummary => {
   const rows = z.array(purchaseCategoryRowSchema).parse(raw ?? []);
-  if (rows.length === 0) return emptySpendingCategorySummary();
-
-  const lineIds: string[] = [];
-  const allocations = new Map<
-    string,
-    Array<z.output<typeof purchaseCategoryRowSchema>>
-  >();
+  const byExpense = new Map<string, (typeof rows)[number][]>();
   for (const row of rows) {
-    let list = allocations.get(row.expenseId);
-    if (!list) {
-      list = [];
-      allocations.set(row.expenseId, list);
-      lineIds.push(row.expenseId);
+    let allocations = byExpense.get(row.expenseId);
+    if (!allocations) {
+      allocations = [];
+      byExpense.set(row.expenseId, allocations);
     }
-    if (row.hasAllocation) list.push(row);
+    if (row.hasAllocation) allocations.push(row);
   }
-
-  const categories = new Map<
-    string,
-    SpendingCategorySummary["categories"][number]
-  >();
-  let categorizedLineCount = 0;
-  let amountsKnown = lineIds.length > 0;
-  for (const id of lineIds) {
-    const lineRows = allocations.get(id) ?? [];
-    if (
-      lineRows.length &&
-      lineRows.every(
-        (row) =>
-          row.spendingCategoryShortcode &&
-          row.spendingCategoryName &&
-          !row.incomplete,
-      )
-    )
-      categorizedLineCount++;
-    if (!lineRows.length || lineRows.some((row) => row.amount === null))
-      amountsKnown = false;
-    for (const row of lineRows) {
-      if (!row.spendingCategoryShortcode || !row.spendingCategoryName) continue;
-      const categoryId = parseShortcodeFor(
-        "spendingCategory",
-        row.spendingCategoryShortcode,
-      );
-      const existing = categories.get(categoryId);
-      const amount =
-        row.amount === null || existing?.amount === null
-          ? null
-          : dollars(cents(existing?.amount ?? 0) + cents(row.amount));
-      categories.set(categoryId, {
-        id: categoryId,
-        name: row.spendingCategoryName,
-        amount,
-        ...(row.suggested || existing?.suggested ? { suggested: true } : {}),
-      });
-    }
-  }
-  const uncategorizedLineCount = lineIds.length - categorizedLineCount;
-  const state: SpendingCategorySummary["state"] = !categories.size
-    ? "unclassified"
-    : uncategorizedLineCount > 0
-      ? "partial"
-      : categories.size > 1
-        ? "mixed"
-        : "single";
-  return spendingCategorySummarySchema.parse({
-    state,
-    categories: [...categories.values()].sort(
-      (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
-    ),
-    lineCount: lineIds.length,
-    categorizedLineCount,
-    uncategorizedLineCount,
-    complete: lineIds.length > 0 && uncategorizedLineCount === 0,
-    amountsKnown,
-  });
+  return summarizeCategoryAllocations(byExpense.values(), true);
 };
 
 const AGGREGATE_HYDRATION_KEYS = [
@@ -625,7 +487,6 @@ type PurchaseAggregateRow = {
   coverage: RawPurchaseOut["coverage"];
   expenseCount: number;
   unpricedExpenseCount: number;
-  expenseTotal: number;
   vendorExpenseTotal: number;
   vendorGrossExpenseTotal: number;
   vendorRefundExpenseCount: number;
@@ -645,6 +506,10 @@ type HydratedPurchaseBatch = {
   aggregates: Map<PurchaseId, PurchaseAggregateRow>;
   financial: Map<PurchaseId, PurchaseFinancialAggregate>;
   pending: Map<PurchaseId, number>;
+  shippedReconciliation: Map<
+    PurchaseId,
+    ReturnType<typeof calculateFinancialReconciliation>
+  >;
   categories: Map<PurchaseId, SpendingCategorySummary>;
   products: Map<PurchaseId, ProductPill[]>;
   shipments: Map<PurchaseId, ShipmentPill[]>;
@@ -658,6 +523,7 @@ const emptyHydratedPurchaseBatch = (): HydratedPurchaseBatch => ({
   aggregates: new Map(),
   financial: new Map(),
   pending: new Map(),
+  shippedReconciliation: new Map(),
   categories: new Map(),
   products: new Map(),
   shipments: new Map(),
@@ -667,33 +533,15 @@ const emptyHydratedPurchaseBatch = (): HydratedPurchaseBatch => ({
   images: new Map(),
 });
 
-const decodeHydratedAggregate = (row: {
-  id: PurchaseId;
-  coverage?: RawPurchaseOut["coverage"];
-  expenseCount?: number;
-  unpricedExpenseCount?: number;
-  expenseTotal?: number;
-  vendorExpenseTotal?: number;
-  vendorGrossExpenseTotal?: number;
-  vendorRefundExpenseCount?: number;
-  vendorChargeUsdNativeFeeTotal?: number;
-  vendorExpenseCount?: number;
-  vendorUnpricedExpenseCount?: number;
-  vendorSourceExpenseTotalMinor?: number;
-  vendorSourceGrossExpenseTotalMinor?: number;
-  vendorSourceExpenseCount?: number;
-  vendorSourceUnpricedExpenseCount?: number;
-  settleableExpenseTotal?: number;
-  settleableUnpricedExpenseCount?: number;
-  awaitingOrderDetails?: boolean;
-}): PurchaseAggregateRow => {
+const decodeHydratedAggregate = (
+  row: Partial<PurchaseAggregateRow> & { id: PurchaseId },
+): PurchaseAggregateRow => {
   if (!row.coverage)
     throw new Error(`Purchase coverage was not loaded: ${row.id}`);
   return {
     coverage: row.coverage,
     expenseCount: Number(row.expenseCount ?? 0),
     unpricedExpenseCount: Number(row.unpricedExpenseCount ?? 0),
-    expenseTotal: Number(row.expenseTotal ?? 0),
     vendorExpenseTotal: Number(row.vendorExpenseTotal ?? 0),
     vendorGrossExpenseTotal: Number(row.vendorGrossExpenseTotal ?? 0),
     vendorRefundExpenseCount: Number(row.vendorRefundExpenseCount ?? 0),
@@ -745,24 +593,15 @@ const decodeHydratedFinancial = (row: {
         postedRefundTotal: Number(row.finPostedRefundTotal ?? 0),
       };
 
-const isPendingShipmentEligible = (
+const calculatePurchaseSettlement = (
   agg: PurchaseAggregateRow,
   fin: PurchaseFinancialAggregate,
-): boolean => {
-  const preliminary = calculateFinancialReconciliation({
+) =>
+  calculateFinancialReconciliation({
     settleableExpenseTotal: agg.settleableExpenseTotal,
     settleableUnpricedExpenseCount: agg.settleableUnpricedExpenseCount,
     ...fin,
   });
-  // Pending shipment charges are strictly positive (`amountMinor > 0`),
-  // so settled, overpaid, mismatched, or outstanding orders can never use them.
-  return (
-    preliminary.expectedRemainder != null &&
-    preliminary.expectedRemainder > 0 &&
-    !fin.outstandingTransactionCount &&
-    preliminary.status !== "mismatch"
-  );
-};
 
 type PurchaseHydrationDemand = {
   wantFinancials: boolean;
@@ -820,19 +659,7 @@ const purchaseProductsJsonSql = () => sql<unknown>`COALESCE((
     json_build_object('shortcode', t.shortcode, 'name', t.name)
     ORDER BY t.src ASC, t."createdAt" ASC, t.id ASC
   )
-  FROM (
-    SELECT 0 AS src, e."createdAt", e.id, p.shortcode, p.name
-    FROM "Expense" e
-    INNER JOIN "Product" p ON p.id = e."productId" AND ${notDeleted("p")}
-    WHERE e."purchaseId" = ${outer(purchase.id)} AND ${notDeleted("e")}
-    UNION ALL
-    SELECT 1 AS src, el."createdAt", el.id, p.shortcode, p.name
-    FROM "EntityLink" el
-    INNER JOIN "Product" p ON p.id = el."toEntityId" AND ${notDeleted("p")}
-    WHERE el.kind = 'purchaseProduct'
-      AND ${notDeleted("el")}
-      AND el."fromEntityId" = ${outer(purchase.id)}
-  ) t
+  FROM (${purchaseProductPillRows((id) => sql`${id} = ${outer(purchase.id)}`)}) t
 ), '[]'::json)`;
 
 const purchaseShipmentsJsonSql = () => sql<unknown>`COALESCE((
@@ -883,20 +710,6 @@ const purchaseImagesJsonSql = () => sql<unknown>`COALESCE((
     AND ${notDeleted("ea")}
     AND ${notDeleted("img")}
 ), '[]'::json)`;
-
-const purchaseDeliveryStateRowSchema = z.object({
-  id: z.string(),
-  shortcode: z.string(),
-  purchaseId: z.string().nullable(),
-  trackingNumber: z.string().nullable(),
-  createdDay: z.string(),
-  latestKind: z.string().nullable(),
-  lastEventDay: z.string().nullable(),
-  etaDay: z.string().nullable(),
-  etaCandidates: z.array(etaCandidateSchema).nullable().optional(),
-  delivered: z.boolean().nullable(),
-  closed: z.boolean().nullable(),
-});
 
 const purchaseDeliveryStatesJsonSql = () => sql<unknown>`COALESCE((
   SELECT json_agg(
@@ -969,63 +782,7 @@ const loadPurchaseHydrationRows = async (
     ? vendorExpenseAggregate((id) => inArray(id, pageIds), true)
     : null;
   const financialSubquery = demand.wantFinancials
-    ? client
-        .select({
-          purchaseId: financialTransactionAllocation.purchaseId,
-          transactionCount:
-            sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId})::int`.as(
-              "fin_tx_count",
-            ),
-          postedTransactionCount:
-            sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${financialTransaction.status} = ${purchasePostedTransaction})::int`.as(
-              "fin_posted_tx_count",
-            ),
-          outstandingTransactionCount:
-            sql<number>`count(DISTINCT ${financialTransactionAllocation.transactionId}) FILTER (WHERE ${outstandingSettlementSql(financialTransaction.status)})::int`.as(
-              "fin_outstanding_tx_count",
-            ),
-          postedTotal:
-            sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}) FILTER (WHERE ${financialTransaction.status} = ${purchasePostedTransaction}), 0)::double precision`.as(
-              "fin_posted_total",
-            ),
-          brokenAllocation:
-            sql<boolean>`bool_or(${allocationIntegrityDefectSql('"FinancialTransaction"')})`.as(
-              "fin_broken",
-            ),
-          verifiedPostedTotal:
-            sql<number>`coalesce(sum(${financialTransactionAllocation.amountMinor}) FILTER (WHERE ${purchaseVerifiedPosting}), 0)::double precision / 100`.as(
-              "fin_verified_posted_total",
-            ),
-          partialProofTotal: sql<
-            number | null
-          >`max(${partialSettlementProofTotalSql(financialTransactionAllocation.id, financialTransactionAllocation.purchaseId, financialTransactionAllocation.amountMinor, financialTransactionAllocation.updatedAt)}) FILTER (WHERE ${purchaseVerifiedPosting})::double precision`.as(
-            "fin_partial_proof_total",
-          ),
-          projectedTotal:
-            sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}), 0)::double precision`.as(
-              "fin_projected_total",
-            ),
-          postedRefundTotal:
-            sql<number>`COALESCE(sum(${minorToDollarsSql(financialTransactionAllocation.amountMinor, "numeric")}) FILTER (WHERE ${sql.raw(postedRefundPredicate('"FinancialTransaction"'))}), 0)::double precision`.as(
-              "fin_posted_refund_total",
-            ),
-        })
-        .from(financialTransactionAllocation)
-        .innerJoin(
-          financialTransaction,
-          eq(
-            financialTransaction.id,
-            financialTransactionAllocation.transactionId,
-          ),
-        )
-        .where(
-          and(
-            inArray(financialTransactionAllocation.purchaseId, pageIds),
-            liveSettlementAllocationWhere,
-          ),
-        )
-        .groupBy(financialTransactionAllocation.purchaseId)
-        .as("fin")
+    ? purchaseFinancialAggregateQuery(db, pageIds).as("fin")
     : null;
   const purchaserSql = demand.wantPurchaser
     ? purchasePurchasersSql(sql`
@@ -1053,7 +810,6 @@ const loadPurchaseHydrationRows = async (
             coverage: purchaseCoverageSql("Purchase"),
             expenseCount: purchaseExpenseCount,
             unpricedExpenseCount: purchaseUnpricedExpenseCount,
-            expenseTotal: purchaseSettleableExpenseTotal,
             vendorExpenseTotal: sql<number>`coalesce(paperwork."vendorTotal", 0)`,
             vendorGrossExpenseTotal: sql<number>`coalesce(paperwork."vendorGrossTotal", 0)`,
             vendorRefundExpenseCount: sql<number>`coalesce(paperwork."vendorRefundCount", 0)`,
@@ -1172,8 +928,8 @@ const hydratePurchaseBatch = async (
   if (pageIds.length === 0) return result;
 
   const demand = purchaseHydrationDemand(projection);
-  // Single-group list projections skip scanning `"Purchase"` when their
-  // dedicated table loader already answers in one statement.
+  // Single-group list projections use their dedicated batch loaders.
+  // Category summaries read Expense lines, then allocate the matching Purchases.
   if (demand.demandedGroups === 1) {
     if (demand.wantCategories) {
       result.categories = await loadPurchaseSpendingCategorySummaries(
@@ -1202,8 +958,20 @@ const hydratePurchaseBatch = async (
     if (demand.wantFinancials && agg) {
       const fin = decodeHydratedFinancial(row);
       result.financial.set(row.id, fin);
-      if (row.hasShippedObservation && isPendingShipmentEligible(agg, fin))
-        pendingEligibleIds.push(row.id);
+      if (row.hasShippedObservation) {
+        const reconciliation = calculatePurchaseSettlement(agg, fin);
+        result.shippedReconciliation.set(row.id, reconciliation);
+        // A pending shipment charge is positive, so settled or overpaid
+        // orders cannot use one, even with matching evidence.
+        if (
+          reconciliation.expectedRemainder != null &&
+          reconciliation.expectedRemainder > 0 &&
+          !fin.outstandingTransactionCount &&
+          reconciliation.status !== "mismatch"
+        ) {
+          pendingEligibleIds.push(row.id);
+        }
+      }
     }
     if (demand.wantPurchaser)
       result.purchasers.set(row.id, row.purchaserId ?? null);
@@ -1226,13 +994,11 @@ const hydratePurchaseBatch = async (
         .parse(row.deliveryStatesJson ?? []);
       result.delivery.set(
         row.id,
-        deliveryRows.length > 0
-          ? deriveEffectiveDeliveryStatus(
-              deliveryRows.map((state) =>
-                deriveShipmentDeliveryState(state, today),
-              ),
-            )
-          : null,
+        deriveEffectiveDeliveryStatus(
+          deliveryRows.map((state) =>
+            deriveShipmentDeliveryState(state, today),
+          ),
+        ),
       );
     }
   }
@@ -1261,58 +1027,13 @@ const syncPurchaseImages = async (
   return detachedImageKeys;
 };
 
-/** `sourceReconciliationToleranceMinor` in SQL: 0 for a zero-decimal code, else 1. */
-const ZERO_DECIMAL_CURRENCIES = Object.entries(CURRENCY_MINOR_DIGITS)
-  .filter(([, digits]) => digits === 0)
-  .map(([code]) => code);
-const sourceToleranceMinorSql = (currency: SQLWrapper): SQL =>
-  sql`(CASE WHEN ${currency} IN (${sql.join(
-    ZERO_DECIMAL_CURRENCIES.map((code) => sql`${code}`),
-    sql`, `,
-  )}) THEN 0 ELSE ${sourceReconciliationToleranceMinor("EUR")} END)`;
-
-const PAPERWORK_MISMATCH_CHECK: DataCheckOf<"purchase"> = "paperwork_mismatch";
-
-const reconciliationSql = (): SQL => {
-  const tolerance = cents(RECONCILIATION_TOLERANCE);
-  const aggregate = vendorExpenseAggregate((id) => sql`${id} = ${purchaseId}`);
-  const isForeign = sql`${purchase.sourceCurrency} IS NOT NULL AND ${purchase.sourceStatedTotalMinor} IS NOT NULL`;
-  const paperworkWaived = sql`EXISTS (
-    SELECT 1 FROM "DataException" exception
-    WHERE exception."entityId" = ${purchaseId}
-      AND exception."entityKind" = ${entitySchema.enum.purchase}
-      AND exception."check" = ${sql.raw(`'${PAPERWORK_MISMATCH_CHECK}'`)}
-  )`;
-  const asCents = (value: SQL) => sql`floor((${value} * 100)::numeric + 0.5)`;
-  const usdNet = asCents(sql`agg."vendorTotal"`);
-  const refundDelta = sql`${usdNet} - ${purchase.statedTotal}
-    - CASE WHEN ${isForeign} THEN ${asCents(sql`agg."vendorChargeUsdNativeFeeTotal"`)} ELSE 0 END`;
-
-  // Mirrors reconcilePurchase, with a live exception for the mismatch filter.
-  return sql`(SELECT CASE
-    WHEN verdict.stated IS NULL THEN ${purchaseReconciliation.enum.unknown}::text
-    WHEN abs(verdict.net - verdict.stated) <= verdict.tolerance THEN ${purchaseReconciliation.enum.match}::text
-    WHEN verdict."expenseCount" = 0 THEN ${purchaseReconciliation.enum.unknown}::text
-    WHEN verdict."unpricedCount" = 0 AND (
-      (verdict."refundDelta" < ${-tolerance} AND verdict.refund = verdict."refundDelta")
-      OR (verdict."refundCount" > 0 AND abs(verdict.net) <= verdict.tolerance
-        AND abs(verdict.gross - verdict.stated) <= verdict.tolerance
-        AND ${purchasePostedSettlementTotal} = 0)
-    ) THEN ${purchaseReconciliation.enum.refund_adjusted}::text
-    WHEN NOT ${paperworkWaived} THEN ${purchaseReconciliation.enum.mismatch}::text
-  END FROM (
-    SELECT CASE WHEN ${isForeign} THEN ${purchase.sourceStatedTotalMinor} ELSE ${purchase.statedTotal} END AS stated,
-      CASE WHEN ${isForeign} THEN agg."vendorSourceTotalMinor" ELSE ${usdNet} END AS net,
-      CASE WHEN ${isForeign} THEN agg."vendorSourceGrossTotalMinor" ELSE ${asCents(sql`agg."vendorGrossTotal"`)} END AS gross,
-      CASE WHEN ${isForeign} THEN ${sourceToleranceMinorSql(purchase.sourceCurrency)} ELSE ${tolerance} END AS tolerance,
-      CASE WHEN ${isForeign} THEN agg."vendorSourceCount" ELSE agg."vendorCount" END AS "expenseCount",
-      agg."vendorUnpricedCount" + CASE WHEN ${isForeign} THEN agg."vendorSourceUnpricedCount" ELSE 0 END AS "unpricedCount",
-      agg."vendorRefundCount" AS "refundCount",
-      ${refundDelta} AS "refundDelta",
-      ${asCents(purchasePostedRefundTotal)} AS refund
-    FROM (${aggregate}) agg
-  ) verdict)`;
-};
+const reconciliationSql = (): SQL =>
+  purchaseReconciliationVerdictSql({
+    purchaseId,
+    stated: sql`${purchase.statedTotal}`,
+    sourceCurrency: sql`${purchase.sourceCurrency}`,
+    sourceStated: sql`${purchase.sourceStatedTotalMinor}`,
+  });
 
 // Helper columns typed from `related(...).value` read back as unknown.
 const helperText = z.string().nullable();
@@ -1413,10 +1134,8 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
       const purchaseIds = (ids: readonly string[]) =>
         ids.map((id) => parseEntityId("purchase", id));
 
-      // Coalesce all demanded id-scoped Purchase sub-reads into one SQL query
-      // per page, running only the joins/subqueries requested by `projection`
-      // and deferring secondary reads (`loadShipmentDeliveryStates`,
-      // `pendingShipmentEvidence`) until a row actually needs them.
+      // Coalesce the requested id-scoped projections into one query per page.
+      // Read pending shipment evidence only for rows that need it.
       // Only one binding registers `prefetch` (`hydration`) so the page's
       // two-slot limiter runs `hydration` alongside display-media and quality
       // reads instead of filling both slots with duplicate waiters.
@@ -1516,8 +1235,8 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
               expenseCountLabel: value.awaitingOrderDetails
                 ? "Waiting for order details"
                 : expenseCountLabel(
-                    Number(value.expenseCount),
-                    Number(value.unpricedExpenseCount),
+                    value.expenseCount,
+                    value.unpricedExpenseCount,
                   ),
             };
           },
@@ -1575,9 +1294,9 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
               statedTotal: rawPurchaseOut.shape.statedTotal.parse(
                 row.statedTotal,
               ),
-              expenseTotal: Number(value.vendorExpenseTotal),
-              expenseCount: Number(value.vendorExpenseCount),
-              unpricedExpenseCount: Number(value.vendorUnpricedExpenseCount),
+              expenseTotal: value.vendorExpenseTotal,
+              expenseCount: value.vendorExpenseCount,
+              unpricedExpenseCount: value.vendorUnpricedExpenseCount,
               grossExpenseTotal: value.vendorGrossExpenseTotal,
               refundExpenseCount: value.vendorRefundExpenseCount,
               chargeUsdNativeFeeTotal: value.vendorChargeUsdNativeFeeTotal,
@@ -1588,33 +1307,24 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
                 row.sourceStatedTotalMinor == null
                   ? null
                   : Number(row.sourceStatedTotalMinor),
-              sourceExpenseTotalMinor: Number(
-                value.vendorSourceExpenseTotalMinor,
-              ),
+              sourceExpenseTotalMinor: value.vendorSourceExpenseTotalMinor,
               sourceGrossExpenseTotalMinor:
                 value.vendorSourceGrossExpenseTotalMinor,
-              sourceExpenseCount: Number(value.vendorSourceExpenseCount),
-              sourceUnpricedExpenseCount: Number(
+              sourceExpenseCount: value.vendorSourceExpenseCount,
+              sourceUnpricedExpenseCount:
                 value.vendorSourceUnpricedExpenseCount,
-              ),
             };
             const reconciliation = reconcilePurchase(paperwork);
-            const financialReconciliation = calculateFinancialReconciliation({
-              settleableExpenseTotal: Number(value.settleableExpenseTotal),
-              settleableUnpricedExpenseCount: Number(
-                value.settleableUnpricedExpenseCount,
-              ),
-              ...financial,
-            });
+            const preliminary =
+              loaded.shippedReconciliation.get(row.id) ??
+              calculatePurchaseSettlement(value, financial);
             const pending = loaded.pending.get(row.id);
-            if (
+            const financialReconciliation =
               pending &&
-              financialReconciliation.expectedRemainder != null &&
-              pending <= financialReconciliation.expectedRemainder &&
-              !financial.outstandingTransactionCount &&
-              financialReconciliation.status !== "mismatch"
-            )
-              financialReconciliation.pendingShipmentAmount = pending;
+              preliminary.expectedRemainder != null &&
+              pending <= preliminary.expectedRemainder
+                ? { ...preliminary, pendingShipmentAmount: pending }
+                : preliminary;
             return {
               reconciliation,
               financialReconciliation,
@@ -1720,7 +1430,6 @@ export const reclassifyPurchaseDocument = async (
   return readPurchaseById(db, id);
 };
 
-/** Order IDs are vendor-scoped; never group same-number orders across vendors. */
 export const getPurchaseExpenses = async (
   db: Database,
   id: PurchaseId,
@@ -1751,37 +1460,27 @@ export const createPurchase = defineMutationWriter({
     data: PurchaseCreateInput,
     actor: ActorContext,
   ) => {
-    const [created] = await withTransaction(db, (tx) =>
-      createPurchases(tx, [data], actor),
+    const created = await withTransaction(db, (tx) =>
+      createPurchaseRow(tx, data, actor),
     );
-    return readOutput({ entityId: created!.id, shortcode: created!.shortcode });
+    return readOutput({ entityId: created.id, shortcode: created.shortcode });
   },
 });
 
 /** Optional shortcodes resolved in one statement, in input order. */
 const resolveOptional = async <
-  E extends
-    | "project"
-    | "outing"
-    | "spendingCategory"
-    | "vendorAccount"
-    | "financialAccount",
+  E extends "product" | "project" | "outing" | "spendingCategory",
 >(
-  tx: DrizzleTransaction,
+  db: Database | DrizzleTransaction,
   entity: E,
   codes: readonly (string | null | undefined)[],
 ) => {
   const present = codes.filter((code): code is string => Boolean(code));
-  const ids = await resolveAllOrThrow(tx, entity, present);
+  const ids = await resolveAllOrThrow(db, entity, present);
   let index = 0;
   return codes.map((code) => (code ? ids[index++]! : null));
 };
 
-/**
- * The create path for one or many Purchases: each reference kind resolves in
- * one statement, then one identity insert and one audit insert. Rows are
- * created and returned in input order.
- */
 type PurchaseReferences = {
   vendorId: VendorId;
   vendorAccountId: VendorAccountId | null;
@@ -1796,6 +1495,7 @@ type PurchaseReferences = {
 const purchaseInsertValues = (
   data: PurchaseCreateInput,
   references: PurchaseReferences,
+  orderId: string | null,
 ) => ({
   defaultProjectId: references.defaultProjectId,
   defaultOutingId: references.defaultOutingId,
@@ -1810,7 +1510,7 @@ const purchaseInsertValues = (
   vendorId: references.vendorId,
   vendorAccountId: references.vendorAccountId,
   purchaserOverrideId: references.purchaserOverrideId,
-  orderId: canonicalOrderId(data.orderId ?? null),
+  orderId,
   displayLabel: data.displayLabel?.trim() || null,
   date: data.date,
   statedTotal:
@@ -1876,138 +1576,101 @@ async function assertVendorAccountsMatchVendors(
   }
 }
 
-async function createPurchases(
+async function createPurchaseRow(
   tx: DrizzleTransaction,
-  inputs: readonly PurchaseCreateInput[],
+  data: PurchaseCreateInput,
   actor: ActorContext,
 ) {
-  if (!inputs.length) return [];
   await acquireMoneyLock(tx);
-  const vendorIds = await resolveAllOrThrow(
-    tx,
-    "vendor",
-    inputs.map((data) => data.vendorId),
-  );
-  const vendorAccountIds = await resolveOptional(
-    tx,
+  const resolveReference = <
+    Entity extends
+      | "vendorAccount"
+      | "project"
+      | "outing"
+      | "financialAccount"
+      | "spendingCategory",
+  >(
+    entity: Entity,
+    code: string | null | undefined,
+  ) => (code ? resolveOrThrow(tx, entity, code) : Promise.resolve(null));
+
+  const vendorId = await resolveOrThrow(tx, "vendor", data.vendorId);
+  const vendorAccountId = await resolveReference(
     "vendorAccount",
-    inputs.map((data) => data.vendorAccountId),
+    data.vendorAccountId,
   );
-  await assertVendorAccountsMatchVendors(
-    tx,
-    inputs.map((_, index) => ({
-      vendorId: vendorIds[index]!,
-      vendorAccountId: vendorAccountIds[index] ?? null,
-    })),
-  );
-  const projectIds = await resolveOptional(
-    tx,
+  await assertVendorAccountsMatchVendors(tx, [{ vendorId, vendorAccountId }]);
+  const defaultProjectId = await resolveReference(
     "project",
-    inputs.map((data) => data.defaultProjectId),
+    data.defaultProjectId,
   );
-  const outingIds = await resolveOptional(
-    tx,
+  const defaultOutingId = await resolveReference(
     "outing",
-    inputs.map((data) => data.defaultOutingId),
+    data.defaultOutingId,
   );
-  const pointsAccountIds = await resolveOptional(
-    tx,
+  const pointsAccountId = await resolveReference(
     "financialAccount",
-    inputs.map((data) => data.pointsAccountId),
+    data.pointsAccountId,
   );
-  await assertPoints(
-    tx,
-    inputs.map((data, index) => ({
-      pointsAccountId: pointsAccountIds[index] ?? null,
-      pointsUsed: data.pointsUsed ?? null,
-    })),
-  );
-  const categoryIds = await resolveOptional(
-    tx,
+  await assertPoints(tx, [
+    { pointsAccountId, pointsUsed: data.pointsUsed ?? null },
+  ]);
+  const spendingCategoryId = await resolveReference(
     "spendingCategory",
-    inputs.map((data) => data.spendingCategoryId),
+    data.spendingCategoryId,
   );
-  await assertAssignableSpendingCategories(tx, categoryIds);
-  const purchaserIds = await resolveMemberAssignees(
+  await assertAssignableSpendingCategories(tx, [spendingCategoryId]);
+  const purchaserOverrideId = await resolveMemberAssignee(
     tx,
-    inputs.map((data) => data.purchaserOverrideId),
+    data.purchaserOverrideId,
   );
-  const batchOrderKeys = new Set<string>();
-  for (const [index, data] of inputs.entries()) {
-    const vendorId = vendorIds[index]!;
-    const orderId = canonicalOrderId(data.orderId ?? null);
-    if (!orderId) continue;
-    const key = JSON.stringify([vendorId, normalizeOrderKey(orderId)]);
-    if (
-      batchOrderKeys.has(key) ||
-      (
-        await purchaseOwnerFor(tx, {
-          vendorId,
-          orderId,
-          date: data.date ?? null,
-        })
-      ).kind !== "new"
-    )
-      throw createAppError(
-        "PURCHASE_MERGE_ORDER_COLLISION",
-        "This Vendor already has a Purchase with the printed order ID. Review that Purchase before adding another.",
-      );
-    batchOrderKeys.add(key);
+  const orderId = canonicalOrderId(data.orderId ?? null);
+  if (
+    orderId &&
+    (await purchaseOwnerFor(tx, { vendorId, orderId, date: data.date ?? null }))
+      .kind !== "new"
+  ) {
+    throw createAppError(
+      "PURCHASE_MERGE_ORDER_COLLISION",
+      "This Vendor already has a Purchase with the printed order ID. Review that Purchase before adding another.",
+    );
   }
-  const created = await createPurchaseEventRecords(
+  const row = await createPurchaseEventRecord(
     tx,
     "purchase",
-    inputs.map((data, index) =>
-      purchaseInsertValues(data, {
-        vendorId: vendorIds[index]!,
-        vendorAccountId: vendorAccountIds[index]!,
-        defaultProjectId: projectIds[index]!,
-        defaultOutingId: outingIds[index]!,
-        pointsAccountId: pointsAccountIds[index]!,
-        spendingCategoryId: categoryIds[index]!,
-        purchaserOverrideId: purchaserIds[index],
-      }),
+    purchaseInsertValues(
+      data,
+      {
+        vendorId,
+        vendorAccountId,
+        defaultProjectId,
+        defaultOutingId,
+        pointsAccountId,
+        spendingCategoryId,
+        purchaserOverrideId,
+      },
+      orderId,
     ),
     actor,
   );
-  // Claim uploaded documents in the insert transaction so failure leaves no pending files.
-  for (const [index, row] of created.entries())
-    if (inputs[index]!.pendingImageIds !== undefined)
-      await syncPurchaseImages(
-        tx,
-        row.id,
-        inputs[index]!.pendingImageIds,
-        undefined,
-        undefined,
-      );
-  await snapForeignPurchasesFxAfterCommit(
-    tx,
-    created.filter(followsFx).map((row) => row.id),
-  );
-  // An order Email can arrive before its Purchase exists.
-  const ordered = created.filter((row) => row.orderId);
-  if (ordered.length)
-    await reconcileEmailOrderInputs(databaseForTransaction(tx), {
-      purchaseIds: ordered.map((row) => row.id),
-    });
-  if (created.length <= 20) {
-    await refreshPurchaseReadSnapshots(
+  // Claim the uploaded documents in the insert transaction.
+  if (data.pendingImageIds !== undefined)
+    await syncPurchaseImages(
       tx,
-      created.map((row) => row.id),
+      row.id,
+      data.pendingImageIds,
+      undefined,
+      undefined,
     );
-  }
-  return created;
+  if (followsFx(row)) await snapForeignPurchasesFxAfterCommit(tx, [row.id]);
+  // An order Email can arrive before its Purchase exists.
+  if (row.orderId)
+    await reconcileEmailOrderInputs(databaseForTransaction(tx), {
+      purchaseIds: [row.id],
+    });
+  await refreshPurchaseReadSnapshots(tx, [row.id]);
+  return row;
 }
-
-const resolvePurchaseDefaultProjectUpdate = async (
-  tx: DrizzleTransaction,
-  shortcode: string | null | undefined,
-) => (shortcode == null ? shortcode : resolveOrThrow(tx, "project", shortcode));
-
-const resolvePurchaseDefaultOutingUpdate = async (
-  tx: DrizzleTransaction,
-  shortcode: string | null | undefined,
-) => (shortcode == null ? shortcode : resolveOrThrow(tx, "outing", shortcode));
 
 const POINTS_ACCOUNT_KINDS = new Set(["stored_value", "other"]);
 
@@ -2132,10 +1795,7 @@ const SNAPSHOT_AFFECTING_PURCHASE_FIELDS = new Set<string>([
   "orderId",
   "lifecycleDisposition",
   "cancellationOffsets",
-  "undoCancellation",
   "receiptNumber",
-  "lineReferenceCorrection",
-  "lineCostCorrection",
   "pendingImageIds",
   "removeImageIds",
   "imageOrder",
@@ -2318,8 +1978,7 @@ function purchaseUpdateValues(
       itemizationExpectation: data.itemizationExpectation,
       lifecycleDisposition: data.lifecycleDisposition,
       defaultTrade: data.defaultTrade,
-      orderId:
-        data.orderId === undefined ? undefined : data.orderId?.trim() || null,
+      orderId: data.orderId,
       displayLabel:
         data.displayLabel === undefined
           ? undefined
@@ -2338,9 +1997,10 @@ function purchaseUpdateValues(
 }
 
 const validatesPurchaseInheritance = (data: PurchaseUpdateData) =>
-  ["vendorId", "defaultProjectId", "spendingCategoryId", "defaultTrade"].some(
-    (key) => key in data,
-  );
+  data.vendorId !== undefined ||
+  data.defaultProjectId !== undefined ||
+  data.spendingCategoryId !== undefined ||
+  data.defaultTrade !== undefined;
 
 async function assertPurchaseOrderUpdate(
   tx: DrizzleTransaction,
@@ -2365,7 +2025,7 @@ async function assertPurchaseOrderUpdate(
     ]);
   }
   const nextOrderId =
-    data.orderId === undefined ? before.orderId : data.orderId?.trim() || null;
+    data.orderId === undefined ? before.orderId : data.orderId;
   if (
     nextOrderId !== null &&
     (nextVendorId !== before.vendorId || nextOrderId !== before.orderId)
@@ -2387,6 +2047,7 @@ async function assertPurchaseOrderUpdate(
 
 export const updatePurchase = defineMutationWriter({
   entity: "purchase",
+  // The reader participates in inferring the public mutation argument tuple.
   read: async (
     receipt: MutationReceipt<"purchase">,
     db: Database,
@@ -2407,30 +2068,11 @@ export const updatePurchase = defineMutationWriter({
     actor: ActorContext,
     options: { spendingCategoryOrigin?: "source" } = {},
   ) => {
-    let id: PurchaseId;
-    let preloadedBefore: PurchaseRow | undefined;
-    if (hasActiveMoneyLockBoundary(db)) {
-      const parsed = parseShortcode(shortcode);
-      if (parsed?.type === "purchase") {
-        const [found] = await getDb(db)
-          .select()
-          .from(purchase)
-          .where(
-            and(eq(purchase.shortcode, parsed.shortcode), notDeleted(purchase)),
-          )
-          .limit(1);
-        if (found) {
-          id = found.id;
-          preloadedBefore = found;
-        } else {
-          id = await resolveOrThrow(db, "purchase", shortcode);
-        }
-      } else {
-        id = await resolveOrThrow(db, "purchase", shortcode);
-      }
-    } else {
-      id = await resolveOrThrow(db, "purchase", shortcode);
-    }
+    const preloadedBefore = hasActiveMoneyLockBoundary(db)
+      ? await resolveRowOrThrow(db, "purchase", shortcode)
+      : undefined;
+    const id =
+      preloadedBefore?.id ?? (await resolveOrThrow(db, "purchase", shortcode));
 
     let detachedImageKeys: string[] = [];
     let resolvedShortcode: string | undefined;
@@ -2469,9 +2111,14 @@ export const updatePurchase = defineMutationWriter({
       const correction = request.receiptNumber
         ? await prepareReceiptNumber(tx, before, request, actor)
         : null;
+      const authoredOrderId = correction ? correction.orderId : request.orderId;
+      const orderId =
+        authoredOrderId === undefined
+          ? undefined
+          : authoredOrderId?.trim() || null;
       const data: PurchaseUpdateData = correction
-        ? { orderId: correction.orderId }
-        : request;
+        ? { orderId }
+        : { ...request, orderId };
       if (data.undoCancellation !== undefined) {
         if (
           Object.entries(data).some(
@@ -2547,19 +2194,13 @@ export const updatePurchase = defineMutationWriter({
               ? undefined
               : await resolveMemberAssignee(tx, data.purchaserOverrideId),
           defaultProjectId:
-            data.defaultProjectId === undefined
-              ? undefined
-              : await resolvePurchaseDefaultProjectUpdate(
-                  tx,
-                  data.defaultProjectId,
-                ),
+            data.defaultProjectId == null
+              ? data.defaultProjectId
+              : await resolveOrThrow(tx, "project", data.defaultProjectId),
           defaultOutingId:
-            data.defaultOutingId === undefined
-              ? undefined
-              : await resolvePurchaseDefaultOutingUpdate(
-                  tx,
-                  data.defaultOutingId,
-                ),
+            data.defaultOutingId == null
+              ? data.defaultOutingId
+              : await resolveOrThrow(tx, "outing", data.defaultOutingId),
           pointsAccountId: await resolvePurchasePointsUpdate(tx, before, data),
           spendingCategoryId:
             data.spendingCategoryId === undefined
@@ -2573,7 +2214,7 @@ export const updatePurchase = defineMutationWriter({
         options.spendingCategoryOrigin ??
           (restoresLegacyPurchase(db, shortcode) ? "legacy" : undefined),
       );
-      const [after] = await updatePurchaseEventRecordsReturning(
+      const rows = await updatePurchaseEventRecordsReturning(
         txDb,
         "purchase",
         [{ id, values }],
@@ -2584,11 +2225,7 @@ export const updatePurchase = defineMutationWriter({
           beforeRows: [before],
         },
       );
-      if (!after)
-        throw createAppError(
-          "PURCHASE_NOT_FOUND",
-          "The Purchase no longer exists.",
-        );
+      const after = rows[0]!;
       resolvedShortcode = after.shortcode;
       beforeColumns = before;
       savedColumns = savedAuthoredColumns(after, values);
@@ -2769,7 +2406,6 @@ async function writeIndependentPurchaseUpdates(
     actor,
     { beforeRows: [...beforeByCode.values()] },
   );
-  const afterById = new Map(afterRows.map((row) => [row.id, row]));
   const inheritanceIds = edits.flatMap(({ id, data }) =>
     validatesPurchaseInheritance(data) ? [beforeByCode.get(id)!.id] : [],
   );
@@ -2785,12 +2421,7 @@ async function writeIndependentPurchaseUpdates(
   const snapshotIds: PurchaseId[] = [];
   for (const [index, { id }] of writes.entries()) {
     const edit = edits[index]!;
-    const after = afterById.get(id);
-    if (!after)
-      throw createAppError(
-        "PURCHASE_NOT_FOUND",
-        "The Purchase no longer exists.",
-      );
+    const after = afterRows[index]!;
     if (touchesPurchaseFx(edit.data) && followsFx(after)) fxIds.push(id);
     if (needsPurchaseReadSnapshotRefresh(edit.data)) snapshotIds.push(id);
   }
@@ -2895,22 +2526,19 @@ export const linkExpensesToPurchase = async (
       ? resolvedExpenses.get(parsed.shortcode)
       : undefined;
   };
-  const missingExpenses = input.expenseIds.filter(
-    (code) => resolvedExpense(code)?.entity !== "expense",
-  );
+  const missingExpenses: string[] = [];
+  const expenseIds: ExpenseId[] = [];
+  for (const code of input.expenseIds) {
+    const ref = resolvedExpense(code);
+    if (ref?.entity === "expense") expenseIds.push(ref.id);
+    else missingExpenses.push(code);
+  }
   if (missingExpenses.length > 0) {
     throw createAppError(
       "EXPENSE_NOT_FOUND",
       `Expense(s) not found: ${missingExpenses.join(", ")}`,
     );
   }
-  const expenseIds = input.expenseIds.map((code) => {
-    const ref = resolvedExpense(code);
-    if (ref?.entity !== "expense") {
-      throw createAppError("EXPENSE_NOT_FOUND", `Expense not found: ${code}`);
-    }
-    return ref.id;
-  });
 
   await withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
@@ -2980,7 +2608,6 @@ export const linkExpensesToPurchase = async (
   return readPurchaseById(db, purchaseId);
 };
 
-/** A split replaces one ledger amount with parts that conserve its exact cents. */
 /**
  * The source-currency half of a split, checked where it is written: every
  * part carries a source amount in one currency, a foreign original's own
@@ -3073,10 +2700,10 @@ export const splitExpense = async (
       "PURCHASE_NOT_FOUND",
       `Cannot split an expense with no purchase attached (${expenseId}) — record its vendor first.`,
     );
-  const preflightProductIds = await Promise.all(
-    requestedParts.map(async (part) =>
-      part.productId ? resolveOrThrow(db, "product", part.productId) : null,
-    ),
+  const preflightProductIds = await resolveOptional(
+    db,
+    "product",
+    requestedParts.map((part) => part.productId),
   );
   const parts: Array<
     Omit<(typeof requestedParts)[number], "lineKind"> & {
@@ -3211,169 +2838,77 @@ export const splitExpense = async (
         );
       }
 
-      const productShortcodes = uniq(
-        parts
-          .map((part) => part.productId)
-          .filter((code): code is NonNullable<typeof code> => code !== null),
-      );
-      const resolvedProductIds = await resolveAllOrThrow(
+      const partProductIds = await resolveOptional(
         tx,
         "product",
-        productShortcodes,
+        parts.map(({ productId }) => productId),
       );
-      if (resolvedProductIds.length !== productShortcodes.length) {
-        throw new Error("Product shortcode resolution lost its correlation");
-      }
-      const productIds = new Map<
-        (typeof productShortcodes)[number],
-        ProductId
-      >();
-      productShortcodes.forEach((code, index) => {
-        const resolvedId = resolvedProductIds[index];
-        if (!resolvedId) {
-          throw new Error(`Product shortcode resolution lost ${code}`);
-        }
-        productIds.set(code, resolvedId);
-      });
-
-      const projectShortcodes = uniq(
-        parts
-          .map((part) => part.projectId)
-          .filter((code): code is NonNullable<typeof code> => code !== null),
-      );
-      const resolvedProjectIds = await resolveAllOrThrow(
-        tx,
-        "project",
-        projectShortcodes,
-      );
-      if (resolvedProjectIds.length !== projectShortcodes.length) {
-        throw new Error("Project shortcode resolution lost its correlation");
-      }
-      const explicitProjectIds = new Map<
-        (typeof projectShortcodes)[number],
-        (typeof resolvedProjectIds)[number]
-      >();
-      projectShortcodes.forEach((code, index) => {
-        const resolvedId = resolvedProjectIds[index];
-        if (!resolvedId) {
-          throw new Error(`Project shortcode resolution lost ${code}`);
-        }
-        explicitProjectIds.set(code, resolvedId);
-      });
-      const partProductIds = parts.map((part) => {
-        if (!part.productId) return null;
-        const productId = productIds.get(part.productId);
-        if (!productId) {
-          throw new Error(
-            `Product shortcode resolution lost ${part.productId}`,
-          );
-        }
-        return productId;
-      });
       if (
-        partProductIds.some(
-          (productId, index) =>
-            productId !== (preflightProductIds[index] ?? null),
-        )
+        partProductIds.some((id, index) => id !== preflightProductIds[index])
       ) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",
           "A split Product changed while receipt roles were being resolved.",
         );
       }
-      const projectIds = parts.map((part) => {
-        const projectId = part.projectId
-          ? explicitProjectIds.get(part.projectId)
-          : null;
-        if (projectId === undefined) {
-          throw new Error(
-            `Project shortcode resolution lost ${String(part.projectId)}`,
-          );
-        }
-        return projectId;
-      });
-      if (projectIds.length !== parts.length) {
-        throw new Error("Default project resolution lost its correlation");
-      }
-      const classifications = parts.map((part) => {
-        return resolveSplitPartClassification({
-          originalSpendingCategoryId: original.spendingCategoryId,
-          lineKind: part.lineKind,
-          partSpendingCategoryId: part.spendingCategoryId,
-        });
-      });
-      const spendingCategoryIds = await Promise.all(
-        classifications.map(async (classification, index) => {
-          const partCategoryId = parts[index]?.spendingCategoryId;
-          if (partCategoryId === undefined)
-            return classification.inheritsOriginal
-              ? original.spendingCategoryId
-              : null;
-          return classification.spendingCategoryId === null
-            ? null
-            : resolveOrThrow(
-                tx,
-                "spendingCategory",
-                classification.spendingCategoryId,
-              );
-        }),
+      const projectIds = await resolveOptional(
+        tx,
+        "project",
+        parts.map(({ projectId }) => projectId),
       );
-      await assertAssignableSpendingCategories(tx, spendingCategoryIds);
-      const outingShortcodes = uniq(
-        parts
-          .map((part) => part.outingId)
-          .filter(
-            (code): code is NonNullable<typeof code> =>
-              code !== null && code !== undefined,
-          ),
+      const explicitCategoryIds = await resolveOptional(
+        tx,
+        "spendingCategory",
+        parts.map(({ spendingCategoryId }) => spendingCategoryId),
       );
-      const resolvedOutingIds = await resolveAllOrThrow(
+      // Never copy the original outing. An aggregate may span multiple outings.
+      const partOutingIds = await resolveOptional(
         tx,
         "outing",
-        outingShortcodes,
+        parts.map(({ outingId }) => outingId),
       );
-      if (resolvedOutingIds.length !== outingShortcodes.length) {
-        throw new Error("Outing shortcode resolution lost its correlation");
-      }
-      const explicitOutingIds = new Map<
-        (typeof outingShortcodes)[number],
-        OutingId
-      >();
-      outingShortcodes.forEach((code, index) => {
-        const resolvedId = resolvedOutingIds[index];
-        if (!resolvedId) {
-          throw new Error(`Outing shortcode resolution lost ${code}`);
-        }
-        explicitOutingIds.set(code, resolvedId);
-      });
-      const partOutingIds = parts.map((part) => {
-        // Deliberately never blind-copy original.outingId onto split parts;
-        // an aggregated purchase may span multiple shows or merch lines.
-        if (!part.outingId) return null;
-        const outingId = explicitOutingIds.get(part.outingId);
-        if (!outingId) {
-          throw new Error(`Outing shortcode resolution lost ${part.outingId}`);
-        }
-        return outingId;
-      });
+
       const preparedParts = parts.map((part, index) => {
         const productId = partProductIds[index] ?? null;
-        const projectId = projectIds[index];
+        const projectId = projectIds[index] ?? null;
         const outingId = partOutingIds[index] ?? null;
-        if (projectId === undefined) {
-          throw new Error(
-            `Default project resolution lost part ${String(index + 1)}`,
-          );
-        }
-        const classification = classifications[index];
-        if (!classification)
-          throw new Error("Missing classification for split part");
-        const lineKind = classification.lineKind;
+        const { lineKind, spendingCategoryId } = resolveSplitPartClassification(
+          {
+            originalSpendingCategoryId: original.spendingCategoryId,
+            lineKind: part.lineKind,
+            partSpendingCategoryId:
+              part.spendingCategoryId === undefined
+                ? undefined
+                : (explicitCategoryIds[index] ?? null),
+          },
+        );
+        return {
+          part,
+          productId,
+          projectId,
+          outingId,
+          lineKind,
+          spendingCategoryId,
+        };
+      });
+
+      await assertAssignableSpendingCategories(
+        tx,
+        preparedParts.map(({ spendingCategoryId }) => spendingCategoryId),
+      );
+
+      for (const {
+        part,
+        lineKind,
+        productId,
+        spendingCategoryId,
+        projectId,
+      } of preparedParts) {
         assertClassificationPolicies("expense", {
           lineKind,
           lineBasis: targetLineBasis,
           productId,
-          spendingCategoryId: spendingCategoryIds[index] ?? null,
+          spendingCategoryId,
           projectId,
         });
         if (part.productQuantity !== null && productId === null) {
@@ -3383,15 +2918,7 @@ export const splitExpense = async (
           );
         }
         assertQuantitySignMatchesCost(part.cost, part.productQuantity);
-        return {
-          part,
-          productId,
-          projectId,
-          outingId,
-          lineKind,
-          spendingCategoryId: spendingCategoryIds[index] ?? null,
-        };
-      });
+      }
 
       const pricingCandidates = uniq(
         [
@@ -3463,7 +2990,7 @@ export const splitExpense = async (
               : null,
           },
           actor,
-          { basis: "decision", supersedesExpense: expenseId },
+          { supersedesExpense: expenseId },
         );
         inserted.push(row.id);
       }
@@ -3519,11 +3046,11 @@ export const splitExpense = async (
         .update(expense)
         .set({ deletedAt: new Date() })
         .where(and(eq(expense.id, expenseId), notDeleted(expense)))
-        .returning();
+        .returning({ id: expense.id });
       if (!removed.length)
         throw createAppError("EXPENSE_NOT_FOUND", "Expense not found");
       // The parts carry copies of the original's party shares; the original's
-      // own shares and source references go with it.
+      // own shares go with it.
       await removeExpenseChildren(tx, [expenseId]);
 
       // Removal deletes these for good, so such a split has no undo.
@@ -3537,7 +3064,6 @@ export const splitExpense = async (
         entity: "expense",
         ids: [expenseId],
         audit: { into: auditEntries },
-        removed: removed.map((row) => ({ ...row, deletedAt: null })),
       });
 
       await touchUpdatedAt(
@@ -3603,19 +3129,6 @@ const validatePurchaseItemInheritance = async (
     .from(expense)
     .where(and(inArray(expense.purchaseId, purchaseIds), notDeleted(expense)));
   await validateExpenseInheritances(tx, rows);
-};
-
-const moveChargeAllocations = async (
-  tx: DrizzleTransaction,
-  deadId: PurchaseId,
-  survivorId: PurchaseId,
-  actor: ActorContext,
-) => {
-  await foldPurchaseSettlementAllocations(
-    tx,
-    { fromPurchaseId: deadId, toPurchaseId: survivorId },
-    actor,
-  );
 };
 
 const moveChargeImages = async (
@@ -3795,14 +3308,13 @@ export const mergePurchases = async (
 
     const keeper = rows.find((r) => r.id === keepId);
     if (!keeper) {
-      throw createAppError(
-        "PURCHASE_NOT_FOUND",
-        `Purchase not found: ${keepId}`,
+      throw new Error(
+        "The locked Purchase disappeared during merge preparation.",
       );
     }
 
-    const violations = checkPurchaseMergeSet(rows, keeper);
-    for (const violation of violations) {
+    const [violation] = checkPurchaseMergeSet(rows, keeper);
+    if (violation) {
       if (violation.kind === "cross-vendor") {
         throw createAppError(
           "PURCHASE_MERGE_VENDOR_MISMATCH",
@@ -3859,7 +3371,6 @@ export const mergePurchases = async (
     // source, which also vacates the partial unique-index slot before the
     // keeper adopts an order id below.
     for (const fold of folds) {
-      if (fold.rule === "c") continue;
       await foldChargeInto(tx, fold.absorbed.id, fold.survivor.id, actor, {
         notes,
         lineCarries: fold.carries,
@@ -3869,23 +3380,16 @@ export const mergePurchases = async (
     const folded = new Set(folds.map((fold) => fold.absorbed.id));
     for (const loser of losers) {
       if (!folded.has(loser)) {
-        await retireMatchingBankLumpBeforeFold(
-          databaseForTransaction(tx),
-          keepId,
-          loser,
-          actor,
-        );
+        await retireMatchingBankLumpBeforeFold(database, keepId, loser, actor);
         await foldChargeInto(tx, loser, keepId, actor, { notes });
       }
     }
     await Promise.all(
       losers.map((loser) =>
-        dismissNeedsYouForRecord(
-          databaseForTransaction(tx),
-          "purchase",
-          loser,
-          { includeAlerts: true, includeMissingFacts: true },
-        ),
+        dismissNeedsYouForRecord(database, "purchase", loser, {
+          includeAlerts: true,
+          includeMissingFacts: true,
+        }),
       ),
     );
     // Carried metadata (a category) can reclassify the keeper's own lines.
@@ -3900,14 +3404,12 @@ export const mergePurchases = async (
         actor,
       );
     }
-    await logAuditEntries(tx, actor, [
-      {
-        entityKind: "purchase" as const,
-        entityId: keepId,
-        action: "update" as const,
-        changes: { mergedFrom: { from: null, to: losers } },
-      },
-    ]);
+    await logAuditEntry(tx, actor, {
+      entityKind: "purchase",
+      entityId: keepId,
+      action: "update",
+      changes: { mergedFrom: { from: null, to: losers } },
+    });
     // Folded lines and carried currency can move the survivor's FX figures.
     const [survivor] = await tx
       .select({
@@ -4023,7 +3525,13 @@ export const purchaseMergeEdgeHandlers = (
         })),
       );
     },
-    foldAllocations: () => moveChargeAllocations(tx, deadId, survivorId, actor),
+    foldAllocations: async () => {
+      await foldPurchaseSettlementAllocations(
+        tx,
+        { fromPurchaseId: deadId, toPurchaseId: survivorId },
+        actor,
+      );
+    },
     foldImages: () => moveChargeImages(tx, deadId, survivorId),
   };
 };

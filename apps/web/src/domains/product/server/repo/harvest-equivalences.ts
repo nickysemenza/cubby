@@ -67,8 +67,7 @@ interface DimInfo {
   island: boolean; // true ⇒ not normalized (count/other/unhandled kind)
 }
 
-const dimInfo = (tools: UnitTools, m: Amount): DimInfo => {
-  const kind = tools.kindOf(m);
+const dimInfo = (kind: string, m: Amount): DimInfo => {
   const display = displayUnitFor(kind);
   return display
     ? { token: kind, displayUnit: display, island: false }
@@ -125,8 +124,9 @@ export const harvestEquivalences = (
     const byToken = new Map<string, { m: Amount; info: DimInfo }>();
     for (const m of row.amounts) {
       if (!(m.value > 0) || !Number.isFinite(m.value)) continue;
-      if (!isHarvestableKind(tools.kindOf(m))) continue;
-      const info = dimInfo(tools, m);
+      const kind = tools.kindOf(m);
+      if (!isHarvestableKind(kind)) continue;
+      const info = dimInfo(kind, m);
       if (!byToken.has(info.token)) byToken.set(info.token, { m, info });
     }
     const measures = [...byToken.values()];

@@ -37,8 +37,6 @@ export function sumMinor(values: readonly bigint[]): bigint {
   return values.reduce((acc, v) => acc + v, 0n);
 }
 
-export const DEFAULT_MATCH_WINDOW_DAYS = ORDER_BANK_MATCH_WINDOW_DAYS;
-
 /**
  * Purchasers are compatible when they match or when either side is unpinned
  * (for example, a shared household credit card with no sole cardholder).
@@ -223,7 +221,7 @@ function hasEligibleUnsettledRefundLineInWindow(
 export function matchBankTransactionToPurchases(
   txInput: BankTxMatchInput,
   candidates: readonly BankPurchaseMatchCandidate[],
-  windowDays = DEFAULT_MATCH_WINDOW_DAYS,
+  windowDays = ORDER_BANK_MATCH_WINDOW_DAYS,
 ):
   | { kind: "unique"; purchase: BankPurchaseMatchCandidate }
   | { kind: "ambiguous"; purchases: BankPurchaseMatchCandidate[] }
@@ -483,7 +481,6 @@ export function splitStoredValueCardResidual(
     .map((p) => moneyToMinor(p.amount));
   if (storedValueMinor <= 0n || cardLegs.length !== 1) return null;
   const cardResidualMinor = cardLegs[0]!;
-  if (cardResidualMinor <= 0n) return null;
   if (storedValueMinor + cardResidualMinor !== orderTotalMinor) return null;
   return { storedValueMinor, cardResidualMinor };
 }
@@ -640,29 +637,15 @@ function hasCompatibleMergeAllocations(
   return survivor.settledMinor === 0n;
 }
 
-/**
- * Pure order-matching policy covering order-first, order-after-bank, and
- * Duplicate convergence (bank lump Purchase + itemized order Purchase
- * sharing vendor, date window, exact total, and compatible purchaser).
- */
-export function matchOrderToExistingPurchases(
+function matchesExactOrder(
   orderInput: OrderMatchInput,
-  candidates: readonly OrderPurchaseMatchCandidate[],
-  windowDays = DEFAULT_MATCH_WINDOW_DAYS,
-): OrderMatchDecision {
-  const live = candidates.filter(
-    (c) =>
-      c.vendorId === orderInput.vendorId &&
-      !orderInput.distinctPurchaseIds.has(c.id),
-  );
-  const normKey = orderInput.canonicalOrderId
-    ? normalizeOrderKey(orderInput.canonicalOrderId)
-    : null;
-  const exactOrder = (
-    c: OrderPurchaseMatchCandidate,
-    requireExplicitSameMember = false,
-  ) =>
+  normKey: string | null,
+  c: OrderPurchaseMatchCandidate,
+  requireExplicitSameMember = false,
+) {
+  return (
     normKey !== null &&
+    !orderInput.distinctPurchaseIds.has(c.id) &&
     c.orderId !== null &&
     normalizeOrderKey(c.orderId) === normKey &&
     (!c.date ||
@@ -673,7 +656,28 @@ export function matchOrderToExistingPurchases(
       ? orderInput.purchaserId !== null &&
         c.purchaserId !== null &&
         orderInput.purchaserId === c.purchaserId
-      : arePurchasersCompatible(orderInput.purchaserId, c.purchaserId));
+      : arePurchasersCompatible(orderInput.purchaserId, c.purchaserId))
+  );
+}
+
+/**
+ * Pure order-matching policy covering order-first, order-after-bank, and
+ * Duplicate convergence (bank lump Purchase + itemized order Purchase
+ * sharing vendor, date window, exact total, and compatible purchaser).
+ */
+export function matchOrderToExistingPurchases(
+  orderInput: OrderMatchInput,
+  candidates: readonly OrderPurchaseMatchCandidate[],
+  windowDays = ORDER_BANK_MATCH_WINDOW_DAYS,
+): OrderMatchDecision {
+  const live = candidates.filter(
+    (c) =>
+      c.vendorId === orderInput.vendorId &&
+      !orderInput.distinctPurchaseIds.has(c.id),
+  );
+  const normKey = orderInput.canonicalOrderId
+    ? normalizeOrderKey(orderInput.canonicalOrderId)
+    : null;
   // A sibling retailer's Purchase is reachable only through the exact order
   // id with explicit matching member ownership; never via null wildcard,
   // date/amount bank lumps, or orderless itemizations.
@@ -683,9 +687,13 @@ export function matchOrderToExistingPurchases(
       siblingVendorIds.has(c.vendorId) &&
       !orderInput.distinctPurchaseIds.has(c.id),
   );
-  const siblingOrders = siblings.filter((c) => exactOrder(c, true));
+  const siblingOrders = siblings.filter((c) =>
+    matchesExactOrder(orderInput, normKey, c, true),
+  );
 
-  const sameVendorOrderIdMatches = live.filter((c) => exactOrder(c, false));
+  const sameVendorOrderIdMatches = live.filter((c) =>
+    matchesExactOrder(orderInput, normKey, c),
+  );
   const linkedCandidate = orderInput.linkedPurchaseId
     ? (live.find((c) => c.id === orderInput.linkedPurchaseId) ??
       (sameVendorOrderIdMatches.length === 0
@@ -721,7 +729,7 @@ export function matchOrderToExistingPurchases(
   const unownedSiblings =
     linked || orderIdMatches.length
       ? []
-      : siblings.filter((c) => exactOrder(c, false));
+      : siblings.filter((c) => matchesExactOrder(orderInput, normKey, c));
   if (unownedSiblings.length)
     return {
       kind: "ambiguous",
@@ -861,37 +869,19 @@ export function matchOrderObservation(
     const normKey = input.canonicalOrderId
       ? normalizeOrderKey(input.canonicalOrderId)
       : null;
-    const sameVendorExactExists =
-      normKey !== null &&
-      candidates.some(
-        (row) =>
-          row.vendorId === input.vendorId &&
-          !input.distinctPurchaseIds.has(row.id) &&
-          row.orderId !== null &&
-          normalizeOrderKey(row.orderId) === normKey &&
-          (!row.date ||
-            !input.date ||
-            Math.abs(plainDateDaysBetween(row.date, input.date)) <=
-              ORDER_ID_REUSE_DAYS) &&
-          arePurchasersCompatible(input.purchaserId, row.purchaserId),
-      );
+    const sameVendorExactExists = candidates.some(
+      (row) =>
+        row.vendorId === input.vendorId &&
+        matchesExactOrder(input, normKey, row),
+    );
     const target = candidates.find(
       (row) =>
         row.id === input.linkedPurchaseId &&
+        !input.distinctPurchaseIds.has(row.id) &&
         (row.vendorId === input.vendorId ||
           (!sameVendorExactExists &&
             (input.siblingVendorIds ?? []).includes(row.vendorId) &&
-            normKey !== null &&
-            row.orderId !== null &&
-            normalizeOrderKey(row.orderId) === normKey &&
-            (!row.date ||
-              !input.date ||
-              Math.abs(plainDateDaysBetween(row.date, input.date)) <=
-                ORDER_ID_REUSE_DAYS) &&
-            input.purchaserId !== null &&
-            row.purchaserId !== null &&
-            input.purchaserId === row.purchaserId)) &&
-        !input.distinctPurchaseIds.has(row.id),
+            matchesExactOrder(input, normKey, row, true))),
     );
     if (!target) return null;
     const match = { kind: "existing_order", purchase: target } as const;
@@ -1014,20 +1004,15 @@ function hasSubsetSummingTo(
 
   // Sort deterministically so even a state-budget exhaustion fails closed in an
   // order-independent way.
-  const sorted = [...eligible].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const reachable = new Map<bigint, number>();
-  reachable.set(0n, 0);
-  for (const amount of sorted) {
-    const entries = [...reachable.entries()];
-    for (const [sum, count] of entries) {
+  eligible.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const reachable = new Set([0n]);
+  for (const amount of eligible) {
+    for (const sum of Array.from(reachable)) {
       const next = sum + amount;
       if (next > target) continue;
-      if (next === target && count + 1 >= 2) return true;
-      const prev = reachable.get(next);
-      if (prev === undefined || count + 1 > prev) {
-        reachable.set(next, count + 1);
-        if (reachable.size > MAX_SUBSET_SUM_STATES) return true;
-      }
+      if (next === target) return true;
+      reachable.add(next);
+      if (reachable.size > MAX_SUBSET_SUM_STATES) return true;
     }
   }
   return false;
@@ -1112,10 +1097,7 @@ export function hasBookedCardLeg(
           arePurchasersCompatible(input.purchaserId, c.purchaserId),
       )
       .map((c) => c.lumpCostMinor ?? c.statedTotal)
-      .filter(
-        (amount): amount is bigint =>
-          amount !== null && amount > 0n && amount < input.totalMinor!,
-      );
+      .filter((amount) => amount !== null);
     return hasSubsetSummingTo(partialLumpAmounts, input.totalMinor);
   }
 

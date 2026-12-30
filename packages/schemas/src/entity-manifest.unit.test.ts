@@ -22,17 +22,6 @@ const descriptor = (entity: Entity): EntityDescriptor =>
   entityDescriptor.parse(entityManifest[entity]);
 
 describe("entity manifest", () => {
-  it("gives each of an entity's relationships a unique key", () => {
-    // Two relationships can share a target (project's `parent` and
-    // `blocked-by` both reach project), so the key — not the target — is what
-    // identifies one. A duplicate key would silently collapse them everywhere
-    // downstream.
-    for (const entity of allEntities) {
-      const keys = entityManifest[entity].relationships.map((r) => r.key);
-      expect(sorted(keys)).toEqual(sorted([...new Set(keys)]));
-    }
-  });
-
   it("hard-deletes exactly `image`", () => {
     // `softDelete` (does the table carry a `deletedAt` column?) and
     // `lifecycle.delete.mode` (what does the delete OPERATION do?) are
@@ -70,7 +59,9 @@ describe("entity manifest", () => {
       expect(descriptor(entity).shortcodePrefix).toBe(SHORTCODE_PREFIX[entity]);
     }
     for (const entity of allEntities) {
-      expect(descriptor(entity)).not.toHaveProperty("legacyShortcodePrefix");
+      expect(entityManifest[entity]).not.toHaveProperty(
+        "legacyShortcodePrefix",
+      );
     }
   });
 

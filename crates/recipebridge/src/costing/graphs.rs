@@ -8,7 +8,6 @@ use ingredient::unit::{
     ConversionStep, Measure, MeasureGraph, MeasureKind, Unit,
     convert_measure_with_qualifier_explained, make_graph,
 };
-use std::str::FromStr;
 
 use crate::food_mappings::{ProductPairs, WProductInput, product_non_price_mapping_pairs};
 use crate::quantity::canonical_measure;
@@ -17,10 +16,6 @@ use crate::quantity::canonical_measure;
 pub(crate) struct ResolvedConversion {
     pub measure: Measure,
     pub steps: Vec<ConversionStep>,
-}
-
-fn is_retail_container(unit: &str) -> bool {
-    Unit::from_str(unit).is_ok_and(|u| u.is_retail_container())
 }
 
 fn as_each_measure(amount: &Measure) -> Measure {
@@ -47,18 +42,34 @@ fn prepend_container_step(
     }
 }
 
-fn pair_mentions_unit(pair: &(Measure, Measure), unit: &str) -> bool {
-    pair.0.unit().to_str() == unit || pair.1.unit().to_str() == unit
-}
-
-fn is_multipack_inner_unit(unit: &str) -> bool {
-    Unit::from_str(unit).is_ok_and(|u| u.is_multipack_inner_unit())
+fn pair_mentions_unit(pair: &(Measure, Measure), unit: &Unit) -> bool {
+    pair.0.unit() == unit || pair.1.unit() == unit
 }
 
 fn pair_maps_each_to_container(pair: &(Measure, Measure)) -> bool {
-    let a = pair.0.unit().to_str();
-    let b = pair.1.unit().to_str();
-    (a == "each" && is_multipack_inner_unit(&b)) || (b == "each" && is_multipack_inner_unit(&a))
+    let a = pair.0.unit();
+    let b = pair.1.unit();
+    (*a == Unit::Each && b.is_multipack_inner_unit())
+        || (*b == Unit::Each && a.is_multipack_inner_unit())
+}
+
+/// True when `count <= 1` or every item's `1 each` resolves to the exact same
+/// weight, or every item's `1 each` resolves to the exact same volume.
+pub(super) fn uniform_container_package_size(
+    count: usize,
+    mut resolve: impl FnMut(usize, &Measure, MeasureKind) -> Option<Measure>,
+) -> bool {
+    if count <= 1 {
+        return true;
+    }
+    let one_each = Measure::new("each", 1.0);
+    [MeasureKind::Weight, MeasureKind::Volume]
+        .into_iter()
+        .any(|target| {
+            let mut sizes = (0..count).map(|index| resolve(index, &one_each, target.clone()));
+            let first = sizes.next().flatten();
+            first.is_some() && sizes.all(|size| size == first)
+        })
 }
 
 /// Keep the selected conversion and its route together, including canonical fallback.
@@ -197,82 +208,45 @@ impl ProductGraphs {
         })
     }
 
-    fn can_bridge_container(&self, unit: &str) -> bool {
-        if !is_retail_container(unit) {
+    fn can_bridge_with_packages<'a>(
+        &self,
+        unit: &Unit,
+        packages: impl IntoIterator<Item = &'a PackageGraph>,
+    ) -> bool {
+        if !unit.is_retail_container() {
             return false;
         }
         // Respect explicit container mappings or multi-pack (`1 each = N <container>`) declarations.
-        if self
-            .shared_pairs
-            .iter()
-            .any(|p| pair_mentions_unit(p, unit) || pair_maps_each_to_container(p))
-        {
-            return false;
-        }
-        for product in &self.products {
-            if product
-                .pairs
-                .iter()
-                .any(|p| pair_mentions_unit(p, unit) || pair_maps_each_to_container(p))
-            {
-                return false;
-            }
-        }
-        true
+        let blocks = |pair: &(Measure, Measure)| {
+            pair_mentions_unit(pair, unit) || pair_maps_each_to_container(pair)
+        };
+        !self.shared_pairs.iter().any(blocks)
+            && !packages
+                .into_iter()
+                .flat_map(|product| product.pairs.iter())
+                .any(blocks)
     }
 
-    fn can_bridge_product_container(&self, index: usize, unit: &str) -> bool {
-        if !is_retail_container(unit) {
-            return false;
-        }
-        if self
-            .shared_pairs
-            .iter()
-            .any(|p| pair_mentions_unit(p, unit) || pair_maps_each_to_container(p))
-        {
-            return false;
-        }
-        let Some(product) = self.products.get(index) else {
-            return false;
-        };
-        !product
-            .pairs
-            .iter()
-            .any(|p| pair_mentions_unit(p, unit) || pair_maps_each_to_container(p))
+    fn can_bridge_container(&self, unit: &Unit) -> bool {
+        self.can_bridge_with_packages(unit, &self.products)
+    }
+
+    fn can_bridge_product_container(&self, index: usize, unit: &Unit) -> bool {
+        self.products
+            .get(index)
+            .is_some_and(|product| self.can_bridge_with_packages(unit, [product]))
     }
 
     /// True when bridging a retail container to `each` cannot silently pick
     /// between products of different package sizes.
     fn container_package_is_unambiguous(&self) -> bool {
-        if self.products.len() <= 1 {
-            return true;
-        }
-        // Multiple products are unambiguous only when every product resolves to
-        // the exact same weight or every product resolves to the exact same volume.
-        let one_each = Measure::new("each", 1.0);
-        let all_match = |target: MeasureKind| -> bool {
-            let mut expected: Option<Measure> = None;
-            for (index, product) in self.products.iter().enumerate() {
-                if product.pairs.is_empty() {
-                    return false;
-                }
-                let Some(graph) = self.product_graph(index) else {
-                    return false;
-                };
-                let Some(resolved) = convert(&one_each, None, graph, target.clone()) else {
-                    return false;
-                };
-                if expected
-                    .as_ref()
-                    .is_some_and(|chosen| chosen != &resolved.measure)
-                {
-                    return false;
-                }
-                expected = Some(resolved.measure);
+        uniform_container_package_size(self.products.len(), |index, one_each, target| {
+            if self.products[index].pairs.is_empty() {
+                return None;
             }
-            expected.is_some()
-        };
-        all_match(MeasureKind::Weight) || all_match(MeasureKind::Volume)
+            let graph = self.product_graph(index)?;
+            convert(one_each, None, graph, target).map(|resolved| resolved.measure)
+        })
     }
 
     fn resolve_direct(
@@ -317,12 +291,11 @@ impl ProductGraphs {
         if direct.is_some() {
             return Ok(direct);
         }
-        let unit = amount.unit().to_str();
         // Keep implicit container->each bridging under `priced_each`'s ambiguity
         // guard instead of matching the shared identity `each -> each` route.
         if !bridge_container
             || target == MeasureKind::Other("each".to_string())
-            || !self.can_bridge_container(&unit)
+            || !self.can_bridge_container(amount.unit())
         {
             return Ok(None);
         }
@@ -350,8 +323,7 @@ impl ProductGraphs {
         if let Some(resolved) = convert(amount, None, graph, MeasureKind::Weight) {
             return Some(resolved.measure);
         }
-        let unit = amount.unit().to_str();
-        if !self.can_bridge_product_container(index, &unit) {
+        if !self.can_bridge_product_container(index, amount.unit()) {
             return None;
         }
         let each = as_each_measure(amount);
@@ -379,8 +351,7 @@ impl ProductGraphs {
             return None;
         }
         resolve_with_fallback(amounts, |amount| {
-            let unit = amount.unit().to_str();
-            if !self.can_bridge_container(&unit) {
+            if !self.can_bridge_container(amount.unit()) {
                 return None;
             }
             Some(ResolvedConversion {

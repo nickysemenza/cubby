@@ -86,18 +86,20 @@ export function EntityRefLink(props: InlineRefLinkProps | RecordLinkProps) {
         {...link}
         entity={props.entity}
         name={resolvedName}
+        record={record}
         qualifier={qualifier}
         fact={fact}
       />
     );
-  if (resolvedName)
-    return props.bare ? (
-      <span>{resolvedName}</span>
-    ) : (
+  if (resolvedName) {
+    if (props.bare)
+      return <span className={props.className}>{resolvedName}</span>;
+    const pill = (
       <EntityPill
         entity={props.entity}
         id={props.id}
         name={resolvedName}
+        record={record}
         parent={props.parent}
         qualifier={qualifier}
         fact={fact}
@@ -106,6 +108,12 @@ export function EntityRefLink(props: InlineRefLinkProps | RecordLinkProps) {
         fallback={props.fallback}
       />
     );
+    return props.className ? (
+      <span className={props.className}>{pill}</span>
+    ) : (
+      pill
+    );
+  }
   return (
     <ByIdRefLink
       entityKind={props.entity}

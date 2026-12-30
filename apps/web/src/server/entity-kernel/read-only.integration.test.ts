@@ -1,6 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { BackgroundTaskMessage } from "@cubby/schemas/queue-messages";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -10,7 +9,6 @@ import { upsertCookbook } from "~/domains/cookbook/server/repo/cookbook";
 import { createInventoryEntry } from "~/domains/inventory/server/repo/crud";
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
 import { selectStaleRecipeIds } from "~/domains/recipe/server/repo/totals";
-import { setCfEnv } from "~/server/cf-env";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import {
   executeEntity,
@@ -144,58 +142,45 @@ describe("entity kernel write transaction", () => {
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
 
-  afterEach(() => setCfEnv(undefined));
-
-  const recordingQueue = () => {
-    const published: BackgroundTaskMessage[] = [];
-    setCfEnv(
-      fromPartial<Env>({
-        BACKGROUND_QUEUE: {
-          sendBatch: async (
-            messages: Iterable<{ body: BackgroundTaskMessage }>,
-          ) => {
-            published.push(...[...messages].map((m) => m.body));
-          },
-        },
-      }),
-    );
-    return published;
-  };
-
   it(
     "updates a fresh recipe without deadlocking on its own stale mark",
     { timeout: 10_000 },
     async () => {
-      recordingQueue();
-      const created = await executeEntity(context(), {
-        action: "create",
-        entity: "recipe",
-        data: makeRecipeInput({ name: "Kernel write tx" }),
-      });
-      if (created.action !== "create") throw new Error("expected create");
-      const entityId = await resolveLiveShortcode(
-        ctx.db,
-        created.item.id,
-        "recipe",
-      );
-      if (!entityId) throw new Error("created recipe did not resolve");
-      // A fresh recipe is the case whose stale mark actually rewrites the row.
-      await drainDerivedRefreshFrontier(ctx.db);
-      expect(await selectStaleRecipeIds(ctx.db, [entityId])).toEqual([]);
+      const queue = captureBackgroundQueue();
+      try {
+        const created = await executeEntity(context(), {
+          action: "create",
+          entity: "recipe",
+          data: makeRecipeInput({ name: "Kernel write tx" }),
+        });
+        if (created.action !== "create") throw new Error("expected create");
+        const entityId = await resolveLiveShortcode(
+          ctx.db,
+          created.item.id,
+          "recipe",
+        );
+        if (!entityId) throw new Error("created recipe did not resolve");
+        // A fresh recipe is the case whose stale mark actually rewrites the row.
+        await drainDerivedRefreshFrontier(ctx.db);
+        expect(await selectStaleRecipeIds(ctx.db, [entityId])).toEqual([]);
 
-      await executeEntity(context(), {
-        action: "update",
-        entity: "recipe",
-        id: parseShortcodeFor("recipe", created.item.id),
-        data: { name: "Kernel write tx (renamed)" },
-      });
+        await executeEntity(context(), {
+          action: "update",
+          entity: "recipe",
+          id: parseShortcodeFor("recipe", created.item.id),
+          data: { name: "Kernel write tx (renamed)" },
+        });
 
-      await drainRecipeRefreshJobs(
-        ctx.db,
-        createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } })
-          .services.recipeCosting,
-      );
-      expect(await selectStaleRecipeIds(ctx.db, [entityId])).toEqual([]);
+        await drainRecipeRefreshJobs(
+          ctx.db,
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }).services.recipeCosting,
+        );
+        expect(await selectStaleRecipeIds(ctx.db, [entityId])).toEqual([]);
+      } finally {
+        queue.restore();
+      }
     },
   );
 

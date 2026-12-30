@@ -1,3 +1,5 @@
+import { nonEmptyTuple } from "./identifier-fields";
+import { recordKeys } from "./values/record";
 import { z } from "zod";
 import { plainDate } from "./base-entity";
 import { dateTime } from "./codec";
@@ -15,11 +17,7 @@ export const PLACE_KIND_LABELS = {
   other: "Other",
 } as const;
 
-const placeKindValues = [
-  "venue",
-  "restaurant",
-  "other",
-] as const satisfies readonly (keyof typeof PLACE_KIND_LABELS)[];
+const placeKindValues = nonEmptyTuple(recordKeys(PLACE_KIND_LABELS));
 export type PlaceKind = (typeof placeKindValues)[number];
 export const placeKindSchema = z.enum(placeKindValues);
 
@@ -33,15 +31,7 @@ export const OUTING_KIND_LABELS = {
   other: "Other",
 } as const;
 
-const outingKindValues = [
-  "concert",
-  "festival",
-  "comedy",
-  "theater",
-  "sports",
-  "dining",
-  "other",
-] as const satisfies readonly (keyof typeof OUTING_KIND_LABELS)[];
+const outingKindValues = nonEmptyTuple(recordKeys(OUTING_KIND_LABELS));
 export type OutingKind = (typeof outingKindValues)[number];
 export const outingKindSchema = z.enum(outingKindValues);
 
@@ -51,11 +41,9 @@ export const OUTING_SET_TYPE_LABELS = {
   comedy: "Comedy",
 } as const;
 
-export const outingSetTypeValues = [
-  "live",
-  "dj",
-  "comedy",
-] as const satisfies readonly (keyof typeof OUTING_SET_TYPE_LABELS)[];
+export const outingSetTypeValues = nonEmptyTuple(
+  recordKeys(OUTING_SET_TYPE_LABELS),
+);
 export type OutingSetType = (typeof outingSetTypeValues)[number];
 export const outingSetTypeSchema = z.enum(outingSetTypeValues);
 
@@ -64,10 +52,7 @@ export const OUTING_TIER_LABELS = {
   vip: "VIP",
 } as const;
 
-export const outingTierValues = [
-  "ga",
-  "vip",
-] as const satisfies readonly (keyof typeof OUTING_TIER_LABELS)[];
+export const outingTierValues = nonEmptyTuple(recordKeys(OUTING_TIER_LABELS));
 export type OutingTier = (typeof outingTierValues)[number];
 export const outingTierSchema = z.enum(outingTierValues);
 
@@ -117,7 +102,6 @@ export function formatPlaceLocality(input: {
     return city ?? region ?? country;
   }
   if (city && country) return `${city}, ${country}`;
-  if (city && region) return `${city}, ${region}`;
   return city ?? country ?? region;
 }
 

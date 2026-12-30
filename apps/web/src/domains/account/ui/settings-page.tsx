@@ -1,4 +1,4 @@
-import { purchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-debug";
+import type { PurchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-debug";
 import {
   useQueryClient,
   useMutation,
@@ -6,12 +6,14 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { toast } from "sonner";
-import { z } from "zod";
 
 import { authAccountsQuery } from "~/domains/account/ui/account-queries";
-import { useAccountSettingsGroups } from "~/domains/account/ui/account-settings";
+import {
+  useAccountSettingsGroups,
+  useUnlinkGoogle,
+} from "~/domains/account/ui/account-settings";
 import { AppearanceSettings } from "~/domains/account/ui/appearance-settings";
 import { ChatGptPlanSettings } from "~/domains/account/ui/chatgpt-plan-card";
 import { ParcelConnection } from "~/domains/account/ui/parcel-connection";
@@ -19,28 +21,25 @@ import { PurchaseImportAgentConnection } from "~/domains/account/ui/purchase-imp
 import { ShopConnection } from "~/domains/account/ui/shop-connection";
 import { BrowserCompanionSettings } from "~/domains/browser-companion/ui/browser-companion-settings";
 import { CalendarConnectDialog } from "~/domains/calendar/ui/calendar-connect-dialog";
+import { useGrantGoogleCalendar } from "~/domains/calendar/ui/google-calendar-picker";
 import { MailImportSettings } from "~/domains/email/ui/mail-import-card";
 import { MaintenanceSettings } from "~/domains/maintenance/ui/maintenance-settings";
 import { useEntityMetadata } from "~/entity/metadata";
 import { Page } from "~/entity/page/page";
 import { buildRecordComboboxItem } from "~/entity/picker/combobox-builders";
 import { Picker } from "~/entity/picker/picker";
-import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
-import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
-import { authClient } from "~/lib/auth-client";
-import { hasGmailReadonlyScope } from "~/lib/google-auth";
 import {
-  GMAIL_READONLY_SCOPE,
-  GOOGLE_CALENDAR_READONLY_SCOPE,
-} from "~/lib/google-auth-constants";
+  hasGmailReadonlyScope,
+  hasGoogleCalendarReadonlyScope,
+} from "~/lib/google-auth";
 import { IndexedSections } from "~/ui/data-ink/table/indexed-sections";
 import { RecordList } from "~/ui/domain/record-list";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { EmailIcon } from "~/ui/icons/email.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { showErrorToast } from "~/ui/primitives/error-details";
+import { QueryError } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
@@ -70,7 +69,7 @@ function SettingsPage({
   purchaseAgent,
 }: {
   section: SettingsSection;
-  purchaseAgent?: z.infer<typeof purchaseAgentConnectionStatus>;
+  purchaseAgent?: PurchaseAgentConnectionStatus;
 }) {
   return (
     <Page variant="list" title={sectionTitles[section]} canvas>
@@ -90,7 +89,7 @@ function AccountSections({ section }: { section: "account" | "access" }) {
 
 function settingsGroups(
   section: Exclude<SettingsSection, "account" | "access">,
-  purchaseAgent: z.infer<typeof purchaseAgentConnectionStatus> | undefined,
+  purchaseAgent: PurchaseAgentConnectionStatus | undefined,
 ) {
   switch (section) {
     case "appearance":
@@ -317,83 +316,56 @@ function MemberLoginPicker({
   );
 }
 
-function GmailAccessSettings() {
-  const queryClient = useQueryClient();
+export function GmailAccessSettings() {
   const accounts = useQuery(authAccountsQuery);
   const googleAccount = accounts.data?.find(
     (account) => account.providerId === "google",
   );
-  const connected = hasGmailReadonlyScope(googleAccount?.scopes);
-  const [busy, setBusy] = useState(false);
+  const gmail = hasGmailReadonlyScope(googleAccount?.scopes);
+  const calendar = hasGoogleCalendarReadonlyScope(googleAccount?.scopes);
+  const grant = useGrantGoogleCalendar("/settings/purchases#purchase-email");
+  const unlink = useUnlinkGoogle();
+  const busy = grant.isPending || unlink.isPending;
 
-  const connect = async () => {
-    setBusy(true);
-    const result = await authClient.linkSocial({
-      provider: "google",
-      callbackURL: "/settings/purchases#purchase-email",
-      scopes: [GMAIL_READONLY_SCOPE, GOOGLE_CALENDAR_READONLY_SCOPE],
-    });
-    if (result.error) {
-      showErrorToast(
-        result.error,
-        result.error.message || "Gmail could not be connected.",
-      );
-      setBusy(false);
-    }
-  };
-  const disconnect = async () => {
-    if (!googleAccount) return;
-    setBusy(true);
-    const result = await authClient.unlinkAccount({
-      accountId: googleAccount.id,
-    });
-    if (result.error) {
-      showErrorToast(
-        result.error,
-        result.error.message || "Gmail could not be disconnected.",
-      );
-    } else {
-      toast.success("Google, Gmail, and Calendar disconnected");
-      await Promise.all([
-        accounts.refetch(),
-        invalidateOperationTags(
-          queryClient,
-          rippleFor(["calendarGoogle", "calendarEvents"]),
-        ),
-      ]);
-    }
-    setBusy(false);
-  };
+  if (accounts.isError) {
+    return <QueryError query={accounts} title="Google access" />;
+  }
+  if (accounts.isPending) {
+    return <StatusText>Loading Google access…</StatusText>;
+  }
 
   return (
-    <div className="space-y-3">
-      <Row align="start" justify="between" gap="md" className="max-md:flex-col">
-        <Stack gap="tight">
-          <p className="text-xs text-muted-foreground">
-            {connected
-              ? "Read-only Gmail and Google Calendar access are connected. Disconnecting stops both email matching and calendar sync."
-              : googleAccount
-                ? "Google is linked without Gmail access. Reconnect to restore order matching and calendar sync."
-                : "Connect Google for read-only Gmail order matching and Google Calendar sync."}
-          </p>
-        </Stack>
-        <Button
-          type="button"
-          variant={connected ? "outline" : "default"}
-          disabled={busy || accounts.isLoading}
-          onClick={() => void (connected ? disconnect() : connect())}
-        >
-          <EmailIcon className="size-4" />
-          {busy
-            ? "Working…"
-            : connected
-              ? "Disconnect Google & Gmail"
-              : googleAccount
-                ? "Reconnect Google & Gmail"
-                : "Connect Google & Gmail"}
-        </Button>
-      </Row>
-    </div>
+    <Row align="start" justify="between" gap="md" className="max-md:flex-col">
+      <p className="text-xs text-muted-foreground">
+        {googleAccount
+          ? `Read-only Gmail ${gmail ? "connected" : "access not granted"}. Google Calendar ${calendar ? "connected" : "access not granted"}.`
+          : "Connect Google for read-only Gmail order matching and Google Calendar sync."}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {(!gmail || !calendar) && (
+          <Button type="button" disabled={busy} onClick={() => grant.mutate()}>
+            <EmailIcon className="size-4" />
+            {grant.isPending
+              ? "Opening Google…"
+              : gmail
+                ? "Grant Calendar access"
+                : calendar
+                  ? "Grant Gmail access"
+                  : "Connect Google & Gmail"}
+          </Button>
+        )}
+        {googleAccount && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => unlink.mutate(googleAccount.id)}
+          >
+            {unlink.isPending ? "Disconnecting…" : "Disconnect Google"}
+          </Button>
+        )}
+      </div>
+    </Row>
   );
 }
 

@@ -10,7 +10,6 @@ import {
   type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
 import {
-  carrySnapshotHistoryIntoRestart,
   contributingCaptureTables,
   recordSnapshotCursor,
   publishSnapshotPage,
@@ -197,7 +196,7 @@ export async function rebuildSnapshotPage(
       attempted.cursorAttempts > 3 * (Math.floor(Math.log2(configured)) + 1)
     )
       problem = `Rebuild skipped one record after repeated database budget failures or interrupted claims: ${declaration.target}`;
-    else if (isDerivedSink(compute)) {
+    else {
       const revisionFence = ids.length
         ? await captureSourceRevisionFence(
             db,
@@ -207,56 +206,45 @@ export async function rebuildSnapshotPage(
             { trackDrainXmin: true },
           )
         : null;
-      const prepared = ids.length ? await compute.prepare(db, ids) : undefined;
-      if (prepared !== undefined)
+      if (isDerivedSink(compute)) {
+        const prepared = ids.length
+          ? await compute.prepare(db, ids)
+          : undefined;
+        if (prepared !== undefined)
+          publish = async (tx) => {
+            if (
+              revisionFence &&
+              !(await isSourceRevisionFresh(tx, revisionFence))
+            ) {
+              throw new StaleSourceRevision();
+            }
+            const apply = (selected: readonly string[]) =>
+              compute.publish(
+                tx,
+                selected,
+                prepared,
+                Math.max(0, SNAPSHOT_FOLLOW_UP_LIMIT - attempted.followUps),
+              );
+            const started = revisions
+              ? await publishEditedResearch(tx, declaration, revisions, apply)
+              : await apply(ids);
+            if (revisionFence) {
+              await assertSourceRevisionCommitFence(tx, revisionFence);
+            }
+            return started;
+          };
+      } else {
+        const values = ids.length ? await compute(db, ids) : new Map();
         publish = async (tx) => {
-          if (
-            revisionFence &&
-            !(await isSourceRevisionFresh(tx, revisionFence))
-          ) {
-            throw new StaleSourceRevision();
-          }
-          const apply = (selected: readonly string[]) =>
-            compute.publish(
-              tx,
-              selected,
-              prepared,
-              Math.max(0, SNAPSHOT_FOLLOW_UP_LIMIT - attempted.followUps),
-            );
-          const started = revisions
-            ? await publishEditedResearch(tx, declaration, revisions, apply)
-            : await apply(ids);
-          if (revisionFence) {
-            await assertSourceRevisionCommitFence(tx, revisionFence);
-          }
-          return started;
+          await publishRebuiltValues(
+            tx,
+            declaration,
+            ids,
+            values,
+            revisionFence ? { sourceRevisionFence: revisionFence } : undefined,
+          );
         };
-    } else {
-      const revisionFence = ids.length
-        ? await captureSourceRevisionFence(
-            db,
-            contributingCaptureTables(declaration),
-            [],
-            undefined,
-            { trackDrainXmin: true },
-          )
-        : null;
-      const values = ids.length ? await compute(db, ids) : new Map();
-      publish = async (tx) => {
-        if (
-          revisionFence &&
-          !(await isSourceRevisionFresh(tx, revisionFence))
-        ) {
-          throw new StaleSourceRevision();
-        }
-        await publishRebuiltValues(
-          tx,
-          declaration,
-          ids,
-          values,
-          revisionFence ? { sourceRevisionFence: revisionFence } : undefined,
-        );
-      };
+      }
     }
   } catch (error) {
     if (isTransientWorkFailure(error)) {
@@ -303,7 +291,6 @@ export async function rebuildSnapshotPage(
           Object.assign(output, advanced(diagnostic(error)));
         }
       }
-      if (!next) await carrySnapshotHistoryIntoRestart(tx, output);
     },
   };
   return pageResult;

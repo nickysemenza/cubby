@@ -184,9 +184,6 @@ export const ingredientWithUnusedAliasesSchema = z.object({
   unusedAliases: z.array(z.string()),
 });
 
-// --- Recount staleness (tenet 1: inventory truth is restored only by a
-// deliberate recount, so an uncounted bin is unverified, not accurate). ---
-
 const labelVariantFields = {
   value: z.string(),
   /**
@@ -232,7 +229,6 @@ const productWithIslandedMappingsSchema = withFieldEnvelopes(
   productPublicReadFields,
 );
 
-// A planned meal whose cost rollup is knowingly incomplete: at least one of
 export const staleIngredientParseSchema = z.object({
   // A RecipeSectionIngredient row id — an internal child row, not one of the
   // shortcode entities, so it stays a plain uuid string.
@@ -275,10 +271,8 @@ const productWithBetterUpcDataSchema = withFieldEnvelopes(
  * A provider export whose stored rows fall short of the count the client
  * declared — a chunked ingest that stopped partway.
  *
- * This is deliberately the ONLY statement-ledger detector. "Every unmatched row"
- * is not a defect list: it is the drift worklist, 15k rows at its widest, and
- * putting it here would make `activity_read.report` unusable. Unmatched rows are read
- * through `finance_read.source_transaction_records({matchState:"unmatched"})` instead.
+ * Unmatched rows belong in the drift worklist at
+ * `finance_read.source_transaction_records({matchState:"unmatched"})`.
  */
 const incompleteTransactionImportSchema = z.object({
   source: z.string(),
@@ -693,38 +687,6 @@ export const rawProblemDetectors = {
   ),
 };
 
-const problemDetectors = {
-  ...rawProblemDetectors,
-  orphanedProducts: {
-    ...rawProblemDetectors.orphanedProducts,
-    item: orphanedProductSchema,
-  },
-  weightSoldProducts: {
-    ...rawProblemDetectors.weightSoldProducts,
-    item: weightSoldProductSchema,
-  },
-  toolsUsedOutsideOwnership: {
-    ...rawProblemDetectors.toolsUsedOutsideOwnership,
-    item: toolUsedOutsideOwnershipSchema,
-  },
-  productsWithTitleDerivableSize: {
-    ...rawProblemDetectors.productsWithTitleDerivableSize,
-    item: productWithTitleDerivableSizeSchema,
-  },
-  ingredientsWithPartialCoverage: {
-    ...rawProblemDetectors.ingredientsWithPartialCoverage,
-    item: ingredientWithPartialCoverageSchema,
-  },
-  productsWithIslandedMappings: {
-    ...rawProblemDetectors.productsWithIslandedMappings,
-    item: productWithIslandedMappingsSchema,
-  },
-  productsWithBetterUpcData: {
-    ...rawProblemDetectors.productsWithBetterUpcData,
-    item: productWithBetterUpcDataSchema,
-  },
-};
-
 /** Live entity projections are explicit; Run proposal evidence is never traversed. */
 export const problemLiveReadProjections = {
   orphanedProducts: { entity: "product", schema: orphanedProductSchema },
@@ -750,6 +712,32 @@ export const problemLiveReadProjections = {
     schema: productWithBetterUpcDataSchema,
   },
 } as const;
+
+type LiveReadProjections = typeof problemLiveReadProjections;
+type ProjectedDetectors = {
+  [K in keyof LiveReadProjections]: Omit<
+    (typeof rawProblemDetectors)[K],
+    "item"
+  > & {
+    item: LiveReadProjections[K]["schema"];
+  };
+};
+
+// Each override preserves the detector metadata for its key and uses that
+// key's explicitly declared live schema. Unprojected evidence keeps its raw schema.
+const projectedDetectors = Object.fromEntries(
+  (
+    Object.keys(problemLiveReadProjections) as (keyof LiveReadProjections)[]
+  ).map((key) => [
+    key,
+    {
+      ...rawProblemDetectors[key],
+      item: problemLiveReadProjections[key].schema,
+    },
+  ]),
+) as ProjectedDetectors;
+
+const problemDetectors = { ...rawProblemDetectors, ...projectedDetectors };
 
 type Detectors = typeof problemDetectors;
 export type ProblemKey = keyof Detectors;
@@ -902,9 +890,7 @@ export type StaleIngredientParse = z.infer<typeof staleIngredientParseSchema>;
 
 // Counts powering the Settings → Maintenance "N affected" dry-run. A focused
 // subset (the batch tools shown there), kept separate from problemsCount so it
-// can run only cheap DB/WASM detectors — no USDA/UPC network. Keys mirror the
-// canonical `problemsCount.byType` names (a Pick of them) so the Maintenance row
-// and the Problems section read the same field — no third naming convention.
+// runs only cheap DB/WASM detectors and skips USDA/UPC network calls.
 export const maintenanceCountsSchema = z.object({
   productsWithNoImages: z.number().int(),
   locationsWithoutAiDescription: z.number().int(),

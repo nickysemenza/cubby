@@ -20,13 +20,6 @@ async function loadEntityWebPlugin(
   return plugin;
 }
 
-let registered = false;
-
-/** Idempotent registration so both entry-level SSR hydration and `installFeatures()` can call it. */
 export function registerFeaturePluginLoader(): void {
-  if (registered) return;
-  registered = true;
   registerEntityPluginLoader(loadEntityWebPlugin);
 }
-
-registerFeaturePluginLoader();

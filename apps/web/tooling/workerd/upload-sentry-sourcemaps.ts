@@ -19,23 +19,23 @@ const webRoot = path.resolve(import.meta.dirname, "../..");
 const repoRoot = path.resolve(webRoot, "../..");
 const clientMapsDir = path.join(webRoot, ".cloudflare/sourcemaps/client");
 
-function runSentry(sentryBin: string, args: string[], token: string) {
+function runSentry(sentryBin: string, args: string[]) {
   execFileSync(process.execPath, [sentryBin, ...args], {
     cwd: webRoot,
     stdio: "inherit",
     env: {
       ...process.env,
-      SENTRY_AUTH_TOKEN: token,
       SENTRY_ORG,
       SENTRY_PROJECT,
     },
   });
 }
 
-function stageClientUploadDir(assetsDir: string, mapsDir: string): string {
-  const stageDir = mkdtempSync(
-    path.join(webRoot, ".cloudflare/sourcemaps/.stage-"),
-  );
+function stageClientUploadDir(
+  stageDir: string,
+  assetsDir: string,
+  mapsDir: string,
+) {
   const linkTree = (sourceRoot: string, extension: string) => {
     for (const file of walkFiles(sourceRoot)) {
       if (!file.endsWith(extension)) continue;
@@ -47,7 +47,6 @@ function stageClientUploadDir(assetsDir: string, mapsDir: string): string {
   };
   linkTree(assetsDir, ".js");
   linkTree(mapsDir, ".map");
-  return stageDir;
 }
 
 function main() {
@@ -70,46 +69,51 @@ function main() {
   const orgRelease = `${SENTRY_ORG}/${release}`;
   const sentryBin = resolveSentryCliPath(webRoot);
 
-  runSentry(
-    sentryBin,
-    ["release", "create", orgRelease, "--project", SENTRY_PROJECT],
-    token,
-  );
+  runSentry(sentryBin, [
+    "release",
+    "create",
+    orgRelease,
+    "--project",
+    SENTRY_PROJECT,
+  ]);
 
   // Omit `--no-rewrite`: sentry@0.50.0 sets `debugId: ""` on every file when
   // `--no-rewrite` is set, omitting debug IDs from the artifact bundle manifest.
   // Without it, sentry reads and preserves the debug IDs build-cf.ts injected.
-  const stageDir = stageClientUploadDir(assetsDir, clientMapsDir);
+  const stageDir = mkdtempSync(
+    path.join(webRoot, ".cloudflare/sourcemaps/.stage-"),
+  );
   try {
-    runSentry(
-      sentryBin,
-      ["sourcemap", "upload", "--release", release, stageDir],
-      token,
-    );
+    stageClientUploadDir(stageDir, assetsDir, clientMapsDir);
+    runSentry(sentryBin, [
+      "sourcemap",
+      "upload",
+      "--release",
+      release,
+      stageDir,
+    ]);
   } finally {
     rmSync(stageDir, { recursive: true, force: true });
   }
 
-  runSentry(
-    sentryBin,
-    ["sourcemap", "upload", "--release", release, bundleDir],
-    token,
-  );
+  runSentry(sentryBin, [
+    "sourcemap",
+    "upload",
+    "--release",
+    release,
+    bundleDir,
+  ]);
 
-  runSentry(
-    sentryBin,
-    [
-      "release",
-      "set-commits",
-      orgRelease,
-      "--commit",
-      `${SENTRY_REPO}@${identity.commit}`,
-    ],
-    token,
-  );
+  runSentry(sentryBin, [
+    "release",
+    "set-commits",
+    orgRelease,
+    "--commit",
+    `${SENTRY_REPO}@${identity.commit}`,
+  ]);
 
-  runSentry(sentryBin, ["release", "finalize", orgRelease], token);
-  runSentry(sentryBin, ["release", "deploy", orgRelease, "production"], token);
+  runSentry(sentryBin, ["release", "finalize", orgRelease]);
+  runSentry(sentryBin, ["release", "deploy", orgRelease, "production"]);
 }
 
 main();

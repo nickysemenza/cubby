@@ -37,6 +37,15 @@ export function ShoppingListRoutePage() {
   const { view, from, to, excluded } = route.useSearch();
   const navigate = route.useNavigate();
 
+  // Merge, don't replace — a plain object here would drop every other search
+  // param on each change. Same convention as meals.index.tsx.
+  const updateSearch = (patch: Partial<ReturnType<typeof route.useSearch>>) =>
+    void navigate({
+      to: "/meals/shopping-list",
+      search: (prev) => ({ ...prev, ...patch }),
+      replace: true,
+    });
+
   return (
     <Page
       variant="list"
@@ -53,16 +62,9 @@ export function ShoppingListRoutePage() {
               (option) => option.value === value,
             )?.value;
             if (!next) return;
-            void navigate({
-              to: "/meals/shopping-list",
-              // The default maps to undefined so stripSearchParams keeps a
-              // plain link clean, same convention as meals.index.tsx.
-              search: (prev) => ({
-                ...prev,
-                view: next === "list" ? undefined : next,
-              }),
-              replace: true,
-            });
+            // The default maps to undefined so stripSearchParams keeps a plain
+            // link clean, same convention as meals.index.tsx.
+            updateSearch({ view: next === "list" ? undefined : next });
           }}
         />
       }
@@ -73,27 +75,15 @@ export function ShoppingListRoutePage() {
         to={to}
         excluded={parseExcludedMeals(excluded)}
         onExcludedChange={(next) =>
-          void navigate({
-            to: "/meals/shopping-list",
-            search: (prev) => ({
-              ...prev,
-              // Empty maps to undefined so stripSearchParams keeps `?excluded=`
-              // out of a link where nothing is hidden.
-              excluded:
-                next.size === 0 ? undefined : serializeExcludedMeals(next),
-            }),
-            replace: true,
+          // Empty maps to undefined so stripSearchParams keeps `?excluded=`
+          // out of a link where nothing is hidden.
+          updateSearch({
+            excluded:
+              next.size === 0 ? undefined : serializeExcludedMeals(next),
           })
         }
         onRangeChange={(range) =>
-          void navigate({
-            to: "/meals/shopping-list",
-            // Merge, don't replace — a plain object here would drop every other
-            // search param (the renderer `view`, and anything added later) on
-            // each date change. Same trap meals.index.tsx documents.
-            search: (prev) => ({ ...prev, from: range.from, to: range.to }),
-            replace: true,
-          })
+          updateSearch({ from: range.from, to: range.to })
         }
       />
     </Page>

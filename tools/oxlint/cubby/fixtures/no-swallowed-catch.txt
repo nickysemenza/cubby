@@ -12,3 +12,23 @@ export async function run() {
   void work().catch(() => undefined);
   void work().catch(() => undefined); // SILENT: Optional cleanup.
 }
+
+export function conditional(ok: boolean) {
+  return work().catch(() => {
+    if (ok) return "fallback";
+  });
+}
+
+export function exhaustive(ok: boolean) {
+  return work().catch(() => {
+    if (ok) return "fallback";
+    else throw new Error("Failed");
+  });
+}
+
+export function noValue(ok: boolean) {
+  return work().catch(() => {
+    if (ok) return;
+    return "fallback";
+  });
+}

@@ -26,8 +26,10 @@ import { readDirectMemberPrincipal } from "./principal-context";
 /** What `run.work` says this member can do to the Run. */
 const offeredCommands = z.object({ availableCommands: z.array(runCommand) });
 
-const DEFAULT_TASK_POLL_INTERVAL_MS = 5_000;
-const DEFAULT_TASK_TTL_MS = 86_400_000;
+const RUN_TASK_TIMING = {
+  ttlMs: 86_400_000,
+  pollIntervalMs: 5_000,
+};
 
 const TERMINAL_RUN_STATUSES = new Set([
   "completed",
@@ -114,6 +116,38 @@ function buildRunCompletedResult(row: {
  * - `cancel` sends the Run's own `cancel` command through `run.command`
  *   so coordinator retirement and audit logging stay consistent.
  */
+async function loadOwnedRun(
+  db: ReturnType<typeof getDb>,
+  shortcode: z.output<typeof runShortcode>,
+  userId: typeof runTable.$inferSelect.actorUserId,
+) {
+  const [row] = await db
+    .select({
+      shortcode: runTable.shortcode,
+      purpose: runTable.purpose,
+      status: runTable.status,
+      failureCode: runTable.failureCode,
+      dispatchError: runTable.dispatchError,
+      startedAt: runTable.startedAt,
+      endedAt: runTable.endedAt,
+      updatedAt: runTable.updatedAt,
+      ordersSeen: runTable.ordersSeen,
+      imported: runTable.imported,
+      updated: runTable.updated,
+      skipped: runTable.skipped,
+    })
+    .from(runTable)
+    .where(
+      and(
+        eq(runTable.shortcode, shortcode),
+        eq(runTable.actorUserId, userId),
+        isNull(runTable.deletedAt),
+      ),
+    )
+    .limit(1);
+  return row;
+}
+
 export class RunTaskStore implements TaskStore {
   async create(params: CreateTaskParams): Promise<Task> {
     const principal = readDirectMemberPrincipal();
@@ -137,26 +171,11 @@ export class RunTaskStore implements TaskStore {
         "RunTaskStore.create requires context.runId naming a RUN- shortcode.",
       );
     }
-    const db = getDb(principal.context.db);
-    const [row] = await db
-      .select({
-        shortcode: runTable.shortcode,
-        purpose: runTable.purpose,
-        status: runTable.status,
-        failureCode: runTable.failureCode,
-        dispatchError: runTable.dispatchError,
-        startedAt: runTable.startedAt,
-        updatedAt: runTable.updatedAt,
-      })
-      .from(runTable)
-      .where(
-        and(
-          eq(runTable.shortcode, parsedRunId.data),
-          eq(runTable.actorUserId, userId),
-          isNull(runTable.deletedAt),
-        ),
-      )
-      .limit(1);
+    const row = await loadOwnedRun(
+      getDb(principal.context.db),
+      parsedRunId.data,
+      userId,
+    );
     if (!row) {
       throw new ProtocolError(
         ProtocolErrorCode.InvalidParams,
@@ -177,10 +196,7 @@ export class RunTaskStore implements TaskStore {
       statusMessage: mapRunStatusMessage(row),
       createdAt: row.startedAt.toISOString(),
       lastUpdatedAt: row.updatedAt.toISOString(),
-      ttlMs: params.ttlMs,
-      ...(params.pollIntervalMs !== undefined
-        ? { pollIntervalMs: params.pollIntervalMs }
-        : { pollIntervalMs: DEFAULT_TASK_POLL_INTERVAL_MS }),
+      ...RUN_TASK_TIMING,
     };
   }
 
@@ -195,31 +211,11 @@ export class RunTaskStore implements TaskStore {
     const parsedRunId = runShortcode.safeParse(taskId);
     if (!parsedRunId.success) return undefined;
 
-    const db = getDb(principal.context.db);
-    const [row] = await db
-      .select({
-        shortcode: runTable.shortcode,
-        purpose: runTable.purpose,
-        status: runTable.status,
-        failureCode: runTable.failureCode,
-        dispatchError: runTable.dispatchError,
-        startedAt: runTable.startedAt,
-        endedAt: runTable.endedAt,
-        updatedAt: runTable.updatedAt,
-        ordersSeen: runTable.ordersSeen,
-        imported: runTable.imported,
-        updated: runTable.updated,
-        skipped: runTable.skipped,
-      })
-      .from(runTable)
-      .where(
-        and(
-          eq(runTable.shortcode, parsedRunId.data),
-          eq(runTable.actorUserId, userId),
-          isNull(runTable.deletedAt),
-        ),
-      )
-      .limit(1);
+    const row = await loadOwnedRun(
+      getDb(principal.context.db),
+      parsedRunId.data,
+      userId,
+    );
     if (!row) return undefined;
 
     const base = {
@@ -227,8 +223,7 @@ export class RunTaskStore implements TaskStore {
       statusMessage: mapRunStatusMessage(row),
       createdAt: row.startedAt.toISOString(),
       lastUpdatedAt: row.updatedAt.toISOString(),
-      ttlMs: DEFAULT_TASK_TTL_MS,
-      pollIntervalMs: DEFAULT_TASK_POLL_INTERVAL_MS,
+      ...RUN_TASK_TIMING,
     };
 
     if (row.status === "completed") {
@@ -286,10 +281,7 @@ export class RunTaskStore implements TaskStore {
 
     const db = getDb(principal.context.db);
     const [row] = await db
-      .select({
-        shortcode: runTable.shortcode,
-        status: runTable.status,
-      })
+      .select({ status: runTable.status })
       .from(runTable)
       .where(
         and(
@@ -357,8 +349,8 @@ export function createCubbyTasksExtension(
   store: TaskStore = new RunTaskStore(),
 ): TasksExtension {
   return new TasksExtension(store, {
-    defaultTtlMs: DEFAULT_TASK_TTL_MS,
-    defaultPollIntervalMs: DEFAULT_TASK_POLL_INTERVAL_MS,
+    defaultTtlMs: RUN_TASK_TIMING.ttlMs,
+    defaultPollIntervalMs: RUN_TASK_TIMING.pollIntervalMs,
     principal: (ctx) =>
       readDirectMemberPrincipal(ctx)?.context.actorContext.userId,
   });

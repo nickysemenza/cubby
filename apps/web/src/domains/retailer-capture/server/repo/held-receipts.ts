@@ -209,7 +209,9 @@ function hasSamePayments(copy: Printed, order: Printed) {
           cents(paid.amount) === cents(payment.amount) &&
           (!payment.cardLastFour || paid.cardLastFour === payment.cardLastFour),
       );
-      return match >= 0 && open.splice(match, 1).length === 1;
+      if (match < 0) return false;
+      open.splice(match, 1);
+      return true;
     })
   );
 }

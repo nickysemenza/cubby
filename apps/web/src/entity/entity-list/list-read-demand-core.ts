@@ -76,8 +76,6 @@ export function declaredListReadProjectionFromMetadata(
     Record<string, boolean>
   > = DEFAULT_LIST_COLUMN_VISIBILITY,
 ): string[] {
-  const rootOf = (path: string | null | undefined) =>
-    path?.split(".")[0]?.split("[")[0];
   const projectionFor = (field: (typeof metadata.fields.fields)[number]) =>
     field.explanation?.projections?.list;
   // Every roster injects a locked image column, including entities that only
@@ -131,7 +129,7 @@ export function declaredListReadProjectionFromMetadata(
         );
         const read =
           dependency?.readKey === null
-            ? rootOf(dependency.display.readPath)
+            ? readRoot(dependency.display.readPath)
             : (dependency?.readKey ?? key);
         // Intent-only inputs without a public projection are unavailable on
         // complete roster rows too; they are not extra list fields to request.
@@ -139,7 +137,7 @@ export function declaredListReadProjectionFromMetadata(
         if (dependency?.reference) {
           const base = dependency.key.replace(/Ids?$/u, "");
           for (const label of [
-            rootOf(dependency.display.labelPath),
+            readRoot(dependency.display.labelPath),
             `${base}Name`,
             base,
           ])
@@ -150,11 +148,11 @@ export function declaredListReadProjectionFromMetadata(
     // dependencies; the synthetic column id is not a canonical read key.
     if (field.display.standard === "image") continue;
     const read =
-      rootOf(projectionFor(field)) ??
-      rootOf(field.display.readPath) ??
+      readRoot(projectionFor(field)) ??
+      readRoot(field.display.readPath) ??
       field.readKey;
     if (read) wanted.add(read);
-    const label = rootOf(field.display.labelPath);
+    const label = readRoot(field.display.labelPath);
     if (label) wanted.add(label);
     if (field.reference && !field.reference.multiple) {
       const allocations = referenceAllocationsKey(field.key);

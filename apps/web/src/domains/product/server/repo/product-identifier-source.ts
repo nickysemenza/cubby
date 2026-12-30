@@ -41,18 +41,14 @@ type IdentifierSourceInput = {
 const issuerFields = {
   id: vendor.id,
   shortcode: vendor.shortcode,
-  website: vendor.website,
-  browserDomains: vendor.browserDomains,
 };
 type RegisteredSource = Pick<
   typeof externalSource.$inferSelect,
   "slug" | "vendorId" | "issuer"
 >;
+type IssuerVendor = Pick<typeof vendor.$inferSelect, "id" | "shortcode">;
 type IssuerRegistry = {
-  vendors: Pick<
-    typeof vendor.$inferSelect,
-    "id" | "shortcode" | "website" | "browserDomains"
-  >[];
+  vendorsById: Map<string, IssuerVendor>;
   issuersByVendor: Map<string, RegisteredSource>;
   sourcesBySlug: Map<string, RegisteredSource>;
 };
@@ -72,16 +68,24 @@ async function productIdentifierSource(
   const registry = mode.register ? undefined : mode.registry;
   const database = unwrapDb(db);
   const pageHost = input.url ? canonicalHost(input.url) : null;
-  const vendors =
-    registry?.vendors ??
-    (await database
-      .select(issuerFields)
-      .from(vendor)
-      .where(and(notDeleted(vendor), isNull(vendor.systemKey))));
   // Discovery hints are not identifier namespace ownership. Explicit Vendor
   // references use stable registered ownership; URL-only claims retain host identity.
   const owner = input.vendorId
-    ? vendors.find((row) => row.id === input.vendorId)
+    ? registry
+      ? registry.vendorsById.get(input.vendorId)
+      : (
+          await database
+            .select(issuerFields)
+            .from(vendor)
+            .where(
+              and(
+                eq(vendor.id, input.vendorId),
+                notDeleted(vendor),
+                isNull(vendor.systemKey),
+              ),
+            )
+            .limit(1)
+        )[0]
     : undefined;
   if (input.vendorId && !owner)
     throw new Error(
@@ -175,15 +179,32 @@ async function productIdentifierSource(
           .where(eq(externalSource.slug, slug))
       )[0];
   if (!registered && !register) return null;
-  if (!registered || registered.vendorId !== (owner?.id ?? null))
+  if (!registered || registered.vendorId !== (owner?.id ?? null)) {
+    const existingOwnerShortcode = registered?.vendorId
+      ? registry
+        ? registry.vendorsById.get(registered.vendorId)?.shortcode
+        : (
+            await database
+              .select({ shortcode: vendor.shortcode })
+              .from(vendor)
+              .where(
+                and(
+                  eq(vendor.id, registered.vendorId),
+                  notDeleted(vendor),
+                  isNull(vendor.systemKey),
+                ),
+              )
+              .limit(1)
+          )[0]?.shortcode
+      : undefined;
     throw new Error(
       `Identifier issuer has incompatible source ownership: ${slug} is registered to ${
         registered?.vendorId
-          ? (vendors.find((row) => row.id === registered.vendorId)?.shortcode ??
-            "a deleted Vendor")
+          ? (existingOwnerShortcode ?? "a deleted Vendor")
           : "no Vendor"
       }, not ${owner?.shortcode ?? "an unowned host"}.`,
     );
+  }
   return registered.slug;
 }
 
@@ -212,8 +233,6 @@ export const lookupProductIdentifierSources = async (
             z.object({
               id: vendorId,
               shortcode: z.string(),
-              website: z.string().nullable(),
-              browserDomains: z.array(z.string()),
             }),
           ),
           sources: z.array(
@@ -228,12 +247,12 @@ export const lookupProductIdentifierSources = async (
     })
     .parse(
       await database.execute(sql`SELECT
-    coalesce((SELECT jsonb_agg(jsonb_build_object('id', id, ${"shortcode"}::text, shortcode, 'website', website, 'browserDomains', "browserDomains")) FROM "Vendor" WHERE ${notDeleted(vendor)} AND "systemKey" IS NULL), '[]'::jsonb) AS vendors,
+    coalesce((SELECT jsonb_agg(jsonb_build_object('id', id, ${"shortcode"}::text, shortcode)) FROM "Vendor" WHERE ${notDeleted(vendor)} AND "systemKey" IS NULL), '[]'::jsonb) AS vendors,
     coalesce((SELECT jsonb_agg(jsonb_build_object('slug', slug, 'vendorId', "vendorId", 'issuer', issuer)) FROM "ExternalSource"), '[]'::jsonb) AS sources`),
     );
   const { vendors, sources } = registryRow;
   const registry: IssuerRegistry = {
-    vendors,
+    vendorsById: new Map(vendors.map((row) => [row.id, row])),
     issuersByVendor: new Map(),
     sourcesBySlug: new Map(),
   };
@@ -347,20 +366,18 @@ export async function repointVendorIdentifierSources(
       .filter((row) => row.vendorId !== input.keepId)
       .map((row) => row.slug);
     const populatedSlugs = new Set(
-      loserIssuerSlugs.length
-        ? (
-            await database
-              .selectDistinct({ source: entityExternalId.source })
-              .from(entityExternalId)
-              .where(
-                and(
-                  inArray(entityExternalId.source, loserIssuerSlugs),
-                  eq(entityExternalId.entityKind, "product"),
-                  notDeleted(entityExternalId),
-                ),
-              )
-          ).map((row) => row.source)
-        : [],
+      (
+        await database
+          .selectDistinct({ source: entityExternalId.source })
+          .from(entityExternalId)
+          .where(
+            and(
+              inArray(entityExternalId.source, loserIssuerSlugs),
+              eq(entityExternalId.entityKind, "product"),
+              notDeleted(entityExternalId),
+            ),
+          )
+      ).map((row) => row.source),
     );
     const clearableLoserSlugs = loserIssuerSlugs.filter(
       (slug) => !populatedSlugs.has(slug),

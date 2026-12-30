@@ -45,10 +45,6 @@ export const disposalPurchaseIds = () =>
     .groupBy(expense.purchaseId)
     .having(sql`sum(${expense.cost}) < 0`);
 
-/** A zero-cost negative quantity records an ownership exit, not an acquisition. */
-const zeroCostOwnershipExitExpensePredicate = (): SQL =>
-  and(eq(expense.cost, 0n), lt(expense.productQuantity, 0))!;
-
 /**
  * Expenses that close ownership for the stale-stock detector.
  *
@@ -61,7 +57,7 @@ const zeroCostOwnershipExitExpensePredicate = (): SQL =>
 export const ownershipExitExpensePredicate = (): SQL =>
   or(
     and(lt(expense.cost, 0n), purchaseNetsNegative(expense.purchaseId)),
-    zeroCostOwnershipExitExpensePredicate(),
+    and(eq(expense.cost, 0n), lt(expense.productQuantity, 0)),
   )!;
 
 /**

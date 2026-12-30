@@ -13,16 +13,18 @@ import { afterEach, expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { z } from "zod";
 
-import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
-import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
-import { getEntityListOutputSchema } from "~/entity/model/read-schemas/list-contracts";
+import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import {
+  getEntityListItemSchema,
+  getEntityListOutputSchema,
+} from "~/entity/model/read-schemas/list-contracts";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
 const purchaseListItem = getEntityListItemSchema("purchase");
 
 import { FinancialBookingReview } from "./financial-booking-review";
 
-let harness: ReturnType<typeof createBrowserTestHarness> | undefined;
+let harness: ReturnType<typeof createEditorBrowserTestHarness> | undefined;
 let restore: (() => void) | undefined;
 afterEach(() => {
   restore?.();
@@ -34,7 +36,7 @@ afterEach(() => {
 // SQL owns signed money and resolved policy; this native owner keeps the real
 // credit-purpose/Purchase choices and forwards the accepted review unchanged.
 it("reviews a reimbursement against the chosen Purchase and commits its exact approval", async () => {
-  harness = createBrowserTestHarness();
+  harness = createEditorBrowserTestHarness();
   const transactionId = testShortcode("financialTransaction", "FTX-4K7M");
   const purchaseId = testShortcode("purchase", "PUR-4K7M");
   const transaction = mock(financialTransactionOut, {
@@ -107,6 +109,8 @@ it("reviews a reimbursement against the chosen Purchase and commits its exact ap
         canReset: false,
       },
       existingBookedAmount: 100,
+      previouslySettledAmount: 0,
+      remainingBookedAmount: 100,
     },
   });
   const previews: unknown[] = [];
@@ -183,7 +187,6 @@ it("reviews a reimbursement against the chosen Purchase and commits its exact ap
   await userEvent.click(
     await screen.findByRole("option", { name: /Synthetic shared lodge/ }),
   );
-  expect(commits).toEqual([]);
   await userEvent.click(screen.getByRole("button", { name: "Add share" }));
   await userEvent.click(screen.getByRole("button", { name: "Review Expense" }));
   await screen.findByText(/as a reimbursement credit/);
@@ -207,7 +210,7 @@ it("reviews a reimbursement against the chosen Purchase and commits its exact ap
 });
 
 it("records a charge beside an open order only after the member rejects that order", async () => {
-  harness = createBrowserTestHarness();
+  harness = createEditorBrowserTestHarness();
   const transactionId = testShortcode("financialTransaction", "FTX-4K7M");
   const vendorId = testShortcode("vendor", "VEN-4K7M");
   const orderId = testShortcode("purchase", "PUR-4K7M");
@@ -253,6 +256,9 @@ it("records a charge beside an open order only after the member rejects that ord
       economicRole: "vendor",
       action: "create_aggregate",
       amount: 42,
+      existingBookedAmount: 0,
+      previouslySettledAmount: 0,
+      remainingBookedAmount: 0,
       date: "2026-10-03",
       candidateCategoryId: null,
       categoryOverride: null,
@@ -279,13 +285,21 @@ it("records a charge beside an open order only after the member rejects that ord
       ),
     },
   };
+  const listFields: string[][] = [];
   restore = overrideOperationDispatch(async (operation, input) => {
-    if (operation === "entity.list")
+    if (operation === "entity.list") {
+      const { fields } = z
+        .object({
+          entity: z.literal("spendingCategory"),
+          fields: z.array(z.string()),
+        })
+        .parse(input);
+      listFields.push(fields);
       return {
         ok: true,
         data: {
           items: [category],
-          selectedFields: ["aliases", "emoji", "groupOnly", "name", "parentId"],
+          selectedFields: fields,
           meta: {
             hasNextPage: false,
             totalCount: 1,
@@ -294,6 +308,7 @@ it("records a charge beside an open order only after the member rejects that ord
           },
         },
       };
+    }
     if (operation === "financialTransaction.previewBooking") {
       const { rejectedPurchaseIds } = financialBookingInput.parse(input);
       rejected.push(rejectedPurchaseIds);
@@ -330,12 +345,16 @@ it("records a charge beside an open order only after the member rejects that ord
   await userEvent.click(screen.getByRole("button", { name: "Review Expense" }));
   await screen.findByText(/may pay an order that has no total yet/);
   expect(screen.queryByRole("button", { name: "Record Expense" })).toBeNull();
+  expect(commits).toEqual([]);
   await userEvent.click(
     screen.getByRole("button", { name: "It’s for something else" }),
   );
   await userEvent.click(
     await screen.findByRole("button", { name: "Record Expense" }),
   );
-  await waitFor(() => expect(commits).toHaveLength(1));
+  await waitFor(() => expect(commits).toEqual([settled]));
+  expect(listFields).toEqual([
+    ["aliases", "emoji", "groupOnly", "name", "parentId"],
+  ]);
   expect(rejected).toEqual([undefined, [orderId]]);
 });

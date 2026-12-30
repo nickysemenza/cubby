@@ -567,7 +567,7 @@ describe("retained-product-reconsideration-runner DecisionCurrentState scoping",
       value: { kind: "unresolved" },
     });
 
-    // Seed 10,000 non-line historical Decision rows across email/expense/product subjects.
+    // Seed 10,000 non-line historical Decision rows across email/expense subjects.
     await q.execute(sql`
       INSERT INTO "Decision" (id, channel, subject, slot, field, kind, value, "actorKind", at)
       SELECT
@@ -613,7 +613,6 @@ describe("retained-product-reconsideration-runner DecisionCurrentState scoping",
 
     const legacyBuffers = await explainBuffers(legacyQuery);
     const currentBuffers = await explainBuffers(currentQuery);
-    expect(currentBuffers).toBeLessThan(legacyBuffers);
     expect(legacyBuffers / currentBuffers).toBeGreaterThanOrEqual(5);
   });
 });

@@ -8,10 +8,10 @@ import {
   type ContextBreakdown,
 } from "@cubby/schemas/context-breakdown";
 import { apply, type Op } from "@earendil-works/chord/delta";
-import type { JsonObject } from "@earendil-works/pi-durable";
 import {
   ROOT_CONVERSATION_ID,
   type EntryRecord,
+  type JsonObject,
 } from "@earendil-works/pi-durable";
 import { z } from "zod";
 
@@ -59,32 +59,43 @@ export function readStoredBrowserProgress(sql: SqlStorage) {
   };
 }
 
-export function readStoredBrowserInvestigationDoc(
-  sql: SqlStorage,
-  existingTables?: ReadonlySet<string>,
-): BrowserInvestigationDocState | undefined {
-  const tables =
-    existingTables ??
-    new Set(
-      sql
-        .exec<{ name: string }>(
-          "SELECT name FROM sqlite_master WHERE type = 'table'",
-        )
-        .toArray()
-        .map((row) => row.name),
-    );
-  if (
-    !tables.has("pi_durable_schema") ||
-    !tables.has("pi_documents") ||
-    !tables.has("pi_document_revisions")
-  )
-    return undefined;
+function storedTables(sql: SqlStorage) {
+  return new Set(
+    sql
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table'",
+      )
+      .toArray()
+      .map((row) => row.name),
+  );
+}
+
+function assertStoredSchema(sql: SqlStorage) {
   const [schema] = sql
     .exec<{ version: number }>(
       "SELECT version FROM pi_durable_schema WHERE singleton = 1",
     )
     .toArray();
   assertReadablePiSqliteSchema(schema?.version);
+}
+
+function hasBrowserDocuments(tables: ReadonlySet<string>) {
+  return (
+    tables.has("pi_durable_schema") &&
+    tables.has("pi_documents") &&
+    tables.has("pi_document_revisions")
+  );
+}
+
+export function readStoredBrowserInvestigationDoc(sql: SqlStorage) {
+  if (!hasBrowserDocuments(storedTables(sql))) return undefined;
+  assertStoredSchema(sql);
+  return readBrowserDocument(sql);
+}
+
+function readBrowserDocument(
+  sql: SqlStorage,
+): BrowserInvestigationDocState | undefined {
   const [docRow] = sql
     .exec<{ id: number }>(
       "SELECT id FROM pi_documents WHERE kind = ? AND scope_kind = 'conversation' AND owner_id = ? AND retired_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -119,38 +130,24 @@ export function readStoredBrowserInvestigationDoc(
   return value as unknown as BrowserInvestigationDocState;
 }
 
+const absentConversation = () =>
+  agentConversationSchema.parse({
+    status: "absent",
+    messages: [],
+    settlements: [],
+  });
+
 /** Committed transcript only; live generation partials stay on the live UI. */
 export function readStoredAgentConversation(sql: SqlStorage) {
-  const tables = new Set(
-    sql
-      .exec<{ name: string }>(
-        "SELECT name FROM sqlite_master WHERE type = 'table'",
-      )
-      .toArray()
-      .map((row) => row.name),
-  );
+  const tables = storedTables(sql);
   if (!tables.has("pi_durable_schema") && !tables.has("pi_conversations"))
-    return agentConversationSchema.parse({
-      status: "absent",
-      messages: [],
-      settlements: [],
-    });
-  const [schema] = sql
-    .exec<{ version: number }>(
-      "SELECT version FROM pi_durable_schema WHERE singleton = 1",
-    )
-    .toArray();
-  assertReadablePiSqliteSchema(schema?.version);
+    return absentConversation();
+  assertStoredSchema(sql);
   const present =
     sql
       .exec("SELECT 1 FROM pi_conversations WHERE id = ?", ROOT_CONVERSATION_ID)
       .toArray().length > 0;
-  if (!present)
-    return agentConversationSchema.parse({
-      status: "absent",
-      messages: [],
-      settlements: [],
-    });
+  if (!present) return absentConversation();
   const entries = sql
     .exec<{ record: string }>(
       "SELECT record FROM pi_entries WHERE conversation_id = ? ORDER BY id",
@@ -192,7 +189,9 @@ export function readStoredAgentConversation(sql: SqlStorage) {
           }),
         )
     : [];
-  const browserDoc = readStoredBrowserInvestigationDoc(sql, tables);
+  const browserDoc = hasBrowserDocuments(tables)
+    ? readBrowserDocument(sql)
+    : undefined;
   const browserState = projectBrowserLiveState(browserDoc);
   return agentConversationSchema.parse({
     ...projectConversation({ entries, running, settlements, contextCalls }),

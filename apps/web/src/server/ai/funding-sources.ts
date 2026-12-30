@@ -72,16 +72,6 @@ const blocked = (
   until: string | null,
 ): FundingAvailability => ({ usable: false, blocker, until });
 
-/** One verdict per source: a recorded refusal or connection problem blocks it. */
-function availability(
-  refused: {
-    blocker: NonNullable<FundingAvailability["blocker"]>;
-    until: string | null;
-  } | null,
-): FundingAvailability {
-  return refused ? blocked(refused.blocker, refused.until) : USABLE;
-}
-
 const PLAN_BLOCKER = {
   available: null,
   paused: "plan_limit",
@@ -108,12 +98,13 @@ export async function readAiFundingSources(ports: FundingStatusPorts = {}) {
   const refusalAvailability = (
     refusal: CreditRefusal | null | undefined,
     blocker: NonNullable<FundingAvailability["blocker"]>,
-  ) => ({
-    ...refusalState(refusal),
-    availability: refusal
-      ? blocked(blocker, new Date(refusal.until).toISOString())
-      : USABLE,
-  });
+  ) => {
+    const state = refusalState(refusal);
+    return {
+      ...state,
+      availability: refusal ? blocked(blocker, state.until) : USABLE,
+    };
+  };
   const planBlocker = PLAN_BLOCKER[plan.state];
   return {
     ...mapRecord(CREDIT_SOURCE_IDS, (id) =>
@@ -121,9 +112,7 @@ export async function readAiFundingSources(ports: FundingStatusPorts = {}) {
     ),
     plan: {
       ...plan,
-      availability: availability(
-        planBlocker ? { blocker: planBlocker, until: plan.until } : null,
-      ),
+      availability: planBlocker ? blocked(planBlocker, plan.until) : USABLE,
     },
     paid: refusalAvailability(refusals.paid, "gateway_balance_empty"),
   };

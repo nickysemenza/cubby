@@ -12,19 +12,17 @@ import {
   type FinancialBookingInput,
   type FinancialBookingPreview,
 } from "@cubby/schemas/financial-booking";
-import { and, desc, eq, inArray } from "drizzle-orm";
 import { isEqual, sortBy } from "es-toolkit";
 
 import {
   commitFinancialBooking,
   previewFinancialBooking,
   previewFinancialBookings,
+  readHeldBookingReviews,
 } from "~/domains/purchase-money/server/repo/financial-booking";
 import { openOrderRefusal } from "~/domains/purchase-money/server/repo/open-order-charge";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
 import { withMoneyLock, type MoneyLockMetrics } from "~/server/db/money-lock";
-import { decision } from "~/server/db/tables/field-provenance";
 import { AppError } from "~/server/errors/app-error";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { annotateActiveSpan } from "~/server/observability/tracing";
@@ -109,17 +107,18 @@ export async function previewFinancialBookingBatch(
   const outcomes = items.map((item, index) => {
     const reason = shared[index];
     const previewed = byIndex.get(index);
-    if (reason || !previewed || "reason" in previewed)
+    const refusal =
+      reason ??
+      (previewed && "reason" in previewed ? previewed.reason : undefined);
+    if (refusal !== undefined)
       return {
         status: "refused" as const,
         index,
         transactionId: item.transactionId,
-        reason:
-          reason ??
-          (previewed && "reason" in previewed
-            ? previewed.reason
-            : "Not previewed."),
+        reason: refusal,
       };
+    if (!previewed || !("preview" in previewed))
+      throw new Error(`Booking preview missing for item ${index}.`);
     return {
       status: "ready" as const,
       index,
@@ -142,25 +141,6 @@ class BatchAbort extends Error {
     super(`Booking batch ${status}`);
     this.name = "BatchAbort";
   }
-}
-
-/** The held reviewed booking per transaction, as `commitFinancialBooking` reads it. */
-async function heldReviews(db: Database, ids: readonly string[]) {
-  const subjects = ids.map((id) => `purchaseEvent:${id}`);
-  const rows = await getDb(db)
-    .select({ subject: decision.subject, value: decision.value })
-    .from(decision)
-    .where(
-      and(
-        inArray(decision.subject, subjects),
-        eq(decision.field, "bookingReview"),
-      ),
-    )
-    .orderBy(desc(decision.at));
-  const held = new Map<string, unknown>();
-  for (const row of rows)
-    if (!held.has(row.subject)) held.set(row.subject, row.value);
-  return subjects.map((subject) => held.get(subject));
 }
 
 const outcome = (
@@ -232,7 +212,7 @@ export async function commitFinancialBookingBatch(
           "financialTransaction",
           items.map((item) => item.transactionId),
         );
-        const held = await heldReviews(tx, ids);
+        const held = await readHeldBookingReviews(tx, ids);
         const replays = items.map((item, index) => isEqual(held[index], item));
         const toCheck = items.flatMap((item, index) =>
           replays[index] ? [] : [{ item, index }],

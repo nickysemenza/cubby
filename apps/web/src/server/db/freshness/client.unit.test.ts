@@ -50,18 +50,24 @@ describe("change notification failure policy", () => {
   });
   it("bounds an unresponsive notification without a per-read RPC", async () => {
     vi.useFakeTimers();
+    const publishChanges = vi.fn(() => new Promise<void>(() => {}));
     setCfEnv(
       fromPartial<Env>({
         DB_FRESHNESS: {
-          getByName: () => ({
-            publishChanges: () => new Promise<void>(() => {}),
-          }),
+          getByName: () => ({ publishChanges }),
         },
       }),
     );
-    const pending = notifyDatabaseChanges({ task: null });
-    await vi.advanceTimersByTimeAsync(5000);
+    let settled = false;
+    const pending = notifyDatabaseChanges({ task: null }).then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(publishChanges).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
     await expect(pending).resolves.toBeUndefined();
+    expect(settled).toBe(true);
   });
 });
 

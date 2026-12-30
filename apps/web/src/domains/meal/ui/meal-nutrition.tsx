@@ -7,16 +7,12 @@ import {
   TIER1_NUTRIENTS,
 } from "@cubby/schemas/usda-food";
 
-import { formatEstimate } from "~/lib/nutrition-format";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { EstimateEvidence, SpokenMeasure } from "./meal-contributions";
 import { mealEstimateText } from "./meal-measurement";
 
 const DEFAULT_NUTRIENTS = new Set<NutrientKey>(KEY_NUTRIENT_KEYS);
-
-export const formatCostEstimate = (totals: NutritionTotals): string =>
-  formatEstimate(totals.cost, "cost");
 
 function NutrientRows({
   totals,

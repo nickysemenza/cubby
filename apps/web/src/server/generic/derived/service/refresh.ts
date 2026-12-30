@@ -174,15 +174,11 @@ async function refreshDeclaration(
       try {
         published = await publishSnapshotPage(db, async (tx) => {
           await fence?.(tx);
-          let chunkFenced = false;
           await publishRebuiltValues(tx, declaration, chunk, values, {
             sourceRevisionFence: revisionFence,
-            onFenced: () => {
-              chunkFenced = true;
-            },
           });
           assertInTime();
-          return !chunkFenced;
+          return true;
         });
       } catch (error) {
         if (error instanceof StaleSourceRevision) published = false;

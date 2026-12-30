@@ -57,6 +57,12 @@ const SHOPIFY_CDN = "cdn.shopify.com";
  * Shopify CDN. Mail, photo and browser lines carry model-extracted links that
  * only the mail import's literal check can admit, so they never enter here.
  */
+function parseShopifyCdnUrl(raw: string): URL | null {
+  if (!URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  return url.protocol === "https:" && url.hostname === SHOPIFY_CDN ? url : null;
+}
+
 export function orderLineCoverUrl(
   sourceKind: string,
   raw: string | null | undefined,
@@ -71,11 +77,7 @@ export function orderLineCoverUrl(
     }
   }
   if (sourceKind === "shop_order") {
-    if (!URL.canParse(raw)) return null;
-    const url = new URL(raw);
-    return url.protocol === "https:" && url.hostname === SHOPIFY_CDN
-      ? url.href
-      : null;
+    return parseShopifyCdnUrl(raw)?.href ?? null;
   }
   return null;
 }
@@ -90,9 +92,8 @@ const SHOPIFY_THUMBNAIL_SUFFIX =
  * URL is not a sized Shopify thumbnail. The query (`?v=`) is kept.
  */
 export function upgradeShopifyThumbnailUrl(imageUrl: string): string | null {
-  if (!URL.canParse(imageUrl)) return null;
-  const url = new URL(imageUrl);
-  if (url.protocol !== "https:" || url.hostname !== SHOPIFY_CDN) return null;
+  const url = parseShopifyCdnUrl(imageUrl);
+  if (!url) return null;
   const upgraded = url.pathname.replace(SHOPIFY_THUMBNAIL_SUFFIX, "");
   if (upgraded === url.pathname) return null;
   url.pathname = upgraded;

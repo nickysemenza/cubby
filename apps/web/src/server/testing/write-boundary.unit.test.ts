@@ -145,9 +145,7 @@ const GUARD_STEPS: readonly { file: string; fn: string; steps: string[] }[] = [
       "loadShipmentIdentityGuard",
       "prepareShipmentInsertGuard",
       "insertPayloadsWithIdentities",
-      "loadPurchaseOrderIdentityGuard",
-      DEFER,
-      "finalizeShipmentRowsWriteGuard",
+      "finalizeInsertedEntityGuards",
     ],
   },
   {
@@ -157,6 +155,13 @@ const GUARD_STEPS: readonly { file: string; fn: string; steps: string[] }[] = [
       "loadShipmentIdentityGuard",
       "prepareShipmentInsertGuard",
       "insert",
+      "finalizeInsertedEntityGuards",
+    ],
+  },
+  {
+    file: SHORTCODES,
+    fn: "finalizeInsertedEntityGuards",
+    steps: [
       "loadPurchaseOrderIdentityGuard",
       DEFER,
       "finalizeShipmentRowsWriteGuard",
@@ -352,7 +357,7 @@ describe("table write boundary", () => {
     for (const [file, from, to] of [
       [vendor, "= c.seller_id", '= c.seller_id, "carrierId" = c.carrier_id'],
       [emoji, "sql.identifier(field)", 'sql.identifier("trackingNumber")'],
-      [emoji, "if (!field) return;", 'field = "trackingNumber";'],
+      [emoji, "if (!field) return null;", 'field = "trackingNumber";'],
       [EVENTS, '} else if (entity === "purchase") {', "} else if (other) {"],
     ] as const) {
       const source = readWebFile(file);

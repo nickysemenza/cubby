@@ -27,16 +27,16 @@ const viewQueries = new Map<string, SQL>([
 /** Used only by migration generation and the scratch catalog model. */
 export function renderDeclaredDerivedViews(): string {
   return entityStoredDerivedDeclarations()
-    .filter((entry) => entry.snapshotSource?.view)
-    .map((entry) => {
+    .flatMap((entry) => {
+      const source = entry.snapshotSource;
+      if (!source?.view) return [];
       const query = viewQueries.get(entry.compute);
-      if (!query || !entry.snapshotSource)
-        throw new Error(`Missing declared view SQL: ${entry.target}`);
-      return (
+      if (!query) throw new Error(`Missing declared view SQL: ${entry.target}`);
+      return [
         new PgDialect().sqlToQuery(
-          sql`CREATE OR REPLACE VIEW ${sql.identifier(entry.snapshotSource.table)} AS ${query}`.inlineParams(),
-        ).sql + ";"
-      );
+          sql`CREATE OR REPLACE VIEW ${sql.identifier(source.table)} AS ${query}`.inlineParams(),
+        ).sql + ";",
+      ];
     })
     .join("\n");
 }

@@ -1,3 +1,4 @@
+import { imageId, type ImageId } from "@cubby/schemas/identifiers";
 import type {
   SearchableEntity,
   SearchableEntityRef,
@@ -36,9 +37,9 @@ export function photoVectorId(imageId: string): string {
 }
 
 /** Parse a `photo:<uuid>` Vectorize ID, returning the Image UUID or null. */
-export function parsePhotoVectorId(id: string): string | null {
+export function parsePhotoVectorId(id: string): ImageId | null {
   if (!id.startsWith("photo:")) return null;
-  const parsed = uuidSchema.safeParse(id.slice("photo:".length));
+  const parsed = imageId.safeParse(id.slice("photo:".length));
   return parsed.success ? parsed.data : null;
 }
 
@@ -67,10 +68,7 @@ export const joinEmbeddingBody = (body: string, imageText: string): string =>
   [body, imageText].filter(Boolean).join("\n");
 
 /** EmbeddingGemma 2 asymmetric prompt for indexed entity documents. */
-export function formatDocumentEmbeddingText(
-  title: string,
-  body: string,
-): string {
+function formatDocumentEmbeddingText(title: string, body: string): string {
   const cleanTitle = title.trim() || "none";
   return `title: ${cleanTitle} | text: ${body.trim()}`;
 }
@@ -80,19 +78,26 @@ export function formatDocumentEmbeddingText(
  * Stored on `SearchDocument` so non-semantic edits (emoji, typeHint) do not
  * trigger re-embedding and model/dimension upgrades invalidate old vectors.
  */
-export async function documentEmbeddingHash(opts: {
+export async function prepareDocumentEmbedding(opts: {
   title: string;
   text: string;
   model: SupportedEmbeddingModel;
   dimensions: number;
-}): Promise<string> {
+}) {
   const prompt = formatDocumentEmbeddingText(opts.title, opts.text);
   const input = await prepareEmbeddingText(prompt, opts.model);
-  return sha256Hex(
+  const hash = await sha256Hex(
     JSON.stringify({
       model: opts.model,
       dimensions: opts.dimensions,
       input,
     }),
   );
+  return { prompt, hash };
+}
+
+export async function documentEmbeddingHash(
+  options: Parameters<typeof prepareDocumentEmbedding>[0],
+): Promise<string> {
+  return (await prepareDocumentEmbedding(options)).hash;
 }

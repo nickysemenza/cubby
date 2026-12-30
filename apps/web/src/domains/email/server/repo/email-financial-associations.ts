@@ -31,10 +31,27 @@ export async function readEmailFinancialAssociations(
   // includes-deleted: immutable reviewed history retains both target identities.
   const rows = await unwrapDb(db)
     .select({
-      evidence: associations._.selectedFields,
-      transaction: financialTransaction,
-      reviewedAccount: financialAccount,
-      currentAccount,
+      evidence: {
+        match: associations.match,
+        sourceAccountLabel: associations.sourceAccountLabel,
+        evidenceChecksum: associations.evidenceChecksum,
+        createdAt: associations.createdAt,
+        reviewReason: associations.reviewReason,
+      },
+      transaction: {
+        shortcode: financialTransaction.shortcode,
+        deletedAt: financialTransaction.deletedAt,
+        accountId: financialTransaction.accountId,
+      },
+      reviewedAccount: {
+        id: financialAccount.id,
+        shortcode: financialAccount.shortcode,
+        deletedAt: financialAccount.deletedAt,
+      },
+      currentAccount: {
+        shortcode: currentAccount.shortcode,
+        deletedAt: currentAccount.deletedAt,
+      },
     })
     .from(associations)
     .innerJoin(
@@ -76,23 +93,25 @@ export async function readEmailFinancialAssociations(
         account.shortcode,
       );
       const at = evidence.createdAt.toISOString();
-      return evidence.match
-        ? {
-            ...shared,
-            proposedBy: "agent",
-            authority: "automatic",
-            matchedAccountId: accountId,
-            matchedAccountDeleted: account.deletedAt !== null,
-            matchedAt: at,
-            match: paymentNoticeMatch.parse(evidence.match),
-          }
-        : {
-            ...shared,
-            reviewedAccountId: accountId,
-            reviewReason: evidence.reviewReason,
-            reviewedAt: at,
-            reviewedAccountDeleted: account.deletedAt !== null,
-          };
+      if (evidence.match != null)
+        return {
+          ...shared,
+          proposedBy: "agent",
+          authority: "automatic",
+          matchedAccountId: accountId,
+          matchedAccountDeleted: account.deletedAt !== null,
+          matchedAt: at,
+          match: paymentNoticeMatch.parse(evidence.match),
+        };
+      if (evidence.reviewReason === null)
+        throw new Error("Reviewed email association is missing its reason");
+      return {
+        ...shared,
+        reviewedAccountId: accountId,
+        reviewReason: evidence.reviewReason,
+        reviewedAt: at,
+        reviewedAccountDeleted: account.deletedAt !== null,
+      };
     },
   );
 }

@@ -3,7 +3,7 @@ import {
   type DeviceInstallShortcode,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
@@ -13,7 +13,7 @@ import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { deviceInstallsQueryOptions } from "./installs";
+import { useDeviceInstalls } from "./installs";
 
 function InstallPushTestRow({
   installId,
@@ -75,24 +75,22 @@ export const DeviceNotifications: DetailSlotComponent<"device"> = ({
   record,
 }) => {
   const deviceCode = parseShortcodeFor("device", record.id);
-  const installsQuery = useQuery(deviceInstallsQueryOptions(deviceCode));
-  const registeredInstalls = (installsQuery.data?.items ?? []).filter(
+  const { installs, isLoading, error, retry } = useDeviceInstalls(deviceCode);
+  const registeredInstalls = installs.filter(
     (install) => install.pushRegistered,
   );
 
   return (
     <RecordList
       state={
-        installsQuery.isPending
+        isLoading
           ? { status: "pending", rows: 1 }
-          : installsQuery.isError
+          : error
             ? {
                 status: "error",
-                error: installsQuery.error,
+                error,
                 title: "Could not load notification registrations",
-                onRetry: () => {
-                  void installsQuery.refetch();
-                },
+                onRetry: retry,
               }
             : { status: "success" }
       }

@@ -35,6 +35,22 @@ describe("enterSpan", () => {
     expect([...attrs]).toEqual([["a", 1]]);
   });
 
+  it("preserves the original error when its name getter throws", async () => {
+    const { attrs, tracing } = fakeTracing();
+    const error = new Error("synthetic failure");
+    Object.defineProperty(error, "name", {
+      get: () => {
+        throw new Error("name lookup failed");
+      },
+    });
+    await expect(
+      enterSpan(tracing, "work", async () => {
+        throw error;
+      }),
+    ).rejects.toBe(error);
+    expect(attrs.get("error.type")).toBe("UnknownError");
+  });
+
   // The span carries the exception TYPE only: a message can hold user data.
   it("marks a thrown error by type, not message, and rethrows", async () => {
     const { attrs, tracing } = fakeTracing();
@@ -59,13 +75,16 @@ describe("enterInvocationSpan", () => {
     let ended = false;
     const tracing: CfTracing = {
       ...child.tracing,
-      getActiveSpan: () => ({
-        isTraced: true,
-        setAttribute: (key, value) => roots[invocation]?.attrs.set(key, value),
-        end: () => {
-          ended = true;
-        },
-      }),
+      getActiveSpan: () => {
+        const root = roots[invocation];
+        return {
+          isTraced: true,
+          setAttribute: (key, value) => root?.attrs.set(key, value),
+          end: () => {
+            ended = true;
+          },
+        };
+      },
     };
     await enterInvocationSpan(tracing, "queue", async () => "ok", {
       attributes: { workload: "queue", absent: undefined },
@@ -132,6 +151,27 @@ describe("tracePiCompletion outside workerd", () => {
     expect(reply).toBe(syntheticReply);
   });
 
+  it("returns the completion when the flush scheduler throws", async () => {
+    const run = vi.fn(async () => syntheticReply);
+    const ingest = vi.fn(async () => new Response(null));
+    const result = await tracePiCompletion(
+      {
+        exporter: { ingest },
+        agentName: "run-summary",
+        agentId: "summarize",
+        model: { id: "synthetic-model", provider: "openai" },
+        context: { messages: [] },
+        scheduleFlush: () => {
+          throw new Error("synthetic scheduler failure");
+        },
+      },
+      run,
+    );
+    expect(result).toBe(syntheticReply);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(ingest).not.toHaveBeenCalled();
+  });
+
   it("links the active Workers trace anchor span to the exported OTLP run span", async () => {
     const links: Array<{
       context: { traceId: string; spanId: string; traceFlags: number };
@@ -146,11 +186,11 @@ describe("tracePiCompletion outside workerd", () => {
     };
     const anchorNames: string[] = [];
     vi.spyOn(nativeTracing, "loadWorkerTracing").mockResolvedValue({
-      enterSpan: (_name, cb) => cb(anchorSpan),
-      startActiveSpan: (name, cb) => {
+      enterSpan: (name, cb) => {
         anchorNames.push(name);
         return cb(anchorSpan);
       },
+      startActiveSpan: (_name, cb) => cb(anchorSpan),
       getActiveSpan: () => anchorSpan,
     });
 

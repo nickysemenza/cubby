@@ -5,6 +5,7 @@ import type {
   FilterOptionsInput,
   FilterOptionsOut,
 } from "@cubby/schemas/filter-options";
+import { encodeFilterLiteral } from "@cubby/schemas/filter-sentinel-fields";
 import { type LocationId, parseEntityId } from "@cubby/schemas/identifiers";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import {
@@ -441,7 +442,11 @@ async function loadTagRows(
     .where(notDeleted(table))
     .groupBy(sql`tag`)
     .orderBy(sql`count(DISTINCT ${table.id}) DESC, tag ASC`);
-  return tags.map(({ tag, count }) => ({ id: tag, label: tag, count }));
+  return tags.map(({ tag, count }) => ({
+    id: encodeFilterLiteral(tag),
+    label: tag,
+    count,
+  }));
 }
 
 async function getTagFilterOptions(

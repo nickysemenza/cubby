@@ -103,10 +103,7 @@ export const financialTransactionAllocation = pgTable(
 export const expenseAttribution = pgTable(
   "ExpenseAttribution",
   {
-    id: uuid("id")
-      .primaryKey()
-      .$type<ExpenseAttributionId>()
-      .default(sql`gen_random_uuid()`),
+    id: pkUuid<ExpenseAttributionId>(),
     expenseId: uuid("expenseId").notNull().$type<ExpenseId>(),
     role: text("role").notNull().$type<ContributionRole>(),
     ledgerPartyId: uuid("ledgerPartyId").$type<LedgerPartyId>(),

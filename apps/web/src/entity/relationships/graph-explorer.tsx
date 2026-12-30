@@ -54,7 +54,8 @@ import {
 } from "./flow/graph-left-rail";
 import {
   computeSubgraphRollup,
-  matchesGraphSpotlight,
+  countGraphEntityKinds,
+  compileGraphSpotlight,
   summarizeSubgraphAnswer,
   type GraphSubgraphAnswer,
 } from "./flow/graph-lenses";
@@ -95,10 +96,8 @@ export function GraphExplorer({
   initialPathStart,
   onRootChange,
   onNavigationChange,
-  onList,
   embedded = false,
   fill = false,
-  initialDepth = 1,
   operations = entityGraph,
 }: {
   root: EntityRef;
@@ -111,18 +110,16 @@ export function GraphExplorer({
     destination?: string;
     start?: string;
   }) => void;
-  onList?: () => void;
   /** Drawn inside a detail page: offers the full graph workspace. */
   embedded?: boolean;
   fill?: boolean;
-  initialDepth?: 1 | 2 | 3 | 4;
   operations?: GraphExplorerOperations;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
 
-  const [depth, setDepth] = useState<1 | 2 | 3 | 4>(initialDepth);
+  const [depth, setDepth] = useState<1 | 2 | 3 | 4>(1);
   const model = useGraphExplorer(root, operations, initialSelected, depth);
   const rootKey = graphRefKey(root);
 
@@ -150,6 +147,7 @@ export function GraphExplorer({
   const [inspectorTab, setInspectorTab] =
     useState<GraphInspectorTab>("overview");
   const [inspectingMobile, setInspectingMobile] = useState(false);
+  const inspectorOpen = isMobile ? inspectingMobile : showInspector;
   const [viewMode, setViewMode] = useState<GraphViewMode>("map");
   const [lensMode, setLensMode] = useState<GraphLensMode>("domain");
 
@@ -213,21 +211,10 @@ export function GraphExplorer({
 
   const displayed = model.map;
 
-  // Entity type & relationship type stats from the displayed graph (before hiding filters).
-  const entityTypes = useMemo(() => {
-    const countsByKind = new Map<Entity, number>();
-    for (const node of displayed.nodes) {
-      countsByKind.set(
-        node.entityKind,
-        (countsByKind.get(node.entityKind) ?? 0) + 1,
-      );
-    }
-    return [...countsByKind.entries()]
-      .map(([entityKind, count]) => ({ entityKind, count }))
-      .sort(
-        (a, b) => b.count - a.count || a.entityKind.localeCompare(b.entityKind),
-      );
-  }, [displayed.nodes]);
+  const entityTypes = useMemo(
+    () => countGraphEntityKinds(displayed.nodes.map((node) => node.entityKind)),
+    [displayed.nodes],
+  );
 
   const relationshipTypes = useMemo<GraphRelationshipTypeStat[]>(() => {
     const byKey = new Map<string, { label: string; count: number }>();
@@ -276,12 +263,13 @@ export function GraphExplorer({
   const searchMatches = useMemo(() => {
     const trimmed = searchQuery.trim();
     if (!trimmed) return [];
+    const matchesSpotlight = compileGraphSpotlight(trimmed);
     const matches: EntityGraphNode[] = [];
     for (const node of filteredNodes) {
       const key = graphRefKey(node);
       const vm = viewModelByKey.get(key);
       if (vm) {
-        if (matchesGraphSpotlight(vm, trimmed)) matches.push(node);
+        if (matchesSpotlight(vm)) matches.push(node);
       } else if (
         `${node.label} ${node.entityId} ${node.entityKind}`
           .toLocaleLowerCase()
@@ -320,12 +308,17 @@ export function GraphExplorer({
     return result;
   }, [searchQuery, searchMatches, askResult]);
 
-  const rollup = useMemo(() => {
-    const visibleVms = filteredNodes
-      .map((node) => viewModelByKey.get(graphRefKey(node)))
-      .filter((vm): vm is GraphNodeViewModel => vm !== undefined);
-    return computeSubgraphRollup(visibleVms, filteredEdges);
-  }, [filteredNodes, viewModelByKey, filteredEdges]);
+  const visibleViewModels = useMemo(
+    () =>
+      filteredNodes
+        .map((node) => viewModelByKey.get(graphRefKey(node)))
+        .filter((vm): vm is GraphNodeViewModel => vm !== undefined),
+    [filteredNodes, viewModelByKey],
+  );
+  const rollup = useMemo(
+    () => computeSubgraphRollup(visibleViewModels, filteredEdges),
+    [visibleViewModels, filteredEdges],
+  );
 
   const resolveHref = useCallback(
     (node: EntityGraphNode) =>
@@ -381,7 +374,6 @@ export function GraphExplorer({
       {
         key: rootKey,
         entityKind: root.entityKind,
-        entityId: root.entityId,
         label: rootNode?.label ?? root.entityId,
         isPrimary: true,
       },
@@ -392,7 +384,6 @@ export function GraphExplorer({
       items.push({
         key,
         entityKind: extra.entityKind,
-        entityId: extra.entityId,
         label: found?.label ?? extra.entityId,
       });
     }
@@ -487,9 +478,7 @@ export function GraphExplorer({
       const scope =
         multiSelectedViewModels.length > 1
           ? multiSelectedViewModels
-          : filteredNodes
-              .map((node) => viewModelByKey.get(graphRefKey(node)))
-              .filter((vm): vm is GraphNodeViewModel => vm !== undefined);
+          : visibleViewModels;
       const keys = new Set(scope.map((node) => node.key));
       const edges = filteredEdges.filter(
         (edge) =>
@@ -500,7 +489,7 @@ export function GraphExplorer({
       setAskResult(answer);
       return answer;
     },
-    [multiSelectedViewModels, filteredNodes, viewModelByKey, filteredEdges],
+    [multiSelectedViewModels, visibleViewModels, filteredEdges],
   );
 
   const pathPickStartNode = pathPickStartKey
@@ -566,7 +555,7 @@ export function GraphExplorer({
       destination: pathSearch.destination,
       pathIndex: pathSearch.pathIndex,
       isFetching: pathSearch.paths.isFetching,
-      isError: pathSearch.paths.isError,
+      error: pathSearch.paths.error,
       data: pathSearch.paths.data,
       onSelectDestination: (value: { entity: Entity; id: string }) => {
         pathSearch.setPathStart(parseGraphRecord(model.selected) ?? root);
@@ -599,7 +588,6 @@ export function GraphExplorer({
         frameClass,
       )}
     >
-      {/* Collapsible Flowly left rail */}
       {!isMobile && (
         <GraphLeftRail
           open={railOpen}
@@ -679,7 +667,7 @@ export function GraphExplorer({
             <PrevNextButtons
               previous={{
                 label: "Previous record",
-                disabled: model.history.cursor === 0,
+                disabled: !model.canGoBack,
                 onClick: () => {
                   model.back(-1);
                   setReveal((old) => old + 1);
@@ -687,34 +675,26 @@ export function GraphExplorer({
               }}
               next={{
                 label: "Next record",
-                disabled:
-                  model.history.cursor >= model.history.trail.length - 1,
+                disabled: !model.canGoForward,
                 onClick: () => {
                   model.back(1);
                   setReveal((old) => old + 1);
                 },
               }}
             />
-            {embedded || onList ? (
-              <>
-                <Link
-                  to="/graph"
-                  search={{
-                    source: root.entityKind,
-                    id: root.entityId,
-                    selected: model.selected,
-                  }}
-                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-muted"
-                >
-                  <ExternalLinkIcon className="size-3.5" aria-hidden />
-                  Open studio
-                </Link>
-                {onList ? (
-                  <Button variant="ghost" size="sm" onClick={onList}>
-                    Relations list
-                  </Button>
-                ) : null}
-              </>
+            {embedded ? (
+              <Link
+                to="/graph"
+                search={{
+                  source: root.entityKind,
+                  id: root.entityId,
+                  selected: model.selected,
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-muted"
+              >
+                <ExternalLinkIcon className="size-3.5" aria-hidden />
+                Open studio
+              </Link>
             ) : null}
           </div>
 
@@ -755,10 +735,10 @@ export function GraphExplorer({
               </div>
             )}
             <Button
-              variant={showInspector ? "secondary" : "outline"}
+              variant={inspectorOpen ? "secondary" : "outline"}
               size="sm"
               className="rounded-xl bg-card/95 shadow-sm backdrop-blur-sm"
-              aria-pressed={showInspector}
+              aria-pressed={inspectorOpen}
               onClick={() => {
                 if (isMobile) setInspectingMobile((value) => !value);
                 else setShowInspector((value) => !value);
@@ -913,14 +893,30 @@ function useGraphPathSearch(
   initialPathStart?: string,
 ) {
   const [destination, setDestination] = useState(() =>
-    parseGraphRecord(
-      initialDestination ??
-        (initialSelected !== graphRefKey(root) &&
-        !model.map.nodes.some((node) => graphRefKey(node) === initialSelected)
-          ? initialSelected
-          : undefined),
-    ),
+    parseGraphRecord(initialDestination),
   );
+  const checkedInitialSelection = useRef(Boolean(initialDestination));
+  useEffect(() => {
+    if (checkedInitialSelection.current || !model.initial.isSuccess) return;
+    checkedInitialSelection.current = true;
+    if (
+      destination ||
+      !initialSelected ||
+      initialSelected === graphRefKey(root)
+    )
+      return;
+    if (
+      !model.map.nodes.some((node) => graphRefKey(node) === initialSelected)
+    ) {
+      setDestination(parseGraphRecord(initialSelected));
+    }
+  }, [
+    destination,
+    initialSelected,
+    model.initial.isSuccess,
+    model.map.nodes,
+    root,
+  ]);
   const [pathStart, setPathStart] = useState(
     () => parseGraphRecord(initialPathStart) ?? root,
   );
@@ -960,6 +956,7 @@ function useGraphPathSearch(
     [destination, pathStart],
   );
   const clearPath = useCallback(() => {
+    checkedInitialSelection.current = true;
     model.clearPath();
     setDestination(undefined);
     setPathIndex(0);
@@ -969,7 +966,6 @@ function useGraphPathSearch(
     navigation,
     destination,
     setDestination,
-    pathStart,
     setPathStart,
     pathIndex,
     setPathIndex,

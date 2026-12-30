@@ -26,17 +26,13 @@ const formSchema = z.object({
 const LocationSearch = referenceEntitySearch("location");
 
 interface BulkReparentLocationsDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
   locations: Pick<LocationListItemOut, "id" | "name" | "parent">[];
-  onSuccess: () => void;
+  onClose: (moved: boolean) => void;
 }
 
 export function BulkReparentLocationsDialog({
-  open,
-  onOpenChange,
   locations,
-  onSuccess,
+  onClose,
 }: BulkReparentLocationsDialogProps) {
   const [error, setError] = useState<string | null>(null);
   // The form stores the parent's shortcode; the effect list shows its name.
@@ -66,9 +62,7 @@ export function BulkReparentLocationsDialog({
       toast.success(
         `Moved ${countLabel(updated, "location")} to the new parent.`,
       );
-      form.reset();
-      onSuccess();
-      onOpenChange(false);
+      onClose(true);
     },
     onError: (err) => setError(err.message || "Failed to move locations"),
   });
@@ -88,19 +82,13 @@ export function BulkReparentLocationsDialog({
     });
   });
 
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      form.reset();
-      setError(null);
-    }
-    onOpenChange(nextOpen);
-  };
-
   return (
     <FormProvider {...form}>
       <BulkActionDialog
-        open={open}
-        onOpenChange={handleOpenChange}
+        open
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) onClose(false);
+        }}
         items={locations}
         action="Move"
         outcome="change"

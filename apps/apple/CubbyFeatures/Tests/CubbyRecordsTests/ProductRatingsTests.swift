@@ -238,7 +238,8 @@ struct ProductRatingsTests {
         let model = try model(
             Sent(),
             change: [
-                "status": "choose", "experiences": [], "candidates": [Self.product("PRD-3333", [:])],
+                "status": "choose", "experiences": [],
+                "candidates": [Self.product("PRD-3333", [:]), Self.product("PRD-4444", [:])],
             ])
 
         guard
@@ -249,7 +250,7 @@ struct ProductRatingsTests {
             Issue.record("Expected candidates")
             return
         }
-        #expect(candidates.map(\.id.rawValue) == ["PRD-3333"])
+        #expect(candidates.map(\.id.rawValue) == ["PRD-3333", "PRD-4444"])
         #expect(model.undo == nil)
         #expect(model.identity(try #require(candidates.first)) == ["Unknown harvest"])
     }

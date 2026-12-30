@@ -4,7 +4,11 @@ import type {
   ProductShortcode,
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
-import type { MealFoodAmount, MealNutritionFood } from "@cubby/schemas/meal";
+import type {
+  MealFoodAmount,
+  MealNutritionFood,
+  MealRecipePreparationOut,
+} from "@cubby/schemas/meal";
 import {
   hasKnownEstimate,
   type MeasureEstimate,
@@ -15,6 +19,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
+import type { FoodAmountSource } from "~/lib/meal-food-nutrition";
 import { formatCount, formatServingSize } from "~/lib/number-format";
 import { formatEstimate } from "~/lib/nutrition-format";
 import {
@@ -45,14 +50,37 @@ export type FoodAmountSourceKind =
   | "manual"
   | "usda";
 
+const WEIGHT_UNITS = ["g", "oz", "kg", "lb"] as const;
 const BASE_UNIT_SUGGESTIONS = {
-  product: ["g", "oz", "kg", "lb"],
-  ingredient: ["g", "oz", "kg", "lb"],
+  product: WEIGHT_UNITS,
+  ingredient: WEIGHT_UNITS,
   recipe: ["g", "serving", "batch", "oz", "kg", "lb"],
-  manual: ["g", "oz", "kg", "lb"],
+  manual: WEIGHT_UNITS,
   usda: [],
 } as const satisfies Record<FoodAmountSourceKind, readonly string[]>;
 const NO_SUGGESTED_UNITS: readonly string[] = [];
+
+export function preparationFoodAmountSource(
+  preparation: Pick<
+    MealRecipePreparationOut,
+    | "totals"
+    | "yieldBasis"
+    | "recipeYield"
+    | "recipeServings"
+    | "recipeServingsUpper"
+    | "scale"
+  >,
+): Extract<FoodAmountSource, { kind: "recipe" }> {
+  return {
+    kind: "recipe",
+    batch: preparation.totals,
+    yieldBasis: preparation.yieldBasis,
+    recipeYield: preparation.recipeYield,
+    servings: preparation.recipeServings,
+    servingsUpper: preparation.recipeServingsUpper,
+    scale: preparation.scale,
+  };
+}
 
 export function foodAmountUnits(
   mappings: ReadonlyArray<{ a: { unit: string }; b: { unit: string } }>,
@@ -93,26 +121,28 @@ export function formatFoodAmount(amount: {
 }
 
 function formatFoodAmountEstimate(
-  estimate: Pick<FoodAmountEstimate, "grams" | "weight" | "batchShare">,
+  estimate: Pick<FoodAmountEstimate, "grams" | "weight" | "batchShare"> | null,
 ): string {
   const parts: string[] = [];
-  if (estimate.grams != null) {
-    const resolved = resolveQuantityDisplay(
-      estimate.grams,
-      "g",
-      buildWeightPresentation(estimate.grams),
-      "auto",
-    );
-    parts.push(
-      `Estimated weight ${resolved.secondary ? `${resolved.primary} (${resolved.secondary})` : resolved.primary}`,
-    );
-  } else if (hasKnownEstimate(estimate.weight)) {
-    parts.push(
-      `Estimated weight ${mealEstimateText(estimate.weight, "macro", "g").text}`,
-    );
-  }
-  if (hasKnownEstimate(estimate.batchShare)) {
-    parts.push(`${formatEstimate(estimate.batchShare, "share")} of batch`);
+  if (estimate) {
+    if (estimate.grams != null) {
+      const resolved = resolveQuantityDisplay(
+        estimate.grams,
+        "g",
+        buildWeightPresentation(estimate.grams),
+        "auto",
+      );
+      parts.push(
+        `Estimated weight ${resolved.secondary ? `${resolved.primary} (${resolved.secondary})` : resolved.primary}`,
+      );
+    } else if (hasKnownEstimate(estimate.weight)) {
+      parts.push(
+        `Estimated weight ${mealEstimateText(estimate.weight, "macro", "g").text}`,
+      );
+    }
+    if (hasKnownEstimate(estimate.batchShare)) {
+      parts.push(`${formatEstimate(estimate.batchShare, "share")} of batch`);
+    }
   }
   if (parts.length) return parts.join(" · ");
   return "Current conversion unavailable; this amount can still be saved.";
@@ -134,9 +164,7 @@ function FoodAmountEstimateText({
   if (!amount) return null;
   return (
     <Description size="xs" aria-live="polite">
-      {estimate
-        ? formatFoodAmountEstimate(estimate)
-        : "Current conversion unavailable; this amount can still be saved."}
+      {formatFoodAmountEstimate(estimate)}
     </Description>
   );
 }
@@ -415,8 +443,7 @@ export function FoodAmountEditor({
     }
   };
 
-  const standardUnits =
-    basis === "g" ? BASE_UNIT_SUGGESTIONS.product : basis ? [basis] : units;
+  const standardUnits = basis === "g" ? WEIGHT_UNITS : basis ? [basis] : units;
   const reference = amount ?? resolve(1, unit);
   const referenceWeight = canonical(reference, "weight");
   const referenceVolume = canonical(reference, "volume");

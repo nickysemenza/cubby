@@ -24,9 +24,7 @@ export interface DerivedComputed {
 }
 
 /** An absent scalar is a successful empty computation; omitted records remain missing. */
-export function computedDecision(
-  computed: DerivedComputed,
-): StoredFieldDecision {
+function computedDecision(computed: DerivedComputed): StoredFieldDecision {
   const hasValue = computed.value !== null && computed.value !== undefined;
   const decision = storedFieldDecision.parse(
     computed.decision ?? {

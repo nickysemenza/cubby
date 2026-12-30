@@ -359,7 +359,7 @@ pub(crate) fn aggregate_estimates_impl(entries: &[WMeasureEstimate]) -> WMeasure
     let mut mean = Some(0.0);
     // All-point sums stay bare: their mean is the value itself.
     let mut any_mean = false;
-    let mut endpoints = AlternativeEvidence::default();
+    let mut sole_coverage: Option<&WEstimateCoverage> = None;
 
     for entry in entries {
         if let WMeasureEstimate::Complete { coverage, .. }
@@ -392,7 +392,9 @@ pub(crate) fn aggregate_estimates_impl(entries: &[WMeasureEstimate]) -> WMeasure
                 mean = mean
                     .zip(contributed_mean(*value, *bound, coverage.mean))
                     .map(|(sum, contribution)| sum + contribution);
-                endpoints = coverage.alternatives();
+                if known_count == 1 {
+                    sole_coverage = Some(coverage);
+                }
                 add_count(&mut covered, coverage.covered);
                 add_count(&mut inferred_zero, coverage.inferred_zero);
                 supplements.extend(&coverage.supplement_fdc_ids);
@@ -427,7 +429,10 @@ pub(crate) fn aggregate_estimates_impl(entries: &[WMeasureEstimate]) -> WMeasure
         let upper = any_upper.then_some(upper);
         // A sum's endpoint belongs to one product only when one contributor
         // supplied the whole value.
-        let sole = |id: Option<String>| id.filter(|_| known_count == 1);
+        let (lower_product_id, upper_product_id) = match sole_coverage {
+            Some(c) if known_count == 1 => (c.lower_product_id.clone(), c.upper_product_id.clone()),
+            _ => (None, None),
+        };
         let coverage = WEstimateCoverage {
             covered,
             total,
@@ -436,8 +441,8 @@ pub(crate) fn aggregate_estimates_impl(entries: &[WMeasureEstimate]) -> WMeasure
             alternatives_covered,
             alternatives_total,
             mean: mean.filter(|_| any_mean),
-            lower_product_id: sole(endpoints.lower_product_id),
-            upper_product_id: sole(endpoints.upper_product_id),
+            lower_product_id,
+            upper_product_id,
         };
         if incomplete || covered < total {
             WMeasureEstimate::Partial {
@@ -467,6 +472,20 @@ pub(crate) fn aggregate_estimates_impl(entries: &[WMeasureEstimate]) -> WMeasure
     }
 }
 
+fn scale_named_estimates(
+    entries: &[WNamedEstimate],
+    lower_factor: f64,
+    upper_factor: Option<f64>,
+) -> Vec<WNamedEstimate> {
+    entries
+        .iter()
+        .map(|entry| WNamedEstimate {
+            code: entry.code.clone(),
+            estimate: scale_estimate_impl(&entry.estimate, lower_factor, upper_factor),
+        })
+        .collect()
+}
+
 pub(crate) fn scale_totals_impl(
     totals: &WNutritionTotals,
     lower_factor: f64,
@@ -474,14 +493,7 @@ pub(crate) fn scale_totals_impl(
 ) -> WNutritionTotals {
     WNutritionTotals {
         cost: scale_estimate_impl(&totals.cost, lower_factor, upper_factor),
-        nutrition: totals
-            .nutrition
-            .iter()
-            .map(|entry| WNamedEstimate {
-                code: entry.code.clone(),
-                estimate: scale_estimate_impl(&entry.estimate, lower_factor, upper_factor),
-            })
-            .collect(),
+        nutrition: scale_named_estimates(&totals.nutrition, lower_factor, upper_factor),
     }
 }
 
@@ -514,16 +526,11 @@ pub fn scale_nutrition_estimates(
     lower_factor: f64,
     upper_factor: Option<f64>,
 ) -> WNamedEstimates {
-    WNamedEstimates(
-        entries
-            .0
-            .iter()
-            .map(|entry| WNamedEstimate {
-                code: entry.code.clone(),
-                estimate: scale_estimate_impl(&entry.estimate, lower_factor, upper_factor),
-            })
-            .collect(),
-    )
+    WNamedEstimates(scale_named_estimates(
+        &entries.0,
+        lower_factor,
+        upper_factor,
+    ))
 }
 
 #[cfg_attr(feature = "wasm", wasm_bindgen)]

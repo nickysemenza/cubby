@@ -12,9 +12,7 @@ import {
   type GoogleCalendarSyncMode,
   type GoogleCalendarSyncTrigger,
 } from "./calendar-kinds";
-import { type MealOut } from "@cubby/schemas/entities/meal";
-import { type ExpenseOut } from "@cubby/schemas/entities/expense";
-import { type TaskOut, taskOut } from "@cubby/schemas/entities/task";
+import { taskOut } from "@cubby/schemas/entities/task";
 import { expenseBeneficiaryResult } from "./expense-beneficiaries";
 import { fieldResolutionsSchema } from "./field-resolution";
 import {
@@ -598,7 +596,6 @@ export type CalendarItemKeyFacts = {
 
 /** Entity identity owns links/media; occurrence identity owns layout/selection. */
 export const calendarItemKey = (item: CalendarItemKeyFacts): string => {
-  if (item.kind === "event") return `event:${item.id}`;
   const base = `${item.kind}:${item.id}`;
   if (item.kind === "purchase")
     return `${base}:${item.occurrence}:${item.startDate}`;
@@ -730,27 +727,6 @@ const calendarFilterFields = {
     .optional(),
 };
 
-/** The combined calendar's declared sources and date projections. */
-export const calendarSources = {
-  meal: { dates: ["date"] },
-  task: { dates: ["due"] },
-  spending: { dates: ["date"] },
-  project: { projection: "subtree-date-windows" },
-  planting: { dates: ["season", "transplantedOn"] },
-  shipment: { projection: "delivery-and-eta" },
-  outing: { projection: "date-span" },
-  event: { projection: "google-calendar" },
-} as const satisfies {
-  meal: { dates: readonly (keyof MealOut)[] };
-  task: { dates: readonly (keyof TaskOut)[] };
-  spending: { dates: readonly (keyof ExpenseOut)[] };
-  project: { projection: "subtree-date-windows" };
-  planting: { dates: readonly (keyof z.infer<typeof plantingOut>)[] };
-  shipment: { projection: "delivery-and-eta" };
-  outing: { projection: "date-span" };
-  event: { projection: "google-calendar" };
-};
-
 const calendarFiltersInput = z
   .object(calendarFilterFields)
   .strict()
@@ -790,10 +766,23 @@ export const calendarSourceMatches = (
       ),
   );
 
+const calendarWindowBounds = {
+  startDate: plainDate,
+  endDateExclusive: plainDate,
+};
+
+const orderedCalendarBounds = (value: {
+  startDate: string;
+  endDateExclusive: string;
+}) => value.startDate < value.endDateExclusive;
+const calendarBoundsOrderError = {
+  message: "endDateExclusive must be after startDate",
+  path: ["endDateExclusive"],
+};
+
 export const calendarWindowInput = z
   .object({
-    startDate: plainDate,
-    endDateExclusive: plainDate,
+    ...calendarWindowBounds,
     ...calendarKindFields,
     ...calendarMemberFields,
     orders: calendarFilterFields.orders,
@@ -805,10 +794,7 @@ export const calendarWindowInput = z
       ),
   })
   .strict()
-  .refine((value) => value.startDate < value.endDateExclusive, {
-    message: "endDateExclusive must be after startDate",
-    path: ["endDateExclusive"],
-  })
+  .refine(orderedCalendarBounds, calendarBoundsOrderError)
   .refine((value) => calendarRangeDays(value) <= MAX_CALENDAR_RANGE_DAYS, {
     message: `calendar range cannot exceed ${MAX_CALENDAR_RANGE_DAYS} days`,
     path: ["endDateExclusive"],
@@ -974,10 +960,8 @@ const calendarOverviewItemBase = {
 };
 
 /** One Google calendar a compact event appears on, as a label and stripe need it. */
-const calendarOverviewEventCalendar = z.object({
-  id: z.string().min(1),
-  name: z.string(),
-  color: z.string(),
+const calendarOverviewEventCalendar = calendarEventCalendarRef.omit({
+  memberId: true,
 });
 
 /**
@@ -1043,10 +1027,6 @@ const calendarOverviewItem = z
   ])
   .meta({ id: "CalendarOverviewItem" });
 export type CalendarOverviewItem = z.infer<typeof calendarOverviewItem>;
-export type CalendarOverviewEventItem = Extract<
-  CalendarOverviewItem,
-  { kind: "event" }
->;
 
 /**
  * One day of an overview: the figures `sumCalendarDays` adds, plus exact
@@ -1054,13 +1034,7 @@ export type CalendarOverviewEventItem = Extract<
  */
 const calendarOverviewDay = z
   .object({
-    actualSpend: money,
-    plannedSpend: money,
-    taskCount: z.number().int(),
-    openTaskCount: z.number().int(),
-    mealCount: z.number().int(),
-    dinnerCount: z.number().int(),
-    unslottedMealCount: z.number().int(),
+    ...calendarDaySummary.omit({ mealKcal: true, itemIds: true }).shape,
     /**
      * Every record whose span covers the day, meals and plantings included:
      * the length of `calendar.range`'s `itemIds` for the same day.
@@ -1105,6 +1079,7 @@ const calendarTimelineTask = z.object({
   name: z.string(),
   due: storedDateRangeSchema.nullable(),
   status: taskStatusSchema,
+  projectId: projectShortcode.nullable(),
   projectName: z.string().nullable(),
 });
 /** A Planting as the Schedule timeline lays it out. */
@@ -1112,6 +1087,7 @@ const calendarTimelinePlanting = z.object({
   finished: z.boolean(),
   id: plantingShortcode,
   displayName: z.string(),
+  locationId: locationShortcode.nullable(),
   locationName: z.string().nullable(),
   plannedWindow: z.string().nullable(),
   /** Sowed to finished, as on the Planting. */
@@ -1137,14 +1113,10 @@ export type CalendarTimelineOut = z.infer<typeof calendarTimelineOut>;
 export const calendarDetailInput = z
   .object({
     parent: calendarRangeInput,
-    startDate: plainDate,
-    endDateExclusive: plainDate,
+    ...calendarWindowBounds,
   })
   .strict()
-  .refine((value) => value.startDate < value.endDateExclusive, {
-    message: "endDateExclusive must be after startDate",
-    path: ["endDateExclusive"],
-  })
+  .refine(orderedCalendarBounds, calendarBoundsOrderError)
   .refine(
     (value) =>
       value.startDate >= value.parent.startDate &&

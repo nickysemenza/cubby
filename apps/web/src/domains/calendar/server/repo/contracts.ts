@@ -79,7 +79,7 @@ export interface CalendarFeedState {
     ifNoneMatch: string | null,
   ): Promise<CalendarFeedReadResult>;
   markDirty(reason: string): Promise<void>;
-  refreshNow(reason: string): Promise<CalendarRefreshResult | null>;
+  refreshNow(reason: string): Promise<CalendarRefreshResult>;
 }
 
 export function inspectCalendarDocument(

@@ -202,7 +202,7 @@ export async function startRunStep(
 }
 
 /**
- * Applies one page's outcome in a single statement: counts are increments so a
+ * Applies one page's outcome in a single transaction: counts are increments so a
  * page is recorded once per committed write, errors keep the newest sample.
  * The Run row is written first, so its lock orders every page against a
  * member's retry and the Run finishing.
@@ -242,12 +242,7 @@ async function writeRunStepPage(
     error.ref ? [error.ref] : [],
   );
   const errors = page.errors?.length
-    ? runStepErrors.parse(
-        page.errors.slice(-RUN_STEP_ERROR_SAMPLE).map((error) => ({
-          ...error,
-          message: error.message,
-        })),
-      )
+    ? runStepErrors.parse(page.errors.slice(-RUN_STEP_ERROR_SAMPLE))
     : null;
   const now = new Date();
   // A recorded page is the Run's heartbeat: a long step otherwise reports
@@ -494,17 +489,14 @@ export async function readRunStepsForRuns(
   runIds: readonly RunId[],
 ): Promise<RunStepRead[]> {
   const raw = await listRunStepsForRuns(db, [...runIds]);
-  const terminalIds = [
-    ...new Set(raw.filter(isTerminalFieldEvaluate).map((step) => step.runId)),
-  ];
-  const counts = terminalIds.length
-    ? await runFieldAnswerCounts(db, terminalIds)
-    : null;
+  const terminalIds = raw
+    .filter(isTerminalFieldEvaluate)
+    .map((step) => step.runId);
+  const counts = await runFieldAnswerCounts(db, terminalIds);
   return raw.map((step) => {
-    const projected =
-      counts && isTerminalFieldEvaluate(step)
-        ? projectFieldEvaluateStep(step, counts.get(step.runId) ?? 0)
-        : step;
+    const projected = isTerminalFieldEvaluate(step)
+      ? projectFieldEvaluateStep(step, counts.get(step.runId) ?? 0)
+      : step;
     return { ...projected, left: leftOf(projected) };
   });
 }
@@ -530,16 +522,10 @@ export const leftOf = (step: RunStepRow) =>
       );
 
 /** Holds while the current execution still owns its Run. */
-const attemptIs = (_attempt: number) =>
-  currentRunExecution()?.live ?? sql`false`;
+const liveRunExecution = () => currentRunExecution()?.live ?? sql`false`;
 
 /** Pauses this attempt's Run for a budget or authorization window. */
-export async function pauseStepRun(
-  db: Database,
-  runId: RunId,
-  attempt: number,
-  reason: string,
-) {
+export async function pauseStepRun(db: Database, runId: RunId, reason: string) {
   const [paused] = await getDb(db)
     .update(run)
     .set({
@@ -548,7 +534,7 @@ export async function pauseStepRun(
       dispatchError: reason,
     })
     .where(
-      and(eq(run.id, runId), eq(run.status, "running"), attemptIs(attempt)),
+      and(eq(run.id, runId), eq(run.status, "running"), liveRunExecution()),
     )
     .returning({ id: run.id });
   return Boolean(paused);
@@ -563,7 +549,6 @@ export async function pauseStepRun(
 export async function finishStepRunRow(
   db: Database,
   runId: RunId,
-  attempt: number,
   conclude: (
     tx: Database,
     steps: readonly RunStepRow[],
@@ -592,7 +577,7 @@ export async function finishStepRunRow(
         routine: outcome.routine,
       })
       .where(
-        and(eq(run.id, runId), eq(run.status, "running"), attemptIs(attempt)),
+        and(eq(run.id, runId), eq(run.status, "running"), liveRunExecution()),
       )
       .returning({ id: run.id, purpose: run.purpose, trigger: run.trigger });
     if (!finished) return "lost";
@@ -642,9 +627,8 @@ export async function scheduledSweepAhead(db: Database, runId: RunId) {
   const result = await getDb(db).execute<{ ahead: boolean }>(sql`
     SELECT EXISTS (
       SELECT 1 FROM "Run" own
-      JOIN "Run" other ON other.id <> own.id AND ${notDeleted("other")} AND other."retiredAt" IS NULL
+      JOIN "Run" other ON ${notDeleted("other")} AND ${hostedScheduledSweep("other")}
       WHERE own.id = ${runId}::uuid AND own.trigger = ${SCHEDULED} AND ${notDeleted("own")} AND own."retiredAt" IS NULL
-        AND ${hostedScheduledSweep("other")}
         AND (other."createdAt", other.id) < (own."createdAt", own.id)
         AND (own.progress->>${PASS_MEMBER_KEY}) IS NULL
         AND ((other.progress->>'fundingWaitUntil') IS NULL OR (other.progress->>'fundingWaitUntil')::timestamptz <= now())

@@ -55,7 +55,7 @@ export const etaCandidateSchema = z.object({
 });
 export type EtaCandidate = z.infer<typeof etaCandidateSchema>;
 
-const stateRow = z.object({
+export const stateRow = z.object({
   id: z.string(),
   shortcode: z.string(),
   purchaseId: z.string().nullable(),
@@ -147,16 +147,9 @@ export function resolveDeliveryEstimate(
   }
 
   return {
-    bounds: sameDay[0]?.bounds ?? null,
+    bounds: null,
     window: sameDay.map(fallbackEtaClock).find(Boolean) ?? null,
   };
-}
-
-export function resolveEtaWindow(
-  etaDay: string | null,
-  candidates: readonly EtaCandidate[] | null | undefined,
-): string | null {
-  return resolveDeliveryEstimate(etaDay, candidates).window;
 }
 
 const kindStatus: Record<string, ShipmentDeliveryStatus> = {
@@ -227,12 +220,10 @@ export function deriveEffectiveDeliveryStatus(
   return "pending";
 }
 
-const eventDay = sql`CASE WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
+/** The household day of a `ShipmentObservation o`'s event, or NULL when undated. */
+export const shipmentObservationDaySql = sql`CASE WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
   WHEN o.event->'time'->>'kind' = ${"date"} THEN (o.event->'time'->>'value')::date
   WHEN o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date END`;
-
-/** The household day of a `ShipmentObservation o`'s event, or NULL when undated. */
-export const shipmentObservationDaySql = eventDay;
 
 const datedDeliveryForecast = sql`e.forecast AND e.kind = ${shipmentEventKind.enum.delivered} AND e.day IS NOT NULL`;
 const forecastRecency = sql`e."lastSeenAt" DESC, e."firstSeenAt" DESC, e.id`;
@@ -325,7 +316,7 @@ export async function loadCalendarShipmentDates(
           o.event->'time'->>'kind' AS "timeKind",
           o.event->'time'->>'value' AS "timeValue",
           coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.estimate} AS forecast,
-          ${eventDay} AS day
+          ${shipmentObservationDaySql} AS day
         FROM "ShipmentObservation" o
         JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
         WHERE o."shipmentId" = "Shipment".id AND o."supersededById" IS NULL
@@ -337,8 +328,8 @@ export async function loadCalendarShipmentDates(
         SELECT 1 FROM "ShipmentObservation" o
         WHERE o."shipmentId" = "Shipment".id
           AND o."supersededById" IS NULL
-          AND ${eventDay} >= ${startDate}::date
-          AND coalesce((o.event->'estimateBounds'->>'from')::date, ${eventDay}) <= ${endInclusive}::date
+          AND ${shipmentObservationDaySql} >= ${startDate}::date
+          AND coalesce((o.event->'estimateBounds'->>'from')::date, ${shipmentObservationDaySql}) <= ${endInclusive}::date
       )
       ${sourceCondition ? sql`AND (${sourceCondition})` : sql``}`,
     "objects",
@@ -422,7 +413,7 @@ export async function loadShipmentDeliveryStates(
           o.event->'time'->>'kind' AS "timeKind",
           o.event->'time'->>'value' AS "timeValue",
           coalesce(o.event->>'timeBasis', '') = ${shipmentTimeBasis.enum.estimate} AS forecast,
-          ${eventDay} AS day
+          ${shipmentObservationDaySql} AS day
         FROM "ShipmentObservation" o
         JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
         WHERE o."shipmentId" = s.id AND o."supersededById" IS NULL
@@ -449,7 +440,7 @@ async function purchaseShipmentIds(
       WHERE s."purchaseId" = ANY(${uuidArrayParam(purchaseIds)}) AND ${notDeleted("s")}
         AND s.purpose <> ${shipmentPurpose.enum.return}
       UNION
-      SELECT DISTINCT o."shipmentId"::text, so."linkedPurchaseId"::text
+      SELECT o."shipmentId"::text, so."linkedPurchaseId"::text
       FROM "ShopOrder" so
       JOIN "ShipmentSourceCapture" c ON c."shopOrderId" = so.id
       JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id AND o."supersededById" IS NULL
@@ -478,13 +469,9 @@ export async function loadPurchaseEffectiveDeliveryStatuses(
     out.set(
       purchaseId,
       deriveEffectiveDeliveryStatus(
-        [
-          ...new Set(
-            links
-              .filter((link) => link.purchaseId === purchaseId)
-              .map((link) => link.shipmentId),
-          ),
-        ].flatMap((id) => states.get(id) ?? []),
+        links
+          .filter((link) => link.purchaseId === purchaseId)
+          .flatMap((link) => states.get(link.shipmentId) ?? []),
       ),
     );
   return out;
@@ -662,7 +649,7 @@ export async function orderShipmentIds(
     ),
   );
   return {
-    shipmentIds: [...new Set(rows.map((row) => row.shipmentId))],
+    shipmentIds: rows.map((row) => row.shipmentId),
     shopOrderIds: shops,
   };
 }

@@ -6,6 +6,7 @@ import {
   userId,
 } from "@cubby/schemas/identifiers";
 import {
+  MEAL_TYPE_LABELS,
   mealKindSchema,
   mealTypeSchema,
   type MealType,
@@ -149,6 +150,8 @@ export const calendarProjectionSchema = z.discriminatedUnion("entity", [
 export type CalendarProjection = z.infer<typeof calendarProjectionSchema>;
 export type TaskProjection = Extract<CalendarProjection, { entity: "task" }>;
 export type MealProjection = Extract<CalendarProjection, { entity: "meal" }>;
+export const calDavMealTitle = (type: MealProjection["mealType"]) =>
+  type ? MEAL_TYPE_LABELS[type] : "Meal";
 
 /** The first and last household day a task occupies; both null when undated. */
 export function taskDueDays(projection: TaskProjection): {
@@ -172,7 +175,6 @@ const REMINDER_STATUSES: ReadonlySet<TaskStatus> = new Set([
 export const REMINDER_COMPLETED_WINDOW_DAYS = 30;
 
 function reminderCompletedDate(projection: TaskProjection): string | null {
-  if (projection.status !== "done") return null;
   if (projection.completedOn) return projection.completedOn;
   const updated = new Date(projection.updatedAt);
   return Number.isNaN(updated.getTime()) ? null : householdLocalDate(updated);

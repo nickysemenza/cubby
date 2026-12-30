@@ -54,13 +54,10 @@ export function resolveBankPostedDate(input: {
   } = input;
   if (incomingPostedDate === null || currentStatus === "void")
     return currentPostedDate;
-  if (currentStatus === "posted") {
-    if (incomingStatus !== "posted") return currentPostedDate;
-    return preferCurrentOnEqual
-      ? (currentPostedDate ?? incomingPostedDate)
-      : incomingPostedDate;
-  }
-  if (incomingStatus === "posted") return incomingPostedDate;
+  if (currentStatus === "posted" && incomingStatus !== "posted")
+    return currentPostedDate;
+  if (currentStatus !== "posted" && incomingStatus === "posted")
+    return incomingPostedDate;
   return preferCurrentOnEqual
     ? (currentPostedDate ?? incomingPostedDate)
     : incomingPostedDate;

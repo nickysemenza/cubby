@@ -1,5 +1,6 @@
 import { DATA_SOURCES, dataSourceKey } from "@cubby/schemas/data-sources";
 import type { SourcesOverview } from "@cubby/schemas/observability";
+import { PARCEL_STORED_DELIVERY_CAP } from "@cubby/schemas/parcel";
 import type {
   ProviderGateState,
   ProviderGateStatus,
@@ -132,7 +133,6 @@ export interface UnifiedSourceRow {
   activityMetric: string | null;
   primaryStatus: SourcePrimaryStatus;
   gates: ProviderGateState[];
-  blockedGates: ProviderGateState[];
   diagnosticGroups: DiagnosticsGroup[];
   diagnosticFailures: DiagnosticsFailure[];
   nextRetryAt: string | null;
@@ -149,6 +149,9 @@ interface SourceSummaryPatch {
   primaryStatus: SourcePrimaryStatus;
   sourceSpecificIssue: boolean;
 }
+
+const isBankSource = (id: SourceId) =>
+  id === "bank" || id === "statement_import" || id === "monarch";
 
 function computeOverdueDays(
   status: SourceStatus | null,
@@ -383,42 +386,47 @@ function summarizeParcel(
   const capReached = parcel.capWarningAccounts.some(
     (a) => a.capReachedAt !== null,
   );
-  const capWarn =
-    parcel.capWarningAccounts.length > 0 || parcel.unavailableAccounts > 0;
+  const capWarn = parcel.capWarningAccounts.length > 0;
+  const hasUnavailable = parcel.unavailableAccounts > 0;
   const receiptError = parcel.recentReceipts.some((r) => r.error !== null);
   const primaryStatus: SourcePrimaryStatus = capReached
     ? { kind: "cap", label: "Cap paused", destructive: true }
     : capWarn
       ? { kind: "cap", label: "Cap warning", destructive: false }
-      : receiptError
-        ? { kind: "failed", label: "Sync error" }
-        : !connected && !sourceStatus
-          ? { kind: "not_connected" }
-          : connected && !sourceStatus
-            ? { kind: "healthy" }
-            : base.primaryStatus;
+      : hasUnavailable
+        ? { kind: "failed", label: "Unavailable" }
+        : receiptError
+          ? { kind: "failed", label: "Sync error" }
+          : !connected && !sourceStatus
+            ? { kind: "not_connected" }
+            : connected && !sourceStatus
+              ? { kind: "healthy" }
+              : base.primaryStatus;
   return {
     ...base,
     connectionSummary: connected
       ? `Connected (${formatCount(parcel.connectedMembers)} ${parcel.connectedMembers === 1 ? "account" : "accounts"})`
-      : parcel.unavailableAccounts > 0
+      : hasUnavailable
         ? `${formatCount(parcel.unavailableAccounts)} unreadable`
         : "Not connected",
     authSummary: connected
       ? hasDiagAuth
         ? "Needs authorization"
         : "Authorized"
-      : parcel.unavailableAccounts > 0
+      : hasUnavailable
         ? "Unavailable"
         : "Not connected",
     activityMetric: `${formatCount(parcel.activeQuota.readUsed)}/${formatCount(parcel.activeQuota.readLimit)} reads · ${formatCount(parcel.activeQuota.addUsed)}/${formatCount(parcel.activeQuota.addLimit)} adds`,
     processingSummary: capReached
-      ? "Cap reached (200-delivery store full)"
+      ? `Cap reached (${PARCEL_STORED_DELIVERY_CAP}-delivery store full)`
       : capWarn
-        ? `${formatCount(parcel.capWarningAccounts.length)} cap warning · ${formatCount(parcel.unavailableAccounts)} unreadable`
-        : `${formatCount(parcel.recentReceipts.length)} recent syncs · ${formatCount(parcel.totalUpstream429s)} 429s`,
+        ? `${formatCount(parcel.capWarningAccounts.length)} cap warning${hasUnavailable ? ` · ${formatCount(parcel.unavailableAccounts)} unreadable` : ""}`
+        : hasUnavailable
+          ? `${formatCount(parcel.unavailableAccounts)} unreadable`
+          : `${formatCount(parcel.recentReceipts.length)} recent syncs · ${formatCount(parcel.totalUpstream429s)} 429s`,
     primaryStatus,
-    sourceSpecificIssue: capReached || capWarn || receiptError,
+    sourceSpecificIssue:
+      capReached || capWarn || hasUnavailable || receiptError,
   };
 }
 
@@ -430,9 +438,8 @@ function summarizeGoogleCalendar(
 ): SourceSummaryPatch {
   const gcal = data.googleCalendarTimeline;
   const authIssue = gcal.authRequiredCalendars > 0 || hasDiagAuth;
-  const primaryStatus: SourcePrimaryStatus = authIssue
-    ? { kind: "auth", label: "Reconnect" }
-    : gcal.failingCalendars > 0
+  const primaryStatus: SourcePrimaryStatus =
+    gcal.failingCalendars > 0
       ? { kind: "failed", label: "Attention" }
       : gcal.enabledCalendars > 0
         ? sourceStatus
@@ -519,10 +526,7 @@ function summarizeSourceSpecific({
       sourceSpecificIssue: m7.failed > 0,
     };
   }
-  if (
-    (id === "bank" || id === "statement_import" || id === "monarch") &&
-    data
-  ) {
+  if (isBankSource(id) && data) {
     const bank = data.bankBalanceSheet;
     return {
       ...base,
@@ -565,6 +569,10 @@ function summarizeSourceSpecific({
     };
   }
   if (id === "ai") {
+    const openGates = gates.filter((g) => g.status === "open").length;
+    const disconnectedGates = gates.filter(
+      (g) => g.status === "disconnected",
+    ).length;
     return {
       ...base,
       connectionSummary: "Household AI providers",
@@ -572,8 +580,19 @@ function summarizeSourceSpecific({
       processingSummary:
         blockedGates.length > 0
           ? `${formatCount(blockedGates.length)} blocked`
-          : "Open",
-      primaryStatus: { kind: "healthy" },
+          : openGates > 0
+            ? disconnectedGates > 0
+              ? `${formatCount(openGates)} open · ${formatCount(disconnectedGates)} disconnected`
+              : "Open"
+            : disconnectedGates > 0
+              ? "Disconnected"
+              : "No gates reported",
+      primaryStatus:
+        openGates > 0
+          ? { kind: "healthy" }
+          : disconnectedGates > 0
+            ? { kind: "not_connected" }
+            : { kind: "never" },
     };
   }
   if (id === "health") {
@@ -639,14 +658,30 @@ function buildSourceRow({
     ({ reason }) => reason !== "provider_blocked" && reason !== "auth_required",
   );
 
+  const rateLimitRetryAt = earliestIso(
+    [
+      ...blockedGates
+        .filter((gate) => gate.status === "rate_limited")
+        .map((gate) => gate.blockedUntil),
+      ...diagnosticFailures
+        .filter(
+          (f) =>
+            f.reason === "provider_blocked" &&
+            f.failureClass === "rate_limited",
+        )
+        .map((f) => parseRetryUntilIso(f.error)),
+      id === "shop" ? data?.shopTimeline.activeRetryAt : null,
+      id === "parcel" ? data?.parcelTimeline.activeRetryAt : null,
+    ],
+    nowMs,
+  );
   const nextRetryAt = earliestIso(
     [
+      rateLimitRetryAt,
       ...blockedGates.map((gate) => gate.blockedUntil),
       ...diagnosticFailures
         .filter((f) => f.reason === "provider_blocked")
         .map((f) => parseRetryUntilIso(f.error)),
-      id === "shop" ? data?.shopTimeline.activeRetryAt : null,
-      id === "parcel" ? data?.parcelTimeline.activeRetryAt : null,
     ],
     nowMs,
   );
@@ -700,17 +735,29 @@ function buildSourceRow({
     };
   } else if (rateLimitedGate || rateLimitedDiag) {
     primaryStatus = { kind: "rate_limited", label: "Rate limited" };
-    processingSummary = nextRetryAt
-      ? `Rate limited until ${formatInstant(nextRetryAt, "clock")}`
-      : "Rate limited";
+    processingSummary = rateLimitRetryAt
+      ? `Rate limited until ${formatInstant(rateLimitRetryAt, "clock")}`
+      : nextRetryAt
+        ? `Rate limited · earliest retry ${formatInstant(nextRetryAt, "clock")}`
+        : "Rate limited";
   } else if (otherBlockedGate || hasDiagBlocked) {
     const label = otherBlockedGate
       ? GATE_STATUS_LABEL[otherBlockedGate.status]
       : "Blocked";
+    const statusRetryAt = otherBlockedGate
+      ? earliestIso(
+          blockedGates
+            .filter((gate) => gate.status === otherBlockedGate.status)
+            .map((gate) => gate.blockedUntil),
+          nowMs,
+        )
+      : nextRetryAt;
     primaryStatus = { kind: "delayed", label };
-    processingSummary = nextRetryAt
-      ? `${label} until ${formatInstant(nextRetryAt, "clock")}`
-      : label;
+    processingSummary = statusRetryAt
+      ? `${label} until ${formatInstant(statusRetryAt, "clock")}`
+      : nextRetryAt
+        ? `${label} · earliest retry ${formatInstant(nextRetryAt, "clock")}`
+        : label;
   } else if (hasDiagFailure) {
     primaryStatus = { kind: "failed", label: "Failed" };
     if (!summary.sourceSpecificIssue) processingSummary = "Processing failed";
@@ -742,7 +789,6 @@ function buildSourceRow({
     activityMetric: summary.activityMetric,
     primaryStatus,
     gates,
-    blockedGates,
     diagnosticGroups,
     diagnosticFailures,
     nextRetryAt,
@@ -852,10 +898,9 @@ function SourceStatusBadge({
         </Badge>
       );
     case "rate_limited": {
-      const countdown =
-        row.nextRetryAt && isRetryWindowActive(row.nextRetryAt, nowMs)
-          ? formatCountdown(Date.parse(row.nextRetryAt), nowMs)
-          : null;
+      const countdown = row.nextRetryAt
+        ? formatCountdown(Date.parse(row.nextRetryAt), nowMs)
+        : null;
       return (
         <StateBadge
           option={{ label: status.label, stage: "waiting" }}
@@ -1001,8 +1046,7 @@ function SourceProviderGatesDetail({
           const badge = GATE_BADGE[gate.status];
           const countdown = gateCountdown(gate, nowMs);
           const rateLimitActive =
-            gate.status === "rate_limited" &&
-            isRetryWindowActive(gate.blockedUntil, nowMs);
+            gate.status === "rate_limited" && countdown !== null;
           const canClearExpired = canClearProviderBlock({
             status: gate.status,
             blockedUntil: gate.blockedUntil,
@@ -1096,10 +1140,7 @@ function SourceProviderGatesDetail({
                   <Button
                     size="xs"
                     variant="outline"
-                    disabled={
-                      clearGate.isPending &&
-                      clearGate.variables?.gateKey === gate.gateKey
-                    }
+                    disabled={clearGate.isPending}
                     onClick={() => clearGate.mutate({ gateKey: gate.gateKey })}
                   >
                     Clear expired block
@@ -1152,6 +1193,28 @@ function SourceExpandedDetail({
     return () => node.removeEventListener("keydown", handleKeyDown);
   }, [onCollapse]);
 
+  const timestampFacts: Fact[] = (
+    [
+      ["Last synced", sourceStatus?.lastSuccessfulCheckAt],
+      [
+        "Last reported",
+        sourceStatus?.lastReportedAt !== sourceStatus?.lastSuccessfulCheckAt
+          ? sourceStatus?.lastReportedAt
+          : null,
+      ],
+      ["Last brought in", sourceStatus?.lastNewEvidenceAt],
+    ] as const
+  ).flatMap(([label, timestamp]) =>
+    timestamp
+      ? [
+          {
+            label,
+            value: <DateDisplay timestamp={timestamp} stacked={false} />,
+          },
+        ]
+      : [],
+  );
+
   const facts: Fact[] = [
     { label: "Connection", value: row.connectionSummary },
     ...(row.authSummary
@@ -1164,7 +1227,7 @@ function SourceExpandedDetail({
         ]
       : []),
     { label: "Processing", value: row.processingSummary },
-    ...(row.nextRetryAt && isRetryWindowActive(row.nextRetryAt, nowMs)
+    ...(row.nextRetryAt
       ? [
           {
             label: "Next eligible retry",
@@ -1179,46 +1242,7 @@ function SourceExpandedDetail({
           },
         ]
       : []),
-    ...(sourceStatus?.lastSuccessfulCheckAt
-      ? [
-          {
-            label: "Last synced",
-            value: (
-              <DateDisplay
-                timestamp={sourceStatus.lastSuccessfulCheckAt}
-                stacked={false}
-              />
-            ),
-          },
-        ]
-      : []),
-    ...(sourceStatus?.lastReportedAt &&
-    sourceStatus.lastReportedAt !== sourceStatus.lastSuccessfulCheckAt
-      ? [
-          {
-            label: "Last reported",
-            value: (
-              <DateDisplay
-                timestamp={sourceStatus.lastReportedAt}
-                stacked={false}
-              />
-            ),
-          },
-        ]
-      : []),
-    ...(sourceStatus?.lastNewEvidenceAt
-      ? [
-          {
-            label: "Last brought in",
-            value: (
-              <DateDisplay
-                timestamp={sourceStatus.lastNewEvidenceAt}
-                stacked={false}
-              />
-            ),
-          },
-        ]
-      : []),
+    ...timestampFacts,
     {
       label: "Visibility",
       value:
@@ -1263,10 +1287,7 @@ function SourceExpandedDetail({
             </h4>
             <RecoveryFailureList
               failures={row.diagnosticFailures}
-              totalCount={Math.max(
-                totalDiagnosticCount,
-                row.diagnosticFailures.length,
-              )}
+              totalCount={totalDiagnosticCount}
               countAtLeast={countAtLeast}
               now={nowMs}
               onRetried={onRefetchDiagnostics}
@@ -1276,9 +1297,7 @@ function SourceExpandedDetail({
 
         {row.id === "gmail" && data ? (
           <Stack gap="sm">
-            {data.templateDriftAlerts.length > 0 ? (
-              <TemplateDriftAlerts alerts={data.templateDriftAlerts} />
-            ) : null}
+            <TemplateDriftAlerts alerts={data.templateDriftAlerts} />
             <EmailFunnelSummary data={data} />
           </Stack>
         ) : null}
@@ -1318,10 +1337,7 @@ function SourceExpandedDetail({
           <MessageIntakePanel timeline={data.messageIntakeTimeline} />
         ) : null}
 
-        {(row.id === "bank" ||
-          row.id === "statement_import" ||
-          row.id === "monarch") &&
-        data ? (
+        {isBankSource(row.id) && data ? (
           <BankBalanceSheet bank={data.bankBalanceSheet} />
         ) : null}
 
@@ -1347,10 +1363,7 @@ function SourceExpandedDetail({
               Open full Mail view
             </Button>
           ) : null}
-          {(row.id === "bank" ||
-            row.id === "statement_import" ||
-            row.id === "monarch") &&
-          onOpenView ? (
+          {isBankSource(row.id) && onOpenView ? (
             <Button
               type="button"
               size="xs"
@@ -1470,6 +1483,12 @@ export function UnifiedSourcesList({
       return;
     }
     focusedTargetRef.current = token;
+    setManualOpen((prev) => {
+      if (prev[targetSourceId] === undefined) return prev;
+      const next = { ...prev };
+      delete next[targetSourceId];
+      return next;
+    });
     queueMicrotask(() => {
       const target = toggleButtonsRef.current.get(targetSourceId);
       target?.focus({ preventScroll: true });
@@ -1484,26 +1503,27 @@ export function UnifiedSourcesList({
     return row.autoExpand;
   };
 
-  const toggleRow = (row: UnifiedSourceRow) => {
-    const currentlyOpen = isExpanded(row);
-    const nextOpen = !currentlyOpen;
-    setManualOpen((prev) => ({ ...prev, [row.id]: nextOpen }));
-    if (!nextOpen && targetSourceId === row.id && onSelectSource) {
+  const setExpanded = (id: SourceId, nextOpen: boolean) => {
+    setManualOpen((prev) => ({ ...prev, [id]: nextOpen }));
+    if (!nextOpen && targetSourceId === id && onSelectSource) {
       onSelectSource(null);
     }
   };
 
+  const toggleRow = (row: UnifiedSourceRow) => {
+    setExpanded(row.id, !isExpanded(row));
+  };
+
   const collapseRowAndRestoreFocus = (id: SourceId) => {
-    setManualOpen((prev) => ({ ...prev, [id]: false }));
-    if (targetSourceId === id && onSelectSource) {
-      onSelectSource(null);
-    }
+    setExpanded(id, false);
     queueMicrotask(() => {
       toggleButtonsRef.current.get(id)?.focus({ preventScroll: true });
     });
   };
 
-  const expandedIssueCount = rows.filter((row) => row.autoExpand).length;
+  const expandedIssueCount = rows.filter(
+    (row) => row.autoExpand && isExpanded(row),
+  ).length;
 
   return (
     <Section
@@ -1548,7 +1568,9 @@ export function UnifiedSourcesList({
                         }}
                         type="button"
                         aria-expanded={open}
-                        aria-controls={`source-detail-${row.id}`}
+                        aria-controls={
+                          open ? `source-detail-${row.id}` : undefined
+                        }
                         onClick={() => toggleRow(row)}
                         className="inline-flex items-center gap-1.5 rounded-sm text-left font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                       >

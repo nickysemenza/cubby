@@ -9,6 +9,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -171,16 +172,28 @@ export function CalendarDayInteractionProvider({
   });
   latest.current = { days, range, selectedDay, onSelectDay, onRangeChange };
 
+  const pendingFocus = useRef<{ day: string; from: Element | null } | null>(
+    null,
+  );
+  useLayoutEffect(() => {
+    const pending = pendingFocus.current;
+    pendingFocus.current = null;
+    if (pending && document.activeElement === pending.from) {
+      const target = dayCell(scopeRef.current, pending.day);
+      if (!target?.closest("[hidden]")) target?.focus();
+    }
+  });
+
   const moveFocus = useCallback((day: string) => {
     setFocusDay(day);
-    // A second keypress must target the new day, even between paints.
+    const from = document.activeElement;
     const target = dayCell(scopeRef.current, day);
-    if (target) {
+    if (target && !target.closest("[hidden]")) {
       target.focus();
-      return;
+      if (document.activeElement === target) return;
     }
-    // An arrow into the collapsed preview first mounts its row.
-    requestAnimationFrame(() => dayCell(scopeRef.current, day)?.focus());
+    // A disclosure may reveal the target in the same commit.
+    pendingFocus.current = { day, from };
   }, []);
 
   const openPeek = useCallback((day: string) => {
@@ -384,6 +397,10 @@ export function CalendarDayInteractionProvider({
  * click and range drag. Null outside a `CalendarDayInteractionProvider`, where
  * the cell keeps its own behaviour.
  */
+export function useCalendarDayFocus() {
+  return useContext(CalendarDayInteractionContext)?.setFocusDay;
+}
+
 export function useCalendarDayCell(day: string) {
   const interaction = useContext(CalendarDayInteractionContext);
   if (!interaction) return null;

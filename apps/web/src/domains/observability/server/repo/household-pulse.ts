@@ -125,6 +125,7 @@ export async function readHouseholdPulse(
   database: () => Database,
   inspect: () => Promise<CalendarFeedInspection | null>,
   forceRefresh = false,
+  preferSnapshot = false,
 ) {
   // The seen watermark is a Durable Object read independent of the snapshot.
   const watermarkRead = getDatabaseFreshnessPort()?.readObservabilitySnapshot(
@@ -222,6 +223,9 @@ export async function readHouseholdPulse(
       );
     },
     forceRefresh,
+    preferSnapshot,
+    undefined,
+    { nightForceRefresh: false },
   );
   if (!snapshot.data) return snapshot;
   const data = describe(snapshot.data, snapshot.meta.nightMode, Date.now());

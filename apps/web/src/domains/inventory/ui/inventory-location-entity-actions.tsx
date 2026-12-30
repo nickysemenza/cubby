@@ -99,7 +99,7 @@ export function useMoveInventoryEntityAction(): EntityActionHandles {
     dialog:
       staged.items.length > 0 ? (
         <MoveInventoryDialog
-          open={staged.items.length > 0}
+          open
           onOpenChange={(open) => {
             if (!open) staged.finish(false);
           }}
@@ -197,12 +197,8 @@ export function useMoveLocationUnderAction(): EntityActionHandles {
     dialog:
       staged.items.length > 0 ? (
         <BulkReparentLocationsDialog
-          open={staged.items.length > 0}
-          onOpenChange={(open) => {
-            if (!open) staged.finish(false);
-          }}
           locations={staged.items}
-          onSuccess={() => staged.finish(true)}
+          onClose={staged.finish}
         />
       ) : null,
   };

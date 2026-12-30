@@ -327,7 +327,6 @@ async function checkMailScope(
   owner: {
     shortcode: string;
     party: typeof run.$inferSelect.ledgerPartyId;
-    purpose: string;
   },
   result: unknown,
   action: string,
@@ -337,7 +336,7 @@ async function checkMailScope(
   const q = getDb(db);
   const claim = mailClaim.safeParse(result).data;
   const claimed = claim?.email;
-  if (owner.purpose !== "mail_import" || !owner.party || !claimed)
+  if (!owner.party || !claimed)
     throw notAssigned(
       "this Run holds no claimed Email; claim the next work item.",
     );
@@ -386,6 +385,7 @@ async function checkMailScope(
     throw notAssigned(
       "the claimed Email is no longer in research at its claimed checksum (already resolved, changed or released); claim the next work item.",
     );
+  const sourceShortcode = source.shortcode;
   await unchanged([source.id]);
   const purchases = (await readEmailPurchaseAssociations(db, source.id)).filter(
     (row) => !row.purchaseDeleted,
@@ -647,7 +647,7 @@ async function checkMailScope(
     );
     const assigned =
       entity === "email"
-        ? code === source?.shortcode
+        ? code === sourceShortcode
         : entity === "purchase"
           ? purchaseCodes.has(code)
           : entity === "expense"
@@ -680,18 +680,23 @@ async function checkPhotoScope(
   const page = await readRemainingPhotoRunContext(db, runCode);
   const offered = await readOfferedPhotoPage(db, id, claimId, generation);
   if (!offered) throw notAssigned();
-  const photos = new Set(
+  const photos = new Set<string>(
     page.images
       .filter((row) => offered.images.includes(row.id))
-      .map((row) => String(row.id)),
+      .map((row) => row.id),
   );
   const boundary = page.boundaryGroup;
   const currentBoundary =
     boundary &&
     offered.boundary?.groupKey === boundary.groupKey &&
-    offered.boundary.updatedAt === boundary.updatedAt;
-  if (boundary && currentBoundary)
-    for (const row of [...boundary.images, ...(boundary.skip ?? [])])
+    offered.boundary.updatedAt === boundary.updatedAt
+      ? boundary
+      : null;
+  if (currentBoundary)
+    for (const row of [
+      ...currentBoundary.images,
+      ...(currentBoundary.skip ?? []),
+    ])
       photos.add(row.id);
   if (action === "run.propose_groups") {
     const input = proposePhotoGroupsInput.parse(args);
@@ -871,7 +876,6 @@ async function checkProductMerge(
       "identity_ambiguity",
       "The absorbed Product has a member decision. Review the possible duplicate.",
     );
-  return;
 }
 
 async function checkSettlement(

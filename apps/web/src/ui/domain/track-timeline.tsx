@@ -51,7 +51,6 @@ export function TrackTimeline({
 }: TrackTimelineProps) {
   const laneMeta = lanes.map((lane, index) => ({
     ...lane,
-    index,
     x: LANE_OFFSET + index * LANE_SPACING,
     color:
       lane.color ??
@@ -68,11 +67,9 @@ export function TrackTimeline({
   const firstSeen = new Map<string, number>();
   const lastSeen = new Map<string, number>();
   events.forEach((event, rowIndex) => {
-    if (!firstSeen.has(event.lane)) firstSeen.set(event.lane, rowIndex);
-    lastSeen.set(event.lane, rowIndex);
-    for (const merged of event.mergesFrom ?? []) {
-      if (!firstSeen.has(merged)) firstSeen.set(merged, rowIndex);
-      lastSeen.set(merged, rowIndex);
+    for (const id of [event.lane, ...(event.mergesFrom ?? [])]) {
+      if (!firstSeen.has(id)) firstSeen.set(id, rowIndex);
+      lastSeen.set(id, rowIndex);
     }
   });
 
@@ -115,7 +112,7 @@ export function TrackTimeline({
 
       <ol aria-label={ariaLabel} className="flex min-w-0 flex-col">
         {events.map((event, rowIndex) => {
-          const activeLane = laneById.get(event.lane) ?? laneMeta[0];
+          const activeLane = laneById.get(event.lane);
           const midY = ROW_HEIGHT / 2;
           const merges = (event.mergesFrom ?? [])
             .map((id) => laneById.get(id))
@@ -126,9 +123,9 @@ export function TrackTimeline({
               <svg
                 aria-hidden="true"
                 width={trackWidth}
-                height={ROW_HEIGHT}
                 viewBox={`0 0 ${trackWidth} ${ROW_HEIGHT}`}
-                className="shrink-0 overflow-visible"
+                preserveAspectRatio="none"
+                className="h-7 shrink-0 overflow-visible"
               >
                 {laneMeta.map((lane) => {
                   const start = firstSeen.get(lane.id);
@@ -176,6 +173,12 @@ export function TrackTimeline({
               </svg>
               <span className="min-w-0 flex-1 truncate text-sm text-foreground">
                 {event.title}
+                <span className="sr-only">
+                  {activeLane ? ` · ${activeLane.label}` : " · Unknown stream"}
+                  {activeLane && merges.length > 0
+                    ? ` · Merges from ${merges.map((lane) => lane.label).join(", ")}`
+                    : null}
+                </span>
               </span>
               {event.timestamp != null ? (
                 <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">

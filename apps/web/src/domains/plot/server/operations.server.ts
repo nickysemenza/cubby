@@ -17,7 +17,7 @@ export const plotHandlers = implementOperationDomain(plotContract, {
   events: executePlotEvents,
   shipmentRows: executePlotShipmentRows,
   sparklines: executePlotSparklines,
-  catalog: (context, input) => getPlotCatalog(context, input),
+  catalog: getPlotCatalog,
   query: (context, input) =>
     executePlotQuery(context, input, {
       loadCoachingOverview: (actor, req) =>

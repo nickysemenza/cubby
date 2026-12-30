@@ -33,10 +33,7 @@ import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/rea
 import { EXCLUDED_GMAIL_LABELS } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
 import { HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION } from "~/domains/purchase-import/server/repo/mail-source-identity";
 import { matchingOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
-import {
-  senderProofVendor,
-  senderProofVendors,
-} from "~/domains/purchase-money/server/repo/sender-vendors";
+import { senderProofVendors } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { householdLocalDate } from "~/lib/household-date";
 import { senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
@@ -51,6 +48,7 @@ import {
   purchase,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { createLogger } from "~/server/observability/log";
 import { htmlWasm } from "~/server/wasm-html";
 
 import { observedParcelOrders } from "../policy/order-finding";
@@ -64,6 +62,8 @@ import {
   purchaseWindow,
   type OrderRepairInput,
 } from "./purchase-scope";
+
+const log = createLogger("repair-receipt");
 
 const noReceiptExclusion = sql`
  NOT coalesce(${arrayOverlaps(email.labelIds, [...EXCLUDED_GMAIL_LABELS])}, false)
@@ -245,11 +245,13 @@ export async function observedReceiptSources(
      AND ${purchaseWindow(target.reconciliation) ?? sql`true`}) IS NOT TRUE
  )
  ORDER BY k.key, "Email".shortcode`);
+  const senders = await senderProofVendors(
+    db,
+    rows.rows.map((row) => row.sender),
+  );
   const matches = [];
   for (const row of rows.rows) {
-    if (
-      (await senderProofVendor(db, row.sender))?.vendor.id !== target.vendorId
-    )
+    if (senders.get(senderAddress(row.sender) ?? "")?.id !== target.vendorId)
       continue;
     matches.push({
       orderId: row.orderId,
@@ -262,10 +264,6 @@ export async function observedReceiptSources(
 }
 
 const SHA256_HEX = /^[a-f0-9]{64}$/u;
-
-/** The household's day, not the server's, is the day the member received a mail. */
-export const mailReceivedOn = (receivedAt: Date) =>
-  householdLocalDate(receivedAt);
 
 export type RepairReceiptPdfTarget = {
   orderMailId: string;
@@ -410,7 +408,7 @@ export async function repairReceiptSource(
     .select({ receivedAt: email.receivedAt })
     .from(email)
     .where(eq(email.shortcode, emailShortcode));
-  const receivedOn = mail?.receivedAt && mailReceivedOn(mail.receivedAt);
+  const receivedOn = mail?.receivedAt && householdLocalDate(mail.receivedAt);
   return {
     ...row,
     ...(receivedOn && { receivedOn }),
@@ -592,7 +590,10 @@ export async function receiptStart(
   if (!first) return null;
   const receipts = await hydrateRetainedMailRows(
     rows.map(({ contentObjectKey }) => ({ contentObjectKey, headers: null })),
-  ).catch(() => null);
+  ).catch((error) => {
+    log.warn("Failed to read retained mail for a receipt start", { error });
+    return null;
+  });
   if (!receipts) return null;
   // Scan before the display budgets of mail_read, which can discard a
   // second destination. A partial set cannot establish agreement.

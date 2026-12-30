@@ -14,13 +14,11 @@ import type { CubbyDefaultTableLayout } from "./column-layout";
 import type { FilterBarField, FilterValueType } from "./filter-bar-core";
 import type { CubbyColumn, CubbyTable } from "./table-features";
 
-/** Configuration for an inline column-header filter. */
-export interface FilterConfig {
+/** Editor capabilities shared by column `FilterConfig` and bar `FilterBarField`. */
+export interface FilterEditorCapabilities {
   presentation?: GeneratedListFieldPresentation;
-  placeholder: string;
   /** The filter's declared name; it wins over the hosting column's header. */
   label?: string;
-  filterType?: "text" | "select" | "multiselect";
   /** The declared filter kind (`multiselect`, `idMulti`, `range`, …). */
   kind?: string;
   /** What the values are; drives the panel's type glyph and editor. */
@@ -46,8 +44,6 @@ export interface FilterConfig {
   dateRange?: boolean;
   /** A number range: beside its presets the editor sets `min..max` bounds. */
   numberRange?: NumberRange;
-  /** Client-side facet hints are opt-in because most Cubby tables are server-backed. */
-  facetCount?: boolean;
   /** Deferred/server-backed option roster activation and search controls. */
   onActivate?: (selectedIds?: readonly string[]) => void;
   onSearchChange?: (query: string) => void;
@@ -57,9 +53,16 @@ export interface FilterConfig {
   onLoadMore?: () => void;
   error?: string | null;
   onRetry?: () => void;
-
   /** A roster of one entity's records: its pickers run in record mode. */
   records?: PickerRecordSource;
+}
+
+/** Configuration for an inline column-header filter. */
+export interface FilterConfig extends FilterEditorCapabilities {
+  placeholder: string;
+  filterType?: "text" | "select" | "multiselect";
+  /** Client-side facet hints are opt-in because most Cubby tables are server-backed. */
+  facetCount?: boolean;
 }
 
 /** Structural meaning shared by manifest-built and specialist columns. */
@@ -193,8 +196,6 @@ export interface CubbyTableMeta {
   completeLocalData?: boolean;
   /** Primary search for a bounded, non-entity list; its key hosts a text accessor. */
   primarySearch?: { key: string; placeholder: string };
-  /** Bounded server contracts can narrow the shared pager choices. */
-  pageSizeOptions?: readonly number[];
   serverTotals?: ServerTotals;
   /** Unselected matching records inside collapsed folded Product groups. */
   closedGroupUnselectedCount?: number;
@@ -271,8 +272,8 @@ export function mobileColumnLabel<TItem extends RowData>(
   if (meta?.menuLabel) return meta.menuLabel;
   if (isNonEmptyHeaderLabel(header)) return header;
   return (
-    column.columnDef.meta?.presentation?.label ??
-    column.columnDef.meta?.filterConfig?.label ??
+    meta?.presentation?.label ??
+    meta?.filterConfig?.label ??
     (meta?.entityColumnRole === "selection"
       ? "Select"
       : meta?.entityColumnRole === "action"

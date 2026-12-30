@@ -91,6 +91,33 @@ describe("operation endpoint", () => {
     expect(loadOperationHandler).toHaveBeenCalledOnce();
   });
 
+  it("uses one correlation ID for the handler and its failure", async () => {
+    let handledRequestId: string | undefined;
+    const { handleOperationRequest } = createOperationDispatch({
+      authenticate: async () => principal("native"),
+      loadOperationHandler:
+        async () =>
+        async ({ request }) => {
+          handledRequestId = request.requestId;
+          throw new Error("synthetic handler error");
+        },
+    });
+
+    for (const ray of [undefined, "0123456789abcdef-SEA"]) {
+      const headers = new Headers();
+      if (ray) headers.set("cf-ray", ray);
+      const response = await handleOperationRequest(
+        post("entity.detail", headers),
+      );
+      expect(response.status).toBe(500);
+      const uuidPattern = expect.stringMatching(/^[\da-f-]{36}$/u);
+      expect(handledRequestId).toEqual(ray ?? uuidPattern);
+      expect(await response.json()).toMatchObject({
+        requestId: handledRequestId,
+      });
+    }
+  });
+
   it("selects browser auth from the surface header and forwards auth headers", async () => {
     const authenticate = vi.fn(async () =>
       principal("browser", new Headers({ "set-auth-token": "rotated-token" })),

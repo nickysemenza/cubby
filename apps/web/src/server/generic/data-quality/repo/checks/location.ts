@@ -50,7 +50,6 @@ async function loadLocationQualityRecords(
       id: location.id,
       shortcode: location.shortcode,
       type: location.type,
-      productId: location.productId,
       aiDescription: locationAiDescriptionSql(locationColumn("id")),
       hasAttachedDisplayableImage: sql<boolean>`EXISTS (
         SELECT 1 FROM "EntityAttachment" dq_location_attachment

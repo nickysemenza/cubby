@@ -30,7 +30,7 @@ export const descriptionAlias = (source: string, label: string) =>
   JSON.stringify(["descriptor", source, canonicalDescriptor(label)]);
 
 /** Defensively deduplicate stored sourceAliases before reading or comparing. */
-export const deduplicateSourceAliases = (
+const deduplicateSourceAliases = (
   aliases: readonly FinancialAccountSourceAlias[],
 ): FinancialAccountSourceAlias[] => {
   const seen = new Set<string>();
@@ -155,7 +155,6 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
     date: string | null;
   },
   accounts: readonly A[],
-  _options: { recoverDescriptor?: true } = {},
 ): StatementAccountMatch<A> {
   const decide = (
     candidates: A[],
@@ -189,9 +188,7 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
       deduplicateSourceAliases(account.sourceAliases),
     ]),
   );
-  const aliasesOf = (account: A) =>
-    aliasesByAccount.get(account) ??
-    deduplicateSourceAliases(account.sourceAliases);
+  const aliasesOf = (account: A) => aliasesByAccount.get(account)!;
   const compatibleNetwork = (account: A) =>
     !network ||
     account.identity.kind !== "credit_card" ||
@@ -331,11 +328,7 @@ export function matchStatementAccount<A extends StatementAccountCandidate>(
     // aggregator's `Platinum Card® (...1234)`.
     if (nameOrAliasMatchesBase(account)) return true;
     if (account.identity.kind === "credit_card")
-      return (
-        institutionMatches(account) &&
-        ((network !== null && account.identity.network === network) ||
-          creditCardDescriptor)
-      );
+      return institutionMatches(account) && creditCardDescriptor;
     if (account.identity.kind === "bank_account")
       return institutionMatches(account);
     return false;

@@ -681,10 +681,11 @@ async function reviewResolution(
         throw new Error("Expense corrections require every line's price.");
       return cents(row.amount);
     };
-    if (
-      candidate.lines.reduce((sum, row) => sum + pricedCents(row), 0) !==
-      cents(candidate.printedGrandTotal)
-    )
+    const proposedTotal = candidate.lines.reduce(
+      (sum, row) => sum + pricedCents(row),
+      0,
+    );
+    if (proposedTotal !== cents(candidate.printedGrandTotal))
       throw new Error(
         "Proposed order lines do not conserve the printed total.",
       );
@@ -765,14 +766,12 @@ async function reviewResolution(
       }
     }
     if (
-      selected.some((row) => unpricedIds.has(row.id)) &&
-      selected
-        .filter((row) => unpricedIds.has(row.id))
-        .some(
-          (row) =>
-            bindings.filter((binding) => binding.expenseId === row.shortcode)
-              .length !== 1,
-        )
+      selected.some(
+        (row) =>
+          unpricedIds.has(row.id) &&
+          bindings.filter((binding) => binding.expenseId === row.shortcode)
+            .length !== 1,
+      )
     )
       throw createAppError(
         "PURCHASE_IMPORT_REVIEW_INVALID",
@@ -801,10 +800,6 @@ async function reviewResolution(
       );
     const selectedTotal = selected.reduce(
       (sum, row) => sum + cents(row.cost ?? 0),
-      0,
-    );
-    const proposedTotal = candidate.lines.reduce(
-      (sum, row) => sum + pricedCents(row),
       0,
     );
     if (selectedTotal !== proposedTotal && !resolution.attributionTargets)
@@ -1308,11 +1303,10 @@ async function applySourceOrderReconciliation(
   actor: ActorContext,
   current: z.infer<typeof sourceOrderReconciliationReview>,
 ) {
-  const prior = state.observation;
+  const head = state.observation;
   const target = state.target;
   const database = databaseForTransaction(tx);
   const scopeKey = `purchase:${target.id}`;
-  const scope = { kind: "purchaseEvent", key: scopeKey };
   const plan = planSourceOrderReconciliation(state, fix, current.resolution);
   const resolvedProducts = await resolveReviewedLineProducts(
     tx,
@@ -1327,7 +1321,6 @@ async function applySourceOrderReconciliation(
   );
   // The locked review already proves these immutable source bytes. Product
   // and line choices are Decisions, not another source capture.
-  const head = prior;
   await appendOrderPayments(database, [head]);
   const key = orderEventKey(head);
   const priorChoices = await tx
@@ -1338,8 +1331,7 @@ async function applySourceOrderReconciliation(
         eq(decision.channel, "assignment"),
         inArray(decision.subject, [
           `purchaseEvent:${key}`,
-          `purchaseEvent:${orderEventKey(prior)}`,
-          `purchaseEvent:${scope.key}`,
+          `purchaseEvent:${scopeKey}`,
         ]),
       ),
     )
@@ -1505,7 +1497,7 @@ async function applySourceOrderReconciliation(
           assign(`expense:${existing.id}`, field, value);
         directExpenseUpdates.push({ id: existing.id, values: typedFields });
       } else {
-        assign(`purchaseEvent:${scope.key}`, `record:Expense:${naturalKey}`, {
+        assign(`purchaseEvent:${scopeKey}`, `record:Expense:${naturalKey}`, {
           table: "Expense",
           naturalKey,
           values: fields,
@@ -1613,7 +1605,7 @@ async function applySourceOrderReconciliation(
       createdLineRecordDecisions.push({
         channel: "assignment",
         kind: "set",
-        subject: `purchaseEvent:${scope.key}`,
+        subject: `purchaseEvent:${scopeKey}`,
         field: `record:ExpenseAttribution:${naturalKey}`,
         value: { table: "ExpenseAttribution", naturalKey, values },
       });
@@ -1780,7 +1772,7 @@ async function applySourceOrderReconciliation(
     vendorId: target.vendorId,
     purchaseId: target.id,
     observationId: head.id,
-    runId: prior.runId,
+    runId: head.runId,
   });
   await convergePhysicalCopyLinksForPurchases(tx, [state.target.id], actor);
 }
@@ -2106,7 +2098,13 @@ async function acceptedItemCorrespondence(
     .select({ id: ledgerSourceClaim.id })
     .from(ledgerSourceClaim)
     .innerJoin(expense, eq(expense.id, ledgerSourceClaim.expenseId))
-    .where(eq(expense.purchaseId, target.id))
+    .where(
+      and(
+        eq(expense.purchaseId, target.id),
+        notDeleted(expense),
+        notDeleted(ledgerSourceClaim),
+      ),
+    )
     .limit(1);
   if (ledgerClaim)
     throw new Error(
@@ -2171,29 +2169,6 @@ async function acceptedState(
     );
   if (!target) throw new Error("The accepted Purchase is not live");
   const scope = policyOrderEventKey(fact);
-  const baseline = false;
-  const [latestSource] =
-    baseline && fact.ledgerPartyId
-      ? await q
-          .select({ id: sourceOrderObservation.id })
-          .from(sourceOrderObservation)
-          .where(
-            and(
-              eq(sourceOrderObservation.sourceKind, fact.sourceKind),
-              eq(
-                sourceOrderObservation.sourceExternalKey,
-                fact.sourceExternalKey,
-              ),
-              eq(sourceOrderObservation.orderKey, fact.orderKey),
-              eq(sourceOrderObservation.ledgerPartyId, fact.ledgerPartyId),
-            ),
-          )
-          .orderBy(
-            desc(sourceOrderObservation.createdAt),
-            desc(sourceOrderObservation.id),
-          )
-          .limit(1)
-      : [];
   const expenses = await q
     .select()
     .from(expense)
@@ -2293,7 +2268,6 @@ async function acceptedState(
   return {
     fact,
     scope,
-    retainedBaseline: baseline && latestSource?.id === fact.id,
     target,
     expenses,
     appliedNewProducts: [...appliedNewProducts],
@@ -2481,7 +2455,12 @@ async function validateAcceptedPreparation(
       const [claim] = await tx
         .select({ id: ledgerSourceClaim.id })
         .from(ledgerSourceClaim)
-        .where(eq(ledgerSourceClaim.expenseId, selected.id))
+        .where(
+          and(
+            eq(ledgerSourceClaim.expenseId, selected.id),
+            notDeleted(ledgerSourceClaim),
+          ),
+        )
         .limit(1);
       if (exact.length !== 1 || exact[0]?.id !== selected.id || claim)
         throw new Error(
@@ -2564,45 +2543,40 @@ async function recordAcceptedProductReview(
     .select()
     .from(expense)
     .where(and(eq(expense.purchaseId, state.target.id), notDeleted(expense)));
-  // A new head cannot acquire payment proof while an independent baseline is held.
-  const [head] = state.retainedBaseline
-    ? [state.fact]
-    : await appendOrderEvidence(db, [
-        {
-          orderKey: state.fact.orderKey,
-          emailId: state.fact.emailId,
-          input: retainedImportWriterInput.parse({
-            ledgerPartyId: state.fact.ledgerPartyId,
-            vendorId: state.fact.vendorId,
-            vendorAccountId: state.target.vendorAccountId,
-            runId,
-            source: {
-              kind: state.fact.sourceKind,
-              externalKey: state.fact.sourceExternalKey,
-              checksum: state.fact.checksum,
-            },
-            extraction: state.fact.extraction,
-            primaryDocumentImageId: state.fact.primaryDocumentImageId,
-            screenshotImageId: state.fact.screenshotImageId,
-            productResolutions: state.correspondence.flatMap((binding) => {
-              const selected = current.find(
-                (row) => row.id === binding.expenseId,
-              );
-              if (!selected)
-                throw new Error("The accepted item correspondence changed");
-              return selected.productId
-                ? [
-                    {
-                      kind: "existing",
-                      lineIndex: binding.lineIndex,
-                      productId: selected.productId,
-                    },
-                  ]
-                : [];
-            }),
-          }),
+  const [head] = await appendOrderEvidence(db, [
+    {
+      orderKey: state.fact.orderKey,
+      emailId: state.fact.emailId,
+      input: retainedImportWriterInput.parse({
+        ledgerPartyId: state.fact.ledgerPartyId,
+        vendorId: state.fact.vendorId,
+        vendorAccountId: state.target.vendorAccountId,
+        runId,
+        source: {
+          kind: state.fact.sourceKind,
+          externalKey: state.fact.sourceExternalKey,
+          checksum: state.fact.checksum,
         },
-      ]);
+        extraction: state.fact.extraction,
+        primaryDocumentImageId: state.fact.primaryDocumentImageId,
+        screenshotImageId: state.fact.screenshotImageId,
+        productResolutions: state.correspondence.flatMap((binding) => {
+          const selected = current.find((row) => row.id === binding.expenseId);
+          if (!selected)
+            throw new Error("The accepted item correspondence changed");
+          return selected.productId
+            ? [
+                {
+                  kind: "existing",
+                  lineIndex: binding.lineIndex,
+                  productId: selected.productId,
+                },
+              ]
+            : [];
+        }),
+      }),
+    },
+  ]);
   if (!head) throw new Error("The reviewed accepted source is missing");
   const key = orderEventKey(head);
   const decisions: ReconciliationDecisionInput[] = [
@@ -2755,6 +2729,8 @@ function acceptedFingerprint(state: Awaited<ReturnType<typeof acceptedState>>) {
   return sha256CanonicalJson(
     jsonSnapshot.parse({
       ...state,
+      // Preserve fingerprints issued before removal of the unreachable baseline branch.
+      retainedBaseline: false,
       target: {
         ...purchaseDigestRow(state.target),
         statedTotal: state.target.statedTotal?.toString() ?? null,

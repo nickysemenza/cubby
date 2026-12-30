@@ -7,9 +7,7 @@ import {
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type {
   ProductId,
-  ProductShortcode,
   ProjectId,
-  ProjectShortcode,
   TaskId,
   TaskShortcode,
 } from "@cubby/schemas/identifiers";
@@ -25,7 +23,7 @@ import { resolveMemberAssignee } from "~/domains/ledger-party/server/repo/ledger
 import { type ListReadRow } from "~/entity/model/list-read-fields";
 import { householdLocalDate } from "~/lib/household-date";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
-import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
+import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import {
   boundTransaction,
@@ -87,18 +85,13 @@ export type TaskMutationHooks = {
  * One-level subtask validation, shared by create/update:
  *   - the chosen parent must exist and be live (TASK_NOT_FOUND otherwise)
  *   - the chosen parent must not itself be a subtask (TASK_PARENT_IS_SUBTASK)
- * Returns the parent's row (id/projectId/parentTaskId) so createTask can
- * inherit `projectId`.
  */
 async function validateParentTask(
   tx: DrizzleTransaction,
   parentId: TaskId,
-): Promise<{
-  id: TaskId;
-  parentTaskId: TaskId | null;
-}> {
+): Promise<void> {
   const [parent] = await tx
-    .select({ id: task.id, parentTaskId: task.parentTaskId })
+    .select({ parentTaskId: task.parentTaskId })
     .from(task)
     .where(and(eq(task.id, parentId), notDeleted(task)))
     .limit(1);
@@ -111,7 +104,6 @@ async function validateParentTask(
       `Task ${parentId} is itself a subtask — only one level of subtasks is supported.`,
     );
   }
-  return parent;
 }
 
 /** A task is never persisted without a resolvable effective trade. */
@@ -162,14 +154,6 @@ async function assertSubjectProductLive(
   if (!subject) {
     throw createAppError("PRODUCT_NOT_FOUND", `Product ${id} not found`);
   }
-}
-
-/** Resolve a public product shortcode to the live uuid stored in the task FK. */
-function resolveSubjectProductId(
-  tx: DrizzleTransaction,
-  shortcode: ProductShortcode,
-): Promise<ProductId> {
-  return resolveOrThrow(tx, "product", shortcode);
 }
 
 /** Reject giving a parent to a task that already has live subtasks of its own. */
@@ -240,7 +224,7 @@ export function resolveCreatedCompletedOn(
 export function resolveUpdatedCompletedOn(
   nextStatus: TaskUpdateData["status"],
   explicitCompletedOn: TaskUpdateData["completedOn"],
-  before: Pick<TaskStoredRow, "status" | "completedOn">,
+  before: Pick<TaskStoredRow, "status">,
   today: string = householdLocalDate(),
 ): string | null | undefined {
   if (explicitCompletedOn !== undefined) return explicitCompletedOn;
@@ -266,7 +250,7 @@ const createTaskWithOutput = async <TOutput>(
       projectId = await resolveOrThrow(tx, "project", data.projectId);
     }
     const subjectProductId = data.subjectProductId
-      ? await resolveSubjectProductId(tx, data.subjectProductId)
+      ? await resolveOrThrow(tx, "product", data.subjectProductId)
       : null;
 
     if (parentTaskId) await validateParentTask(tx, parentTaskId);
@@ -432,7 +416,7 @@ async function resolveTaskUpdateAssignments(
   const subjectProductId =
     data.subjectProductId == null
       ? data.subjectProductId
-      : await resolveSubjectProductId(tx, data.subjectProductId);
+      : await resolveOrThrow(tx, "product", data.subjectProductId);
   const assignee = assignmentAfterParentChange(
     data.assigneeMode === "inherit"
       ? null
@@ -571,8 +555,8 @@ const updateTaskWithOutput = async <TOutput>(
       );
     }
 
-    const changes: TaskUpdateChanges = {
-      ...computeChanges(
+    const changes: TaskUpdateChanges =
+      computeChanges(
         {
           ...before,
           due: dateRangeFromDates(before.dueDate, before.dueEndDate),
@@ -582,8 +566,7 @@ const updateTaskWithOutput = async <TOutput>(
           due: dateRangeFromDates(updated.dueDate, updated.dueEndDate),
         },
         [...entityFieldModels.task.audit],
-      ),
-    };
+      ) ?? {};
     if (data.blockedByIds !== undefined) {
       const blockedByChange = diffUnorderedIdSet(
         beforeBlockedBy ?? [],
@@ -611,16 +594,6 @@ const updateTaskWithOutput = async <TOutput>(
     detachedImageKeys,
   };
 };
-
-const resolveLiveTaskIdsOrThrow = (
-  tx: DrizzleTransaction,
-  shortcodes: TaskShortcode[],
-): Promise<TaskId[]> => resolveAllOrThrow(tx, "task", shortcodes);
-
-const resolveLiveTaskProjectId = (
-  tx: DrizzleTransaction,
-  shortcode: ProjectShortcode,
-): Promise<ProjectId> => resolveOrThrow(tx, "project", shortcode);
 
 export const updateTask = (
   db: Database,
@@ -681,8 +654,9 @@ export const reorderTasks = async (
     : undefined;
 
   const updatedIds = await withTransaction(db, async (tx) => {
-    const rankedIds = await resolveLiveTaskIdsOrThrow(
+    const rankedIds = await resolveAllOrThrow(
       tx,
+      "task",
       ranks.map((r) => r.id),
     );
     const resolvedRanks = ranks.map((r, i) => ({
@@ -693,10 +667,11 @@ export const reorderTasks = async (
     let moveId: TaskId | undefined;
     let movePatchProjectId: ProjectId | null | undefined;
     if (move != null) {
-      moveId = (await resolveLiveTaskIdsOrThrow(tx, [move.id]))[0];
+      moveId = await resolveOrThrow(tx, "task", move.id);
       if (move.patch.projectId != null) {
-        movePatchProjectId = await resolveLiveTaskProjectId(
+        movePatchProjectId = await resolveOrThrow(
           tx,
+          "project",
           move.patch.projectId,
         );
       } else if (move.patch.projectId === null) {
@@ -766,7 +741,7 @@ export const reorderTasks = async (
     }
 
     if (position) {
-      const placedId = (await resolveLiveTaskIdsOrThrow(tx, [position.id]))[0]!;
+      const placedId = await resolveOrThrow(tx, "task", position.id);
       const group = await tx
         .select({
           id: task.id,
@@ -848,30 +823,20 @@ export const reorderTasks = async (
   return readTasksByIds(db, updatedIds);
 };
 
-/** Either a checked-out transaction or a plain client — reads work the same on both. */
-type TaskQueryClient = DrizzleClient | DrizzleTransaction;
-
-/**
- * Live subtasks of `ids`, carrying both `id` and `parentTaskId` for
- * `deleteTasks`' one-level cascade expansion.
- */
-const liveSubtasks = (dbc: TaskQueryClient, ids: TaskId[]) =>
-  dbc
-    .select({
-      id: task.id,
-      shortcode: task.shortcode,
-      parentTaskId: task.parentTaskId,
-    })
+/** Live subtask ids of `ids`, used by `expandTaskRemoval`'s one-level cascade. */
+const liveSubtasks = (tx: DrizzleTransaction, ids: TaskId[]) =>
+  tx
+    .select({ id: task.id })
     .from(task)
     .where(and(inArray(task.parentTaskId, ids), notDeleted(task)));
 
-/**
- * Soft-delete tasks. One-level cascade: a deleted task's live subtasks have
- * no independent existence (they're checklist items represented via their
- * parent), so they join the removal set and get every disposition too.
- */
 export const deleteTasks = policyDelete("task");
 
+/**
+ * One-level removal cascade: a deleted task's live subtasks have no independent
+ * existence (they're checklist items represented via their parent), so they
+ * join the removal set and receive every disposition too.
+ */
 export const expandTaskRemoval = async (
   tx: DrizzleTransaction,
   ids: TaskId[],

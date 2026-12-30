@@ -6,8 +6,7 @@ import type { UnparsedError } from "~/lib/error-utils";
  * can open it without React context. Deliberately has no React/component
  * imports: `error-details.tsx` imports from here, and
  * `error-details-dialog.tsx` imports from both, so importing a component
- * here would create a cycle. `~/lib/error-utils` is a type-only import (erased
- * at build time) and imports nothing from this module, so it doesn't risk one.
+ * here would create a cycle.
  */
 
 export interface ErrorDetailsDialogState {

@@ -27,9 +27,7 @@ outputs:
   cache-hit: { value: "${{ steps.derived-data.outputs.cache-hit }}" }
   cache-prune-prefix: { value: "xcode-apple-v9-${{ runner.os }}-" }
   save-matched-key:
-    {
-      value: "${{ startsWith(steps.derived-data.outputs.cache-matched-key, 'xcode-apple-v9-') && steps.derived-data.outputs.cache-matched-key || '' }}",
-    }
+    { value: "${{ steps.derived-data.outputs.cache-matched-key }}" }
 runs:
   using: composite
   steps:
@@ -104,14 +102,23 @@ runs:
         digest="$(printf '%s\0%s\0%s\0%s\0%s' "$TOOLCHAIN_HASH" "$RUSTC_HASH" "$FILES_HASH" "$CUBBY_FFI_TARGETS" "$CUBBY_FFI_PROFILE" | shasum -a 256 | cut -d' ' -f1)"
         echo "key=apple-ffi-output-v2-${RUNNER_OS}-${RUNNER_ARCH}-${CUBBY_FFI_TARGETS//,/-}-${CUBBY_FFI_PROFILE}-${digest}" >> "$GITHUB_OUTPUT"
 
+    - name: Define Apple FFI cache paths
+      id: ffi-paths
+      shell: bash
+      run: |
+        # The target/profile fingerprint marker lives inside the XCFramework.
+        {
+          echo 'value<<EOF'
+          echo 'apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework'
+          echo 'apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift'
+          echo 'EOF'
+        } >> "$GITHUB_OUTPUT"
+
     - name: Restore target-specific Apple FFI output
       id: ffi-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
-        path: |
-          # The target/profile fingerprint marker lives inside this directory.
-          apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework
-          apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift
+        path: ${{ steps.ffi-paths.outputs.value }}
         # Exact keys only: the restored XCFramework carries the exact toolchain
         # and source inputs hashed above.
         key: ${{ steps.fingerprint.outputs.key }}
@@ -130,7 +137,9 @@ runs:
       id: bindgen-key
       if: steps.ffi-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: echo "key=uniffi-bindgen-v1-${RUNNER_OS}-$(node tools/ensure.ts apple-ffi --bindgen-fingerprint)" >> "$GITHUB_OUTPUT"
+      run: |
+        fingerprint="$(node tools/ensure.ts apple-ffi --bindgen-fingerprint)"
+        echo "key=uniffi-bindgen-v1-${RUNNER_OS}-${fingerprint}" >> "$GITHUB_OUTPUT"
 
     - name: Restore cached uniffi-bindgen
       id: bindgen-cache
@@ -182,10 +191,7 @@ runs:
       if: success() && steps.ffi-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
-        path: |
-          # The target/profile fingerprint marker lives inside this directory.
-          apps/apple/CubbyKit/Frameworks/CubbyFFI.xcframework
-          apps/apple/CubbyKit/Sources/CubbyFFI/cubby_ffi.swift
+        path: ${{ steps.ffi-paths.outputs.value }}
         key: ${{ steps.fingerprint.outputs.key }}
 
     - name: Save cached uniffi-bindgen

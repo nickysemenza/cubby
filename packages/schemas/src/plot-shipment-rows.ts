@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { plainDate } from "./base-entity";
+import { plotInputPlainDate } from "./plot-primitives";
 import { vendorShortcode } from "./identifiers";
 import { sortDirection } from "./pagination";
 
@@ -34,8 +35,8 @@ const isNamedCarrier = (key: string) => vendorShortcode.safeParse(key).success;
 
 export const plotShipmentRowsInputSchema = z
   .object({
-    dateFrom: plainDate,
-    dateTo: plainDate,
+    dateFrom: plotInputPlainDate,
+    dateTo: plotInputPlainDate,
     basis: shipmentTimingBasisSchema.default("order"),
     /** Carrier vendor shortcode, "__unknown_carrier__", or "__other__" (with excludeCarriers). */
     carrier: z

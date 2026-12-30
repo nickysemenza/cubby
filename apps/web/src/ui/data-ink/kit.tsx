@@ -5,7 +5,6 @@ import { useCallback, useMemo } from "react";
 import {
   CHART_PALETTE_VARS,
   escapeTooltipHtml,
-  formatCurrencyAxisTick,
   orchardAxisStyle,
   orchardBaseOption,
   patternedItemStyle,
@@ -17,7 +16,7 @@ import {
   seriesTooltipHtml,
   valueAxis,
 } from "~/lib/chart-theme";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
 import {
   ChartCard,
   type ChartRowsDatum,
@@ -36,6 +35,9 @@ import { Button } from "~/ui/primitives/button";
 // settled fact.
 
 // ── RankedBarBreakdown ───────────────────────────────────────────────────────
+
+const DEFAULT_RANKED_BAR_MARGIN = { top: 10, right: 32, bottom: 32, left: 160 };
+const formatChartCurrency = (value: number) => formatCurrency(value);
 
 export type RankedBarRow = Record<string, unknown>;
 
@@ -69,7 +71,6 @@ export interface RankedBarBreakdownProps<T extends RankedBarRow> {
   controls?: ReactNode;
   /** Draw the value as an inline label at the bar's end. Off by default. */
   showValueLabel?: boolean;
-  labelSkipWidth?: number;
   /** Formats the value for the axis, inline label, and default tooltip. Defaults to whole-dollar currency. */
   formatValue?: (value: number) => string;
   /** Inline bar-label formatter when its compact form differs from the tooltip. */
@@ -102,7 +103,7 @@ export function RankedBarBreakdown<T extends RankedBarRow>({
   minHeight = 240,
   rowHeight = 32,
   heightPadding = 56,
-  margin = { top: 10, right: 32, bottom: 32, left: 160 },
+  margin = DEFAULT_RANKED_BAR_MARGIN,
   color,
   polarity = "expense",
   pattern,
@@ -110,9 +111,9 @@ export function RankedBarBreakdown<T extends RankedBarRow>({
   meta,
   controls,
   showValueLabel = false,
-  formatValue = (v) => formatCurrency(v),
+  formatValue = formatChartCurrency,
   formatLabel,
-  axisBottomFormat = formatCurrencyAxisTick,
+  axisBottomFormat = formatCompactCurrency,
   formatAxisLabel,
   renderLabel,
   tooltipDetail,
@@ -150,16 +151,18 @@ export function RankedBarBreakdown<T extends RankedBarRow>({
   const indexBy = idKey ?? labelKey;
 
   const option = useMemo((): EChartsCoreOption => {
+    if (layout === "compact") return {};
+    const base = orchardBaseOption(tokens);
     const axis = orchardAxisStyle(tokens);
+    const labelFor = (row: T) =>
+      formatAxisLabel ? formatAxisLabel(row) : String(row[labelKey] ?? "");
     const categories = rowsBottomUp.map((row) => {
-      const raw = formatAxisLabel
-        ? formatAxisLabel(row)
-        : String(row[labelKey] ?? "");
+      const raw = labelFor(row);
       return raw.length > 26 ? `${raw.slice(0, 25)}…` : raw;
     });
 
     return {
-      ...orchardBaseOption(tokens),
+      ...base,
       grid: {
         top: margin.top,
         right: showValueLabel ? Math.max(margin.right, 48) : margin.right,
@@ -182,7 +185,7 @@ export function RankedBarBreakdown<T extends RankedBarRow>({
         },
       },
       tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
+        ...base.tooltip,
         trigger: "item",
         formatter: (params: unknown) => {
           const index =
@@ -194,9 +197,7 @@ export function RankedBarBreakdown<T extends RankedBarRow>({
               : -1;
           const row = rowsBottomUp[index];
           if (!row) return "";
-          const label = formatAxisLabel
-            ? formatAxisLabel(row)
-            : String(row[labelKey] ?? "");
+          const label = labelFor(row);
           const val = Number(row[valueKey]);
           const rowColor = tokens.resolveColor(colorFor(row));
           const detail = tooltipDetail?.(row);
@@ -250,6 +251,7 @@ export function RankedBarBreakdown<T extends RankedBarRow>({
   }, [
     tokens,
     rowsBottomUp,
+    layout,
     margin,
     showValueLabel,
     axisBottomFormat,
@@ -417,8 +419,6 @@ export interface SpendTrendProps {
   yMin?: number;
   yMax?: number;
   rotateXLabels?: number;
-  /** Skip zero-value points in the per-series tooltip. */
-  filterZeroValues?: boolean;
   formatValue?: (value: number) => string;
   /** The exact breakdown the Rows/Chart toggle shows. */
   rows: ChartRowsDatum[];
@@ -440,8 +440,7 @@ export function SpendTrend({
   yMin,
   yMax,
   rotateXLabels = -45,
-  filterZeroValues = false,
-  formatValue = (value) => formatCurrency(value),
+  formatValue = formatChartCurrency,
   rows,
   rowsLabel,
   total,
@@ -465,9 +464,7 @@ export function SpendTrend({
         left: 64,
       },
       tooltip: axisTooltip(tokens, (_index, items) =>
-        seriesTooltipHtml(tokens, items, (value) =>
-          filterZeroValues && value <= 0 ? null : formatValue(value),
-        ),
+        seriesTooltipHtml(tokens, items, formatValue),
       ),
       xAxis: categoryAxis(
         tokens,
@@ -479,7 +476,7 @@ export function SpendTrend({
         },
         { boundaryGap: false },
       ),
-      yAxis: valueAxis(tokens, formatCurrencyAxisTick, {
+      yAxis: valueAxis(tokens, formatCompactCurrency, {
         min: yMin,
         max: yMax,
       }),
@@ -522,7 +519,6 @@ export function SpendTrend({
     yMin,
     yMax,
     rotateXLabels,
-    filterZeroValues,
     formatValue,
   ]);
 

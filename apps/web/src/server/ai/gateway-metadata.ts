@@ -52,11 +52,9 @@ export function aiGatewayEnvironment(vars: {
   return vars.NODE_ENV === "production" ? "production" : "development";
 }
 
-const forwardedLabels = z.object({
-  feature: z.string().min(1),
-  operation: z.string().min(1),
-  entityKind: z.string().min(1).optional(),
-});
+const forwardedLabels = z.object(
+  aiGatewayMetadataSchema.omit({ environment: true }).shape,
+);
 
 /**
  * A test proxy's outbound metadata: the caller's feature, operation, and

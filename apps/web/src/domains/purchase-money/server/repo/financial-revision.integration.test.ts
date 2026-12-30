@@ -153,18 +153,13 @@ describe("pending→posted tip revision", () => {
       confirmsMerchant: true,
     });
     if (options.receipt) {
-      const memberUuid = await resolveOrThrow(
-        ctx.db,
-        "ledgerParty",
-        member.output.id,
-      );
       await getDb(ctx.db)
         .insert(sourceOrderObservation)
         .values({
           orderKey: `${vendor.id}/receipt/${providerId}`,
           purchaseId: purchase.id,
           vendorId: vendor.id,
-          ledgerPartyId: memberUuid,
+          ledgerPartyId: member.entityId,
           sourceKind: "vendor_export",
           sourceExternalKey: `synthetic:${providerId}`,
           checksum: "c".repeat(64),

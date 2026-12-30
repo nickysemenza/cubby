@@ -241,7 +241,15 @@ export async function shopOrderOperatorReport(
         db,
         shipmentRow,
         sql`SELECT DISTINCT s.shortcode, s."trackingNumber", v.name AS carrier
-      FROM "ShipmentSourceCapture" c JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id
+      FROM "ShipmentSourceCapture" c
+      JOIN LATERAL (
+        SELECT link."observationId" FROM "ShipmentObservationCapture" link
+        WHERE link."captureId" = c.id
+        UNION
+        SELECT original.id FROM "ShipmentObservation" original
+        WHERE original."sourceCaptureId" = c.id
+      ) observations ON true
+      JOIN "ShipmentObservation" o ON o.id = observations."observationId"
       JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")} LEFT JOIN "Vendor" v ON v.id = s."carrierId"
       WHERE c."shopOrderId" = ${order.id}::uuid ORDER BY s.shortcode LIMIT 20`,
       ),

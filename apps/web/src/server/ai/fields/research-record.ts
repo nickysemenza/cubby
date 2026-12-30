@@ -223,9 +223,7 @@ export async function recordFieldResearch(
       ? notesBefore(currentNotes, research.notes)
       : null;
     const seenRow =
-      before !== null && research.notes
-        ? { ...current, notes: before || null }
-        : current;
+      before !== null ? { ...current, notes: before || null } : current;
     const appended =
       before !== null &&
       (await basisOf(tx, plan, field, recordId, seenRow)) === token.b;

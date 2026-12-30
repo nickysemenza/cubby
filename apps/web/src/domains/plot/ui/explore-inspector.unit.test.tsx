@@ -575,16 +575,7 @@ describe("resolveInspectorCrossPanelMatches", () => {
       values: [5000, 6000, 7000],
       total: 18000,
     });
-    const sameScopeSeries = makeSeries({
-      id: "s0:all",
-      requestId: "s0",
-      metric: "expense.spending_net",
-      label: "Net spend (Vendor One)",
-      breakdownKey: null,
-      breakdownLabel: null,
-      values: [5000, 6000, 7000],
-      total: 18000,
-    });
+    const sameScopeSeries = { ...srcSeries, values: [...srcSeries.values] };
     const diffScopeSeries = makeSeries({
       id: "s0:all",
       requestId: "s0",
@@ -647,9 +638,11 @@ describe("resolveInspectorCrossPanelMatches", () => {
       ]),
       presets: [],
       metricById,
-      filters: [],
-      dateFrom: "2030-01-01",
-      dateTo: "2030-03-31",
+      effectiveSeriesByPanelId: new Map([
+        [p1.id, p1.series],
+        [p2.id, p2.series],
+        [p3.id, p3.series],
+      ]),
     });
 
     expect(matches.map((m) => m.panelId)).toEqual(["p2"]);
@@ -1311,26 +1304,30 @@ describe("ExploreInspector UI", () => {
       onSelectSeriesRow: vi.fn(),
     };
 
+    const baseFilterPreview = {
+      filter: baseFilter,
+      matchingPanelIds: ["p1"],
+      partialPanelIds: [] as string[],
+      conflictingPanelIds: [] as string[],
+      unaffectedPanelIds: [] as string[],
+      panelPreviews: [
+        {
+          panelId: "p1",
+          status: "applied" as const,
+          appliedSeriesKeys: ["s0"],
+          unaffectedSeriesKeys: [] as string[],
+          conflictingSeriesKeys: [] as string[],
+          conflictReasons: [] as string[],
+        },
+      ],
+    };
+
     // 1. Compatible mounted report: count is (2/2), notice shows report title + will filter.
     const { rerender } = render(
       <ExploreInspector
         {...baseProps}
         filterPreview={{
-          filter: baseFilter,
-          matchingPanelIds: ["p1"],
-          partialPanelIds: [],
-          conflictingPanelIds: [],
-          unaffectedPanelIds: [],
-          panelPreviews: [
-            {
-              panelId: "p1",
-              status: "applied",
-              appliedSeriesKeys: ["s0"],
-              unaffectedSeriesKeys: [],
-              conflictingSeriesKeys: [],
-              conflictReasons: [],
-            },
-          ],
+          ...baseFilterPreview,
           reportPreview: {
             reportId: "entertainment_spending",
             title: "Entertainment spending",
@@ -1356,21 +1353,7 @@ describe("ExploreInspector UI", () => {
       <ExploreInspector
         {...baseProps}
         filterPreview={{
-          filter: baseFilter,
-          matchingPanelIds: ["p1"],
-          partialPanelIds: [],
-          conflictingPanelIds: [],
-          unaffectedPanelIds: [],
-          panelPreviews: [
-            {
-              panelId: "p1",
-              status: "applied",
-              appliedSeriesKeys: ["s0"],
-              unaffectedSeriesKeys: [],
-              conflictingSeriesKeys: [],
-              conflictReasons: [],
-            },
-          ],
+          ...baseFilterPreview,
           reportPreview: {
             reportId: "year_in_music",
             title: "My year in music",
@@ -1399,32 +1382,11 @@ describe("ExploreInspector UI", () => {
 
     // 3. Removed mounted report: badge and preview notice disappear for clean single-panel apply.
     rerender(
-      <ExploreInspector
-        {...baseProps}
-        filterPreview={{
-          filter: baseFilter,
-          matchingPanelIds: ["p1"],
-          partialPanelIds: [],
-          conflictingPanelIds: [],
-          unaffectedPanelIds: [],
-          panelPreviews: [
-            {
-              panelId: "p1",
-              status: "applied",
-              appliedSeriesKeys: ["s0"],
-              unaffectedSeriesKeys: [],
-              conflictingSeriesKeys: [],
-              conflictReasons: [],
-            },
-          ],
-        }}
-      />,
+      <ExploreInspector {...baseProps} filterPreview={baseFilterPreview} />,
     );
 
-    const removedBtn = screen.getByRole("button", { name: /Filter report/i });
-    expect((removedBtn as HTMLButtonElement).disabled).toBe(false);
-    expect(removedBtn.textContent).not.toContain("(1/2)");
-    expect(removedBtn.textContent).not.toContain("(2/2)");
+    const removedBtn = screen.getByRole("button", { name: "Filter report" });
+    expect(removedBtn).toBeEnabled();
     expect(screen.queryByText(/My year in music does not filter/i)).toBeNull();
     expect(screen.queryByText(/Preview:/i)).toBeNull();
   });

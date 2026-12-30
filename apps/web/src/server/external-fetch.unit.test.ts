@@ -61,8 +61,8 @@ describe("external fetch policy", () => {
     );
     await expect(
       fetchExternalResponse("https://example.com/start", { fetcher }),
-      // oxlint-disable-next-line vitest/require-to-throw-message -- The rejection itself is contractual; the exact message is intentionally not.
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: "blocked-url" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it("follows a bounded public redirect", async () => {
@@ -80,6 +80,41 @@ describe("external fetch policy", () => {
     });
     expect(await response.text()).toBe("ok");
     expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns a 304 response without following a redirect", async () => {
+    const fetcher = vi.fn(async () => new Response(null, { status: 304 }));
+    const response = await fetchExternalResponse("https://example.com/etag", {
+      fetcher,
+    });
+    expect(response.status).toBe(304);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("classifies a malformed redirect target as an invalid URL", async () => {
+    const fetcher = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "http://[" },
+        }),
+    );
+    await expect(
+      fetchExternalResponse("https://example.com/redirect", { fetcher }),
+    ).rejects.toMatchObject({ code: "invalid-url" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves the size error when canceling an oversized stream fails", async () => {
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(new Uint8Array(5)),
+        cancel: () => Promise.reject(new Error("cancel failed")),
+      }),
+    );
+    await expect(readResponseWithLimit(response, 4)).rejects.toMatchObject({
+      code: "body-too-large",
+    });
   });
 
   it("enforces content type and body limits", async () => {
@@ -175,12 +210,17 @@ describe("external fetch policy", () => {
       await expect(body).rejects.toMatchObject({ name: "AbortError" });
       expect(canceled).toBe(true);
 
+      let completedSignal: AbortSignal | undefined;
       const completed = await fetchExternalResponse("https://example.com/ok", {
-        fetcher: async () => new Response("ok"),
+        fetcher: async (_input, init) => {
+          completedSignal = init?.signal ?? undefined;
+          return new Response("ok");
+        },
         timeoutMs: 25,
       });
       await expect(completed.text()).resolves.toBe("ok");
       await vi.advanceTimersByTimeAsync(25);
+      expect(completedSignal?.aborted).toBe(false);
     } finally {
       vi.useRealTimers();
     }

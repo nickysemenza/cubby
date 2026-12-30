@@ -63,8 +63,7 @@ function summarizeClipForJev(input: BrowserClipInput): string {
   const evidenceText = input.evidenceDoc?.blocks
     .slice(0, 40)
     .map((b) => b.text)
-    .join("\n")
-    .slice(0, 3_500);
+    .join("\n");
   const body = (evidenceText || input.compactText || "").slice(0, 3_500);
   const ldTypes = (input.jsonLd ?? [])
     .flatMap((entry) => {
@@ -162,17 +161,17 @@ export async function pickHeroImage<Candidate, Key extends string>(options: {
     read += 1;
     first ??= key;
     if (bytes.byteLength > EMBEDDED_IMAGE_MAX_BYTES) continue;
-    const clefMime: "image/png" | "image/jpeg" | "image/webp" | null =
-      contentType === "image/png"
-        ? "image/png"
-        : contentType === "image/jpeg"
-          ? "image/jpeg"
-          : contentType === "image/webp"
-            ? "image/webp"
-            : null;
-    if (!clefMime) continue;
+    const imageContentType =
+      contentType === "image/png" ||
+      contentType === "image/jpeg" ||
+      contentType === "image/webp"
+        ? contentType
+        : null;
+    if (!imageContentType) continue;
 
-    const images = [{ content_type: clefMime, base64: encodeBase64(bytes) }];
+    const images = [
+      { content_type: imageContentType, base64: encodeBase64(bytes) },
+    ] as const;
     const models: readonly SupportedDecisionModel[] = [
       FAST_VISION_DECISION_MODEL,
       VISION_DECISION_MODEL,
@@ -308,10 +307,7 @@ export async function pickBestStagedHeroImage(options: {
       throw new ClipRefusal("not_found", "Staged upload bytes were not found.");
     }
     const bytes = new Uint8Array(await objectRes.arrayBuffer());
-    if (
-      bytes.byteLength !== row.byteLength ||
-      bytes.byteLength > BROWSER_MEDIA_MAX_BYTES
-    ) {
+    if (bytes.byteLength !== row.byteLength) {
       throw new ClipRefusal(
         "invalid_payload",
         "Staged upload size did not match the declared bytes.",

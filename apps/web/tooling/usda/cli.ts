@@ -36,7 +36,7 @@ const result = await buildRelease({
   log: (message) => console.log(`[${elapsed()}] ${message}`),
 });
 
-const sizes = [...result.lineBytes].sort((a, b) => a - b);
+const sizes = result.lineBytes.sort();
 const percentile = (p: number) =>
   sizes[Math.min(sizes.length - 1, Math.floor((sizes.length * p) / 100))] ?? 0;
 console.log(

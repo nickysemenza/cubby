@@ -45,7 +45,7 @@ function personInitials(name: string): string {
   const letters =
     words.length === 1
       ? Array.from(words[0] ?? "").slice(0, 2)
-      : [words[0]?.[0], words.at(-1)?.[0]];
+      : [Array.from(words[0] ?? "")[0], Array.from(words.at(-1) ?? "")[0]];
   return letters.join("").toUpperCase();
 }
 
@@ -87,6 +87,7 @@ export function PersonAvatar({
   className?: string;
 }) {
   const initials = personInitials(name);
+  const toneIndex = avatarToneIndex(id);
   const scaled = size === "compact" || size === "pill";
   return (
     <Avatar
@@ -101,11 +102,11 @@ export function PersonAvatar({
       {image ? <AvatarImage src={image} alt="" /> : null}
       <AvatarFallback
         aria-hidden
-        data-person-avatar={avatarToneIndex(id) + 1}
+        data-person-avatar={toneIndex + 1}
         className={cn(
           "rounded-full leading-none font-semibold tracking-tight shadow-sheet",
           PERSON_AVATAR_TEXT[size],
-          AVATAR_TONES[avatarToneIndex(id)],
+          AVATAR_TONES[toneIndex],
         )}
       >
         {scaled ? (

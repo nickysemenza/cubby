@@ -156,7 +156,9 @@ struct TodayModelTests {
             return
         }
         #expect(records.footer == nil)
-        #expect(records.rows.first?.trailing != "2026-10-25")
+        let trailing = try #require(records.rows.first?.trailing)
+        #expect(!trailing.isEmpty)
+        #expect(trailing != "2026-10-25")
         #expect(Self.loadedTaskName(.loaded(presentation.tasks)) == "Water seedlings")
         let stats = ReportPresentation(presentation.stats).blocks
         guard case .stats(_, let figures) = try #require(stats.first) else {
@@ -168,32 +170,47 @@ struct TodayModelTests {
     }
 
     @Test
-    func allFailedKeepsOneRawDiagnosticAndPartialSuccessStaysVisible() async throws {
-        defer { TodayModelStub.handler.withLock { $0 = nil } }
-        TodayModelStub.handler.withLock { handler in
-            handler = { _ in (503, Self.failurePayload) }
-        }
-        let model = TodayModel(client: try makeClient())
-        await model.refresh()
+    func allFailedKeepsOneRawDiagnosticAndPartialSuccessStaysVisible() {
+        let failedTasks: TodaySectionState<EntityReportOut> = .failed("TEST: Still offline")
+        let failedMeals: TodaySectionState<[EntityRow]> = .failed("TEST: Still offline")
+        let failedNutrition: TodaySectionState<MealNutritionOut> = .failed("TEST: Still offline")
+        let event = CalendarEntry(key: "evt-1", kind: .event, title: "Standup", start: 0, end: 1)
+
         #expect(
             TodayModel.failureMessage(
-                tasks: model.tasks.state, meals: model.meals.state,
-                nutrition: .failed("TEST: Still offline"), pulseError: "TEST: Still offline"
+                tasks: failedTasks, meals: failedMeals,
+                nutrition: failedNutrition, pulseError: "TEST: Still offline",
+                events: .failed("TEST: Still offline")
             ) == "TEST: Still offline")
         #expect(
             TodayModel.failureMessage(
-                tasks: model.tasks.state, meals: model.meals.state,
-                nutrition: .failed("NUTRITION: Upstream response"), pulseError: "TEST: Still offline"
-            ) == "TEST: Still offline\n\nNUTRITION: Upstream response")
+                tasks: failedTasks, meals: failedMeals,
+                nutrition: .failed("NUTRITION: Upstream response"), pulseError: "TEST: Still offline",
+                events: .failed("EVENTS: Upstream response")
+            ) == "TEST: Still offline\n\nNUTRITION: Upstream response\n\nEVENTS: Upstream response")
         #expect(
             TodayModel.failureMessage(
-                tasks: model.tasks.state, meals: .loaded([]),
-                nutrition: .failed("TEST: Still offline"), pulseError: "TEST: Still offline"
+                tasks: failedTasks, meals: .loaded([]),
+                nutrition: failedNutrition, pulseError: "TEST: Still offline",
+                events: .failed("TEST: Still offline")
             ) == nil)
         #expect(
             TodayModel.failureMessage(
-                tasks: model.tasks.state, meals: model.meals.state,
-                nutrition: .loading, pulseError: "TEST: Still offline"
+                tasks: failedTasks, meals: failedMeals,
+                nutrition: .loading, pulseError: "TEST: Still offline",
+                events: .failed("TEST: Still offline")
+            ) == nil)
+        #expect(
+            TodayModel.failureMessage(
+                tasks: failedTasks, meals: failedMeals,
+                nutrition: failedNutrition, pulseError: "TEST: Still offline",
+                events: .loading
+            ) == nil)
+        #expect(
+            TodayModel.failureMessage(
+                tasks: failedTasks, meals: failedMeals,
+                nutrition: failedNutrition, pulseError: "TEST: Still offline",
+                events: .loaded([event])
             ) == nil)
     }
 
@@ -291,7 +308,7 @@ struct TodayModelTests {
         await history.markCaughtUp(client: client, host: "localhost:3000", watermark: watermark)
 
         let recorded = inputs.withLock { $0 }
-        #expect(recorded.count == 4)
+        try #require(recorded.count == 4)
         #expect(recorded[0]?["orders"] == .string("mine"))
         #expect(recorded[1]?["orders"] == .string("everyone"))
         #expect(recorded[2]?["createdAtFrom"] == .string("2026-11-29T08:00:00.000Z"))

@@ -6,7 +6,7 @@ import {
 import type { PurchaseId, PurchaseShortcode } from "@cubby/schemas/identifiers";
 import { and, desc, eq, sql } from "drizzle-orm";
 
-import { deleteExpenses } from "~/domains/expense/server/repo/crud";
+import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
 import { commitSettlementAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
 import {
   dismissNeedsYouByDedupeKey,
@@ -120,7 +120,7 @@ async function removeJoinedCharge(
       "RECORD_WORK_STALE",
       "This charge cannot come off its order because the order or its spending changed afterward.",
     );
-  await deleteExpenses(tx, [joined.shortcode], actor);
+  await deleteExpensesWithPurchaseEffects(tx, [joined.shortcode], actor);
   await commitSettlementAllocations(tx, [{ transactionId, next: [] }], actor);
   await q.insert(decision).values([
     { ...decisionActor(actor), ...keptApart(transactionId, purchaseId) },

@@ -169,8 +169,7 @@ export const sourcesOverviewData = z.object({
   vendorOverlapNote: z.string(),
   templateDriftAlerts: z.array(
     z.object({
-      vendorShortcode,
-      vendorName: z.string(),
+      ...vendor,
       recentSkipRate: z.number(),
       baselineSkipRate: z.number(),
       independentOrderCount: count,

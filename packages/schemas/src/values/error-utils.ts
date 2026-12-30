@@ -10,13 +10,12 @@ import { z } from "zod";
 const errorMessageSchema = z.object({ message: z.string() });
 
 /** Safely extract error message from unknown error type. */
-export function getErrorMessage<TError>(error: TError): string {
+export function getErrorMessage(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
   }
-  const stringValue = z.string().safeParse(error);
-  if (stringValue.success) {
-    return stringValue.data;
+  if (typeof error === "string") {
+    return error;
   }
   // DOMException is not an Error subclass in every browser/runtime. Keep this
   // structural fallback narrow so browser-generated failures retain the useful
@@ -129,7 +128,6 @@ export const AppErrors = {
   // category (or attach a different product). "Doesn't exist" and "wrong kind"
   // are different problems with different fixes, so they are different reasons.
   PRODUCT_CATEGORY_INELIGIBLE: "PRECONDITION_FAILED",
-  PRODUCT_CATEGORY_NOT_FOUND: "NOT_FOUND",
   // `attach_entity` was handed a `quantity` for a parent whose relation carries
   // none. Collapsing three attach tools into one converted three compile-time
   // input schemas into one runtime check; this is that check having something

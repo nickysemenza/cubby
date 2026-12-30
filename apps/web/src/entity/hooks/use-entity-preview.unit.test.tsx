@@ -305,7 +305,7 @@ describe("useEntityPreview consolidation (#23)", () => {
     expect(ops.cancelPrefetch).toHaveBeenCalledTimes(1);
   });
 
-  it("guards dirty docked edits across row switch, close, toggle, setPreview, field explanation and open dossier", () => {
+  it("guards dirty docked edits across row switch, close, toggle and field explanation", () => {
     const harness = createEditorBrowserTestHarness();
     const port = createPresentationPort("float");
     const ops = createOperations();
@@ -431,9 +431,6 @@ describe("useEntityPreview consolidation (#23)", () => {
           >
             Explain cell
           </button>
-          <button type="button" onClick={() => preview.setPreview(null)}>
-            Clear preview
-          </button>
           <button type="button" onClick={overlaid.inspector.onClose}>
             Close overlaid
           </button>
@@ -470,11 +467,6 @@ describe("useEntityPreview consolidation (#23)", () => {
 
       // Clicking toolbar toggle holds close until confirmed.
       fireEvent.click(screen.getByRole("button", { name: "Close inspector" }));
-      expect(screen.getByRole("alertdialog")).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
-
-      // Direct setPreview(null) also guards dirty drafts.
-      fireEvent.click(screen.getByRole("button", { name: "Clear preview" }));
       expect(screen.getByRole("alertdialog")).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
 

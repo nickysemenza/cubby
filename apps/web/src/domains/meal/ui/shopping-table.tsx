@@ -15,6 +15,7 @@ import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
 import {
   computeDualCost,
+  formatDisplayQuantity,
   type UnitSystemPreference,
 } from "~/lib/quantity-presentation";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
@@ -36,7 +37,6 @@ import { Checkbox } from "~/ui/primitives/checkbox";
 import { NoneValue } from "~/ui/primitives/none-value";
 
 import {
-  formatAmount,
   needText,
   shortClass,
   shortText,
@@ -641,7 +641,7 @@ export function ShoppingTable({
                   <span className="font-mono text-xs text-muted-foreground tabular-nums">
                     {c.amount == null
                       ? "Unspecified"
-                      : formatAmount(c.amount.value, c.amount.unit)}
+                      : formatDisplayQuantity(c.amount.value, c.amount.unit)}
                   </span>
                 );
               },

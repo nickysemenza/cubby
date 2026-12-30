@@ -210,11 +210,12 @@ describe("split order payments", () => {
               reconciliationDecision: "amounts_match",
             });
       }
-      expect(await splitOrderPayments(ctx.db)).toHaveLength(claimed ? 0 : 1);
+      const candidates = await splitOrderPayments(ctx.db);
+      expect(candidates).toHaveLength(claimed ? 0 : 1);
       if (claimed) return;
       // Simulate groups that fail locked revalidation ahead of this real fold.
       const read = splitOrderPayments;
-      const [valid] = await read(ctx.db);
+      const [valid] = candidates;
       // A member's points on a charge keep it out, so no sweep retries it.
       const spend = (points: {
         pointsAccountId: typeof account.entityId | null;

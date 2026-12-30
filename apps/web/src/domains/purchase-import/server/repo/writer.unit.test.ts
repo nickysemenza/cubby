@@ -17,12 +17,13 @@ describe("purchase import line identity", () => {
         { sku: "SKU-42", productUrl: "https://shop.example.test/p/first" },
         source,
       ),
-    ).toBe(
+    ).toBe("example-store:retailer_sku:SKU-42");
+    expect(
       lineExternalIdentity(
         { sku: "SKU-42", productUrl: "https://shop.example.test/p/second" },
         source,
       ),
-    );
+    ).toBe("example-store:retailer_sku:SKU-42");
   });
 
   it("keeps the same SKU separate for distinct resolved issuer sources", () => {
@@ -48,12 +49,13 @@ describe("purchase import line identity", () => {
         { productUrl: "https://www.amazon.com/dp/B012345678?ref_=orders" },
         source,
       ),
-    ).toBe(
+    ).toBe("example-store:asin:B012345678");
+    expect(
       lineExternalIdentity(
         { productUrl: "https://amazon.com/gp/product/B012345678/" },
         source,
       ),
-    );
+    ).toBe("example-store:asin:B012345678");
   });
 });
 

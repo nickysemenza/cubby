@@ -140,7 +140,11 @@ function receiptSelection(
     sql`${key}::text`,
     value,
   ]);
-  return { table, name: getTableName(table), carried, selected, entries };
+  const name = getTableName(table);
+  const savedColumn = (column: string) =>
+    sql`${sql.identifier(name)}.${sql.identifier(column)}`;
+  const jsonValues = sql`jsonb_build_object(${sql.join(entries, sql`, `)})`;
+  return { table, name, carried, selected, savedColumn, jsonValues };
 }
 
 /**
@@ -155,18 +159,13 @@ export async function readMutationReceiptFields(
   requested: readonly string[],
   options: ReceiptOptions = {},
 ) {
-  const { table, name, carried, selected, entries } = receiptSelection(
-    entity,
-    requested,
-    options,
-  );
-  const savedColumn = (column: string) =>
-    sql`${sql.identifier(name)}.${sql.identifier(column)}`;
+  const { table, name, carried, selected, savedColumn, jsonValues } =
+    receiptSelection(entity, requested, options);
   if (options.saved && !selected.length)
     return { item: { ...carried, id: options.saved.id } };
   const result = await getDb(db).execute(
     sql`SELECT ${savedColumn("shortcode")} AS id,
-    jsonb_build_object(${sql.join(entries, sql`, `)}) AS values
+    ${jsonValues} AS values
     FROM ${table} WHERE ${savedColumn("id")}=${entityId}::uuid AND ${notDeleted(name)} LIMIT 1`,
     "objects",
   );
@@ -193,16 +192,14 @@ export async function readMutationReceiptFieldsMany(
 ): Promise<Map<string, ReceiptItem>> {
   const ids = canonicalUuids(requests.map((request) => request.entityId));
   if (!ids.length) return new Map();
-  const { table, name, selected, entries } = receiptSelection(
+  const { table, name, savedColumn, jsonValues } = receiptSelection(
     entity,
     requests.flatMap((request) => request.fields),
     options,
   );
-  const savedColumn = (column: string) =>
-    sql`${sql.identifier(name)}.${sql.identifier(column)}`;
   const result = await getDb(db).execute(
     sql`SELECT ${savedColumn("id")}::text AS "entityId", ${savedColumn("shortcode")} AS id,
-    ${selected.length ? sql`jsonb_build_object(${sql.join(entries, sql`, `)})` : sql`'{}'::jsonb`} AS values
+    ${jsonValues} AS values
     FROM ${table} WHERE ${savedColumn("id")} = ANY(${uuidArrayParam(ids)}) AND ${notDeleted(name)}`,
     "objects",
   );

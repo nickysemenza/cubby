@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import type { ContractMember, LoadedContract } from "../operations/collect.ts";
 import { collectNativeContract } from "./native-contract.ts";
+import { swiftStringLiteral } from "./swift-wire-match.ts";
 import { renderSwiftModels } from "./swift-models.ts";
 import { registerDiscriminatedMembers } from "./schema-names.ts";
 
@@ -31,6 +32,42 @@ const render = (
 };
 
 describe("native model generation guards", () => {
+  it("rejects collisions after escaping Swift enum case identifiers", () => {
+    expect(() => render(z.enum(["foo!", "foo?"]))).toThrow(
+      /native enum case collision/u,
+    );
+    expect(() =>
+      render(
+        z.discriminatedUnion("tag", [
+          z.object({ tag: z.literal("foo!") }),
+          z.object({ tag: z.literal("foo?") }),
+        ]),
+      ),
+    ).toThrow(/native (?:union|enum) case collision/u);
+  });
+
+  it("writes control characters and interpolation literally in Swift", () => {
+    expect(swiftStringLiteral("\b\u0001\\(name)")).toBe(
+      '"\\u{8}\\u{1}\\\\(name)"',
+    );
+  });
+
+  it("matches exclusive unions and rejects extras only for strict object branches", () => {
+    const source = render(
+      z.union([
+        z.strictObject({ x: z.xor([z.number().int(), z.number()]) }),
+        z.object({ y: z.string() }),
+      ]),
+    )
+      .artifacts.map(({ source }) => source)
+      .join("\n");
+    expect(source).toMatch(
+      /\[matches\d+\(value\), matches\d+\(value\)\]\.filter \{ \$0 \}\.count == 1/u,
+    );
+    expect(source).toContain('allSatisfy { ["x"].contains($0.key) }');
+    expect(source).not.toContain('allSatisfy { ["y"].contains($0.key) }');
+  });
+
   it("keeps alias-hidden recursive parents indirect while leaving child arrays unwrapped", () => {
     const source = renderSwiftModels({
       operations: [],
@@ -255,12 +292,22 @@ describe("native model generation guards", () => {
       "public indirect enum ExampleSubmitInputChoice: Encodable, Equatable, Sendable",
     );
     expect(source).not.toContain("NativeWireShapes.matches");
-    expect(source).not.toContain("container.contains(");
+    const input = source.match(
+      /public struct ExampleSubmitInput:[\s\S]*?^\}/mu,
+    )?.[0];
+    expect(input).toBeDefined();
+    expect(input).not.toContain("init(from:");
     // Output-only struct is Decodable-only with no encode(to:) or memberwise init.
     expect(source).toContain(
       "public struct ExampleSubmitOutput: Decodable, Hashable, Sendable",
     );
-    expect(source).toContain("public var `ok`: Bool");
+    const output = source.match(
+      /public struct ExampleSubmitOutput:[\s\S]*?^\}/mu,
+    )?.[0];
+    expect(output).toBeDefined();
+    expect(output).toContain("public var `ok`: Bool");
+    expect(output).not.toContain("func encode(to");
+    expect(output).not.toMatch(/public init\((?!from )/u);
     // Single-case const fields inline to scalar types with default init literals on inputs.
     expect(source).toContain('`kind`: String = "submit"');
     expect(source).not.toContain(": OpenEnum");

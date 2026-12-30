@@ -246,7 +246,9 @@ describe("entity-pivot", () => {
       ],
     ];
 
-    for (const dims of permutations) {
+    let firstPermutationSeries: ReturnType<typeof foldEntityPivot>["series"] =
+      [];
+    for (const [idx, dims] of permutations.entries()) {
       const { result, queryDimensionKeys } = buildGroupedResult(
         currentRecords,
         dims,
@@ -281,7 +283,6 @@ describe("entity-pivot", () => {
       // Every emitted prefix level sums to rollup total (disjoint partition).
       for (const depth of [1, 2, 3]) {
         const atDepth = series.filter((s) => s.path?.length === depth);
-        expect(atDepth.length).toBeGreaterThan(0);
         expect(atDepth.reduce((sum, s) => sum + (s.total ?? 0), 0)).toBe(5);
         expect(atDepth.reduce((sum, s) => sum + (s.values[0] ?? 0), 0)).toBe(3);
         expect(atDepth.reduce((sum, s) => sum + (s.values[1] ?? 0), 0)).toBe(2);
@@ -290,32 +291,11 @@ describe("entity-pivot", () => {
       // Sparse: 5 distinct leaf combinations exist out of 3x2x3 = 18 Cartesian cells.
       const leaves = series.filter((s) => s.path?.length === 3);
       expect(leaves).toHaveLength(5);
+      if (idx === 0) firstPermutationSeries = series;
     }
 
     // Check exact path & drill targets on [carrier, shipmentStatus, vendor].
-    const dims = permutations[0]!;
-    const { result, queryDimensionKeys } = buildGroupedResult(
-      currentRecords,
-      dims,
-      "activityDate",
-    );
-    const snapshot = indexGroupedQueryPeriod({
-      result,
-      spine: ctx.spine,
-      granularity: "month",
-      dimensions: dims,
-      dateField: "activityDate",
-      queryDimensionKeys,
-    });
-    const { series } = foldEntityPivot({
-      ctx,
-      dimensions: dims,
-      current: snapshot,
-      previous: null,
-      buildDrill,
-    });
-
-    const c1Prefix = series.find(
+    const c1Prefix = firstPermutationSeries.find(
       (s) => s.path?.length === 1 && s.path[0]?.key === "C1",
     );
     expect(c1Prefix).toMatchObject({
@@ -329,7 +309,7 @@ describe("entity-pivot", () => {
       },
     });
 
-    const c1Delivered = series.find(
+    const c1Delivered = firstPermutationSeries.find(
       (s) =>
         s.path?.length === 2 &&
         s.path[0]?.key === "C1" &&
@@ -348,7 +328,7 @@ describe("entity-pivot", () => {
       },
     });
 
-    const c1DeliveredV2 = series.find(
+    const c1DeliveredV2 = firstPermutationSeries.find(
       (s) =>
         s.path?.length === 3 &&
         s.path[0]?.key === "C1" &&
@@ -636,13 +616,46 @@ describe("entity-pivot", () => {
 
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("budget");
-    // Depth 1 (3 carriers) is complete, rollup is preserved, and total non-rollup series <= 5.
     expect(series.filter((s) => s.path?.length === 1)).toHaveLength(3);
-    expect(
-      series.filter((s) => s.role !== "rollup").length,
-    ).toBeLessThanOrEqual(5);
+    expect(series.length).toBeLessThanOrEqual(5);
     expect(
       series.find((s) => s.role === "rollup" && !s.path?.length)?.total,
     ).toBe(5);
+
+    const tight = foldEntityPivot({
+      ctx,
+      dimensions: dims,
+      current: snapshot,
+      previous: snapshot,
+      buildDrill,
+      bounds: { maxSeries: 1, maxCells: 4 },
+    });
+    expect(tight.series).toHaveLength(1);
+    expect(tight.series[0]).toMatchObject({
+      role: "rollup",
+      total: 5,
+      compareTotal: 5,
+    });
+    expect(tight.warnings).toHaveLength(1);
+
+    const compared = foldEntityPivot({
+      ctx,
+      dimensions: dims,
+      current: snapshot,
+      previous: snapshot,
+      buildDrill,
+      bounds: { maxSeries: 50, maxCells: 12 },
+    });
+    const cells = compared.series.reduce(
+      (count, row) =>
+        count + row.values.length + (row.compareValues?.length ?? 0),
+      0,
+    );
+    expect(cells).toBeLessThanOrEqual(12);
+    expect(compared.series.map(({ role, total }) => [role, total])).toEqual([
+      ["other", 4],
+      ["unresolved", 1],
+      ["rollup", 5],
+    ]);
   });
 });

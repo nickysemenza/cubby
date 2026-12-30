@@ -38,8 +38,6 @@ function LocationSearchProvider(props: SearchProviderProps<LocationShortcode>) {
   );
 }
 
-type QuickEditInventoryEntry = ProductListInventoryEntryOut;
-
 interface InventoryEntriesQuickEditDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -48,7 +46,7 @@ interface InventoryEntriesQuickEditDialogProps {
    * Keep this derived from live list data (not a row snapshot) so saved edits
    * reflect back into the open dialog after invalidation.
    */
-  entries: QuickEditInventoryEntry[];
+  entries: ProductListInventoryEntryOut[];
 }
 
 /**

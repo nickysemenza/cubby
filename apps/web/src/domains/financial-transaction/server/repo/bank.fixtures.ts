@@ -137,15 +137,4 @@ export async function updateBankTransactionsWhere(
     rows.map((row) => ({ id: row.id, values })),
     TEST_ACTOR,
   );
-  const { BANK_TRANSACTION_COLUMNS } = await import("./bank-mutations");
-  const metadata = Object.fromEntries(
-    Object.entries(values).filter(
-      ([field]) => !BANK_TRANSACTION_COLUMNS.some((col) => col === field),
-    ),
-  );
-  if (Object.keys(metadata).length)
-    await repositoryQueries(db)
-      .update(financialTransaction)
-      .set(metadata)
-      .where(where);
 }

@@ -1,6 +1,6 @@
 import type { RunId, ImageJobId, ImageId } from "@cubby/schemas/identifiers";
 import type { ImageProcessingJobKind } from "@cubby/schemas/image-processing";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, inArray } from "drizzle-orm";
 
 import {
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
@@ -41,42 +41,6 @@ const PROCESSORS = {
   subject_lift: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 };
 
-/**
- * Automatic subject lift runs only for raster, non-screenshot, non-original-pinned
- * images attached to a catalog item entity (Product item, Ingredient, Device, Cookbook).
- * Unattached images, product labels, documents, and outdoor/scene entities skip auto-lift.
- */
-async function isImageEligibleForAutomaticSubjectLift(
-  db: Database | DrizzleTransaction,
-  imageId: ImageId,
-): Promise<boolean> {
-  const q = unwrapDb(db);
-  const [row] = await q
-    .select({
-      source: image.source,
-      useOriginal: image.useOriginal,
-      contentType: image.contentType,
-    })
-    .from(image)
-    .where(and(eq(image.id, imageId), notDeleted(image)))
-    .limit(1);
-  if (!row || !isImageSourceEligibleForAutomaticSubjectLift(row)) {
-    return false;
-  }
-  const attachments = await q
-    .select({
-      entityKind: entityAttachment.entityKind,
-      purpose: entityAttachment.purpose,
-    })
-    .from(entityAttachment)
-    .where(
-      and(eq(entityAttachment.imageId, imageId), notDeleted(entityAttachment)),
-    );
-  return attachments.some((attachment) =>
-    isAttachmentEligibleForAutomaticSubjectLift(attachment),
-  );
-}
-
 export async function ensureCurrentImageWork(
   db: Database,
   imageId: ImageId,
@@ -92,8 +56,8 @@ export async function ensureCurrentImageWork(
   const automatic = options.automatic !== false;
   let effectiveKinds = [...new Set(kinds)];
   if (automatic && effectiveKinds.includes("subject_lift")) {
-    const eligible = await isImageEligibleForAutomaticSubjectLift(db, imageId);
-    if (!eligible) {
+    const eligible = await loadAutomaticLiftSources(db, [imageId]);
+    if (!eligible.has(imageId)) {
       effectiveKinds = effectiveKinds.filter((kind) => kind !== "subject_lift");
     }
   }
@@ -120,6 +84,60 @@ export async function ensureCurrentImageWork(
 }
 
 /**
+ * Automatic subject lift runs only for raster, non-screenshot, non-original-pinned
+ * images attached to a catalog item entity (Product item, Ingredient, Device, Cookbook).
+ * Unattached images, product labels, documents, and outdoor/scene entities skip auto-lift.
+ */
+async function loadAutomaticLiftSources(
+  db: Database | DrizzleTransaction,
+  ids: readonly ImageId[],
+) {
+  const q = unwrapDb(db);
+  const sources = await q
+    .select({
+      id: image.id,
+      status: image.status,
+      sha256: image.sha256,
+      source: image.source,
+      useOriginal: image.useOriginal,
+      contentType: image.contentType,
+    })
+    .from(image)
+    .where(and(inArray(image.id, ids), notDeleted(image)));
+  const sourceEligible = sources.filter(
+    isImageSourceEligibleForAutomaticSubjectLift,
+  );
+  const attachments = sourceEligible.length
+    ? await q
+        .select({
+          imageId: entityAttachment.imageId,
+          entityKind: entityAttachment.entityKind,
+          purpose: entityAttachment.purpose,
+        })
+        .from(entityAttachment)
+        .where(
+          and(
+            inArray(
+              entityAttachment.imageId,
+              sourceEligible.map((row) => row.id),
+            ),
+            notDeleted(entityAttachment),
+          ),
+        )
+    : [];
+  const attached = new Set(
+    attachments
+      .filter(isAttachmentEligibleForAutomaticSubjectLift)
+      .map((attachment) => attachment.imageId),
+  );
+  return new Map(
+    sourceEligible
+      .filter((row) => attached.has(row.id))
+      .map((row) => [row.id, row]),
+  );
+}
+
+/**
  * {@link ensureCurrentImageWork}'s default kinds for many verified images in
  * a fixed number of statements: subject-lift eligibility is read for the whole
  * set, then every job is found or created together.
@@ -131,40 +149,7 @@ export async function ensureCurrentImageWorkForImages(
 ): Promise<ImageJobId[]> {
   if (images.length === 0) return [];
   const ids = [...new Set(images.map((row) => row.id))];
-  const q = unwrapDb(db);
-  const sources = await q
-    .select({
-      id: image.id,
-      source: image.source,
-      useOriginal: image.useOriginal,
-      contentType: image.contentType,
-    })
-    .from(image)
-    .where(and(inArray(image.id, ids), notDeleted(image)));
-  const sourceEligible = new Set(
-    sources
-      .filter((row) => isImageSourceEligibleForAutomaticSubjectLift(row))
-      .map((row) => row.id),
-  );
-  const liftable = new Set<string>();
-  if (sourceEligible.size > 0) {
-    const attachments = await q
-      .select({
-        imageId: entityAttachment.imageId,
-        entityKind: entityAttachment.entityKind,
-        purpose: entityAttachment.purpose,
-      })
-      .from(entityAttachment)
-      .where(
-        and(
-          inArray(entityAttachment.imageId, [...sourceEligible]),
-          notDeleted(entityAttachment),
-        ),
-      );
-    for (const attachment of attachments)
-      if (isAttachmentEligibleForAutomaticSubjectLift(attachment))
-        liftable.add(attachment.imageId);
-  }
+  const liftable = await loadAutomaticLiftSources(db, ids);
   return createImageProcessingJobs(
     db,
     images.flatMap((row) =>
@@ -189,35 +174,23 @@ export async function scheduleAutomaticSubjectLiftIfEligible(
 ): Promise<ImageJobId[]> {
   if (imageIds.length === 0) return [];
   return withTransactionOn(db, async (tx) => {
-    const rows = await unwrapDb(tx)
-      .select({
-        id: image.id,
-        status: image.status,
-        contentType: image.contentType,
-        sha256: image.sha256,
-      })
-      .from(image)
-      .where(and(inArray(image.id, [...imageIds]), notDeleted(image)));
-    const txDb = databaseForTransaction(tx);
-    const jobIds: ImageJobId[] = [];
-    for (const row of rows) {
-      if (
-        row.status === "UPLOADED" &&
-        row.contentType.startsWith("image/") &&
-        row.sha256
-      ) {
-        const created = await ensureCurrentImageWork(
-          txDb,
-          row.id,
-          row.sha256,
-          runId,
-          ["subject_lift"],
-          { automatic: true },
-        );
-        jobIds.push(...created);
-      }
-    }
-    return jobIds;
+    const liftable = await loadAutomaticLiftSources(tx, imageIds);
+    return createImageProcessingJobs(
+      databaseForTransaction(tx),
+      [...liftable.values()].flatMap((row) =>
+        row.status === "UPLOADED" && row.sha256
+          ? [
+              {
+                imageId: row.id,
+                kind: "subject_lift" as const,
+                sourceContentHash: row.sha256,
+                processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
+                runId,
+              },
+            ]
+          : [],
+      ),
+    );
   });
 }
 

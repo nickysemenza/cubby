@@ -51,7 +51,7 @@ export const sourceReleaseVars = (
 
 // Deploy writes these as the Worker version's secrets file:
 // `node tooling/workerd/source-identity.ts [--branch=main] > file.json`.
-if (process.argv[1] === import.meta.filename) {
+if (import.meta.main) {
   const branch = process.argv
     .find((argument) => argument.startsWith("--branch="))
     ?.slice("--branch=".length);

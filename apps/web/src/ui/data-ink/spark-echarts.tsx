@@ -301,7 +301,7 @@ export function EChartSparkBars({
         renderer="svg"
         option={option}
         ariaLabel={label}
-        activeBucketIndex={active ?? values.length - 1}
+        activeBucketIndex={selection.cursor ? active : values.length - 1}
       />
     </ScrubFrame>
   );

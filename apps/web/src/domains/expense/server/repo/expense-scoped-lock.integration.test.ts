@@ -1,9 +1,12 @@
+import type { ExpenseUpdateInput } from "@cubby/schemas/entities/expense";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { expenseUpdateMoneyScopes } from "~/domains/expense/server/repo/crud";
 import { expenseRepository } from "~/domains/expense/server/repo/repository";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { loadEffectiveProductPricesById } from "~/domains/product/server/repo/pricing";
@@ -20,6 +23,45 @@ import {
 
 describe("scoped entity.update:expense", () => {
   const ctx = withTestDb();
+
+  it("retains exclusive cubby:money for charge resolution and purchaseId edits", async () => {
+    const { entityId } = await createRepoEntity(ctx, "expense", {
+      name: "Synthetic scope probe",
+      date: "2026-05-01",
+      cost: 5,
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+    });
+    expect(
+      await expenseUpdateMoneyScopes(
+        entityId,
+        { notes: "Scoped note" },
+        ctx.db,
+      ),
+    ).toEqual([`expense:${entityId}`]);
+
+    const exclusivePayloads: ExpenseUpdateInput["data"][] = [
+      { vendor: "Synthetic Vendor" },
+      { vendor: null },
+      { orderId: "SYN-100" },
+      { orderId: null },
+      { purchaseId: parseShortcodeFor("purchase", "PUR-AAAAA") },
+      { purchaseId: null },
+      { notes: "Safe note", vendor: "Synthetic Vendor" },
+      { notes: "Safe note", orderId: "SYN-200" },
+      {
+        notes: "Safe note",
+        purchaseId: parseShortcodeFor("purchase", "PUR-AAAAA"),
+      },
+    ];
+
+    for (const payload of exclusivePayloads) {
+      expect(
+        await expenseUpdateMoneyScopes(entityId, payload, ctx.db),
+      ).toBeUndefined();
+    }
+  });
 
   it("executes productId, cost, notes, and beneficiary edits under shared cubby:money without MoneyLockUpgradeError", async () => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
@@ -106,13 +148,17 @@ describe("scoped entity.update:expense", () => {
       .select()
       .from(expenseShare)
       .where(eq(expenseShare.expenseId, line.id));
-    expect(shares.length).toBeGreaterThan(0);
+    expect(shares).toEqual([
+      expect.objectContaining({ sourceCents: 3_000n, attributedCents: 3_000n }),
+    ]);
 
     const contributions = await getDb(ctx.db)
       .select()
       .from(expenseContribution)
       .where(eq(expenseContribution.expenseId, line.id));
-    expect(contributions.length).toBeGreaterThan(0);
+    expect(contributions.filter((row) => row.role === "beneficiary")).toEqual([
+      expect.objectContaining({ ledgerPartyId: party.id, amountCents: 3_000n }),
+    ]);
 
     // Reassigning purchaseId must still require exclusive cubby:money and block
     // while an unrelated shared money scope is held.

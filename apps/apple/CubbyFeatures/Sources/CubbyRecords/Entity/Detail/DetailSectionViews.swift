@@ -16,7 +16,6 @@ import SwiftUI
 struct EntityHeroView<Actions: View>: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
-    let requestedID: String?
     @ViewBuilder let actions: Actions
 
     @Environment(AppModel.self) private var app
@@ -35,13 +34,12 @@ struct EntityHeroView<Actions: View>: View {
 
     init(
         descriptor: EntityDescriptor, row: EntityRow, showsTitle: Bool? = nil,
-        hidesStateReason: Bool = false, requestedID: String? = nil, onAddPhoto: (() -> Void)? = nil,
+        hidesStateReason: Bool = false, onAddPhoto: (() -> Void)? = nil,
         title: String? = nil, showsHeaderCaption: Bool = true,
         @ViewBuilder actions: () -> Actions
     ) {
         self.descriptor = descriptor
         self.row = row
-        self.requestedID = requestedID
         self.title = title ?? row.title
         self.showsTitle = showsTitle ?? true
         self.showsHeaderCaption = showsHeaderCaption
@@ -287,15 +285,6 @@ enum DetailHeroMedia {
     static func heroPhoto(descriptor: EntityDescriptor, row: EntityRow) -> PhotoAttachment? {
         guard descriptor.presentation.heroImages else { return nil }
         let media = row.displayMedia
-        if media.isCoverDisabled || media.hasExplicitCover {
-            guard let cover = media.heroImage else { return nil }
-            return attachment(
-                from: cover,
-                descriptor: descriptor,
-                row: row,
-                surface: .hero,
-                isCover: true)
-        }
         if let cover = media.heroImage {
             return attachment(
                 from: cover,
@@ -304,7 +293,7 @@ enum DetailHeroMedia {
                 surface: .hero,
                 isCover: true)
         }
-        guard let url = row.imageURL else { return nil }
+        guard !media.isCoverDisabled, !media.hasExplicitCover, let url = row.imageURL else { return nil }
         return PhotoAttachment(
             id: row.id,
             filename: row.title,
@@ -391,7 +380,6 @@ enum DetailHeroMedia {
             transparentURL: item.transparentURL,
             isCover: isCover,
             isBorrowed: !isOwn,
-            sourceClass: item.sourceClass?.rawValue,
             purpose: descriptor.key == .image ? row.raw.recordValue("purpose")?.stringValue : nil,
             imageSource: descriptor.key == .image ? row.raw.recordValue("source")?.stringValue : nil,
             ownerEntity: owner?.entityKind,
@@ -1026,11 +1014,7 @@ struct FieldsSectionView: View {
                                 .foregroundStyle(.secondary)
                         } else {
                             Text(value)
-                                .font(
-                                    field.kind == .identifier
-                                        ? .cubbyCode
-                                        : field.controlKind == .textarea ? .body : .subheadline
-                                )
+                                .font(field.kind == .identifier ? .cubbyCode : .subheadline)
                                 .textSelection(.enabled)
                                 .multilineTextAlignment(.trailing)
                                 .lineLimit(nil)
@@ -1191,7 +1175,6 @@ struct EntityJournalEntryRow: View {
                     transparentURL: image.transparentURL,
                     isCover: media.isCover(image),
                     isBorrowed: false,
-                    sourceClass: ImageDisplaySourceClass.own.rawValue,
                     ownerEntity: descriptor.key,
                     ownerID: row.id,
                     ownerLabel: kindLabel,

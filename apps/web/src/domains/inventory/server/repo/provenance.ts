@@ -177,12 +177,8 @@ function buildInventoryOwnerFact(
   subject: EntityRef,
   explicit: boolean,
   effectiveOwner: { id: string; name: string } | null,
-  trace: Awaited<ReturnType<typeof loadInventoryOwnershipTraces>> extends Map<
-    unknown,
-    infer T
-  >
-    ? T | undefined
-    : never,
+  effectiveOwnerName: string | null,
+  trace: InventoryOwnershipTraceValue | undefined,
 ): ProvenanceFactRow {
   const ownerCandidates: ProvenanceFactCandidate[] = [];
   if (explicit) {
@@ -232,8 +228,6 @@ function buildInventoryOwnerFact(
       }),
     );
   }
-  const effectiveOwnerName =
-    effectiveOwner?.name ?? (explicit ? "Household" : null);
   return makeFactRow({
     id: "owner",
     label: "Physical owner",
@@ -429,6 +423,7 @@ export async function loadInventoryProvenance(
     subject,
     explicit,
     effectiveOwner,
+    effectiveOwnerName,
     trace,
   );
   const multipleAcquisitions =

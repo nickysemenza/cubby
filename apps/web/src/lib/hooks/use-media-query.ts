@@ -30,8 +30,7 @@ const storesByMatcher = new WeakMap<
 const noop = () => {};
 
 function storeFor(query: string): MediaQueryStore | null {
-  const matchMedia =
-    typeof globalThis === "undefined" ? undefined : globalThis.matchMedia;
+  const { matchMedia } = globalThis;
   if (typeof matchMedia !== "function") return null;
   let byQuery = storesByMatcher.get(matchMedia);
   if (!byQuery) {

@@ -34,12 +34,7 @@ private final class PerformScript: Sendable {
 @Suite("Pending photo commit queue", .serialized)
 struct PendingPhotoCommitQueueTests {
     private func payload(id: String = "job-1") -> PhotoImportCommitPayload {
-        let analysis = PhotoLocalAnalysis(
-            id: "c1", analyzedAt: Date(timeIntervalSince1970: 0), sha256: "sha-c1", capturedAt: nil,
-            contentType: "image/jpeg", width: 32, height: 24, classifications: [], recognizedText: [],
-            featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
-            provenance: PhotoAnalysisProvenance(source: .files, filename: "c1.jpg"))
-        return PhotoImportCommitPayload(
+        PhotoImportCommitPayload(
             id: id, deviceID: nil,
             items: [
                 PhotoImportCommitItem(
@@ -48,7 +43,7 @@ struct PendingPhotoCommitQueueTests {
                     routeID: "product-self", sourceEntity: .product, sourceID: "PRD-0001",
                     destination: .existing(candidateID: "PRD-0001"), reuseExisting: false,
                     replaceConfirmed: false,
-                    analysis: analysis)
+                    analysis: analysis("c1"))
             ], drafts: [])
     }
 
@@ -399,7 +394,10 @@ struct PendingPhotoCommitQueueTests {
         let resumed = try #require(seen.withLock { $0.last })
         #expect(resumed.0 == .commit)
         #expect(resumed.1.committedClientIDs.count == 100)
-        #expect(resumed.1.unconfirmedClientIDs == ["big-100"])
+        #expect(
+            resumed.1.payload.items.map(\.clientID).filter {
+                !resumed.1.committedClientIDs.contains($0)
+            } == ["big-100"])
         guard case .committed = relaunched.job(id)?.phase else {
             Issue.record("expected committed")
             return
@@ -428,8 +426,10 @@ struct PendingPhotoCommitQueueTests {
 
     /// Two taps that create the same Garden entry (same bed, same day) never create it twice:
     /// the later job waits, then attaches to the record the earlier job created.
-    @Test func aSecondJobForTheSameDraftAttachesToTheFirstJobsRecord() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func aSecondJobForTheSameDraftAttachesToTheFirstJobsRecord() async throws {
         let gate = Gate()
+        defer { gate.open() }
         let journals = Mutex<[String: PhotoImportCommitTransaction.Journal]>([:])
         let queue = PendingPhotoCommitQueue(store: temporaryStore(), sleep: { _ in }) { journal, _, _ in
             journals.withLock { $0[journal.payload.id] = journal }
@@ -443,7 +443,7 @@ struct PendingPhotoCommitQueueTests {
         let second = queue.enqueue(.group(createPayload(id: "second", count: 1)), title: "Second")
         await gate.arrivals()
         // The second job's (instant) window ends while the first is still committing.
-        for _ in 0..<200 where queue.job(second)?.phase != .waiting(onJobID: first) { await Task.yield() }
+        await observe(until: { queue.job(second)?.phase == .waiting(onJobID: first) })
         #expect(queue.job(second)?.phase == .waiting(onJobID: first))
         #expect(journals.withLock { $0["second"] } == nil)
 

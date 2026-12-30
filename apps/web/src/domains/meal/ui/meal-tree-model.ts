@@ -22,9 +22,12 @@ import type { NutritionTotals } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { sumBy } from "es-toolkit";
 
-import { resolveQuantityDisplay } from "~/lib/quantity-presentation";
+import {
+  formatDisplayQuantity,
+  resolveQuantityDisplay,
+} from "~/lib/quantity-presentation";
 
-import { formatAmount, haveText, shortText } from "./meal-format";
+import { recipeOrdinal, shortText } from "./meal-format";
 import {
   activeDecisionNodeOption,
   isAssumedTapWater,
@@ -102,7 +105,6 @@ export type MealTreeRow =
       contributionNeedUpperValue: number | null;
       contributionAmount: string;
       haveValue: number | null;
-      haveLabel: string;
       shortLabel: string;
       status: IngredientAvailabilityStatus;
       membership: "buy" | "usuallyOnHand" | "covered";
@@ -142,7 +144,10 @@ const formatContributionAmount = (
     ).primary;
   }
   if (contribution.amount != null) {
-    return formatAmount(contribution.amount.value, contribution.amount.unit);
+    return formatDisplayQuantity(
+      contribution.amount.value,
+      contribution.amount.unit,
+    );
   }
   return "—";
 };
@@ -150,19 +155,7 @@ const formatContributionAmount = (
 const decisionAmountLabel = (node: ShoppingListDecisionNode): string | null => {
   const active = activeDecisionNodeOption(node) ?? node.options[0];
   if (!active?.amount) return null;
-  return formatAmount(active.amount.value, active.amount.unit);
-};
-
-const recipeOrdinal = (
-  recipes: readonly { recipeId: string }[],
-  recipeId: string,
-  index: number,
-): number | null => {
-  const matches = recipes.filter((r) => r.recipeId === recipeId);
-  if (matches.length < 2) return null;
-  return (
-    recipes.slice(0, index).filter((r) => r.recipeId === recipeId).length + 1
-  );
+  return formatDisplayQuantity(active.amount.value, active.amount.unit);
 };
 
 function rollupBranch(branch: MealTreeRow): {
@@ -237,13 +230,18 @@ function populateRecipeSubRows({
   const rootSubRows: MealTreeRow[] = [];
   const rootBranches = new Map<string, SubRecipeBranch>();
 
-  // The aggregate via path identifies a decision only when the target occurs
-  // once at that path. Repeated targets keep their separate decision rows.
+  // Older responses only carry recipe IDs in via. That chain can identify a
+  // decision only when the target occurs once at that path.
   const subRecipeDecisionByKey = new Map<
     string,
     ShoppingListDecisionNode | null
   >();
+  const decisionsByLinePath = new Map(
+    decisionNodes.map((node) => [node.linePath, node]),
+  );
   const matchedDecisionLinePaths = new Set<string>();
+  const branchIdForLine = (linePath: string) =>
+    `sub:${mealRecipeId}:line:${linePath}`;
   for (const node of decisionNodes) {
     if (node.subRecipeId) {
       const parentKey = viaKeyOf(node.via);
@@ -257,23 +255,39 @@ function populateRecipeSubRows({
 
   const ensureViaBranch = (
     via: readonly { recipeId: RecipeShortcode; name: string }[],
+    linePath?: string,
   ): SubRecipeBranch | null => {
     let parentList = rootSubRows;
     let parentMap = rootBranches;
     let branch: SubRecipeBranch | null = null;
     const prefixIds: string[] = [];
+    const pathParts = linePath?.split("/");
 
-    for (const step of via) {
+    for (const [index, step] of via.entries()) {
       const parentKey = prefixIds.join("/");
       const decisionKey = `${parentKey}|${step.recipeId}`;
-      const matchedDecision =
-        subRecipeDecisionByKey.get(decisionKey) ?? undefined;
+      const occurrencePath =
+        pathParts && pathParts.length > via.length
+          ? pathParts.slice(0, index + 1).join("/")
+          : undefined;
+      const exactDecision = occurrencePath
+        ? decisionsByLinePath.get(occurrencePath)
+        : undefined;
+      const matchedDecision = occurrencePath
+        ? exactDecision?.subRecipeId === step.recipeId
+          ? exactDecision
+          : undefined
+        : (subRecipeDecisionByKey.get(decisionKey) ?? undefined);
       if (matchedDecision)
         matchedDecisionLinePaths.add(matchedDecision.linePath);
 
       prefixIds.push(step.recipeId);
-      const branchId = `sub:${mealRecipeId}:${prefixIds.join("/")}`;
-      let existing = parentMap.get(step.recipeId);
+      const branchPath = occurrencePath ?? matchedDecision?.linePath;
+      const key = branchPath ? `line:${branchPath}` : step.recipeId;
+      const branchId = branchPath
+        ? branchIdForLine(branchPath)
+        : `sub:${mealRecipeId}:${prefixIds.join("/")}`;
+      let existing = parentMap.get(key);
       if (!existing) {
         const subRow: Extract<MealTreeRow, { kind: "subrecipe" }> = {
           id: branchId,
@@ -295,7 +309,7 @@ function populateRecipeSubRows({
           subRows: [],
         };
         existing = { row: subRow, childrenBySubId: new Map() };
-        parentMap.set(step.recipeId, existing);
+        parentMap.set(key, existing);
         parentList.push(subRow);
       }
       branch = existing;
@@ -320,7 +334,6 @@ function populateRecipeSubRows({
       isChecked: item.membership === "buy" && checked.has(shoppingKey),
     };
     const isTapWater = isAssumedTapWater(syntheticRow);
-    const haveLabel = haveText(syntheticRow);
     const shortLabel = isTapWater ? "Tap water" : shortText(syntheticRow);
 
     // Co-product contributions overlap (zest and juice of the same limes), so
@@ -361,7 +374,6 @@ function populateRecipeSubRows({
         contributionNeedUpperValue: contribution.needUpperValue ?? null,
         contributionAmount: formatContributionAmount(item, contribution),
         haveValue: item.haveValue,
-        haveLabel,
         shortLabel,
         status: item.status,
         membership: isTapWater ? "usuallyOnHand" : item.membership,
@@ -378,7 +390,7 @@ function populateRecipeSubRows({
       if (contribution.via.length === 0) {
         rootSubRows.push(leaf);
       } else {
-        const parent = ensureViaBranch(contribution.via);
+        const parent = ensureViaBranch(contribution.via, contribution.linePath);
         parent?.row.subRows.push(leaf);
       }
     }
@@ -390,7 +402,11 @@ function populateRecipeSubRows({
     const parent = gap.via.length > 0 ? ensureViaBranch(gap.via) : null;
     const targetList = parent ? parent.row.subRows : rootSubRows;
     const parentMap = parent ? parent.childrenBySubId : rootBranches;
-    if (!parentMap.has(gap.recipeId)) {
+    const gapDecision = subRecipeDecisionByKey.get(
+      `${viaKeyOf(gap.via)}|${gap.recipeId}`,
+    );
+    const gapKey = gapDecision ? `line:${gapDecision.linePath}` : gap.recipeId;
+    if (!parentMap.has(gapKey)) {
       const subRow: Extract<MealTreeRow, { kind: "subrecipe" }> = {
         id: `unexpanded:${mealRecipeId}:${viaKeyOf(gap.via)}/${gap.recipeId}`,
         kind: "subrecipe",
@@ -402,7 +418,7 @@ function populateRecipeSubRows({
         isExcluded: false,
         unexpandedReason: gap.reason,
         amountLabel: gap.amount
-          ? formatAmount(gap.amount.value, gap.amount.unit)
+          ? formatDisplayQuantity(gap.amount.value, gap.amount.unit)
           : null,
         ingredientCount: 0,
         buyCount: 0,
@@ -410,7 +426,7 @@ function populateRecipeSubRows({
         checkoutCost: null,
         subRows: [],
       };
-      parentMap.set(gap.recipeId, { row: subRow, childrenBySubId: new Map() });
+      parentMap.set(gapKey, { row: subRow, childrenBySubId: new Map() });
       targetList.push(subRow);
     }
   }
@@ -418,14 +434,16 @@ function populateRecipeSubRows({
   // 3. Place any decision nodes that were pruned (marked "Already made",
   //    excluded, or switched to a store-bought ingredient option) or pure
   //    choice/optional lines so users can always inspect and toggle them inline.
-  for (const node of decisionNodes) {
+  const decisionParents = decisionNodes.map((node) =>
+    ensureViaBranch(node.via, node.linePath),
+  );
+  for (const [index, node] of decisionNodes.entries()) {
     if (matchedDecisionLinePaths.has(node.linePath)) continue;
-    const parent = node.via.length > 0 ? ensureViaBranch(node.via) : null;
-    const targetList = parent ? parent.row.subRows : rootSubRows;
+    const targetList = decisionParents[index]?.row.subRows ?? rootSubRows;
 
     if (node.subRecipeId && node.options.length <= 1) {
       targetList.unshift({
-        id: `decision-sub:${mealRecipeId}:${node.linePath}`,
+        id: branchIdForLine(node.linePath),
         kind: "subrecipe",
         mealRecipeId,
         recipeId: node.subRecipeId,

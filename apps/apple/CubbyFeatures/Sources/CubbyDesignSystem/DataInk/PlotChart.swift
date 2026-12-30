@@ -38,31 +38,29 @@ nonisolated package struct PlotReading: Hashable, Sendable {
 /// A multi-series `plot.query` chart in the shared reading grammar: the whole plot reads by bucket
 /// key through `markReading` (pointer, drag with haptics, tap to lock, keys, VoiceOver), and the
 /// header above it always says which bucket and how much. Mark taps are never the only way to the
-/// records: `accessory` gets the locked reading for a drill link, and `PlotLegend` lists each lane.
-package struct PlotChart<Accessory: View>: View {
+/// records: `PlotLegend` lists each lane.
+package struct PlotChart: View {
     private let frame: PlotFrame
     private let mode: PlotChartMode
     private let title: String
     private let height: CGFloat
     @Binding private var selection: MarkSelection
-    private let accessory: (PlotReading) -> Accessory
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     package init(
         frame: PlotFrame, mode: PlotChartMode, title: String, selection: Binding<MarkSelection>,
-        height: CGFloat = 160, @ViewBuilder accessory: @escaping (PlotReading) -> Accessory
+        height: CGFloat = 160
     ) {
         self.frame = frame
         self.mode = mode
         self.title = title
         _selection = selection
         self.height = height
-        self.accessory = accessory
     }
 
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            PlotReadoutHeader(frame: frame, mode: mode, reading: reading, accessory: accessory)
+            PlotReadoutHeader(frame: frame, reading: reading)
             if mode == .donut { donut } else { timeChart }
         }
     }
@@ -112,9 +110,7 @@ package struct PlotChart<Accessory: View>: View {
             AxisMarks(values: keys) { value in
                 if let key = value.as(String.self), labels.contains(key), let bucket = frame.bucket(key) {
                     AxisValueLabel {
-                        Text(bucket.label)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        AxisText(bucket.label)
                     }
                 }
             }
@@ -129,12 +125,10 @@ package struct PlotChart<Accessory: View>: View {
                 if let number = value.as(Double.self) {
                     AxisValueLabel {
                         // A mirrored lane still reads in positive magnitudes below zero.
-                        Text(
+                        AxisText(
                             PlotAxis.tick(
                                 mirrored ? abs(number) : number, unit: frame.lanes.first?.unit ?? .count)
                         )
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                 }
             }
@@ -184,14 +178,17 @@ package struct PlotChart<Accessory: View>: View {
 
     private var areas: some ChartContent {
         ForEach(frame.parts) { lane in
-            ForEach(lane.points) { point in
-                if let value = point.value {
-                    AreaMark(
-                        x: .value("Period", point.id), y: .value("Value", lane.plotted(value)),
-                        stacking: frame.parts.count > 1 ? .standard : .unstacked
-                    )
-                    .foregroundStyle(by: .value("Series", lane.id))
-                    .opacity(0.3 * lane.style.markOpacity)
+            ForEach(PeriodSeries.runs(lane.points).stableKeyed { $0.first?.id ?? "" }) { run in
+                ForEach(run.value) { point in
+                    if let value = point.value {
+                        AreaMark(
+                            x: .value("Period", point.id), y: .value("Value", lane.plotted(value)),
+                            series: .value("Run", "\(lane.id)/\(run.value.first?.id ?? "")"),
+                            stacking: frame.parts.count > 1 ? .standard : .unstacked
+                        )
+                        .foregroundStyle(by: .value("Series", lane.id))
+                        .opacity(0.3 * lane.style.markOpacity)
+                    }
                 }
             }
             if frame.parts.count == 1 { lineMarks(lane) }
@@ -285,7 +282,7 @@ package struct PlotChart<Accessory: View>: View {
         return Chart(slices) { lane in
             SectorMark(
                 angle: .value("Total", lane.figure ?? 0),
-                innerRadius: .ratio(0.62),
+                innerRadius: .ratio(PlotAxis.donutInnerRadius),
                 outerRadius: .ratio(selection.active == lane.id ? 1 : 0.94),
                 angularInset: 1
             )
@@ -310,24 +307,11 @@ package struct PlotChart<Accessory: View>: View {
     }
 }
 
-extension PlotChart where Accessory == EmptyView {
-    package init(
-        frame: PlotFrame, mode: PlotChartMode, title: String, selection: Binding<MarkSelection>,
-        height: CGFloat = 160
-    ) {
-        self.init(frame: frame, mode: mode, title: title, selection: selection, height: height) { _ in
-            EmptyView()
-        }
-    }
-}
-
 /// The fixed-height line over a `PlotChart`: the window at rest; the read bucket's label, total
-/// and leading lanes while reading; and the caller's drill once a reading is locked.
-private struct PlotReadoutHeader<Accessory: View>: View {
+/// and leading lanes while reading; and the lock glyph once a reading is locked.
+private struct PlotReadoutHeader: View {
     let frame: PlotFrame
-    let mode: PlotChartMode
     let reading: PlotReading
-    let accessory: (PlotReading) -> Accessory
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
@@ -339,7 +323,6 @@ private struct PlotReadoutHeader<Accessory: View>: View {
                 Image(.lock).imageScale(.small).foregroundStyle(CubbyTokens.graphiteSecondary)
                     .help("Locked. Press Escape or click again to release.")
                     .accessibilityHidden(true)
-                accessory(reading)
             }
         }
         .font(.caption.monospacedDigit())
@@ -363,8 +346,6 @@ private struct PlotReadoutHeader<Accessory: View>: View {
                         Text(lane.points.first { $0.id == bucket.key }?.valueText ?? "—")
                             .foregroundStyle(CubbyTokens.foreground)
                     }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(lane.label)
                 }
                 if let delta = frame.compareDelta(at: bucket.key) {
                     Text("\(delta) vs prior").foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -401,12 +382,13 @@ package struct PlotLegend<Trailing: View>: View {
     package var body: some View {
         let bucket = mode.readsBuckets ? frame.bucket(selection.active) : nil
         let lanes = PlotAdapter.ranked(frame.lanes)
+        let parts = frame.summedParts.filter { ($0.figure ?? 0) > 0 }
         VStack(spacing: 0) {
             ForEach(Array(lanes.enumerated()), id: \.element.id) { index, lane in
                 if index > 0 {
                     Rectangle().fill(CubbyTokens.hairline).frame(height: CubbyTokens.hairlineWidth)
                 }
-                row(lane, bucket: bucket, parts: frame.summedParts)
+                row(lane, bucket: bucket, parts: parts)
             }
         }
     }
@@ -415,6 +397,7 @@ package struct PlotLegend<Trailing: View>: View {
         let value =
             bucket.map { bucket in lane.points.first { $0.id == bucket.key }?.valueText ?? "—" }
             ?? lane.figureText
+        let isSlice = mode == .donut && parts.contains { $0.id == lane.id }
         return HStack(spacing: CubbyTokens.Space.sm) {
             PlotSwatch(style: lane.style)
             VStack(alignment: .leading, spacing: 0) {
@@ -428,7 +411,7 @@ package struct PlotLegend<Trailing: View>: View {
                 }
             }
             Spacer(minLength: CubbyTokens.Space.sm)
-            if mode == .donut, lane.role != .rollup, !lane.belowZero {
+            if isSlice {
                 Text(PlotAdapter.share(lane, of: parts)).foregroundStyle(CubbyTokens.graphiteSecondary)
             }
             Text(value).foregroundStyle(CubbyTokens.foreground)
@@ -436,10 +419,10 @@ package struct PlotLegend<Trailing: View>: View {
         }
         .font(.callout.monospacedDigit())
         .frame(minHeight: CubbyTokens.hitTarget)
-        .background(mode == .donut && selection.active == lane.id ? CubbyTokens.well : .clear)
+        .background(isSlice && selection.active == lane.id ? CubbyTokens.well : .clear)
         .contentShape(Rectangle())
         .onHover { hovering in
-            guard mode == .donut, !selection.isLocked else { return }
+            guard isSlice, !selection.isLocked else { return }
             selection.preview(hovering ? lane.id : nil)
         }
     }
@@ -447,6 +430,8 @@ package struct PlotLegend<Trailing: View>: View {
 
 /// Axis labels and hit testing shared by the plot views.
 package enum PlotAxis {
+    fileprivate nonisolated static let donutInnerRadius: CGFloat = 0.62
+
     /// About `count` evenly spaced keys to label, always including the newest.
     package nonisolated static func labelKeys(_ keys: [String], count: Int) -> [String] {
         guard keys.count > count, count > 1 else { return keys }
@@ -482,7 +467,7 @@ package enum PlotAxis {
         let dx = point.x - size.width / 2
         let dy = point.y - size.height / 2
         let distance = (dx * dx + dy * dy).squareRoot()
-        guard radius > 0, distance <= radius, distance >= radius * 0.5 else { return nil }
+        guard radius > 0, distance <= radius, distance >= radius * donutInnerRadius else { return nil }
         var angle = atan2(dx, -dy)
         if angle < 0 { angle += 2 * .pi }
         let frames = MarkGeometry.frames(weights: weights, width: 2 * .pi, gap: 0)

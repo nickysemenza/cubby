@@ -45,9 +45,9 @@ type Projection = {
 
 const jsonText = z
   .string()
-  .transform((text, ctx) => {
+  .transform((text, ctx): unknown => {
     try {
-      return z.json().parse(JSON.parse(text));
+      return JSON.parse(text);
     } catch {
       ctx.addIssue({ code: "custom", message: "not JSON" });
       return z.NEVER;
@@ -67,10 +67,9 @@ const SHORTCODE_TOKEN = new RegExp(
 function recordLabel(obj: Record<string, unknown>): string | undefined {
   for (const key of ["title", "name", "displayName", "label"]) {
     const value = obj[key];
-    if (typeof value === "string" && value.trim()) {
-      const trimmed = value.trim();
+    const trimmed = typeof value === "string" ? value.trim() : "";
+    if (trimmed)
       return trimmed.length > 64 ? `${trimmed.slice(0, 63)}…` : trimmed;
-    }
   }
   return undefined;
 }
@@ -231,37 +230,18 @@ function assistantMessage(
   message: AssistantMessage,
   results: ReadonlyMap<string, ToolResultMessage>,
   contextCalls: ReadonlyMap<string, ContextBreakdown>,
-  turnStartedAt: number | undefined,
   isPartial: boolean,
 ): AgentConversationMessage {
-  const reasoningStart =
-    turnStartedAt !== undefined && turnStartedAt <= message.timestamp
-      ? turnStartedAt
-      : message.timestamp;
-  const reasoningDurationMs =
-    !isPartial &&
-    turnStartedAt !== undefined &&
-    message.timestamp > turnStartedAt &&
-    message.timestamp - turnStartedAt <= 600_000
-      ? message.timestamp - turnStartedAt
-      : undefined;
-  let assignedReasoningDuration = false;
-
   // Pi timestamps the assistant at request start, before it generates tool arguments.
   const responseEnd =
     message.timestamp + (isPartial ? 0 : (elapsed(message.durationMs) ?? 0));
   const parts = message.content.map((block): AgentConversationPart => {
     if (block.type === "text") return { type: "text", text: block.text };
     if (block.type === "thinking") {
-      const durationMs = !assignedReasoningDuration
-        ? reasoningDurationMs
-        : undefined;
-      assignedReasoningDuration = true;
       return {
         type: "reasoning",
         text: block.redacted ? "" : block.thinking,
-        startedAt: timeOf(reasoningStart),
-        ...(durationMs !== undefined ? { durationMs } : {}),
+        startedAt: timeOf(message.timestamp),
       };
     }
     const result = results.get(block.id);
@@ -360,27 +340,50 @@ function attachSettlementToolCalls(
   messages: readonly AgentConversationMessage[],
   settlements: readonly AgentConversationSettlement[],
 ): AgentConversationSettlement[] {
-  if (settlements.length === 0) return [];
-  const needsLookup = settlements.some((s) => !s.toolCallId);
-  if (!needsLookup) return [...settlements];
-  const tools = messages.flatMap((message) =>
-    message.parts.flatMap((part) =>
-      part.type === "tool"
-        ? [
-            {
-              id: part.toolCallId,
-              text: `${JSON.stringify(part.input)}${JSON.stringify(part.output ?? null)}`,
-            },
-          ]
-        : [],
-    ),
+  if (!settlements.some((settlement) => !settlement.toolCallId))
+    return [...settlements];
+
+  const unresolved = new Set(
+    settlements
+      .filter((settlement) => !settlement.toolCallId)
+      .map(({ operationId }) => operationId),
   );
+  const toolByOperation = new Map<string, string | null>();
+  for (const { parts } of messages) {
+    for (const part of parts) {
+      if (part.type !== "tool") continue;
+      const pending: unknown[] = [part.input, part.output];
+      while (pending.length) {
+        const value = pending.pop();
+        if (!value || typeof value !== "object") continue;
+        if (Array.isArray(value)) {
+          for (const item of value) pending.push(item);
+          continue;
+        }
+        for (const [key, field] of Object.entries(value)) {
+          if (
+            key === "operationId" &&
+            typeof field === "string" &&
+            unresolved.has(field)
+          ) {
+            const previous = toolByOperation.get(field);
+            toolByOperation.set(
+              field,
+              previous === undefined || previous === part.toolCallId
+                ? part.toolCallId
+                : null,
+            );
+          } else {
+            pending.push(field);
+          }
+        }
+      }
+    }
+  }
   return settlements.map((settlement) => {
     if (settlement.toolCallId) return settlement;
-    const matched = tools
-      .filter(({ text }) => text.includes(settlement.operationId))
-      .at(-1);
-    return matched ? { ...settlement, toolCallId: matched.id } : settlement;
+    const toolCallId = toolByOperation.get(settlement.operationId);
+    return toolCallId ? { ...settlement, toolCallId } : settlement;
   });
 }
 
@@ -406,22 +409,12 @@ export function projectConversation({
       results.set(message.toolCallId, message);
   }
   const messages: AgentConversationMessage[] = [];
-  let lastTriggerAt: number | undefined;
   for (const entry of entries) {
     const [message] = entry.model ?? [];
     if (!message) continue;
-    if (ToolResultEntry.is(entry) && message.role === "toolResult") {
-      lastTriggerAt =
-        lastTriggerAt === undefined
-          ? message.timestamp
-          : Math.max(lastTriggerAt, message.timestamp);
-      continue;
-    }
     if (UserEntry.is(entry) && message.role === "user") {
-      lastTriggerAt = message.timestamp;
       messages.push(userMessage(entry, message));
     } else if (CompactionEntry.is(entry) && message.role === "user") {
-      lastTriggerAt = message.timestamp;
       messages.push({
         id: String(entry.id),
         role: "signal",
@@ -434,11 +427,10 @@ export function projectConversation({
     } else if (
       ResetEntry.is(entry) &&
       message.role === "user" &&
-      typeof message.content === "string" &&
-      handoffWork(message.content) !== undefined
+      typeof message.content === "string"
     ) {
-      lastTriggerAt = message.timestamp;
       const work = handoffWork(message.content);
+      if (work === undefined) continue;
       const record =
         work && typeof work === "object" && !Array.isArray(work)
           ? (work as Record<string, unknown>)
@@ -478,23 +470,14 @@ export function projectConversation({
           message,
           results,
           contextCalls,
-          lastTriggerAt,
           false,
         ),
       );
-      lastTriggerAt = message.timestamp;
     }
   }
   if (partial)
     messages.push(
-      assistantMessage(
-        "live",
-        partial,
-        results,
-        contextCalls,
-        lastTriggerAt,
-        true,
-      ),
+      assistantMessage("live", partial, results, contextCalls, true),
     );
   const waiting = present && running && retry && retry.at > retry.from;
   return {

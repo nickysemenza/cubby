@@ -1,7 +1,14 @@
 import type { EntityReportOut } from "@cubby/schemas/entity-report";
 import { shortcode } from "@cubby/schemas/identifiers";
 import { render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { createEditorBrowserTestHarness as createBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
@@ -36,9 +43,7 @@ const liveEnvelope = <T,>(value: T) => ({
   },
 });
 
-function makeRecord(
-  overrides: Partial<DetailRecordOf<"shipment">> = {},
-): DetailRecordOf<"shipment"> {
+function makeRecord(): DetailRecordOf<"shipment"> {
   return {
     id: SHIPMENT_ID,
     displayName: "Synthetic Parcel",
@@ -65,11 +70,14 @@ function makeRecord(
       shipmentStatus: liveEnvelope("in_transit"),
       activityDate: liveEnvelope("2026-12-20"),
     },
-    ...overrides,
-  } as DetailRecordOf<"shipment">;
+  } as unknown as DetailRecordOf<"shipment">;
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: new Date("2026-12-20T19:36:00-08:00"),
+  });
   harness = createBrowserTestHarness();
   reportPayload = {
     blocks: [
@@ -203,6 +211,7 @@ beforeEach(() => {
 afterEach(() => {
   restoreDispatch();
   harness.dispose();
+  vi.useRealTimers();
 });
 
 describe("ShipmentTrackingSlot", () => {
@@ -244,5 +253,21 @@ describe("ShipmentTrackingSlot", () => {
       screen.getByRole("button", { name: "Retained observations (4)" }),
     ).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("Outbound")).not.toBeInTheDocument();
+  });
+
+  it("includes the year when the estimated delivery date is outside the current household year", async () => {
+    vi.setSystemTime(new Date("2027-01-15T12:00:00-08:00"));
+    render(
+      <Unfolded>
+        <ShipmentTrackingSlot record={makeRecord()} place={sectionPlace()} />
+      </Unfolded>,
+      {
+        wrapper: harness.wrapper,
+      },
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Est\. Dec 24, 2026/)).toBeInTheDocument();
+    });
   });
 });

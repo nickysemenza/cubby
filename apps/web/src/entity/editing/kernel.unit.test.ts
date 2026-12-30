@@ -268,7 +268,7 @@ describe("ordinary identifier submission", () => {
 });
 
 describe("entity editing kernel", () => {
-  it("applies field, intent, then create-seed defaults", async () => {
+  it("applies create-seed precedence over field and intent defaults", async () => {
     const request = {
       entity: "task" as const,
       operation: "create" as const,

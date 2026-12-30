@@ -1,3 +1,4 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -12,17 +13,22 @@ import {
   type BankDedupInput,
   type BankDedupPeer,
 } from "~/domains/financial-transaction/server/policy/bank-identity";
+import {
+  assumedFallbackKind,
+  closestFungibleCandidate,
+  decideBankCreateKind,
+  settleFungibleDuplicate,
+  type FungibleDuplicateRow,
+} from "~/domains/financial-transaction/server/policy/bank-reconciliation";
+import { independentBankEvents } from "~/domains/transaction-import/server/repo/statement-evidence";
 import type { Database } from "~/server/db/database";
 
 import {
   assumedBookingSignal,
-  assumedFallbackKind,
   assumedSignalDescriptor,
   bankPurchaseReconcileNeeded,
   buildBankReconcilePageCache,
-  closestFungibleCandidate,
   collectBankReconcileAiPrompts,
-  decideBankCreateKind,
   dismissOpenNeedsYou,
   merchantHistoryKind,
   p2pRowHasCounterpartyAndMemo,
@@ -30,11 +36,9 @@ import {
   pageCacheCandidates,
   pageCacheNearby,
   settleAmbiguousDuplicate,
-  settleFungibleDuplicate,
   syncPageCacheAttached,
   syncPageCacheCreated,
   syncPageCacheRecord,
-  type FungibleDuplicateRow,
 } from "./reconcile-bank-transaction";
 
 const ACCOUNT_A: BankAccountCandidate = {
@@ -88,7 +92,6 @@ const ACCOUNT_B: BankAccountCandidate = {
 describe("evaluateBankRecordCurrentGuard", () => {
   const baseRecord = {
     id: "00000000-0000-4000-8000-000000000201",
-    eventId: "00000000-0000-4000-8000-000000000201",
     deletedAt: null,
     disposition: "open",
     withdrawnAt: null,
@@ -96,7 +99,6 @@ describe("evaluateBankRecordCurrentGuard", () => {
     supersededByEventId: null,
   };
   const baseOwner = {
-    id: "00000000-0000-4000-8000-000000000201",
     currentObservationId: "00000000-0000-4000-8000-000000000201",
     disposition: "open",
     withdrawnAt: null,
@@ -109,7 +111,6 @@ describe("evaluateBankRecordCurrentGuard", () => {
       evaluateBankRecordCurrentGuard({
         record: baseRecord,
         owner: baseOwner,
-        effectiveCurrentObservationId: baseRecord.id,
         effectiveDisposition: "open",
       }),
     ).toEqual({ current: true });
@@ -121,7 +122,6 @@ describe("evaluateBankRecordCurrentGuard", () => {
       evaluateBankRecordCurrentGuard({
         record: { ...baseRecord, id: revisedId },
         owner: { ...baseOwner, currentObservationId: revisedId },
-        effectiveCurrentObservationId: revisedId,
         effectiveDisposition: "open",
       }),
     ).toEqual({ current: true });
@@ -132,7 +132,6 @@ describe("evaluateBankRecordCurrentGuard", () => {
       evaluateBankRecordCurrentGuard({
         record: null,
         owner: baseOwner,
-        effectiveCurrentObservationId: baseRecord.id,
         effectiveDisposition: "open",
       }),
     ).toEqual({ current: false, reason: "missing_record" });
@@ -141,7 +140,6 @@ describe("evaluateBankRecordCurrentGuard", () => {
       evaluateBankRecordCurrentGuard({
         record: { ...baseRecord, deletedAt: new Date("2026-01-01T00:00:00Z") },
         owner: baseOwner,
-        effectiveCurrentObservationId: baseRecord.id,
         effectiveDisposition: "open",
       }),
     ).toEqual({ current: false, reason: "deleted" });
@@ -150,7 +148,6 @@ describe("evaluateBankRecordCurrentGuard", () => {
       evaluateBankRecordCurrentGuard({
         record: baseRecord,
         owner: { ...baseOwner, withdrawnAt: new Date("2026-01-02T00:00:00Z") },
-        effectiveCurrentObservationId: baseRecord.id,
         effectiveDisposition: "open",
       }),
     ).toEqual({ current: false, reason: "withdrawn" });
@@ -159,7 +156,6 @@ describe("evaluateBankRecordCurrentGuard", () => {
       evaluateBankRecordCurrentGuard({
         record: baseRecord,
         owner: { ...baseOwner, retiredAt: new Date("2026-01-02T00:00:00Z") },
-        effectiveCurrentObservationId: baseRecord.id,
         effectiveDisposition: "open",
       }),
     ).toEqual({ current: false, reason: "retired" });
@@ -171,7 +167,6 @@ describe("evaluateBankRecordCurrentGuard", () => {
           ...baseOwner,
           supersededByEventId: "00000000-0000-4000-8000-000000000299",
         },
-        effectiveCurrentObservationId: baseRecord.id,
         effectiveDisposition: "open",
       }),
     ).toEqual({ current: false, reason: "superseded" });
@@ -180,7 +175,6 @@ describe("evaluateBankRecordCurrentGuard", () => {
       evaluateBankRecordCurrentGuard({
         record: baseRecord,
         owner: baseOwner,
-        effectiveCurrentObservationId: baseRecord.id,
         effectiveDisposition: "ignored",
       }),
     ).toEqual({ current: false, reason: "not_open" });
@@ -191,7 +185,6 @@ describe("evaluateBankRecordCurrentGuard", () => {
       evaluateBankRecordCurrentGuard({
         record: baseRecord,
         owner: { ...baseOwner, currentObservationId: null },
-        effectiveCurrentObservationId: null,
         effectiveDisposition: "open",
       }),
     ).toEqual({ current: false, reason: "not_current_observation" });
@@ -203,7 +196,6 @@ describe("evaluateBankRecordCurrentGuard", () => {
           ...baseOwner,
           currentObservationId: "00000000-0000-4000-8000-000000000202",
         },
-        effectiveCurrentObservationId: "00000000-0000-4000-8000-000000000202",
         effectiveDisposition: "open",
       }),
     ).toEqual({ current: false, reason: "not_current_observation" });
@@ -395,7 +387,6 @@ describe("evaluateBankDedup", () => {
       batchId: "00000000-0000-4000-8000-000000000502",
       transactionId: tx1.id,
       onSameAccount: true,
-      deferredToProviderId: null,
     };
     const input = baseInput();
     input.peers = [monarchPeer];
@@ -447,7 +438,6 @@ describe("evaluateBankDedup", () => {
         batchId: "00000000-0000-4000-8000-000000000503",
         transactionId: tx1.id,
         onSameAccount: true,
-        deferredToProviderId: null,
       },
     ];
 
@@ -508,7 +498,6 @@ describe("evaluateBankDedup", () => {
       batchId: BATCH_API,
       transactionId: null,
       onSameAccount: true,
-      deferredToProviderId: null,
       ...overrides,
     });
 
@@ -818,7 +807,6 @@ describe("validateTwinTransactionMerge (#2655)", () => {
 
 describe("decideBankCreateKind (#4870)", () => {
   const base: Parameters<typeof decideBankCreateKind>[0] = {
-    explicitKind: null,
     amountMinor: 185_000n,
     sourceCategory: null,
     rawDescription: "SYNTHETIC LENDER AUTOPAY",
@@ -829,25 +817,18 @@ describe("decideBankCreateKind (#4870)", () => {
     transfer: null,
   };
 
-  it.each([
-    ["PAYMENT", "Loan Repayment"],
-    ["PAYMENT", null],
-  ])(
-    "books a loan statement's %s entry (%s) as an account transfer",
-    (rawDescription, sourceCategory) => {
-      expect(
-        decideBankCreateKind({
-          ...base,
-          accountKind: "loan",
-          movementClass: "loan_payment",
-          amountMinor: -185_000n,
-          rawDescription,
-          sourceCategory,
-          merchant: null,
-        }),
-      ).toEqual({ kind: "create", transactionKind: "account_transfer" });
-    },
-  );
+  it("books a recognized loan payment without a category", () => {
+    expect(
+      decideBankCreateKind({
+        ...base,
+        accountKind: "loan",
+        movementClass: "loan_payment",
+        amountMinor: -185_000n,
+        rawDescription: "PAYMENT",
+        merchant: null,
+      }),
+    ).toEqual({ kind: "create", transactionKind: "account_transfer" });
+  });
 
   it("books a checking mortgage autopay as an account transfer, not spending", () => {
     expect(
@@ -904,11 +885,8 @@ describe("decideBankCreateKind (#4870)", () => {
     ).toEqual({ kind: "hold", reason: "unclassified_statement_kind" });
   });
 
-  it("books a sign-only row when a member chose its kind or allowed it", () => {
+  it("books a sign-only row when the caller hints or allows its kind", () => {
     const ambiguous = { ...base, sourceCategory: "Cash & ATM" };
-    expect(
-      decideBankCreateKind({ ...ambiguous, explicitKind: "account_transfer" }),
-    ).toEqual({ kind: "create", transactionKind: "account_transfer" });
     expect(
       decideBankCreateKind({
         ...ambiguous,
@@ -1006,7 +984,6 @@ describe("evaluateBankDedup deterministic upgrades", () => {
     batchId: "00000000-0000-4000-8000-000000000502",
     transactionId,
     onSameAccount: true,
-    deferredToProviderId: null,
   });
   const tapInput = (
     candidates: BankDedupCandidate[],
@@ -1159,41 +1136,59 @@ describe("evaluateBankDedup deterministic upgrades", () => {
     });
   });
 
-  it("keeps two identical same-day rows in the same physical file as separate charges", () => {
-    const sameFile = "00000000-0000-4000-8000-00000000a001";
-    const sameBatch = "00000000-0000-4000-8000-00000000a101";
-    const tx1: BankDedupCandidate = {
-      ...tap("01"),
-      owners: [
-        {
-          source: "copilot",
-          identityKind: "positioned",
-          batchId: sameBatch,
-          physicalImportId: sameFile,
-        },
-      ],
-    };
-    const input = tapInput(
-      [tx1],
-      [
-        {
-          ...peer("11", "copilot", tx1.id),
-          identityKind: "positioned",
-          batchId: sameBatch,
-          physicalImportId: sameFile,
-        },
-      ],
-    );
-    input.owner = { ...input.owner, identityKind: "positioned" };
-    input.observation = {
-      ...input.observation,
-      batchId: sameBatch,
-      physicalImportId: sameFile,
-    };
+  it("excludes targets already proven to be independent charges", () => {
+    const tx1 = tap("01");
+    const input = tapInput([tx1], []);
     input.sameSourceTargetIds = new Set([tx1.id]);
     input.independentTargetIds = new Set([tx1.id]);
 
     expect(evaluateBankDedup(input)).toEqual({ kind: "create_new" });
+  });
+
+  it("recognizes different positions in the same physical file across import batches", () => {
+    const physicalImportId = parseEntityId(
+      "transactionImport",
+      "00000000-0000-4000-8000-00000000a001",
+    );
+    const occurrence = (
+      id: string,
+      batchId: string,
+      physicalPosition: number,
+    ) => ({
+      event: {
+        id: parseEntityId("sourceTransactionRecord", id),
+        source: "copilot",
+        identityKind: "positioned" as const,
+        identityScope: null,
+        providerIdentity: null,
+        physicalImportId,
+        physicalPosition,
+      },
+      head: {
+        batchId: parseEntityId("transactionImport", batchId),
+        accountDescriptor: "Synthetic account",
+        providerStatus: "posted" as const,
+        deletedAt: null,
+      },
+    });
+    const first = occurrence(
+      "00000000-0000-4000-8000-00000000a002",
+      "00000000-0000-4000-8000-00000000a003",
+      1,
+    );
+    const second = occurrence(
+      "00000000-0000-4000-8000-00000000a004",
+      "00000000-0000-4000-8000-00000000a005",
+      2,
+    );
+
+    expect(independentBankEvents(first, second)).toBe(true);
+    expect(
+      independentBankEvents(first, {
+        ...second,
+        event: { ...second.event, physicalPosition: 1 },
+      }),
+    ).toBe(false);
   });
 
   it("links a positioned re-import to an older legacy row from the same file", () => {
@@ -1648,7 +1643,6 @@ describe("Tier 1 fungible duplicates", () => {
       batchId: SNAPSHOT,
       transactionId: null,
       onSameAccount: true,
-      deferredToProviderId: null,
     };
     expect(
       settleFungibleDuplicate({
@@ -1820,7 +1814,6 @@ describe("book-always ambiguous duplicates", () => {
   it("attaches only to a cross-source fungible twin in fallback", async () => {
     const own = twin("02", "copilot", SNAPSHOT);
     const other = twin("03", "monarch", "00000000-0000-4000-8000-000000000e08");
-    expect((await settle([own], null)).settled).toEqual({ create: "inferred" });
     const { attached } = await settle([own, other], null);
     expect(attached).toEqual([other.id]);
   });

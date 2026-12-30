@@ -82,18 +82,14 @@ const collectRefs = (node: unknown, seen: Set<string>): void => {
 };
 
 const pruneDefs = (schema: JsonObject): JsonObject => {
-  const defsKey = isRecord(schema.$defs)
-    ? "$defs"
-    : isRecord(schema.definitions)
-      ? "definitions"
-      : null;
-  const allDefs =
-    defsKey === "$defs" && isRecord(schema.$defs)
-      ? schema.$defs
-      : defsKey === "definitions" && isRecord(schema.definitions)
-        ? schema.definitions
+  const defsEntry: readonly ["$defs" | "definitions", JsonObject] | null =
+    isRecord(schema.$defs)
+      ? ["$defs", schema.$defs]
+      : isRecord(schema.definitions)
+        ? ["definitions", schema.definitions]
         : null;
-  if (!defsKey || !allDefs) return schema;
+  if (!defsEntry) return schema;
+  const [defsKey, allDefs] = defsEntry;
   const reachable = new Set<string>();
   const queue: string[] = [];
   const rootRefs = new Set<string>();
@@ -167,78 +163,89 @@ function narrowSchemaToEntity(
     return { ...base, [key]: matched };
   };
 
-  const narrowNode = (node: JsonObject): JsonObject => {
-    const fromAny = narrowCombinator(node, "anyOf");
-    if (fromAny) return fromAny;
-    const fromOne = narrowCombinator(node, "oneOf");
-    if (fromOne) return fromOne;
+  const narrowNode = (
+    node: JsonObject,
+    active: Set<JsonObject> = new Set(),
+  ): JsonObject => {
+    if (active.has(node)) return node;
+    active.add(node);
+    try {
+      const fromAny = narrowCombinator(node, "anyOf");
+      if (fromAny) return fromAny;
+      const fromOne = narrowCombinator(node, "oneOf");
+      if (fromOne) return fromOne;
 
-    if (Array.isArray(node.allOf)) {
-      let changed = false;
-      const nextAllOf = node.allOf.map((member: unknown) => {
-        if (!isRecord(member)) return member;
-        const narrowed = narrowNode(member);
-        if (narrowed !== member) changed = true;
-        return narrowed;
-      });
-      if (changed) return { ...node, allOf: nextAllOf };
-    }
-
-    const props = isRecord(node.properties) ? node.properties : null;
-    const entityProp = props && isRecord(props.entity) ? props.entity : null;
-    if (
-      entityProp &&
-      Array.isArray(entityProp.enum) &&
-      entityProp.enum.every((v: unknown): v is string => typeof v === "string")
-    ) {
-      if (!entityProp.enum.includes(entity)) {
-        throw new Error(
-          `Action ${JSON.stringify(actionName)} does not support entity ${JSON.stringify(entity)}. Supported entities: ${entityProp.enum.join(", ")}.`,
-        );
-      }
-      const narrowedEntity: JsonObject = { ...entityProp, const: entity };
-      delete narrowedEntity.enum;
-      return {
-        ...node,
-        properties: { ...props, entity: narrowedEntity },
-      };
-    }
-
-    // Batch input envelopes (`{ items: [...] }`) wrap an entity-scoped item schema.
-    const itemsProp = props ? resolveDef(props.items, defs) : null;
-    if (itemsProp && isRecord(itemsProp.items)) {
-      const itemNode = resolveDef(itemsProp.items, defs);
-      if (itemNode) {
-        const narrowedItem = narrowNode(itemNode);
-        if (narrowedItem !== itemNode) {
-          return {
-            ...node,
-            properties: {
-              ...props,
-              items: { ...itemsProp, items: narrowedItem },
-            },
-          };
-        }
-      }
-    }
-
-    // Input unions that pair a single form with a batch `{ items: [...] }` form.
-    if (!output && Array.isArray(node.anyOf)) {
-      let changed = false;
-      const nextAnyOf = node.anyOf.map((member: unknown) => {
-        const resolved = resolveDef(member, defs);
-        if (!resolved) return member;
-        const narrowed = narrowNode(resolved);
-        if (narrowed !== resolved) {
-          changed = true;
+      if (Array.isArray(node.allOf)) {
+        let changed = false;
+        const nextAllOf = node.allOf.map((member: unknown) => {
+          if (!isRecord(member)) return member;
+          const narrowed = narrowNode(member, active);
+          if (narrowed !== member) changed = true;
           return narrowed;
-        }
-        return member;
-      });
-      if (changed) return { ...node, anyOf: nextAnyOf };
-    }
+        });
+        if (changed) return { ...node, allOf: nextAllOf };
+      }
 
-    return node;
+      const props = isRecord(node.properties) ? node.properties : null;
+      const entityProp = props && isRecord(props.entity) ? props.entity : null;
+      if (
+        entityProp &&
+        Array.isArray(entityProp.enum) &&
+        entityProp.enum.every(
+          (v: unknown): v is string => typeof v === "string",
+        )
+      ) {
+        if (!entityProp.enum.includes(entity)) {
+          throw new Error(
+            `Action ${JSON.stringify(actionName)} does not support entity ${JSON.stringify(entity)}. Supported entities: ${entityProp.enum.join(", ")}.`,
+          );
+        }
+        const narrowedEntity: JsonObject = { ...entityProp, const: entity };
+        delete narrowedEntity.enum;
+        return {
+          ...node,
+          properties: { ...props, entity: narrowedEntity },
+        };
+      }
+
+      // Batch input envelopes (`{ items: [...] }`) wrap an entity-scoped item schema.
+      const itemsProp = props ? resolveDef(props.items, defs) : null;
+      if (itemsProp && isRecord(itemsProp.items)) {
+        const itemNode = resolveDef(itemsProp.items, defs);
+        if (itemNode) {
+          const narrowedItem = narrowNode(itemNode, active);
+          if (narrowedItem !== itemNode) {
+            return {
+              ...node,
+              properties: {
+                ...props,
+                items: { ...itemsProp, items: narrowedItem },
+              },
+            };
+          }
+        }
+      }
+
+      // Input unions that pair a single form with a batch `{ items: [...] }` form.
+      if (!output && Array.isArray(node.anyOf)) {
+        let changed = false;
+        const nextAnyOf = node.anyOf.map((member: unknown) => {
+          const resolved = resolveDef(member, defs);
+          if (!resolved) return member;
+          const narrowed = narrowNode(resolved, active);
+          if (narrowed !== resolved) {
+            changed = true;
+            return narrowed;
+          }
+          return member;
+        });
+        if (changed) return { ...node, anyOf: nextAnyOf };
+      }
+
+      return node;
+    } finally {
+      active.delete(node);
+    }
   };
 
   const narrowOutputVariants = (branches: unknown[]): unknown[] | null => {

@@ -549,20 +549,13 @@ function edgesFor(active: Id) {
         : merchantLink
           ? Position.Top
           : undefined;
-    const sourceSide = vertical
+    const [sourceSide, targetSide] = vertical
       ? y < ty
-        ? Position.Bottom
-        : Position.Top
+        ? [Position.Bottom, Position.Top]
+        : [Position.Top, Position.Bottom]
       : x < tx
-        ? Position.Right
-        : Position.Left;
-    const targetSide = vertical
-      ? y < ty
-        ? Position.Top
-        : Position.Bottom
-      : x < tx
-        ? Position.Left
-        : Position.Right;
+        ? [Position.Right, Position.Left]
+        : [Position.Left, Position.Right];
     const intoOperations =
       target === "ops" && (source === "capture" || source === "queue");
     const highlighted = source === active || target === active;
@@ -682,6 +675,7 @@ export default function SystemMap() {
   const selected = components[active];
   const select = (id: Id, focus = false) => {
     setActive(id);
+    if (mode !== "diagram") return;
     const [x, y] = components[id];
     const current = flow.current;
     if (current && (focus || narrow || current.getZoom() < 0.75))
@@ -699,7 +693,10 @@ export default function SystemMap() {
             options={MAP_MODES}
             value={mode}
             onValueChange={(value) => {
-              if (value === "diagram" || value === "list") setMode(value);
+              if (value === "diagram" || value === "list") {
+                if (value === "list") flow.current = null;
+                setMode(value);
+              }
             }}
           />
           <span>Solid → data　 Dashed ⇢ jobs　 ↔ request and reply</span>
@@ -737,7 +734,7 @@ export default function SystemMap() {
             fitViewOptions={{
               padding: "2.15%",
               maxZoom: narrow ? 1 : 1.15,
-              nodes: narrow ? [{ id: "pi" }] : undefined,
+              nodes: narrow ? [{ id: active }] : undefined,
             }}
             minZoom={0.2}
             maxZoom={2}

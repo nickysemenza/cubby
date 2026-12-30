@@ -39,29 +39,31 @@ const entryPlantingSets = async (
   db: Database | DrizzleTransaction,
   ids: readonly PlantingId[],
 ) => {
-  const link = entityLink;
   const touched = unwrapDb(db)
-    .select({ id: link.fromEntityId })
-    .from(link)
+    .select({ id: entityLink.fromEntityId })
+    .from(entityLink)
     .where(
-      and(inArray(link.toEntityId, [...ids]), liveLinks("gardenEntryPlanting")),
+      and(
+        inArray(entityLink.toEntityId, [...ids]),
+        liveLinks("gardenEntryPlanting"),
+      ),
     );
   return unwrapDb(db)
     .select({
-      gardenEntryId: link.fromEntityId,
-      plantingId: link.toEntityId,
+      gardenEntryId: entityLink.fromEntityId,
+      plantingId: entityLink.toEntityId,
       shortcode: planting.shortcode,
     })
-    .from(link)
-    .innerJoin(planting, eq(planting.id, link.toEntityId))
+    .from(entityLink)
+    .innerJoin(planting, eq(planting.id, entityLink.toEntityId))
     .where(
       and(
-        inArray(link.fromEntityId, touched),
+        inArray(entityLink.fromEntityId, touched),
         liveLinks("gardenEntryPlanting"),
         notDeleted(planting),
       ),
     )
-    .orderBy(asc(link.fromEntityId), asc(planting.shortcode));
+    .orderBy(asc(entityLink.fromEntityId), asc(planting.shortcode));
 };
 
 /** Each affected entry's `plantingIds` set loses the deleted plantings. */

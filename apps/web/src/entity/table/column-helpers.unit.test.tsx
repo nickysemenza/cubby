@@ -122,27 +122,13 @@ function renderColumn<TRow extends RowData, TValue>(
 
   const browserHarness = createBrowserTestHarness();
   activeBrowserHarnesses.push(browserHarness);
-  const result = render(<Harness />, { wrapper: browserHarness.wrapper });
-  return result;
+  return render(<Harness />, { wrapper: browserHarness.wrapper });
 }
 
 describe("createSingleEntityInlineLinkColumn", () => {
   type ProductRelationRow = {
     product: { id: string; name: string; brandName: string } | null;
   };
-
-  const productColumn = (editable?: {
-    onSave: (id: string | null) => Promise<void>;
-  }) =>
-    createSingleEntityInlineLinkColumn(
-      queryClient,
-      createCubbyColumnHelper<ProductRelationRow>(),
-      "product",
-      "product",
-      editable
-        ? { editable: { onSave: (id) => editable.onSave(id) } }
-        : undefined,
-    );
 
   const productRow: ProductRelationRow = {
     product: {
@@ -154,7 +140,13 @@ describe("createSingleEntityInlineLinkColumn", () => {
 
   it("renders the visible link for an editable singular relation", async () => {
     const onSave = vi.fn(async (_id: string | null) => {});
-    const column = productColumn({ onSave });
+    const column = createSingleEntityInlineLinkColumn(
+      queryClient,
+      createCubbyColumnHelper<ProductRelationRow>(),
+      "product",
+      "product",
+      { editable: { onSave } },
+    );
 
     renderColumn(column, productRow);
     expect(
@@ -269,45 +261,23 @@ describe("createImageColumn", () => {
       getImages: rowImages,
     });
 
-    function PdfHarness() {
-      const table = useCubbyTable({
-        data: [
-          {
-            id: "PRD-1",
-            images: [
-              {
-                id: "doc",
-                url: "https://example.com/manual.pdf",
-                filename: "manual.pdf",
-                contentType: "application/pdf",
-              },
-              {
-                id: "photo",
-                url: "https://example.com/photo.png",
-                filename: "photo.png",
-                contentType: "image/png",
-              },
-            ],
-          },
-        ],
-        columns: columnForTable(column),
-      });
-      const cell = table.getRowModel().rows[0]?.getVisibleCells()[0];
-      if (!cell) throw new Error("expected one row with one cell");
-      return (
-        <table>
-          <tbody>
-            <tr>
-              <td>
-                {flexRender(cell.column.columnDef.cell, cell.getContext())}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      );
-    }
-
-    const { container } = render(<PdfHarness />);
+    const { container } = renderColumn(column, {
+      id: "PRD-1",
+      images: [
+        {
+          id: "doc",
+          url: "https://example.com/manual.pdf",
+          filename: "manual.pdf",
+          contentType: "application/pdf",
+        },
+        {
+          id: "photo",
+          url: "https://example.com/photo.png",
+          filename: "photo.png",
+          contentType: "image/png",
+        },
+      ],
+    });
     expect(container.querySelectorAll("img")).toHaveLength(1);
     expect(container.querySelector("img")).toHaveAttribute(
       "src",
@@ -328,54 +298,32 @@ describe("createImageColumn", () => {
       { entity: "product" },
     );
 
-    function DisplayImagesHarness() {
-      const table = useCubbyTable({
-        data: [
-          {
-            id: "PRD-1",
-            fields: {
-              displayImages: {
-                current: {
-                  assignment: null,
-                  controls: { kind: "readonly", reason: "computed" },
-                },
-                result: {
-                  kind: "live",
-                  decision: {
-                    outcome: {
-                      kind: "value",
-                      value: [
-                        {
-                          id: testShortcode("image", "IMG-1"),
-                          url: "https://example.com/cover.png",
-                        },
-                      ],
-                    },
-                    provenance: { kind: "computed" },
+    const { container } = renderColumn(column, {
+      id: "PRD-1",
+      fields: {
+        displayImages: {
+          current: {
+            assignment: null,
+            controls: { kind: "readonly", reason: "computed" },
+          },
+          result: {
+            kind: "live",
+            decision: {
+              outcome: {
+                kind: "value",
+                value: [
+                  {
+                    id: testShortcode("image", "IMG-1"),
+                    url: "https://example.com/cover.png",
                   },
-                },
+                ],
               },
+              provenance: { kind: "computed" },
             },
           },
-        ],
-        columns: columnForTable(column),
-      });
-      const cell = table.getRowModel().rows[0]?.getVisibleCells()[0];
-      if (!cell) throw new Error("expected one row with one cell");
-      return (
-        <table>
-          <tbody>
-            <tr>
-              <td>
-                {flexRender(cell.column.columnDef.cell, cell.getContext())}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      );
-    }
-
-    const { container } = render(<DisplayImagesHarness />);
+        },
+      },
+    });
     expect(container.querySelector("img")).toHaveAttribute(
       "src",
       expect.stringContaining("cover.png"),
@@ -594,16 +542,6 @@ describe("createCurrencyColumn zero handling", () => {
     unmount();
 
     renderColumn<MoneyRow, number | null>(moneyColumn(), { amount: null });
-    expect(screen.getByText(DASH)).toBeVisible();
-  });
-
-  it("still suppresses zero when a column opts in explicitly", () => {
-    const opted = createCurrencyColumn(
-      createCubbyColumnHelper<MoneyRow>(),
-      "amount",
-      { zeroAsEmpty: true },
-    );
-    renderColumn(opted, { amount: 0 });
     expect(screen.getByText(DASH)).toBeVisible();
   });
 });

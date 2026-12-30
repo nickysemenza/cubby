@@ -54,6 +54,12 @@ package struct CubbyPhotoPicker: View {
     package var body: some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) {
+                if let error = model.categoryError {
+                    InlineLoadFailure(message: error, isRetrying: false) {
+                        model.refreshCategory(
+                            analysisStore: analysisStore, library: library, matches: matches)
+                    }
+                }
                 if let message = model.message,
                     !library.hasFullAccess || model.mode.commitsOnTap || model.selection.isEmpty
                         || cameraPreparation.pendingData != nil
@@ -332,10 +338,8 @@ package struct CubbyPhotoPicker: View {
             get: { model.category?.key },
             set: { key in
                 let category = PhotoImportCatalog.categories.first { $0.key == key }
-                Task {
-                    await model.setCategory(
-                        category, analysisStore: analysisStore, library: library, matches: matches)
-                }
+                model.setCategory(
+                    category, analysisStore: analysisStore, library: library, matches: matches)
             })
     }
 
@@ -878,11 +882,7 @@ private struct PhotoGridFeed: View {
                 if drivesLibraryWork { appModel.libraryMetadataSync?.reconcile() }
             }
             .onChange(of: matches.classifiedRevision) { _, _ in
-                guard let category = model.category else { return }
-                Task {
-                    await model.setCategory(
-                        category, analysisStore: analysisStore, library: library, matches: matches)
-                }
+                model.refreshCategory(analysisStore: analysisStore, library: library, matches: matches)
             }
             .onChange(of: model.grid.gridRevision, initial: true) { _, _ in
                 model.actions.setOrder(model.grid.snapshot)
@@ -928,7 +928,7 @@ private struct PhotoEmptyGridOverlay: View {
             ContentUnavailableView(
                 "No photos", systemImage: CubbyIcon.image.systemName,
                 description: Text("Photos in your library appear here."))
-        } else if grid.snapshot.totalCount == 0 && library.count > 0 && grid.gridRevision > 0 {
+        } else if grid.snapshot.totalCount == 0 && library.count > 0 && grid.hasBuiltSnapshot {
             ContentUnavailableView(
                 "No photos here", systemImage: CubbyIcon.filter.systemName,
                 description: Text("Try another filter, source or category."))

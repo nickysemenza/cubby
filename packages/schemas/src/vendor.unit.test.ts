@@ -2,8 +2,27 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   isSyntheticOrderId,
   purchaseOrderUrl,
+  setVendorSenderInput,
   vendorFiltersSchema,
 } from "./vendor";
+import { vendorEmailSenderList } from "./vendor-import-fields";
+
+it("normalizes the same sender address in vendor writes and sender assignment", () => {
+  const sender = "  Sender@EXAMPLE.test  ";
+  expect(vendorEmailSenderList.parse([sender])).toEqual([
+    "sender@example.test",
+  ]);
+  expect(
+    setVendorSenderInput.parse({
+      sender,
+      vendorId: null,
+      expectedVendorIds: [],
+    }).sender,
+  ).toBe("sender@example.test");
+  expect(
+    vendorEmailSenderList.safeParse(["sender @example.test"]).success,
+  ).toBe(false);
+});
 
 it("keeps purchase-count filters nonnegative while allowing signed spend", () => {
   expect(vendorFiltersSchema.safeParse({ purchaseCountMin: -1 }).success).toBe(
@@ -95,11 +114,6 @@ describe("purchaseOrderUrl", () => {
     ).toBe("https://www.ebay.com/mesh/ord/details?orderid=C02791%2F2");
   });
 
-  // `orderUrlTemplate` is unvalidated free text but `orderUrl` is `z.url()`
-  // inside `strictOutput`. A scheme-less paste — the natural thing to copy out
-  // of a browser — would otherwise produce a string zod rejects, throwing
-  // during output validation and 500-ing every read containing that vendor
-  // rather than just dropping the link.
   it("refuses a template that isn't an absolute URL", () => {
     for (const template of [
       "homedepot.com/myaccount/order-details?orderNumber={orderId}",

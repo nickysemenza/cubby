@@ -53,7 +53,6 @@ function FetchOutcomes({
   const tokens = useChartTokens();
   const partialIndex = periods.length - 1;
   const partialIndexes = [0, partialIndex];
-  const firstObservedIndex = days.findIndex((day) => day !== undefined);
   const low = days.map((day) =>
     day && day.durationMsP99 > 0 ? day.durationMsP50 : null,
   );
@@ -63,11 +62,6 @@ function FetchOutcomes({
   const rateLimitedCount = days.reduce(
     (sum, day) => sum + (day?.rateLimitedCount ?? 0),
     0,
-  );
-  const total = days.reduce(
-    (sum, day) =>
-      sum + (day?.byOutcome.reduce((count, row) => count + row.count, 0) ?? 0),
-    rateLimitedCount,
   );
   const volumeSeries: Record<string, unknown>[] = OUTCOMES.map(
     ({ key, label, color }) => ({
@@ -128,6 +122,7 @@ function FetchOutcomes({
       detail: detailParts.length ? detailParts.join(" · ") : undefined,
     };
   });
+  const total = rows.reduce((sum, row) => sum + (row.value ?? 0), 0);
   const legendItems = [
     ...OUTCOMES.filter(({ key }) =>
       days.some((day) => day && outcomeCount(day, key) > 0),
@@ -156,8 +151,6 @@ function FetchOutcomes({
       }
       periods={periods}
       partialIndexes={partialIndexes}
-      unretainedBeforeIndex={firstObservedIndex > 0 ? firstObservedIndex : null}
-      unretainedLabel="Before retention"
       formatAxisLabel={(day) => formatCalendarDay(day, "dateShort")}
       summary={`${formatCount(total)} retained attempts · ${formatCount(rateLimitedCount)} HTTP 429`}
       describe={(index) => {

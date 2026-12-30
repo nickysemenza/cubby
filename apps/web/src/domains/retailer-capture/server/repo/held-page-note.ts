@@ -30,7 +30,9 @@ export async function heldPageNote(
       ARRAY(SELECT "costMinor"::float8 FROM "Expense" e WHERE "purchaseId" = p.id
         AND ${notDeleted("e")} AND "costMinor" IS DISTINCT FROM 0 ORDER BY 1) AS booked
     FROM "Purchase" p WHERE id = ${id}`);
-  const { vendorId, orderId, booked } = rows[0]!;
+  const row = rows[0];
+  if (!row) return null;
+  const { vendorId, orderId, booked } = row;
   const vendorIds = [vendorId, ...(await loadSiblingVendorIds(db, vendorId))];
   const order = { vendorIds, orderId, externalKey: null };
   const hold = await findUnreleasedHold(db, { ledgerPartyId }, order);

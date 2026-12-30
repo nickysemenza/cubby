@@ -11,7 +11,6 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
-import { financialAccount as searchTablefinancialAccount } from "~/server/db/schema";
 import { financialAccount } from "~/server/db/schema";
 import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
 import { buildFinancialAccountEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
@@ -37,11 +36,10 @@ const identityTerms = (
         identity.accountType,
         ...last4s,
       ]);
-    case "stored_value":
-      return presentIdentityTerms([identity.kind, ...last4s]);
     case "loan":
     case "cash":
       return [identity.kind];
+    case "stored_value":
     case "other":
       return presentIdentityTerms([identity.kind, ...last4s]);
   }
@@ -113,6 +111,6 @@ export const financialAccountSearch = {
         ) || ARRAY(
           SELECT card->>'last4' FROM jsonb_array_elements(fa."cardNumbers") card
         )
-      FROM "FinancialAccount" fa WHERE ${notDeleted(alias(searchTablefinancialAccount, "fa"))} AND ${"financialAccount"}::text IN (${types}) AND ${requested?.match({ entity: "financialAccount", id: sql`fa."id"` }) ?? sql`TRUE`} AND ${bounded(sql`fa."createdAt"`)}`,
+      FROM "FinancialAccount" fa WHERE ${notDeleted(alias(financialAccount, "fa"))} AND ${"financialAccount"}::text IN (${types}) AND ${requested?.match({ entity: "financialAccount", id: sql`fa."id"` }) ?? sql`TRUE`} AND ${bounded(sql`fa."createdAt"`)}`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

@@ -67,7 +67,7 @@ struct SessionTeardownTests {
         #expect(await model.credentials.current() == .bearer("token-a-2"))
         #expect(model.phase == .signedIn)
         #expect(model.sessionGeneration == session)
-        #expect(model.pendingPhotoCommits.job("job-1") != nil)
+        #expect(model.photoCommits.queue.job("job-1") != nil)
         #expect(server.signOuts == [])
     }
 
@@ -90,7 +90,7 @@ struct SessionTeardownTests {
 
         await model.signIn(email: "a", password: "synthetic")
         #expect(model.credential == .bearer("token-a-2"))
-        #expect(model.pendingPhotoCommits.job("job-1")?.phase == .interrupted)
+        #expect(model.photoCommits.queue.job("job-1")?.phase == .interrupted)
         #expect(model.photoImportFlows.map(\.liveActivityBatchID) == [run])
         #expect(draft == "cubby.photo-pass.v1.\(model.workOwner.draftNamespace).house")
         #expect(server.defaults.data(forKey: draft) != nil)
@@ -110,13 +110,13 @@ struct SessionTeardownTests {
         await model.signIn(email: "b", password: "synthetic")
         #expect(model.credential == .bearer("token-b-1"))
         #expect(model.workOwner != owner)
-        #expect(model.pendingPhotoCommits.jobs.isEmpty)
+        #expect(model.photoCommits.queue.jobs.isEmpty)
         model.continuePhotoImports()
         #expect(model.photoImportFlows.isEmpty)
 
         await server.expire(model)
         await model.signIn(email: "a", password: "synthetic")
-        #expect(model.pendingPhotoCommits.job("job-1")?.phase == .interrupted)
+        #expect(model.photoCommits.queue.job("job-1")?.phase == .interrupted)
         #expect(model.photoImportFlows.map(\.liveActivityBatchID) == [run])
     }
 
@@ -156,7 +156,7 @@ struct SessionTeardownTests {
         }
 
         #expect(model.credential == .bearer("token-b-1"))
-        #expect(model.pendingPhotoCommits.jobs.isEmpty)
+        #expect(model.photoCommits.queue.jobs.isEmpty)
         #expect(try old.store.load(for: CubbyBaseURL.host(of: new.url)) == .bearer("token-b-1"))
         #expect(old.signOuts == [] && new.signOuts == [])
         #expect(model.photoCommitStore(owner: owner).loadAll().map(\.id) == ["job-1"])
@@ -194,7 +194,7 @@ struct SessionTeardownTests {
         model.baseURL = new.url
         await observe { model.accountID == "b" && model.phase == .signedIn }
         #expect(old.signOuts.isEmpty)
-        #expect(model.pendingPhotoCommits.job("job-b")?.phase == .interrupted)
+        #expect(model.photoCommits.queue.job("job-b")?.phase == .interrupted)
         #expect(model.photoImportFlows.map(\.liveActivityBatchID) == [run])
         old.refuse("token-a-1")
         let refusal = await #expect(throws: CubbyAPIError.self) { try await oldClient.duplicateProductIDs() }
@@ -205,7 +205,7 @@ struct SessionTeardownTests {
         #expect(model.phase == .signedIn)
         #expect(model.credential == .bearer("token-b-1"))
         #expect(model.activeError?.diagnostic.context != AppModel.expiredContext)
-        #expect(model.pendingPhotoCommits.job("job-b")?.phase == .interrupted)
+        #expect(model.photoCommits.queue.job("job-b")?.phase == .interrupted)
         #expect(model.photoImportFlows.map(\.liveActivityBatchID) == [run])
         #expect(try old.store.load(for: CubbyBaseURL.host(of: new.url)) == .bearer("token-b-1"))
         #expect(try old.store.load(for: CubbyBaseURL.host(of: old.url)) == nil)
@@ -232,7 +232,7 @@ struct SessionTeardownTests {
         #expect(server.defaults.data(forKey: draft) == nil)
 
         await model.signIn(email: "a", password: "synthetic")
-        #expect(model.pendingPhotoCommits.jobs.isEmpty)
+        #expect(model.photoCommits.queue.jobs.isEmpty)
     }
 
     /// An install from before accounts were recorded: its journals sit under the session token.
@@ -252,11 +252,11 @@ struct SessionTeardownTests {
         defer { naming.open() }
         await model.restoreSession()
         #expect(model.phase == .signedIn && model.accountID == nil)
-        #expect(model.pendingPhotoCommits.job("job-1")?.phase == .interrupted)
+        #expect(model.photoCommits.queue.job("job-1")?.phase == .interrupted)
         naming.open()
         await observe { model.accountID != nil }
 
-        #expect(model.pendingPhotoCommits.job("job-1")?.phase == .interrupted)
+        #expect(model.photoCommits.queue.job("job-1")?.phase == .interrupted)
         #expect(model.photoCommitStore(owner: earlier).loadAll().isEmpty)
         #expect(model.photoCommitStore(owner: model.workOwner).loadAll().map(\.id) == ["job-1"])
     }
@@ -275,7 +275,7 @@ struct SessionTeardownTests {
 
 extension AppModel {
     fileprivate func keepJob(_ id: String) {
-        pendingPhotoCommits.enqueue(.group(.synthetic(id)), title: "Synthetic", id: id)
+        photoCommits.queue.enqueue(.group(.synthetic(id)), title: "Synthetic", id: id)
     }
 }
 
@@ -362,8 +362,15 @@ private nonisolated final class StubServer: Sendable {
             return
         }
         refuse(token)
-        _ = try? await model.client.duplicateProductIDs()
-        await observe { model.phase == .signedOut }
+        do {
+            _ = try await model.client.duplicateProductIDs()
+            Issue.record("Expected an unauthorized response")
+            return
+        } catch let error as CubbyAPIError where error.status == 401 {
+            await observe { model.phase == .signedOut }
+        } catch {
+            Issue.record("Expected HTTP 401, got \(error)")
+        }
     }
 
     func refuse(_ token: String) {

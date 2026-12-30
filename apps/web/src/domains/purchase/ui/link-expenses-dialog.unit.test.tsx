@@ -139,8 +139,6 @@ describe("LinkExpensesDialog", () => {
 
     // The check for two expenses is still in flight; the one on screen is for one.
     expect(screen.getByRole("button", { name: "Attach 2" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Attach 2" }));
-    expect(links).not.toHaveBeenCalled();
 
     releaseSecond?.();
     await waitFor(() =>

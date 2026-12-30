@@ -91,7 +91,6 @@ describe("matchTransferPair with a taken code", () => {
       .select({ shortcode: ledgerTransfer.shortcode })
       .from(ledgerTransfer)
       .where(ne(ledgerTransfer.shortcode, unrelated.id));
-    // The result names the code that was stored.
     expect(result).toMatchObject({
       kind: "matched",
       transferShortcode: booked!.shortcode,
@@ -102,11 +101,18 @@ describe("matchTransferPair with a taken code", () => {
 describe("matchTransferPair one-sided transfer completion", () => {
   const ctx = withTestDb("mcp");
 
-  it("uniquely attaches the missing leg onto an existing one-sided cross-party transfer including brokerage accounts", async () => {
+  async function seedOneSidedTransfer(input: {
+    memberName: string;
+    accountName: string;
+    accountKind: "other" | "checking";
+    amount: number;
+    date: string;
+    description: string;
+  }) {
     const [{ output: member }, { output: household }] = await Promise.all([
       createLedgerParty(
         ctx.db,
-        { name: "Alex", kind: "member", notes: null },
+        { name: input.memberName, kind: "member", notes: null },
         ctx.actor,
       ),
       createLedgerParty(
@@ -116,11 +122,14 @@ describe("matchTransferPair one-sided transfer completion", () => {
       ),
     ]);
 
-    const [{ output: brokerage }, { output: sharedChecking }] =
-      await Promise.all([
+    const [{ output: account }, { output: sharedChecking }] = await Promise.all(
+      [
         createRepoEntity(ctx, "financialAccount", {
-          name: "Alex Brokerage Cash",
-          identity: { kind: "other" },
+          name: input.accountName,
+          identity:
+            input.accountKind === "other"
+              ? { kind: "other" }
+              : { kind: "bank_account", accountType: "checking" },
           ledgerPartyId: member.id,
         }),
         createRepoEntity(ctx, "financialAccount", {
@@ -128,34 +137,49 @@ describe("matchTransferPair one-sided transfer completion", () => {
           identity: { kind: "bank_account", accountType: "checking" },
           ledgerPartyId: household.id,
         }),
-      ]);
+      ],
+    );
 
-    const { output: existingInflow } = await createRepoEntity(
-      ctx,
-      "financialTransaction",
-      {
+    const { output: existingInflow, entityId: existingInflowId } =
+      await createRepoEntity(ctx, "financialTransaction", {
         accountId: sharedChecking.id,
         kind: "account_transfer",
         status: "posted",
-        amount: -250,
-        transactionDate: "2030-05-10",
-        rawDescription: "Synthetic transfer from Alex Brokerage",
-      },
-    );
+        amount: -input.amount,
+        transactionDate: input.date,
+        rawDescription: input.description,
+      });
     const { output: transfer, entityId: transferEntityId } =
       await createLedgerTransfer(
         ctx.db,
         {
           fromPartyId: member.id,
           toPartyId: household.id,
-          amount: 250,
-          date: "2030-05-10",
+          amount: input.amount,
+          date: input.date,
           notes: null,
           sourceClaims: null,
           evidenceTransactionIds: [existingInflow.id],
         },
         ctx.actor,
       );
+
+    return { account, existingInflowId, transfer, transferEntityId };
+  }
+
+  it("uniquely attaches the missing leg onto an existing one-sided cross-party transfer including brokerage accounts", async () => {
+    const {
+      account: brokerage,
+      transfer,
+      transferEntityId,
+    } = await seedOneSidedTransfer({
+      memberName: "Alex",
+      accountName: "Alex Brokerage Cash",
+      accountKind: "other",
+      amount: 250,
+      date: "2030-05-10",
+      description: "Synthetic transfer from Alex Brokerage",
+    });
 
     const { entityId: arrivingOutflowId } = await createRepoEntity(
       ctx,
@@ -186,76 +210,27 @@ describe("matchTransferPair one-sided transfer completion", () => {
   });
 
   it("refuses to complete a one-sided transfer when competing unlinked legs exist on the same party", async () => {
-    const [{ output: member }, { output: household }] = await Promise.all([
-      createLedgerParty(
-        ctx.db,
-        { name: "Blair", kind: "member", notes: null },
-        ctx.actor,
-      ),
-      createLedgerParty(
-        ctx.db,
-        { name: "Household", kind: "household", notes: null },
-        ctx.actor,
-      ),
-    ]);
+    const { account: checking } = await seedOneSidedTransfer({
+      memberName: "Blair",
+      accountName: "Blair Checking",
+      accountKind: "checking",
+      amount: 500,
+      date: "2030-06-11",
+      description: "Synthetic transfer from Blair",
+    });
 
-    const [{ output: checking }, { output: sharedChecking }] =
-      await Promise.all([
-        createRepoEntity(ctx, "financialAccount", {
-          name: "Blair Checking",
-          identity: { kind: "bank_account", accountType: "checking" },
-          ledgerPartyId: member.id,
-        }),
-        createRepoEntity(ctx, "financialAccount", {
-          name: "Shared Checking",
-          identity: { kind: "bank_account", accountType: "checking" },
-          ledgerPartyId: household.id,
-        }),
-      ]);
-
-    const { output: existingInflow } = await createRepoEntity(
-      ctx,
-      "financialTransaction",
-      {
-        accountId: sharedChecking.id,
+    const createOutflow = (suffix: number) =>
+      createRepoEntity(ctx, "financialTransaction", {
+        accountId: checking.id,
         kind: "account_transfer",
         status: "posted",
-        amount: -500,
-        transactionDate: "2030-06-11",
-        rawDescription: "Synthetic transfer from Blair",
-      },
-    );
-    await createLedgerTransfer(
-      ctx.db,
-      {
-        fromPartyId: member.id,
-        toPartyId: household.id,
         amount: 500,
-        date: "2030-06-11",
-        notes: null,
-        sourceClaims: null,
-        evidenceTransactionIds: [existingInflow.id],
-      },
-      ctx.actor,
-    );
-
+        transactionDate: "2030-06-10",
+        rawDescription: `Synthetic duplicate transfer ${suffix}`,
+      });
     const [{ entityId: firstOutflowId }] = await Promise.all([
-      createRepoEntity(ctx, "financialTransaction", {
-        accountId: checking.id,
-        kind: "account_transfer",
-        status: "posted",
-        amount: 500,
-        transactionDate: "2030-06-10",
-        rawDescription: "Synthetic duplicate transfer 1",
-      }),
-      createRepoEntity(ctx, "financialTransaction", {
-        accountId: checking.id,
-        kind: "account_transfer",
-        status: "posted",
-        amount: 500,
-        transactionDate: "2030-06-10",
-        rawDescription: "Synthetic duplicate transfer 2",
-      }),
+      createOutflow(1),
+      createOutflow(2),
     ]);
 
     const result = await matchTransferPair(ctx.db, firstOutflowId, {
@@ -268,55 +243,15 @@ describe("matchTransferPair one-sided transfer completion", () => {
   });
 
   it("respects distinct decisions when completing a one-sided transfer", async () => {
-    const [{ output: member }, { output: household }] = await Promise.all([
-      createLedgerParty(
-        ctx.db,
-        { name: "Casey", kind: "member", notes: null },
-        ctx.actor,
-      ),
-      createLedgerParty(
-        ctx.db,
-        { name: "Household", kind: "household", notes: null },
-        ctx.actor,
-      ),
-    ]);
+    const { account: checking, existingInflowId } = await seedOneSidedTransfer({
+      memberName: "Casey",
+      accountName: "Casey Checking",
+      accountKind: "checking",
+      amount: 320,
+      date: "2030-07-10",
+      description: "Synthetic transfer from Casey",
+    });
 
-    const [{ output: checking }, { output: sharedChecking }] =
-      await Promise.all([
-        createRepoEntity(ctx, "financialAccount", {
-          name: "Casey Checking",
-          identity: { kind: "bank_account", accountType: "checking" },
-          ledgerPartyId: member.id,
-        }),
-        createRepoEntity(ctx, "financialAccount", {
-          name: "Shared Checking",
-          identity: { kind: "bank_account", accountType: "checking" },
-          ledgerPartyId: household.id,
-        }),
-      ]);
-
-    const { output: existingInflow, entityId: existingInflowId } =
-      await createRepoEntity(ctx, "financialTransaction", {
-        accountId: sharedChecking.id,
-        kind: "account_transfer",
-        status: "posted",
-        amount: -320,
-        transactionDate: "2030-07-10",
-        rawDescription: "Synthetic transfer from Casey",
-      });
-    await createLedgerTransfer(
-      ctx.db,
-      {
-        fromPartyId: member.id,
-        toPartyId: household.id,
-        amount: 320,
-        date: "2030-07-10",
-        notes: null,
-        sourceClaims: null,
-        evidenceTransactionIds: [existingInflow.id],
-      },
-      ctx.actor,
-    );
     const { entityId: arrivingOutflowId } = await createRepoEntity(
       ctx,
       "financialTransaction",
@@ -449,55 +384,19 @@ describe("matchTransferPair one-sided transfer completion", () => {
   });
 
   it("keeps a manually detached leg detached on subsequent matchTransferPair runs", async () => {
-    const [{ output: member }, { output: household }] = await Promise.all([
-      createLedgerParty(
-        ctx.db,
-        { name: "Ellis", kind: "member", notes: null },
-        ctx.actor,
-      ),
-      createLedgerParty(
-        ctx.db,
-        { name: "Household", kind: "household", notes: null },
-        ctx.actor,
-      ),
-    ]);
+    const {
+      account: brokerage,
+      existingInflowId,
+      transferEntityId,
+    } = await seedOneSidedTransfer({
+      memberName: "Ellis",
+      accountName: "Ellis Brokerage",
+      accountKind: "other",
+      amount: 450,
+      date: "2030-09-10",
+      description: "Synthetic transfer from Ellis",
+    });
 
-    const [{ output: brokerage }, { output: sharedChecking }] =
-      await Promise.all([
-        createRepoEntity(ctx, "financialAccount", {
-          name: "Ellis Brokerage",
-          identity: { kind: "other" },
-          ledgerPartyId: member.id,
-        }),
-        createRepoEntity(ctx, "financialAccount", {
-          name: "Shared Checking",
-          identity: { kind: "bank_account", accountType: "checking" },
-          ledgerPartyId: household.id,
-        }),
-      ]);
-
-    const { output: existingInflow, entityId: existingInflowId } =
-      await createRepoEntity(ctx, "financialTransaction", {
-        accountId: sharedChecking.id,
-        kind: "account_transfer",
-        status: "posted",
-        amount: -450,
-        transactionDate: "2030-09-10",
-        rawDescription: "Synthetic transfer from Ellis",
-      });
-    const { entityId: transferEntityId } = await createLedgerTransfer(
-      ctx.db,
-      {
-        fromPartyId: member.id,
-        toPartyId: household.id,
-        amount: 450,
-        date: "2030-09-10",
-        notes: null,
-        sourceClaims: null,
-        evidenceTransactionIds: [existingInflow.id],
-      },
-      ctx.actor,
-    );
     const { entityId: arrivingOutflowId } = await createRepoEntity(
       ctx,
       "financialTransaction",
@@ -516,7 +415,6 @@ describe("matchTransferPair one-sided transfer completion", () => {
     });
     expect(matched.kind).toBe("matched");
 
-    // Member detaches the leg back to a 1-leg transfer.
     await updateTransferEvent(
       ctx.db,
       transferEntityId,
@@ -525,7 +423,6 @@ describe("matchTransferPair one-sided transfer completion", () => {
       ctx.actor,
     );
 
-    // Subsequent matcher run must respect the detach and NOT re-link.
     const rematch = await matchTransferPair(ctx.db, arrivingOutflowId, {
       actor: ctx.actor,
     });
@@ -598,11 +495,10 @@ describe("matchTransferPair one-sided transfer completion", () => {
       accountId: typeof acctA.id,
       amount: number,
       status: "posted" | "void" | "expected" = "posted",
-      kind: "account_transfer" | "purchase" = "account_transfer",
     ) =>
       createRepoEntity(ctx, "financialTransaction", {
         accountId,
-        kind,
+        kind: "account_transfer",
         status,
         amount,
         transactionDate: "2030-10-01",

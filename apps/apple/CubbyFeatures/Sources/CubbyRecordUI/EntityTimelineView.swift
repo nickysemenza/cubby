@@ -213,11 +213,13 @@ private struct LifecycleRowView: View {
     }
 
     private var accessibilitySummary: String {
-        row.intervals.map { interval in
+        let intervals = row.intervals.map { interval in
             let confidence = interval.confident ? "" : ", unconfirmed"
             let start = ValueFormat.plainDate(interval.start.rawValue)
             let end = (interval.end.valueIfPresent??.rawValue).map(ValueFormat.plainDate) ?? "now"
             return "\(start) to \(end)\(confidence)"
-        }.joined(separator: "; ")
+        }
+        let markers = row.markers.map { "Milestone on \(ValueFormat.plainDate($0.date.rawValue))" }
+        return (intervals + markers).joined(separator: "; ")
     }
 }

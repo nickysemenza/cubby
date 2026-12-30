@@ -3,7 +3,6 @@ import {
   requestDerivedCatchUp,
   requestDerivedRebuild,
 } from "~/server/generic/derived/repo/rebuild";
-import { readSnapshotState as readDerivedRebuildStatus } from "~/server/generic/derived/repo/snapshot-state";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
@@ -26,8 +25,4 @@ export async function scheduleSearchRepair(db: Database): Promise<void> {
     version: BACKGROUND_JOB_MESSAGE_VERSION,
     kind: "photo_embedding_sync",
   });
-}
-export async function readSearchRepairProgress(db: Database) {
-  const pass = await readDerivedRebuildStatus(db);
-  return pass;
 }

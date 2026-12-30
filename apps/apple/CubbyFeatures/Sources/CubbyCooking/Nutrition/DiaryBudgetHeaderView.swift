@@ -146,7 +146,8 @@ struct DiaryBudgetHeaderView: View {
         let isFuture = HouseholdDay.isFuture(model.day)
         guard progress.target != nil else { return isFuture ? "Planned intake" : "Daily intake" }
         if progress.hasPlannedItems { return showProjected ? "Projected remaining" : "Remaining so far" }
-        return isFuture ? "Planned remaining" : "Remaining today"
+        if isFuture { return "Planned remaining" }
+        return model.day == HouseholdDay.string(for: .now) ? "Remaining today" : "Remaining"
     }
 
     /// What the calorie budget leaves, as far as the day's evidence supports it. A range moves its

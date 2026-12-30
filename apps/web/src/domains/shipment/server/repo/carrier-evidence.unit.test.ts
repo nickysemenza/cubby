@@ -60,9 +60,12 @@ describe("carrierClaimsConflict", () => {
         claim(amazon, "Synthetic Relay Carrier"),
       ]),
     ).toBe(false);
-    expect(carrierClaimsConflict([claim(ups, "Synthetic Relay Carrier")])).toBe(
-      false,
-    );
+    expect(
+      carrierClaimsConflict([
+        claim(ups, "UPS"),
+        claim(ups, "Synthetic Relay Carrier"),
+      ]),
+    ).toBe(false);
   });
 
   it("keeps distinct families on one number as a handoff conflict", () => {

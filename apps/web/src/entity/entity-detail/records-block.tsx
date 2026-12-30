@@ -312,12 +312,9 @@ export function RecordsBlockView({
         />
       ) : null}
       {blockCommands.length > 0 ? (
-        // The detail page's action bar carries them instead, when it has them.
-        <RowActionPlacement inDetailBar={detailActions?.commands ?? false}>
-          <Row wrap gap="sm">
-            {blockCommands}
-          </Row>
-        </RowActionPlacement>
+        <Row wrap gap="sm">
+          {blockCommands}
+        </Row>
       ) : null}
       {verbs.length > 0 ? (
         <Row gap="sm" wrap align="center" aria-live="polite">
@@ -390,15 +387,6 @@ export function RecordsDetailActions({
               </Suspense>
             ) : null;
           })
-        : null}
-      {detailActions?.commands
-        ? (block.commands ?? []).map((command) => (
-            <CommandButton
-              key={command.id}
-              command={command}
-              commands={commands}
-            />
-          ))
         : null}
     </>
   );

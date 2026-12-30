@@ -722,9 +722,7 @@ describe("retained mail source associations", () => {
         sources.map((row) => `${row.sourceKind}:${row.sourceExternalKey}`),
       ).size,
     ).toBe(1);
-    expect(
-      await getDb(ctx.db).select().from(sourceOrderObservation),
-    ).toHaveLength(2);
+    expect(sources).toHaveLength(2);
     expect(await getDb(ctx.db).select().from(orderMailEvent)).toHaveLength(2);
     expect(
       await getDb(ctx.db).select().from(orderMailCandidateDecision),

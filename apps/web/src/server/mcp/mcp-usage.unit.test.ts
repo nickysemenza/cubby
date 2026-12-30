@@ -175,8 +175,19 @@ describe("MCP usage Analytics Engine reads", () => {
       }
       return Response.json({
         data: [
-          { surface: "external_mcp", entity: "product", calls: 3 },
-          { surface: "in_app_agent", entity: "", calls: 2 },
+          {
+            surface: "external_mcp",
+            entity: "product",
+            attributionOnly: 0,
+            calls: 3,
+          },
+          { surface: "in_app_agent", entity: "", attributionOnly: 0, calls: 2 },
+          {
+            surface: "external_mcp",
+            entity: "recipe",
+            attributionOnly: 1,
+            calls: 1,
+          },
         ],
       });
     });
@@ -256,6 +267,7 @@ describe("MCP usage Analytics Engine reads", () => {
     expect(result.entityBreakdown).toEqual([
       { key: "product", label: "product", count: 3 },
       { key: "unknown", label: "Unattributed", count: 2 },
+      { key: "recipe", label: "recipe", count: 1 },
     ]);
   });
 
@@ -289,42 +301,53 @@ describe("MCP usage Analytics Engine reads", () => {
     );
 
     const capturedSql: string[] = [];
+    const [newest, older] = [
+      {
+        timestamp: "2026-12-04 16:00:00",
+        id: "22222222-2222-4222-8222-222222222222",
+        toolName: "entity_read",
+        outcome: "success",
+        action: "",
+        errorKind: "",
+        errorReason: "",
+        surface: "external_mcp",
+        userId: "user_1",
+        clientId: "claude-oauth",
+        forwardedClient: "claude-code",
+        entity: "product",
+        release: "abc1234",
+        registeredAtCall: 1,
+      },
+      {
+        timestamp: "2026-12-04 15:59:00",
+        id: "11111111-1111-4111-8111-111111111111",
+        toolName: "entity_read",
+        outcome: "error",
+        action: "mail_resolve",
+        errorKind: "refusal",
+        errorReason: "MAIL_EVIDENCE_STALE",
+        surface: "external_mcp",
+        userId: "user_1",
+        clientId: "",
+        entity: "",
+        release: "abc1234",
+        registeredAtCall: 0,
+      },
+    ] as const;
+    const incompatible = {
+      ...newest,
+      id: "older-schema-row",
+      timestamp: "2026-12-04 15:59:30",
+    };
     const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
       capturedSql.push(String(init?.body ?? ""));
       return Response.json({
-        data: [
-          {
-            timestamp: "2026-12-04 16:00:00",
-            id: "22222222-2222-4222-8222-222222222222",
-            toolName: "entity_read",
-            outcome: "success",
-            action: "",
-            errorKind: "",
-            errorReason: "",
-            surface: "external_mcp",
-            userId: "user_1",
-            clientId: "claude-oauth",
-            forwardedClient: "claude-code",
-            entity: "product",
-            release: "abc1234",
-            registeredAtCall: 1,
-          },
-          {
-            timestamp: "2026-12-04 15:59:00",
-            id: "11111111-1111-4111-8111-111111111111",
-            toolName: "entity_read",
-            outcome: "error",
-            action: "mail_resolve",
-            errorKind: "refusal",
-            errorReason: "MAIL_EVIDENCE_STALE",
-            surface: "external_mcp",
-            userId: "user_1",
-            clientId: "",
-            entity: "",
-            release: "abc1234",
-            registeredAtCall: 0,
-          },
-        ],
+        data:
+          capturedSql.length === 1
+            ? [newest, incompatible]
+            : capturedSql.length === 2
+              ? [incompatible, older]
+              : [older],
       });
     });
 
@@ -367,25 +390,40 @@ describe("MCP usage Analytics Engine reads", () => {
       {
         window: 30,
         cursor: page1.nextCursor ?? undefined,
+        toolName: "entity_read",
+        entity: "product",
+        limit: 1,
+      },
+      { token: "synthetic-token", fetch: fetchMock, loadDirectory },
+    );
+    expect(page2.entries).toEqual([]);
+    expect(page2.nextCursor).toBeTruthy();
+    expect(capturedSql[1]).toContain(
+      "timestamp < toDateTime(1796400000) OR (timestamp = toDateTime(1796400000) AND blob1 < '22222222-2222-4222-8222-222222222222')",
+    );
+    const page3 = await listMcpUsageActivity(
+      dummyDb,
+      {
+        window: 30,
+        cursor: page2.nextCursor ?? undefined,
         action: "mail_resolve",
         errorKind: "refusal",
         errorReason: "MAIL_EVIDENCE_STALE",
         forwardedClient: "claude-code",
-        limit: 2,
+        limit: 1,
       },
       { token: "synthetic-token", fetch: fetchMock, loadDirectory },
     );
-    expect(capturedSql[1]).toContain("blob9 = 'mail_resolve'");
-    expect(capturedSql[1]).toContain("blob4 = 'refusal'");
-    expect(capturedSql[1]).toContain("blob12 = 'MAIL_EVIDENCE_STALE'");
-    expect(capturedSql[1]).toContain("blob13 = 'claude-code'");
-    expect(page2.entries[1]).toMatchObject({
+    expect(capturedSql[2]).toContain("blob1 < 'older-schema-row'");
+    expect(capturedSql[2]).toContain("blob9 = 'mail_resolve'");
+    expect(capturedSql[2]).toContain("blob4 = 'refusal'");
+    expect(capturedSql[2]).toContain("blob12 = 'MAIL_EVIDENCE_STALE'");
+    expect(capturedSql[2]).toContain("blob13 = 'claude-code'");
+    expect(page3.entries[0]).toMatchObject({
       action: "mail_resolve",
       errorKind: "refusal",
       errorReason: "MAIL_EVIDENCE_STALE",
     });
-    expect(capturedSql[1]).toContain(
-      "timestamp < toDateTime(1796400000) OR (timestamp = toDateTime(1796400000) AND blob1 < '22222222-2222-4222-8222-222222222222')",
-    );
+    expect(page3.nextCursor).toBeNull();
   });
 });

@@ -18,7 +18,6 @@ import { AI_USAGE_TRANSPORT_LABELS } from "@cubby/schemas/telemetry";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
-import { z } from "zod";
 
 import { operationCommandRequest } from "~/contracts/define";
 import { PRODUCT_IDENTITY_REVIEW_REASON } from "~/domains/product/server/repo/identity-review-reason";
@@ -194,6 +193,13 @@ const researchOutcomes = new Set([
   "unrelated",
 ]);
 
+const researchGapStates = new Set<string>([
+  "completed",
+  "skipped",
+  "unresolved",
+  "unavailable",
+]);
+
 const isResearchRun = (run: TargetedRun) =>
   run.targets.some(
     (target) => target.outcome && researchOutcomes.has(target.outcome),
@@ -204,10 +210,7 @@ const researchCounts = (run: TargetedRun) => ({
     .length,
   gaps: run.targets.filter(
     (target) =>
-      target.outcome !== "verified" &&
-      ["completed", "skipped", "unresolved", "unavailable"].includes(
-        target.state,
-      ),
+      target.outcome !== "verified" && researchGapStates.has(target.state),
   ).length,
   pending: run.targets.filter(
     (target) =>
@@ -235,11 +238,7 @@ const targetBadge = (target: TargetVerdict, research: boolean) =>
     : research
       ? badge(
           phaseLabel(target.outcome ?? target.state),
-          ["completed", "skipped", "unresolved", "unavailable"].includes(
-            target.state,
-          )
-            ? "warning"
-            : undefined,
+          researchGapStates.has(target.state) ? "warning" : undefined,
         )
       : badge(target.state, toneForState(target.state));
 
@@ -478,53 +477,51 @@ export const runFindingBlocks = (
 
 export const importTargetsBlocks = (
   run: TargetedRun<RunDetail["targets"][number]>,
-): ReportBlock[] =>
-  run.targets.length === 0
-    ? []
-    : [
-        note(
-          (isResearchRun(run)
-            ? researchSummary(run)
-            : targetOutcomeSummary(targetCounts(run))) ??
-            "The selected source and target are frozen for this run.",
-        ),
-        records(
-          run.targets.map((target) =>
-            row(target.id, {
-              title:
-                target.targetName ??
-                target.targetShortcode ??
-                target.targetType,
-              badges: [targetBadge(target, isResearchRun(run))],
-              lines: [
-                line(
-                  `${target.sourceLabel ?? "No source selected"}${target.vendorAccountLabel ? ` · ${target.vendorAccountLabel}` : ""}`,
-                  "muted",
-                ),
-                ...(target.outcome
-                  ? [
-                      line(
-                        `Outcome: ${target.outcome}${target.category ? ` · ${target.category}` : ""}`,
-                      ),
-                    ]
-                  : []),
-                ...(target.warning ? [line(target.warning, "warning")] : []),
-              ],
-              detail:
-                target.diff === null
-                  ? undefined
-                  : {
-                      label: "Recorded difference",
-                      text: JSON.stringify(target.diff, null, 2),
-                    },
-              ref: target.targetShortcode
-                ? { entity: target.targetType, id: target.targetShortcode }
-                : undefined,
-            }),
-          ),
-          { empty: "No explicit targets were recorded for this run." },
-        ),
-      ];
+): ReportBlock[] => {
+  if (run.targets.length === 0) return [];
+  const research = isResearchRun(run);
+  return [
+    note(
+      (research
+        ? researchSummary(run)
+        : targetOutcomeSummary(targetCounts(run))) ??
+        "The selected source and target are frozen for this run.",
+    ),
+    records(
+      run.targets.map((target) =>
+        row(target.id, {
+          title:
+            target.targetName ?? target.targetShortcode ?? target.targetType,
+          badges: [targetBadge(target, research)],
+          lines: [
+            line(
+              `${target.sourceLabel ?? "No source selected"}${target.vendorAccountLabel ? ` · ${target.vendorAccountLabel}` : ""}`,
+              "muted",
+            ),
+            ...(target.outcome
+              ? [
+                  line(
+                    `Outcome: ${target.outcome}${target.category ? ` · ${target.category}` : ""}`,
+                  ),
+                ]
+              : []),
+            ...(target.warning ? [line(target.warning, "warning")] : []),
+          ],
+          detail:
+            target.diff === null
+              ? undefined
+              : {
+                  label: "Recorded difference",
+                  text: JSON.stringify(target.diff, null, 2),
+                },
+          ref: target.targetShortcode
+            ? { entity: target.targetType, id: target.targetShortcode }
+            : undefined,
+        }),
+      ),
+    ),
+  ];
+};
 
 export const runTimelineBlocks = (
   run: Pick<RunDetail, "operations">,
@@ -755,11 +752,11 @@ export function importPreparedOrdersBlocks(
   run: PreparedRun & Pick<RunDetail, "preparedOrders">,
 ): ReportBlock[] {
   const batches = new Map<string, PreparedOrder[]>();
-  for (const order of run.preparedOrders)
-    batches.set(order.prepareOperationId, [
-      ...(batches.get(order.prepareOperationId) ?? []),
-      order,
-    ]);
+  for (const order of run.preparedOrders) {
+    const batch = batches.get(order.prepareOperationId);
+    if (batch) batch.push(order);
+    else batches.set(order.prepareOperationId, [order]);
+  }
   if (batches.size === 0) return [note("No orders were prepared.")];
   return [...batches].map(([id, orders], index) =>
     preparedBatch(
@@ -891,8 +888,6 @@ function discoveryCountsBlock(
   ]);
 }
 
-/** The selected orders and charges a targeted mail or charge-search run works through. */
-
 /** A step-ledger Run's steps as read for its Steps section. */
 export type RunStepsReport = {
   code: RunDetail["publicId"];
@@ -932,9 +927,7 @@ const tallyText = (tallies: Record<string, number> | undefined) =>
  * count. "Retry failed" re-admits a stopped step's failures.
  */
 export function runStepsBlocks(report: RunStepsReport): ReportBlock[] {
-  const running = ACTIVE_RUN_STATUSES.some(
-    (status) => status === report.status,
-  );
+  const running = isLiveRunStatus(report.status);
   const rows = report.steps.map((step) => {
     const declaration = runStepDeclaration(report.purpose, step.key);
     const unit = declaration?.unit ?? "items";
@@ -1029,7 +1022,7 @@ export function runStepsBlocks(report: RunStepsReport): ReportBlock[] {
   });
   return [
     records(rows, { title: "Steps" }),
-    ...runPlanBlocks({ ...report, runId: report.code, input: report.input }),
+    ...runPlanBlocks({ ...report, input: report.input }),
   ];
 }
 
@@ -1077,7 +1070,7 @@ function workProgressBlocks(
             }[phase.activity]
           : null,
         phase.total !== null && !phase.finished
-          ? `${formatPercent(phase.total > 0 ? Math.min(1, phase.processed / phase.total) : phase.finished ? 1 : 0, { maximumFractionDigits: 0 })} · ${formatCount(Math.max(0, phase.total - phase.processed))} ${phase.unit} left`
+          ? `${formatPercent(phase.total > 0 ? Math.min(1, phase.processed / phase.total) : 0, { maximumFractionDigits: 0 })} · ${formatCount(Math.max(0, phase.total - phase.processed))} ${phase.unit} left`
           : null,
         rate,
         estimate,
@@ -1287,7 +1280,7 @@ const aiCallText = (call: AiCall) =>
  * the same call hundreds of times, so each call is a line of its group's detail.
  */
 export function aiUsageBlocks(usage: AiRunUsage): ReportBlock[] {
-  const groups = new Map<string, AiCall[]>();
+  const groups = new Map<string, [AiCall, ...AiCall[]]>();
   for (const call of usage.records) {
     const key = [
       call.operation,
@@ -1297,7 +1290,9 @@ export function aiUsageBlocks(usage: AiRunUsage): ReportBlock[] {
       call.transport,
       call.status,
     ].join("|");
-    groups.set(key, [...(groups.get(key) ?? []), call]);
+    const bucket = groups.get(key);
+    if (bucket) bucket.push(call);
+    else groups.set(key, [call]);
   }
   const text = (label: string, value: string) => ({
     label,
@@ -1344,7 +1339,6 @@ export function aiUsageBlocks(usage: AiRunUsage): ReportBlock[] {
     records(
       [...groups].map(([key, calls]) => {
         const [first] = calls;
-        if (!first) throw new Error("An AI usage group has no calls.");
         const unpriced = calls.filter((call) => call.chargedCost == null);
         return row(key, {
           title: `${first.operation} · ${first.feature} · ${first.provider}`,
@@ -1391,8 +1385,12 @@ const MAX_CHANGE_LINES = 6;
 
 const changeText = (value: AuditJsonValue | undefined): string => {
   if (value === null || value === undefined || value === "") return "(empty)";
-  const plain = z.union([z.string(), z.number(), z.boolean()]).safeParse(value);
-  const text = plain.success ? String(plain.data) : JSON.stringify(value);
+  const text =
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+      ? String(value)
+      : JSON.stringify(value);
   return text.length > 80 ? `${text.slice(0, 79)}…` : text;
 };
 
@@ -1436,19 +1434,22 @@ export function changesBlocks(list: AuditLogListOut): ReportBlock[] {
 }
 
 /** The run report slots (`run.*` in `reportSlots`). */
-export type RunReportSlot =
-  | "run.import-stats"
-  | "run.import-progress-live"
-  | "run.import-progress-stopped"
-  | "run.import-purchases"
-  | "run.open-work"
-  | "run.import-targets"
-  | "run.import-prepared-orders"
-  | "run.import-timeline"
-  | "run.steps"
-  | "run.live-progress"
-  | "run.import-debug-log"
-  | "run.ai-usage"
-  | "run.results"
-  | "run.diagnostics"
-  | "run.changes";
+export const RUN_REPORT_SLOTS = [
+  "run.import-stats",
+  "run.import-progress-live",
+  "run.import-progress-stopped",
+  "run.import-purchases",
+  "run.open-work",
+  "run.import-targets",
+  "run.import-prepared-orders",
+  "run.import-timeline",
+  "run.steps",
+  "run.live-progress",
+  "run.import-debug-log",
+  "run.ai-usage",
+  "run.results",
+  "run.diagnostics",
+  "run.changes",
+] as const;
+
+export type RunReportSlot = (typeof RUN_REPORT_SLOTS)[number];

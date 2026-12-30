@@ -116,7 +116,6 @@ export function trimLeadingEmptyBuckets(input: {
   buckets: PlotQueryOutput["buckets"];
   series: PlotSeriesOut[];
   dateFrom: string;
-  trimmedCount: number;
 } {
   const firstIdx = findFirstPopulatedBucketIndex(
     input.buckets.length,
@@ -127,7 +126,6 @@ export function trimLeadingEmptyBuckets(input: {
       buckets: input.buckets,
       series: input.series,
       dateFrom: input.dateFrom,
-      trimmedCount: 0,
     };
   }
   const buckets = input.buckets.slice(firstIdx);
@@ -149,7 +147,6 @@ export function trimLeadingEmptyBuckets(input: {
     buckets,
     series,
     dateFrom: buckets[0]?.start ?? input.dateFrom,
-    trimmedCount: firstIdx,
   };
 }
 
@@ -181,13 +178,12 @@ export async function executePlotQuery(
         input.granularity,
       )
     : null;
-  const compareRange =
-    rawCompareRange && compareSpine
-      ? {
-          dateFrom: compareSpine.effectiveDateFrom,
-          dateTo: compareSpine.effectiveDateTo,
-        }
-      : null;
+  const compareRange = compareSpine
+    ? {
+        dateFrom: compareSpine.effectiveDateFrom,
+        dateTo: compareSpine.effectiveDateTo,
+      }
+    : null;
 
   // Count plotted values across both windows before any source loads. Grouped
   // charts reserve space for the rollup, unknown and remaining groups.
@@ -360,7 +356,6 @@ export async function executePlotQuery(
         buckets: spine.buckets,
         series: rawSeries,
         dateFrom: effectiveDateFrom,
-        trimmedCount: 0,
       };
 
   // Trimming empty buckets cannot establish coverage before the query boundary.

@@ -1,4 +1,3 @@
-import type { EvalUsage } from "./eval-support";
 import {
   type AiGatewayEnvironment,
   CUBBY_AI_GATEWAY_ID,
@@ -11,6 +10,8 @@ import {
 import { z } from "zod";
 import { describeErrorCauses } from "../../src/lib/error-diagnostics";
 import {
+  emptyEvalUsage,
+  type EvalUsage,
   type ModelSwap,
   modelSwapSchema,
   swapResponsesModel,
@@ -50,19 +51,8 @@ const completedEvent = z.object({
   response: z.object({ usage: responseUsage }),
 });
 
-const emptyUsage = (): EvalUsage => ({
-  requests: 0,
-  failedRequests: 0,
-  inputTokens: 0,
-  cachedInputTokens: 0,
-  outputTokens: 0,
-  reasoningTokens: 0,
-  modelMs: 0,
-  calls: [],
-});
-
 let candidate: ModelSwap | undefined;
-let usage = emptyUsage();
+let usage = emptyEvalUsage();
 
 function recordFailure(
   record: EvalUsage,
@@ -156,7 +146,7 @@ export default {
     if (url.pathname === "/configure") {
       candidate = modelSwapSchema.parse(await request.json());
       usage = {
-        ...emptyUsage(),
+        ...emptyEvalUsage(),
         transport:
           env.SUBSCRIPTION_PROVIDER_URL || env.SUBSCRIPTION_REQUIRED === "true"
             ? "chatgpt"
@@ -165,12 +155,14 @@ export default {
       return new Response(null, { status: 204 });
     }
     if (url.pathname === "/usage") return Response.json(usage);
-    if (!candidate)
+    const selected = candidate;
+    const record = usage;
+    if (!selected)
       return new Response("No candidate configured", { status: 409 });
 
     // The agent's provider addresses `https://ai-gateway.invalid/openai/<endpoint>`.
     const endpoint = url.pathname.replace(/^\/openai\//u, "");
-    const body = swapResponsesModel(await request.json(), candidate);
+    const body = swapResponsesModel(await request.json(), selected);
     const headers = strippedHeaders({ headers: request.headers });
     headers.set("content-type", "application/json");
     if (!env.SUBSCRIPTION_PROVIDER_URL)
@@ -212,8 +204,8 @@ export default {
       });
     }
     const started = Date.now();
-    usage.requests += 1;
-    usage.failedRequests += 1;
+    record.requests += 1;
+    record.failedRequests += 1;
     let upstream: Response;
     try {
       upstream = await fetch(target, {
@@ -224,7 +216,7 @@ export default {
       });
     } catch (error) {
       recordFailure(
-        usage,
+        record,
         "transport",
         describeErrorCauses(error)
           .causes.map((cause) => cause.message)
@@ -232,11 +224,11 @@ export default {
       );
       throw error;
     }
-    usage.failedRequests -= 1;
+    record.failedRequests -= 1;
     if (!upstream.ok || !upstream.body) {
-      usage.failedRequests += 1;
+      record.failedRequests += 1;
       recordFailure(
-        usage,
+        record,
         "http",
         await refusalBody(upstream.clone()),
         upstream.status,
@@ -244,7 +236,6 @@ export default {
       return upstream;
     }
     const [forAgent, forTally] = upstream.body.tee();
-    const record = usage;
     ctx.waitUntil(
       tallyStream(forTally, started, record).then(
         (completed) => {

@@ -243,7 +243,7 @@ export function preloadEntityActionDefinitions(
   );
 }
 
-const resolveEntityActionHandles = (
+export const resolveEntityActionHandles = (
   definition: EntityActionDefinition,
   entity: Entity,
 ): EntityActionHandles => {

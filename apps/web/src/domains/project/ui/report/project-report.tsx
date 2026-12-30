@@ -34,7 +34,7 @@ import {
   roundedMoney,
   roundedRange,
 } from "./report-parts";
-import { photosOf, type ReportPhoto } from "./report-photos";
+import { photosOf, type PhotoById, type ReportPhoto } from "./report-photos";
 import { Takeaway } from "./takeaway";
 import { ReportTimeline, type TimelineRow } from "./timeline";
 
@@ -63,8 +63,6 @@ export interface ProjectReportProps {
   decisionDelta: (value: number) => ReactNode;
   vendors: ReactNode;
   funding: ReactNode;
-  /** A residence's running finances, above the project-shaped sections. */
-  residence: ReactNode;
   expenseCount: number;
   taskCount: number;
   onOpenPhotos: () => void;
@@ -94,8 +92,8 @@ export function ProjectReport(props: ProjectReportProps) {
   } | null>(null);
   const outline = report.outline?.content ?? null;
   const { comparison } = report;
-  const photoById = useMemo(
-    () => new Map(photos.map((photo) => [String(photo.id), photo])),
+  const photoById = useMemo<PhotoById>(
+    () => new Map(photos.map((photo) => [photo.id, photo])),
     [photos],
   );
   const drafts = useReportDrafts(projectId);
@@ -121,10 +119,12 @@ export function ProjectReport(props: ProjectReportProps) {
     return start && end ? reportBuckets(report.months, { start, end }) : [];
   }, [report.months, window, recorded]);
 
-  const reveal = (selector: string) =>
-    root.current
-      ?.querySelector(selector)
-      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const reveal = (selector: string) => {
+    const target = root.current?.querySelector<HTMLElement>(selector);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ behavior: "instant", block: "start" });
+  };
   const [hero] = photosOf(photoById, [
     outline?.photos.hero ?? null,
     outline?.photos.after ?? null,
@@ -210,7 +210,7 @@ export function ProjectReport(props: ProjectReportProps) {
           {
             id: "worth",
             title: "Cost of hiring it out",
-            body: <HireOutCost report={report} />,
+            body: <HireOutCost report={report} comparison={comparison} />,
           },
         ]
       : []),
@@ -270,20 +270,21 @@ export function ProjectReport(props: ProjectReportProps) {
       ? [
           {
             id: "paid",
-            title: "Vendors",
-            body: (
-              <div className="grid min-w-0 gap-8 @4xl:grid-cols-[3fr_2fr]">
-                <div className="min-w-0">{props.vendors}</div>
-                {props.funding ? (
+            title: props.vendors ? "Vendors" : "Funding",
+            body:
+              props.vendors && props.funding ? (
+                <div className="grid min-w-0 gap-8 @4xl:grid-cols-[3fr_2fr]">
+                  <div className="min-w-0">{props.vendors}</div>
                   <div className="flex min-w-0 flex-col gap-3">
                     <h4 className="font-editorial text-xl font-medium">
                       Funding
                     </h4>
                     {props.funding}
                   </div>
-                ) : null}
-              </div>
-            ),
+                </div>
+              ) : (
+                props.vendors || props.funding
+              ),
           },
         ]
       : []),
@@ -368,7 +369,6 @@ export function ProjectReport(props: ProjectReportProps) {
           </AlertDescription>
         </Alert>
       ) : null}
-      {props.residence}
       <div className="grid min-w-0 gap-x-10 @5xl:grid-cols-[10.5rem_minmax(0,1fr)]">
         <nav
           aria-label="Report contents"
@@ -477,10 +477,9 @@ function useReportDrafts(projectId: ProjectShortcode) {
         action: {
           label: "Undo",
           onClick: () => {
-            if (saved.revision !== null)
-              void undo("outline", saved.revision).catch(() => {
-                // SILENT: the global MutationCache toasts the refusal.
-              });
+            void undo("outline", saved.revision).catch(() => {
+              // SILENT: the global MutationCache toasts the refusal.
+            });
           },
         },
       });
@@ -492,7 +491,10 @@ function useReportDrafts(projectId: ProjectShortcode) {
 function CopyForClaude({ projectId }: { projectId: ProjectShortcode }) {
   const queryClient = useQueryClient();
   const [error, setError] = useState<unknown>(null);
-  const packet = project.projectReportPacket.queryOptions({ projectId });
+  const packet = {
+    ...project.projectReportPacket.queryOptions({ projectId }),
+    staleTime: 60_000,
+  };
   const warm = () => void queryClient.prefetchQuery(packet);
   return (
     <>
@@ -502,10 +504,7 @@ function CopyForClaude({ projectId }: { projectId: ProjectShortcode }) {
         onClick={async () => {
           setError(null);
           try {
-            const { markdown } = await queryClient.fetchQuery({
-              ...packet,
-              staleTime: 60_000,
-            });
+            const { markdown } = await queryClient.fetchQuery(packet);
             await copyTextWithToast(
               markdown,
               `Copied ${formatCount(Math.ceil(markdown.length / 1_000))}k characters for Claude`,
@@ -539,7 +538,7 @@ function beforeAfterChapter(
         See {countLabel(photos.length, "photo")}
       </Button>
     ) : null;
-  const chosen = outline
+  const moments = outline
     ? (["before", "during", "after"] as const).flatMap((moment) =>
         photosOf(photoById, [outline.photos[moment]]).map((photo) => ({
           photo,
@@ -549,6 +548,9 @@ function beforeAfterChapter(
           ],
         })),
       )
+    : [];
+  const chosen = moments.length
+    ? moments
     : photos
         .slice(0, 4)
         .map((photo) => ({ photo, key: photo.id, caption: "" }));
@@ -556,7 +558,7 @@ function beforeAfterChapter(
   return [
     {
       id: "photos",
-      title: outline ? "Before and after" : "Photos",
+      title: moments.length ? "Before and after" : "Photos",
       aside: more,
       body: (
         <div

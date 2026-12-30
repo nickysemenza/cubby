@@ -107,7 +107,6 @@ const REPAIR_VERB = {
 const text = z.string().nullable();
 
 const auditRowSchema = z.object({
-  id: z.string(),
   action: z.string(),
   changes: z.unknown(),
   provenanceInputs: z.unknown(),
@@ -256,7 +255,7 @@ function formatReceiptReason(
   isBillingFill: boolean,
 ): string | null {
   if (!meta) return null;
-  if (!isBillingFill && (meta.admissionEmailId || meta.hasAdmission)) {
+  if (!isBillingFill && meta.hasAdmission) {
     return "Scheduled repair";
   }
   if (meta.cause === runCause.enum.member_request) return "Requested by member";
@@ -343,7 +342,7 @@ async function readAuditEvents(
   member: LedgerPartyId | null,
 ) {
   const columns = sql`
-    a.id::text AS id, a.action, a.changes, a.provenance->'inputs' AS "provenanceInputs",
+    a.action, a.changes, a.provenance->'inputs' AS "provenanceInputs",
     u.name AS actor, a."writeSource", a."clientName", a."runId"::text AS "runId",
     r.shortcode AS "runShortcode", r.purpose AS "runPurpose",
     (r."coordinatorModel" IS NOT NULL) AS "hasCoordinatorModel",
@@ -532,7 +531,7 @@ async function readSettlementEvents(
           JOIN "FinancialTransaction" ft ON ft.id = fa."transactionId" AND ${notDeleted("ft")}
           ${importJoin}
           WHERE fa."purchaseId" = ${root.id}::uuid AND ${notDeleted("fa")}
-          ORDER BY fa."createdAt" ASC, ft.shortcode ASC LIMIT 30`
+          ORDER BY fa."createdAt" DESC, ft.shortcode ASC, fa.id ASC, occ.id ASC LIMIT 30`
       : sql`SELECT ${columns}, NULL::text AS "allocatedAt"
           FROM "FinancialTransaction" ft ${importJoin}
           WHERE ft.id = ${root.id}::uuid AND ${notDeleted("ft")}`;

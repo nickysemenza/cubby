@@ -69,6 +69,13 @@ actor CompanionResultDelivery {
             cachedSnapshot.readFailed = true
             return cachedSnapshot
         }
+        return updateSnapshot(with: pending)
+    }
+
+    @discardableResult
+    private func updateSnapshot(
+        with pending: [(key: String, result: ImageProcessingResult)]
+    ) -> Snapshot {
         let keys = Set(pending.map(\.key))
         setAside = setAside.filter { keys.contains($0.key) }
         let latestError = setAside.values.max(by: { $0.failureSequence < $1.failureSequence })?.error
@@ -90,7 +97,7 @@ actor CompanionResultDelivery {
         transport: any CompanionImageBackgroundTransport, deviceID: String, limit: Int = 8
     ) async throws -> Outcome {
         let pending = try await outbox.pending()
-        await refreshSnapshot()
+        updateSnapshot(with: pending)
         let now = self.now()
         var attempted = 0
         var outcome = Outcome.delivered

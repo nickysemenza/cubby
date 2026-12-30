@@ -1,10 +1,26 @@
 import { historicalDateRangePresets } from "../../date-range";
+import {
+  EXPENSE_LINE_KIND_LABELS,
+  expenseLineKindValues,
+  type ExpenseLineKind,
+} from "../../expense-line-kind";
 import { defineEntityFilters } from "../definition.js";
 import {
   booleanOptions,
   presenceOptions,
   relatedFilterTriplet,
 } from "../filter-helpers";
+
+const EXPENSE_LINE_KIND_FILTER_COLORS = {
+  unclassified: "var(--warning)",
+  principal: "var(--slate)",
+  tax: "var(--slate)",
+  shipping: "var(--slate)",
+  discount: "var(--positive)",
+  fee: "var(--warning)",
+  tip: "var(--plum)",
+  other_adjustment: "var(--slate)",
+} as const satisfies Record<ExpenseLineKind, string>;
 
 export const expenseFilters = defineEntityFilters({
   audit: true,
@@ -93,32 +109,11 @@ export const expenseFilters = defineEntityFilters({
         module: "@cubby/schemas/expense-line-kind",
         export: "expenseLineKindSchema",
       },
-      options: [
-        {
-          value: "unclassified",
-          label: "Unclassified receipt role",
-          color: "var(--warning)",
-        },
-        {
-          value: "principal",
-          label: "Item or service",
-          color: "var(--slate)",
-        },
-        { value: "tax", label: "Tax", color: "var(--slate)" },
-        {
-          value: "shipping",
-          label: "Shipping or delivery",
-          color: "var(--slate)",
-        },
-        { value: "discount", label: "Discount", color: "var(--positive)" },
-        { value: "fee", label: "Fee", color: "var(--warning)" },
-        { value: "tip", label: "Tip", color: "var(--plum)" },
-        {
-          value: "other_adjustment",
-          label: "Other adjustment",
-          color: "var(--slate)",
-        },
-      ],
+      options: expenseLineKindValues.map((value) => ({
+        value,
+        label: EXPENSE_LINE_KIND_LABELS[value],
+        color: EXPENSE_LINE_KIND_FILTER_COLORS[value],
+      })),
     },
     {
       columnId: "lineBasis",
@@ -236,8 +231,7 @@ export const expenseFilters = defineEntityFilters({
         to: "productQuantityMax",
         presence: "productQuantityPresenceFilter",
       },
-      // Signed, like cost: a negative quantity is a real $0 discard, and
-      // `productQuantityMax: -1` is the "everything written off" worklist.
+      // Negative quantities represent exits, including zero-cost discards.
       range: {
         describe: {
           lower: "Inclusive lower bound on recorded product quantity",

@@ -28,6 +28,7 @@ import {
   runPurpose,
   runRetirementReason,
   runStatus,
+  runStatusLabel,
   runTrigger,
 } from "../run-fields.js";
 import { runCommand, runCommandRefusals } from "../run-commands.js";
@@ -67,63 +68,63 @@ const RUN_PURPOSE_GLYPH = {
 const RUN_STATUS_OPTIONS = [
   {
     value: "running",
-    label: "Running",
+    label: runStatusLabel("running"),
     color: "info",
     phase: "active",
     stage: "working",
   },
   {
     value: "paused",
-    label: "Paused",
+    label: runStatusLabel("paused"),
     color: "warning",
     phase: "active",
     stage: "waiting",
   },
   {
     value: "paused_auth",
-    label: "Agent authorization needed",
+    label: runStatusLabel("paused_auth"),
     color: "warning",
     phase: "needs",
     stage: "needs_you",
   },
   {
     value: "paused_offline",
-    label: "Paused offline",
+    label: runStatusLabel("paused_offline"),
     color: "warning",
     phase: "active",
     stage: "waiting",
   },
   {
     value: "needs_review",
-    label: "Needs review",
+    label: runStatusLabel("needs_review"),
     color: "warning",
     phase: "needs",
     stage: "needs_you",
   },
   {
     value: "completed",
-    label: "Completed",
+    label: runStatusLabel("completed"),
     color: "positive",
     phase: "finished",
     stage: "done",
   },
   {
     value: "cancelled",
-    label: "Cancelled",
+    label: runStatusLabel("cancelled"),
     color: "neutral-status",
     phase: "finished",
     stage: "ended",
   },
   {
     value: "failed",
-    label: "Failed",
+    label: runStatusLabel("failed"),
     color: "destructive",
     phase: "needs",
     stage: "stuck",
   },
   {
     value: "dispatch_failed",
-    label: "Dispatch failed",
+    label: runStatusLabel("dispatch_failed"),
     color: "destructive",
     phase: "needs",
     stage: "stuck",
@@ -135,6 +136,7 @@ const RUN_STATUS_OPTIONS = [
   phase: EntityPhase;
   stage: KernelStage;
 }[];
+const quietRunStatusOptions = withQuiet(RUN_STATUS_OPTIONS, "completed");
 
 /**
  * One run: a purchase-agent account sync, validation or enrichment, a
@@ -690,7 +692,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         control: {
           kind: "select",
-          options: withQuiet(RUN_STATUS_OPTIONS, "completed"),
+          options: quietRunStatusOptions,
         },
         display: {
           columnGroup: "Execution",
@@ -724,10 +726,10 @@ const { definition, readSchemas } = defineEntityModel({
         control: {
           kind: "select",
           options: [
-            ...withQuiet(RUN_STATUS_OPTIONS, "completed"),
+            ...quietRunStatusOptions,
             {
               value: "retried",
-              label: "Retried",
+              label: runStatusLabel("retried"),
               color: "neutral-status",
               phase: "finished",
               stage: "ended",
@@ -1243,10 +1245,6 @@ const { definition, readSchemas } = defineEntityModel({
       { output: false, key: "shortcode", kind: "text" },
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },
     ],
-    // The actor snapshot, dispatch fencing and history walk columns stay
-    // hand-written on the table: they reference the auth user table, the run
-    // itself, or are operational state no surface presents.
-
     derived: {
       stalled: { type: "boolean" },
       needsAttention: { type: "boolean" },

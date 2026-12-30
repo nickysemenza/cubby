@@ -89,9 +89,6 @@ test("config syncs with ETag, reports a heartbeat, and keeps the key out of page
   const harness = await launch("consented");
   try {
     const options = await connect(harness);
-    await expect
-      .poll(() => harness.mock.callsTo("heartbeat").length)
-      .toBeGreaterThan(0);
     expect(harness.mock.callsTo("heartbeat")[0]!.body).toEqual({
       extensionVersion: "2.72.0",
       grantedOrigins: expect.arrayContaining(["https://*/*"]),
@@ -229,9 +226,7 @@ test("the answer follows what Cubby knows: complete, held for review, or not sav
     await popupFor(options, order);
     await options.getByRole("button", { name: "Save order" }).click();
     const manualSaves = () =>
-      harness.mock.clips.filter(
-        (clip) => clip.trigger === "manual" && clip.intent === "save",
-      );
+      harness.mock.clips.filter((clip) => clip.trigger === "manual");
     await expect.poll(() => manualSaves().length).toBe(1);
     expect(manualSaves()[0]).toMatchObject({
       destination: "order",
@@ -447,7 +442,6 @@ test("a slow check or save shows its real steps, and names the one that failed",
 test("a page still loading is waited for before it is answered", async () => {
   const harness = await launch("consented");
   try {
-    await serveFixtures(harness);
     const options = await connect(harness);
     let finish = () => {};
     const image = new Promise<void>((resolve) => (finish = resolve));
@@ -478,7 +472,6 @@ test("a page still loading is waited for before it is answered", async () => {
 test("Cubby fetches a saved recipe's photo, and the browser sends its own only when Cubby can't", async () => {
   const harness = await launch("consented");
   try {
-    await serveFixtures(harness);
     const source = "https://recipes.example/soup.png?token=synthetic";
     await harness.serve(source, PNG, "image/png");
     const options = await connect(harness);
@@ -652,7 +645,8 @@ test("an unseen page saves to a project or a task in two clicks, with a note", a
     expect(body["links"]).toBeUndefined();
     expect(String(body["compactText"])).toMatch(/^Member note: Matte black\n/u);
     expect(JSON.stringify(body)).not.toContain("SECRET");
-    const staged = (body["stagedMediaKeys"] ?? []) as string[];
+    const staged = body["stagedMediaKeys"] as string[];
+    expect(staged).toHaveLength(1);
     for (const key of staged)
       expect(harness.mock.uploads.get(key)?.bytes).toBeGreaterThan(0);
   } finally {

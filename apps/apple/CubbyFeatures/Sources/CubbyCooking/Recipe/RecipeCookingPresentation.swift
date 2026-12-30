@@ -26,7 +26,8 @@ package struct RecipeCookingPresentation: ViewModifier {
             #endif
             .onContinueUserActivity(RecipeCookHandoff.activityType) { activity in
                 guard let position = RecipeCookHandoff(activity: activity) else { return }
-                model.recipeCooking.pending = .init(recipeID: position.recipeID, step: position.step)
+                model.recipeCooking.pending = .init(
+                    recipeID: position.recipeID, step: position.step, factor: position.factor)
             }
             .task(id: model.phase == .signedIn ? model.recipeCooking.pending : nil) {
                 guard model.phase == .signedIn, let request = model.recipeCooking.pending else { return }
@@ -38,7 +39,8 @@ package struct RecipeCookingPresentation: ViewModifier {
                     guard !Task.isCancelled, model.client === client,
                         model.recipeCooking.pending == request
                     else { return }
-                    model.recipeCooking.open(recipeID: row.id, plan: plan, factor: 1, step: request.step)
+                    model.recipeCooking.open(
+                        recipeID: row.id, plan: plan, factor: request.factor, step: request.step)
                 } catch {
                     guard !Task.isCancelled, model.client === client,
                         model.recipeCooking.pending == request

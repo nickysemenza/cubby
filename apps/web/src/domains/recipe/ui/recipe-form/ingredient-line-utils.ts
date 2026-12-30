@@ -22,7 +22,6 @@ interface ParseIngredientLinesOptions {
   requireName?: boolean;
 }
 
-/** Primary display name of a v2 `WIngredient` (`items[0].name`, or `""`). */
 export const primaryIngredientName = (
   parsed: Pick<ReadonlyDeep<WIngredient>, "items">,
 ): string => parsed.items[0]?.name ?? "";
@@ -173,45 +172,29 @@ export const parsedIngredientToFormItem = (
   };
 };
 
-export async function resolveParsedIngredientGroups(
-  parsedGroups: readonly (readonly ParsedIngredientLine[])[],
-  resolveName: (
-    name: string,
-  ) => Promise<Pick<IngredientMatch, "id" | "name" | "aliases">>,
-): Promise<IngItem[][]> {
-  const resolved = new Map<
+export function resolvedIngredientFormItem(
+  item: ParsedIngredientLine,
+  resolved: ReadonlyMap<
     string,
     Pick<IngredientMatch, "id" | "name" | "aliases">
-  >();
-
-  for (const name of parsedIngredientNames(parsedGroups.flat())) {
-    const key = ingredientNameKey(name);
-    if (!resolved.has(key)) {
-      resolved.set(key, await resolveName(name));
-    }
-  }
-
-  return parsedGroups.map((group) =>
-    group.map((item) => {
-      const name = primaryIngredientName(item.parsed);
-      const match = resolved.get(ingredientNameKey(name));
-      if (!match) {
-        throw new Error(`No match found for ingredient: ${name}`);
-      }
-      const options: IngOptionDraft[] = alternateIngredientNames(item.parsed)
-        .map((altName) => resolved.get(ingredientNameKey(altName)))
-        .filter(
-          (
-            altMatch,
-          ): altMatch is Pick<IngredientMatch, "id" | "name" | "aliases"> =>
-            Boolean(altMatch),
-        )
-        .map((altMatch) => ({
-          type: "ingredient" as const,
-          ingredientId: altMatch.id,
-          name: altMatch.name,
-        }));
-      return parsedIngredientToFormItem(item, match, options);
-    }),
-  );
+  >,
+  primaryName = primaryIngredientName(item.parsed),
+): IngItem {
+  const match = resolved.get(ingredientNameKey(primaryName));
+  if (!match) throw new Error(`No match found for ingredient: ${primaryName}`);
+  const options: IngOptionDraft[] = alternateIngredientNames(
+    item.parsed,
+  ).flatMap((name) => {
+    const alternate = resolved.get(ingredientNameKey(name));
+    return alternate
+      ? [
+          {
+            type: "ingredient",
+            ingredientId: alternate.id,
+            name: alternate.name,
+          },
+        ]
+      : [];
+  });
+  return parsedIngredientToFormItem(item, match, options);
 }

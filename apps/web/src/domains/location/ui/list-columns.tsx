@@ -40,7 +40,7 @@ export const locationListOverride = defineListOverride<
   use() {
     const queryClient = useQueryClient();
     useEntityMetadata("location");
-    const updateLocationMutation = useUpdateMutation({
+    const { mutateAsync: updateLocation } = useUpdateMutation({
       mutationFn: entityMutationOptionsFactory("location", "update"),
       entity: "location",
     });
@@ -79,7 +79,7 @@ export const locationListOverride = defineListOverride<
                 ),
                 editable: {
                   onSave: async (newParentId, location) => {
-                    await updateLocationMutation.mutateAsync({
+                    await updateLocation({
                       id: location.id,
                       data: { parentId: newParentId },
                     });
@@ -109,8 +109,7 @@ export const locationListOverride = defineListOverride<
             ),
           );
         }),
-      // oxlint-disable-next-line react/exhaustive-deps -- updateLocationMutation changes every render but is functionally stable
-      [queryClient],
+      [queryClient, updateLocation],
     );
 
     const list = useMemo(

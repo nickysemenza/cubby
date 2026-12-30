@@ -71,7 +71,10 @@ import type {
   LedgerTransferId,
   UserId,
 } from "@cubby/schemas/identifiers";
-import { productImagePurpose } from "@cubby/schemas/image-summary";
+import {
+  productImagePurpose,
+  productImagePurposeValues,
+} from "@cubby/schemas/image-summary";
 import type { LedgerSourceClaimNormalizedEvidence } from "@cubby/schemas/ledger-transfer-fields";
 import type { PurchaseDocumentKind } from "@cubby/schemas/purchase";
 import {
@@ -357,12 +360,7 @@ export const dataExceptionRecord = pgTable(
     entityRefFk("DataException_entity_fk", table),
     check(
       "DataException_reason_check",
-      sql`${table.reason} IN (${sql.join(
-        dataExceptionReason.options.map((reason) =>
-          sqlEnumConstant(dataExceptionReason, reason),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.reason} IN (${sqlEnumList(dataExceptionReason)})`,
     ),
   ],
 );
@@ -408,7 +406,7 @@ export const entityAttachment = pgTable(
     // Display order; ties (a promoted cover also sits at 0) break on
     // createdAt, then id.
     sortOrder: integer("sortOrder").notNull().default(0),
-    purpose: text("purpose", { enum: ["item", "packaging", "label"] as const }),
+    purpose: text("purpose", { enum: productImagePurposeValues }),
     documentKind: text("documentKind", {
       enum: purchaseDocumentKindValues,
     }).$type<PurchaseDocumentKind>(),
@@ -445,21 +443,11 @@ export const entityAttachment = pgTable(
     index("EntityAttachment_imageId_idx").on(table.imageId),
     check(
       "EntityAttachment_role_check",
-      sql`${table.role} IN (${sql.join(
-        entityAttachmentRoleValues.map((role) =>
-          sqlEnumConstant(attachmentRoleSchema, role),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.role} IN (${sqlEnumList(attachmentRoleSchema)})`,
     ),
     check(
       "EntityAttachment_purpose_check",
-      sql`${table.purpose} IS NULL OR ${table.purpose} IN (${sql.join(
-        productImagePurpose.options.map((purpose) =>
-          sqlEnumConstant(productImagePurpose, purpose),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.purpose} IS NULL OR ${table.purpose} IN (${sqlEnumList(productImagePurpose)})`,
     ),
     check(
       "EntityAttachment_purpose_kind_check",
@@ -471,17 +459,11 @@ export const entityAttachment = pgTable(
     ),
     check(
       "EntityAttachment_documentKind_value_check",
-      sql`${table.documentKind} IS NULL OR ${table.documentKind} IN (${sql.join(
-        purchaseDocumentKindValues.map((kind) =>
-          sqlEnumConstant(purchaseDocumentKind, kind),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.documentKind} IS NULL OR ${table.documentKind} IN (${sqlEnumList(purchaseDocumentKind)})`,
     ),
   ],
 );
 
-/** A cultivar or species the household sows or buys as a transplant. */
 /**
  * Every many-to-many relationship between two entities (ADR 0007): a kit's
  * components, an order's products, a project's tools, a garden entry's
@@ -625,11 +607,6 @@ export const ledgerSourceClaim = pgTable(
   ],
 );
 
-/**
- * One relation per subject kind; ids are unique across entity tables, so a
- * join on `entityId` needs no kind filter.
- */
-
 export const mailHandlingReceipt = pgTable(
   "MailHandlingReceipt",
   {
@@ -703,12 +680,7 @@ export const aiAnalysis = pgTable(
     index("AiAnalysis_feature_idx").on(table.feature),
     check(
       "AiAnalysis_entityKind_check",
-      sql`${table.entityKind} IN (${sql.join(
-        aiAnalysisEntityKind.options.map((kind) =>
-          sqlEnumConstant(aiAnalysisEntityKind, kind),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.entityKind} IN (${sqlEnumList(aiAnalysisEntityKind)})`,
     ),
     // 'global' analyses (no owning entity) always have a null entityId, and
     // every other kind always names one; MATCH SIMPLE lets the null id skip
@@ -784,21 +756,11 @@ export const auditLog = pgTable(
       .where(sql`${table.runId} IS NOT NULL`),
     check(
       "AuditLog_channel_check",
-      sql`${table.channel} IN (${sql.join(
-        auditChannelSchema.options.map((channel) =>
-          sqlEnumConstant(auditChannelSchema, channel),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.channel} IN (${sqlEnumList(auditChannelSchema)})`,
     ),
     check(
       "AuditLog_writeSource_check",
-      sql`${table.writeSource} IS NULL OR ${table.writeSource} IN (${sql.join(
-        writeSourceSchema.options.map((source) =>
-          sqlEnumConstant(writeSourceSchema, source),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.writeSource} IS NULL OR ${table.writeSource} IN (${sqlEnumList(writeSourceSchema)})`,
     ),
     index("AuditLog_entityKind_entityId_createdAt_idx").on(
       table.entityKind,
@@ -856,7 +818,6 @@ export const imageEvidence = pgTable(
   ],
 );
 
-/** A diagnostic observation and its decisions. The presentation is computed on read. */
 export {
   googleCalendarEvent,
   googleCalendarOccurrence,

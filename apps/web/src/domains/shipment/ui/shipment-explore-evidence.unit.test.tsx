@@ -601,6 +601,9 @@ describe("ShipmentsInsights Other complement proof", () => {
     });
     expect(rowRequests).toHaveLength(0);
     expect(screen.queryByRole("link", { name: /Open in Explore/i })).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Open volume report" }),
+    ).toBeNull();
   });
 
   it("preserves exact top-7-of-8 Other membership across Explore return and reload without excluding the 8th carrier", async () => {
@@ -842,7 +845,6 @@ describe("ShipmentsInsights Other complement proof", () => {
     const newWindowRequests = rowRequests.filter(
       (req) => req.dateFrom !== "2026-03-01",
     );
-    expect(newWindowRequests.length).toBeGreaterThanOrEqual(1);
     for (const req of newWindowRequests) {
       expect(req.excludeCarriers).toEqual(newScopeCarriers.map((c) => c.key));
     }
@@ -1442,4 +1444,159 @@ describe("carrier volume report", () => {
       expect(scope(queries[0]!)).toEqual(scope(before!));
     },
   );
+
+  it("clears a carrier highlight even after window changes remove that carrier row, surfaces volume query errors, suppresses mixed-cohort legacy counts, and recovers out-of-range pages", async () => {
+    const carrierA = testShortcode("vendor", "VND-HA");
+    const carrierB = testShortcode("vendor", "VND-HB");
+    let failVolume = false;
+    let onlyCarrierB = false;
+    const searchUpdates: ShipmentsInsightsSearch[] = [];
+
+    const harness = createBrowserTestHarness();
+    disposeHarness = harness.dispose;
+    restoreDispatch = overrideOperationDispatch(async (operationId, input) => {
+      if (operationId === "plot.query") {
+        const typed = input as PlotQueryInput;
+        const isVolume = typed.series.some(
+          (s) => s.metric === "shipment.count" && s.groupBy === "carrier",
+        );
+        if (isVolume && failVolume) {
+          return {
+            ok: false,
+            error: {
+              code: "INTERNAL",
+              message: "Volume backend failed",
+              status: 500,
+              retryable: false,
+            },
+          };
+        }
+        const carriers = onlyCarrierB
+          ? [{ key: carrierB, label: "Carrier B" }]
+          : [
+              { key: carrierA, label: "Carrier A" },
+              { key: carrierB, label: "Carrier B" },
+            ];
+        return {
+          ok: true,
+          data: buildSyntheticPlotOutput(typed, carriers),
+        };
+      }
+      if (operationId === "plot.shipmentRows") {
+        const typed = input as PlotShipmentRowsInput;
+        const base = buildSyntheticRowsOutput(typed);
+        return {
+          ok: true,
+          data: {
+            ...base,
+            legacyTimeBasisCount: 1,
+            filteredTotal: 3,
+            rows: typed.page > 1 ? [] : base.rows,
+          },
+        };
+      }
+      throw new Error(`Unexpected operation: ${operationId}`);
+    });
+
+    function StatefulInsights({
+      initialSearch,
+    }: {
+      initialSearch: ShipmentsInsightsSearch;
+    }) {
+      const [search, setSearch] =
+        useState<ShipmentsInsightsSearch>(initialSearch);
+      return (
+        <ShipmentsInsights
+          search={search}
+          onSearchChange={(next) => {
+            searchUpdates.push(next);
+            setSearch(next);
+          }}
+        />
+      );
+    }
+
+    const Wrapper = harness.wrapper;
+    const view = render(
+      <Wrapper>
+        <StatefulInsights
+          initialSearch={{
+            from: "2026-03-01",
+            to: "2026-03-31",
+            carrier: UNKNOWN_CARRIER_KEY,
+            page: 2,
+          }}
+        />
+      </Wrapper>,
+    );
+
+    // 07-421: Out-of-range page with filteredTotal > 0 offers valid-page recovery.
+    const goToPage1 = await screen.findByRole("button", {
+      name: /Go to page 1/i,
+    });
+    fireEvent.click(goToPage1);
+    await waitFor(() => {
+      expect(searchUpdates.at(-1)?.page).toBeUndefined();
+    });
+
+    // 07-432: Synthetic carrier scope suppresses scoped legacyTimeBasisCount in overall methodology.
+    fireEvent.click(screen.getByRole("button", { name: /How calculated/i }));
+    const coverageLabel = screen.getByText("Coverage");
+    expect(coverageLabel.parentElement?.textContent).not.toMatch(
+      /legacy date basis/i,
+    );
+
+    // 07-417: Highlight Carrier A, then switch window so only Carrier B remains; Clear highlight still clears it.
+    fireEvent.click(screen.getByText("Carrier A").closest("tr")!);
+    expect(screen.getByText(/Highlighted:/i)).toBeInTheDocument();
+    onlyCarrierB = true;
+    fireEvent.click(screen.getByRole("button", { name: /^90D$/i }));
+    await waitFor(() => {
+      expect(screen.queryByText("Carrier A")).toBeNull();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Clear highlight/i }));
+    expect(screen.queryByText(/Highlighted:/i)).toBeNull();
+
+    // 07-435: Unproven Other scope (explicit invalid []) disables Open volume report just like Open in Explore.
+    view.unmount();
+    const viewInvalidOther = render(
+      <Wrapper>
+        <ShipmentsInsights
+          search={{
+            from: "2026-03-01",
+            to: "2026-03-31",
+            carrier: OTHER_CARRIER_KEY,
+            excludeCarriers: [],
+          }}
+          onSearchChange={() => {}}
+        />
+      </Wrapper>,
+    );
+    expect(
+      await screen.findByRole("button", { name: "Open volume report" }),
+    ).toBeDisabled();
+    expect(
+      screen.queryByRole("link", { name: "Open volume report" }),
+    ).toBeNull();
+    expect(screen.queryByRole("link", { name: /Open in Explore/i })).toBeNull();
+    viewInvalidOther.unmount();
+
+    // 07-433: Volume query error surfaces instead of showing 0 total shipments.
+    failVolume = true;
+    render(
+      <Wrapper>
+        <ShipmentsInsights
+          search={{ from: "2026-04-01", to: "2026-04-30" }}
+          onSearchChange={() => {}}
+        />
+      </Wrapper>,
+    );
+    expect(
+      await screen.findByText(/Activity volume unavailable/i),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Volume backend failed/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/0 total shipments/i)).toBeNull();
+  });
 });

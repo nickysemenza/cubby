@@ -50,11 +50,11 @@ const LARGE_BATCH_ITEMS = [
   ["belt", "leather belt with a brass buckle", "Lumen & Co · Harness Belt"],
 ] as const;
 const LARGE_BATCH_COLORWAYS = [
-  ["natural", "Natural", "M"],
-  ["charcoal", "Charcoal", "L"],
-  ["olive", "Olive", "S"],
-  ["rust", "Rust", "XL"],
-  ["navy", "Navy", "M"],
+  ["Natural", "M"],
+  ["Charcoal", "L"],
+  ["Olive", "S"],
+  ["Rust", "XL"],
+  ["Navy", "M"],
 ] as const;
 
 /**
@@ -66,12 +66,9 @@ function largeBatch(name: string, colorways: number): EvalCase {
   const photos: EvalPhoto[] = [];
   const expected: EvalCase["expected"] = [];
   let index = 0;
-  for (const [colorKey, color, size] of LARGE_BATCH_COLORWAYS.slice(
-    0,
-    colorways,
-  ))
+  for (const [color, size] of LARGE_BATCH_COLORWAYS.slice(0, colorways))
     for (const [itemKey, description, label] of LARGE_BATCH_ITEMS) {
-      const key = `${itemKey}-${colorKey}`;
+      const key = `${itemKey}-${color.toLowerCase()}`;
       const group = [key, `${key}-label`];
       photos.push(
         { key, description: `${color} ${description}.` },

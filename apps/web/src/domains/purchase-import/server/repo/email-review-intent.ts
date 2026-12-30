@@ -30,17 +30,6 @@ import { repositoryQueries as getDb } from "~/server/db/repository-access.bounda
 import { email } from "~/server/db/retained-tables";
 import { decision } from "~/server/db/tables/field-provenance";
 
-type ReviewSubject = {
-  family: EmailEvidenceKind;
-  subject: unknown;
-};
-
-const relevantReview = (input: ReviewSubject) => {
-  if (input.family === "email_relevance" || input.family === "email_link")
-    return true;
-  return false;
-};
-
 function emailIntentSubjectSql(id: SQL, originalId: SQL) {
   return and(
     inArray(emailReviewsRead.family, [
@@ -155,14 +144,15 @@ export async function readEmailProtectingIntent(
 /** Select only Email review writes; other families retain their own transaction owner. */
 export async function withEmailReviewBoundary<T>(
   db: Database,
-  input: ReviewSubject,
+  input: { family: EmailEvidenceKind },
   action: (
     transactionDb: Database,
     scope: EmailEvidenceWriteScope | null,
   ) => Promise<T>,
   scope?: EmailEvidenceWriteScope,
 ): Promise<T> {
-  if (!relevantReview(input)) return action(db, null);
+  if (input.family !== "email_relevance" && input.family !== "email_link")
+    return action(db, null);
   if (scope !== undefined) {
     assertEmailEvidenceScope(db, scope);
     return action(db, scope);

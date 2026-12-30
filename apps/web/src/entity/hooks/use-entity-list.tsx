@@ -1,4 +1,10 @@
 import type { Entity } from "@cubby/schemas/entity";
+import {
+  buildFiltersFromManifest,
+  filterGetterFromColumnFilters,
+  sectionExclusion,
+  summarizeListState,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type { GeneratedGroupChoice } from "@cubby/schemas/entity-list-fields";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type {
@@ -49,12 +55,6 @@ import {
   manifestFilterFields,
   menuOnlyFilterSpecs,
 } from "~/entity/filter-manifest";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromColumnFilters,
-  sectionExclusion,
-  summarizeListState,
-} from "~/entity/filters";
 import { loadSelectionRecords } from "~/entity/hooks/selection-records";
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
 import { useInfiniteTableList } from "~/entity/hooks/use-infinite-table-list";
@@ -110,7 +110,7 @@ import { NoneValue } from "~/ui/primitives/none-value";
 
 import { type EntityActionSubject } from "../actions/entity-actions";
 import {
-  type DeletableConfig,
+  type ContractDeletableOption,
   useContractDeletable,
 } from "./use-deletable-config";
 import {
@@ -350,7 +350,7 @@ export interface UseEntityListOptions<
    * menu should offer. Pass a config for an entity whose contract has no
    * delete (image) or a page that needs different copy.
    */
-  deletable?: DeletableConfig | true;
+  deletable?: ContractDeletableOption;
 }
 
 export interface UseEntityListReturn<
@@ -360,11 +360,9 @@ export interface UseEntityListReturn<
 > {
   workbench: ServerListWorkbenchModel<TData>;
   currentFilters: TFilters;
-  mappingsMap: Record<string, UnitMapping[]>;
   data: TRow[];
   /** Loaded member rows from any expanded folded Product groups. */
   foldedMemberRows: TRow[];
-  requestDelete: (item: TData) => void;
   totalCount: number | undefined;
   unresolvedCount: number | undefined;
   resultMembership: ListResultMembership;
@@ -716,9 +714,10 @@ export function useEntityList<
   // hook boundary as the caller's TFilters contract.
   const manifestBuildFilters = useCallback(
     (ts: TableStateReturn) => {
+      const specs = getEntityFilters(queryClient, entity);
       const resolvedFilters = {
         ...buildFiltersFromManifest(
-          getEntityFilters(queryClient, entity),
+          specs,
           // Reads raw state rather than `getColumnFilter`, which deliberately
           // throws on an array — the builder is the one caller that handles
           // both shapes, per each spec's `kind`.
@@ -731,9 +730,7 @@ export function useEntityList<
       // example name → search). Only custom transports add the key directly.
       if (
         primarySearch &&
-        !getEntityFilters(queryClient, entity).some(
-          (spec) => spec.columnId === primarySearch.key,
-        )
+        !specs.some((spec) => spec.columnId === primarySearch.key)
       ) {
         const primaryValue = ts.getColumnFilter(primarySearch.key);
         if (primaryValue !== undefined) {
@@ -1151,9 +1148,7 @@ export function useEntityList<
   const resolveSubject = useRef<
     ((row: TData) => EntityActionSubject | null) | null
   >(null);
-  resolveSubject.current = subject
-    ? (row: TData) => subject.resolve(row)
-    : null;
+  resolveSubject.current = subject ? subject.resolve : null;
   const stableSubject = useCallback(
     (row: TData) => resolveSubject.current?.(row) ?? null,
     [],
@@ -1280,7 +1275,7 @@ export function useEntityList<
 
   const selectionScope = JSON.stringify([
     entity,
-    effectiveBuildFilters(tableState),
+    currentFilters,
     serverTree,
     resultMembership,
   ]);
@@ -1423,9 +1418,7 @@ export function useEntityList<
         const page = await entityList.selectionIds.call(
           {
             entity: selectionEntity,
-            filters: z
-              .record(z.string(), z.unknown())
-              .parse(effectiveBuildFilters(tableState)),
+            filters: z.record(z.string(), z.unknown()).parse(currentFilters),
             ...(serverTree ? { nesting: ROOTS_SCOPE } : {}),
             resultMembership,
             cursor,
@@ -1470,14 +1463,16 @@ export function useEntityList<
     } catch (error) {
       if (!controller.signal.aborted) showErrorToast(error);
     } finally {
-      setIsSelectingAll(false);
+      if (selectionController.current === controller) {
+        selectionController.current = null;
+        setIsSelectingAll(false);
+      }
     }
   }, [
     selectionEntity,
     resultMembership,
     selectionScope,
-    effectiveBuildFilters,
-    tableState,
+    currentFilters,
     serverTree,
     table,
   ]);
@@ -1488,9 +1483,10 @@ export function useEntityList<
       selectionController.current?.abort();
       const controller = new AbortController();
       selectionController.current = controller;
+      setIsSelectingAll(false);
       const records = await loadSelectionRecords({
         ids,
-        filters: effectiveBuildFilters(tableState),
+        filters: currentFilters,
         resultMembership,
         queryOptions,
         signal: controller.signal,
@@ -1503,14 +1499,7 @@ export function useEntityList<
         constructCubbyRow<TData>(table, record.id, record, index),
       );
     },
-    [
-      selectionScope,
-      effectiveBuildFilters,
-      tableState,
-      resultMembership,
-      queryOptions,
-      table,
-    ],
+    [selectionScope, currentFilters, resultMembership, queryOptions, table],
   );
 
   const bulkActionBar = presentationState.listBulkActions.config ? (
@@ -1562,10 +1551,8 @@ export function useEntityList<
           : undefined,
     },
     currentFilters,
-    mappingsMap,
     data,
     foldedMemberRows,
-    requestDelete: presentationState.requestDelete,
     // Withhold until the first response lands — the underlying query hooks
     // default totalCount to 0 pre-response, which would otherwise flash
     // "0 …" in the eyebrow before the real count arrives.

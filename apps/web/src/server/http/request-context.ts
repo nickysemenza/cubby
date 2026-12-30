@@ -217,7 +217,6 @@ export async function resolveRequestDevice(
     bumpLastSeen?: boolean;
     readDb?: Database;
     now?: Date;
-    scheduleAfterResponse?: typeof afterResponse;
   } = {},
 ): Promise<ResolvedRequestDevice> {
   const installationId = headers.get("x-cubby-device")?.trim().toLowerCase();
@@ -269,15 +268,17 @@ export async function resolveRequestDevice(
     options.bumpLastSeen &&
     isDeviceLastSeenStale(row.lastSeenAt, options.now?.getTime())
   ) {
-    const schedule = options.scheduleAfterResponse ?? afterResponse;
-    await schedule(async () => {
+    await afterResponse(async () => {
       try {
         await getDb(database).execute(sql`
           UPDATE "DeviceInstall" di
           SET "lastSeenAt" = now()
           WHERE di.id = ${deviceInstallId}
             AND ${notDeleted("di")}
-            AND (di."lastSeenAt" IS NULL OR di."lastSeenAt" < now() - interval '5 minutes')
+            AND (
+              di."lastSeenAt" IS NULL OR di."lastSeenAt" <=
+                now() - ${DEVICE_LAST_SEEN_THROTTLE_MS}::double precision * interval '1 millisecond'
+            )
         `);
       } catch (error) {
         requestContextLog.warn("device lastSeenAt touch failed", {

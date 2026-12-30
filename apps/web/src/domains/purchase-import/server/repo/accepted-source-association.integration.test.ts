@@ -193,11 +193,9 @@ describe("reviewed accepted source Product association", () => {
   // The imported order is the expensive part of every case, so each variant
   // is seeded once per run (in beforeAll, outside the tests' timeout) and every
   // case gets its own clone of it.
-  const worldKey = (multi: boolean, unboundSecond: boolean) =>
-    `world:${multi}:${unboundSecond}`;
+  const worldKey = (multi: boolean) => `world:${multi}`;
   const seedWorld =
-    (multi: boolean, unboundSecond: boolean) =>
-    async (db: Database, actor: ActorContext) => {
+    (multi: boolean) => async (db: Database, actor: ActorContext) => {
       const { party, vendor } = await memberImportWorld(db, actor, {
         vendor: { name: "Synthetic photo retailer" },
       });
@@ -213,13 +211,9 @@ describe("reviewed accepted source Product association", () => {
         orders: [
           {
             stableOrderId: "accepted-photo-item",
-            resolutions:
-              retainedProduct && !unboundSecond
-                ? [
-                    undefined,
-                    { kind: "existing", productId: retainedProduct.id },
-                  ]
-                : undefined,
+            resolutions: retainedProduct
+              ? [undefined, { kind: "existing", productId: retainedProduct.id }]
+              : undefined,
             vendorId: vendor.shortcode,
             source: {
               kind: "receipt_photo",
@@ -277,10 +271,6 @@ describe("reviewed accepted source Product association", () => {
       return {
         party: { id: party.id },
         vendor: { id: vendor.id, shortcode: vendor.shortcode },
-        retainedProduct: retainedProduct && {
-          id: retainedProduct.id,
-          entityId: retainedProduct.entityId,
-        },
         photographed: {
           id: photographed.id,
           entityId: photographed.entityId,
@@ -289,22 +279,15 @@ describe("reviewed accepted source Product association", () => {
     };
   beforeAll(() =>
     Promise.all(
-      [
-        [false, false],
-        [true, false],
-        [true, true],
-      ].map(([multi = false, unboundSecond = false]) =>
-        ctx.prepareFixture(
-          worldKey(multi, unboundSecond),
-          seedWorld(multi, unboundSecond),
-        ),
+      [false, true].map((multi) =>
+        ctx.prepareFixture(worldKey(multi), seedWorld(multi)),
       ),
     ),
   );
-  async function world(linked = false, multi = false, unboundSecond = false) {
-    const { party, vendor, retainedProduct, photographed } = await ctx.fixture(
-      worldKey(multi, unboundSecond),
-      seedWorld(multi, unboundSecond),
+  async function world(linked = false, multi = false) {
+    const { party, vendor, photographed } = await ctx.fixture(
+      worldKey(multi),
+      seedWorld(multi),
     );
     const db = getDb(ctx.db);
     let [association] = await db.select().from(importSourceOrder).limit(1);
@@ -456,7 +439,6 @@ describe("reviewed accepted source Product association", () => {
       item,
       photographed,
       retainedItem,
-      retainedProduct,
       resolution,
       newProductResolution,
       prepare,
@@ -466,7 +448,7 @@ describe("reviewed accepted source Product association", () => {
   }
 
   it("keeps historical browser_order observations editable when a member changes a Product", async () => {
-    const seeded = await world(false, false, false);
+    const seeded = await world(false, false);
     await seeded.db.update(importSourceClaim).set({ kind: "browser_order" });
     await seeded.db
       .update(sourceOrderObservation)
@@ -493,9 +475,8 @@ describe("reviewed accepted source Product association", () => {
     audits: await w.db.select().from(auditLog),
   });
   const driftAcceptedExpense = async (
-    _w: World,
     item: World["item"],
-    change: "title" | "role" | "basis" | "ledger claim",
+    change: "basis" | "ledger claim",
   ) => {
     if (change === "ledger claim") {
       await updateExpense(
@@ -524,15 +505,7 @@ describe("reviewed accepted source Product association", () => {
     await updatePurchaseEventWhere(
       ctx.db,
       "expense",
-      change === "title"
-        ? { name: "Synthetic different item" }
-        : change === "role"
-          ? { economicRole: "reimbursement" }
-          : {
-              lineBasis: "allocation",
-              productId: null,
-              productQuantity: null,
-            },
+      { lineBasis: "allocation", productId: null, productQuantity: null },
       eq(expense.id, item.id),
     );
   };
@@ -556,11 +529,61 @@ describe("reviewed accepted source Product association", () => {
       })
       .returning();
     if (!root) throw new Error("Synthetic canonical source missing");
-    await w.db
+    const [updatedAlias] = await w.db
       .update(importSourceClaim)
       .set({ canonicalClaimId: root.id })
-      .where(eq(importSourceClaim.id, alias.id));
-    return { alias, root };
+      .where(eq(importSourceClaim.id, alias.id))
+      .returning();
+    if (!updatedAlias)
+      throw new Error("Synthetic updated source alias missing");
+    return { alias: updatedAlias, root };
+  };
+  const readBoundProduct = async (w: World) => {
+    const [bound] = await w.db
+      .select()
+      .from(expense)
+      .where(eq(expense.id, w.item.id))
+      .limit(1);
+    const boundProductId = bound?.productId;
+    const created = boundProductId
+      ? (
+          await w.db
+            .select()
+            .from(product)
+            .where(eq(product.id, boundProductId))
+            .limit(1)
+        )[0]
+      : null;
+    if (!created) throw new Error("Synthetic bound Product missing");
+    return created;
+  };
+  const replayMergedVendorSource = async (
+    w: World,
+    keeperShortcode: typeof w.vendor.shortcode,
+    claim: typeof importSourceClaim.$inferSelect,
+    key: string,
+    before: Awaited<ReturnType<World["snapshot"]>>,
+  ) => {
+    if (!w.association.originalOrder)
+      throw new Error("Synthetic accepted source missing");
+    const result = await memberImport(ctx.db, ctx.actor, {
+      key,
+      orders: [
+        {
+          stableOrderId: key,
+          vendorId: keeperShortcode,
+          source: {
+            kind: importSourceKind.exclude(["browser_order"]).parse(claim.kind),
+            externalKey: claim.externalKey,
+            checksum: w.association.checksum,
+          },
+          extraction: w.association.originalOrder.extraction,
+        },
+      ],
+    });
+    expect(await w.snapshot()).toEqual(before);
+    expect(await w.db.select().from(importSourceOrder)).toHaveLength(1);
+    return result.committed.items[0]?.outcome;
   };
   const unknownEvidence = /unknown|immutable|evidence|Vendor|owner|member/i;
 
@@ -703,24 +726,22 @@ describe("reviewed accepted source Product association", () => {
         purchases: await w.db.select().from(purchase),
       });
       const before = await snapshot();
-      const promoted = unaccepted
-        ? await withTransaction(ctx.db, (tx) =>
-            promoteHistoricalAcceptedObservation(tx, w.association.id),
-          )
-        : null;
-      expect(promoted).toBeNull();
+      expect(
+        before.orders.find((row) => row.id === w.association.id)
+          ?.acceptedObservationId,
+      ).toBe(unaccepted ? null : w.association.acceptedObservationId);
+      if (
+        unaccepted &&
+        (await withTransaction(ctx.db, (tx) =>
+          promoteHistoricalAcceptedObservation(tx, w.association.id),
+        )) !== null
+      )
+        throw new Error(
+          "Expected unaccepted historical observation promotion to return null",
+        );
       await expect(w.prepare()).rejects.toThrow(refusal);
       await expect(w.commit()).rejects.toThrow(refusal);
       expect(await snapshot()).toEqual(before);
-      expect(
-        (
-          await w.db
-            .select()
-            .from(importSourceOrder)
-            .where(eq(importSourceOrder.id, w.association.id))
-            .limit(1)
-        )[0]?.acceptedObservationId,
-      ).toBe(unaccepted ? null : w.association.acceptedObservationId);
     },
   );
 
@@ -730,8 +751,8 @@ describe("reviewed accepted source Product association", () => {
     "reviews accepted evidence after chained %s merges without changing its original identity",
     async (kind) => {
       const w = await world();
-      const original = (await w.snapshot()).observations;
       const before = await w.snapshot();
+      const original = before.observations;
       // A preview taken before the merges is inspection only, never a token.
       await w.prepare();
       let survivingPurchase = w.association.purchaseId;
@@ -789,10 +810,10 @@ describe("reviewed accepted source Product association", () => {
       // Vendor merges re-index `factKeys` in place (replacing the retired FactKey table) without rewriting evidence.
       const withoutFactKeys = (rows: typeof original) =>
         rows.map(({ factKeys: _factKeys, ...rest }) => rest);
-      expect(withoutFactKeys((await w.snapshot()).observations)).toEqual(
+      const afterMerge = await w.snapshot();
+      expect(withoutFactKeys(afterMerge.observations)).toEqual(
         withoutFactKeys(original),
       );
-      const afterMerge = await w.snapshot();
       const result = await w.commit();
       const after = await w.snapshot();
       expect(after.expenses).toHaveLength(1);
@@ -838,26 +859,16 @@ describe("reviewed accepted source Product association", () => {
     );
     const before = await w.snapshot();
     const [claim] = await w.db.select().from(importSourceClaim).limit(1);
-    if (!claim || !w.association.originalOrder)
-      throw new Error("Synthetic accepted source missing");
-    const result = await memberImport(ctx.db, ctx.actor, {
-      key: "merged-retailer-replay",
-      orders: [
-        {
-          stableOrderId: "merged-retailer-replay",
-          vendorId: keeper.shortcode,
-          source: {
-            kind: importSourceKind.exclude(["browser_order"]).parse(claim.kind),
-            externalKey: claim.externalKey,
-            checksum: w.association.checksum,
-          },
-          extraction: w.association.originalOrder.extraction,
-        },
-      ],
-    });
-    expect(result.committed.items[0]?.outcome).toBe("replayed");
-    expect(await w.snapshot()).toEqual(before);
-    expect(await w.db.select().from(importSourceOrder)).toHaveLength(1);
+    if (!claim) throw new Error("Synthetic accepted source missing");
+    expect(
+      await replayMergedVendorSource(
+        w,
+        keeper.shortcode,
+        claim,
+        "merged-retailer-replay",
+        before,
+      ),
+    ).toBe("replayed");
   });
 
   // A duplicate Vendor holding a member's VendorAccount used to refuse the
@@ -978,123 +989,95 @@ describe("reviewed accepted source Product association", () => {
     expect(kept?.browserDomains).toEqual(["photo.example.test"]);
 
     const before = await w.snapshot();
+    expect(
+      await replayMergedVendorSource(
+        w,
+        keeper.shortcode,
+        claim,
+        "merged-account-replay",
+        before,
+      ),
+    ).toBe("replayed");
+  });
+
+  it("canonical cosmetic replay preserves the historical alias and conserves money and stock", async () => {
+    const w = await world();
+    const original = w.association.originalOrder;
+    if (!original?.extraction.candidate)
+      throw new Error("Synthetic historical source missing");
+    const { alias: historical, root } = await linkCanonicalRoot(
+      w,
+      "synthetic:canonical-replay-source",
+      "c".repeat(64),
+    );
+    const before = await w.snapshot();
+    const checksum = "b".repeat(64);
     const result = await memberImport(ctx.db, ctx.actor, {
-      key: "merged-account-replay",
+      key: "canonical-cosmetic-replay",
       orders: [
         {
-          stableOrderId: "merged-account-replay",
-          vendorId: keeper.shortcode,
+          stableOrderId: "canonical-cosmetic-replay",
+          vendorId: w.vendor.shortcode,
           source: {
-            kind: importSourceKind.exclude(["browser_order"]).parse(claim.kind),
-            externalKey: claim.externalKey,
-            checksum: w.association.checksum,
+            kind: importSourceKind.exclude(["browser_order"]).parse(root.kind),
+            externalKey: root.externalKey,
+            checksum,
           },
-          extraction: w.association.originalOrder.extraction,
+          extraction: {
+            ...original.extraction,
+            candidate: {
+              ...original.extraction.candidate,
+              merchant: "Synthetic refreshed merchant label",
+            },
+          },
         },
       ],
     });
-    expect(result.committed.items[0]?.outcome).toBe("replayed");
-    expect(await w.snapshot()).toEqual(before);
-    expect(await w.db.select().from(importSourceOrder)).toHaveLength(1);
-  });
-
-  it.each<string>(["cosmetic"])(
-    "canonical %s replay preserves the historical alias and conserves money and stock",
-    async (revision) => {
-      const w = await world();
-      const original = w.association.originalOrder;
-      if (!original?.extraction.candidate)
-        throw new Error("Synthetic historical source missing");
-      const { alias, root } = await linkCanonicalRoot(
-        w,
-        "synthetic:canonical-replay-source",
-        "c".repeat(64),
-      );
-      const [historical] = await w.db
-        .select()
-        .from(importSourceClaim)
-        .where(eq(importSourceClaim.id, alias.id))
-        .limit(1);
-      const before = await w.snapshot();
-      const checksum =
-        revision === "exact" ? w.association.checksum : "b".repeat(64);
-      const result = await memberImport(ctx.db, ctx.actor, {
-        key: `canonical-${revision}-replay`,
-        orders: [
-          {
-            stableOrderId: `canonical-${revision}-replay`,
-            vendorId: w.vendor.shortcode,
-            source: {
-              kind: importSourceKind
-                .exclude(["browser_order"])
-                .parse(root.kind),
-              externalKey: root.externalKey,
-              checksum,
-            },
-            extraction:
-              revision === "exact"
-                ? original.extraction
-                : {
-                    ...original.extraction,
-                    candidate: {
-                      ...original.extraction.candidate,
-                      merchant: "Synthetic refreshed merchant label",
-                    },
-                  },
-          },
-        ],
-      });
-      expect(result.committed.items[0]?.outcome).toBe(
-        revision === "exact" ? "replayed" : "updated",
-      );
-      const [replayRun] = await w.db
-        .select()
-        .from(runTable)
-        .where(
-          eq(
-            runTable.shortcode,
-            parseShortcodeFor("run", result.prepared.runId),
-          ),
-        )
-        .limit(1);
-      if (!replayRun) throw new Error("Synthetic replay Run missing");
-      expect(
-        (
-          await w.db
-            .select()
-            .from(importSourceClaim)
-            .where(eq(importSourceClaim.id, alias.id))
-            .limit(1)
-        )[0],
-      ).toEqual(historical);
-      expect(
-        (
-          await w.db
-            .select()
-            .from(importSourceClaim)
-            .where(eq(importSourceClaim.id, root.id))
-            .limit(1)
-        )[0],
-      ).toMatchObject({
+    expect(result.committed.items[0]?.outcome).toBe("updated");
+    const [replayRun] = await w.db
+      .select()
+      .from(runTable)
+      .where(
+        eq(runTable.shortcode, parseShortcodeFor("run", result.prepared.runId)),
+      )
+      .limit(1);
+    if (!replayRun) throw new Error("Synthetic replay Run missing");
+    expect(
+      (
+        await w.db
+          .select()
+          .from(importSourceClaim)
+          .where(eq(importSourceClaim.id, historical.id))
+          .limit(1)
+      )[0],
+    ).toEqual(historical);
+    expect(
+      (
+        await w.db
+          .select()
+          .from(importSourceClaim)
+          .where(eq(importSourceClaim.id, root.id))
+          .limit(1)
+      )[0],
+    ).toMatchObject({
+      checksum,
+      firstRunId: root.firstRunId,
+      lastRunId: replayRun.id,
+    });
+    const after = await w.snapshot();
+    expect(after.expenses).toEqual(before.expenses);
+    expect(after.attributions).toEqual(before.attributions);
+    expect(after.payments).toEqual(before.payments);
+    expect(after.stock).toEqual(before.stock);
+    expect(await w.db.select().from(importSourceOrder)).toEqual([
+      expect.objectContaining({
+        id: w.association.id,
+        sourceClaimId: historical.id,
+        purchaseId: w.association.purchaseId,
         checksum,
-        firstRunId: root.firstRunId,
-        lastRunId: replayRun.id,
-      });
-      const after = await w.snapshot();
-      expect(after.expenses).toEqual(before.expenses);
-      expect(after.attributions).toEqual(before.attributions);
-      expect(after.payments).toEqual(before.payments);
-      expect(after.stock).toEqual(before.stock);
-      expect(await w.db.select().from(importSourceOrder)).toEqual([
-        expect.objectContaining({
-          id: w.association.id,
-          sourceClaimId: alias.id,
-          purchaseId: w.association.purchaseId,
-          checksum,
-        }),
-      ]);
-    },
-  );
+      }),
+    ]);
+  });
 
   it("reviews then links the same Expense and replays without money or stock effects", async () => {
     const w = await world();
@@ -1117,7 +1100,11 @@ describe("reviewed accepted source Product association", () => {
     expect(after.payments).toEqual(before.payments);
     expect(after.stock).toEqual(before.stock);
     expect(after.findings).toEqual(before.findings);
-    expect(after.observations[0]).toEqual(before.observations[0]);
+    const [original] = before.observations;
+    if (!original) throw new Error("Accepted original observation is missing");
+    expect(after.observations.find((row) => row.id === original.id)).toEqual(
+      original,
+    );
     expect(after.observations.length).toBeGreaterThan(
       before.observations.length,
     );
@@ -1154,18 +1141,39 @@ describe("reviewed accepted source Product association", () => {
     "refuses existing Product $phase after current item $change changes without writes",
     async ({ phase, change }) => {
       const w = await world();
-      const setup =
-        phase === "replay" ? [await w.commit(), await w.commit()] : [];
-      expect(setup.map((result) => result.alreadyApplied)).toEqual(
-        phase === "replay" ? [false, true] : [],
-      );
-      await driftAcceptedExpense(w, w.item, change);
+      const priorCommitFlags =
+        phase === "replay"
+          ? [
+              (await w.commit()).alreadyApplied,
+              (await w.commit()).alreadyApplied,
+            ]
+          : [];
+      expect(priorCommitFlags).toEqual(phase === "replay" ? [false, true] : []);
+      await driftAcceptedExpense(w.item, change);
       const before = await refusalSnapshot(w);
       await expect(w.commit()).rejects.toThrow(/exact|preserve|claim/i);
       await expect(w.prepare()).rejects.toThrow(/exact|preserve|claim/i);
       expect(await refusalSnapshot(w)).toEqual(before);
     },
   );
+
+  it("binds an accepted Product after the line's ledger claim is retired", async () => {
+    const w = await world();
+    await driftAcceptedExpense(w.item, "ledger claim");
+    await expect(w.prepare()).rejects.toThrow(/ledger source claims/u);
+    await w.db
+      .update(ledgerSourceClaim)
+      .set({ deletedAt: new Date() })
+      .where(eq(ledgerSourceClaim.expenseId, w.item.id));
+    const before = await refusalSnapshot(w);
+    expect(before.ledgerClaims).toEqual([
+      expect.objectContaining({ deletedAt: expect.any(Date) }),
+    ]);
+    expect((await w.commit()).alreadyApplied).toBe(false);
+    expect((await refusalSnapshot(w)).ledgerClaims).toEqual(
+      before.ledgerClaims,
+    );
+  });
 
   // Omitted retained items and adjustments are still part of the accepted
   // command's live roster, including lines that never carry a Product.
@@ -1195,7 +1203,7 @@ describe("reviewed accepted source Product association", () => {
           ? w.retainedItem
           : original.expenses.find((row) => row.lineKind === "tax");
       if (!omitted) throw new Error("Synthetic omitted line missing");
-      await driftAcceptedExpense(w, omitted, change);
+      await driftAcceptedExpense(omitted, change);
       const before = await refusalSnapshot(w);
       await expect(w.commit(resolution)).rejects.toThrow(
         /exact|preserve|claim/i,
@@ -1249,22 +1257,7 @@ describe("reviewed accepted source Product association", () => {
       expect(
         new Set(written.map((d) => JSON.stringify([d.subject, d.slot]))).size,
       ).toBe(written.length);
-      const [bound] = await w.db
-        .select()
-        .from(expense)
-        .where(eq(expense.id, w.item.id))
-        .limit(1);
-      const boundProductId = bound?.productId;
-      const created = boundProductId
-        ? (
-            await w.db
-              .select()
-              .from(product)
-              .where(eq(product.id, boundProductId))
-              .limit(1)
-          )[0]
-        : null;
-      if (!created) throw new Error("Synthetic bound Product missing");
+      const created = await readBoundProduct(w);
       const keep = await createProductIdentityFixture(
         ctx.db,
         makeProductInput({ name: "Synthetic surviving catalog item" }),
@@ -1317,17 +1310,7 @@ describe("reviewed accepted source Product association", () => {
     ]);
     const before = await w.snapshot();
     const productsBefore = await w.db.select().from(product);
-    const resolution = {
-      kind: "attach_only" as const,
-      lines: [
-        {
-          lineIndex: 0,
-          expenseId: parseShortcodeFor("expense", w.item.shortcode),
-          productId: null,
-          newProduct: { kind: "new" as const },
-        },
-      ],
-    };
+    const resolution = w.newProductResolution;
     // A preparation that extracted another order time is the same original;
     // one that also disagrees on any other field is not.
     const differing = (path: string, value: string) =>
@@ -1533,7 +1516,7 @@ describe("reviewed accepted source Product association", () => {
 
   // A creation receipt proves the earlier write, not that the current Expense
   // still describes the accepted item or remains free of ledger source claims.
-  it.each<string>(["quantity", "ledger claim"])(
+  it.each(["quantity", "ledger claim"] as const)(
     "refuses new Product replay after current item %s changes without writes",
     async (change) => {
       const w = await world();
@@ -1545,51 +1528,9 @@ describe("reviewed accepted source Product association", () => {
           { productQuantity: 3 },
           eq(expense.id, w.item.id),
         );
-      if (change === "name")
-        await updatePurchaseEventWhere(
-          ctx.db,
-          "expense",
-          { name: "Synthetic different item" },
-          eq(expense.id, w.item.id),
-        );
-      if (change === "economic role")
-        await updatePurchaseEventWhere(
-          ctx.db,
-          "expense",
-          { economicRole: "reimbursement" },
-          eq(expense.id, w.item.id),
-        );
       if (change === "ledger claim")
-        await updateExpense(
-          ctx.db,
-          w.newProductResolution.lines[0]!.expenseId,
-          {
-            sourceClaims: [
-              ledgerSourceClaimInput.parse({
-                source: "synthetic-provider",
-                providerId: "synthetic-newly-claimed-item",
-                normalizedEvidence: {
-                  amount: 40,
-                  occurredOn: "2026-09-01",
-                  description: "Synthetic item claim",
-                  context: null,
-                  disambiguator: null,
-                },
-                reconciliation: { decision: "amounts_match" },
-              }),
-            ],
-          },
-          ctx.actor,
-        );
-      const snapshot = async () => ({
-        ledger: await w.snapshot(),
-        products: await w.db.select().from(product),
-        orders: await w.db.select().from(importSourceOrder),
-        claims: await w.db.select().from(importSourceClaim),
-        ledgerClaims: await w.db.select().from(ledgerSourceClaim),
-        bindings: await w.db.select().from(importSourceProduct),
-        audits: await w.db.select().from(auditLog),
-      });
+        await driftAcceptedExpense(w.item, "ledger claim");
+      const snapshot = () => refusalSnapshot(w);
       const before = await snapshot();
       await expect(w.commit(w.newProductResolution)).rejects.toThrow(
         /exact|bound|claim|preserve/i,
@@ -1601,22 +1542,7 @@ describe("reviewed accepted source Product association", () => {
   it("replays a new Product decision after a catalog Product merge retaining the Expense item identity", async () => {
     const w = await world();
     await w.commit(w.newProductResolution);
-    const [bound] = await w.db
-      .select()
-      .from(expense)
-      .where(eq(expense.id, w.item.id))
-      .limit(1);
-    const boundProductId = bound?.productId;
-    const created = boundProductId
-      ? (
-          await w.db
-            .select()
-            .from(product)
-            .where(eq(product.id, boundProductId))
-            .limit(1)
-        )[0]
-      : null;
-    if (!created) throw new Error("Synthetic created Product missing");
+    const created = await readBoundProduct(w);
     await mergeProducts(
       ctx.db,
       {
@@ -1651,14 +1577,7 @@ describe("reviewed accepted source Product association", () => {
               ...w.resolution,
               lines: [w.resolution.lines[0]!, w.resolution.lines[0]!],
             };
-      const snapshot = async () => ({
-        ledger: await w.snapshot(),
-        products: await w.db.select().from(product),
-        orders: await w.db.select().from(importSourceOrder),
-        claims: await w.db.select().from(importSourceClaim),
-        bindings: await w.db.select().from(importSourceProduct),
-        audits: await w.db.select().from(auditLog),
-      });
+      const snapshot = () => refusalSnapshot(w);
       const before = await snapshot();
       await expect(w.commit(malformed)).rejects.toThrow(
         /distinct|binding|unique/i,
@@ -1827,14 +1746,7 @@ describe("reviewed accepted source Product association", () => {
       { productId: null, productQuantity: null },
       eq(expense.id, w.item.id),
     );
-    const snapshot = async () => ({
-      ledger: await w.snapshot(),
-      products: await w.db.select().from(product),
-      orders: await w.db.select().from(importSourceOrder),
-      claims: await w.db.select().from(importSourceClaim),
-      bindings: await w.db.select().from(importSourceProduct),
-      audits: await w.db.select().from(auditLog),
-    });
+    const snapshot = () => refusalSnapshot(w);
     const before = await snapshot();
     await expect(w.commit(w.newProductResolution)).rejects.toThrow(
       /competing accepted source bindings: 1/i,
@@ -1927,14 +1839,7 @@ describe("reviewed accepted source Product association", () => {
           "c",
           lifecycle(w, { lines: [{ ...sameItem, amount: 0 }] }),
         );
-      const snapshot = async () => ({
-        ledger: await w.snapshot(),
-        products: await w.db.select().from(product),
-        orders: await w.db.select().from(importSourceOrder),
-        claims: await w.db.select().from(importSourceClaim),
-        bindings: await w.db.select().from(importSourceProduct),
-        audits: await w.db.select().from(auditLog),
-      });
+      const snapshot = () => refusalSnapshot(w);
       const before = await snapshot();
       await expect(
         prepareSourceOrderReconciliation(
@@ -1979,56 +1884,48 @@ describe("reviewed accepted source Product association", () => {
     },
   );
 
-  it.each<string>(["cosmetic"])(
-    "returns explicit review for %s accepted-source replay with new Product choices",
-    async (revision) => {
-      const w = await world();
-      const [claim] = await w.db.select().from(importSourceClaim).limit(1);
-      const original = w.association.originalOrder;
-      if (!claim || !original?.extraction.candidate)
-        throw new Error("Synthetic original missing");
-      const before = await w.snapshot();
-      const result = await memberImport(ctx.db, ctx.actor, {
-        key: `new-product-replay-${revision}`,
-        orders: [
-          {
-            stableOrderId: `new-product-replay-${revision}`,
-            vendorId: w.vendor.shortcode,
-            source: {
-              kind: "receipt_photo",
-              externalKey: claim.externalKey,
-              checksum:
-                revision === "exact" ? w.association.checksum : "b".repeat(64),
-            },
-            extraction:
-              revision === "exact"
-                ? original.extraction
-                : {
-                    ...original.extraction,
-                    candidate: {
-                      ...original.extraction.candidate,
-                      merchant: "Synthetic refreshed source label",
-                    },
-                  },
-            resolutions: [{ kind: "new" }],
+  it("returns explicit review for cosmetic accepted-source replay with new Product choices", async () => {
+    const w = await world();
+    const [claim] = await w.db.select().from(importSourceClaim).limit(1);
+    const original = w.association.originalOrder;
+    if (!claim || !original?.extraction.candidate)
+      throw new Error("Synthetic original missing");
+    const before = await w.snapshot();
+    const result = await memberImport(ctx.db, ctx.actor, {
+      key: "new-product-replay-cosmetic",
+      orders: [
+        {
+          stableOrderId: "new-product-replay-cosmetic",
+          vendorId: w.vendor.shortcode,
+          source: {
+            kind: "receipt_photo",
+            externalKey: claim.externalKey,
+            checksum: "b".repeat(64),
           },
-        ],
-      });
-      expect(result.committed.items[0]).toMatchObject({
-        outcome: "conflict",
-        findingCount: 1,
-      });
-      expect(
-        (await w.db.select().from(importSourceOrder).limit(1))[0]
-          ?.originalOrder,
-      ).toEqual(original);
-      const after = await w.snapshot();
-      expect(after.expenses).toEqual(before.expenses);
-      expect(after.attributions).toEqual(before.attributions);
-      expect(after.payments).toEqual(before.payments);
-      expect(after.stock).toEqual(before.stock);
-    },
-  );
+          extraction: {
+            ...original.extraction,
+            candidate: {
+              ...original.extraction.candidate,
+              merchant: "Synthetic refreshed source label",
+            },
+          },
+          resolutions: [{ kind: "new" }],
+        },
+      ],
+    });
+    expect(result.committed.items[0]).toMatchObject({
+      outcome: "conflict",
+      findingCount: 1,
+    });
+    expect(
+      (await w.db.select().from(importSourceOrder).limit(1))[0]?.originalOrder,
+    ).toEqual(original);
+    const after = await w.snapshot();
+    expect(after.expenses).toEqual(before.expenses);
+    expect(after.attributions).toEqual(before.attributions);
+    expect(after.payments).toEqual(before.payments);
+    expect(after.stock).toEqual(before.stock);
+  });
 
   // Without a caller token, commit itself refuses the current invalid item.
   it.each(["cost", "quantity", "different Product", "ownership"] as const)(

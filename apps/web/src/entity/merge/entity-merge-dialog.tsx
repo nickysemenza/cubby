@@ -23,6 +23,7 @@ import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
@@ -470,7 +471,11 @@ function FixedMergeDialog<T extends MergeRow>({
         onClick: () => onConfirm(keeper.id, selected),
       }}
     >
-      {candidates.length === 0 ? (
+      {candidatePlan && candidatesQuery.isPending ? (
+        <output className="block">Loading merge candidates…</output>
+      ) : candidatePlan && candidatesQuery.isError && !candidatesQuery.data ? (
+        <QueryError query={candidatesQuery} title="Merge candidates" />
+      ) : candidates.length === 0 ? (
         <EmptyState
           size="page"
           description={

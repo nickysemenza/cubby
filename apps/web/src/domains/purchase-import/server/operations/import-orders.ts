@@ -172,7 +172,7 @@ import { executeAtomicOperation } from "~/domains/run/server/repo/operation";
 import {
   assertRunCapability,
   runPurposePolicy,
-} from "~/domains/run/server/repo/purpose-policy";
+} from "~/domains/run/server/repo/purpose-policy-rules";
 import { preparedImportHasCommitSql } from "~/domains/run/server/repo/run-execution";
 import {
   insertOperation,
@@ -305,11 +305,6 @@ async function importRunScope(
   );
 }
 
-/**
- * An order's Vendor: named by id, matched or created from its named seller
- * (`resolveImportVendor`), else the import Run's own. A named seller also
- * returns the candidates it was matched against, read before any creation.
- */
 type ActiveReceiptRepair = NonNullable<
   Awaited<ReturnType<typeof receiptRepairForImport>>
 >;
@@ -476,6 +471,11 @@ async function receiptOrderReview(
   };
 }
 
+/**
+ * An order's Vendor: named by id, matched or created from its named seller
+ * (`resolveImportVendor`), else the import Run's own. A named seller also
+ * returns the candidates it was matched against, read before any creation.
+ */
 async function preparedOrderVendor(
   db: Database,
   order: PreparePurchaseImportInput["orders"][number],
@@ -492,16 +492,11 @@ async function preparedOrderVendor(
     const named = order.vendorId
       ? await resolveOrThrow(db, "vendor", order.vendorId)
       : scope.vendorId;
-    const proven =
-      mail && householdShopRepair(repair)
-        ? await householdShopVendorProof(db, repair, mail)
-        : null;
-    if (
-      named &&
-      mail &&
-      householdShopRepair(repair) &&
-      proven?.vendor.id !== named
-    )
+    const householdMail = householdShopRepair(repair) ? mail : null;
+    const proven = householdMail
+      ? await householdShopVendorProof(db, repair, householdMail)
+      : null;
+    if (named && householdMail && proven?.vendor.id !== named)
       throw receiptRepairRefused(
         "Use the Vendor proved by the authenticated Shop receipt.",
       );
@@ -693,15 +688,10 @@ export async function prepareProductCandidates(
     (line) => line.sku || amazonAsin(line.productUrl),
   );
   const titles = [...new Set(principal.map((line) => line.title))];
-  const modelTokensByTitle = new Map(
-    titles.map((title) => [
-      title,
-      modelStyleTokens(title).map((token) => token.toLowerCase()),
-    ]),
-  );
-  const modelGroups = [...modelTokensByTitle].flatMap(([title, tokens]) =>
-    tokens.length ? [{ title, tokens }] : [],
-  );
+  const modelGroups = titles.flatMap((title) => {
+    const tokens = modelStyleTokens(title).map((token) => token.toLowerCase());
+    return tokens.length ? [{ title, tokens }] : [];
+  });
   const normalizedTitles = [
     ...new Set(
       titles.map((title) =>
@@ -1301,7 +1291,7 @@ function automaticProductChoice(
     return null;
   if (provenChoice) return provenChoice;
   if (!allowNew || proven.length > 1) return null;
-  const reviewCandidates = candidates.filter(
+  const hasReviewCandidate = candidates.some(
     (candidate) =>
       candidate.convergenceTier === "review_queue" ||
       candidate.proofTier === "inferred" ||
@@ -1310,7 +1300,7 @@ function automaticProductChoice(
       Boolean(candidate.matchReason) ||
       candidate.convergenceTier === undefined,
   );
-  return reviewCandidates.length === 0 ? { kind: "new" } : null;
+  return hasReviewCandidate ? null : { kind: "new" };
 }
 
 async function priorOrderCaptures(
@@ -1340,8 +1330,7 @@ async function priorOrderCaptures(
     .orderBy(sourceOrderObservation.createdAt, sourceOrderObservation.id);
 }
 
-function matchesOrderCapture(
-  row: Awaited<ReturnType<typeof priorOrderCaptures>>[number],
+function matchOrderCapture(
   candidate: Pick<
     typeof sourceOrderObservation.$inferSelect,
     | "orderKey"
@@ -1354,7 +1343,8 @@ function matchesOrderCapture(
     | "screenshotImageId"
   >,
 ) {
-  return (
+  let canonicalExtraction: string | undefined;
+  return (row: Awaited<ReturnType<typeof priorOrderCaptures>>[number]) =>
     row.orderKey === candidate.orderKey &&
     row.vendorId === candidate.vendorId &&
     row.sourceKind === candidate.sourceKind &&
@@ -1363,8 +1353,9 @@ function matchesOrderCapture(
     row.primaryDocumentImageId === candidate.primaryDocumentImageId &&
     row.screenshotImageId === candidate.screenshotImageId &&
     canonicalJson(jsonSnapshot.parse(row.extraction)) ===
-      canonicalJson(jsonSnapshot.parse(candidate.extraction))
-  );
+      (canonicalExtraction ??= canonicalJson(
+        jsonSnapshot.parse(candidate.extraction),
+      ));
 }
 
 const computeEvidenceFingerprint = (input: {
@@ -1411,20 +1402,16 @@ async function loadPreparationOrEmpty(
       asc(importPreparedLine.preparedOrderId),
       asc(importPreparedLine.position),
     );
+  const linesByOrder = new Map<string, StoredPreparation["lines"]>();
+  for (const line of lines) {
+    const group = linesByOrder.get(line.preparedOrderId);
+    if (group) group.push(line);
+    else linesByOrder.set(line.preparedOrderId, [line]);
+  }
   return orders.map((order) => ({
     order,
-    lines: lines.filter((line) => line.preparedOrderId === order.id),
+    lines: linesByOrder.get(order.id) ?? [],
   }));
-}
-
-async function loadPreparation(
-  db: Database,
-  runId: RunId,
-  prepareOperationId: string,
-): Promise<StoredPreparation[]> {
-  const stored = await loadPreparationOrEmpty(db, runId, prepareOperationId);
-  if (stored.length === 0) throw new Error("Prepared import was not found");
-  return stored;
 }
 
 // Two orders of one source with the same Vendor and order id (or both
@@ -1463,8 +1450,6 @@ async function lockImportRunRow(
       .for("no key update");
   const [row] = await q
     .select({
-      runId: runTable.id,
-      shortcode: runTable.shortcode,
       purpose: runTable.purpose,
       status: runTable.status,
       ledgerPartyId: runTable.ledgerPartyId,
@@ -1920,13 +1905,10 @@ async function prepareInRun(
               emailId: parseEntityId("email", mail.emailId),
               checksum: mail.rawChecksum,
               targetPurchaseId: order.targetPurchaseId
-                ? parseEntityId(
+                ? await resolveOrThrow(
+                    transactionDb,
                     "purchase",
-                    await resolveOrThrow(
-                      transactionDb,
-                      "purchase",
-                      order.targetPurchaseId,
-                    ),
+                    order.targetPurchaseId,
                   )
                 : undefined,
             });
@@ -2141,8 +2123,8 @@ async function prepareInRun(
           const sameCapture =
             vendorId !== null &&
             orderKey !== null &&
-            previous.some((row) =>
-              matchesOrderCapture(row, {
+            previous.some(
+              matchOrderCapture({
                 orderKey,
                 vendorId,
                 sourceKind: order.source.kind,
@@ -2160,12 +2142,11 @@ async function prepareInRun(
             const stableLineId = order.lineIds[position];
             if (!stableLineId) throw new Error("Prepared line id is missing");
             const candidates = productCandidates.get(line) ?? [];
+            const asin = amazonAsin(line.productUrl);
             const identifiers = Object.fromEntries(
               [
                 line.sku ? ["sku", line.sku] : null,
-                amazonAsin(line.productUrl)
-                  ? ["asin", amazonAsin(line.productUrl)!]
-                  : null,
+                asin ? ["asin", asin] : null,
                 line.productUrl ? ["productUrl", line.productUrl] : null,
               ].filter((entry): entry is [string, string] => entry !== null),
             );
@@ -2479,6 +2460,17 @@ type CommittedImport = {
   thumbnailWork: Parameters<typeof attachOrderLineThumbnails>[1][];
 };
 
+function replayCommittedImport(
+  receipt: z.infer<typeof recordedCommit>,
+): CommittedImport {
+  return {
+    result: commitPurchaseImportOut.parse(receipt),
+    requiresReview: receipt.requiresReview,
+    createdProductIds: [],
+    thumbnailWork: [],
+  };
+}
+
 export async function commitPurchaseImport(
   db: Database,
   rawInput: CommitPurchaseImportInput,
@@ -2598,13 +2590,7 @@ async function commitInRun(
     },
     async (ledger) => {
       const replayed = await ledger.replay(getDb(db), recordedCommit);
-      if (replayed)
-        return {
-          result: commitPurchaseImportOut.parse(replayed),
-          requiresReview: replayed.requiresReview,
-          createdProductIds: [],
-          thumbnailWork: [],
-        };
+      if (replayed) return replayCommittedImport(replayed);
       if (scope.status !== "running")
         throw createAppError(
           "RUN_CONTROL_REFUSED",
@@ -2730,13 +2716,7 @@ async function commitInRun(
         const replay = await ledger.replay(getDb(database), recordedCommit, {
           forUpdate: true,
         });
-        if (replay)
-          return {
-            result: commitPurchaseImportOut.parse(replay),
-            requiresReview: replay.requiresReview,
-            createdProductIds: [],
-            thumbnailWork: [],
-          };
+        if (replay) return replayCommittedImport(replay);
         await checkPiWriteScope(database);
         assertLockedImportScope(lockedRun, actor, scope);
         const repair = await receiptRepairForImport(
@@ -2749,9 +2729,6 @@ async function commitInRun(
           database,
           scope,
           input.prepareOperationId,
-        );
-        const publicPreparation = preparePurchaseImportOut.parse(
-          recorded.result,
         );
         const recordedPrivate = recordedPreparation.parse(recorded.result);
         const observedOwners = recordedPrivate[SOURCE_OWNER_OBSERVATIONS];
@@ -2826,14 +2803,7 @@ async function commitInRun(
               });
           }
         }
-        const stored =
-          preTxStored.length > 0
-            ? preTxStored
-            : await loadPreparation(
-                database,
-                scope.runId,
-                input.prepareOperationId,
-              );
+        const stored = preTxStored;
         const mailSources = new Map<string, RetainedMail | null>();
         const orderTargets = new Map<
           string,
@@ -3189,13 +3159,10 @@ async function commitInRun(
           bookingPartyId,
           evidence.map((row) => row.orderKey),
         );
-        const preparedProducts = new Map<
-          string,
-          Map<number, import("@cubby/schemas/identifiers").ProductId>
-        >();
+        const preparedProducts = new Map<string, Map<number, ProductId>>();
         const preparedCatalogProducts = new Map<
           string,
-          Map<number, import("@cubby/schemas/identifiers").ProductId>
+          Map<number, ProductId>
         >();
         const preparedExpenseBindings = new Map<
           string,
@@ -3242,8 +3209,8 @@ async function commitInRun(
               prepared.stableOrderId,
             );
             const retainedCapture = priorOrder
-              ? previousOrders.find((row) =>
-                  matchesOrderCapture(row, {
+              ? previousOrders.find(
+                  matchOrderCapture({
                     orderKey: capture.orderKey,
                     vendorId: productVendorId,
                     sourceKind: capture.input.source.kind,
@@ -3401,9 +3368,7 @@ async function commitInRun(
             };
           }),
         };
-        if (
-          publicPreparation.orders.length !== preparation.acceptedOrders.length
-        )
+        if (recordedPrivate.orders.length !== preparation.acceptedOrders.length)
           throw new Error("Prepared order roster changed before commit");
         const [boundBefore, projectId, outingId] = await Promise.all([
           getDb(database)
@@ -3452,6 +3417,19 @@ async function commitInRun(
                 "ORDER_IDENTITY_CANDIDATE",
                 "This source already belongs to a different Purchase.",
               );
+            const pushAssignment = (
+              assignmentSubject: string,
+              field: string,
+              value: (typeof decisions)[number]["value"],
+            ) => {
+              decisions.push({
+                channel: "assignment",
+                kind: "set",
+                subject: assignmentSubject,
+                field,
+                value,
+              });
+            };
             if (
               prepared.targetPurchaseId &&
               (prepared.explicitReceiptTarget ||
@@ -3461,29 +3439,20 @@ async function commitInRun(
                     row.purchaseId === prepared.targetPurchaseId,
                 ))
             )
-              decisions.push({
-                channel: "assignment" as const,
-                kind: "set" as const,
-                subject: prepared.explicitReceiptTarget ? subject : event,
-                field: prepared.explicitReceiptTarget
+              pushAssignment(
+                prepared.explicitReceiptTarget ? subject : event,
+                prepared.explicitReceiptTarget
                   ? receiptPhotoTargetField(observation.id)
                   : "purchaseId",
-                value: prepared.targetPurchaseId,
-              });
+                prepared.targetPurchaseId,
+              );
             for (const [field, value] of Object.entries({
               vendorAccountId: prepared.vendorAccountId ?? undefined,
               defaultTrade: input.defaultTrade,
               defaultProjectId: projectId,
               defaultOutingId: outingId,
             }))
-              if (value !== undefined)
-                decisions.push({
-                  channel: "assignment" as const,
-                  kind: "set" as const,
-                  subject,
-                  field,
-                  value,
-                });
+              if (value !== undefined) pushAssignment(subject, field, value);
             const choices = isOpenTotal(observation.extraction)
               ? []
               : input.resolutions.filter(
@@ -3500,6 +3469,10 @@ async function commitInRun(
               const value = productId
                 ? { kind: "existing", productId }
                 : resolution;
+              const lineKey =
+                observation.productBindings.find(
+                  (row) => row.lineIndex === index,
+                )?.stableLineId ?? index;
               const recordedExpense = preparedExpenseBindings
                 .get(prepared.stableOrderId)
                 ?.get(index);
@@ -3518,28 +3491,18 @@ async function commitInRun(
                   productQuantity:
                     line.quantity ?? recordedExpense.productQuantity ?? 1,
                 }))
-                  decisions.push({
-                    channel: "assignment" as const,
-                    kind: "set" as const,
-                    subject: `expense:${recordedExpense.id}`,
+                  pushAssignment(
+                    `expense:${recordedExpense.id}`,
                     field,
-                    value: assigned,
-                  });
-                decisions.push({
-                  channel: "assignment" as const,
-                  kind: "set" as const,
+                    assigned,
+                  );
+                pushAssignment(
                   subject,
-                  field: `line-record:${observation.productBindings.find((row) => row.lineIndex === index)?.stableLineId ?? index}`,
-                  value: recordedExpense.id,
-                });
+                  `line-record:${lineKey}`,
+                  recordedExpense.id,
+                );
               }
-              decisions.push({
-                channel: "assignment" as const,
-                kind: "set" as const,
-                subject,
-                field: `line:${observation.productBindings.find((row) => row.lineIndex === index)?.stableLineId ?? index}`,
-                value,
-              });
+              pushAssignment(subject, `line:${lineKey}`, value);
             }
           }
         }
@@ -3914,17 +3877,13 @@ async function commitInRun(
             (item) => item.outcome === "created" || item.outcome === "updated",
           )
         )
-          await publishBackgroundTasks(
-            database,
-            [
-              {
-                kind: "maintenance.purchase-discovery",
-                wake: "repair",
-                requestedAt: new Date().toISOString(),
-              },
-            ],
-            { source: "mail-import-evidence" },
-          );
+          await publishBackgroundTasks(database, [
+            {
+              kind: "maintenance.purchase-discovery",
+              wake: "repair",
+              requestedAt: new Date().toISOString(),
+            },
+          ]);
         const requiresReview =
           scope.purpose !== "shop_sync" &&
           scope.purpose !== "mail_import" &&

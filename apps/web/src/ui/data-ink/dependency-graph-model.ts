@@ -60,6 +60,7 @@ export interface GraphFilters {
 export interface PreparedGraph extends GraphData {
   /** Nodes which participate in a dependency cycle, including self-loops. */
   cycleIds: string[];
+  cycleEdgeIds: ReadonlySet<string>;
   hiddenNodeCount: number;
   removedEdgeCount: number;
   /** Stable dependency levels. Nodes in a cycle intentionally share a level. */
@@ -70,27 +71,6 @@ const edgeKey = (edge: GraphEdge) =>
   `${edge.kind}\u0000${edge.source}\u0000${edge.target}\u0000${edge.id ?? edge.relationshipKey ?? edge.key ?? edge.label ?? ""}`;
 
 export const graphEdgeIdentity = (edge: GraphEdge) => edge.id ?? edgeKey(edge);
-
-/** Keep exploration local without discarding the caller's accumulated graph. */
-export function neighborhoodGraph(
-  graph: PreparedGraph,
-  root: string,
-): PreparedGraph {
-  const edges = graph.edges.filter(
-    (edge) => edge.source === root || edge.target === root,
-  );
-  const ids = new Set([
-    root,
-    ...edges.flatMap((edge) => [edge.source, edge.target]),
-  ]);
-  const nodes = graph.nodes.filter((node) => ids.has(node.id));
-  return {
-    ...graph,
-    nodes,
-    edges,
-    hiddenNodeCount: graph.hiddenNodeCount + graph.nodes.length - nodes.length,
-  };
-}
 
 function graphEdges(data: GraphData, nodeIds: Set<string>): GraphEdge[] {
   const seen = new Set<string>();
@@ -270,7 +250,17 @@ function dependencyAnalysis(nodes: GraphNode[], edges: readonly GraphEdge[]) {
   components.forEach((component, index) => {
     for (const id of component) levels[id] = componentLevels.get(index) ?? 0;
   });
-  return { cycleIds, cyclic, levels };
+  const cycleEdgeIds = new Set(
+    edges
+      .filter(
+        (edge) =>
+          edge.kind === "dependency" &&
+          cyclic.has(edge.source) &&
+          componentById.get(edge.source) === componentById.get(edge.target),
+      )
+      .map(graphEdgeIdentity),
+  );
+  return { cycleIds, cycleEdgeIds, cyclic, levels };
 }
 
 interface ReducedEdges {
@@ -299,8 +289,8 @@ function removeRedundantDependencies(
       if (current == null) continue;
       for (const edge of dependencies) {
         if (
-          edge === candidate ||
           edge.source !== current ||
+          (current === candidate.source && edge.target === candidate.target) ||
           cyclic.has(edge.target)
         )
           continue;
@@ -362,7 +352,7 @@ function withoutUnconnected(
   contextIds: Set<string>,
 ): Set<string> {
   if (!filters.hideUnconnected) return ids;
-  const connected = new Set(contextIds);
+  const connected = new Set([...contextIds].filter((id) => ids.has(id)));
   for (const edge of edges) {
     connected.add(edge.source);
     connected.add(edge.target);
@@ -400,17 +390,15 @@ export function prepareGraph(
         visible.ids.delete(id);
     }
   }
-  const initialEdges = graphEdges(
-    { nodes: allNodes, edges: allEdges },
-    visible.ids,
+  const edges = allEdges.filter(
+    (edge) => visible.ids.has(edge.source) && visible.ids.has(edge.target),
   );
   const included = withoutUnconnected(
     visible.ids,
-    initialEdges,
+    edges,
     filters,
     visible.contextIds,
   );
-  const edges = graphEdges({ nodes: allNodes, edges: initialEdges }, included);
   const nodes = allNodes
     .filter((node) => included.has(node.id))
     .map((node) => ({
@@ -425,6 +413,7 @@ export function prepareGraph(
     nodes,
     edges: reduced.edges,
     cycleIds: analysis.cycleIds,
+    cycleEdgeIds: analysis.cycleEdgeIds,
     hiddenNodeCount: allNodes.length - nodes.length,
     removedEdgeCount: reduced.removed,
     levels: analysis.levels,

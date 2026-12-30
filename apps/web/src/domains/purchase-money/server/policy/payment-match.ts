@@ -243,21 +243,16 @@ export function completeAssignment<Choice extends string | number>(
 }
 
 /** What a corrected Order proof still needs from current evidence. */
-const ORDER_PROOF_DEPENDENCIES = {
-  source:
-    "a current USD Order revision printing its vendor order reference and total",
-  orderRef:
-    "one live Purchase, on the destination alone, retaining the vendor order reference",
-  posting: "a posted bank charge as the destination event",
-  amount: "a bank charge equal to the printed Order total",
-  date: "a bank charge within the posting window of the Order",
-  owner: "the bank charge on the purchaser's own account",
-  merchant: "a bank charge merchant that is not another Vendor",
-  exclusive:
-    "no other Order, bank charge or allocation that could pair at this amount",
-  decision: "no decision naming another payment or Purchase for the Order",
-} as const;
-export type OrderProofDependency = keyof typeof ORDER_PROOF_DEPENDENCIES;
+export type OrderProofDependency =
+  | "source"
+  | "orderRef"
+  | "posting"
+  | "amount"
+  | "date"
+  | "owner"
+  | "merchant"
+  | "exclusive"
+  | "decision";
 
 /** Current rows about one Order observation and the event its proof moves to. */
 export type OrderProofRead = {

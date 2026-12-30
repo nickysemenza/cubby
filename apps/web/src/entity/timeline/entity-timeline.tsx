@@ -1,7 +1,7 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { ENTITY_TIMELINE_KIND_LABELS } from "@cubby/schemas/entity-timeline";
 import {
   ENTITY_TIMELINE_DEFAULT_PAGE_SIZE,
+  ENTITY_TIMELINE_KIND_LABELS,
   type EntityTimelineEvent,
   type EntityTimelineGroup,
   type EntityTimelineMeta,
@@ -155,7 +155,7 @@ function useKindLabel(entity: TimelineEntity): KindLabel {
     if (table) return table;
     if (!kind.startsWith("field:")) return kind;
     const key = kind.slice("field:".length);
-    const [fieldKey = key, endpoint] = key.split(".");
+    const [fieldKey, endpoint] = key.split(".");
     const label = fields.find((field) => field.key === fieldKey)?.label;
     if (!label) return key;
     if (endpoint === undefined) return label;
@@ -206,37 +206,55 @@ const ORDER_OPTIONS: readonly (PickerOption & {
   { value: "asc", label: "Oldest", icon: <MoveUpIcon className="size-4" /> },
 ];
 
-/** One labelled From / To chip of the band. */
-function BandDate({
-  label,
-  value,
-  min,
-  max,
+function TimelineDateControls({
+  from,
+  to,
   onChange,
+  labelClassName,
+  inputClassName,
 }: {
-  label: string;
-  value: string | undefined;
-  min?: string | undefined;
-  max?: string | undefined;
-  onChange: (value: string | undefined) => void;
+  from: string | undefined;
+  to: string | undefined;
+  onChange: (patch: EntityTimelineControls) => void;
+  labelClassName: string;
+  inputClassName: string;
 }) {
-  const id = useId();
+  const [dateRevision, setDateRevision] = useState(0);
+  const fromId = useId();
+  const toId = useId();
   return (
-    <label
-      htmlFor={id}
-      className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
-    >
-      {label}
-      <DatePickerInput
-        id={id}
-        value={value ?? null}
-        min={min}
-        max={max}
-        clearable
-        onChange={(next) => onChange(next ?? undefined)}
-        className="w-36"
+    <>
+      <DateRangeShortcuts
+        onSelect={(bounds) => {
+          setDateRevision((revision) => revision + 1);
+          onChange({ from: bounds.dateFrom, to: bounds.dateTo });
+        }}
       />
-    </label>
+      <label htmlFor={fromId} className={labelClassName}>
+        From
+        <DatePickerInput
+          key={`from-${dateRevision}`}
+          id={fromId}
+          value={from ?? null}
+          max={to}
+          clearable
+          onChange={(value) => onChange({ from: value ?? undefined })}
+          className={inputClassName}
+        />
+      </label>
+      <label htmlFor={toId} className={labelClassName}>
+        To
+        <DatePickerInput
+          key={`to-${dateRevision}`}
+          id={toId}
+          value={to ?? null}
+          min={from}
+          clearable
+          onChange={(value) => onChange({ to: value ?? undefined })}
+          className={inputClassName}
+        />
+      </label>
+    </>
   );
 }
 
@@ -256,7 +274,6 @@ function ControlsBand({
   cohort: string | undefined;
   onChange: (patch: EntityTimelineControls) => void;
 }) {
-  const [dateRevision, setDateRevision] = useState(0);
   return (
     <div
       role="toolbar"
@@ -278,25 +295,12 @@ function ControlsBand({
           }}
         />
       )}
-      <DateRangeShortcuts
-        onSelect={(bounds) => {
-          setDateRevision((revision) => revision + 1);
-          onChange({ from: bounds.dateFrom, to: bounds.dateTo });
-        }}
-      />
-      <BandDate
-        key={`from-${dateRevision}`}
-        label="From"
-        value={state.from}
-        max={state.to}
-        onChange={(from) => onChange({ from })}
-      />
-      <BandDate
-        key={`to-${dateRevision}`}
-        label="To"
-        value={state.to}
-        min={state.from}
-        onChange={(to) => onChange({ to })}
+      <TimelineDateControls
+        from={state.from}
+        to={state.to}
+        onChange={onChange}
+        labelClassName="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
+        inputClassName="w-36"
       />
       <Picker
         mode="segmented"
@@ -333,9 +337,6 @@ function Controls({
   hasRows: boolean;
   onChange: (patch: EntityTimelineControls) => void;
 }) {
-  const [dateRevision, setDateRevision] = useState(0);
-  const fromId = useId();
-  const toId = useId();
   return (
     <Panel
       tone="default"
@@ -346,36 +347,13 @@ function Controls({
     >
       <Row align="end" justify="between" wrap gap="sm">
         <Row align="end" wrap gap="sm">
-          <DateRangeShortcuts
-            onSelect={(bounds) => {
-              setDateRevision((revision) => revision + 1);
-              onChange({ from: bounds.dateFrom, to: bounds.dateTo });
-            }}
+          <TimelineDateControls
+            from={from}
+            to={to}
+            onChange={onChange}
+            labelClassName="text-xs text-muted-foreground"
+            inputClassName="mt-1 w-40"
           />
-          <label htmlFor={fromId} className="text-xs text-muted-foreground">
-            From
-            <DatePickerInput
-              key={`from-${dateRevision}`}
-              id={fromId}
-              value={from ?? null}
-              max={to}
-              clearable
-              onChange={(value) => onChange({ from: value ?? undefined })}
-              className="mt-1 w-40"
-            />
-          </label>
-          <label htmlFor={toId} className="text-xs text-muted-foreground">
-            To
-            <DatePickerInput
-              key={`to-${dateRevision}`}
-              id={toId}
-              value={to ?? null}
-              min={from}
-              clearable
-              onChange={(value) => onChange({ to: value ?? undefined })}
-              className="mt-1 w-40"
-            />
-          </label>
         </Row>
         <Row align="center" wrap gap="xs">
           <Picker
@@ -485,19 +463,16 @@ function EventGroup({
   kindLabel: KindLabel;
   showDate?: boolean;
 }) {
+  const hasDate = showDate && group.date !== null;
   return (
     <>
-      {showDate || group.label ? (
+      {hasDate || group.label ? (
         <RecordHeading
           label={
             <span className="flex flex-wrap items-baseline gap-2">
-              {showDate ? (
+              {hasDate && group.date !== null ? (
                 <span className="tabular-nums">
-                  {group.date === null ? (
-                    "Date unknown"
-                  ) : (
-                    <DateDisplay start={group.date} />
-                  )}
+                  <DateDisplay start={group.date} />
                 </span>
               ) : null}
               {group.label && (
@@ -718,12 +693,6 @@ function LifecyclesView({
   );
 }
 
-/**
- * `resources.<entity>.timeline` rendered for one entity: summary tiles, the
- * declared or custom events grouped by date, and lifecycle rows when the
- * capability supplies them. A list page mounts it with its filters and the
- * `timelineFrom/To/Order/Mode` search keys; a detail page with `ids`.
- */
 interface ResolvedControls {
   from: string | undefined;
   to: string | undefined;
@@ -766,11 +735,7 @@ function useTimelineControls({
   };
 }
 
-/**
- * Page through the records in scope. A page change keeps the previous page on
- * screen until the next one arrives; any other control change starts over at
- * the first page.
- */
+/** Page through the records in scope using the current response metadata. */
 function TimelinePager({
   meta,
   onPageChange,
@@ -832,6 +797,11 @@ function isEmptyTimeline(data: EntityTimelineOut | undefined) {
   );
 }
 
+/**
+ * `entity.timeline` rendered for one entity. A list page mounts it with its
+ * filters and the `timelineFrom/To/Order/Mode` search keys; a detail page with
+ * `ids`.
+ */
 export function EntityTimeline<E extends TimelineEntity>({
   entity,
   filters,
@@ -861,6 +831,7 @@ export function EntityTimeline<E extends TimelineEntity>({
     state.order,
   ]);
   const [page, setPage] = useState({ scopeKey, pageIndex: 0 });
+  if (page.scopeKey !== scopeKey) setPage({ scopeKey, pageIndex: 0 });
   const pageIndex = page.scopeKey === scopeKey ? page.pageIndex : 0;
   const query = useQuery({
     ...entityTimelineFor(entity, operations.timeline).queryOptions(
@@ -877,26 +848,25 @@ export function EntityTimeline<E extends TimelineEntity>({
     onRetry: () => void query.refetch(),
   });
   const inBand = controlsPlacement === "band";
-  const band = (hasRows: boolean, meta?: EntityTimelineMeta) =>
-    inBand ? (
-      <ControlsBand
-        state={state}
-        hasRows={hasRows}
-        cohort={
-          meta &&
-          `${formatCount(meta.totalCount)} ${meta.totalCount === 1 ? "record" : "records"}`
-        }
-        onChange={onChange}
-      />
-    ) : null;
-
   const kindLabel = useKindLabel(entity);
   const hasRows = data?.rows !== undefined;
   const activeMode: EntityTimelineMode = hasRows ? state.mode : "events";
+  const undatedGroups =
+    activeMode === "lifecycles" && data?.rows
+      ? data.groups.filter((group) => group.date === null)
+      : [];
   return (
     <Stack gap="md">
       {inBand ? (
-        band(hasRows, data?.meta)
+        <ControlsBand
+          state={state}
+          hasRows={hasRows}
+          cohort={
+            data?.meta &&
+            `${formatCount(data.meta.totalCount)} ${data.meta.totalCount === 1 ? "record" : "records"}`
+          }
+          onChange={onChange}
+        />
       ) : (
         <Controls
           from={state.from}
@@ -941,11 +911,8 @@ export function EntityTimeline<E extends TimelineEntity>({
                   extent={data.extent}
                   kindLabel={kindLabel}
                 />
-                {data.groups.some((group) => group.date === null) ? (
-                  <EventsView
-                    groups={data.groups.filter((group) => group.date === null)}
-                    kindLabel={kindLabel}
-                  />
+                {undatedGroups.length > 0 ? (
+                  <EventsView groups={undatedGroups} kindLabel={kindLabel} />
                 ) : null}
               </>
             ) : (

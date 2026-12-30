@@ -115,7 +115,7 @@ struct EntityRowContextMenu: View {
     let key: EntityKey
     let row: EntityRow
     let runner: EntityRowActionRunner
-    var onSelect: (EntityRow) -> Void = { _ in }
+    var onSelect: ((EntityRow) -> Void)?
 
     var body: some View {
         #if os(macOS)
@@ -124,7 +124,11 @@ struct EntityRowContextMenu: View {
         ForEach(placement.contextMenu, id: \.first?.id) { group in
             Section {
                 ForEach(group) { action in
-                    PlacedActionItem(action: action, key: key, row: row, runner: runner, onSelect: onSelect)
+                    if action.kind != .select || onSelect != nil {
+                        PlacedActionItem(
+                            action: action, key: key, row: row, runner: runner, onSelect: onSelect ?? { _ in }
+                        )
+                    }
                     if case .copyLink = action.kind {
                         Button("Copy shortcode", systemImage: CubbyIcon.number.systemName) {
                             Clipboard.copy(row.id)

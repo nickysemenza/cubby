@@ -3,7 +3,7 @@
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cn } from "cn";
-import { type CSSProperties, type ReactNode, useState } from "react";
+import { type CSSProperties, useState } from "react";
 
 import {
   useEventCalendar,
@@ -16,34 +16,25 @@ import {
   guardCalendarChipClick,
   useEventCalendarDrag,
 } from "~/domains/calendar/ui/event-calendar/event-calendar-dnd";
-import { toZoned } from "~/domains/calendar/ui/event-calendar/event-calendar-lib";
+import { spansCalendarDays } from "~/domains/calendar/ui/event-calendar/event-calendar-lib";
 import type {
   EventCalendarDensity,
   EventCalendarSegment,
 } from "~/domains/calendar/ui/event-calendar/event-calendar-types";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 
-/**
- * Standardized drag-ghost surface treatment, shared by Month and Week. One
- * visual language for interactions:
- * - move: the event is CARRIED FREELY - a cursor-attached full clone (built
- *   by the dnd engine, data-slot=event-calendar-drag-carry) travels with the
- *   pointer; the in-grid ghost is only this faint dashed placeholder marking
- *   the snapped drop slot. The source stays dimmed in place.
- * - resize: the event is STRETCHED - the chip itself at the proposed extent
- *   with a dashed boundary instead of solid (slight indicator, no elevation).
- * - invalid: destructive tint on the placeholder / dashed clone; the engine
- *   adds the not-allowed cursor, a destructive ring on the carry clone, and
- *   a cursor-following validation hint.
- */
+/** The dashed target of a move, with destructive ink when the drop is blocked. */
 const EVENT_CALENDAR_GHOST = {
   move: "border border-dashed border-(--ec-event-color)/50 bg-(--ec-event-color)/8",
-  resize: "border border-dashed border-(--ec-event-color)/70 overflow-hidden",
   invalid: "border-destructive/70 bg-destructive/10",
-  invalidResize: "border-destructive/70",
-  /** Applied to the clone inside an invalid resize ghost. */
-  invalidContent: "opacity-60",
 } as const;
+
+function eventColorStyle(color: string | undefined): CSSProperties {
+  // SAFETY: React CSSProperties omits custom properties; this is a CSS color.
+  return {
+    "--ec-event-color": color ?? "var(--color-primary)",
+  } as CSSProperties;
+}
 
 interface EventCalendarEventProps<TData = unknown> extends Omit<
   useRender.ComponentProps<"button">,
@@ -52,29 +43,14 @@ interface EventCalendarEventProps<TData = unknown> extends Omit<
   segment: EventCalendarSegment<TData>;
   /** A single-day record's lines in its cell, handed to `renderEvent`. */
   density?: EventCalendarDensity;
-  /** Replaces the default chip CONTENT; the wrapper stays calendar-owned. */
-  children?: ReactNode;
-  /**
-   * Static drag clone: renders the chip exactly as-is but inert - no gestures,
-   * resize handles, selection/drag state, focus, or pointer events. Used for
-   * the full-fidelity ghost that tracks the proposed slot during a move.
-   */
-  preview?: boolean;
 }
 
-/**
- * The one interactive event element used by every view. The wrapper owns
- * positioning hooks, a11y, selection, drag/resize listeners, and data
- * attributes; content comes from children, the root renderEvent override,
- * or the built-in default.
- */
+/** The interactive wrapper shared by single-day records and spanning bars. */
 function EventCalendarEvent<TData = unknown>({
   segment,
   density,
   className,
   render,
-  children,
-  preview = false,
   ...props
 }: EventCalendarEventProps<TData>) {
   const instance = useEventCalendar<TData>();
@@ -86,48 +62,21 @@ function EventCalendarEvent<TData = unknown>({
   const [mountedAt] = useState(Date.now);
   const now = useDisplayNow() ?? mountedAt;
 
-  const isDraggingRaw = useEventCalendarSelector<TData, boolean>(
+  const isDragging = useEventCalendarSelector<TData, boolean>(
     (state) => state.drag?.occurrence.key === occurrence.key,
     { calendar: instance },
   );
-  // A preview clone must never inherit the source's selected/dragging state
-  // (the drag key matches, which would dim the clone itself).
-  const isSelected = false;
-  const isDragging = preview ? false : isDraggingRaw;
-
-  const interactive = !preview;
-  const dragOn = true;
-  const moveDrag = useEventCalendarDrag(
-    segment,
-    !interactive || !dragOn || event.readOnly || event.draggable === false,
-  );
-  // Day-granular occurrences: anything past one day (plus a DST hour) is a bar.
-  const spansDays =
-    segment.continuesBefore ||
-    segment.continuesAfter ||
-    occurrence.end.getTime() - occurrence.start.getTime() > 25 * 3_600_000;
-  const moveDisabled =
-    !interactive || !dragOn || event.readOnly || event.draggable === false;
+  const moveDisabled = event.readOnly || event.draggable === false;
+  const moveDrag = useEventCalendarDrag(segment, moveDisabled);
+  const spansDays = spansCalendarDays(occurrence, settings.timeZone);
   const defaultContent = (
     <span className="truncate font-medium">{event.title}</span>
   );
 
   const content =
-    children ??
-    renderEvent?.({ occurrence, segment, density }) ??
-    defaultContent;
-
-  const timeLabel = settings.i18n.functions.formatEventTime(
-    toZoned(occurrence.start, settings.timeZone),
-    toZoned(occurrence.end, settings.timeZone),
-    occurrence.allDay,
-    { locale: settings.locale },
-  );
-  // native hover tooltip text; a consumer formatter returning undefined
-  // drops the title attribute entirely (e.g. when it renders its own tooltip)
-  const label = settings.i18n.functions.formatEventLabel
-    ? settings.i18n.functions.formatEventLabel(event.title, timeLabel)
-    : `${event.title}, ${timeLabel}`;
+    renderEvent?.({ occurrence, segment, density }) ?? defaultContent;
+  const label = event.label ?? event.title;
+  const continues = segment.continuesBefore || segment.continuesAfter;
 
   const defaultProps = {
     type: "button" as const,
@@ -136,32 +85,17 @@ function EventCalendarEvent<TData = unknown>({
     ...moveDrag.listeners,
     "data-slot": "event-calendar-event",
     "data-all-day": occurrence.allDay || undefined,
-    "data-selected": isSelected || undefined,
     "data-dragging": isDragging || undefined,
-    "data-preview": preview || undefined,
     "data-past": occurrence.end.getTime() < now || undefined,
-    title: preview ? undefined : label,
-    "aria-label":
-      settings.i18n.functions.formatEventAriaLabel?.(
-        event.title,
-        timeLabel,
-        segment.continuesBefore || segment.continuesAfter,
-      ) ??
-      `${event.title}, ${timeLabel}${
-        segment.continuesBefore || segment.continuesAfter
-          ? `, ${settings.i18n.labels.continues}`
-          : ""
-      }`,
-    "aria-hidden": preview || undefined,
-    tabIndex: preview ? -1 : undefined,
-    // SAFETY: React CSSProperties omits custom properties; this is a CSS color.
-    style: {
-      "--ec-event-color": event.color ?? "var(--color-primary)",
-    } as CSSProperties,
+    title: label,
+    "aria-label": continues
+      ? `${label}, ${settings.i18n.labels.continues}`
+      : label,
+    style: eventColorStyle(event.color),
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       guardCalendarChipClick(e.nativeEvent, e.currentTarget);
-      if (moveDisabled && interactive) {
-        beginBlockedEventCalendarGesture(instance, e.nativeEvent, segment);
+      if (moveDisabled) {
+        beginBlockedEventCalendarGesture(instance, e.nativeEvent);
       } else {
         moveDrag.listeners?.onPointerDown?.(e);
       }
@@ -173,7 +107,6 @@ function EventCalendarEvent<TData = unknown>({
     className: cn(
       "group/ec-event relative flex w-full min-w-0 cursor-pointer touch-none overflow-hidden text-start text-foreground select-none",
       "outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1",
-      preview && "pointer-events-none",
       "@container rounded-sm",
       // A single-day record is a bare line in its cell; a bar crossing days
       // keeps a tint so its extent stays visible.
@@ -182,7 +115,6 @@ function EventCalendarEvent<TData = unknown>({
         : "items-center gap-1 bg-(--ec-event-color)/14 px-1.5 inset-ring inset-ring-(--ec-event-color)/18 hover:bg-(--ec-event-color)/22",
       "transition-[background-color,box-shadow] duration-150",
       "data-dragging:opacity-40",
-      "data-selected:bg-(--ec-event-color)/30 data-selected:inset-ring-(--ec-event-color)/40",
       segment.continuesBefore && "rounded-s-none",
       segment.continuesAfter && "rounded-e-none",
       event.className,
@@ -191,22 +123,11 @@ function EventCalendarEvent<TData = unknown>({
     children: content,
   };
 
-  const chip = useRender({
+  return useRender({
     defaultTagName: "button",
-    render:
-      render ??
-      (!preview ? renderEventRoot?.({ occurrence, segment }) : undefined),
+    render: render ?? renderEventRoot?.({ occurrence, segment }),
     props: mergeProps<"button">(defaultProps, props),
   });
-
-  return chip;
-}
-
-function dropPlaceholderStyle(color: string | undefined): CSSProperties {
-  // SAFETY: React CSSProperties omits custom properties; this is a CSS color.
-  return {
-    "--ec-event-color": color ?? "var(--color-primary)",
-  } as CSSProperties;
 }
 
 function EventCalendarDropPlaceholder({
@@ -230,13 +151,14 @@ function EventCalendarDropPlaceholder({
           : "border-destructive/70 bg-destructive/10",
         className,
       )}
-      style={dropPlaceholderStyle(color)}
+      style={eventColorStyle(color)}
     />
   );
 }
 
 export {
   EVENT_CALENDAR_GHOST,
+  eventColorStyle,
   EventCalendarDropPlaceholder,
   EventCalendarEvent,
 };

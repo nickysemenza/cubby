@@ -37,15 +37,10 @@ import {
   type PhotoImportCommitInput,
 } from "~/domains/photo-import/photo-import.contract";
 import type { Database } from "~/server/db";
-import {
-  getDb,
-  withTransaction,
-  withTransactionDatabase,
-} from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   associateUploadedImages,
   galleryBinding,
-  nextImageSortOrder,
 } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -67,8 +62,6 @@ import {
   resolveAllOrThrow,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
-
-export { photoRunImageOrder } from "./run/photo-run-lookup";
 
 export interface ImportImageRow {
   id: ImageId;
@@ -179,20 +172,25 @@ async function loadImportImageRows(
   return lock ? await query.orderBy(image.id).for("update") : await query;
 }
 
+const ingressRoutes: Readonly<
+  Record<
+    string,
+    (typeof imageIngressRouteById)[keyof typeof imageIngressRouteById]
+  >
+> = imageIngressRouteById;
+
 /** Lock existing location destinations before Images, matching attachment writers. */
 export async function lockPhotoImportLocationDestinations(
   db: Database,
   input: PhotoImportCommitInput,
 ) {
-  const routes = new Map(
-    Object.values(imageIngressRouteById).map((route) => [route.routeId, route]),
-  );
   const codes = [
     ...new Set(
       input.images.flatMap((item) =>
         item.destination.kind === "existing" &&
         item.routeId !== undefined &&
-        routes.get(item.routeId)?.targetEntity === "location"
+        Object.hasOwn(ingressRoutes, item.routeId) &&
+        ingressRoutes[item.routeId]?.targetEntity === "location"
           ? [item.destination.candidateId]
           : [],
       ),
@@ -290,15 +288,18 @@ export async function persistLocalImageAnalysis(
   db: Database,
   imageId: string,
   analysis: PhotoImportCommitInput["images"][number]["analysis"],
-  analysisVersion: number,
-  inputFingerprint: string,
   suggestionSnapshot?: ImageSuggestionSnapshot,
 ): Promise<void> {
   const store = getDb(db);
+  const promptVersion = `analysis-v${analysis.analysisVersion}`;
+  const inputFingerprint = analysis.sha256;
+  const payload = suggestionSnapshot
+    ? { ...analysis, suggestionSnapshot }
+    : analysis;
   // A later device run of the same version carries no snapshot; keep the one
   // captured when the photo was imported.
   const replacement = suggestionSnapshot
-    ? { ...analysis, suggestionSnapshot }
+    ? payload
     : sql`${JSON.stringify(analysis)}::jsonb || CASE
         WHEN ${aiAnalysis.result} ? 'suggestionSnapshot'
         THEN jsonb_build_object('suggestionSnapshot', ${aiAnalysis.result}->'suggestionSnapshot')
@@ -308,7 +309,7 @@ export async function persistLocalImageAnalysis(
     eq(aiAnalysis.entityId, imageId),
     eq(aiAnalysis.feature, "photo-local-analysis"),
     eq(aiAnalysis.model, "vision-local"),
-    eq(aiAnalysis.promptVersion, `analysis-v${analysisVersion}`),
+    eq(aiAnalysis.promptVersion, promptVersion),
     eq(aiAnalysis.inputFingerprint, inputFingerprint),
     isNull(aiAnalysis.provider),
     isNull(aiAnalysis.resultSchemaRevision),
@@ -328,11 +329,9 @@ export async function persistLocalImageAnalysis(
       entityId: imageId,
       feature: "photo-local-analysis",
       model: "vision-local",
-      promptVersion: `analysis-v${analysisVersion}`,
+      promptVersion,
       inputFingerprint,
-      result: suggestionSnapshot
-        ? { ...analysis, suggestionSnapshot }
-        : analysis,
+      result: payload,
     })
     .onConflictDoNothing()
     .returning({ id: aiAnalysis.id });
@@ -382,14 +381,7 @@ export async function persistReusedImageSuggestions(
       })
       .where(eq(aiAnalysis.id, newest.id));
   } else if (analysis) {
-    await persistLocalImageAnalysis(
-      db,
-      imageId,
-      analysis,
-      analysis.analysisVersion,
-      analysis.sha256,
-      suggestionSnapshot,
-    );
+    await persistLocalImageAnalysis(db, imageId, analysis, suggestionSnapshot);
   }
 }
 
@@ -419,13 +411,6 @@ export async function getLocalImageAnalysis(
   if (!row) return null;
   const parsed = localPhotoAnalysisSchema.safeParse(row.result);
   return parsed.success ? parsed.data : null;
-}
-
-export async function withPhotoImportTransaction<T>(
-  db: Database,
-  operation: (transactionDb: Database) => Promise<T>,
-): Promise<T> {
-  return withTransactionDatabase(db, operation);
 }
 
 export interface PhotoImportRelationTraversal {
@@ -527,17 +512,12 @@ export async function attachImportedGalleryImages<E extends GalleryEntity>(
   const imageIds = await resolveAllOrThrow(db, "image", imageCodes);
   const client = getDb(db);
   const binding = galleryBinding(entity);
-  const startSortOrder = await nextImageSortOrder(
-    client,
-    binding,
-    destinationId,
-  );
   await associateUploadedImages(
     client,
     binding,
     destinationId,
     [...imageIds],
-    startSortOrder,
+    undefined,
     // The import commit holds these rows' locks and activates the verified
     // ones in its final UPDATE, inside this same transaction.
     { pendingActivatedByCaller: true },
@@ -556,7 +536,7 @@ const singularImageOwnerBindings = {
   vendor: { role: "logo", table: vendor, label: "vendor logo" },
 } satisfies Record<CoverEntity | LogoEntity, SingularImageOwnerBinding>;
 
-const singularSlotOccupied = async (
+export const importedSingularImageIsOccupied = async (
   db: Database,
   entity: keyof typeof singularImageOwnerBindings,
   destinationCode: string,
@@ -568,7 +548,7 @@ const singularSlotOccupied = async (
   ).has(destinationId);
 };
 
-const attachSingularImage = async (
+export const attachImportedSingularImage = async (
   db: Database,
   entity: keyof typeof singularImageOwnerBindings,
   destinationCode: string,
@@ -603,18 +583,3 @@ export const isSingularImageOwner = (
   entity: string,
 ): entity is keyof typeof singularImageOwnerBindings =>
   Object.hasOwn(singularImageOwnerBindings, entity);
-
-export const attachImportedSingularImage = async (
-  db: Database,
-  entity: keyof typeof singularImageOwnerBindings,
-  destinationCode: string,
-  imageCode: string,
-  replaceConfirmed: boolean,
-): Promise<void> =>
-  attachSingularImage(db, entity, destinationCode, imageCode, replaceConfirmed);
-
-export const importedSingularImageIsOccupied = (
-  db: Database,
-  entity: keyof typeof singularImageOwnerBindings,
-  destinationCode: string,
-): Promise<boolean> => singularSlotOccupied(db, entity, destinationCode);

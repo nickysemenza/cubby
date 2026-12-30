@@ -45,10 +45,10 @@ import { rethrowMoneyRefusal } from "~/domains/financial-transaction/server/repo
 import {
   createPurchaseEventRecord,
   createPurchaseEventRecords,
+  rejectPurchaseEventWhere,
   updatePurchaseEventRecords,
   updatePurchaseEventRecordsReturning,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { rejectPurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { beforeExpenseRemoval } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
 import {
@@ -282,8 +282,9 @@ const foldSupersededCharge = async (
 };
 
 /**
- * Resolves vendor/order input inside the caller's transaction. `undefined`
- * means unchanged, `null` means detach, and vendorless order IDs are discarded.
+ * Resolves vendor and order input in the caller's transaction. Omitting a
+ * field preserves it. A null vendor detaches the expense, while a null order
+ * clears the Purchase order number. Vendorless order IDs are discarded.
  * Existing single-line charges are renamed rather than orphaned.
  */
 const resolveCharge = async (
@@ -847,9 +848,6 @@ export const updateExpense = defineMutationWriter({
         ...restColumns,
         spendingCategoryId: resolvedSpendingCategoryId,
       };
-      if (resolvedProductId === null && data.productQuantity === undefined) {
-        update.productQuantity = null;
-      }
       if (resolvedProjectId !== undefined) update.projectId = resolvedProjectId;
       if (resolvedProductId !== undefined) update.productId = resolvedProductId;
       if (resolvedOutingId !== undefined) update.outingId = resolvedOutingId;
@@ -1030,7 +1028,6 @@ export const updateExpense = defineMutationWriter({
 
       const update = { ...rest };
       if (nextPurchaseId !== undefined) update.purchaseId = nextPurchaseId;
-      normalizeExpenseUpdate(state.qualityBefore, state.nextCost, update);
       await validateExpenseInheritance(
         tx,
         expenseUpdateInheritance(
@@ -1183,11 +1180,7 @@ export const updateExpense = defineMutationWriter({
               { label: "expense.update" },
             );
       } catch (error) {
-        if (
-          !(error instanceof MoneyScopeStaleError) ||
-          !scopes?.length ||
-          attempt >= 2
-        ) {
+        if (!(error instanceof MoneyScopeStaleError) || !scopes?.length) {
           throw error;
         }
         scopes =
@@ -1205,12 +1198,12 @@ type ExpenseBatchReceipt = { entityId: ExpenseId; shortcode: ExpenseShortcode };
 async function resolveExpenseEditRefs<
   E extends "project" | "product" | "outing" | "purchase" | "spendingCategory",
 >(
-  tx: DrizzleTransaction,
+  db: Database | DrizzleTransaction,
   entity: E,
   codes: readonly (string | null | undefined)[],
 ) {
   const ids = await resolveAllOrThrow(
-    tx,
+    db,
     entity,
     codes.filter((code) => code != null),
   );
@@ -1559,24 +1552,15 @@ async function writeExpenseSet(
     tx,
     pricesBefore,
   );
+  const formerPurchaseIds = rows.flatMap(({ before, nextPurchase }) =>
+    before.purchaseId && before.purchaseId !== nextPurchase
+      ? [before.purchaseId]
+      : [],
+  );
   await refreshExpenseShares(tx, ids);
-  await refreshExpenseSharesForPurchases(
-    tx,
-    rows.flatMap(({ before, nextPurchase }) =>
-      before.purchaseId && before.purchaseId !== nextPurchase
-        ? [before.purchaseId]
-        : [],
-    ),
-  );
+  await refreshExpenseSharesForPurchases(tx, formerPurchaseIds);
   await refreshExpenseContributions(tx, ids);
-  await refreshExpenseContributionsForPurchases(
-    tx,
-    rows.flatMap(({ before, nextPurchase }) =>
-      before.purchaseId && before.purchaseId !== nextPurchase
-        ? [before.purchaseId]
-        : [],
-    ),
-  );
+  await refreshExpenseContributionsForPurchases(tx, formerPurchaseIds);
   return {
     receipts: rows.map(({ id, before }) => ({
       entityId: id,
@@ -1675,18 +1659,10 @@ const resolveOptional = async <
   entity: E,
   codes: readonly (string | null | undefined)[],
 ) => {
-  const present = codes.filter((code): code is string => Boolean(code));
-  const ids = await resolveAllOrThrow(db, entity, present);
-  let index = 0;
-  return codes.map((code) => (code ? ids[index++]! : null));
+  const ids = await resolveExpenseEditRefs(db, entity, codes);
+  return ids.map((id) => id ?? null);
 };
 
-/**
- * The create path for one or many Expenses: each reference kind, the
- * inheritance check, the product policy and the audit take one statement for
- * the whole set, and rows are created and returned in input order. An input
- * that names no Purchase still resolves its charge on its own.
- */
 type ExpenseReferences = {
   lineKind: ReturnType<typeof resolveExpenseLineKind>;
   projectId: ProjectId | null;
@@ -1782,6 +1758,7 @@ async function writeNewExpenseLedgerRows(
   }
 }
 
+/** Creates and returns Expenses in input order, resolving an implicit charge where needed. */
 async function createExpenses(
   db: Database,
   inputs: readonly ExpenseCreateInput[],
@@ -2069,11 +2046,3 @@ const removeExpensesWithPurchaseEffects = async (
       },
     };
   });
-
-export const deleteExpenses = async (
-  db: Database,
-  shortcodes: ExpenseShortcode[],
-  actor: ActorContext,
-): Promise<ProductId[]> =>
-  (await deleteExpensesWithPurchaseEffects(db, shortcodes, actor))
-    .priceAffectedProductIds;

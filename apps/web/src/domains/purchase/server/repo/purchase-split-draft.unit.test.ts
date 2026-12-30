@@ -1,5 +1,9 @@
 import { shortcode } from "@cubby/schemas/identifiers";
-import type { SplitPartDraft } from "@cubby/schemas/purchase";
+import {
+  MAX_SPLIT_EXPENSE_PARTS,
+  purchaseSplitCheckInput,
+  type SplitPartDraft,
+} from "@cubby/schemas/purchase";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -120,10 +124,21 @@ describe("checkSplitDraft", () => {
     expect(result.reason).toBe("Part 1 needs a name.");
   });
 
-  it("needs at least two parts and at most the limit", () => {
+  it("needs at least two parts", () => {
     expect(check([part({ cost: "30" })]).reason).toMatch(/at least 2/);
-    const many = Array.from({ length: 101 }, () => part({ cost: "0" }));
-    expect(check(many).reason).toMatch(/at most 100/);
+  });
+
+  it("rejects too many parts at the operation input boundary", () => {
+    const parts = Array.from({ length: MAX_SPLIT_EXPENSE_PARTS + 1 }, () =>
+      part({ cost: "0" }),
+    );
+    const result = purchaseSplitCheckInput.safeParse({
+      expenseId: shortcode("EXP-4K7M"),
+      parts,
+    });
+    expect(result.error?.issues).toContainEqual(
+      expect.objectContaining({ code: "too_big", path: ["parts"] }),
+    );
   });
 
   it("refuses an expense with no purchase, with the same words the verb uses", () => {
@@ -178,7 +193,7 @@ describe("checkSplitDraft", () => {
       expect(result.reason).toMatch(/Only one part/);
     });
 
-    it("ignores keepProduct when the original has no product", () => {
+    it("rejects keepProduct when the original has no product", () => {
       const result = check([
         part({ cost: "10", keepProduct: true }),
         part({ cost: "20" }),
@@ -249,6 +264,7 @@ describe("checkSplitDraft", () => {
         "inherit",
       );
       expect(result.needsAttributionPolicy).toBe(false);
+      expect(result.split).not.toBeNull();
       expect(result.split?.attributionPolicy).toBeUndefined();
     });
   });
@@ -367,6 +383,7 @@ describe("lineBasis promotion and per-part product linking", () => {
       ],
     });
     expect(stayAllocation.lineBasis).toBe("allocation");
+    expect(stayAllocation.split).not.toBeNull();
     expect(stayAllocation.split?.lineBasis).toBeUndefined();
 
     const promoted = checkSplitDraft(lump, {

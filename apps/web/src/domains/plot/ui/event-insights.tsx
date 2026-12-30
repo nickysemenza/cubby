@@ -3,10 +3,11 @@ import { OUTING_KIND_LABELS } from "@cubby/schemas/outing-fields";
 import type {
   PlotBucket,
   PlotEventsOutput,
+  PlotQueryOutput,
   PlotSeriesRequest,
 } from "@cubby/schemas/plot";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useId, useMemo, useRef, useState } from "react";
 
@@ -44,7 +45,7 @@ import {
   type FestivalActivityAnalysis,
   type FestivalPhaseMetrics,
   type SleepAfterConcertsAnalysis,
-  wellnessQueryWindow,
+  wellnessHealthWindows,
   wellnessReportEvents,
 } from "./event-wellness";
 import {
@@ -139,7 +140,7 @@ export function EventBands({
     [layout.clusters, selectedClusterId],
   );
 
-  if (buckets.length === 0 || layout.visibleEvents.length === 0) {
+  if (layout.visibleEvents.length === 0) {
     return null;
   }
 
@@ -177,7 +178,7 @@ export function EventBands({
           size="sm"
           variant="ghost"
           aria-expanded={listExpanded}
-          aria-controls={`${regionId}-all-list`}
+          aria-controls={listExpanded ? `${regionId}-all-list` : undefined}
           onClick={() => setListExpanded((open) => !open)}
         >
           {listExpanded ? "Hide list" : "List all"}
@@ -332,9 +333,14 @@ function SleepAfterConcertsView({
   highlightedRowKeys?: ReadonlySet<string>;
   analysis: SleepAfterConcertsAnalysis;
 }) {
+  const shownConcertMean =
+    analysis.pairedConcertMeanHours ?? analysis.concertMeanHours;
+  const comparisonExcludesNights =
+    analysis.pairedConcertMeanHours !== null &&
+    analysis.unmatchedWeekdayNights > 0;
   const takeaway =
-    analysis.concertMeanHours !== null && analysis.deltaHours !== null
-      ? `${formatHoursMinutes(analysis.concertMeanHours)} average sleep after concerts (${formatSignedHours(analysis.deltaHours)} vs matched non-event weekdays)`
+    analysis.pairedConcertMeanHours !== null && analysis.deltaHours !== null
+      ? `${formatHoursMinutes(analysis.pairedConcertMeanHours)} average sleep after concerts${comparisonExcludesNights ? " on matched nights" : ""} (${formatSignedHours(analysis.deltaHours)} vs matched non-event weekdays)`
       : analysis.concertMeanHours !== null
         ? `${formatHoursMinutes(analysis.concertMeanHours)} average sleep after concerts (no matched non-event weekday baseline in window)`
         : "No observed sleep nights after concerts in this window";
@@ -363,11 +369,18 @@ function SleepAfterConcertsView({
         <StatCell
           label="After concerts"
           value={
-            analysis.concertMeanHours !== null
-              ? formatHoursMinutes(analysis.concertMeanHours)
+            shownConcertMean !== null
+              ? formatHoursMinutes(shownConcertMean)
               : "—"
           }
-          detail={countLabel(analysis.observedNights, "observed night")}
+          detail={
+            comparisonExcludesNights
+              ? countLabel(
+                  analysis.observedNights - analysis.unmatchedWeekdayNights,
+                  "matched night",
+                )
+              : countLabel(analysis.observedNights, "observed night")
+          }
           icon={<SleepIcon aria-hidden="true" className="size-3.5" />}
         />
         <StatCell
@@ -674,42 +687,39 @@ function FestivalActivityView({
         />
       </div>
 
-      {analysis.partialAttendanceFestivals > 0 ||
-      analysis.unknownAttendanceFestivals > 0 ||
-      analysis.pre.excludedOverlapDays > 0 ||
-      analysis.post.excludedOverlapDays > 0 ? (
-        <Row gap="xs" className="flex-wrap">
-          {analysis.partialAttendanceFestivals > 0 ? (
-            <Badge variant="info" size="sm">
-              {countLabel(
-                analysis.partialAttendanceFestivals,
-                "partial-attendance festival",
-              )}
-            </Badge>
-          ) : null}
-          {analysis.unknownAttendanceFestivals > 0 ? (
-            <Badge variant="warning" size="sm">
-              {countLabel(
-                analysis.unknownAttendanceFestivals,
-                "multi-day festival",
-              )}{" "}
-              excluded (per-day attendance unknown)
-            </Badge>
-          ) : null}
-          {analysis.pre.excludedOverlapDays +
-            analysis.post.excludedOverlapDays >
-          0 ? (
-            <Badge variant="outline" size="sm">
-              {countLabel(
-                analysis.pre.excludedOverlapDays +
-                  analysis.post.excludedOverlapDays,
-                "overlapping pre/post day",
-              )}{" "}
-              excluded
-            </Badge>
-          ) : null}
-        </Row>
-      ) : null}
+      {(() => {
+        const excludedOverlapDays =
+          analysis.pre.excludedOverlapDays + analysis.post.excludedOverlapDays;
+        return analysis.partialAttendanceFestivals > 0 ||
+          analysis.unknownAttendanceFestivals > 0 ||
+          excludedOverlapDays > 0 ? (
+          <Row gap="xs" className="flex-wrap">
+            {analysis.partialAttendanceFestivals > 0 ? (
+              <Badge variant="info" size="sm">
+                {countLabel(
+                  analysis.partialAttendanceFestivals,
+                  "partial-attendance festival",
+                )}
+              </Badge>
+            ) : null}
+            {analysis.unknownAttendanceFestivals > 0 ? (
+              <Badge variant="warning" size="sm">
+                {countLabel(
+                  analysis.unknownAttendanceFestivals,
+                  "multi-day festival",
+                )}{" "}
+                excluded (per-day attendance unknown)
+              </Badge>
+            ) : null}
+            {excludedOverlapDays > 0 ? (
+              <Badge variant="outline" size="sm">
+                {countLabel(excludedOverlapDays, "overlapping pre/post day")}{" "}
+                excluded
+              </Badge>
+            ) : null}
+          </Row>
+        ) : null;
+      })()}
 
       {analysis.includedFestivals > 0 ? (
         <StaticTable
@@ -954,6 +964,32 @@ function FestivalActivityView({
  * activity") backed by one authorized `plot.query` day request and the
  * member-scoped `PlotEventsOutput` provided by the parent.
  */
+function combineWellnessQueries(
+  queries: readonly {
+    data: PlotQueryOutput | undefined;
+    error: Error | null;
+  }[],
+) {
+  const data = queries.flatMap((query) => (query.data ? [query.data] : []));
+  return {
+    data: data.length === queries.length ? data : null,
+    error: queries.find((query) => query.error)?.error ?? null,
+  };
+}
+
+function collectDailyMetric(
+  data: readonly PlotQueryOutput[],
+  metric: Parameters<typeof extractDailyMetricMap>[1],
+) {
+  const result = new Map<string, number>();
+  for (const period of data) {
+    for (const [day, value] of extractDailyMetricMap(period, metric)) {
+      result.set(day, value);
+    }
+  }
+  return result;
+}
+
 export function EventWellness({
   highlightedRowKeys,
   data,
@@ -971,8 +1007,8 @@ export function EventWellness({
 }) {
   const hasReportEvents =
     wellnessReportEvents(data.events, report, dateFrom, dateTo).length > 0;
-  const window = useMemo(
-    () => wellnessQueryWindow(report, dateFrom, dateTo),
+  const windows = useMemo(
+    () => wellnessHealthWindows(report, dateFrom, dateTo),
     [report, dateFrom, dateTo],
   );
 
@@ -988,47 +1024,43 @@ export function EventWellness({
     ];
   }, [member, report]);
 
-  const query = useQuery({
-    ...plot.query.queryOptions({
-      dateFrom: window.dateFrom,
-      dateTo: window.dateTo,
-      granularity: "day",
-      compare: "none",
-      series,
-    }),
-    enabled: hasReportEvents,
+  const health = useQueries({
+    queries: windows.map((window) => ({
+      ...plot.query.queryOptions({
+        ...window,
+        granularity: "day",
+        compare: "none",
+        series,
+      }),
+      enabled: hasReportEvents,
+    })),
+    combine: combineWellnessQueries,
   });
 
   const sleepAnalysis = useMemo(() => {
-    if (report !== "sleep-after-concerts" || !query.data) return null;
+    if (report !== "sleep-after-concerts" || !health.data) return null;
     return analyzeSleepAfterConcerts({
       events: data.events,
-      sleepByWakeDate: extractDailyMetricMap(
-        query.data,
-        "health.sleep_duration",
-      ),
+      sleepByWakeDate: collectDailyMetric(health.data, "health.sleep_duration"),
       dateFrom,
       dateTo,
     });
-  }, [report, query.data, data.events, dateFrom, dateTo]);
+  }, [report, health.data, data.events, dateFrom, dateTo]);
 
   const festivalAnalysis = useMemo(() => {
-    if (report !== "festival-activity" || !query.data) return null;
+    if (report !== "festival-activity" || !health.data) return null;
     return analyzeFestivalActivity({
       events: data.events,
-      stepsByDay: extractDailyMetricMap(query.data, "health.steps"),
-      activeEnergyByDay: extractDailyMetricMap(
-        query.data,
+      stepsByDay: collectDailyMetric(health.data, "health.steps"),
+      activeEnergyByDay: collectDailyMetric(
+        health.data,
         "health.active_energy",
       ),
-      sleepByWakeDate: extractDailyMetricMap(
-        query.data,
-        "health.sleep_duration",
-      ),
+      sleepByWakeDate: collectDailyMetric(health.data, "health.sleep_duration"),
       dateFrom,
       dateTo,
     });
-  }, [report, query.data, data.events, dateFrom, dateTo]);
+  }, [report, health.data, data.events, dateFrom, dateTo]);
 
   if (!hasReportEvents) {
     const kindLabel =
@@ -1043,7 +1075,7 @@ export function EventWellness({
     );
   }
 
-  if (query.isError) {
+  if (health.error) {
     return (
       <QueryErrorSheet
         label={
@@ -1051,12 +1083,12 @@ export function EventWellness({
             ? "Sleep after concerts"
             : "Festival activity"
         }
-        error={query.error}
+        error={health.error}
       />
     );
   }
 
-  if (query.isPending || !query.data) {
+  if (!health.data) {
     return (
       <Stack gap="xs" aria-busy="true" aria-label="Loading wellness analysis">
         <Skeleton className="h-5 w-48" />
@@ -1066,7 +1098,7 @@ export function EventWellness({
     );
   }
 
-  if (report === "sleep-after-concerts" && sleepAnalysis) {
+  if (sleepAnalysis) {
     return (
       <SleepAfterConcertsView
         highlightedRowKeys={highlightedRowKeys}
@@ -1075,14 +1107,10 @@ export function EventWellness({
     );
   }
 
-  if (report === "festival-activity" && festivalAnalysis) {
-    return (
-      <FestivalActivityView
-        highlightedRowKeys={highlightedRowKeys}
-        analysis={festivalAnalysis}
-      />
-    );
-  }
-
-  return null;
+  return (
+    <FestivalActivityView
+      highlightedRowKeys={highlightedRowKeys}
+      analysis={festivalAnalysis!}
+    />
+  );
 }

@@ -14,7 +14,7 @@ import {
   readRecordField,
 } from "~/entity/entity-references";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
-import { entityMetadata, entityMetadataQueryOptions } from "~/entity/metadata";
+import { peekEntityMetadata } from "~/entity/metadata";
 import { readPathValue } from "~/entity/read-path";
 import type { ImagePreviewMeta } from "~/ui/domain/image";
 
@@ -44,7 +44,6 @@ interface RecordCardFact {
   key: string;
   label: string;
   node: ReactNode;
-  isFigure: boolean;
   /** A bare number or yes: it says nothing without its label. */
   needsLabel: boolean;
   isNote?: boolean;
@@ -54,20 +53,6 @@ interface RecordCardMetadata {
   figure?: RecordCardFact;
   facts: RecordCardFact[];
   quality?: { status: DataQuality["status"]; missing: number };
-}
-
-function tryEntityMetadata(queryClient: QueryClient, entity: Entity) {
-  if (
-    queryClient.getQueryData(entityMetadataQueryOptions(entity).queryKey) !==
-    undefined
-  ) {
-    return entityMetadata(queryClient, entity);
-  }
-  try {
-    return entityMetadata(queryClient, entity);
-  } catch {
-    return null;
-  }
 }
 
 function isEmptyCardValue(value: unknown, format?: string | null): boolean {
@@ -125,7 +110,7 @@ export function recordCardMetadata(
   row: object,
   maxFacts = 3,
 ): RecordCardMetadata {
-  const metadata = tryEntityMetadata(queryClient, entity);
+  const metadata = peekEntityMetadata(queryClient, entity);
   if (!metadata) return { facts: [] };
 
   const { summary, fields: fieldModel } = metadata;
@@ -142,8 +127,6 @@ export function recordCardMetadata(
         field.display.list &&
         !field.display.listHidden &&
         !field.display.standard &&
-        field.key !== titleField &&
-        !SKIPPED_CARD_FIELD_KEYS.has(field.key) &&
         (field.control?.kind !== "textarea" || field.key === "note"),
     )
     .sort(
@@ -179,7 +162,6 @@ export function recordCardMetadata(
 
   for (const key of candidateKeys) {
     if (figure && facts.length >= maxFacts) break;
-    if (!figure && facts.length >= maxFacts + 1) break;
     const field = fieldsByKey.get(key);
     if (!field) continue;
     if (
@@ -234,7 +216,6 @@ export function recordCardMetadata(
       key: field.key,
       label,
       node,
-      isFigure,
       needsLabel:
         !isFigure && (field.kind === "number" || field.kind === "boolean"),
       isNote: field.key === "note",

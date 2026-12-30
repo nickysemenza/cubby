@@ -12,7 +12,7 @@ import Observation
 ///   only when it is greater than one.
 /// - `.suggested(hint:)`: possible match. A hairline proposal border and a `?` badge; never the
 ///   same mark as `.unchecked`. `hint` is a human-readable owner summary when one is known.
-/// - `.uploading(progress:)`: this photo is being staged or uploaded right now.
+/// - `.uploading`: this photo is being staged or uploaded right now.
 /// - `.possibleOnTarget`: attach mode only; a visual candidate is linked to this record.
 ///
 /// Selection order is rendered by the cell on top of this. Ownership is display-only: it never
@@ -22,7 +22,7 @@ package enum PhotoGridBadge: Equatable, Sendable {
     case unchecked
     case imported(ownerCount: Int)
     case suggested(hint: String?)
-    case uploading(progress: Double?)
+    case uploading
     case possibleOnTarget
 
     package static func owners(for directOwnerShortcodes: [String]) -> [String] {
@@ -90,10 +90,9 @@ package enum PhotoGridBadge: Equatable, Sendable {
         suggestionHint: String?,
         possibleOwnerShortcodes: [String] = [],
         targetShortcode: String? = nil,
-        isUploading: Bool = false,
-        uploadProgress: Double? = nil
+        isUploading: Bool = false
     ) -> PhotoGridBadge {
-        if isUploading { return .uploading(progress: uploadProgress) }
+        if isUploading { return .uploading }
         let strongOwners = owners(for: strongOwnerShortcodes)
         if let targetShortcode {
             if strongOwners.contains(targetShortcode) || possibleOwnerShortcodes.contains(targetShortcode) {
@@ -149,25 +148,16 @@ package struct PhotoGridCellState: Equatable, Sendable {
     /// Human-readable owner summary for a possible match ("Meal", "Task +1"), or `nil`.
     package var suggestionHint: String?
 
-    // Compatibility projections for the grid while its root view adopts `matchState`.
-    package var badgeText: String? { ownerBadgeText }
-    package var represented: Bool { matchState == .strong }
-    package var possibleMatch: Bool { matchState == .possible }
-    package var known: Bool { [.strong, .possible, .unmatched].contains(matchState) }
-
-    /// The tile's corner state outside attach mode and with no upload in flight.
-    package var badge: PhotoGridBadge { badge() }
-
     /// The tile's corner state in context: `targetShortcode` is the attach-mode record, and
-    /// `isUploading`/`uploadProgress` come from the picker's staging state.
+    /// `isUploading` comes from the picker's staging state.
     package func badge(
-        targetShortcode: String? = nil, isUploading: Bool = false, uploadProgress: Double? = nil
+        targetShortcode: String? = nil, isUploading: Bool = false
     ) -> PhotoGridBadge {
         PhotoGridBadge.resolve(
             matchState: matchState, strongOwnerShortcodes: strongOwnerShortcodes,
             suggestionHint: suggestionHint, possibleOwnerShortcodes: possibleOwnerShortcodes,
             targetShortcode: targetShortcode,
-            isUploading: isUploading, uploadProgress: uploadProgress)
+            isUploading: isUploading)
     }
 
     /// Pending registration distinguishes "still checking" from a completed empty result. A

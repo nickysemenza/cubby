@@ -23,14 +23,10 @@ import { BulkActionDialog } from "~/ui/surfaces/bulk-action-dialog";
 
 import { useInventoryInvalidation } from "./hooks/use-inventory-mutation";
 
-type InventoryItem = InventoryDialogItem;
-
 interface MoveInventoryDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  items: InventoryItem[];
-  /** When omitted, derived from items[0].location.id */
-  sourceLocationId?: LocationShortcode;
+  items: InventoryDialogItem[];
   onSuccess: () => void;
 }
 
@@ -38,24 +34,15 @@ export function MoveInventoryDialog({
   open,
   onOpenChange,
   items,
-  sourceLocationId: sourceLocationIdProp,
   onSuccess,
 }: MoveInventoryDialogProps) {
   const invalidateInventory = useInventoryInvalidation();
   const [targetLocation, setTargetLocation] =
     useState<ComboboxItem<LocationShortcode> | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const sourceLocationIds = uniq(
-    items.map((item) => sourceLocationIdProp ?? item.location.id),
-  ).filter((id): id is LocationShortcode => Boolean(id));
+  const sourceLocationIds = uniq(items.map((item) => item.location.id));
 
-  const moveMutation = useMutation(
-    inventory.moveEntries.mutationOptions({
-      onError: (err) => {
-        setError(err.message || "Failed to move items");
-      },
-    }),
-  );
+  const moveMutation = useMutation(inventory.moveEntries.mutationOptions());
 
   const handleSubmit = async () => {
     if (sourceLocationIds.length === 0) {
@@ -82,9 +69,8 @@ export function MoveInventoryDialog({
     // earlier groups moved and reported "moved items from 2 of 3 source
     // locations". `moveEntries` carries the target per item, so there is no
     // partial-completion state left to describe.
-    let result: Awaited<ReturnType<typeof moveMutation.mutateAsync>>;
     try {
-      result = await moveMutation.mutateAsync({
+      await moveMutation.mutateAsync({
         items: items.map((item) => ({
           inventoryEntryId: item.id,
           targetLocationId,
@@ -98,7 +84,7 @@ export function MoveInventoryDialog({
     }
 
     toast.success(`Successfully moved ${countLabel(items.length, "item")}`);
-    invalidateInventory({ sideEffects: result.sideEffects });
+    invalidateInventory();
     setTargetLocation(null);
     onSuccess();
     onOpenChange(false);

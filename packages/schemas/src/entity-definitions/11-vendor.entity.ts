@@ -39,6 +39,13 @@ import {
   vendorKind,
   vendorOrderEvidence,
 } from "../vendor-import-fields.js";
+const orderUrlTemplateSchema = z
+  .string()
+  .describe(
+    "URL pattern for this vendor's order-details page, with the literal token {orderId} standing in for a purchase's order id — e.g. \"https://www.amazon.com/gp/your-account/order-details?orderID={orderId}\". Null for vendors with no order lookup. The per-purchase link is derived from this at read time, never stored on the purchase.",
+  )
+  .nullable();
+
 const { definition, readSchemas } = defineEntityModel({
   key: "vendor",
   edges: [
@@ -1111,26 +1118,9 @@ const { definition, readSchemas } = defineEntityModel({
         control: { kind: "text", renderer: "url" },
         display: { list: false },
         validation: {
-          read: z
-            .string()
-            .describe(
-              "URL pattern for this vendor's order-details page, with the literal token {orderId} standing in for a purchase's order id — e.g. \"https://www.amazon.com/gp/your-account/order-details?orderID={orderId}\". Null for vendors with no order lookup. The per-purchase link is derived from this at read time, never stored on the purchase.",
-            )
-            .nullable(),
-          create: z
-            .string()
-            .describe(
-              "URL pattern for this vendor's order-details page, with the literal token {orderId} standing in for a purchase's order id — e.g. \"https://www.amazon.com/gp/your-account/order-details?orderID={orderId}\". Null for vendors with no order lookup. The per-purchase link is derived from this at read time, never stored on the purchase.",
-            )
-            .nullable()
-            .default(null),
-          update: z
-            .string()
-            .describe(
-              "URL pattern for this vendor's order-details page, with the literal token {orderId} standing in for a purchase's order id — e.g. \"https://www.amazon.com/gp/your-account/order-details?orderID={orderId}\". Null for vendors with no order lookup. The per-purchase link is derived from this at read time, never stored on the purchase.",
-            )
-            .nullable()
-            .optional(),
+          read: orderUrlTemplateSchema,
+          create: orderUrlTemplateSchema.default(null),
+          update: orderUrlTemplateSchema.optional(),
         },
       },
       {

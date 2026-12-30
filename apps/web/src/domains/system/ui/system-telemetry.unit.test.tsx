@@ -4,13 +4,11 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { DbLatencyChart } from "~/domains/ai/ui/db-latency-chart";
+import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import * as echart from "~/ui/data-ink/echarts";
 
-import {
-  ExecutionMetricsSection,
-  executionMetricsQueryOptions,
-} from "./execution-metrics";
+import { ExecutionMetricsSection } from "./execution-metrics";
 import { FetchTelemetry } from "./pages/fetch-telemetry";
 
 describe("System telemetry windows", () => {
@@ -179,7 +177,7 @@ describe("System telemetry windows", () => {
 
   it("labels Neon scrubbing in Pacific time and shows the quiet-hours schedule", () => {
     const harness = createBrowserTestHarness();
-    const { queryKey } = executionMetricsQueryOptions();
+    const { queryKey } = ai.executionMetrics.queryOptions(undefined);
     const snapshot: ExecutionMetrics = {
       passes: [],
       wakes: [],

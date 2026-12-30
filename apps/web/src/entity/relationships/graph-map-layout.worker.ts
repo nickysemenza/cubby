@@ -1,3 +1,5 @@
+/* oxlint-disable unicorn/require-post-message-target-origin -- Dedicated workers do not accept a Window target origin. */
+
 import {
   graphMapLayoutInputSchema,
   graphMapLayoutOutputSchema,
@@ -5,11 +7,7 @@ import {
 } from "./graph-map-layout";
 
 self.addEventListener("message", (event: MessageEvent<unknown>) => {
-  const parsed = graphMapLayoutInputSchema.safeParse(event.data);
-  if (!parsed.success) return;
-  const output = placeGraphMap(parsed.data);
-  const verified = graphMapLayoutOutputSchema.safeParse(output);
-  if (verified.success) {
-    self.postMessage(verified.data, { transfer: [] });
-  }
+  const input = graphMapLayoutInputSchema.parse(event.data);
+  const output = graphMapLayoutOutputSchema.parse(placeGraphMap(input));
+  self.postMessage(output);
 });

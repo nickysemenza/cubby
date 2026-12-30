@@ -34,7 +34,6 @@ import {
   SCALE_WEIGHT_SERIES_ID,
   WEIGHT_TREND_SERIES_ID,
   WeightTrendChart,
-  type CoachingChartSeries,
   selectSparseDateTicks,
   splitTrendSeries,
 } from "./coaching-charts";
@@ -609,6 +608,7 @@ describe("NutritionTrend", () => {
     chartSpy.mockRestore();
     expect(screen.getByText("Uncertain days review")).toBeTruthy();
     expect(screen.getByText("Meal logging coverage")).toBeTruthy();
+    expect(screen.getByText(/of 30 days logged/)).toBeVisible();
     expect(screen.getByText(/Coverage, not a streak/)).toBeTruthy();
     expect(screen.queryByText(/Huber/i)).toBeNull();
     // Optional note inputs are collapsed by default in uncertain days & accept check-in
@@ -1087,8 +1087,6 @@ describe("NutritionTrend", () => {
     expect(SCALE_WEIGHT_SERIES_ID).toBe("Scale weight");
     expect(EXPENDITURE_SERIES_ID).toBe("Adaptive expenditure");
     expect(LOGGED_INTAKE_SERIES_ID).toBe("Logged intake");
-    const _typeCheck: CoachingChartSeries[] = [];
-    expect(_typeCheck).toHaveLength(0);
   });
 
   it("distinguishes measured, estimate, partial, and fasting intake markers and builds uncertainty bands with gaps", () => {

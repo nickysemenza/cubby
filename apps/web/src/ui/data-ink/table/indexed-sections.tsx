@@ -73,8 +73,8 @@ const isEmpty = (section: IndexedSection, count = section.count) =>
  * declared before it.
  */
 function halfBands(sections: readonly IndexedSection[]): ReadonlySet<string> {
-  const pairs = (section: IndexedSection | undefined) =>
-    section?.pairs === true && !section.pending && !isEmpty(section);
+  const pairs = (section: IndexedSection) =>
+    section.pairs === true && !section.pending && !isEmpty(section);
   const half = new Set<string>();
   for (let index = 0; index + 1 < sections.length; index++) {
     const [section, partner] = [sections[index], sections[index + 1]];

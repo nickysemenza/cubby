@@ -81,6 +81,7 @@ import {
   isBarSeriesForPlot,
   lastNonEmptyLaneIndex,
   resolveNormalizedIndexBase,
+  resolveOverlayLegendState,
   resolveSeriesStyles,
   shortPlainDate,
   type BreakdownDisplayMode,
@@ -151,6 +152,8 @@ export interface PlotCanvasProps {
   /** Optional external breakdown mode control (e.g. from Finance › Spending). */
   breakdownMode?: BreakdownDisplayMode;
   onBreakdownModeChange?: (mode: BreakdownDisplayMode) => void;
+  /** Hide the canvas picker when its host controls the available modes. */
+  showBreakdownModePicker?: boolean;
   /** Optional trendline overlay mode for `lanes` and `overlay` layouts. */
   trendline?: PlotTrendlineMode;
   /** Default uncontrolled trendline mode when `trendline` is omitted. */
@@ -168,8 +171,6 @@ export interface PlotCanvasProps {
   averageLine?: { value: number; label: string } | null;
   /** Optional explicit Y-axis tick interval (e.g. `2` for 2-hour sleep ticks). */
   yAxisInterval?: number;
-  /** Center subtitle inside donut rings. */
-  donutCenterLabel?: string;
   emptyMessage?: string;
   emptyDescription?: string;
   /** Optional footnote rendered quietly below the legend. */
@@ -1293,6 +1294,7 @@ function PlotCanvasBody({
   height = 360,
   breakdownMode: controlledBreakdownMode,
   onBreakdownModeChange,
+  showBreakdownModePicker = true,
   trendline: controlledTrendline,
   defaultTrendline = "none",
   onTrendlineChange,
@@ -1302,7 +1304,6 @@ function PlotCanvasBody({
   negativeKeys,
   averageLine = null,
   yAxisInterval,
-  donutCenterLabel,
   emptyMessage = "No data in this window",
   emptyDescription = "Try widening the date range or selecting a different metric.",
   footnote,
@@ -1518,7 +1519,6 @@ function PlotCanvasBody({
       negativeKeys: negativeKeySet,
       averageLine,
       yAxisInterval,
-      donutCenterLabel,
       compareTotal,
       netTotal,
       importHorizonDate,
@@ -1537,7 +1537,6 @@ function PlotCanvasBody({
     breakdownMode,
     compareTotal,
     data,
-    donutCenterLabel,
     effectiveLayout,
     gapMode,
     importHorizonDate,
@@ -1586,6 +1585,34 @@ function PlotCanvasBody({
     trendline,
   ]);
 
+  const overlayLegend = useMemo(
+    () =>
+      effectiveLayout === "overlay"
+        ? resolveOverlayLegendState({
+            data,
+            plotted,
+            trendline,
+            scaleMode,
+            gapMode,
+            seriesDisplay,
+            bandPairs,
+          })
+        : {
+            hasCompare: false,
+            trendlines: [] as readonly ("rolling" | "linear")[],
+          },
+    [
+      bandPairs,
+      data,
+      effectiveLayout,
+      gapMode,
+      plotted,
+      scaleMode,
+      seriesDisplay,
+      trendline,
+    ],
+  );
+
   const handleMainClick = (event: EChartClickEvent) => {
     const hit = resolvePlotClick(event, effectiveLayout, seriesById);
     if (
@@ -1602,11 +1629,7 @@ function PlotCanvasBody({
     ) {
       return;
     }
-    if (hit?.kind === "series") select(hit.series, hit.bucketIndex);
-    if (hit?.kind === "bucket") {
-      const bucket = data.buckets[hit.bucketIndex];
-      if (bucket) onBucketClick?.(hit.bucketIndex, bucket);
-    }
+    if (hit) select(hit.series, hit.bucketIndex);
   };
   const brush = onBrushRange
     ? (start: number, end: number) => {
@@ -1747,13 +1770,13 @@ function PlotCanvasBody({
       effectiveLayout={effectiveLayout}
       breakdownMode={breakdownMode}
       onBreakdownModeChange={setBreakdownMode}
+      showBreakdownModePicker={showBreakdownModePicker}
       negativeKeySet={negativeKeySet}
       shareAllowed={shareAllowed}
       hideRemainder={hideRemainder}
       primaryUnit={primaryUnit}
       singleUnit={singleUnit}
       total={total}
-      trendline={trendline}
       rollingLabel={rollingLabel}
       trendlineControl={trendlineControl}
       headerControls={headerControls}
@@ -1777,7 +1800,7 @@ function PlotCanvasBody({
       deltaPolarity={deltaPolarity}
       netTotal={netTotal}
       compareTotal={compareTotal}
-      omittedDonutNegativeSum={donut.omittedNegativeSum}
+      overlayLegend={overlayLegend}
       indexBaseNote={formatIndexBaseNote(
         effectiveLayout,
         plotted,
@@ -1826,13 +1849,13 @@ function PlotSingleCanvasCard({
   effectiveLayout,
   breakdownMode,
   onBreakdownModeChange,
+  showBreakdownModePicker,
   negativeKeySet,
   shareAllowed,
   hideRemainder,
   primaryUnit,
   singleUnit,
   total,
-  trendline,
   rollingLabel,
   trendlineControl,
   headerControls,
@@ -1856,7 +1879,7 @@ function PlotSingleCanvasCard({
   deltaPolarity,
   netTotal,
   compareTotal,
-  omittedDonutNegativeSum,
+  overlayLegend,
   indexBaseNote,
   trendNote,
   gapBridgeNote,
@@ -1888,13 +1911,13 @@ function PlotSingleCanvasCard({
   effectiveLayout: EffectivePlotLayout;
   breakdownMode: BreakdownDisplayMode;
   onBreakdownModeChange: (mode: BreakdownDisplayMode) => void;
+  showBreakdownModePicker: boolean;
   negativeKeySet: ReadonlySet<string>;
   shareAllowed: boolean;
   hideRemainder: boolean;
   primaryUnit: PlotSeriesOut["unit"];
   singleUnit: boolean;
   total: number | null;
-  trendline: PlotTrendlineMode;
   rollingLabel: string;
   trendlineControl: ReactNode;
   headerControls?: ReactNode;
@@ -1918,7 +1941,10 @@ function PlotSingleCanvasCard({
   deltaPolarity?: PlotDeltaPolarity;
   netTotal: readonly (number | null)[] | null;
   compareTotal: readonly (number | null)[] | null;
-  omittedDonutNegativeSum: number;
+  overlayLegend: {
+    hasCompare: boolean;
+    trendlines: readonly ("rolling" | "linear")[];
+  };
   indexBaseNote: string | null;
   trendNote: string | null;
   gapBridgeNote: string | null;
@@ -1947,7 +1973,7 @@ function PlotSingleCanvasCard({
   const namedCount = plotted.filter((s) => s.role === "named").length;
   const controls = (
     <Row gap="xs" align="center" className="flex-nowrap">
-      {effectiveLayout === "breakdown" ? (
+      {showBreakdownModePicker && effectiveLayout === "breakdown" ? (
         <BreakdownModePicker
           value={breakdownMode}
           onChange={onBreakdownModeChange}
@@ -1969,16 +1995,14 @@ function PlotSingleCanvasCard({
         styles={styles}
         layout={effectiveLayout}
         breakdownMode={breakdownMode}
-        trendline={trendline}
         rollingLabel={rollingLabel}
         showNetTotal={netTotal !== null}
         showCompareTotal={compareTotal !== null}
         compareMode={data.compare}
-        scatterR={null}
+        showOverlayCompare={overlayLegend.hasCompare}
+        overlayTrendlines={overlayLegend.trendlines}
         partialBucket={data.buckets.find((b) => b.isPartial) ?? null}
         dateTo={data.dateTo}
-        omittedDonutNegativeSum={omittedDonutNegativeSum}
-        primaryUnit={primaryUnit}
         layoutNote={layoutSwapNote(
           layout,
           effectiveLayout,
@@ -2702,7 +2726,6 @@ function PlotLanesView({
                 resolution: highlightResolution,
                 series: s,
                 data,
-                isBarSeries: isBarSeriesForPlot(s),
               });
               const useBar = isBarSeriesForPlot(s);
               const resolved = resolvedDisplayById.get(s.id);

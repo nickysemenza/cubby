@@ -8,16 +8,15 @@ extension CubbyClient {
         guard request.algorithmRevision == PerceptualHash64.algorithmRevision else {
             throw HashIndex.Failure.unsupportedRevision(request.algorithmRevision)
         }
-        var input = InitiateUploadWithoutEntity(
-            filename: request.filename, size: request.size, contentType: .imageJpeg)
         guard
-            let contentType = type(of: input.contentType).allCases.first(where: {
+            let contentType = InitiateUploadWithoutEntityContentType.allCases.first(where: {
                 $0.rawValue == request.contentType
             })
         else {
             throw PhotoFile.Failure.unsupportedContentType(request.contentType)
         }
-        input.contentType = contentType
+        var input = InitiateUploadWithoutEntity(
+            filename: request.filename, size: request.size, contentType: contentType)
         if let entity = request.entity {
             input.entityKind = EntityImage(rawValue: entity.rawValue.uppercased())
         }

@@ -70,11 +70,11 @@ export async function withCubbyTools<T>(
         },
       },
     });
-  await Promise.all([
-    server.connect(serverTransport),
-    client.connect(clientTransport),
-  ]);
   try {
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
     return await work(async (name, args) => {
       const result = callResult.parse(
         await client.callTool({ name, arguments: args }),

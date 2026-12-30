@@ -1,6 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
@@ -298,20 +298,14 @@ describe("one order from two source documents", () => {
           quantity: 1,
         };
         proposed.printedGrandTotal = 10 + amount;
-        const result = await memberImport(ctx.db, ctx.actor, {
-          key: crypto.randomUUID(),
-          defaultTrade: "other",
-          orders: [
-            {
-              stableOrderId: key,
-              source: mailSource(mail),
-              vendorId: vendor.shortcode,
-              distinctFromPurchases,
-              extraction: { status: "ready", candidate: proposed },
-            },
-          ],
+        return bookMailOrder({
+          replayKey: crypto.randomUUID(),
+          stableOrderId: key,
+          mail,
+          vendorId: vendor.shortcode,
+          candidate: proposed,
+          distinctFromPurchases,
         });
-        return result.committed.items[0]!.purchaseId!;
       };
       const duplicate = await book(notice, "PO-3");
       const keepId = await book(receipt, "INV-4", [duplicate]);
@@ -457,6 +451,30 @@ describe("one order from two source documents", () => {
     },
   );
 
+  async function bookMailOrder(input: {
+    replayKey: string;
+    stableOrderId: string;
+    mail: Parameters<typeof mailSource>[0];
+    vendorId: MemberImportOrder["vendorId"];
+    candidate: ReturnType<typeof candidate>;
+    distinctFromPurchases?: MemberImportOrder["distinctFromPurchases"];
+  }) {
+    const result = await memberImport(ctx.db, ctx.actor, {
+      key: input.replayKey,
+      defaultTrade: "other",
+      orders: [
+        {
+          stableOrderId: input.stableOrderId,
+          source: mailSource(input.mail),
+          vendorId: input.vendorId,
+          distinctFromPurchases: input.distinctFromPurchases,
+          extraction: { status: "ready", candidate: input.candidate },
+        },
+      ],
+    });
+    return result.committed.items[0]!.purchaseId!;
+  }
+
   it("retains the receipt's zero tax line when a subscription notice has no number", async () => {
     const { vendor, notice, receipt } = await threadMails(
       "subscription",
@@ -479,20 +497,14 @@ describe("one order from two source documents", () => {
           quantity: 1,
         });
       }
-      const result = await memberImport(ctx.db, ctx.actor, {
-        key,
-        defaultTrade: "other",
-        orders: [
-          {
-            stableOrderId: key,
-            source: mailSource(mail),
-            vendorId: vendor.shortcode,
-            distinctFromPurchases,
-            extraction: { status: "ready", candidate: proposed },
-          },
-        ],
+      return bookMailOrder({
+        replayKey: key,
+        stableOrderId: key,
+        mail,
+        vendorId: vendor.shortcode,
+        candidate: proposed,
+        distinctFromPurchases,
       });
-      return result.committed.items[0]!.purchaseId!;
     };
     const duplicate = await book(notice, "notice");
     const keepId = await book(receipt, "receipt", [duplicate]);
@@ -535,6 +547,18 @@ describe("one order from two source documents", () => {
     );
     expect(await liveCents()).toBe(1000);
     expect(await livePurchases()).toHaveLength(1);
+    const preservedTax = await getDb(ctx.db)
+      .select({ name: expense.name, cost: expense.cost })
+      .from(expense)
+      .innerJoin(purchase, eq(expense.purchaseId, purchase.id))
+      .where(
+        and(
+          eq(purchase.shortcode, keepId),
+          eq(expense.lineKind, "tax"),
+          notDeleted(expense),
+        ),
+      );
+    expect(preservedTax).toEqual([{ name: "Tax", cost: 0n }]);
   });
 
   it("converges an existing duplicate atomically and replays its source inertly", async () => {
@@ -647,7 +671,7 @@ describe("one order from two source documents", () => {
   it("refuses to converge two rides from different threads when one carries no order id", async () => {
     const { vendor, notice, receipt } = await threadMails("ride-1", "ride-2");
     const ids: (string | null | undefined)[] = [];
-    for (const [key, mail, orderId = null] of [
+    for (const [key, mail, orderId] of [
       ["ride-1", notice, null],
       ["ride-2", receipt, "R-2"],
     ] as const)

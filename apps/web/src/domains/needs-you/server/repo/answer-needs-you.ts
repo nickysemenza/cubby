@@ -699,7 +699,6 @@ async function applyPairAction(
   const [subject, other] = [primarySubject, secondarySubject].sort();
 
   await supersedeConflictingLinks(tx, actor, question, target.id);
-  // `merge_same`
   await recordMemberDecision(tx, actor, {
     channel: "identity",
     subject: subject!,
@@ -724,18 +723,13 @@ async function applyPairAction(
   // For two bank transactions: same sign -> twin merge; opposite sign -> transfer pair link.
   if (
     row.primaryEntity === "financialTransaction" &&
-    row.secondaryEntity === "financialTransaction" &&
-    row.secondaryEntityId
+    target.entity === "financialTransaction"
   ) {
     const firstId = parseEntityId("financialTransaction", row.primaryEntityId);
-    const secondId = parseEntityId(
-      "financialTransaction",
-      row.secondaryEntityId,
-    );
+    const secondId = parseEntityId("financialTransaction", target.id);
     const txRows = await q
       .select({
         id: financialTransaction.id,
-        shortcode: financialTransaction.shortcode,
         amount: financialTransaction.amount,
       })
       .from(financialTransaction)
@@ -1633,7 +1627,7 @@ export async function answerNeedsYouCluster(
           await draftClusterRule(tx, action, row, statement, input.ruleLabel),
           actor,
         );
-        await recordStandingRuleHit(tx, rule.id, applied);
+        // The cluster answers were manual. The saved rule has not run yet.
         ruleShortcode = rule.shortcode;
       }
     }

@@ -36,6 +36,7 @@ import {
 } from "drizzle-orm";
 import { unionAll } from "drizzle-orm/pg-core";
 import { groupBy, sumBy } from "es-toolkit";
+import type { z } from "zod";
 
 import { effectiveExpenseProjectSql } from "~/domains/expense/server/repo/expense-inheritance";
 import {
@@ -140,13 +141,40 @@ export interface ProductMovementTimeline {
   meta: EntityTimelinePagination & { totalCount: number };
 }
 
-type CohortProduct = {
-  id: ProductShortcode;
-  name: string;
-  brandName: string | null;
-  category: RawProductCategorySummary | null;
-  coverImageUrl: string | null;
+type CohortProduct = z.output<typeof movementProduct>;
+
+/**
+ * Canonical rule for when an actual Expense itemizes a `purchaseProduct`
+ * provenance link: any line suppresses an unconfirmed link, while a confirmed
+ * acquisition link is suppressed only by an acquiring line (positive cost, or
+ * null/zero cost with positive raw quantity). Kept side by side for SQL paging
+ * and JS hydration so they stay aligned.
+ */
+const itemizesProvenanceLinkSql = () =>
+  sql`(NOT ${entityLink.acquisitionConfirmed} OR ${expense.cost} > 0 OR (coalesce(${expense.cost}, 0) = 0 AND ${expense.productQuantity} > 0))`;
+
+const isAcquiringMovementRow = (row: {
+  cost: number | null;
+  quantity: number | null;
+  quantityDirection: number | null;
+}): boolean =>
+  classifyProductMovement(row.cost, row.quantity, row.quantityDirection)
+    .kind === "acquired";
+
+const inMovementDateWindow = (
+  date: string | null,
+  from: string | undefined,
+  to: string | undefined,
+): boolean => {
+  if (from && (date === null || date < from)) return false;
+  if (to && (date === null || date > to)) return false;
+  return true;
 };
+
+const movementEventLink = (movement: ProductMovementLine) =>
+  movement.expenseId
+    ? { entity: "expense" as const, id: movement.expenseId }
+    : { entity: "product" as const, id: movement.productId };
 
 const emptyTimeline = (
   pagination: EntityTimelinePagination,
@@ -232,7 +260,7 @@ const movementDates = (db: Database) =>
                   eq(expense.productId, entityLink.toEntityId),
                   notDeleted(expense),
                   actualTimelineExpense(),
-                  sql`(NOT ${entityLink.acquisitionConfirmed} OR ${expense.cost} > 0 OR (coalesce(${expense.cost}, 0) = 0 AND ${expense.productQuantity} > 0))`,
+                  itemizesProvenanceLinkSql(),
                 ),
               ),
           ),
@@ -317,17 +345,7 @@ async function loadCohort(
   return {
     data: codes.flatMap((code) => {
       const item = byCode.get(code);
-      return item
-        ? [
-            {
-              id: item.id,
-              name: item.name,
-              brandName: item.brandName,
-              category: item.category,
-              coverImageUrl: item.coverImageUrl,
-            },
-          ]
-        : [];
+      return item ? [item] : [];
     }),
     matchingProducts: matching?.value ?? 0,
     totalCount: moverCount?.value ?? 0,
@@ -406,10 +424,7 @@ export async function getProductMovementTimeline(
     );
   const acquiringPairs = new Set(
     actualRows.flatMap((row) =>
-      row.purchaseId &&
-      row.productId &&
-      classifyProductMovement(row.cost, row.quantity, row.quantityDirection)
-        .kind === "acquired"
+      row.purchaseId && row.productId && isAcquiringMovementRow(row)
         ? [`${row.purchaseId}:${row.productId}`]
         : [],
     ),
@@ -454,8 +469,7 @@ export async function getProductMovementTimeline(
       row.expenseDate,
       row.purchaseDate,
     );
-    if (input.from && (date === null || date < input.from)) return [];
-    if (input.to && (date === null || date > input.to)) return [];
+    if (!inMovementDateWindow(date, input.from, input.to)) return [];
     const movement: ProductMovementLine = {
       expenseId: parseShortcodeFor("expense", row.expenseCode),
       productId,
@@ -494,14 +508,7 @@ export async function getProductMovementTimeline(
   const provenanceMovementRows = unitemizedRows.flatMap((row) => {
     const productId = codeById.get(row.productId);
     if (!productId) return [];
-    if ((input.from || input.to) && row.purchaseDate === null) return [];
-    if (
-      input.from &&
-      row.purchaseDate !== null &&
-      row.purchaseDate < input.from
-    )
-      return [];
-    if (input.to && row.purchaseDate !== null && row.purchaseDate > input.to)
+    if (!inMovementDateWindow(row.purchaseDate, input.from, input.to))
       return [];
     const movement: ProductMovementLine = {
       expenseId: null,
@@ -545,7 +552,10 @@ export async function getProductMovementTimeline(
       return right.date === null ? left.key.localeCompare(right.key) : 1;
     if (right.date === null) return -1;
     const direction = left.date.localeCompare(right.date);
-    return input.order === "asc" ? direction : -direction;
+    return (
+      (input.order === "asc" ? direction : -direction) ||
+      left.key.localeCompare(right.key)
+    );
   });
 
   const productCodesWithMovements = new Set(
@@ -687,9 +697,7 @@ export function toEntityTimeline(
       kind: movement.kind,
       label: movement.name,
       amount: movement.cost,
-      link: movement.expenseId
-        ? { entity: "expense", id: movement.expenseId }
-        : { entity: "product", id: movement.productId },
+      link: movementEventLink(movement),
       detail: [
         KIND_LABEL[movement.kind],
         unitsLabel(movement),
@@ -715,9 +723,7 @@ export function toEntityTimeline(
       const marker = {
         date: group.date,
         kind: movement.kind,
-        link: movement.expenseId
-          ? { entity: "expense", id: movement.expenseId }
-          : { entity: "product", id: movement.productId },
+        link: movementEventLink(movement),
       };
       const current = markersByProduct.get(movement.productId);
       if (current) current.push(marker);
@@ -792,7 +798,6 @@ export function toEntityTimeline(
   return out;
 }
 
-/** `resources.product.timeline`, bound through `ports.timeline`. */
 export const productTimeline: EntityTimelineImplementation<"product"> = async (
   context,
   input,

@@ -94,6 +94,7 @@ package final class PhotoMatchStore {
     /// reloads and the "N of M analysed" caption key off this instead, so a background sweep
     /// classifying thousands of photos does not force those to refetch/re-render per photo.
     package private(set) var classifiedRevision = 0
+    @ObservationIgnored private var classifiedPublishTask: Task<Void, Never>?
 
     @ObservationIgnored private var entries: [ImageCode: ImageHashEntry] = [:]
     @ObservationIgnored private var queries: [String: HashQuery] = [:]
@@ -135,8 +136,6 @@ package final class PhotoMatchStore {
     /// it finishes each photo (the badge tint; developer overlays' timing/label). Absent
     /// means "not looked at yet by either path".
     @ObservationIgnored private var analysisByID: [String: PhotoAssetSnapshot] = [:]
-    /// Record names by shortcode, from synced metadata. Optional: owners fall back to their kind.
-    @ObservationIgnored private var ownerDisplayNames: [String: String] = [:]
     @ObservationIgnored private var uncoalescedClassifiedCount = 0
     @ObservationIgnored private var lastClassifiedRevisionBump = Date.distantPast
 
@@ -160,10 +159,6 @@ package final class PhotoMatchStore {
         hasIndex && candidates[id] != nil
     }
 
-    package func ownerBadge(for id: String) -> String? {
-        PhotoGridBadge.text(for: strongDirectOwnerShortcodes(for: id))
-    }
-
     /// Direct owners backed by a strong local fingerprint match. Borrowed display
     /// images never enter the server summaries, and possible matches remain review-only.
     package func strongDirectOwnerShortcodes(for id: String) -> [String] {
@@ -178,16 +173,8 @@ package final class PhotoMatchStore {
             .flatMap { directOwnersByImageID[$0.id.rawValue] ?? [] }
     }
 
-    /// Installs record names (shortcode → name) for owner labels and suggestion hints, and
-    /// republishes the cells already on screen. Names never change match state.
-    package func setOwnerDisplayNames(_ names: [String: String]) {
-        guard names != ownerDisplayNames else { return }
-        ownerDisplayNames = names
-        publishCellStates(for: cellStateBoxes.keys)
-    }
-
     package func owner(for shortcode: String) -> PhotoMatchOwner {
-        PhotoMatchOwner(shortcode: shortcode, displayName: ownerDisplayNames[shortcode])
+        PhotoMatchOwner(shortcode: shortcode, displayName: nil)
     }
 
     /// The photo's strong and possible owners with human-readable labels.
@@ -232,7 +219,7 @@ package final class PhotoMatchStore {
             checked: checkedIDs.contains(localIdentifier),
             coverage: coverage,
             serverError: error,
-            matchError: matchErrorsByID[localIdentifier] ?? error)
+            matchError: matchErrorsByID[localIdentifier])
     }
 
     /// Starts local/cloud fingerprint preparation for one photo before a `HashQuery` exists.
@@ -287,12 +274,24 @@ package final class PhotoMatchStore {
         for (id, snapshot) in snapshots { analysisByID[id] = snapshot }
         publishCellStates(for: snapshots.keys)
         uncoalescedClassifiedCount += snapshots.count
-        let now = Date()
-        guard uncoalescedClassifiedCount >= 50 || now.timeIntervalSince(lastClassifiedRevisionBump) >= 1
-        else { return }
+        let remaining = 1 - Date().timeIntervalSince(lastClassifiedRevisionBump)
+        if uncoalescedClassifiedCount >= 50 || remaining <= 0 {
+            classifiedPublishTask?.cancel()
+            publishClassifiedRevision()
+        } else if classifiedPublishTask == nil {
+            classifiedPublishTask = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.publishClassifiedRevision()
+            }
+        }
+    }
+
+    private func publishClassifiedRevision() {
+        classifiedPublishTask = nil
         classifiedRevision += 1
         uncoalescedClassifiedCount = 0
-        lastClassifiedRevisionBump = now
+        lastClassifiedRevisionBump = Date()
     }
 
     /// A PhotoKit edit or removal invalidates in-flight and published match evidence.
@@ -326,14 +325,13 @@ package final class PhotoMatchStore {
     private func computeCellState(for id: String) -> PhotoGridCellState {
         let snapshot = analysisByID[id]
         let stored = storedCandidates(for: id)
-        let hasPositiveMatch = !stored.isEmpty
         let matchError = matchErrorsByID[id] ?? error
         let possibleOwners = possibleDirectOwnerShortcodes(for: id)
         return PhotoGridCellState.derive(
             storedCandidates: stored,
             strongDirectOwnerShortcodes: strongDirectOwnerShortcodes(for: id),
             possibleDirectOwnerShortcodes: possibleOwners,
-            hasKnownResult: hasKnownResult(for: id) && (matchError == nil || hasPositiveMatch),
+            hasKnownResult: hasKnownResult(for: id),
             isPending: !cancelledCheckIDs.contains(id)
                 && (checkingIDs.contains(id) || queries[id] != nil || isLoading),
             indexIsComplete: hasIndex && remainingCount == 0 && !isRepairing,
@@ -359,6 +357,8 @@ package final class PhotoMatchStore {
 
     /// Repair rows a refresh skipped because no read-write session was active.
     package var hasDeferredRepair: Bool { deferredRepair != nil }
+    /// Whether a background hash-repair task is currently scheduled.
+    package var hasActiveRepairTask: Bool { repairTask != nil }
 
     package func acquire(_ id: UUID, access: PhotoLibrarySessionAccess) {
         observers[id] = access
@@ -401,7 +401,8 @@ package final class PhotoMatchStore {
         checkedIDs = []; checkingIDs = []; cancelledCheckIDs = []; matchErrorsByID = [:]
         cellStateBoxes = [:]
         analysisByID = [:]
-        ownerDisplayNames = [:]
+        classifiedPublishTask?.cancel()
+        classifiedPublishTask = nil
         uncoalescedClassifiedCount = 0; lastClassifiedRevisionBump = .distantPast
         entriesRevision += 1
         hasIndex = false; isLoading = false; isRepairing = false; repairStartedAt = nil
@@ -450,7 +451,7 @@ package final class PhotoMatchStore {
                 // matched earlier this session) only needs the entries that changed since then —
                 // re-matching every registered photo against the whole index on each refresh
                 // (after every import, too) was a full library x index pass once results persist.
-                let delta = try PhotoMatchDelta(previous: previousDigests, current: items)
+                let delta = PhotoMatchDelta(previous: previousDigests, current: items)
                 let known = queries.filter { serverCandidates[$0.key] != nil }
                 if !delta.isEmpty, !known.isEmpty {
                     let stored = serverCandidates.filter { known[$0.key] != nil }
@@ -735,12 +736,7 @@ package final class PhotoMatchStore {
     nonisolated private static func merged(_ left: [DedupCandidate], _ right: [DedupCandidate])
         -> [DedupCandidate]
     {
-        Array(Set(left + right)).sorted {
-            if $0.confidence != $1.confidence { return $0.confidence == .strong }
-            if $0.distance != $1.distance { return $0.distance < $1.distance }
-            if $0.id != $1.id { return $0.id.rawValue < $1.id.rawValue }
-            return $0.basis == .content && $1.basis == .source
-        }
+        HashIndex.ranked(Set(left + right))
     }
 
     private func publishServerMatches(
@@ -779,7 +775,7 @@ package final class PhotoMatchStore {
         let lanes = max(1, min(ProcessInfo.processInfo.activeProcessorCount - 1, pairs.count / 16))
         let chunkSize = 2_048
         let task = Task.detached(priority: .utility) {
-            let index = try HashIndex(entries: entries)
+            let index = HashIndex(entries: entries)
             return try await withThrowingTaskGroup(of: [(String, [DedupCandidate])].self) { group in
                 let perLane = (pairs.count + lanes - 1) / lanes
                 for lane in 0..<lanes {

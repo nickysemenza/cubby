@@ -189,13 +189,12 @@ describe("resolveProductPricing", () => {
 });
 
 /**
- * The kit projection's arithmetic, stated as the aggregate it is specified to
- * produce. The recursive walk that BUILDS these aggregates is SQL and is pinned
- * in `kit-projection.integration.test.ts`; what is decidable from inputs alone
- * is what the blended numbers then mean as a price, which is this.
+ * Kit-share rounding boundary: real recursive kit shares and counts live in
+ * `list.integration.test.ts`; here we pin cent rounding of a fractional share
+ * with zero own expenses.
  */
 describe("resolveProductPricing over a projected kit share", () => {
-  it("prices a nine-part kit at its per-part share", () => {
+  it("prices a nine-part kit at its rounded per-part share", () => {
     // $199 × 1/9 projected onto one unit.
     expect(
       resolveProductPricing(null, {
@@ -206,52 +205,14 @@ describe("resolveProductPricing over a projected kit share", () => {
       }).derivedPrice,
     ).toBe(22.11);
   });
-
-  it("gives a doubled component twice the money and twice the units", () => {
-    // A $30 kit holding one of A and two of B: A takes $10 over one unit, B
-    // takes $20 over two. Weighting both sides is what keeps the per-unit price
-    // the same across a kit — the share is not a discount for buying two.
-    const single = resolveProductPricing(null, {
-      knownCost: 10,
-      knownExpenseCount: 0,
-      unknownExpenseCount: 0,
-      knownUnitCount: 1,
-    });
-    const doubled = resolveProductPricing(null, {
-      knownCost: 20,
-      knownExpenseCount: 0,
-      unknownExpenseCount: 0,
-      knownUnitCount: 2,
-    });
-    expect(doubled.knownUnitCount).toBe(2 * single.knownUnitCount);
-    expect(doubled.derivedPrice).toBe(single.derivedPrice);
-  });
-
-  it("blends own expenses with the projected share", () => {
-    // $40 projected over one unit plus a $20 standalone buy over one unit.
-    expect(
-      resolveProductPricing(null, {
-        knownCost: 60,
-        knownExpenseCount: 1,
-        unknownExpenseCount: 0,
-        knownUnitCount: 2,
-      }),
-    ).toMatchObject({
-      derivedPrice: 30,
-      effectivePrice: 30,
-      source: "derived",
-    });
-  });
 });
 
 describe("effectiveProductPriceSql", () => {
-  // Golden-SQL guard for the raw-SQL twin of `loadProductPricing` (used by
-  // Product root-list filtering/sorting/aggregation, where a real query can't
-  // easily be asserted against). Both twins must select on
-  // `lineKind = 'principal'` in lockstep with the drizzle query in
-  // `loadProductPricing` — a tax/shipping/fee row carrying a productId must
-  // never contribute to the derived price. This test would have caught the
-  // regression where neither twin filtered on lineKind at all.
+  // Golden-SQL guard for the direct SQL helper used by field-reset source
+  // reads (Product root-list sorting/filtering/aggregation reads stored
+  // `productReadPriceSql`). Both must select on `lineKind = 'principal'` in
+  // lockstep with `loadProductPricing` so tax/shipping/fee rows never
+  // contribute to derived price.
   it("filters the derived-price subquery to principal Expense lines", () => {
     expect(effectiveProductPriceSql()).toContain(
       `kpe."lineKind" = 'principal'`,

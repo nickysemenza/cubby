@@ -296,10 +296,8 @@ export const executeEntityGets: McpEntityGetsExecutor = async (
     ),
   ];
   if (uniqueValidIds.length === 0) {
-    return parsedItems.map((entry) =>
-      entry.ok
-        ? { ok: false as const, error: new Error("Unreachable") }
-        : { ok: false as const, error: entry.error },
+    return parsedItems.flatMap((entry) =>
+      entry.ok ? [] : [{ ok: false as const, error: entry.error }],
     );
   }
 
@@ -360,7 +358,6 @@ export const executeEntityGets: McpEntityGetsExecutor = async (
   if (missingCodes.length > 0 && isShortcodeEntity(binding.entity)) {
     const identityRows = await getDb(context.db)
       .select({
-        id: entityIdentity.id,
         kind: entityIdentity.kind,
         shortcode: entityIdentity.shortcode,
         deletedAt: entityIdentity.deletedAt,
@@ -510,31 +507,24 @@ export const executeEntityGets: McpEntityGetsExecutor = async (
           row,
         ),
       );
-      const breadcrumbsPromise = resolveDetailBreadcrumbsBatch(
-        context.db,
-        binding.entity,
-        records,
-      );
-      breadcrumbsPromise.catch(() => {
-        // SILENT: surfaced when `Promise.all` awaits `breadcrumbsPromise` below.
-      });
-      const mediaItems = await withUniversalEntityMedia(
-        context.db,
-        binding.entity,
-        records,
-        true,
-        mergedFieldReads,
-        sharedPreloadedMedia,
-      );
       const [enveloped, breadcrumbs] = await Promise.all([
-        publicFieldEnvelopeRows({
-          db: context.db,
-          entity: binding.entity,
-          schema: binding.schemas.detail,
-          rows: mediaItems,
-          contexts: mergedFieldReads,
-        }),
-        breadcrumbsPromise,
+        withUniversalEntityMedia(
+          context.db,
+          binding.entity,
+          records,
+          true,
+          mergedFieldReads,
+          sharedPreloadedMedia,
+        ).then((mediaItems) =>
+          publicFieldEnvelopeRows({
+            db: context.db,
+            entity: binding.entity,
+            schema: binding.schemas.detail,
+            rows: mediaItems,
+            contexts: mergedFieldReads,
+          }),
+        ),
+        resolveDetailBreadcrumbsBatch(context.db, binding.entity, records),
       ]);
       for (const [index, code] of foundCodes.entries()) {
         const row = enveloped[index];

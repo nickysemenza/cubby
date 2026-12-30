@@ -18,7 +18,7 @@ type RunQualityRecord = Awaited<
 >[number];
 
 // `related.expense` is `detailOnly: true`, so only live detail hydration invokes
-// `pairs`, immediately after `loadRunQualityRecords` primes this lazy hook.
+// `pairs`, immediately after `prepareRelated` primes this lazy hook.
 let acceptedOrderLinesForObservations: ((observations: SQL) => SQL) | undefined;
 
 const targetSettled = (target: RunQualityRecord["outcomes"][number]) =>
@@ -113,10 +113,7 @@ async function loadRunQualityRecords(
 ) {
   if (!ids.length) return [];
   const database = unwrapDb(db);
-  const [hooks, runs, receipts, photos] = await Promise.all([
-    acceptedOrderLinesForObservations
-      ? Promise.resolve(undefined)
-      : loadRunQualityCheckHooks(),
+  const [runs, receipts, photos] = await Promise.all([
     database
       .select({
         id: run.id,
@@ -166,10 +163,6 @@ async function loadRunQualityRecords(
       .from(photoRunImage)
       .where(sql`${photoRunImage.runId} = ANY(${uuidArrayParam(ids)})`),
   ]);
-  if (hooks) {
-    acceptedOrderLinesForObservations =
-      hooks.acceptedOrderLinesForObservationsSql;
-  }
   const genericByRun = groupBy(receipts, (row) => row.runId);
   const photoByRun = groupBy(photos, (row) => row.runId);
   return runs.map((row) => ({

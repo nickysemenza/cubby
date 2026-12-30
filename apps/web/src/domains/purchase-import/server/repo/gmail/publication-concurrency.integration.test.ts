@@ -40,19 +40,11 @@ import {
 } from "./attachment-storage";
 import { originalChecksum } from "./checksum";
 import { normalizeMessage } from "./normalize";
-import {
-  disposeUnrelatedOriginals,
-  disposeUnrelatedOriginalsPage,
-} from "./persistence";
+import { disposeUnrelatedOriginalsPage } from "./persistence";
 import * as providers from "./provider";
 import { exactMemberEmail } from "./real-time";
 import { correctEmailRelevance } from "./relevance-correction";
 import type { GmailMessage, GmailProvider } from "./types";
-
-function signal<T>() {
-  const { promise, resolve } = Promise.withResolvers<T>();
-  return { promise, resolve };
-}
 
 describe("Gmail final publication concurrency", () => {
   const ctx = withTestDb();
@@ -185,8 +177,8 @@ describe("Gmail final publication concurrency", () => {
     "preserves explicit admission that commits during %s triage without publishing saved work or preview",
     async (classification) => {
       const f = await fixture();
-      const entered = signal<void>();
-      const release = signal<void>();
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
       const preview = vi.fn(async () => undefined);
       const choose = vi.fn(async () => {
         throw new Error("Admitted evidence cannot request a candidate choice");
@@ -246,14 +238,7 @@ describe("Gmail final publication concurrency", () => {
   );
   it("preserves a newer same-checksum member resolution while unrelated triage is paused", async () => {
     const f = await fixture(true);
-    const checksum = await originalChecksum(
-      normalizeMessage(f.mailboxId, await f.provider.getMessage(f.messageId)),
-    );
-
-    await getDb(ctx.db)
-      .update(orderMail)
-      .set({ rawChecksum: checksum })
-      .where(eq(orderMail.id, f.source.id));
+    const checksum = f.source.rawChecksum;
     const [email] = await getDb(ctx.db)
       .select()
       .from(emailTable)
@@ -266,8 +251,8 @@ describe("Gmail final publication concurrency", () => {
     vi.spyOn(productionOrderMailAttachmentStorage, "delete").mockImplementation(
       f.storage.delete,
     );
-    const entered = signal<void>();
-    const release = signal<void>();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const preview = vi.fn(async () => undefined);
     const pending = ingestGmailMessages(ctx.db, f.provider, {
       ledgerPartyId: f.party.id,
@@ -337,7 +322,7 @@ describe("Gmail final publication concurrency", () => {
       .update(emailTable)
       .set({ classification: "unrelated", status: "completed" })
       .where(eq(emailTable.orderMailId, f.source.id));
-    const locked = signal<void>();
+    const locked = Promise.withResolvers<void>();
     const correction = withTransaction(ctx.db, async (tx) => {
       await tx
         .update(emailTable)
@@ -381,8 +366,8 @@ describe("Gmail final publication concurrency", () => {
 
   it("takes the member owner lock before Email so admission can lock its source while a correction waits", async () => {
     const f = await fixture();
-    const ownerReady = signal<void>();
-    const readerPid = signal<number>();
+    const ownerReady = Promise.withResolvers<void>();
+    const readerPid = Promise.withResolvers<number>();
     const before = await state();
     const owner = withTransaction(ctx.db, async (tx) => {
       await tx
@@ -435,14 +420,7 @@ describe("Gmail final publication concurrency", () => {
   });
   async function disposalFixture(keyless = false) {
     const f = await fixture(true);
-    const checksum = await originalChecksum(
-      normalizeMessage(f.mailboxId, await f.provider.getMessage(f.messageId)),
-    );
-
-    await getDb(ctx.db)
-      .update(orderMail)
-      .set({ rawChecksum: checksum })
-      .where(eq(orderMail.id, f.source.id));
+    const checksum = f.source.rawChecksum;
     const [attachment] = await getDb(ctx.db)
       .select()
       .from(orderMailAttachment)
@@ -522,8 +500,8 @@ describe("Gmail final publication concurrency", () => {
         executionPolicy: "classification_only",
       },
     });
-    const held = signal<void>();
-    const release = signal<void>();
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const connectionFailures = [
       Object.assign(new Error("Synthetic database connection failure"), {
         code: "08006",
@@ -596,10 +574,9 @@ describe("Gmail final publication concurrency", () => {
   describe("attachment disposal publication", () => {
     it("keeps corrected bytes readable when an older committed cleanup deletes its captured legacy key later", async () => {
       const f = await disposalFixture();
-      const entered = signal<string>();
-      const release = signal<void>();
+      const entered = Promise.withResolvers<string>();
+      const release = Promise.withResolvers<void>();
       const importRun = await syntheticMailImportRun(ctx.db, ctx.actor, {
-        ledgerPartyId: f.party.id,
         mailboxId: f.mailboxId,
       });
       const pending = ingestGmailMessages(ctx.db, f.provider, {
@@ -659,8 +636,8 @@ describe("Gmail final publication concurrency", () => {
     });
     it("keeps a newer committed correction readable when failed-upload rollback cleanup runs later on the same attachment row", async () => {
       const f = await disposalFixture(true);
-      const entered = signal<string>();
-      const release = signal<void>();
+      const entered = Promise.withResolvers<string>();
+      const release = Promise.withResolvers<void>();
       let firstUpload = true;
       vi.spyOn(productionOrderMailAttachmentStorage, "put").mockImplementation(
         async (key, bytes) => {
@@ -720,7 +697,6 @@ describe("Gmail final publication concurrency", () => {
         },
       };
       const importRun = await syntheticMailImportRun(ctx.db, ctx.actor, {
-        ledgerPartyId: f.party.id,
         mailboxId: f.mailboxId,
       });
       await expect(
@@ -752,7 +728,7 @@ describe("Gmail final publication concurrency", () => {
       expect(f.objects.has(f.retiredKey)).toBe(true);
       await correctEmailRelevance(ctx.db, f.input, ctx.actor);
       const before = await state();
-      await disposeUnrelatedOriginals(ctx.db, storage);
+      await disposeUnrelatedOriginalsPage(ctx.db, storage);
       expect(deleted).toEqual([f.retiredKey, f.retiredKey]);
       expect(f.objects.has(f.retiredKey)).toBe(false);
       expect((await f.read()).bytes).toEqual(new TextEncoder().encode("new"));
@@ -762,7 +738,7 @@ describe("Gmail final publication concurrency", () => {
       expect(after.attachments[0]?.pendingObjectKey).toBe(
         before.attachments[0]?.pendingObjectKey,
       );
-      await disposeUnrelatedOriginals(ctx.db, storage);
+      await disposeUnrelatedOriginalsPage(ctx.db, storage);
       expect(deleted).toEqual([f.retiredKey, f.retiredKey]);
     });
     it("daily cleanup isolates an oldest failed key while acknowledging later keys and clearing another unrelated original", async () => {
@@ -807,7 +783,7 @@ describe("Gmail final publication concurrency", () => {
         });
       const deleted: string[] = [];
       await expect(
-        disposeUnrelatedOriginals(ctx.db, {
+        disposeUnrelatedOriginalsPage(ctx.db, {
           ...f.storage,
           delete: async (key) => {
             deleted.push(key);

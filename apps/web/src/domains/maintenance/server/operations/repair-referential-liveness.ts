@@ -48,17 +48,22 @@ const policyEntriesFor = (
 ): readonly [string, OperationDisposition][] =>
   Object.entries(DECLARED_EDGE_DELETE_POLICIES[entity]);
 
+const isNonSelfCascade = (
+  disposition: OperationDisposition | undefined,
+  sourceTable: string,
+  targetTable: string | null,
+): boolean =>
+  (disposition?.effect === "soft-delete" ||
+    disposition?.effect === "hard-delete") &&
+  sourceTable !== targetTable;
+
 const hasUnsafeCascadeSideEffects = (entity: CascadeEntity): boolean => {
   const ownTable = entityManifest[entity].dbTable;
   for (const [edgeKey, disposition] of policyEntriesFor(entity)) {
-    if (
-      disposition.effect !== "soft-delete" &&
-      disposition.effect !== "hard-delete"
-    ) {
+    const sourceTable = edgeSourceTable(edgeKey);
+    if (!isNonSelfCascade(disposition, sourceTable, ownTable)) {
       continue;
     }
-    const sourceTable = edgeSourceTable(edgeKey);
-    if (sourceTable === ownTable) continue;
     // EntityAttachment requires post-commit Image/R2 reaping; shortcode entity
     // tables require SearchDocument tombstoning and entity-level delete audit.
     if (
@@ -95,26 +100,20 @@ const isRepairableEdge = (
   edgeKey: string,
 ): targetEntity is CascadeEntity => {
   if (!isDeclaredCascadeEntity(targetEntity)) return false;
-  const disposition = dispositionForEdge(targetEntity, edgeKey);
-  const targetTable = entityManifest[targetEntity].dbTable;
-  return (
-    (disposition?.effect === "soft-delete" ||
-      disposition?.effect === "hard-delete") &&
-    sourceTable !== targetTable
+  return isNonSelfCascade(
+    dispositionForEdge(targetEntity, edgeKey),
+    sourceTable,
+    entityManifest[targetEntity].dbTable,
   );
 };
 
 const nonCascadeEdgeKeysFor = (entity: CascadeEntity): string[] => {
   const ownTable = entityManifest[entity].dbTable;
   return policyEntriesFor(entity)
-    .filter(([edgeKey, disposition]) => {
-      const sourceTable = edgeSourceTable(edgeKey);
-      return !(
-        (disposition.effect === "soft-delete" ||
-          disposition.effect === "hard-delete") &&
-        sourceTable !== ownTable
-      );
-    })
+    .filter(
+      ([edgeKey, disposition]) =>
+        !isNonSelfCascade(disposition, edgeSourceTable(edgeKey), ownTable),
+    )
     .map(([edgeKey]) => edgeKey);
 };
 
@@ -201,6 +200,22 @@ async function removeChildrenForEntity<E extends CascadeEntity>(
   return safeIds.length;
 }
 
+const zeroRepairResult = (
+  scan: Awaited<ReturnType<typeof scanRepairable>>,
+  dryRun: boolean,
+): RepairReferentialLivenessOut =>
+  repairReferentialLivenessOutSchema.parse({
+    dryRun,
+    scanned: scan.scanned,
+    repairable: scan.repairable,
+    repairedParents: 0,
+    resolvedViolations: 0,
+    manualRequired: scan.counts.manualRequired,
+    remaining: scan.counts.total,
+    remainingRepairable: scan.counts.repairable,
+    byEntity: scan.byEntity,
+  });
+
 export async function repairReferentialLiveness(
   db: Database,
   actor: ActorContext,
@@ -210,34 +225,13 @@ export async function repairReferentialLiveness(
   const { dryRun } = repairReferentialLivenessInputSchema.parse(rawInput);
 
   if (dryRun) {
-    const scan = await scanRepairable(db);
-    return repairReferentialLivenessOutSchema.parse({
-      dryRun: true,
-      scanned: scan.scanned,
-      repairable: scan.repairable,
-      repairedParents: 0,
-      resolvedViolations: 0,
-      manualRequired: scan.counts.manualRequired,
-      remaining: scan.counts.total,
-      remainingRepairable: scan.counts.repairable,
-      byEntity: scan.byEntity,
-    });
+    return zeroRepairResult(await scanRepairable(db), true);
   }
 
   return withMoneyLock(db, async (txDb) => {
     const scan = await scanRepairable(txDb);
     if (scan.repairableByEntity.size === 0) {
-      return repairReferentialLivenessOutSchema.parse({
-        dryRun: false,
-        scanned: scan.scanned,
-        repairable: scan.repairable,
-        repairedParents: 0,
-        resolvedViolations: 0,
-        manualRequired: scan.counts.manualRequired,
-        remaining: scan.counts.total,
-        remainingRepairable: scan.counts.repairable,
-        byEntity: scan.byEntity,
-      });
+      return zeroRepairResult(scan, false);
     }
 
     let repairedParents = 0;

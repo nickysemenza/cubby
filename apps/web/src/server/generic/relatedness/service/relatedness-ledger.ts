@@ -3,6 +3,11 @@ import type { RelatednessOut } from "@cubby/schemas/relatedness";
 
 type Item = RelatednessOut["items"][number];
 
+export const compareRelatednessItems = (a: Item, b: Item): number =>
+  b.score - a.score ||
+  a.title.localeCompare(b.title) ||
+  a.shortcode.localeCompare(b.shortcode);
+
 /** Merge evidence once per record; display-only overlaps cannot inflate rank. */
 export function buildRelatednessLedger(
   entity: Entity,
@@ -21,10 +26,5 @@ export function buildRelatednessLedger(
         entity,
       });
   }
-  return [...ledger.values()].sort(
-    (a, b) =>
-      b.score - a.score ||
-      a.title.localeCompare(b.title) ||
-      a.shortcode.localeCompare(b.shortcode),
-  );
+  return [...ledger.values()].sort(compareRelatednessItems);
 }

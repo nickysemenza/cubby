@@ -37,13 +37,7 @@ export function InlineTextDiff({
       </span>
       <span aria-hidden="true">
         {segs.map((s, index) =>
-          s.type === "common" ? (
-            <span
-              key={index}
-            >
-              {s.text}
-            </span>
-          ) : s.type === "add" ? (
+          s.type === "common" ? s.text : s.type === "add" ? (
             <ins
               key={index}
               className="rounded-xs bg-positive/15 px-0.5 text-positive no-underline" /* tight: inline word-diff highlight */

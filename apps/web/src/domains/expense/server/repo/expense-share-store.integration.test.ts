@@ -1,12 +1,10 @@
 import type { ExpenseId, ProductCategoryId } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { productCategoryFeature } from "@cubby/schemas/product-category-fields";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
 
 import { expenseAnalytics } from "~/domains/expense/server/repo/analytics";
 import {
@@ -33,6 +31,7 @@ import {
   entityIdentity,
   expense,
   expenseAttribution,
+  expenseShare,
   project,
 } from "~/server/db/schema";
 import { requestTargetSweep } from "~/server/generic/derived/repo/write-capture";
@@ -41,27 +40,7 @@ import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 
 const DATE = "2026-06-15";
 
-const planNodeSchema: ParseableSchema<{
-  "Node Type": string;
-  "Relation Name"?: string;
-  "Actual Loops"?: number;
-  "Join Type"?: string;
-  "Subplan Name"?: string;
-  Plans?: Array<z.infer<typeof planNodeSchema>>;
-}> = z.object({
-  "Node Type": z.string(),
-  "Relation Name": z.string().optional(),
-  "Actual Loops": z.number().optional(),
-  "Join Type": z.string().optional(),
-  "Subplan Name": z.string().optional(),
-  get Plans() {
-    return z.array(planNodeSchema).optional();
-  },
-});
-
-const explainPlanSchema = z.array(
-  z.object({ "QUERY PLAN": z.array(z.object({ Plan: planNodeSchema })) }),
-);
+import { visitExplainRows } from "./expense-explain.fixtures";
 
 describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
   const ctx = withTestDb("mcp");
@@ -91,31 +70,19 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
     return result.rows;
   };
 
+  const shareKey = (row: Record<string, unknown>) =>
+    [
+      row.expenseId,
+      row.principalExpenseId,
+      row.projectId,
+      row.spendingCategoryId,
+      row.productCategoryId,
+      row.basis,
+    ]
+      .map((value) => (value == null ? "" : String(value)))
+      .join(":");
   const normalizeShareRows = (rows: Record<string, unknown>[]) =>
-    [...rows].sort((a, b) =>
-      [
-        a.expenseId,
-        a.principalExpenseId,
-        a.projectId,
-        a.spendingCategoryId,
-        a.productCategoryId,
-        a.basis,
-      ]
-        .map((v) => (v == null ? "" : String(v)))
-        .join(":")
-        .localeCompare(
-          [
-            b.expenseId,
-            b.principalExpenseId,
-            b.projectId,
-            b.spendingCategoryId,
-            b.productCategoryId,
-            b.basis,
-          ]
-            .map((v) => (v == null ? "" : String(v)))
-            .join(":"),
-        ),
-    );
+    rows.toSorted((a, b) => shareKey(a).localeCompare(shareKey(b)));
 
   const expectStoredMatchesLive = async (expenseIds: readonly ExpenseId[]) => {
     const q = unwrapDb(ctx.db);
@@ -235,6 +202,7 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
       `${standalone.id}:p:${standalone.id}`,
       `${tax.id}:a:${itemB.id}`,
     ]) {
+      expect(before.has(unchangedKey)).toBe(true);
       expect(after.get(unchangedKey)).toEqual(before.get(unchangedKey));
     }
 
@@ -243,6 +211,7 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
       `${itemA.id}:p:${itemA.id}`,
       `${tax.id}:a:${itemA.id}`,
     ]) {
+      expect(before.has(changedKey)).toBe(true);
       expect(after.get(changedKey)?.spendingCategoryId).toBe(catB.id);
       expect(after.get(changedKey)?.xmin).not.toBe(
         before.get(changedKey)?.xmin,
@@ -357,7 +326,16 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
       itemABefore,
     );
 
-    // 3. Broad dirty sweep marker must still serve accurate live fallback (never stale).
+    // Make a clean materialized row distinguishable from the live fallback.
+    await drainStoredDerived(db);
+    await q
+      .update(expenseShare)
+      .set({ attributedCents: 1n })
+      .where(eq(expenseShare.expenseId, tax.id));
+    expect(await readShareStamps([tax.id])).toEqual([
+      expect.objectContaining({ attributedCents: "1" }),
+    ]);
+
     await requestTargetSweep(db, "expense.shares");
     await expectStoredMatchesLive([itemA.id, tax.id]);
   });
@@ -643,7 +621,6 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
     // and exclude 100% of fullGuestLine ($0) => $60 net.
     expect(cleanNestedProj.summary.net).toBeCloseTo(60, 2);
     // Clean narrowed guest weights SQL must be defined (guest attributions exist).
-    expect(await prepareGuestBeneficiaryExclusionWeightsSql(db)).toBeDefined();
 
     // Force broad-dirty state on both stores so both storedOrLive and guest weights run full live fallback.
     await requestTargetSweep(db, "expense.shares");
@@ -662,30 +639,25 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
     expect(cleanNestedProj).toEqual(liveNestedProj);
     expect(cleanHousehold).toEqual(liveHousehold);
 
-    // 3. Verify EXPLAIN on hoisted expenseProjectCandidateIdsSql & expenseSharesStoredOrLiveSql:
-    //    - ProductCategory is scanned at most once (hoisted CTE, not per-row loop)
-    //    - all_dirty_ids uses Anti join instead of NOT IN SubPlan
+    // The candidate query hoists the category work. No individual
+    // ProductCategory plan node should loop once per candidate expense.
     await drainStoredDerived(db);
     await unwrapDb(db).execute(
       sql`ANALYZE "Expense", "ExpenseShare", "Product", "ProductCategory", "Project"`,
     );
-    const candidateExplain = explainPlanSchema.parse(
-      await unwrapDb(db).execute(
-        sql`EXPLAIN (ANALYZE, FORMAT JSON) ${expenseProjectCandidateIdsSql(hshdIdsSql)}`,
-        "objects",
-      ),
+    const candidateExplain = await unwrapDb(db).execute(
+      sql`EXPLAIN (ANALYZE, FORMAT JSON) ${expenseProjectCandidateIdsSql(hshdIdsSql)}`,
+      "objects",
     );
     let maxProductCatLoops = 0;
-    const visitLoops = (node: z.infer<typeof planNodeSchema>) => {
+    visitExplainRows(candidateExplain, (node) => {
       if (node["Relation Name"] === "ProductCategory") {
         maxProductCatLoops = Math.max(
           maxProductCatLoops,
           node["Actual Loops"] ?? 0,
         );
       }
-      node.Plans?.forEach(visitLoops);
-    };
-    visitLoops(candidateExplain[0]!["QUERY PLAN"][0]!.Plan);
+    });
     expect(maxProductCatLoops).toBeLessThanOrEqual(2);
   });
 
@@ -729,7 +701,6 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
     // Prepare guest weights SQL BEFORE the concurrent attribution move.
     const guestBeneficiaryWeightsSql =
       await prepareGuestBeneficiaryExclusionWeightsSql(db);
-    expect(guestBeneficiaryWeightsSql).toBeDefined();
 
     // Concurrent edit moves 100% guest attribution from expA to expB WITHOUT
     // refreshing ExpenseContribution (leaving both dirty in DerivedDirtyTarget).
@@ -789,7 +760,6 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
     // Prepare guest weights SQL while ZERO guest LedgerParties exist in the database.
     const guestBeneficiaryWeightsSql =
       await prepareGuestBeneficiaryExclusionWeightsSql(db);
-    expect(guestBeneficiaryWeightsSql).toBeDefined();
 
     // Verify EXPLAIN ANALYZE short-circuits with zero ExpenseContribution / ExpenseAttribution scans when 0 guest parties exist.
     const preWhere = eq(expense.id, householdLine.id);
@@ -811,21 +781,22 @@ describe("expense-share-store diff-upsert and hoisted CTE parity", () => {
       }),
       { guestBeneficiaryWeightsSql },
     );
-    const zeroGuestExplain = explainPlanSchema.parse(
-      await unwrapDb(db).execute(
-        sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${preBatchSql}`,
-        "objects",
-      ),
+    const zeroGuestExplain = await unwrapDb(db).execute(
+      sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${preBatchSql}`,
+      "objects",
     );
-    let contribLoops = 0;
-    const visitContrib = (node: z.infer<typeof planNodeSchema>) => {
+    let contributionLoops = 0;
+    let attributionLoops = 0;
+    visitExplainRows(zeroGuestExplain, (node) => {
       if (node["Relation Name"] === "ExpenseContribution") {
-        contribLoops += node["Actual Loops"] ?? 0;
+        contributionLoops += node["Actual Loops"] ?? 0;
       }
-      node.Plans?.forEach(visitContrib);
-    };
-    visitContrib(zeroGuestExplain[0]!["QUERY PLAN"][0]!.Plan);
-    expect(contribLoops).toBe(0);
+      if (node["Relation Name"] === "ExpenseAttribution") {
+        attributionLoops += node["Actual Loops"] ?? 0;
+      }
+    });
+    expect(contributionLoops).toBe(0);
+    expect(attributionLoops).toBe(0);
 
     // Now commit the VERY FIRST guest party + guest-only expense (without draining)
     // and execute using the ALREADY-PREPARED guestBeneficiaryWeightsSql.

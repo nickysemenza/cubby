@@ -13,7 +13,6 @@ import type {
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import { type ActorContext, buildActorContext } from "@cubby/schemas/context";
 
@@ -520,6 +519,7 @@ export async function convergenceProjection(
     settledPurchases: number;
     categorizedExpenses: number;
     spend: number | null;
+    transactions: number;
     settlement: number | null;
     inventory: number;
     ownedQuantity: number | null;
@@ -568,11 +568,9 @@ export async function productPhotos(db: Database, productShortcode: string) {
 export function wardrobePhotos(token: string) {
   return (["shirt", "label"] as const).map((kind, index) => {
     const bytes = readFileSync(
-      fileURLToPath(
-        new URL(
-          `../../tests/e2e/fixtures/synthetic-wardrobe-${kind}.png`,
-          import.meta.url,
-        ),
+      new URL(
+        `../../tests/e2e/fixtures/synthetic-wardrobe-${kind}.png`,
+        import.meta.url,
       ),
     );
     return {

@@ -212,22 +212,6 @@ describe("ensureEntityListSsr", () => {
     expect(ensure.mock.calls[0]?.[0].queryKey).toEqual(ungrouped.queryKey);
   });
 
-  it("does not start a route preload that is already abandoned", async () => {
-    const queryClient = await metadataQueryClient();
-    const ensure = vi.spyOn(queryClient, "ensureInfiniteQueryData");
-    const abortController = new AbortController();
-    abortController.abort();
-
-    await ensureEntityListSsr({
-      queryClient,
-      entity: "product",
-      search: {},
-      signal: abortController.signal,
-    });
-
-    expect(ensure).not.toHaveBeenCalled();
-  });
-
   it("short-circuits aborted loaders before loading metadata or decoding filters", async () => {
     const coldClient = new QueryClient();
     const ensureMetadataSpy = vi.spyOn(coldClient, "ensureQueryData");

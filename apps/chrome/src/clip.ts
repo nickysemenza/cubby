@@ -95,7 +95,6 @@ export type ClipRequest = {
   intent?: ClipIntent;
   /** Send the page's facts alone; the record already has its photo. */
   skipPhotos?: boolean;
-  /** Sent only when named; a popup action names none (Cubby reads `manual`). */
   trigger?: ClipTrigger;
   /** The member chose to retry this exact receipt's unconfirmed passive save. */
   retryUnconfirmedPassive?: boolean;
@@ -138,7 +137,6 @@ export type ClipResult =
   | {
       ok: true;
       response: ClipResponse;
-      inspection: PageInspection | null;
       bookkeepingWarning?: string;
       /** Asks Cubby to fetch the saved recipe's photo now. */
       cover?: Partial<ClipPayload>;
@@ -422,7 +420,7 @@ async function clipPayload(
     (note ? `Member note: ${note}\n` : "") + bundle.compactText
   ).slice(0, 60_000);
   const jsonLd = wasm.scrub_json_ld(
-    bundle.jsonLd.slice(0, 20),
+    bundle.jsonLd,
     bundle.pageUrl,
   ) as NonNullable<ClipPayload["jsonLd"]>;
   const recipeHtml = bundle.recipeHtml
@@ -441,7 +439,7 @@ async function clipPayload(
     title: clipTitle(bundle.title, pageUrl),
     ...orderPart?.fields,
     ...(compactText ? { compactText } : {}),
-    ...(bundle.tables.length ? { tables: bundle.tables.slice(0, 20) } : {}),
+    ...(bundle.tables.length ? { tables: bundle.tables } : {}),
     // Parsed with JSON.parse in the page, so every entry is plain JSON.
     ...(jsonLd.length ? { jsonLd } : {}),
     ...(bundle.labelEvidenceComplete && jsonLd.length && !order
@@ -587,7 +585,6 @@ export function passiveClipMarkerKey(grantId: string, fingerprint: string) {
 async function sendClip(
   connection: Connection,
   payload: ClipPayload,
-  inspection: PageInspection,
   {
     expectedGrantId,
     read,
@@ -709,7 +706,6 @@ async function sendClip(
   return {
     ok: true,
     response: body,
-    inspection,
     cover,
     ...(bookkeepingWarning && { bookkeepingWarning }),
   };
@@ -830,7 +826,7 @@ export async function clipBundle(
   if (request.connection && !(await clipConnection(request.connection)))
     return failure("refused", "The Cubby connection changed.");
   request.onStep?.("save");
-  return sendClip(connection, payload, inspection, request);
+  return sendClip(connection, payload, request);
 }
 
 /**

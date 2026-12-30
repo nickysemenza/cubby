@@ -169,12 +169,12 @@ export const recipeLinePatchFields = z
     message: "Give at least one field to change",
   });
 
-const recipeLinePatchInput = z.object({
+const recipeLineSelector = z.object({
   recipeId: recipeShortcode,
-  // Declared exception: a recipe line has no shortcode; this is the row id
-  // `recipe_insights` returns (using_ingredient usages[].lineId, costing
-  // per-line diagnostics id).
+  // Recipe lines use row IDs from nutrition_read.recipe_usages or costing diagnostics.
   lineId: z.uuid(),
+});
+const recipeLinePatchInput = recipeLineSelector.extend({
   patch: recipeLinePatchFields,
 });
 
@@ -212,11 +212,6 @@ const cookbookImportOnceOut = z.object({
   remaining: z.number().int().nonnegative(),
 });
 
-const recipeLineReparseInput = z.object({
-  recipeId: recipeShortcode,
-  // Declared exception: a recipe line has no shortcode (see `recipeLinePatchInput`).
-  lineId: z.uuid(),
-});
 const recipeLineReparseOut = z.object({
   recipeId: recipeShortcode,
   status: z.enum(["updated", "unchanged"]),
@@ -263,23 +258,20 @@ export const recipeExtractFromPdfInput = z.object({
   filename: z.string().max(255).optional().describe("Optional PDF filename"),
 });
 
-export const recipeGraphRead = recipeGraphListOut.element;
-export const recipeDuplicateRead = recipeWithSideEffectsOut;
-
 export const recipeContract = defineContract(
   "recipe",
   {
     getManyByIDs: query({
       note: "entity_read.get per id, or entity_read.list with an ids filter on recipes",
       input: recipeIdsInput,
-      output: z.array(recipeGraphRead),
+      output: recipeGraphListOut,
       cache: { tags: [["recipe"]] },
     }),
     duplicate: mutation({
       note: "entity_read.get the recipe, then entity.create the copy",
       command: { label: "Duplicate recipe", confirmation: null },
       input: recipeIdInput,
-      output: recipeDuplicateRead,
+      output: recipeWithSideEffectsOut,
       invalidates: ["recipeList"],
     }),
     saveAsVariant: mutation({
@@ -290,7 +282,7 @@ export const recipeContract = defineContract(
       note: "Editor save that keeps the original; agents use entity.create with forkedFromRecipeId",
       command: { label: "Save as variant", confirmation: null },
       input: recipeSaveAsVariantInput,
-      output: recipeDuplicateRead,
+      output: recipeWithSideEffectsOut,
       // The source recipe's own page lists its variants.
       invalidates: ["recipe"],
     }),
@@ -387,8 +379,6 @@ export const recipeContract = defineContract(
       output: importRecipeSchema,
       invalidates: [],
     }),
-    // Agent-facing (MCP `recipe_insights`, `recipe_import`).
-    /** Nutrient totals scaled to a serving count, with mapped-line coverage. */
     nutrition: query({
       exposure: "capability",
       description:
@@ -414,7 +404,6 @@ export const recipeContract = defineContract(
       input: z.undefined(),
       output: recipeTagsOut,
     }),
-    /** Parse a recipe URL into structured form without saving it. */
     scrapeUrl: query({
       exposure: "capability",
       description:
@@ -441,7 +430,6 @@ export const recipeContract = defineContract(
       output: recipeImportWriteOut,
       invalidates: ["recipe"],
     }),
-    /** Change one ingredient line without resending the recipe's sections. */
     patchLine: mutation({
       exposure: "capability",
       description:
@@ -479,14 +467,13 @@ export const recipeContract = defineContract(
       output: cookbookImportOnceOut,
       invalidates: ["recipe", "cookbook"],
     }),
-    /** Re-parse one stored line with the current parser and write what changed. */
     reparseLine: mutation({
       exposure: "capability",
       note: "Parser-upgrade repair; agents edit lines through nutrition.patch_line",
       description:
-        "Reparse one recipe ingredient line after a parser upgrade or source correction. This changes the saved line; use recipe.patch_line for ordinary member edits.",
+        "Reparse one recipe ingredient line after a parser upgrade or source correction. This changes the saved line; use nutrition.patch_line for ordinary member edits.",
       command: { label: "Reparse line", confirmation: null },
-      input: recipeLineReparseInput,
+      input: recipeLineSelector,
       output: recipeLineReparseOut,
       invalidates: ["recipe", "ingredient"],
     }),

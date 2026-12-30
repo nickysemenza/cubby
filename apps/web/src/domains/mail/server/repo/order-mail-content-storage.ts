@@ -6,8 +6,6 @@ import {
 
 import {
   attemptBlobKey,
-  createMemoryBlobStorage,
-  decodeGzipJson,
   encodeGzipJson,
   getJsonBlob,
   productionBlobStorage,
@@ -65,10 +63,6 @@ export const encodeOrderMailContent = (
   content: RetainedMailContent,
 ): Promise<Uint8Array> => encodeGzipJson(retainedMailContent, content);
 
-export const decodeOrderMailContent = (
-  bytes: Uint8Array,
-): Promise<RetainedMailContent> => decodeGzipJson(retainedMailContent, bytes);
-
 export const putOrderMailContent = (
   storage: OrderMailContentStorage,
   key: string,
@@ -80,8 +74,6 @@ export const getOrderMailContent = (
   key: string,
 ): Promise<RetainedMailContent> =>
   getJsonBlob(storage, key, retainedMailContent);
-
-export const createMemoryOrderMailContentStorage = createMemoryBlobStorage;
 
 export const productionOrderMailContentStorage: OrderMailContentStorage =
   productionBlobStorage;

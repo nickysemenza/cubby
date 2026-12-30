@@ -43,19 +43,18 @@ export function identityListConfig(
     flatRows: boolean;
   },
 ): IdentityListConfig {
-  const titleField = entityMetadata(queryClient, entity).summary.titleField;
-  const field = entityMetadata(queryClient, entity).fields.fields.find(
-    (candidate) => candidate.key === titleField,
-  );
+  const {
+    summary: { titleField },
+    fields: { fields, update },
+  } = entityMetadata(queryClient, entity);
+  const field = fields.find((candidate) => candidate.key === titleField);
   const canAutoEdit =
     options.generatedCrud &&
     options.flatRows &&
     field?.kind === "text" &&
     field.readKey === titleField &&
     !field.nullable &&
-    entityMetadata(queryClient, entity).fields.update.some(
-      (key) => key === titleField,
-    );
+    update.includes(titleField);
 
   return {
     titleField,

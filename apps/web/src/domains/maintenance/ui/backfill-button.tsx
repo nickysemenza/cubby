@@ -4,7 +4,6 @@ import { toast } from "sonner";
 
 import { useBulkStream } from "~/entity/hooks/use-bulk-stream";
 import {
-  ripple,
   rippleWithProblems,
   type InvalidationTagSet,
 } from "~/integrations/tanstack-query/cache-tags";
@@ -15,13 +14,8 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { PendingButton } from "./pending-button";
 
-/**
- * Result-driven toast: which sonner variant to fire and with what message. The
- * message stays a ReactNode (rather than a plain string) so a result can be
- * phrased with inline emphasis, not because it links anywhere — there is no
- * batch page left to link a durable action's progress to.
- */
-type BackfillToast = { tone: "success" | "info"; message: ReactNode };
+/** Result-driven toast: which sonner variant to fire and with what message. */
+type BackfillToast = { tone: "success" | "info"; message: string };
 
 export type BackfillButtonProps<TResult> = {
   disabled?: boolean;
@@ -34,7 +28,7 @@ export type BackfillButtonProps<TResult> = {
    * rather than taken from the descriptor: these buttons drive a held-open
    * stream, so there is no `useMutation` for the root cache to read `meta` off.
    */
-  invalidateTags?: InvalidationTagSet;
+  invalidateTags: InvalidationTagSet;
   toastResult: (data: TResult) => BackfillToast;
   idleLabel: string;
   pendingLabel: string;
@@ -69,18 +63,13 @@ function useBackfill<TResult>({
           toast[tone](message);
           void invalidateOperationTags(
             queryClient,
-            rippleWithProblems(invalidateTags ?? ripple.none),
+            rippleWithProblems(invalidateTags),
           );
         },
       }),
   };
 }
 
-/**
- * A maintenance backfill's run button, driven entirely by props. The backfill
- * runs server-side in ONE streamed mutation (see `useBulkStream`); this
- * renders a live `ProgressMeter` beneath the button while it runs.
- */
 export function BackfillButton<TResult>(
   props: BackfillButtonProps<TResult>,
 ): ReactNode {

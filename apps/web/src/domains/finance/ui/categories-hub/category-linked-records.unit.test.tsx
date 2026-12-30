@@ -48,11 +48,11 @@ function makeWorkspace(): CategoryWorkspaceData {
 function makeExpenseRow(options: {
   id: ReturnType<typeof testShortcode<"expense">>;
   name: string;
-  lineKind: "principal" | "tax" | "unclassified";
+  lineKind: "principal" | "tax";
   spendingCategoryId: ReturnType<
     typeof testShortcode<"spendingCategory">
   > | null;
-  assignmentKind: "value" | "inherit" | "none";
+  assignmentKind: "value" | "inherit";
   editable?: boolean;
   resetAvailable?: boolean;
 }) {
@@ -76,9 +76,7 @@ function makeExpenseRow(options: {
           value: spendingCategoryId,
           ownership: { kind: "record" },
         } as const)
-      : assignmentKind === "none"
-        ? ({ kind: "none" } as const)
-        : ({ kind: "inherit" } as const);
+      : ({ kind: "inherit" } as const);
   const controls = editable
     ? ({
         kind: "editable",
@@ -99,6 +97,7 @@ function makeExpenseRow(options: {
       name,
       date: "2026-09-01",
       cost: 12.34,
+      sourceClaims: [],
       fields: {
         lineKind: fieldValueFixture(expenseListFields.shape.lineKind, lineKind),
         spendingCategoryId: {

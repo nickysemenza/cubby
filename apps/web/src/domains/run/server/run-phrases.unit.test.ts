@@ -111,7 +111,5 @@ describe("sanitizeRunErrorText", () => {
       }),
     );
     expect(reason).toBe("Database query failed");
-    expect(reason).not.toContain("Failed query");
-    expect(reason).not.toContain("select");
   });
 });

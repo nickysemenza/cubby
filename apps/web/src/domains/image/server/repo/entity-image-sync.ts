@@ -8,7 +8,6 @@ import type { DrizzleTransaction } from "~/server/db";
 import {
   applyImageOrder,
   associateUploadedImages,
-  nextImageSortOrder,
   type ImageJoinBinding,
   type ImageJoinTable,
 } from "~/server/db/helpers/crud";
@@ -76,14 +75,7 @@ export async function syncEntityImages<
   }
   if (data.pendingImageIds?.length) {
     const pendingIds = await resolve(data.pendingImageIds);
-    const startSortOrder = await nextImageSortOrder(tx, binding, parentId);
-    await associateUploadedImages(
-      tx,
-      binding,
-      parentId,
-      pendingIds,
-      startSortOrder,
-    );
+    await associateUploadedImages(tx, binding, parentId, pendingIds);
     await scheduleAutomaticSubjectLiftIfEligible(tx, pendingIds);
   }
 

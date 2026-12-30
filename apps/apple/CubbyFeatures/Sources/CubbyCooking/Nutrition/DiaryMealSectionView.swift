@@ -112,7 +112,7 @@ struct DiarySelectionBar: View {
 
     var body: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
-            Text(count == 1 ? "1 selected" : "\(count) selected")
+            Text("\(count) selected")
                 .font(.subheadline.weight(.medium).monospacedDigit())
                 .foregroundStyle(CubbyTokens.foreground)
                 .lineLimit(1)
@@ -654,7 +654,7 @@ private struct DiaryFoodRowView: View {
 
     private var weightText: String? {
         guard let amount = food.amount, amount.unit != "g", let weight = food.weight else { return nil }
-        return Self.weightText(weight)
+        return MeasuredText.weight(MeasuredAmount(weight))
     }
 
     private var actionsMenu: some View {
@@ -716,9 +716,6 @@ private struct DiaryFoodRowView: View {
         return rollup
     }
 
-    private static func weightText(_ weight: MeasureEstimate) -> String {
-        MeasuredText.weight(MeasuredAmount(weight))
-    }
 }
 
 /// Calories as the figure and macros as quieter grams, one wrapping item each so a range moves to

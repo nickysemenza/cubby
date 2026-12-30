@@ -113,10 +113,10 @@ describe("RecordTraceStrip", () => {
     );
 
     // Shows first step (h1) + "+2 more" + latest two (h4, h5).
-    expect(await screen.findByText("Order email arrived")).toBeTruthy();
-    expect(screen.getByText("+2 more")).toBeTruthy();
-    expect(screen.getByText("Page read by Pi")).toBeTruthy();
-    expect(screen.getByText("Updated")).toBeTruthy();
+    await screen.findByText("Order email arrived");
+    screen.getByText("+2 more");
+    screen.getByText("Page read by Pi");
+    screen.getByText("Updated");
     expect(screen.queryByText("Mail import")).toBeNull();
 
     // Inferred row carries hollow marker status, dashed rail, and the word Inferred.
@@ -126,16 +126,14 @@ describe("RecordTraceStrip", () => {
     expect(inferredRow?.textContent).toContain("Inferred");
 
     // Actor + client name and linked record render cleanly.
-    expect(screen.getByText("Synthetic Alex · Cubby Web")).toBeTruthy();
-    expect(
-      screen.getByRole("link", { name: /Order #4012 confirmation/ }),
-    ).toBeTruthy();
+    screen.getByText("Synthetic Alex · Cubby Web");
+    screen.getByRole("link", { name: /Order #4012 confirmation/ });
 
     // Header offers both See values and View in graph.
     const seeValues = screen.getByRole("link", { name: "See values" });
     fireEvent.click(seeValues);
     expect(onSeeValues).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("link", { name: "View in graph" })).toBeTruthy();
+    screen.getByRole("link", { name: "View in graph" });
 
     // Clicking "+2 more" unfolds the hidden middle steps in place, including the hidden step without blanks.
     fireEvent.click(screen.getByRole("button", { name: "+2 more" }));

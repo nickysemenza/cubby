@@ -42,6 +42,9 @@ const anyOf = (column: SQL, ids: readonly string[]) =>
     ? sql`${column} = ANY(${textArrayParam(ids)}::uuid[])`
     : sql`false`;
 
+const UUID_REGEX =
+  "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+
 /**
  * Materialize all member reviews once per query instead of probing `"Decision"`
  * in a correlated lateral per observation/outcome row (~280k rows).
@@ -55,7 +58,7 @@ const memberReviewsCtes = sql`
       d.id,
       d.at AS "createdAt",
       CASE
-        WHEN d.value->>'subjectId' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        WHEN d.value->>'subjectId' ~* ${UUID_REGEX}
         THEN (d.value->>'subjectId')::uuid
       END AS "subjectId",
       d.value->>'operationId' AS "operationId",
@@ -108,6 +111,21 @@ function reviewFilterFor(
 
 const linkPurchaseIdSql = sql`coalesce(history_target."mergedIntoId", history_target.id, split_part(d.field, ':', 2)::uuid)`;
 
+const linkTargetOwnerJoins = (
+  viewerParties: ViewerPartyIds,
+  guard: SQL = sql``,
+) => sql`
+  LEFT JOIN "Entity" history_target
+    ON ${guard} history_target.id = CASE WHEN d.field LIKE 'link:%' THEN split_part(d.field, ':', 2)::uuid END
+  LEFT JOIN "Email" owner
+    ON ${guard} owner.id = CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END
+    AND ${notDeleted("owner")}
+    ${
+      viewerParties
+        ? sql`AND owner."ledgerPartyId" = ANY(${textArrayParam(viewerParties)}::uuid[])`
+        : sql``
+    }`;
+
 const linkBaseFrom = (
   scope: MailDecisionScope,
   viewerParties: ViewerPartyIds,
@@ -115,20 +133,8 @@ const linkBaseFrom = (
   scope
     ? sql`
         FROM "Decision" d
-        LEFT JOIN "Entity" history_target
-          ON history_target.id = CASE WHEN d.field LIKE 'link:%' THEN split_part(d.field, ':', 2)::uuid END
-        LEFT JOIN "Email" owner
-          ON owner.id = CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END
-          AND ${notDeleted("owner")}
-          ${
-            viewerParties
-              ? sql`AND owner."ledgerPartyId" = ANY(${textArrayParam(viewerParties)}::uuid[])`
-              : sql``
-          }`
+        ${linkTargetOwnerJoins(viewerParties)}`
     : sql`FROM "Decision" d`;
-
-const UUID_REGEX =
-  "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
 /**
  * Viewer mailbox authorization: when a viewer's member `LedgerParty` IDs are
@@ -230,6 +236,19 @@ const outcomeBaseWhere = (
       }`;
 };
 
+function relevanceBaseWhere(
+  scope: MailDecisionScope,
+  reviewStatus: ReviewStatusFilter,
+  viewerParties: ViewerPartyIds,
+) {
+  return sql`
+    WHERE o.application IN (${"applied"}, ${"unverified"})
+      AND NOT ((SELECT ids FROM resolved_map) ? o.id::text)
+      ${emailOwnedByViewerSql(sql`o."emailId"`, viewerParties)}
+      ${scope ? sql`AND ${anyOf(sql`o."emailId"`, scope.emailIds)}` : sql``}
+      ${reviewFilterFor(reviewStatus, sql`o.id::text`)}`;
+}
+
 function relevanceCountBranch(
   scope: MailDecisionScope,
   reviewStatus: ReviewStatusFilter,
@@ -238,11 +257,7 @@ function relevanceCountBranch(
   return sql`
     SELECT count(*)::int AS cnt
     FROM "EmailClassificationObservation" o
-    WHERE o.application IN (${"applied"}, ${"unverified"})
-      AND NOT ((SELECT ids FROM resolved_map) ? o.id::text)
-      ${emailOwnedByViewerSql(sql`o."emailId"`, viewerParties)}
-      ${scope ? sql`AND ${anyOf(sql`o."emailId"`, scope.emailIds)}` : sql``}
-      ${reviewFilterFor(reviewStatus, sql`o.id::text`)}`;
+    ${relevanceBaseWhere(scope, reviewStatus, viewerParties)}`;
 }
 
 function linkCountBranch(
@@ -288,11 +303,7 @@ function relevanceKeyBranch(
       ${"email_relevance"}::text AS kind,
       o."createdAt"
     FROM "EmailClassificationObservation" o
-    WHERE o.application IN (${"applied"}, ${"unverified"})
-      AND NOT ((SELECT ids FROM resolved_map) ? o.id::text)
-      ${emailOwnedByViewerSql(sql`o."emailId"`, viewerParties)}
-      ${scope ? sql`AND ${anyOf(sql`o."emailId"`, scope.emailIds)}` : sql``}
-      ${reviewFilterFor(reviewStatus, sql`o.id::text`)}
+    ${relevanceBaseWhere(scope, reviewStatus, viewerParties)}
     ORDER BY o."createdAt" DESC NULLS LAST, o.id DESC NULLS LAST
     LIMIT ${branchLimit}
   )`;
@@ -475,15 +486,7 @@ export async function listEmailDecisions(
             ON pk.kind = ${"email_relevance"} AND o.id = pk."rowId"
           LEFT JOIN "Decision" d
             ON pk.kind = ${"email_link"} AND d.id = pk."rowId"
-          LEFT JOIN "Entity" history_target
-            ON pk.kind = ${"email_link"} AND history_target.id = CASE WHEN d.field LIKE 'link:%' THEN split_part(d.field, ':', 2)::uuid END
-          LEFT JOIN "Email" owner
-            ON pk.kind = ${"email_link"} AND owner.id = CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END AND ${notDeleted("owner")}
-            ${
-              viewerParties
-                ? sql`AND owner."ledgerPartyId" = ANY(${textArrayParam(viewerParties)}::uuid[])`
-                : sql``
-            }
+          ${linkTargetOwnerJoins(viewerParties, sql`pk.kind = ${"email_link"} AND`)}
           LEFT JOIN "RunOperation" op
             ON pk.kind = ${"mail_import_outcome"} AND op.id = pk."rowId"
         ),

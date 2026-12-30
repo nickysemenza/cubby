@@ -51,10 +51,7 @@ public struct EntityDisplayMedia: Hashable, Sendable {
 
     /// The resolved cover image for hero and list surfaces. Never revives a gallery photo
     /// when `displayCover` explicitly disabled the cover or returned `image: null`.
-    public var heroImage: DisplayImageSummary? {
-        guard !isCoverDisabled else { return nil }
-        return cover
-    }
+    public var heroImage: DisplayImageSummary? { cover }
 
     public func isCover(_ item: DisplayImageSummary) -> Bool {
         guard let cover = heroImage else { return false }
@@ -120,7 +117,6 @@ extension DisplayImageSummary {
     public func resolvedURL(surface: DisplayMediaSurface, entityKind: EntityKey?) -> URL? {
         DisplayMediaRepresentation.url(
             original: originalURL,
-            transparent: transparentURL,
             preferred: preferredURL,
             surface: surface,
             entityKind: entityKind,

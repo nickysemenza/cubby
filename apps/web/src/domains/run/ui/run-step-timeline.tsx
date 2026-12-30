@@ -273,13 +273,7 @@ function InputBlock({ step }: { step: RunStepView }) {
 }
 
 /** Where the last page's time went, per phase, with its query count. */
-function PageWork({ page }: { page: RunStepView["page"] }) {
-  if (!page)
-    return (
-      <p className="text-xs text-muted-foreground" data-testid="page-work">
-        Page time breakdown: not measured
-      </p>
-    );
+function PageWork({ page }: { page: NonNullable<RunStepView["page"]> }) {
   return (
     <div className="grid gap-1" data-testid="page-work">
       <p className="flex flex-wrap items-baseline gap-x-3 text-xs">

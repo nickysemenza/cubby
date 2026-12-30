@@ -111,13 +111,14 @@ describe("mutation response demand", () => {
       kind: "value",
       value: "dinner",
     });
-    for (const key of [
+    const legacyMealKeys = [
       "mealType",
       "mealKind",
       "recipeNames",
       "fieldResolutions",
       "derived",
-    ])
+    ] as const;
+    for (const key of legacyMealKeys)
       expect(update.structuredContent).not.toHaveProperty(key);
     const remove = await callMcpTool(
       createMcpServer(),
@@ -137,13 +138,7 @@ describe("mutation response demand", () => {
       [second.mealRecipeId, 2],
     ]);
     expect(fieldValueOf(removed.fields.mealType)).toBe("dinner");
-    for (const key of [
-      "mealType",
-      "mealKind",
-      "recipeNames",
-      "fieldResolutions",
-      "derived",
-    ])
+    for (const key of legacyMealKeys)
       expect(remove.structuredContent).not.toHaveProperty(key);
   });
 
@@ -155,9 +150,10 @@ describe("mutation response demand", () => {
     const result = await ENTITY_KERNEL_OPERATIONS.product.create(context, {
       data: makeProductInput({ name: "Synthetic full operation demand" }),
     });
-    expect(entityBrowserMutationResultSchema.parse(result).action).toBe(
-      "create",
-    );
+    expect(entityBrowserMutationResultSchema.parse(result)).toMatchObject({
+      action: "create",
+      item: { name: "Synthetic full operation demand" },
+    });
     const name = "Synthetic absent read demand";
     await expect(
       ENTITY_KERNEL_OPERATIONS.product.createRead(

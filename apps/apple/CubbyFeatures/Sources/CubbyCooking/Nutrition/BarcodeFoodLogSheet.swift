@@ -22,6 +22,9 @@ struct BarcodeFoodLogSheet: View {
     @State private var selectedPersonID: String
     @State private var logForBoth = false
     @State private var manualCode = ""
+    #if os(iOS)
+        @State private var scannerError: String?
+    #endif
     @State private var isLookingUp = false
     @State private var lookupResult: NutritionDiaryModel.BarcodeMatchResult?
     @State private var selectedProductID: String?
@@ -118,7 +121,11 @@ struct BarcodeFoodLogSheet: View {
                 }
 
                 #if os(iOS)
-                    if DataScannerViewController.isSupported && DataScannerViewController.isAvailable
+                    if selectedProductID == nil, let scannerError {
+                        Section("Scan package barcode") {
+                            InlineLoadFailure(message: scannerError) { self.scannerError = nil }
+                        }
+                    } else if DataScannerViewController.isSupported && DataScannerViewController.isAvailable
                         && selectedProductID == nil
                     {
                         Section("Scan package barcode") {
@@ -126,6 +133,8 @@ struct BarcodeFoodLogSheet: View {
                                 guard !isLookingUp, !isSaving, code != lookupResult?.code else { return }
                                 manualCode = code
                                 Task { await lookup(code) }
+                            } onUnavailable: { message in
+                                scannerError = message
                             }
                             .frame(height: 220)
                             .clipShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet))
@@ -143,7 +152,7 @@ struct BarcodeFoodLogSheet: View {
                         CubbyButton("Look up", icon: .search, role: .secondary) {
                             Task { await lookup(manualCode) }
                         }
-                        .disabled(manualCode.trimmingCharacters(in: .whitespaces).isEmpty || isLookingUp)
+                        .disabled(currentCode.isEmpty || isLookingUp)
                     }
                     Text("Logs food straight to your diary without modifying household pantry inventory.")
                         .font(.caption)
@@ -315,6 +324,7 @@ struct BarcodeFoodLogSheet: View {
 #if os(iOS)
     private struct NutritionBarcodeCameraView: UIViewControllerRepresentable {
         let onBarcode: (String) -> Void
+        let onUnavailable: @MainActor (String) -> Void
 
         static let symbologies: [VNBarcodeSymbology] = [.ean13, .ean8, .upce, .code128, .itf14]
 
@@ -328,14 +338,18 @@ struct BarcodeFoodLogSheet: View {
                 isGuidanceEnabled: true,
                 isHighlightingEnabled: true)
             controller.delegate = context.coordinator
-            try? controller.startScanning()
             return controller
         }
 
         func updateUIViewController(_ controller: DataScannerViewController, context: Context) {
             context.coordinator.onBarcode = onBarcode
-            if !controller.isScanning {
-                try? controller.startScanning()
+            guard !controller.isScanning, !context.coordinator.failedToStart else { return }
+            do {
+                try controller.startScanning()
+            } catch {
+                context.coordinator.failedToStart = true
+                let message = "Scanner unavailable. \(error.userMessage)"
+                Task { @MainActor in onUnavailable(message) }
             }
         }
 
@@ -351,6 +365,7 @@ struct BarcodeFoodLogSheet: View {
 
         final class Coordinator: NSObject, DataScannerViewControllerDelegate {
             var onBarcode: (String) -> Void
+            var failedToStart = false
             private var lastReported: String?
 
             init(onBarcode: @escaping (String) -> Void) {

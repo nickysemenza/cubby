@@ -15,7 +15,6 @@ import { imageProcessingOrphan } from "~/server/db/schema";
 import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
 
 export interface UploadReservationStore {
-  readonly reason: string;
   /** Durable reservation surviving enclosing rollback before bytes reach R2. */
   reserve(
     db: Database,
@@ -79,7 +78,6 @@ export function createUploadReservationStore(config: {
   };
 
   return {
-    reason,
     async reserve(db, input) {
       let durable = db;
       let escapedTransaction = false;

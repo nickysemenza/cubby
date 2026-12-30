@@ -42,30 +42,28 @@ export interface EventBandCluster {
 export interface EventBandsLayout {
   clusters: EventBandCluster[];
   visibleEvents: PositionedEventBand[];
-  outOfRangeCount: number;
 }
 
-export interface EventBandLayoutOptions {
-  /**
-   * Minimum horizontal gap (in strip percentage points) between adjacent
-   * bands before they merge into one interactive cluster. Keeps dense
-   * timelines readable without losing individual records.
-   */
-  minGapPct?: number;
-}
+// Merge nearby bands so dense timelines keep individual records reachable.
+const MIN_GAP_PCT = 1.5;
 
-const DEFAULT_MIN_GAP_PCT = 1.5;
+export function normalizedEventSpan(event: PlotEventRecord): {
+  start: string;
+  end: string;
+} {
+  return event.start <= event.end
+    ? { start: event.start, end: event.end }
+    : { start: event.end, end: event.start };
+}
 
 function bucketSpanLabel(
   buckets: readonly PlotBucket[],
   startIndex: number,
   endIndex: number,
 ): string {
-  const first = buckets[startIndex];
-  const last = buckets[endIndex];
-  if (!first) return "";
-  if (!last || startIndex === endIndex) return first.label;
-  return `${first.label} – ${last.label}`;
+  const first = buckets[startIndex]!;
+  if (startIndex === endIndex) return first.label;
+  return `${first.label} – ${buckets[endIndex]!.label}`;
 }
 
 /**
@@ -76,27 +74,22 @@ function bucketSpanLabel(
 export function buildEventBandsLayout(
   events: readonly PlotEventRecord[],
   buckets: readonly PlotBucket[],
-  options: EventBandLayoutOptions = {},
 ): EventBandsLayout {
   if (buckets.length === 0 || events.length === 0) {
     return {
       clusters: [],
       visibleEvents: [],
-      outOfRangeCount: buckets.length === 0 ? events.length : 0,
     };
   }
 
-  const minGapPct = options.minGapPct ?? DEFAULT_MIN_GAP_PCT;
   const bucketCount = buckets.length;
   const firstBucketStart = buckets[0]!.start;
   const lastBucketEnd = buckets[bucketCount - 1]!.end;
 
   const visibleEvents: PositionedEventBand[] = [];
-  let outOfRangeCount = 0;
 
   for (const event of events) {
-    const start = event.start <= event.end ? event.start : event.end;
-    const end = event.start <= event.end ? event.end : event.start;
+    const { start, end } = normalizedEventSpan(event);
 
     let startIndex = -1;
     let endIndex = -1;
@@ -108,10 +101,7 @@ export function buildEventBandsLayout(
       }
     }
 
-    if (startIndex === -1 || endIndex === -1) {
-      outOfRangeCount += 1;
-      continue;
-    }
+    if (startIndex === -1) continue;
 
     const leftPct = (startIndex / bucketCount) * 100;
     const widthPct = ((endIndex - startIndex + 1) / bucketCount) * 100;
@@ -148,7 +138,7 @@ export function buildEventBandsLayout(
     const shouldMerge =
       current !== undefined &&
       (band.startIndex <= current.endIndex ||
-        band.leftPct - current.rightPct < minGapPct);
+        band.leftPct - current.rightPct < MIN_GAP_PCT);
 
     if (shouldMerge) {
       current.events.push(band);
@@ -165,13 +155,12 @@ export function buildEventBandsLayout(
       }
       if (band.start < current.start) current.start = band.start;
       if (band.end > current.end) current.end = band.end;
-      current.isCluster = current.events.length > 1;
+      current.isCluster = true;
       current.isMultiDay =
         current.isMultiDay || band.isMultiDay || current.start !== current.end;
-      current.id = `${current.startIndex}:${current.endIndex}:${current.events.map((e) => e.event.outingId).join(",")}`;
     } else {
       clusters.push({
-        id: `${band.startIndex}:${band.endIndex}:${band.event.outingId}`,
+        id: "",
         events: [band],
         startIndex: band.startIndex,
         endIndex: band.endIndex,
@@ -187,5 +176,9 @@ export function buildEventBandsLayout(
     }
   }
 
-  return { clusters, visibleEvents, outOfRangeCount };
+  for (const cluster of clusters) {
+    cluster.id = `${cluster.startIndex}:${cluster.endIndex}:${cluster.events.map((e) => e.event.outingId).join(",")}`;
+  }
+
+  return { clusters, visibleEvents };
 }

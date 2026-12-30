@@ -183,11 +183,12 @@ export async function refuseUnderLaterReceipt(
           undo.before?.locatorVerifiedAt === after.locatorVerifiedAt)),
   );
   // An itemization restores the whole purchase as it found it.
-  const items = number
-    ? (await readItemizations(tx, target.id)).find(
-        ({ undone, receipt }) => !undone && receipt.receiptRef !== own,
-      )
-    : undefined;
+  const items =
+    !page && number
+      ? (await readItemizations(tx, target.id)).find(
+          ({ undone, receipt }) => !undone && receipt.receiptRef !== own,
+        )
+      : undefined;
   const later =
     (page ?? items)?.receipt.receiptRef ??
     (number && (await proposalLinkOn(tx, number, after?.locatorVerifiedAt)));

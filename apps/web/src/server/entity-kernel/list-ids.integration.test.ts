@@ -48,7 +48,7 @@ describe("kernel list restricted to ids", () => {
         findOrCreateIngredient(ctx.db, name),
       ),
     );
-    const codes = wanted.map((row) => row.shortcode);
+    const codes = wanted.map((row) => row.shortcode).reverse();
     const small = await listIds(codes);
 
     for (let index = 0; index < 120; index += 1)
@@ -216,20 +216,26 @@ describe("kernel selection identities", () => {
     const context = entityKernelContextSchema.parse(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
-    const ids: string[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await executeEntitySelectionIds(context, {
-        entity: "ingredient",
-        filters: { ids: wanted.map((row) => row.shortcode) },
-        limit: 2,
-        cursor,
-      });
-      expect(page.totalCount).toBe(3);
-      expect(page.ids.length).toBeLessThanOrEqual(2);
-      ids.push(...page.ids);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
+    const first = await executeEntitySelectionIds(context, {
+      entity: "ingredient",
+      filters: { ids: wanted.map((row) => row.shortcode) },
+      limit: 2,
+    });
+    expect(first.totalCount).toBe(3);
+    expect(first.ids).toHaveLength(2);
+    expect(first.nextCursor).not.toBeNull();
+
+    const second = await executeEntitySelectionIds(context, {
+      entity: "ingredient",
+      filters: { ids: wanted.map((row) => row.shortcode) },
+      limit: 2,
+      cursor: first.nextCursor ?? undefined,
+    });
+    expect(second.totalCount).toBe(3);
+    expect(second.ids).toHaveLength(1);
+    expect(second.nextCursor).toBeNull();
+
+    const ids = [...first.ids, ...second.ids];
     expect(ids.sort()).toEqual(wanted.map((row) => row.shortcode).sort());
   });
   it("refuses a same-count replacement of the canonical matching population", async () => {

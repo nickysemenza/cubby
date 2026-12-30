@@ -361,12 +361,8 @@ const { definition, readSchemas } = defineEntityModel(
             label: "Needs a product",
             description:
               "Used by one of your own recipes, with nothing to cost it",
-            // `ingredient_product`'s own `expected` is "used by one of the
-            // household's own recipes" (checks/ingredient.ts) — the
-            // cookbook import supplies the overwhelming majority of ingredient
-            // usages on this database, and counting them turns ~24 actionable rows
-            // into ~1000. A cookbook recipe you can't cost is not a gap in your own
-            // data.
+            // `ingredient_product` checks ingredients used by household recipes
+            // and excludes ingredients used only by imported cookbook recipes.
             filters: [{ id: "dataGaps", value: ["ingredient_product"] }],
             layout: {
               columnVisibility: { ownRecipes: true },

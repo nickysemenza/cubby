@@ -19,15 +19,32 @@ export interface OutlineNode<T> {
 
 function TreeMatch({ text, query = "" }: { text: string; query?: string }) {
   const term = query.trim().toLocaleLowerCase();
-  const index = term ? text.toLocaleLowerCase().indexOf(term) : -1;
+  const folded = text.toLocaleLowerCase();
+  const index = term ? folded.indexOf(term) : -1;
   if (index < 0) return <>{text}</>;
+  let start = index;
+  let end = index + term.length;
+  if (folded.length !== text.length) {
+    let offset = 0;
+    let foldedOffset = 0;
+    for (const character of text) {
+      const next = foldedOffset + character.toLocaleLowerCase().length;
+      if (foldedOffset <= index && next > index) start = offset;
+      offset += character.length;
+      if (next >= index + term.length) {
+        end = offset;
+        break;
+      }
+      foldedOffset = next;
+    }
+  }
   return (
     <>
-      {text.slice(0, index)}
+      {text.slice(0, start)}
       <mark className="bg-accent text-accent-foreground">
-        {text.slice(index, index + term.length)}
+        {text.slice(start, end)}
       </mark>
-      {text.slice(index + term.length)}
+      {text.slice(end)}
     </>
   );
 }

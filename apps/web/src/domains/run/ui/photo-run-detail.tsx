@@ -81,6 +81,7 @@ function PhotoRunProgress({
   const total = uploading
     ? (review?.lifecycle?.plannedImageCount ?? photos.length)
     : photos.length;
+  const readyReviewTitle = `${countLabel(readyGroups, "item group")} ready for your review`;
   const lifecycleTitle = phase
     ? {
         waiting_for_upload: "Waiting for the remaining uploads",
@@ -88,7 +89,7 @@ function PhotoRunProgress({
         needs_attention: "Photo import needs attention",
         grouping: "Cubby is preparing item groups",
         ready_for_handoff: "Ready for Claude/Codex",
-        ready_for_review: `${readyGroups} item groups ready for your review`,
+        ready_for_review: readyReviewTitle,
         completed: "Review complete",
       }[phase]
     : undefined;
@@ -99,12 +100,12 @@ function PhotoRunProgress({
       : run.status === "completed"
         ? "Review complete"
         : readyGroups > 0
-          ? `${readyGroups} item ${readyGroups === 1 ? "group" : "groups"} ready for your review`
+          ? readyReviewTitle
           : run.status === "needs_review"
             ? "Agent stopped; group photos for review"
             : run.dispatch?.eventId
               ? "Agent is preparing item groups"
-              : describing || handoffReady
+              : describing
                 ? "Preparing photo descriptions"
                 : "Photos uploaded; ready to group");
   return (
@@ -134,8 +135,8 @@ function PhotoRunProgress({
                     : `${settled} of ${photos.length} photos settled`
           }
         />
-        <Disclosure trace summary="Processing details">
-          {imageWork.length ? (
+        {imageWork.length ? (
+          <Disclosure trace summary="Processing details">
             <div
               className="flex flex-wrap gap-x-5 gap-y-2 border-t border-border pt-3"
               aria-live="polite"
@@ -160,8 +161,8 @@ function PhotoRunProgress({
                 </div>
               ))}
             </div>
-          ) : null}
-        </Disclosure>
+          </Disclosure>
+        ) : null}
         {deviceFailed > 0 ? (
           <StatusText tone="destructive">
             {deviceFailed} {deviceFailed === 1 ? "photo" : "photos"} failed
@@ -344,8 +345,9 @@ function CurrentPhotoImportRunView({ run }: { run: RunDetail }) {
         {failed.length > 0 ? (
           <Stack gap="sm">
             <StatusText tone="destructive">
-              {failed.length} photos need a description retry. Successful photos
-              are retained.
+              {countLabel(failed.length, "photo")}{" "}
+              {failed.length === 1 ? "needs" : "need"} a description retry.
+              Successful photos are retained.
             </StatusText>
             <ul className="space-y-1 text-xs">
               {failed.map((id) => (
@@ -384,7 +386,7 @@ function CurrentPhotoImportRunView({ run }: { run: RunDetail }) {
             </Row>
             {retry.isError ? (
               <ActionFailureNotice
-                title="Couldn't continue without the failed photos"
+                title="Couldn't retry failed descriptions"
                 error={retry.error}
               />
             ) : null}
@@ -410,7 +412,7 @@ function CurrentPhotoImportRunView({ run }: { run: RunDetail }) {
         {run.status === "running" && run.dispatch?.eventId ? (
           <StatusText tone="muted">
             {run.latestProgress?.awaitingApproval ? (
-              "Review each proposed item below. Products and Inventory are created when you approve a group."
+              "Review each proposed item. Products and Inventory are created when you approve a group."
             ) : (
               <ShortcodeProse>
                 {run.latestProgress?.detail ??

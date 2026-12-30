@@ -231,15 +231,10 @@ const visitIntersection: NodeHandler = ({ schema, def, child }) =>
     right: child(def.right, "&right"),
   });
 
-const visitLazy: NodeHandler = ({ schema, def, io, path, child }) => {
+const visitLazy: NodeHandler = ({ def, path, child }) => {
   const getter = def.getter;
   if (!getter) throw new WireSchemaError("Lazy schema without getter", path);
-  // Register before recursing so a self-reference resolves to this node.
-  const wire = z.lazy(() => child(getter(), "()"));
-  const slot = memo.get(schema) ?? {};
-  slot[io] = wire;
-  memo.set(schema, slot);
-  return wire;
+  return z.lazy(() => child(getter(), "()"));
 };
 
 const visitPipe: NodeHandler = ({ def, io, path, child }) => {

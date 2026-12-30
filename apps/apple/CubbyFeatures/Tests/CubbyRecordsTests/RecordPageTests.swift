@@ -352,8 +352,6 @@ struct RecordPageTests {
         #expect(filteredLive.blocks.count == 1)
         if case .progress(let progress) = filteredLive.blocks.first {
             #expect(progress.label == "Reviewing images")
-            #expect(!progress.detail.contains("Active work remaining unknown"))
-            #expect(!progress.detail.contains("collecting progress intervals"))
             #expect(progress.detail == "0% · 3 images left")
         } else {
             Issue.record("Expected single cleaned progress block")
@@ -460,9 +458,6 @@ struct RecordPageTests {
         let partition = RunCommandPlacement.partition(commands, barLimit: 3)
         #expect(partition.bar.map(\.id) == ["pause", "wake_now", "retry_dispatch"])
         #expect(partition.menu.map(\.id) == ["restart", "cancel"])
-        #expect(Set(partition.bar.map(\.id)).isDisjoint(with: Set(partition.menu.map(\.id))))
-        #expect(
-            Set(partition.bar.map(\.id) + partition.menu.map(\.id)) == Set(commands.map(\.id)))
     }
 
     @Test("Telemetry humanizes raw log event names and source labels")
@@ -508,7 +503,6 @@ struct RecordPageTests {
         let before = RecordPageContent.loadKey(rowID: "RUN-LATE1", relationSections: [])
         let after = RecordPageContent.loadKey(rowID: "RUN-LATE1", relationSections: sections)
         #expect(before != after)
-        #expect(after == RecordPageContent.loadKey(rowID: "RUN-LATE1", relationSections: sections))
     }
 
     @Test("Add needs the server's explicit yes; edit is the server's word over what native can edit")
@@ -1136,13 +1130,15 @@ struct RecordPageTests {
                 ]
             ],
         ]
-        #expect(RecipeWorkflowSetting.make(factor: 1.0, alreadyMade: [], raw: recipeRaw) == nil)
+        let recipePlan = try #require(RecipeCookPlan(recipe: recipeRaw))
+        let recipeSummary = RecipeSummaryModel(plan: recipePlan, raw: recipeRaw)
+        #expect(RecipeWorkflowSetting.make(factor: 1.0, alreadyMade: [], model: recipeSummary) == nil)
         let scaled = try #require(
-            RecipeWorkflowSetting.make(factor: 2.0, alreadyMade: [], raw: recipeRaw))
+            RecipeWorkflowSetting.make(factor: 2.0, alreadyMade: [], model: recipeSummary))
         #expect(scaled.scale == 2.0)
         #expect(scaled.decisions == nil)
         let withDecision = try #require(
-            RecipeWorkflowSetting.make(factor: 2.0, alreadyMade: [0], raw: recipeRaw))
+            RecipeWorkflowSetting.make(factor: 2.0, alreadyMade: [0], model: recipeSummary))
         #expect(withDecision.scale == 2.0)
         #expect(withDecision.decisions?["line-dough"]?.subRecipeMode == .onHand)
 

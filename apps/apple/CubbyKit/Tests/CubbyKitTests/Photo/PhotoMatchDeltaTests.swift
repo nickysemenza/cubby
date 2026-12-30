@@ -9,14 +9,14 @@ import Testing
 struct PhotoMatchDeltaTests {
     private let query = HashQuery(perceptualHash: PerceptualHash64(value: 0), aspectRatio: 1.5)
 
-    private func entry(_ id: String, hash: UInt64?) -> ImageHashEntry {
+    private func entry(_ id: String, hash: UInt64) -> ImageHashEntry {
         ImageHashEntry(
-            id: ImageCode(id), perceptualHash: hash.map(PerceptualHash64.init(value:)), width: 1500,
+            id: ImageCode(id), perceptualHash: PerceptualHash64(value: hash), width: 1500,
             height: 1000)
     }
 
     private func fullMatch(_ entries: [ImageHashEntry]) throws -> [DedupCandidate] {
-        try HashIndex(entries: entries).candidates(for: query)
+        HashIndex(entries: entries).candidates(for: query)
     }
 
     /// Every case must end where a full re-match against the new index would, and re-applying the
@@ -39,7 +39,7 @@ struct PhotoMatchDeltaTests {
         let oldEntries = old.map { entry($0.0, hash: $0.1) }
         let newEntries = new.map { entry($0.0, hash: $0.1) }
         let stored = try fullMatch(oldEntries)
-        let delta = try PhotoMatchDelta(
+        let delta = PhotoMatchDelta(
             previous: Dictionary(uniqueKeysWithValues: oldEntries.map { ($0.id, $0.matchDigest) }),
             current: newEntries)
         let updated = delta.apply(to: stored, query: query)
@@ -49,7 +49,7 @@ struct PhotoMatchDeltaTests {
 
     @Test func anEmptySnapshotTreatsEveryEntryAsChanged() throws {
         let entries = [entry("IMG-A", hash: 0), entry("IMG-B", hash: 0xFFFF)]
-        let delta = try PhotoMatchDelta(previous: [:], current: entries)
+        let delta = PhotoMatchDelta(previous: [:], current: entries)
         #expect(delta.affectedIDs == [ImageCode("IMG-A"), ImageCode("IMG-B")])
         #expect(delta.apply(to: [], query: query) == (try fullMatch(entries)))
     }
@@ -71,6 +71,10 @@ struct PhotoMatchDeltaTests {
             ImageHashEntry(
                 id: base.id, perceptualHash: base.perceptualHash, sourceFingerprint: nil, width: 1500,
                 height: 1000),
+            ImageHashEntry(
+                id: base.id, perceptualHash: base.perceptualHash,
+                sourceFingerprint: SourceFingerprint(hash: PerceptualHash64(value: 8), aspectRatio: 1.5),
+                width: 1500, height: 1000),
             ImageHashEntry(
                 id: base.id, perceptualHash: base.perceptualHash,
                 sourceFingerprint: SourceFingerprint(hash: PerceptualHash64(value: 7), aspectRatio: 1.25),

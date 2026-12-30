@@ -85,6 +85,7 @@ struct InventoryShelfStateTests {
         #expect(positions[search]?.id == brandGarment)
         #expect(positions[search]?.depth == 40)
         positions.remove(search)
+        #expect(positions[search] == nil)
 
         search.maker = nil
         #expect(positions[search]?.id == garment)

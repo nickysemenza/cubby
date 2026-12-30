@@ -1,3 +1,7 @@
+import {
+  buildFiltersFromManifest,
+  filterGetterFromColumnFilters,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
@@ -9,10 +13,6 @@ import { getEntityCounts } from "~/domains/dashboard/server/repo/dashboard";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { refreshPurchaseReadSnapshots } from "~/domains/purchase/server/repo/purchase-read-snapshot";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromColumnFilters,
-} from "~/entity/filters";
 import { generatedEntityFilterCodecs } from "~/entity/generated/entity-filter-codecs.gen";
 import { parseEntityListInput } from "~/entity/model/list-contracts";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";

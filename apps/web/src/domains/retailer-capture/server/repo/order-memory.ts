@@ -53,6 +53,55 @@ export type KnownPurchase = {
  * them. Return at most two Purchases per normalized key, enough for callers
  * to distinguish an ambiguous order without hiding any other requested key.
  */
+const knownPurchaseColumns = {
+  id: purchase.id,
+  shortcode: purchase.shortcode,
+  orderId: purchase.orderId,
+  label: purchase.displayLabel,
+  date: purchase.date,
+  total: purchase.statedTotal,
+  vendorId: purchase.vendorId,
+};
+
+const toKnownPurchase = (
+  row: {
+    id: PurchaseId;
+    shortcode: string;
+    orderId: string | null;
+    label: string | null;
+    date: string | null;
+    total: bigint | null;
+    vendorId: VendorId;
+  },
+  state: PurchaseState,
+): KnownPurchase => ({
+  id: row.id,
+  shortcode: parseShortcodeFor("purchase", row.shortcode),
+  orderId: row.orderId,
+  label: row.label ?? null,
+  date: row.date ?? null,
+  total: row.total,
+  vendorId: row.vendorId,
+  state,
+});
+
+async function readSingleMemberPurchase(
+  db: Database,
+  member: CaptureMember,
+  predicate: ReturnType<typeof eq>,
+): Promise<KnownPurchase | null> {
+  const [row] = await repositoryQueries(db)
+    .select(knownPurchaseColumns)
+    .from(purchase)
+    .where(
+      and(predicate, isNull(purchase.deletedAt), memberOwnsPurchase(member)),
+    )
+    .limit(1);
+  if (!row) return null;
+  const state = (await readPurchaseStates(db, [row.id], member)).get(row.id)!;
+  return toKnownPurchase(row, state);
+}
+
 export async function findMemberPurchasesByOrder(
   db: Database,
   member: CaptureMember,
@@ -65,13 +114,7 @@ export async function findMemberPurchasesByOrder(
   const q = repositoryQueries(db);
   const ranked = q
     .select({
-      id: purchase.id,
-      shortcode: purchase.shortcode,
-      orderId: purchase.orderId,
-      label: purchase.displayLabel,
-      date: purchase.date,
-      total: purchase.statedTotal,
-      vendorId: purchase.vendorId,
+      ...knownPurchaseColumns,
       position: sql<number>`row_number() over (
         partition by ${normalizedOrderIdSql(purchase.orderId)} order by ${purchase.id}
       )`.as("position"),
@@ -101,78 +144,36 @@ export async function findMemberPurchasesByOrder(
     const key = normalizeOrderKey(row.orderId);
     out.set(key, [
       ...(out.get(key) ?? []),
-      {
-        id: row.id,
-        shortcode: parseShortcodeFor("purchase", row.shortcode),
-        orderId: row.orderId,
-        label: row.label ?? null,
-        date: row.date ?? null,
-        total: row.total,
-        vendorId: row.vendorId,
-        state: states.get(row.id)!,
-      },
+      toKnownPurchase(row, states.get(row.id)!),
     ]);
   }
   return out;
 }
 
 /** One member-owned live Purchase by id, with its state, or null. */
-export async function readMemberPurchase(
+export function readMemberPurchase(
   db: Database,
   member: CaptureMember,
   purchaseId: string,
 ): Promise<KnownPurchase | null> {
-  const [row] = await repositoryQueries(db)
-    .select({
-      id: purchase.id,
-      shortcode: purchase.shortcode,
-      orderId: purchase.orderId,
-      label: purchase.displayLabel,
-      date: purchase.date,
-      total: purchase.statedTotal,
-      vendorId: purchase.vendorId,
-    })
-    .from(purchase)
-    .where(
-      and(
-        eq(purchase.id, parseEntityId("purchase", purchaseId)),
-        isNull(purchase.deletedAt),
-        memberOwnsPurchase(member),
-      ),
-    )
-    .limit(1);
-  if (!row) return null;
-  const state = (await readPurchaseStates(db, [row.id], member)).get(row.id)!;
-  return {
-    id: row.id,
-    shortcode: parseShortcodeFor("purchase", row.shortcode),
-    orderId: row.orderId,
-    label: row.label ?? null,
-    date: row.date ?? null,
-    total: row.total,
-    vendorId: row.vendorId,
-    state,
-  };
+  return readSingleMemberPurchase(
+    db,
+    member,
+    eq(purchase.id, parseEntityId("purchase", purchaseId)),
+  );
 }
 
 /** The member-owned live Purchase with this shortcode, or null. */
-export async function readMemberPurchaseByShortcode(
+export function readMemberPurchaseByShortcode(
   db: Database,
   member: CaptureMember,
   shortcode: string,
 ): Promise<KnownPurchase | null> {
-  const [row] = await repositoryQueries(db)
-    .select({ id: purchase.id })
-    .from(purchase)
-    .where(
-      and(
-        eq(purchase.shortcode, shortcode),
-        isNull(purchase.deletedAt),
-        memberOwnsPurchase(member),
-      ),
-    )
-    .limit(1);
-  return row ? readMemberPurchase(db, member, row.id) : null;
+  return readSingleMemberPurchase(
+    db,
+    member,
+    eq(purchase.shortcode, shortcode),
+  );
 }
 
 /**
@@ -463,7 +464,6 @@ export async function upsertOrderLocatorForRepair(
         ],
       })
       .returning({
-        id: browserOrderLocator.id,
         verifiedAt: browserOrderLocator.verifiedAt,
       });
     if (inserted) {

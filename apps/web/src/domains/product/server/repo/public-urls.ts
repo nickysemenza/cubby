@@ -27,12 +27,6 @@ const isHttpUrl = (value: string | null | undefined): value is string => {
   }
 };
 
-/**
- * Collect deduplicated public HTTP(S) product listing URLs recorded for a
- * Product: first its live EntityExternalId canonical URLs (including Amazon
- * ASIN URLs), then order-line `productUrl` evidence from accepted imports and
- * bound source observations.
- */
 export async function loadProductIdentifiers(
   db: Database,
   productId: ProductId,
@@ -59,6 +53,12 @@ export async function loadProductIdentifiers(
     );
 }
 
+/**
+ * Collect deduplicated public HTTP(S) product listing URLs recorded for a
+ * Product: first its live EntityExternalId canonical URLs (including Amazon
+ * ASIN URLs), then order-line `productUrl` evidence from accepted imports and
+ * bound source observations.
+ */
 export async function resolveProductPublicUrls(
   db: Database,
   productId: ProductId,
@@ -204,16 +204,7 @@ export async function fetchProductPageMarkdownForProduct<
     }
   }
   return {
-    ...(lastUnavailable ?? {
-      outcome: "unavailable" as const,
-      reason: "network_error" as const,
-      url: urls.at(-1) ?? null,
-      finalUrl: null,
-      status: null,
-      detail: "Failed to fetch public product page markdown.",
-      nextAction: "use_signed_in_chrome" as const,
-      browserFallbackAttempted: false,
-    }),
+    ...lastUnavailable!,
     attemptedUrls: urls,
   };
 }

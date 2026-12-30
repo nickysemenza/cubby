@@ -1,3 +1,5 @@
+import { UPC_OFFER_TITLE_LIMIT } from "~/server/ai/policy/prompts/semantic-decisions";
+
 import type { UPCitemdbOffer } from "./types";
 
 type OfferComparability = "comparable" | "incomparable" | "unknown";
@@ -24,9 +26,9 @@ export async function extractBestPrice(
       offer.price > 0,
   );
   if (
-    itemTitle.length > 400 ||
+    itemTitle.length > UPC_OFFER_TITLE_LIMIT ||
     validOffers.length > MAX_COMPARABLE_OFFERS ||
-    validOffers.some((offer) => offer.title.length > 400)
+    validOffers.some((offer) => offer.title.length > UPC_OFFER_TITLE_LIMIT)
   ) {
     return null;
   }

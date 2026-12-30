@@ -22,9 +22,9 @@ const stringValue = (value: unknown): string | string[] | null => {
  * editor values. `undefined` means no scope was declared; `null` means the
  * declared scope is incomplete and the picker must remain empty.
  */
-export function referenceScopeFor<TRecord extends object>(
+export function referenceScopeFor(
   reference: ReferenceWithScope | null | undefined,
-  values: TRecord,
+  values: object,
 ): EntitySearchScope | null | undefined {
   const mappings = reference?.scope ?? [];
   const fixed = reference?.filters ?? [];

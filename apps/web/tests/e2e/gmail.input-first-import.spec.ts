@@ -98,12 +98,12 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
   await gotoAuthenticatedPage(page, "/settings/purchases");
   await showDetailSection(page, "purchase-email");
   const disconnect = page.getByRole("button", {
-    name: "Disconnect Google & Gmail",
+    name: "Disconnect Google",
     exact: true,
   });
   await expect(
     page.getByRole("button", {
-      name: /^(?:Connect|Disconnect) Google & Gmail$/u,
+      name: /^(?:Connect Google & Gmail|Disconnect Google)$/u,
     }),
   ).toBeEnabled();
   if (await disconnect.isVisible()) await disconnect.click();

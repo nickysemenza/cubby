@@ -113,8 +113,8 @@ const pickFirst = () =>
 
 // Failure modes: the decision model offers an ingredient for a Product whose recorded
 // category's feature refuses one (accepting it would silently refile a tool
-// under Food); the gate ignores a feature inherited from an ancestor; the
-// gate blocks an unclassified Product, which the ingredient link classifies.
+// under Food); the gate ignores a feature inherited from an ancestor; or the
+// gate allows an unclassified Product to link an ingredient when default policy refuses it.
 describe("decision targets follow classification field policies", () => {
   const ctx = withTestDb();
 
@@ -204,7 +204,7 @@ describe("decision targets follow classification field policies", () => {
       kind: "skipped",
       reason: "no_candidates",
     });
-    expect(result.suggestions.ingredientId ?? null).toBeNull();
+    expect(result.suggestions.ingredientId).toBeNull();
     expect(decisionPort).not.toHaveBeenCalled();
   });
 
@@ -1499,13 +1499,8 @@ describe("reviewed linked finance category suggestions", () => {
 
   it("revokes reviews for scalar, roster meaning, quantity and inherited-versus-explicit category drift", async () => {
     const f = await fixture();
-    const apply = async (
-      entity: "expense",
-      entityId: string,
-      change: () => Promise<void>,
-    ) => {
-      const proposed = (await f.suggest(entity, entityId)).suggestions
-        .spendingCategoryId;
+    const apply = async (change: () => Promise<void>) => {
+      const proposed = (await f.suggest()).suggestions.spendingCategoryId;
       if (!proposed?.financeReview)
         throw new Error("Missing reviewed proposal");
       await change();
@@ -1519,7 +1514,7 @@ describe("reviewed linked finance category suggestions", () => {
         ),
       ).rejects.toThrow(/changed.*review again/i);
     };
-    await apply("expense", f.line.shortcode, async () => {
+    await apply(async () => {
       await updatePurchaseEventWhere(
         ctx.db,
         "expense",
@@ -1527,13 +1522,13 @@ describe("reviewed linked finance category suggestions", () => {
         eq(expense.id, f.line.id),
       );
     });
-    await apply("expense", f.line.shortcode, async () => {
+    await apply(async () => {
       await getDb(ctx.db)
         .update(spendingCategory)
         .set({ name: "Fixture changed category meaning" })
         .where(eq(spendingCategory.id, f.category.id));
     });
-    await apply("expense", f.line.shortcode, async () => {
+    await apply(async () => {
       await getDb(ctx.db)
         .update(spendingCategory)
         .set({ groupOnly: true })
@@ -1547,7 +1542,7 @@ describe("reviewed linked finance category suggestions", () => {
       .update(spendingCategory)
       .set({ groupOnly: false })
       .where(eq(spendingCategory.id, f.explicit.id));
-    await apply("expense", f.line.shortcode, async () => {
+    await apply(async () => {
       await updatePurchaseEventWhere(
         ctx.db,
         "expense",
@@ -1561,7 +1556,7 @@ describe("reviewed linked finance category suggestions", () => {
       { spendingCategoryId: f.explicit.id },
       eq(purchaseTable.id, f.purchase.id),
     );
-    await apply("expense", f.line.shortcode, async () => {
+    await apply(async () => {
       await updatePurchaseEventWhere(
         ctx.db,
         "expense",

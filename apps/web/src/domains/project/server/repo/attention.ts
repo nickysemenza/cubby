@@ -1,18 +1,13 @@
 /**
- * Server-side "Needs Attention" detector for the Overview page — ports the
- * client-side computation from `domains/project/ui/needs-attention.tsx` (overdue
- * tasks, stalled projects, missing budgets) and adds four more rule types:
- * past-due planned expenses, unclassified expenses, blocked work with no
- * unblocked next task, and date-window drift (a manual override that now
- * hides real derived work). See `projectAttentionTypeSchema` in
+ * Server-side "Needs Attention" detector. See `projectAttentionTypeSchema` in
  * packages/schemas/src/project.ts for the full rule enum.
  *
  * The Problems page computes this globally. The dashboard passes its matched
  * project ids so project-owned results match the visible portfolio while
- * unassigned task/expense results remain visible like the dashboard Data
- * view. Keep the identity tree for ancestor estimates and parent labels; a
- * scoped read loads only its selected rollup publications. Each publication
- * already includes the complete subtree, including unmatched children.
+ * unassigned task/expense results remain visible. Keep the identity tree for
+ * ancestor estimates and parent labels; a scoped read loads only its selected
+ * rollup publications. Each publication already includes the complete subtree,
+ * including unmatched children.
  *
  * Expensive Project inputs come from published rollups. Missing roots are
  * reported separately from findings; requested rules retain live Task and
@@ -110,8 +105,8 @@ const attentionKey = (
  * keeps the Problems page, the projects dashboard and the MCP tools reading the
  * same words. Rule sites supply identity plus the measurements they tested.
  */
-const attentionItem = <T extends ProjectAttentionType>(
-  row: ProjectAttentionDescribable & { type: T } & {
+const attentionItem = (
+  row: ProjectAttentionDescribable & {
     severity: ProjectAttentionItem["severity"];
     entityKind: ProjectAttentionItem["entityKind"];
     entityId: string;
@@ -158,10 +153,6 @@ export async function computeAttentionItems(
       : scopedProjectIds.length > 0
         ? or(inArray(column, scopedProjectIds), isNull(column))
         : isNull(column);
-  const inProjectScope = (projectId: ProjectId | null) =>
-    scopedProjectIds === undefined ||
-    projectId === null ||
-    scopedProjectIds.includes(projectId);
   const projectInScope = (projectId: ProjectId) =>
     scopedProjectIds === undefined || scopedProjectIds.includes(projectId);
 
@@ -184,7 +175,6 @@ export async function computeAttentionItems(
     wants("overdue_task")
       ? getDb(db)
           .select({
-            id: task.id,
             shortcode: task.shortcode,
             name: task.name,
             projectId: effectiveFieldSql<ProjectId | null>("task", "projectId"),
@@ -208,11 +198,10 @@ export async function computeAttentionItems(
     wants("past_due_planned_expense")
       ? overdueExpenseRead
           .select({
-            id: expense.id,
             shortcode: expense.shortcode,
             name: expense.name,
             projectId: effectiveExpenseProjectSql(),
-            date: expense.date,
+            date: sql<string>`${expense.date}`,
             // What the line was planned to cost — the card leads with the money,
             // which is the whole reason an un-logged plan matters.
             cost: overdueExpenseRead.cost,
@@ -229,7 +218,6 @@ export async function computeAttentionItems(
     wants("unclassified_expense")
       ? getDb(db)
           .select({
-            id: expense.id,
             shortcode: expense.shortcode,
             name: expense.name,
             projectId: effectiveExpenseProjectSql(),
@@ -265,29 +253,27 @@ export async function computeAttentionItems(
   // 1. overdue_task — one item per open top-level task past its effective
   // due date (`dueEndDate ?? dueDate`), matching needs-attention.tsx's
   // per-task granularity (not aggregated per project).
-  if (wants("overdue_task")) {
-    for (const row of overdueTaskRows) {
-      const effectiveDue = effectiveTaskDueDate({
-        due: { start: row.dueDate, end: row.dueEndDate },
-      });
-      if (!effectiveDue || effectiveDue >= today) continue;
-      items.push(
-        attentionItem({
-          type: "overdue_task",
-          severity: "critical",
-          name: row.name,
-          entityKind: "task",
-          entityId: row.shortcode,
-          date: effectiveDue,
-          amount: null,
-          parentProject: parentProject(row.projectId),
-          facts: {
-            due: effectiveDue,
-            daysOverdue: plainDateDaysBetween(effectiveDue, today),
-          },
-        }),
-      );
-    }
+  for (const row of overdueTaskRows) {
+    const effectiveDue = effectiveTaskDueDate({
+      due: { start: row.dueDate, end: row.dueEndDate },
+    });
+    if (!effectiveDue || effectiveDue >= today) continue;
+    items.push(
+      attentionItem({
+        type: "overdue_task",
+        severity: "critical",
+        name: row.name,
+        entityKind: "task",
+        entityId: row.shortcode,
+        date: effectiveDue,
+        amount: null,
+        parentProject: parentProject(row.projectId),
+        facts: {
+          due: effectiveDue,
+          daysOverdue: plainDateDaysBetween(effectiveDue, today),
+        },
+      }),
+    );
   }
 
   // Activity uses the same own live Task end dates and Expense dates as the
@@ -296,14 +282,13 @@ export async function computeAttentionItems(
   // Undated tasks contribute no date; refunds and future dated work do.
   if (wants("stalled_project")) {
     for (const row of inProgressProjectRows) {
-      if (!ownContentDates.has(row.id)) continue;
-      const candidates = [
-        householdLocalDate(row.updatedAt),
-        ownContentDates.get(row.id)?.contentEnd,
-      ].filter((date): date is string => date != null);
-      const lastActivityDate = candidates.reduce((latest, date) =>
-        date > latest ? date : latest,
-      );
+      const contentDates = ownContentDates.get(row.id);
+      if (!contentDates) continue;
+      const updatedDay = householdLocalDate(row.updatedAt);
+      const lastActivityDate =
+        contentDates.contentEnd && contentDates.contentEnd > updatedDay
+          ? contentDates.contentEnd
+          : updatedDay;
       if (lastActivityDate >= activityCutoff) continue;
       items.push(
         attentionItem({
@@ -355,7 +340,7 @@ export async function computeAttentionItems(
   // 3b. spend_below_estimate — a `done` project with its own estimate, no
   // estimated ancestor (an ancestor's estimate already covers this subtree),
   // and subtree actual spend under the threshold.
-  const appendSpendBelowEstimate = () => {
+  if (wants("spend_below_estimate")) {
     for (const row of allProjectRows) {
       if (!projectInScope(row.id) || row.status !== "done") continue;
       if (row.costEstimate === null) continue;
@@ -385,34 +370,28 @@ export async function computeAttentionItems(
         }),
       );
     }
-  };
-  if (wants("spend_below_estimate")) appendSpendBelowEstimate();
+  }
 
   // 4. past_due_planned_expense
-  if (wants("past_due_planned_expense")) {
-    for (const row of pastDueExpenseRows) {
-      if (row.date === null) {
-        throw new Error("Past-due expense query returned a null date");
-      }
-      const plannedFor = row.date;
-      items.push(
-        attentionItem({
-          type: "past_due_planned_expense",
-          severity: "warning",
-          name: row.name,
-          entityKind: "expense",
-          entityId: row.shortcode,
-          date: plannedFor,
-          amount: row.cost,
-          parentProject: parentProject(row.projectId),
-          facts: {
-            plannedFor,
-            daysPastDue: plainDateDaysBetween(plannedFor, today),
-            cost: row.cost,
-          },
-        }),
-      );
-    }
+  for (const row of pastDueExpenseRows) {
+    const plannedFor = row.date;
+    items.push(
+      attentionItem({
+        type: "past_due_planned_expense",
+        severity: "warning",
+        name: row.name,
+        entityKind: "expense",
+        entityId: row.shortcode,
+        date: plannedFor,
+        amount: row.cost,
+        parentProject: parentProject(row.projectId),
+        facts: {
+          plannedFor,
+          daysPastDue: plainDateDaysBetween(plannedFor, today),
+          cost: row.cost,
+        },
+      }),
+    );
   }
 
   // 5. unclassified_expense — trade left at the catch-all "other" AND no
@@ -440,7 +419,7 @@ export async function computeAttentionItems(
     const projectsWithNext = new Set<ProjectId>();
     const blockedTaskCounts = new Map<ProjectId, number>();
     for (const row of actionable) {
-      if (!row.projectId || !inProjectScope(row.projectId)) continue;
+      if (!row.projectId || !projectInScope(row.projectId)) continue;
       if (row.state === "next") projectsWithNext.add(row.projectId);
       if (row.state === "blocked")
         blockedTaskCounts.set(

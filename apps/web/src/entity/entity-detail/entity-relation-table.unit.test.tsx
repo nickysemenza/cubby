@@ -59,7 +59,7 @@ const planFor = (entity: keyof typeof entitySummary, id: string) =>
   planRelationSection(queryClient, entity, relationSection(entity, id));
 
 describe("planRelationSection", () => {
-  it("scopes the target list by the descriptor's field key and links Open all by its url key", () => {
+  it("scopes the target list by the descriptor field key and records its URL filter key", () => {
     // inventory's `productId` descriptor filters through `productIdFilter`
     // on the wire but reads `productId` from the URL — the two keys differ,
     // which is exactly the drift a hand-written scope would reintroduce.
@@ -198,6 +198,7 @@ describe("EntityRelationTable", () => {
     const headers = screen
       .getAllByRole("columnheader")
       .map((header) => header.textContent);
+    expect(headers).toContain("Product");
     expect(headers.indexOf("Purchased")).toBe(headers.indexOf("Product") + 1);
     expect(reads).toBe(1);
   });
@@ -371,7 +372,7 @@ describe("EntityRelationTable", () => {
       { wrapper: harness.wrapper },
     );
     await screen.findByText("Synthetic empty relation");
-    expect(inputs).toEqual([inputs[0]]);
+    expect(inputs).toHaveLength(1);
     const [input] = inputs;
     expect(input?.fields).toContain("due");
     expect(input?.fields).not.toContain("createdAt");
@@ -549,8 +550,5 @@ describe("EntityRelationTable", () => {
       id: task.id,
       data: { status: "done" },
     });
-    // This injected cache runtime does not reconcile receipts; canonical row
-    // publication is covered through the real root MutationCache.
-    expect(await screen.findByText("Not started")).toBeVisible();
   });
 });

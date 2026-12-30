@@ -4,6 +4,7 @@ import {
   type FC,
   type KeyboardEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useId,
   useRef,
@@ -25,6 +26,8 @@ export interface ChipsInputProps {
   id?: string;
   value: string[] | null;
   onChange: (values: string[]) => void;
+  onBlur?: () => void;
+  inputRef?: (input: HTMLInputElement | null) => void;
   className?: string;
   placeholder?: string;
   commitOnBlur?: boolean;
@@ -35,9 +38,6 @@ export interface ChipsInputProps {
   /** Focus the text input on mount. Opt-in — used by the inline cell editor so
    * it opens ready to type; the recipe form leaves it off. */
   focusOnMount?: boolean;
-  /** Seed the text input with an initial value (type-to-edit: the character
-   * that opened the editor starts a NEW chip; existing chips are kept). */
-  initialInputValue?: string;
   /** Enter with an EMPTY input (Enter otherwise adds a chip). Opt-in — the
    * inline cell editor commits on it (type tag → Enter chips it → Enter
    * again saves); the recipe form leaves Enter-on-empty a no-op. */
@@ -49,8 +49,6 @@ export interface ChipsInputProps {
   /** Custom chip visuals (icon/color/etc). Default: plain text. The remove
    * ("x") button is always rendered by the base component. */
   renderChip?: (value: string) => ReactNode;
-  /** Per-chip className override (e.g. a themed border color class). */
-  chipClassName?: (value: string) => string | undefined;
   /** Per-chip inline style (e.g. recipe tag prefix border/tint colors, which
    * are computed at runtime — not expressible as a static className). */
   chipStyle?: (value: string) => CSSProperties | undefined;
@@ -76,16 +74,11 @@ export interface ChipsInputProps {
     suggestion: string,
     helpers: {
       setInputValue: (v: string) => void;
-      addTag: (v: string) => void;
     },
   ) => boolean | undefined;
 }
 
 const defaultNormalize = (raw: string) => raw.trim();
-
-function isDomNode(value: EventTarget | null): value is Node {
-  return value instanceof Node;
-}
 
 /**
  * Theme-agnostic chips (tag-pills) input: type + Enter/comma/button to add, x
@@ -100,6 +93,8 @@ export const ChipsInput: FC<ChipsInputProps> = ({
   id,
   value,
   onChange,
+  onBlur,
+  inputRef: forwardedInputRef,
   className,
   placeholder = "Add value...",
   commitOnBlur,
@@ -108,11 +103,9 @@ export const ChipsInput: FC<ChipsInputProps> = ({
   "aria-invalid": ariaInvalid,
   "aria-describedby": ariaDescribedBy,
   focusOnMount,
-  initialInputValue,
   onEmptyEnter,
   normalize = defaultNormalize,
   renderChip,
-  chipClassName,
   chipStyle,
   chipWarning,
   getSuggestions,
@@ -120,10 +113,17 @@ export const ChipsInput: FC<ChipsInputProps> = ({
   onSuggestionClick,
 }) => {
   const tags = value ?? [];
-  const [inputValue, setInputValue] = useState(initialInputValue ?? "");
+  const [inputValue, setInputValue] = useState("");
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
+  const setInputRef = useCallback(
+    (input: HTMLInputElement | null) => {
+      inputRef.current = input;
+      forwardedInputRef?.(input);
+    },
+    [forwardedInputRef],
+  );
   const containerRef = useRef<HTMLElement>(null);
   const listboxId = useId();
   const optionId = (index: number) => `${listboxId}-option-${index}`;
@@ -138,7 +138,7 @@ export const ChipsInput: FC<ChipsInputProps> = ({
     const handleClickOutside = (event: MouseEvent) => {
       if (
         containerRef.current &&
-        (!isDomNode(event.target) ||
+        (!(event.target instanceof Node) ||
           !containerRef.current.contains(event.target))
       ) {
         setShowSuggestions(false);
@@ -190,7 +190,6 @@ export const ChipsInput: FC<ChipsInputProps> = ({
         setActiveIndex(-1);
         inputRef.current?.focus();
       },
-      addTag,
     });
     if (!handled) addTag(suggestion);
   };
@@ -271,6 +270,7 @@ export const ChipsInput: FC<ChipsInputProps> = ({
           setInputValue("");
         }
         closeSuggestions();
+        onBlur?.();
       }}
     >
       {tags.length > 0 && (
@@ -289,7 +289,6 @@ export const ChipsInput: FC<ChipsInputProps> = ({
                   "gap-1 pe-0.5 font-sans font-normal tracking-normal normal-case",
                   "max-w-full has-[[data-entity-pill]]:h-auto has-[[data-entity-pill]]:border-transparent has-[[data-entity-pill]]:bg-transparent has-[[data-entity-pill]]:p-0",
                   warning && "border-warning/60",
-                  chipClassName?.(tag),
                 )}
                 style={chipStyle?.(tag)}
               >
@@ -328,7 +327,7 @@ export const ChipsInput: FC<ChipsInputProps> = ({
         <Row gap="sm">
           <Input
             id={id}
-            ref={inputRef}
+            ref={setInputRef}
             value={inputValue}
             disabled={disabled}
             onChange={(e) => handleInputChange(e.target.value)}
@@ -443,6 +442,8 @@ export function AliasesField<TFieldValues extends FieldValues>({
               aria-describedby={describedBy}
               value={Array.isArray(field.value) ? field.value : []}
               onChange={field.onChange}
+              onBlur={field.onBlur}
+              inputRef={field.ref}
               placeholder={placeholder}
             />
           )}

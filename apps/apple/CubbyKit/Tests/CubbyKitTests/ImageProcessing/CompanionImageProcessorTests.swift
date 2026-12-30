@@ -20,7 +20,7 @@ struct CompanionImageProcessorTests {
                 data: nil, width: 2048, height: 2048, bitsPerComponent: 8, bytesPerRow: 0,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         let image = try #require(context.makeImage())
-        var attempts: [(Int, Int?)] = []
+        var attempts: [(Int, Int)] = []
         let result = try await FoundationModelsImageDescriber.describeWithRecovery(image, contextSize: 8192) {
             input, maximum in
             attempts.append((input.width, maximum))
@@ -35,7 +35,9 @@ struct CompanionImageProcessorTests {
         #expect(attempts.count == 2)
         #expect(attempts[0].0 == 1024 && attempts[0].1 == 512)
         #expect(attempts[1].0 == 512 && attempts[1].1 == 256)
+        #expect(result.description == "Synthetic geometric shapes")
         #expect(result.cutoutEligibility == .ineligible)
+        #expect(result.claims.isEmpty)
 
         // Only an incomplete response at the configured cap justifies a larger request.
         for (complete, outputTokens, expectedAttempts) in [
@@ -54,7 +56,7 @@ struct CompanionImageProcessorTests {
                                     rawContent: "Synthetic incomplete output",
                                     debugDescription: "Synthetic truncation"),
                                 metadata: "synthetic snapshot", responseComplete: complete,
-                                outputTokens: attempts.count == 1 ? outputTokens : (maximum ?? 0) + 2,
+                                outputTokens: attempts.count == 1 ? outputTokens : maximum + 2,
                                 maximumResponseTokens: maximum)
                         }
                         return CompanionImageDescription(
@@ -93,9 +95,14 @@ struct CompanionImageProcessorTests {
             _ = try await FoundationModelsImageDescriber.describeWithRecovery(image, contextSize: 8192) {
                 input, maximum in
                 attempts.append((input.width, maximum))
-                throw GeneratedContent.ParsingError(
-                    rawContent: rawContent,
-                    debugDescription: "Synthetic missing required cutoutEligibility property")
+                throw FoundationModelsImageDescriber.StructuredOutputFailure(
+                    original: .init(
+                        rawContent: rawContent,
+                        debugDescription: "Synthetic missing required cutoutEligibility property"),
+                    metadata: "responseStructureAvailable=true, responseComplete=true",
+                    responseComplete: true,
+                    outputTokens: 64,
+                    maximumResponseTokens: maximum)
             }
             Issue.record("An incomplete structured response must fail")
         } catch CompanionImageDescriptionFailure.model(let reason, let retryable) {
@@ -263,9 +270,6 @@ struct CompanionImageProcessorTests {
         #expect(artifact.diagnostics.height == artifact.height)
         let imageSource = try #require(CGImageSourceCreateWithData(captured.data as CFData, nil))
         let uploadedImage = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
-        #expect(
-            uploadedImage.alphaInfo != .none && uploadedImage.alphaInfo != .noneSkipFirst
-                && uploadedImage.alphaInfo != .noneSkipLast)
         #expect(Self.containsTransparentPixel(uploadedImage))
         #expect(try Data(contentsOf: fixtureURL) == sourceBytes)
     }
@@ -597,11 +601,16 @@ struct CompanionResultOutboxTests {
         let first = CompanionResultOutbox<PendingResult>(fileURL: url)
 
         try await first.record(PendingResult(value: "finished"), for: "job:attempt")
+        try await first.record(PendingResult(value: "kept"), for: "other:attempt")
 
         let restored = CompanionResultOutbox<PendingResult>(fileURL: url)
         #expect(try await restored.result(for: "job:attempt") == PendingResult(value: "finished"))
         try await restored.acknowledge("job:attempt")
-        #expect(try await restored.pending().isEmpty)
+
+        let reloaded = CompanionResultOutbox<PendingResult>(fileURL: url)
+        #expect(try await reloaded.result(for: "job:attempt") == nil)
+        #expect(try await reloaded.result(for: "other:attempt") == PendingResult(value: "kept"))
+        #expect(try await reloaded.pending().map(\.key) == ["other:attempt"])
     }
 
     @Test("Retries loading after a replay file decode failure")

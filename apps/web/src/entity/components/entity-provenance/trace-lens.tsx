@@ -355,19 +355,6 @@ export function TraceLens({
       : null;
   const hasSelection = selection !== null;
 
-  if (hops.length === 0) {
-    return (
-      <div
-        data-lens-body="trace"
-        className="@container/trace grid min-w-0 gap-2"
-      >
-        <p className="rounded-well border border-border bg-sheet px-3 py-4 text-xs text-muted-foreground">
-          No trace steps recorded for this record.
-        </p>
-      </div>
-    );
-  }
-
   const stepRows: SourceStackRow[] = hops.map((hop, index) => {
     const stepNumber = index + 1;
     const tone = toneByHop.get(hop.key) ?? PRECEDENCE_LAYERS.evidence;
@@ -462,11 +449,17 @@ export function TraceLens({
           >
             How it got here
           </h3>
-          <SourceStack
-            label="How it got here"
-            markerSize="badge"
-            rows={stepRows}
-          />
+          {stepRows.length === 0 ? (
+            <p className="py-2 text-xs text-muted-foreground">
+              No trace steps recorded for this record.
+            </p>
+          ) : (
+            <SourceStack
+              label="How it got here"
+              markerSize="badge"
+              rows={stepRows}
+            />
+          )}
         </section>
 
         {showValues ? (

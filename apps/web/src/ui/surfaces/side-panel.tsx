@@ -10,8 +10,6 @@ import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import { DenseCellContext } from "~/ui/data-ink/stacked-value";
 import { FactsDensityProvider } from "~/ui/domain/facts";
 import { IconTile } from "~/ui/domain/icon-tile";
-import { CloseIcon } from "~/ui/icons/close.gen";
-import { Button } from "~/ui/primitives/button";
 import { Kbd } from "~/ui/primitives/kbd";
 import {
   DisclosureBody,
@@ -19,6 +17,7 @@ import {
   DisclosureTrigger,
 } from "~/ui/surfaces/disclosure";
 import {
+  CloseButton,
   type InspectorLevel,
   InspectorStack,
   MinimizeButton,
@@ -177,15 +176,7 @@ function SidePanelFrame({
               {isRoot && level.pin ? <PinButton pin={level.pin} /> : null}
               {minimize ? <MinimizeButton onClick={minimize} /> : null}
               {close ? (
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={closeLabel}
-                  aria-keyshortcuts="Escape"
-                  onClick={close}
-                >
-                  <CloseIcon />
-                </Button>
+                <CloseButton label={closeLabel} onClick={close} />
               ) : null}
             </div>
           </div>
@@ -206,7 +197,7 @@ function SidePanelFrame({
             <span className="inline-flex items-center gap-1">
               <Kbd>J</Kbd>
               <Kbd>K</Kbd>
-              prev/next
+              next/prev
             </span>
           ) : null}
           {close ? (

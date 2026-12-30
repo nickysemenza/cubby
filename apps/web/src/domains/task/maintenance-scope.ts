@@ -30,10 +30,11 @@ function extractProjectIds(
 }
 
 /**
- * Explicit project selection (`projectId`) takes precedence over the legacy
- * project-name fallback so renaming a selected maintenance project preserves
- * its tasks, completion cadence, and spending. When no explicit projects are
- * selected, the existing `"maintenance"` name search remains active until live
+ * Any nonempty `maintenanceProjectSearch` selects `name-search` (preserving any
+ * `projectId` filter on `taskFilters`). Otherwise, parseable `projectId`
+ * shortcodes select `explicit-projects` so renaming a selected maintenance
+ * project preserves its tasks, completion cadence, and spending; when neither
+ * is supplied, the legacy `"maintenance"` name search remains active until live
  * household membership coverage is confirmed.
  */
 export function resolveMaintenanceScope(

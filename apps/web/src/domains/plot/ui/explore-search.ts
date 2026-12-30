@@ -21,14 +21,21 @@ export type ExploreInspectorView = z.infer<typeof exploreInspectorViewSchema>;
 const plotRelationshipTransformSchema = z.enum(["levels", "change"]);
 const plotRelationshipViewModeSchema = z.enum(["scatter", "paired_lanes"]);
 
+export const MAX_RELATIONSHIP_LAG = 7;
+
 /**
- * Strict URL schema matching `PlotRelationshipState` from `plot-relationship.tsx`.
- * Lag is bounded to ±7 buckets (`MAX_LAG` in `plot-relationship.tsx`).
+ * URL schema matching `PlotRelationshipState` from `plot-relationship.tsx`
+ * (unknown keys are stripped by `z.object`).
  */
 export const plotRelationshipStateSchema = z.object({
   xSeriesId: z.string().min(1).max(128).optional(),
   ySeriesId: z.string().min(1).max(128).optional(),
-  lag: z.number().int().min(-7).max(7).optional(),
+  lag: z
+    .number()
+    .int()
+    .min(-MAX_RELATIONSHIP_LAG)
+    .max(MAX_RELATIONSHIP_LAG)
+    .optional(),
   transform: plotRelationshipTransformSchema.optional(),
   showFit: z.boolean().optional(),
   excludePartial: z.boolean().optional(),

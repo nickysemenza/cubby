@@ -104,7 +104,6 @@ export async function assertReceivable(
   return existing;
 }
 
-/** Inventory and the arrived finding share a boundary; no purchase writer calls this. */
 export const receiveExpenseInventory = async (
   db: Database,
   input: InventoryReceiveExpenseInput,

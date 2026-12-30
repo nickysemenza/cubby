@@ -147,8 +147,8 @@ function EstimateLines({ estimate }: { estimate: ProjectReportEstimate }) {
                   {line.description}
                   <span className="block text-xs text-muted-foreground">
                     {TRADE_LABELS[line.trade]}
-                    {line.quantity
-                      ? `, ${formatUnits(line.quantity)} ${line.unit ?? ""}`
+                    {line.quantity !== null
+                      ? `, ${formatUnits(line.quantity)}${line.unit ? ` ${line.unit}` : ""}`
                       : ""}
                   </span>
                 </>

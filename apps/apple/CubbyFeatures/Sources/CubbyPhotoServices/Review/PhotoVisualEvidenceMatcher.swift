@@ -41,15 +41,6 @@ struct PhotoVisualEvidenceMatcher: Sendable {
         self.loader = loader
     }
 
-    /// Compatibility: the clear winners only.
-    func matches(
-        analyses: [String: PhotoLocalAnalysis],
-        candidates: [PhotoVisualEvidenceCandidate],
-        client: CubbyClient
-    ) async -> [String: PhotoVisualEvidenceMatch] {
-        await evaluate(analyses: analyses, candidates: candidates, client: client).winners
-    }
-
     /// Compares the first `maximumCandidates` of `candidates`, which the caller orders best-first
     /// by its own evidence score — never arbitrary insertion order.
     func evaluate(

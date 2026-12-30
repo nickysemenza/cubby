@@ -78,11 +78,7 @@ import {
 import { saveCallDetail } from "./call-detail";
 import { createContextRecorder } from "./context-breakdown";
 import { projectConversation } from "./conversation";
-import {
-  CONTEXT_SCOPE,
-  cubbyAgentModel,
-  cubbyAgentProviders,
-} from "./cubby-ai-provider";
+import { cubbyAgentModel, cubbyAgentProviders } from "./cubby-ai-provider";
 import {
   cubbyMcpExtension,
   loadPurchaseRepairMcpContext,
@@ -822,7 +818,7 @@ export class PurchaseImportRunAgent
         // A recovered ladder attempt is not the turn's terminal outcome and
         // must never mark the submission funding-paused or overwrite lastFailure.
         await this.recorder.settled();
-        this.recorder.take(CONTEXT_SCOPE);
+        this.recorder.take();
         await this.recordUsage(message, this.activeOperation);
         // The next rung is a new attempt: its usage row must not inherit this
         // rung's transport, start time or gateway log.
@@ -1562,7 +1558,7 @@ export class PurchaseImportRunAgent
     else this.writeState(STATE_KEYS.lastFailure, "");
     checkpoint?.("model.contextPending");
     await this.recorder.settled();
-    const breakdown = this.recorder.take(CONTEXT_SCOPE);
+    const breakdown = this.recorder.take();
     const responseKey = message.responseId ?? `t:${message.timestamp}`;
     if (breakdown)
       this.ctx.storage.sql.exec(
@@ -1691,26 +1687,8 @@ export class PurchaseImportRunAgent
         {},
         identity.runId,
       );
-    // Record a new event, and its submission as the newest, before pi
-    // persists it: a submission that persists but fails to return is then
-    // still the newest when the queue redelivers it, and gets its watcher. A
-    // redelivered older event leaves the newest submission alone.
-    const signal = input.signal;
-    const eventId = signal.attributes?.eventId;
-    if (!eventId || !this.receivedEventIds().includes(eventId)) {
-      if (eventId) this.recordReceived(eventId);
-      this.writeState(
-        `submission-generation:${input.operationId}`,
-        input.generation,
-      );
-      if (
-        identity.purpose === "mail_import" &&
-        input.operationId !== this.readState(STATE_KEYS.firstMailSubmission)
-      )
-        this.writeState(STATE_KEYS.initialMail, "");
-      this.writeState(STATE_KEYS.latestSubmission, input.operationId);
-    }
-    const rendered = renderSignal(signal);
+    this.admitSubmission(input);
+    const rendered = renderSignal(input.signal);
     this.recordAdmittedInput(rendered);
     const receipt = await this.harness.submit(rendered, {
       operationId: input.operationId,
@@ -1722,6 +1700,28 @@ export class PurchaseImportRunAgent
     )
       await this.settlement.watch({ operationId: receipt.operationId });
     return { accepted: receipt.accepted };
+  }
+
+  private admitSubmission(input: DispatchInput): void {
+    // Record a new event, and its submission as the newest, before pi
+    // persists it: a submission that persists but fails to return is then
+    // still the newest when the queue redelivers it, and gets its watcher. A
+    // redelivered older event leaves the newest submission alone.
+    const eventId = input.signal.attributes?.eventId;
+    this.ctx.storage.transactionSync(() => {
+      if (eventId && this.receivedEventIds().includes(eventId)) return;
+      this.writeState(
+        `submission-generation:${input.operationId}`,
+        input.generation,
+      );
+      if (
+        input.identity.purpose === "mail_import" &&
+        input.operationId !== this.readState(STATE_KEYS.firstMailSubmission)
+      )
+        this.writeState(STATE_KEYS.initialMail, "");
+      this.writeState(STATE_KEYS.latestSubmission, input.operationId);
+      if (eventId) this.recordReceived(eventId);
+    });
   }
 
   private receivedEventIds(): string[] {
@@ -1860,7 +1860,7 @@ export class PurchaseImportRunAgent
     }
     // The question's context breakdown is not a coordinator turn's.
     await this.recorder.settled();
-    this.recorder.take(CONTEXT_SCOPE);
+    this.recorder.take();
     await this.recordUsage(message, operation);
     if (message.stopReason === "error")
       return {

@@ -282,12 +282,13 @@ export function repairWritesLabel(
   const live = writes.filter((write) => !write.undone);
   const count = (kind: RunRepairWrite["kind"]) =>
     live.filter((write) => write.kind === kind).length;
-  const items = live.map((write) =>
-    "itemCount" in write ? write.itemCount : 0,
+  const items = live.reduce(
+    (total, write) => total + ("itemCount" in write ? write.itemCount : 0),
+    0,
   );
   const pages = live.filter((write) => "pageOnly" in write).length;
   const parts = [
-    ["Added", items.reduce((sum, some) => sum + some, 0), "item"],
+    ["Added", items, "item"],
     ["Linked", count("link_products") - pages, "item"],
     ["Added", pages, "store page"],
     ["Saved", count("save_order_page"), "order page"],
@@ -439,14 +440,18 @@ const browserRepairFinding = z.object({
     .optional(),
 });
 
+const repairActionFields = <const Kind extends string>(kind: Kind) => ({
+  id: z.string().trim().min(1).max(64),
+  kind: z.literal(kind),
+  /** Required for vendor account runs and optional for single purchases. */
+  purchaseShortcode: purchaseShortcode.optional(),
+  label: z.string().trim().min(1).max(240),
+  rationale: z.string().trim().min(1).max(1_000),
+});
+
 const browserRepairAction = z.discriminatedUnion("kind", [
   z.object({
-    id: z.string().trim().min(1).max(64),
-    kind: z.literal("link_expense_product"),
-    /** Required for vendor_account runs; optional for single-Purchase runs. */
-    purchaseShortcode: purchaseShortcode.optional(),
-    label: z.string().trim().min(1).max(240),
-    rationale: z.string().trim().min(1).max(1_000),
+    ...repairActionFields("link_expense_product"),
     /** Expense shortcode (e.g. EXP-...) on the target Purchase. */
     expenseShortcode: z.string().trim().min(1).max(64),
     /** Link to an existing Product shortcode, OR create a new Product below. */
@@ -470,31 +475,19 @@ const browserRepairAction = z.discriminatedUnion("kind", [
       .optional(),
   }),
   z.object({
-    id: z.string().trim().min(1).max(64),
-    kind: z.literal("attach_product_cover"),
-    purchaseShortcode: purchaseShortcode.optional(),
-    label: z.string().trim().min(1).max(240),
-    rationale: z.string().trim().min(1).max(1_000),
+    ...repairActionFields("attach_product_cover"),
     productShortcode: z.string().trim().min(1).max(64),
     stagedMediaKey: imageShortcode,
   }),
   z.object({
-    id: z.string().trim().min(1).max(64),
-    kind: z.literal("update_purchase_metadata"),
-    purchaseShortcode: purchaseShortcode.optional(),
-    label: z.string().trim().min(1).max(240),
-    rationale: z.string().trim().min(1).max(1_000),
+    ...repairActionFields("update_purchase_metadata"),
     /** Verified merchant order detail URL saved to BrowserOrderLocator (Purchase.orderUrl is read-only). */
     orderLocatorUrl: z.string().url().max(2_048).optional(),
     orderId: z.string().trim().min(1).max(160).optional(),
     notes: z.string().trim().min(1).max(2_000).optional(),
   }),
   z.object({
-    id: z.string().trim().min(1).max(64),
-    kind: z.literal("record_browser_evidence"),
-    purchaseShortcode: purchaseShortcode.optional(),
-    label: z.string().trim().min(1).max(240),
-    rationale: z.string().trim().min(1).max(1_000),
+    ...repairActionFields("record_browser_evidence"),
     detailUrl: z.string().url().max(2_048).optional(),
     productEvidence: z
       .array(
@@ -508,22 +501,14 @@ const browserRepairAction = z.discriminatedUnion("kind", [
       .optional(),
   }),
   z.object({
-    id: z.string().trim().min(1).max(64),
-    kind: z.literal("update_product_metadata"),
-    purchaseShortcode: purchaseShortcode.optional(),
-    label: z.string().trim().min(1).max(240),
-    rationale: z.string().trim().min(1).max(1_000),
+    ...repairActionFields("update_product_metadata"),
     productShortcode: productShortcode,
     name: z.string().trim().min(1).max(300).optional(),
     brand: z.string().trim().min(1).max(120).optional(),
     notes: z.string().trim().min(1).max(2_000).optional(),
   }),
   z.object({
-    id: z.string().trim().min(1).max(64),
-    kind: z.literal("note_financial_discrepancy"),
-    purchaseShortcode: purchaseShortcode.optional(),
-    label: z.string().trim().min(1).max(240),
-    rationale: z.string().trim().min(1).max(1_000),
+    ...repairActionFields("note_financial_discrepancy"),
     /** Appended to Purchase notes as an evidence-cited audit note; never mutates spend. */
     note: z.string().trim().min(1).max(2_000),
   }),
@@ -588,6 +573,20 @@ export type BrowserRepairProposalPayload = z.infer<
   typeof browserRepairProposalPayload
 >;
 
+const undoSnapshotProductId = z.string().nullable().optional();
+const undoSnapshotFields = {
+  productQuantity: z.number().nullable().optional(),
+  productQuantityUnit: productQuantityUnitSchema.nullable().optional(),
+  name: z.string().optional(),
+  lineBasis: expenseLineBasisSchema.optional(),
+  notes: z.string().nullable().optional(),
+  orderId: z.string().nullable().optional(),
+  locatorDetailUrl: z.string().nullable().optional(),
+  locatorVerifiedAt: z.string().nullable().optional(),
+  locatorPurchaseId: z.string().nullable().optional(),
+  locatorOrderId: z.string().nullable().optional(),
+};
+
 export const browserRepairUndoRecord = z.object({
   reversible: z.boolean(),
   undoneAt: z.string().optional(),
@@ -619,34 +618,16 @@ export const browserRepairUndoRecord = z.object({
     .optional(),
   before: z
     .object({
-      productId: z.string().nullable().optional(),
+      productId: undoSnapshotProductId,
       productShortcode: z.string().nullable().optional(),
-      productQuantity: z.number().nullable().optional(),
-      productQuantityUnit: productQuantityUnitSchema.nullable().optional(),
-      name: z.string().optional(),
-      lineBasis: expenseLineBasisSchema.optional(),
-      notes: z.string().nullable().optional(),
-      orderId: z.string().nullable().optional(),
-      locatorDetailUrl: z.string().nullable().optional(),
-      locatorVerifiedAt: z.string().nullable().optional(),
-      locatorPurchaseId: z.string().nullable().optional(),
-      locatorOrderId: z.string().nullable().optional(),
+      ...undoSnapshotFields,
       locatorExisted: z.boolean().optional(),
     })
     .optional(),
   after: z
     .object({
-      productId: z.string().nullable().optional(),
-      productQuantity: z.number().nullable().optional(),
-      productQuantityUnit: productQuantityUnitSchema.nullable().optional(),
-      name: z.string().optional(),
-      lineBasis: expenseLineBasisSchema.optional(),
-      notes: z.string().nullable().optional(),
-      orderId: z.string().nullable().optional(),
-      locatorDetailUrl: z.string().nullable().optional(),
-      locatorVerifiedAt: z.string().nullable().optional(),
-      locatorPurchaseId: z.string().nullable().optional(),
-      locatorOrderId: z.string().nullable().optional(),
+      productId: undoSnapshotProductId,
+      ...undoSnapshotFields,
     })
     .optional(),
 });

@@ -27,6 +27,15 @@ export interface ResolvePageActionInput {
   sectionActions: ReturnType<typeof sectionActionsFor>;
 }
 
+/** Whether a detail surface may offer edit before the server gate runs. */
+export const canHeroEdit = (
+  entity: Entity,
+  heroActions: readonly string[],
+  hasOverride: boolean,
+): boolean =>
+  heroActions.includes("edit") &&
+  (hasOverride || isGeneratedBrowserCrudEntity(entity));
+
 /**
  * The record's editor, for a member who may use it now. Every way into the
  * editor and every "can add" answer starts here.

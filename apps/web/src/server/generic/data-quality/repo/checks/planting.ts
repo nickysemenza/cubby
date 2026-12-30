@@ -3,6 +3,8 @@ import { qualityRecords } from "~/server/generic/data-quality/repo/builders";
 import { filled, not, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
+import { qualityDateValue } from "./date-value";
+
 const loadPlantingQualityRecords = qualityRecords("planting", planting, {
   status: planting.status,
   locationId: planting.locationId,
@@ -22,10 +24,10 @@ type PlantingDate = Date | string | null;
 
 // A transplant from a nursery start never has a sow date of its own; either
 // date marks when the planting began.
-const dateValue = (value: Exclude<PlantingDate, null>) =>
-  value instanceof Date ? value.getTime() : Date.parse(value);
 const before = (left: PlantingDate, right: PlantingDate) =>
-  left !== null && right !== null && dateValue(left) < dateValue(right);
+  left !== null &&
+  right !== null &&
+  qualityDateValue(left) < qualityDateValue(right);
 
 const datesInOrder = (r: PlantingQualityRecord) =>
   !before(r.transplantedOn, r.sowedOn) &&

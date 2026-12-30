@@ -5,12 +5,16 @@ import { Description } from "~/ui/primitives/description";
 
 import type { LabelItem } from "./sheet-layouts";
 
-export function PtouchPreview({ items }: { items: LabelItem[] }) {
+export function PtouchPreview({
+  items,
+}: {
+  items: (LabelItem & { copyKey?: string })[];
+}) {
   return (
     <StaticTable
       className="table-auto"
       rows={items}
-      rowKey={(item) => item.shortcode}
+      rowKey={(item) => item.copyKey ?? item.shortcode}
       columns={(col) => [
         col.text("Shortcode", (item) => item.shortcode, {
           cellClassName: "font-mono",

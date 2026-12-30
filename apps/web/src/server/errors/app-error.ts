@@ -69,7 +69,6 @@ const EXPECTED_ERROR_CODES: Set<string> = new Set([
   "METHOD_NOT_ALLOWED",
 ]);
 
-const unparsedErrorSchema = z.unknown();
 const publicErrorCarrierSchema = z.object({
   code: z.string().optional().catch(undefined),
   cause: z
@@ -82,7 +81,30 @@ const publicErrorCarrierSchema = z.object({
     .catch(undefined),
 });
 
-type UnparsedError = z.input<typeof unparsedErrorSchema>;
+const appErrorCarrierSchema = z.object({
+  cause: z.unknown().optional(),
+  originalError: z.unknown().optional(),
+});
+
+function annotatedAppErrorCode(
+  reason: AppErrorReason,
+  message: string,
+  originalError?: unknown,
+) {
+  const code = AppErrors[reason];
+  const isExpectedError = EXPECTED_ERROR_CODES.has(code);
+  if (!isExpectedError) {
+    createLogger(reason).error(
+      message,
+      originalError ? { error: originalError } : undefined,
+    );
+  }
+  annotateActiveSpanError(
+    { "error.reason": reason, "error.message": message },
+    isExpectedError ? undefined : { exception: originalError },
+  );
+  return code;
+}
 
 /**
  * Create an application error with consistent diagnostics:
@@ -94,28 +116,10 @@ type UnparsedError = z.input<typeof unparsedErrorSchema>;
 export function createAppError(
   reason: AppErrorReason,
   message: string,
-  originalError?: UnparsedError,
+  originalError?: unknown,
 ): AppError {
-  const code = AppErrors[reason];
-  const isExpectedError = EXPECTED_ERROR_CODES.has(code);
-
-  // Only log unexpected errors (5xx, etc.) - expected 4xx are normal business responses
-  if (!isExpectedError) {
-    // The reason is the scope, so each AppError reason greps as its own tag.
-    createLogger(reason).error(
-      message,
-      originalError ? { error: originalError } : undefined,
-    );
-  }
-
-  // Expected errors annotate the native span without marking it as failed.
-  annotateActiveSpanError(
-    { "error.reason": reason, "error.message": message },
-    isExpectedError ? undefined : { message, exception: originalError },
-  );
-
   return new AppError({
-    code,
+    code: annotatedAppErrorCode(reason, message, originalError),
     reason,
     message,
     cause: originalError,
@@ -127,14 +131,7 @@ export function createAppError(
  *
  * Retains the same structured impact items used by operation previews.
  *
- * A separate function rather than a fourth parameter on `createAppError`: a
- * blocked refusal always has blockers, and threading an optional past
- * `originalError` at 229 existing call sites would make the common case read
- * worse to serve the rare one.
- *
- * `blockers` must be PUBLIC items — `toPublicImpact` output, keyed by shortcode.
- * The branded type is what enforces that; a uuid-keyed `InternalImpactItem`
- * will not compile here, which is the whole point of the two brands.
+ * This helper requires public impact items keyed by shortcode.
  */
 export function createBlockedError(
   reason: AppErrorReason,
@@ -142,14 +139,12 @@ export function createBlockedError(
   blockers: readonly PublicImpactItem[],
   options: { incomplete?: boolean } = {},
 ): AppError {
-  const error = createAppError(reason, message);
   return new AppError({
-    code: error.code,
+    code: annotatedAppErrorCode(reason, message),
     reason,
     message,
     blockers,
     blockersIncomplete: options.incomplete,
-    cause: error.cause,
   });
 }
 
@@ -184,7 +179,7 @@ export interface PublicErrorPayload {
   blockersIncomplete?: boolean;
 }
 
-export function toPublicErrorPayload(error: UnparsedError): PublicErrorPayload {
+export function toPublicErrorPayload(error: unknown): PublicErrorPayload {
   const payload: PublicErrorPayload = {};
   const appError = appErrorFromUnknown(error);
   if (appError) {
@@ -207,12 +202,12 @@ export function toPublicErrorPayload(error: UnparsedError): PublicErrorPayload {
 }
 
 /** The caller may not read this. One answer for the whole read, never a partial result. */
-export function isAuthorizationError(error: UnparsedError): boolean {
+export function isAuthorizationError(error: unknown): boolean {
   const { code } = toPublicErrorPayload(error);
   return code === "UNAUTHORIZED" || code === "FORBIDDEN";
 }
 
-function readPublicErrorCarrier(error: UnparsedError) {
+function readPublicErrorCarrier(error: unknown) {
   try {
     return publicErrorCarrierSchema.safeParse(error);
   } catch {
@@ -227,12 +222,12 @@ function readPublicErrorCarrier(error: UnparsedError) {
  * and otherwise flood the issue stream (e.g. a stale cached getByID for a
  * deleted entity, or an unauthenticated request to a protected procedure).
  */
-export function isExpectedAppError(error: UnparsedError): boolean {
+export function isExpectedAppError(error: unknown): boolean {
   const code = toPublicErrorPayload(error).code;
   return code !== undefined && EXPECTED_ERROR_CODES.has(code);
 }
 
-export function appErrorFromUnknown(error: UnparsedError): AppError | null {
+export function appErrorFromUnknown(error: unknown): AppError | null {
   const pending = [error];
   const seen = new Set<unknown>();
   while (pending.length && seen.size < 24) {
@@ -241,12 +236,7 @@ export function appErrorFromUnknown(error: UnparsedError): AppError | null {
     if (seen.has(current)) continue;
     seen.add(current);
     try {
-      const carrier = z
-        .object({
-          cause: z.unknown().optional(),
-          originalError: z.unknown().optional(),
-        })
-        .safeParse(current);
+      const carrier = appErrorCarrierSchema.safeParse(current);
       if (!carrier.success) continue;
       if (carrier.data.cause !== undefined) pending.push(carrier.data.cause);
       if (carrier.data.originalError !== undefined)

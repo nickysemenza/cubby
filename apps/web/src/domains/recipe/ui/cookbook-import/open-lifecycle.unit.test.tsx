@@ -99,6 +99,19 @@ describe("cookbook worker open lifecycle", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it("closes a worker whose archive open fails", async () => {
+    openEpub.mockRejectedValue(new Error("Broken synthetic EPUB"));
+    const { container } = render(
+      <CookbookImport createExtractionWorker={createExtractionWorker} />,
+      { wrapper: harness.wrapper },
+    );
+    dropCookbook(container, "broken.epub");
+    await screen.findByRole("button", { name: "Remove book" });
+    await act(async () => release());
+    expect(await screen.findByText("Broken synthetic EPUB")).toBeVisible();
+    expect(close).toHaveBeenCalledExactlyOnceWith();
+  });
+
   it("routes dropped .pdf cookbooks to worker.openPdf", async () => {
     openPdf.mockResolvedValue({
       outline: {
@@ -119,7 +132,6 @@ describe("cookbook worker open lifecycle", () => {
         chunks: 1,
         lines: 10,
       },
-      layout: "reflowable",
       sha256: "a".repeat(64),
     });
     const { container } = render(

@@ -67,14 +67,12 @@ describe("isEventCalendarKeyboardTarget", () => {
       isEventCalendarKeyboardTarget(active, {
         calendarDrop: true,
         day: value.day,
-        allDay: true,
       }),
     ).toBe(false);
     expect(
       isEventCalendarKeyboardTarget(active, {
         calendarDrop: true,
         day: new Date("2026-07-15T07:00:00.000Z"),
-        allDay: true,
       }),
     ).toBe(true);
   });
@@ -83,23 +81,22 @@ describe("isEventCalendarKeyboardTarget", () => {
 describe("proposeEventCalendarDrop", () => {
   it("preserves local start time and exact duration across spring-forward", () => {
     const value = segment(
-      "2026-03-08T22:00:00.000Z",
-      "2026-03-08T23:00:00.000Z",
-      "2026-03-08T08:00:00.000Z",
+      "2026-03-07T23:00:00.000Z",
+      "2026-03-08T00:00:00.000Z",
+      "2026-03-07T08:00:00.000Z",
     );
 
     const update = proposeEventCalendarDrop(
       drag(value),
       {
         calendarDrop: true,
-        day: new Date("2026-03-09T07:00:00.000Z"),
-        allDay: false,
+        day: new Date("2026-03-08T08:00:00.000Z"),
       },
       TIME_ZONE,
     );
 
     expect(update).not.toBeNull();
-    expect(local(update!.start)).toBe("2026-03-09 15:00");
+    expect(local(update!.start)).toBe("2026-03-08 15:00");
     expect(update!.end.getTime() - update!.start.getTime()).toBe(60 * 60_000);
   });
 
@@ -116,7 +113,6 @@ describe("proposeEventCalendarDrop", () => {
       {
         calendarDrop: true,
         day: new Date("2026-03-08T08:00:00.000Z"),
-        allDay: true,
       },
       TIME_ZONE,
     );
@@ -138,11 +134,11 @@ describe("proposeEventCalendarDrop", () => {
       {
         calendarDrop: true,
         day: new Date("2026-03-11T07:00:00.000Z"),
-        allDay: true,
       },
       TIME_ZONE,
     );
 
     expect(local(update!.start)).toBe("2026-03-10 00:00");
+    expect(local(update!.end)).toBe("2026-03-13 00:00");
   });
 });

@@ -7,6 +7,7 @@ import { sql } from "drizzle-orm";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { entityKindLiveCountsSql } from "~/server/entity-kernel/repo/entity-identity-writer";
 
 import { reportRows } from "./query";
 const shape = qualityOverviewData.shape;
@@ -23,12 +24,7 @@ export async function readIdentity(db: Database) {
   const externalIdMatrix = await reportRows(
     db,
     shape.externalIdMatrix.element,
-    sql`WITH c AS (${claims}), eligible AS (
- SELECT kind, GREATEST(0, sum(n))::int AS n FROM (
-   SELECT kind, "liveCount" AS n FROM "EntityKindCount"
-   UNION ALL
-   SELECT kind, delta AS n FROM "EntityKindCountDelta"
- ) counts GROUP BY kind)
+    sql`WITH c AS (${claims}), eligible AS (${entityKindLiveCountsSql})
  SELECT "entityKind" AS "entityType",c.kind,source,issuer AS "issuerVendorName",count(DISTINCT "entityId") FILTER(WHERE NOT tombstone AND ${notDeleted("c")})::int AS "coveredEntities",
  coalesce(n,0) AS "eligibleEntities",round(100.0*count(DISTINCT "entityId") FILTER(WHERE NOT tombstone AND ${notDeleted("c")})/nullif(n,0),1)::float8 AS "coveragePct",
  count(*) FILTER(WHERE ${notDeleted("c")})::int AS "liveClaims",count(*) FILTER(WHERE "deletedAt" IS NOT NULL)::int AS "historicalClaims",

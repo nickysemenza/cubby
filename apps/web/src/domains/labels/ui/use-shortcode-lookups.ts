@@ -60,9 +60,6 @@ export function useShortcodeLookups(shortcodes: string[]) {
       shortcode: d.id,
       name: d.name,
       entityKind: "product" as const,
-      productCategory: d.category
-        ? { ...d.category, path: fieldValueOf(d.category.fields.path) ?? [] }
-        : null,
       productFeature: fieldValueOf(d.fields.categoryFeature),
     }));
     return [...locs, ...prods];
@@ -71,7 +68,12 @@ export function useShortcodeLookups(shortcodes: string[]) {
   const isLoading = locationsLoading || productsLoading;
   const error = locationsError ?? productsError;
   const refetch = async () => {
-    await Promise.all([refetchLocations(), refetchProducts()]);
+    const retries: Promise<unknown>[] = [];
+    if (locationCodes.length > 0 && locationsError)
+      retries.push(refetchLocations());
+    if (productCodes.length > 0 && productsError)
+      retries.push(refetchProducts());
+    await Promise.all(retries);
   };
 
   return { items, isLoading, error, refetch };

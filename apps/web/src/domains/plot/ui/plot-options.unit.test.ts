@@ -41,7 +41,68 @@ function buildMain(
   };
 }
 
+function makeFocusOutlierFixture(id = "weight") {
+  const buckets = Array.from({ length: 10 }, (_, i) => ({
+    key: `2030-01-${String(i + 1).padStart(2, "0")}`,
+    label: `Jan ${i + 1}`,
+    start: `2030-01-${String(i + 1).padStart(2, "0")}`,
+    end: `2030-01-${String(i + 1).padStart(2, "0")}`,
+    isPartial: false,
+  }));
+  const series = makeSeries({
+    id,
+    requestId: "r0",
+    metric: "coaching.scale_weight",
+    label: "Scale weight",
+    unit: "pounds",
+    additive: false,
+    aggregation: "avg",
+    breakdownKey: null,
+    values: [
+      170.1, 170.2, 170.0, 170.3, 170.1, 170.2, 170.0, 170.4, 210.0, 140.0,
+    ],
+    total: 171.13,
+  });
+  const plotData: PlotQueryOutput = {
+    ...makePlotData([series]),
+    buckets,
+    series: [series],
+  };
+  return { series, plotData };
+}
+
 describe("plot-options safeguards", () => {
+  it("indexes a negative starting observation at 100", () => {
+    const plotted = [makeSeries({ values: [-20, -10, 10], total: -20 })];
+    const data = makePlotData(plotted);
+    data.buckets = data.buckets.map((bucket) => ({
+      ...bucket,
+      isPartial: false,
+    }));
+    const option = buildMain({ layout: "normalized", plotted, data });
+    expect(option.series?.[0]?.data).toEqual([100, 50, -50]);
+  });
+
+  it("stacks six equal shares without rounding the plotted values", () => {
+    const plotted = Array.from({ length: 6 }, (_, index) =>
+      makeSeries({
+        id: `share-${index}`,
+        breakdownKey: `share-${index}`,
+        values: [1, 1, 1],
+        total: 3,
+      }),
+    );
+    const option = buildMain({
+      layout: "breakdown",
+      breakdownMode: "percent",
+      plotted,
+    });
+    const shares =
+      option.series?.map((series) => (series.data as number[])[0]!) ?? [];
+    expect(shares).toHaveLength(6);
+    expect(shares.reduce((sum, share) => sum + share, 0)).toBeCloseTo(100, 8);
+  });
+
   it("never emits dual Y-axes on overlay even if unlike-unit series are passed", () => {
     const money = makeSeries({
       id: "money",
@@ -139,35 +200,15 @@ describe("plot-options safeguards", () => {
 
     expect(opt.series?.some((s) => s.type === "pie")).toBe(false);
     expect(opt.series?.some((s) => s.type === "bar")).toBe(true);
+    const creditSeries = opt.series?.find((s) => s.id === "r0:credits");
+    expect(creditSeries?.stack).toBe("total");
+    expect(creditSeries?.stackStrategy).toBe("samesign");
+    const creditData = creditSeries?.data as Array<{ value: number | null }>;
+    expect(creditData.map((d) => d.value)).toEqual([-1500, 0, -500]);
   });
 
   it("pins labeled edge markers for out-of-bounds extremes in focus mode on overlay and lanes", () => {
-    const buckets = Array.from({ length: 10 }, (_, i) => ({
-      key: `2030-01-${String(i + 1).padStart(2, "0")}`,
-      label: `Jan ${i + 1}`,
-      start: `2030-01-${String(i + 1).padStart(2, "0")}`,
-      end: `2030-01-${String(i + 1).padStart(2, "0")}`,
-      isPartial: false,
-    }));
-    const weight = makeSeries({
-      id: "weight",
-      requestId: "r0",
-      metric: "coaching.scale_weight",
-      label: "Scale weight",
-      unit: "pounds",
-      additive: false,
-      aggregation: "avg",
-      breakdownKey: null,
-      values: [
-        170.1, 170.2, 170.0, 170.3, 170.1, 170.2, 170.0, 170.4, 210.0, 140.0,
-      ],
-      total: 171.13,
-    });
-    const plotData: PlotQueryOutput = {
-      ...makePlotData([weight]),
-      buckets,
-      series: [weight],
-    };
+    const { series: weight, plotData } = makeFocusOutlierFixture("weight");
 
     const overlayOpt = buildMain({
       data: plotData,
@@ -503,32 +544,8 @@ describe("plot-options safeguards", () => {
   });
 
   it("never clobbers local focus bounds or mismatched log/value axes with sharedYExtent", () => {
-    const buckets = Array.from({ length: 10 }, (_, i) => ({
-      key: `2030-01-${String(i + 1).padStart(2, "0")}`,
-      label: `Jan ${i + 1}`,
-      start: `2030-01-${String(i + 1).padStart(2, "0")}`,
-      end: `2030-01-${String(i + 1).padStart(2, "0")}`,
-      isPartial: false,
-    }));
-    const outlierSeries = makeSeries({
-      id: "outlier",
-      requestId: "r0",
-      metric: "coaching.scale_weight",
-      label: "Scale weight",
-      unit: "pounds",
-      additive: false,
-      aggregation: "avg",
-      breakdownKey: null,
-      values: [
-        170.1, 170.2, 170.0, 170.3, 170.1, 170.2, 170.0, 170.4, 210.0, 140.0,
-      ],
-      total: 171.13,
-    });
-    const plotData: PlotQueryOutput = {
-      ...makePlotData([outlierSeries]),
-      buckets,
-      series: [outlierSeries],
-    };
+    const { series: outlierSeries, plotData } =
+      makeFocusOutlierFixture("outlier");
 
     const focusedOverlay = buildMain({
       data: plotData,
@@ -571,6 +588,16 @@ describe("plot-options safeguards", () => {
 });
 
 it("renders an isolated observation at full opacity with card halo even when rolling softens the raw line", () => {
+  const buckets = Array.from({ length: 8 }, (_, i) => {
+    const month = String(i + 1).padStart(2, "0");
+    return {
+      key: `2030-${month}`,
+      label: `2030-${month}`,
+      start: `2030-${month}-01`,
+      end: `2030-${month}-28`,
+      isPartial: i === 7,
+    };
+  });
   const weight = makeSeries({
     id: "isolated",
     metric: "coaching.scale_weight",
@@ -581,7 +608,13 @@ it("renders an isolated observation at full opacity with card halo even when rol
     breakdownKey: null,
     values: [170, 172, null, null, 174.3, null, 186, 184],
   });
+  const plotData: PlotQueryOutput = {
+    ...makePlotData([weight]),
+    buckets,
+    series: [weight],
+  };
   const option = buildMain({
+    data: plotData,
     plotted: [weight],
     primaryUnit: "pounds",
     trendline: "rolling",
@@ -615,6 +648,7 @@ it("renders an isolated observation at full opacity with card halo even when rol
 
   // Explicit open gapMode suppresses both raw and trend bridges.
   const openOpt = buildMain({
+    data: plotData,
     plotted: [weight],
     primaryUnit: "pounds",
     trendline: "rolling",
@@ -651,14 +685,7 @@ it("drops area fill on scaled non-zero lanes and splits partial rolling trend ta
     breakdownKey: null,
     values: [3.1, 3.3, 3.5],
   });
-  const baseData = makePlotData([weight, delivery]);
-  const plotData: PlotQueryOutput = {
-    ...baseData,
-    buckets: baseData.buckets.map((b, i) => ({
-      ...b,
-      isPartial: i === 2,
-    })),
-  };
+  const plotData = makePlotData([weight, delivery]);
   const laneOpts = buildPlotLaneOptions({
     data: plotData,
     plotted: [weight, delivery],
@@ -670,6 +697,7 @@ it("drops area fill on scaled non-zero lanes and splits partial rolling trend ta
   // Scaled weight lane drops areaStyle; zero-based delivery line lane keeps it.
   const weightRaw = laneOpts[0]?.series?.find((s) => s.id === "w");
   const deliveryRaw = laneOpts[1]?.series?.find((s) => s.id === "del");
+  expect(weightRaw).toBeDefined();
   expect(weightRaw?.areaStyle).toBeUndefined();
   expect(deliveryRaw?.areaStyle).toBeDefined();
 

@@ -47,7 +47,7 @@ describe("task completion date and reopening", () => {
       resolveUpdatedCompletedOn(
         "not_started",
         undefined,
-        { status: "done", completedOn: "2026-01-15" },
+        { status: "done" },
         "2026-04-20",
       ),
     ).toBeUndefined();
@@ -57,7 +57,7 @@ describe("task completion date and reopening", () => {
       resolveUpdatedCompletedOn(
         "done",
         undefined,
-        { status: "not_started", completedOn: "2026-01-15" },
+        { status: "not_started" },
         "2026-04-20",
       ),
     ).toBe("2026-04-20");
@@ -67,7 +67,7 @@ describe("task completion date and reopening", () => {
       resolveUpdatedCompletedOn(
         "done",
         "2026-04-18",
-        { status: "not_started", completedOn: "2026-01-15" },
+        { status: "not_started" },
         "2026-04-20",
       ),
     ).toBe("2026-04-18");
@@ -77,7 +77,7 @@ describe("task completion date and reopening", () => {
       resolveUpdatedCompletedOn(
         "done",
         null,
-        { status: "not_started", completedOn: "2026-01-15" },
+        { status: "not_started" },
         "2026-04-20",
       ),
     ).toBeNull();
@@ -85,7 +85,7 @@ describe("task completion date and reopening", () => {
       resolveUpdatedCompletedOn(
         "not_started",
         null,
-        { status: "done", completedOn: "2026-01-15" },
+        { status: "done" },
         "2026-04-20",
       ),
     ).toBeNull();
@@ -131,10 +131,10 @@ describe("maintenanceHistory cadence calculation", () => {
         subjectProductId: null,
         subjectProductName: null,
       },
-      // Product-linked chore stays distinct from non-product chores.
+      // Product-linked chore with the same name stays distinct from non-product chores.
       {
-        id: testShortcode("task", "filter-1"),
-        name: "Replace HVAC filter",
+        id: testShortcode("task", "gutters-product-1"),
+        name: "Clean gutters",
         status: "done",
         completedOn: "2026-03-01",
         subjectProductId: product,
@@ -157,10 +157,10 @@ describe("maintenanceHistory cadence calculation", () => {
         medianIntervalDays: 90,
       },
       {
-        name: "Replace HVAC filter",
+        name: "Clean gutters",
         subjectProductId: product,
         subjectProductName: "Example filter",
-        taskIds: [testShortcode("task", "filter-1")],
+        taskIds: [testShortcode("task", "gutters-product-1")],
         completedDates: ["2026-03-01"],
         undatedCompletions: 0,
         medianIntervalDays: null,

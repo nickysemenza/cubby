@@ -63,11 +63,6 @@ import { sumStockQuantities } from "~/domains/inventory/server/repo/stock-quanti
 import { discardNeedsShelfChoice } from "~/domains/product/discard-shelf-choice";
 import { describeDiscard } from "~/domains/product/server/repo/discard-preview";
 import { loadProductInventoryEntries } from "~/domains/product/server/repo/lookup";
-import {
-  pricingProductIds,
-  syncChangedEffectivePrices,
-} from "~/domains/product/server/repo/price-sync";
-import { loadEffectiveProductPricesById } from "~/domains/product/server/repo/pricing";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
@@ -128,6 +123,7 @@ const writeDiscardLine = async (
   tx: DrizzleTransaction,
   input: DiscardProductInput,
   actor: ActorContext,
+  lockedEntry?: typeof inventoryEntry.$inferSelect,
 ): Promise<DiscardLineResult> => {
   // Re-checked inside the transaction even though the router resolved the
   // shortcode: a preview or a resolve is advisory, the mutation is not.
@@ -144,8 +140,8 @@ const writeDiscardLine = async (
     throw createAppError("PRODUCT_NOT_FOUND", "Product not found.");
   }
 
-  let entry: typeof inventoryEntry.$inferSelect | undefined;
-  if (input.inventoryEntryId !== null) {
+  let entry = lockedEntry;
+  if (!entry && input.inventoryEntryId !== null) {
     // includes-installed: an explicit entry can refer to stocked or installed inventory.
     [entry] = await tx
       .select()
@@ -179,7 +175,8 @@ const writeDiscardLine = async (
     productQuantityUnit = unit.data;
   }
 
-  const storedQuantity = -Math.abs(input.quantity);
+  const discarded = Math.abs(input.quantity);
+  const storedQuantity = -discarded;
   const created = await createPurchaseEventRecord(tx, "expense", {
     name: `Discarded — ${prod.name}`,
     cost: 0n,
@@ -233,8 +230,7 @@ const writeDiscardLine = async (
     // instead — see the guard there for why a multi-row selection is not the
     // place to trust a number over the shelf. Tag groups track only the stock
     // that was recorded, so cap the quantity removed from them at that amount.
-    const discarded = Math.abs(input.quantity);
-    const remaining = sumStockQuantities(entry.amountValue, -discarded);
+    const remaining = sumStockQuantities(entry.amountValue, storedQuantity);
     const care = (await loadInventoryShelfCare(tx, [entry.id])).get(entry.id);
     const nextCare =
       care && entry.amountValue > 0
@@ -267,11 +263,10 @@ const writeDiscardLine = async (
         );
       }
     }
-    const updated = await tx
+    await tx
       .update(inventoryEntry)
       .set(removed ? { deletedAt: new Date() } : { amountValue: remaining })
-      .where(eq(inventoryEntry.id, entry.id))
-      .returning();
+      .where(eq(inventoryEntry.id, entry.id));
     if (care || links.length > 0) {
       await saveInventoryShelfCare(
         tx,
@@ -284,7 +279,6 @@ const writeDiscardLine = async (
         entity: "inventory",
         ids: [entry.id],
         audit: { actor },
-        removed: updated.map((row) => ({ ...row, deletedAt: null })),
       });
     } else {
       await logAuditEntry(tx, actor, {
@@ -357,10 +351,6 @@ export const discardProductUnits = async (
     await acquireMoneyLock(tx);
     // The gate before the first row lock: removed entries are reported.
     await enterRemovalGate(tx);
-    const pricesBefore = await loadEffectiveProductPricesById(
-      tx,
-      pricingProductIds([input.productId]),
-    );
 
     const inventoryEntryId = await resolveDiscardShelf(tx, input);
     const line = await writeDiscardLine(
@@ -376,16 +366,7 @@ export const discardProductUnits = async (
 
     await touchUpdatedAt(tx, product, [input.productId]);
 
-    // A cost-0 line cannot move a `cost > 0`-filtered aggregate, so this is
-    // expected to be empty. Kept for structural parity with `createExpense`:
-    // if the pricing predicate ever widens, a discard must not be the one
-    // write path that quietly skipped the sync.
-    const priceAffectedProductIds = await syncChangedEffectivePrices(
-      tx,
-      pricesBefore,
-    );
-
-    return { ...line, priceAffectedProductIds };
+    return { ...line, priceAffectedProductIds: [] };
   });
 
 export type DiscardFromInventoryInput = {
@@ -437,26 +418,19 @@ export const discardFromInventoryEntries = async (
     }
 
     const entries = await tx
-      .select({
-        id: inventoryEntry.id,
-        shortcode: inventoryEntry.shortcode,
-        amountValue: inventoryEntry.amountValue,
-        amountUnit: inventoryEntry.amountUnit,
-        productId: inventoryEntry.productId,
-      })
+      .select()
       .from(inventoryEntry)
       .where(
         and(inArray(inventoryEntry.id, [...seen]), notDeleted(inventoryEntry)),
       )
       .orderBy(asc(inventoryEntry.id))
       .for("update");
-    const entryById = new Map(
-      entries.map((entry) => [
-        entry.id,
-        { ...entry, amount: amountFromColumns(entry) },
-      ]),
-    );
+    const entryById = new Map(entries.map((entry) => [entry.id, entry]));
 
+    const validated: Array<{
+      item: DiscardFromInventoryInput["items"][number];
+      entry: typeof inventoryEntry.$inferSelect;
+    }> = [];
     for (const item of input.items) {
       const entry = entryById.get(item.inventoryEntryId);
       if (!entry) {
@@ -465,6 +439,7 @@ export const discardFromInventoryEntries = async (
           "One of the selected inventory entries is no longer live.",
         );
       }
+      const amount = amountFromColumns(entry);
       // Refused here, and ALLOWED by `writeDiscardLine` for the single-row
       // product flow — the deviation is the point, not an oversight. That flow
       // is one row under an operator's full attention, on a dialog that warns
@@ -474,25 +449,19 @@ export const discardFromInventoryEntries = async (
       // and here it would empty a shelf inside a transaction that is writing
       // several others at the same time. The permissive path stays reachable
       // from the product surfaces for the genuine stale-shelf case.
-      if (sumStockQuantities(entry.amount.value, -item.quantity) < 0) {
+      if (sumStockQuantities(amount.value, -item.quantity) < 0) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",
-          `Cannot discard ${item.quantity} ${entry.amount.unit} from ${entry.shortcode}: it holds ${entry.amount.value}. Discard what is there, or correct the count first.`,
+          `Cannot discard ${item.quantity} ${amount.unit} from ${entry.shortcode}: it holds ${amount.value}. Discard what is there, or correct the count first.`,
         );
       }
+      validated.push({ item, entry });
     }
 
     const productIds = uniq(entries.map((entry) => entry.productId));
-    const pricesBefore = await loadEffectiveProductPricesById(
-      tx,
-      pricingProductIds(productIds),
-    );
 
     const items: DiscardLineResult[] = [];
-    for (const item of input.items) {
-      const entry = entryById.get(item.inventoryEntryId);
-      /* c8 ignore next -- the loop above already refused a missing entry */
-      if (!entry) continue;
+    for (const { item, entry } of validated) {
       items.push(
         await writeDiscardLine(
           tx,
@@ -505,18 +474,14 @@ export const discardFromInventoryEntries = async (
             adjustInventory: true,
           },
           actor,
+          entry,
         ),
       );
     }
 
     await touchUpdatedAt(tx, product, productIds);
 
-    const priceAffectedProductIds = await syncChangedEffectivePrices(
-      tx,
-      pricesBefore,
-    );
-
-    return { items, priceAffectedProductIds };
+    return { items, priceAffectedProductIds: [] };
   });
 
 /**

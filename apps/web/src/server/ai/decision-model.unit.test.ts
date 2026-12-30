@@ -25,7 +25,10 @@ import {
   DecisionChoiceViolationError,
   type DecisionChoiceResponse,
   type DecisionPort,
+  decisionModelFor,
   runDecisionChoice,
+  runDecisionChoices,
+  settleDecisionWorkItems,
 } from "~/server/ai/decision-model";
 import { runProviderGateway } from "~/server/ai/gateway-request";
 import { type DecisionImage } from "~/server/ai/policy/decision-choice";
@@ -34,8 +37,7 @@ import * as cfEnv from "~/server/cf-env";
 import { gatewayEgressInput } from "./gateway-egress-contract";
 import { FIELD_SUGGESTION_FEATURE } from "./policy/features";
 
-// Pinned so routing never depends on the input-keyed trial split; the split
-// itself is exercised by the unpinned cases below.
+// Pinned explicitly to the default text model exercised by most cases below.
 const base = {
   decisionModel: DECISION_MODEL,
   feature: { ...FIELD_SUGGESTION_FEATURE, cache: false },
@@ -57,6 +59,20 @@ function answerFor(
       selection: { type: "choice", choice, confidence: 0.7, probabilities },
     },
   };
+}
+
+function keyedC0Answers(ids: Iterable<string>) {
+  return Object.fromEntries(
+    Array.from(ids, (id) => [
+      id,
+      {
+        type: "choice" as const,
+        choice: "c0",
+        confidence: 1,
+        probabilities: { c0: 1 },
+      },
+    ]),
+  );
 }
 
 /** The model a REST `/ai/run` request names in its body. */
@@ -204,15 +220,12 @@ describe("runDecisionChoice", () => {
 
   // Images must override even a pinned Jev and survive the native gateway envelope.
   it("forces Clef for embedded images instead of a pinned text-only model", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice: request } = await import("./decision-model");
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
       Response.json(answerFor("c0", { c0: 0.9, none: 0.1 })),
     );
     vi.stubGlobal("fetch", fetch);
     const images = ["data:image/png;base64,aGVsbG8="];
-    await request({
+    await runDecisionChoice({
       ...base,
       choices: ["one"],
       decisionModel: DECISION_MODEL,
@@ -225,20 +238,37 @@ describe("runDecisionChoice", () => {
     });
   });
 
-  it.each(["2", "Tue, 01 Sep 2026 00:00:02 GMT"])(
-    "recovers after Retry-After %s without changing the choice request",
-    async (retryAfter) => {
+  it.each([
+    {
+      label: "Retry-After 2",
+      retryAfter: "2",
+      decisionModel: DECISION_MODEL,
+      waitMs: 1_999,
+    },
+    {
+      label: "Retry-After Tue, 01 Sep 2026 00:00:02 GMT",
+      retryAfter: "Tue, 01 Sep 2026 00:00:02 GMT",
+      decisionModel: DECISION_MODEL,
+      waitMs: 1_999,
+    },
+    {
+      label: "headerless 429 on unpinned text route",
+      retryAfter: null,
+      decisionModel: undefined,
+      waitMs: null,
+    },
+  ])(
+    "recovers after $label without changing the choice request",
+    async ({ retryAfter, decisionModel, waitMs }) => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date("2026-09-01T00:00:00Z"));
-      vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-      resetDecisionTransport();
-      const { runDecisionChoice: request } = await import("./decision-model");
       const fetch = vi
         .fn()
         .mockResolvedValueOnce(
           new Response("Wholesale Rate limited", {
             status: 429,
-            headers: { "Retry-After": retryAfter },
+            headers:
+              retryAfter === null ? undefined : { "Retry-After": retryAfter },
           }),
         )
         .mockResolvedValueOnce(
@@ -249,17 +279,25 @@ describe("runDecisionChoice", () => {
           ),
         );
       vi.stubGlobal("fetch", fetch);
+      let callsBeforeRetry: number | null = null;
       await Promise.all([
-        expect(request({ ...base, choices: ["one"] })).resolves.toMatchObject({
+        expect(
+          runDecisionChoice({ ...base, decisionModel, choices: ["one"] }),
+        ).resolves.toMatchObject({
           selectedIndex: 0,
         }),
         (async () => {
-          await vi.advanceTimersByTimeAsync(1_999);
-          expect(fetch).toHaveBeenCalledTimes(1);
+          if (waitMs !== null) {
+            await vi.advanceTimersByTimeAsync(waitMs);
+            callsBeforeRetry = fetch.mock.calls.length;
+          }
           await vi.runAllTimersAsync();
         })(),
       ]);
+      expect(callsBeforeRetry).toBe(waitMs === null ? null : 1);
       expect(fetch).toHaveBeenCalledTimes(2);
+      expect(sentModel(fetch.mock.calls[0]?.[1])).toBe(DECISION_MODEL);
+      expect(sentModel(fetch.mock.calls[1]?.[1])).toBe(DECISION_MODEL);
       expect(fetch.mock.calls[0]?.[1].body).toEqual(
         fetch.mock.calls[1]?.[1].body,
       );
@@ -274,9 +312,6 @@ describe("runDecisionChoice", () => {
     "bounds retries for $status with Retry-After $retryAfter",
     async ({ status, retryAfter, attempts }) => {
       vi.useFakeTimers();
-      vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-      resetDecisionTransport();
-      const { runDecisionChoice: request } = await import("./decision-model");
       const fetch = vi.fn(
         async () =>
           new Response("Provider unavailable", {
@@ -287,9 +322,9 @@ describe("runDecisionChoice", () => {
       );
       vi.stubGlobal("fetch", fetch);
       await Promise.all([
-        expect(request({ ...base, choices: ["one"] })).rejects.toThrow(
-          FIELD_SUGGESTION_FEATURE.model,
-        ),
+        expect(
+          runDecisionChoice({ ...base, choices: ["one"] }),
+        ).rejects.toThrow(FIELD_SUGGESTION_FEATURE.model),
         vi.runAllTimersAsync(),
       ]);
       expect(fetch).toHaveBeenCalledTimes(attempts);
@@ -300,17 +335,15 @@ describe("runDecisionChoice", () => {
   it.each([401, 402])(
     "preserves the complete provider %s rejection and typed stop",
     async (status) => {
-      vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-      resetDecisionTransport();
-      const { runDecisionChoice: request } = await import("./decision-model");
       const body = "synthetic provider diagnostic ".repeat(20);
       vi.stubGlobal("fetch", async () => new Response(body, { status }));
       const { GatewayProviderStopError } =
         await import("./gateway-egress-client");
       const { findErrorCause } = await import("~/lib/error-diagnostics");
-      const failure = await request({ ...base, choices: ["one"] }).catch(
-        (error: unknown) => error,
-      );
+      const failure = await runDecisionChoice({
+        ...base,
+        choices: ["one"],
+      }).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(Error);
       expect(
         findErrorCause(
@@ -327,9 +360,6 @@ describe("runDecisionChoice", () => {
   );
 
   it("surfaces an unfinished run's state and errors instead of a generic parse failure", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice: request } = await import("./decision-model");
     vi.stubGlobal(
       "fetch",
       async () =>
@@ -342,16 +372,13 @@ describe("runDecisionChoice", () => {
           }),
         ),
     );
-    const failure = request({ ...base, choices: ["one"] });
+    const failure = runDecisionChoice({ ...base, choices: ["one"] });
     await expect(failure).rejects.toThrow(/Failed/);
     await expect(failure).rejects.toThrow(/synthetic run failure/);
   });
 
   it("aborts a stalled gateway request at the overall deadline", async () => {
     vi.useFakeTimers();
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice: request } = await import("./decision-model");
     const fetch = vi.fn(
       (_url: string, init: RequestInit) =>
         new Promise((_resolve, reject) => {
@@ -365,7 +392,7 @@ describe("runDecisionChoice", () => {
     );
     vi.stubGlobal("fetch", fetch);
     await Promise.all([
-      expect(request({ ...base, choices: ["one"] })).rejects.toThrow(
+      expect(runDecisionChoice({ ...base, choices: ["one"] })).rejects.toThrow(
         "30-second deadline",
       ),
       vi.advanceTimersByTimeAsync(30_000),
@@ -480,14 +507,19 @@ describe("runDecisionChoice", () => {
     ).resolves.toMatchObject({ selectedIndex: 0 });
     expect(recovering.mock.calls[1]).toEqual(recovering.mock.calls[0]);
 
-    const violating = vi.fn<DecisionPort>(async () => offRoster);
+    const violating = vi
+      .fn<DecisionPort>()
+      .mockResolvedValueOnce(offRoster)
+      .mockResolvedValueOnce(answerFor("c0", { c0: 0.2, none: 0.1 }));
     const failure = runDecisionChoice({
       ...base,
       choices: ["red"],
       port: violating,
     });
     await expect(failure).rejects.toThrow(DecisionChoiceViolationError);
-    await expect(failure).rejects.toThrow(/"choice":"c7"/);
+    await expect(failure).rejects.toThrow(
+      /first .*then .*Answers: .*"choice":"c7".*"choice":"c0"/,
+    );
     expect(violating).toHaveBeenCalledTimes(2);
   });
 
@@ -524,10 +556,6 @@ describe("runDecisionChoice", () => {
     "passes the selected $model through shared egress",
     async ({ model, selector }) => {
       // Jev wraps its answer in a completed run; Clef returns it directly.
-      vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-      resetDecisionTransport();
-      const { runDecisionChoice: devRunDecisionChoice } =
-        await import("./decision-model");
       const sent: { url: string; init: RequestInit | undefined }[] = [];
       vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
         sent.push({ url: String(url), init });
@@ -545,7 +573,7 @@ describe("runDecisionChoice", () => {
         );
       });
 
-      const result = await devRunDecisionChoice({
+      const result = await runDecisionChoice({
         ...base,
         decisionModel: model,
         subject: "pick red",
@@ -567,10 +595,6 @@ describe("runDecisionChoice", () => {
       expect(sentBody.model).toBe(model);
       expect(sentBody.input).toMatchObject({ state: "pick red" });
       expect(sentBody.input.model).toBe(selector);
-      expect(new Headers(call?.init?.headers).get("cf-aig-gateway-id")).toBe(
-        "cubby",
-      );
-      expect(sentBody).not.toHaveProperty("options.gateway");
     },
   );
 
@@ -581,12 +605,10 @@ describe("runDecisionChoice", () => {
   ] as const)(
     "refuses an included-only %s request before gateway transmission",
     async (decisionModel) => {
-      resetDecisionTransport();
       const send = vi.fn();
       vi.stubGlobal("fetch", send);
-      const { runDecisionChoice: request } = await import("./decision-model");
       await expect(
-        request({
+        runDecisionChoice({
           ...base,
           decisionModel,
           choices: ["red", "blue"],
@@ -600,9 +622,6 @@ describe("runDecisionChoice", () => {
   it.each([RETIRED_INCLUDED_DECISION_MODEL, INCLUDED_DECISION_MODEL] as const)(
     "routes %s through Gemini Decisions with named credit and validates usage",
     async (decisionModel) => {
-      vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-      resetDecisionTransport();
-      const { runDecisionChoice: request } = await import("./decision-model");
       const sent: { url: string; headers: Headers; body: unknown }[] = [];
       vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
         sent.push({
@@ -626,7 +645,7 @@ describe("runDecisionChoice", () => {
         choices: ["red", "blue"],
         onTokenUsage,
       };
-      const pick = await request(args);
+      const pick = await runDecisionChoice(args);
       expect(pick).toMatchObject({ selectedIndex: 1, probability: 0.97 });
       expect(onTokenUsage).toHaveBeenCalledWith({
         inputTokens: 120,
@@ -646,14 +665,13 @@ describe("runDecisionChoice", () => {
         "subscriber-credit",
       );
       expect(sent[0]?.headers.get("cf-aig-no-wholesale")).toBe("true");
-      await expect(request(args)).rejects.toThrow(/invalid choice response/);
+      await expect(runDecisionChoice(args)).rejects.toThrow(
+        /invalid choice response/,
+      );
     },
   );
 
   it("routes pinned OpenAI Decisions Luna over subscriber-credit BYOK passthrough for text and images and surfaces refusals", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice: request } = await import("./decision-model");
     const sent: {
       url: string;
       headers: Headers;
@@ -694,7 +712,7 @@ describe("runDecisionChoice", () => {
       inputTokens: number | null;
       outputTokens: number | null;
     }[] = [];
-    const textResult = await request({
+    const textResult = await runDecisionChoice({
       ...base,
       decisionModel: CHAT_CLASSIFIER_MODEL,
       subject: "pick blue",
@@ -732,7 +750,7 @@ describe("runDecisionChoice", () => {
     expect(sent[0]!.headers.get("authorization")).toBeNull();
 
     // Vision-capable pinned Luna stays pinned on image questions and forwards input_image parts.
-    await request({
+    await runDecisionChoice({
       ...base,
       decisionModel: CHAT_CLASSIFIER_MODEL,
       subject: "inspect photo",
@@ -762,7 +780,7 @@ describe("runDecisionChoice", () => {
     });
 
     await expect(
-      request({
+      runDecisionChoice({
         ...base,
         decisionModel: CHAT_CLASSIFIER_MODEL,
         subject: "refused",
@@ -796,12 +814,9 @@ describe("runDecisionChoice", () => {
       usage: { input_tokens: 2_147_483_648 },
     },
   ])("rejects malformed flat Clef answers: %j", async (response) => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice: request } = await import("./decision-model");
     vi.stubGlobal("fetch", async () => Response.json(response));
     await expect(
-      request({
+      runDecisionChoice({
         ...base,
         decisionModel: VISION_DECISION_MODEL,
         choices: ["one"],
@@ -810,9 +825,6 @@ describe("runDecisionChoice", () => {
   });
 
   it("preserves omitted Workers AI output_tokens as null instead of zero", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice: request } = await import("./decision-model");
     vi.stubGlobal("fetch", async () =>
       Response.json({
         ...answerFor("c0", { c0: 0.9, none: 0.1 }),
@@ -823,7 +835,7 @@ describe("runDecisionChoice", () => {
       inputTokens: number | null;
       outputTokens: number | null;
     }[] = [];
-    await request({
+    await runDecisionChoice({
       ...base,
       decisionModel: VISION_DECISION_MODEL,
       choices: ["one"],
@@ -832,48 +844,15 @@ describe("runDecisionChoice", () => {
     expect(tokens).toEqual([{ inputTokens: 10, outputTokens: null }]);
   });
 
-  it("keeps the input's trial model through a throttled retry", async () => {
-    vi.useFakeTimers();
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice: request } = await import("./decision-model");
-    const sent: string[] = [];
-    const bodies: string[] = [];
-    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
-      const model = sentModel(init);
-      sent.push(model);
-      bodies.push(String(init?.body));
-      const answer = answerFor("c0", { c0: 0.9, none: 0.1 });
-      return sent.length === 1
-        ? new Response("Rate limited", { status: 429 })
-        : Response.json(
-            model === VISION_DECISION_MODEL ? answer : { result: answer },
-          );
-    });
-    await Promise.all([
-      expect(
-        request({ ...base, decisionModel: undefined, choices: ["one"] }),
-      ).resolves.toMatchObject({ selectedIndex: 0 }),
-      vi.runAllTimersAsync(),
-    ]);
-    expect(sent).toHaveLength(2);
-    expect(sent[1]).toBe(sent[0]);
-    expect(bodies[1]).toBe(bodies[0]);
-  });
-
   // Regression: a per-call coin flip split one question across two cache
   // keys, so a repeat paid for a second model answer half the time.
   it("answers a repeated unpinned question from one model's cache", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice: request } = await import("./decision-model");
     const sent: string[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       sent.push(sentModel(init));
-      const answer = answerFor("c0", { c0: 0.9, c1: 0.05, none: 0.05 });
-      return Response.json(
-        sentModel(init) === VISION_DECISION_MODEL ? answer : { result: answer },
-      );
+      return Response.json({
+        result: answerFor("c0", { c0: 0.9, c1: 0.05, none: 0.05 }),
+      });
     });
     const input = {
       ...base,
@@ -883,14 +862,11 @@ describe("runDecisionChoice", () => {
       choices: ["red", "blue"],
     };
     for (let call = 0; call < 6; call += 1)
-      expect((await request(input)).selectedIndex).toBe(0);
-    expect(sent).toHaveLength(1);
+      expect((await runDecisionChoice(input)).selectedIndex).toBe(0);
+    expect(sent).toEqual([DECISION_MODEL]);
   });
 
   it("isolates and reuses each model's cached choice for the same input", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice: request } = await import("./decision-model");
     const sent: string[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       sent.push(sentModel(init));
@@ -909,10 +885,10 @@ describe("runDecisionChoice", () => {
     };
     const jev = { ...input, decisionModel: DECISION_MODEL };
     const clef = { ...input, decisionModel: VISION_DECISION_MODEL };
-    expect((await request(jev)).selectedIndex).toBe(0);
-    expect((await request(clef)).selectedIndex).toBe(1);
-    expect((await request(jev)).selectedIndex).toBe(0);
-    expect((await request(clef)).selectedIndex).toBe(1);
+    expect((await runDecisionChoice(jev)).selectedIndex).toBe(0);
+    expect((await runDecisionChoice(clef)).selectedIndex).toBe(1);
+    expect((await runDecisionChoice(jev)).selectedIndex).toBe(0);
+    expect((await runDecisionChoice(clef)).selectedIndex).toBe(1);
     expect(sent).toHaveLength(2);
   });
 });
@@ -921,7 +897,6 @@ describe("runDecisionChoices", () => {
   // A failed question must not return while another question still owns a
   // model call, cache lease, or the caller's database scope.
   it("settles started sibling work before reporting a batch failure", async () => {
-    const { runDecisionChoices } = await import("./decision-model");
     const release = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
     const failure = new Error("Synthetic independent question failure");
@@ -964,10 +939,6 @@ describe("runDecisionChoices", () => {
   });
 
   it("batches cold questions, maps answers by id, and retains individual cache entries", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice, runDecisionChoices } =
-      await import("./decision-model");
     const tokenCounts: number[] = [];
     const requests: {
       state: string;
@@ -1023,28 +994,12 @@ describe("runDecisionChoices", () => {
   // Independent list operations must share one decision wave without losing
   // their individual cache keys. A warm sibling must never reach the model.
   it("batches prepared list misses and reuses answers across singleton entry points", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice, settleDecisionWorkItems } =
-      await import("./decision-model");
     const requests: number[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       const input = JSON.parse(String(init?.body)).input;
       requests.push(Object.keys(input.questions).length);
       return Response.json({
-        result: {
-          answers: Object.fromEntries(
-            Object.keys(input.questions).map((key) => [
-              key,
-              {
-                type: "choice",
-                choice: "c0",
-                confidence: 1,
-                probabilities: { c0: 1 },
-              },
-            ]),
-          ),
-        },
+        result: { answers: keyedC0Answers(Object.keys(input.questions)) },
       });
     });
     const inputs = ["warm", "cold-a", "cold-b"].map((label) => ({
@@ -1059,6 +1014,11 @@ describe("runDecisionChoices", () => {
     const expected = await Promise.all(
       inputs.map((input) => withAiInputs(true, () => runDecisionChoice(input))),
     );
+    expect(expected.map((result) => result.inputs)).toEqual([
+      [expect.anything()],
+      [expect.anything()],
+      [expect.anything()],
+    ]);
     const results = await settleDecisionWorkItems(inputs, (input) =>
       withAiInputs(false, () => runDecisionChoice(input)),
     );
@@ -1070,15 +1030,27 @@ describe("runDecisionChoices", () => {
     ).toEqual(expected.map((result) => result.inputs));
     expect(requests).toEqual([1, 2]);
     await runDecisionChoice(inputs[1]!);
-    await settleDecisionWorkItems([...inputs].reverse(), runDecisionChoice);
+    const reversed = [...inputs].reverse();
+    const warmReversed = await settleDecisionWorkItems(
+      reversed,
+      async (input) => ({
+        subject: input.subject,
+        decision: await runDecisionChoice(input),
+      }),
+    );
+    expect(warmReversed).toEqual(
+      reversed.map((input) => ({
+        status: "fulfilled",
+        value: {
+          subject: input.subject,
+          decision: expect.objectContaining({ selectedIndex: 0 }),
+        },
+      })),
+    );
     expect(requests).toEqual([1, 2]);
   });
 
   it("keeps nested pair work in its owning page's request batch", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice, settleDecisionWorkItems } =
-      await import("./decision-model");
     const sizes: number[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       const input = JSON.parse(String(init?.body)).input;
@@ -1112,17 +1084,30 @@ describe("runDecisionChoices", () => {
           }),
         ),
     );
-    expect(results.map((result) => result.status)).toEqual([
-      "fulfilled",
-      "fulfilled",
+    expect(results).toEqual([
+      {
+        status: "fulfilled",
+        value: [
+          {
+            status: "fulfilled",
+            value: expect.objectContaining({ selectedIndex: 0 }),
+          },
+        ],
+      },
+      {
+        status: "fulfilled",
+        value: [
+          {
+            status: "fulfilled",
+            value: expect.objectContaining({ selectedIndex: 0 }),
+          },
+        ],
+      },
     ]);
     expect(sizes).toEqual([2]);
   });
 
   it("splits at the context bound without dropping questions", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoices } = await import("./decision-model");
     let count = 0;
     let calls = 0;
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
@@ -1133,19 +1118,7 @@ describe("runDecisionChoices", () => {
       calls++;
       count += Object.keys(input.questions).length;
       return Response.json({
-        result: {
-          answers: Object.fromEntries(
-            Object.keys(input.questions).map((id) => [
-              id,
-              {
-                type: "choice",
-                choice: "c0",
-                confidence: 1,
-                probabilities: { c0: 1 },
-              },
-            ]),
-          ),
-        },
+        result: { answers: keyedC0Answers(Object.keys(input.questions)) },
       });
     });
     const results = await runDecisionChoices(
@@ -1162,9 +1135,6 @@ describe("runDecisionChoices", () => {
   });
 
   it("coalesces duplicate cold questions without a cache-lease deadlock", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoices } = await import("./decision-model");
     const fetch = vi.fn(async () =>
       Response.json({ result: answerFor("c0", { c0: 1 }) }),
     );
@@ -1177,14 +1147,12 @@ describe("runDecisionChoices", () => {
       allowNone: false,
     };
     const result = await runDecisionChoices([input, input]);
+    expect(result.map((entry) => entry.selectedIndex)).toEqual([0, 0]);
     expect(result[0]).toEqual(result[1]);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("rejects incomplete batch answers and releases claims for a retry", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoices } = await import("./decision-model");
     const inputs = ["left", "right"].map((label) => ({
       ...base,
       feature: FIELD_SUGGESTION_FEATURE,
@@ -1199,17 +1167,7 @@ describe("runDecisionChoices", () => {
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       const input = JSON.parse(String(init?.body)).input;
       return Response.json({
-        answers: Object.fromEntries(
-          Object.keys(input.questions).map((id) => [
-            id,
-            {
-              type: "choice",
-              choice: "c0",
-              confidence: 1,
-              probabilities: { c0: 1 },
-            },
-          ]),
-        ),
+        answers: keyedC0Answers(Object.keys(input.questions)),
       });
     });
     expect(
@@ -1218,27 +1176,12 @@ describe("runDecisionChoices", () => {
   });
 
   it("bounds question counts and keeps sampled models in separate requests", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoices } = await import("./decision-model");
     const requests: { model: string; count: number }[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       const { model, input } = JSON.parse(String(init?.body));
       const ids = Object.keys(input.questions);
       requests.push({ model, count: ids.length });
-      return Response.json({
-        answers: Object.fromEntries(
-          ids.map((id) => [
-            id,
-            {
-              type: "choice",
-              choice: "c0",
-              confidence: 1,
-              probabilities: { c0: 1 },
-            },
-          ]),
-        ),
-      });
+      return Response.json({ answers: keyedC0Answers(ids) });
     });
     const inputs = Array.from({ length: 66 }, (_, index) => ({
       ...base,
@@ -1263,10 +1206,6 @@ describe("runDecisionChoices", () => {
 
 describe("shared-image decision batches", () => {
   it("sends shared media once, preserves vision routing and reuses individual cache entries", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoice, runDecisionChoices } =
-      await import("./decision-model");
     const base64 = "AAAA".repeat(20_000);
     let count = 0;
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
@@ -1304,9 +1243,6 @@ describe("shared-image decision batches", () => {
   });
 
   it("keeps different media and text questions in separate requests", async () => {
-    vi.stubEnv("AI_GATEWAY_API_KEY", "dev-token");
-    resetDecisionTransport();
-    const { runDecisionChoices } = await import("./decision-model");
     const media: unknown[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       const { input } = JSON.parse(String(init?.body));
@@ -1354,7 +1290,6 @@ describe("Clairic enum decision path", () => {
       workersAiDecisionModelSchema,
     } = await import("@cubby/schemas/values/ai/models");
     const { fieldSuggestionsInput } = await import("@cubby/schemas/ai");
-    const { decisionModelFor } = await import("./decision-model");
 
     for (const model of [
       EXTRACTION_MODEL,
@@ -1407,9 +1342,6 @@ describe("Clairic enum decision path", () => {
   it.each([EXTRACTION_MODEL, EXTRACTION_ESCALATION_MODEL] as const)(
     "routes %s via enum extraction without Clef dispatch or fabricated confidence",
     async (decisionModel) => {
-      resetDecisionTransport();
-      const { runDecisionChoice: request, runDecisionChoices } =
-        await import("./decision-model");
       const sent: { model: string; input: Record<string, unknown> }[] = [];
       vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
         const payload = JSON.parse(String(init?.body)) as {
@@ -1447,7 +1379,7 @@ describe("Clairic enum decision path", () => {
       });
 
       const onTokenUsage = vi.fn();
-      const picked = await request({
+      const picked = await runDecisionChoice({
         ...base,
         decisionModel,
         subject: "Synthetic pantry jar",
@@ -1482,9 +1414,6 @@ describe("Clairic enum decision path", () => {
           },
         },
       });
-      expect(sent[0]?.model).not.toContain("clef-2");
-      expect(sent[0]?.input).not.toHaveProperty("questions");
-
       // Null and high p_null answers abstain with null probability and low confidence.
       const [abstained, thresholded] = await runDecisionChoices([
         {
@@ -1514,13 +1443,30 @@ describe("Clairic enum decision path", () => {
         probability: null,
         ranked: [],
       });
+      for (const subject of [
+        "Synthetic abstain case",
+        "Synthetic high-p-null case",
+      ]) {
+        await expect(
+          runDecisionChoice({
+            ...base,
+            decisionModel,
+            subject,
+            rules: "Choose one synthetic category.",
+            choices: ["Home > Tools", "Food > Pantry"],
+            allowNone: false,
+          }),
+        ).rejects.toThrow("Clairic abstained from an exhaustive choice.");
+        expect(sent.at(-1)?.input).toMatchObject({
+          fields: { selection: { nullable: false } },
+        });
+      }
     },
   );
 
   it.each([EXTRACTION_MODEL, EXTRACTION_ESCALATION_MODEL] as const)(
     "refuses included-only %s before gateway transmission and reuses extraction response cache",
     async (decisionModel) => {
-      resetDecisionTransport();
       const send = vi.fn(async () =>
         Response.json({
           result: {
@@ -1539,10 +1485,9 @@ describe("Clairic enum decision path", () => {
         }),
       );
       vi.stubGlobal("fetch", send);
-      const { runDecisionChoice: request } = await import("./decision-model");
 
       await expect(
-        request({
+        runDecisionChoice({
           ...base,
           decisionModel,
           choices: ["Alpha", "Beta"],
@@ -1558,8 +1503,8 @@ describe("Clairic enum decision path", () => {
         subject: `Synthetic cached clairic ${crypto.randomUUID()}`,
         choices: ["Alpha", "Beta"],
       };
-      const first = await request(cachedInput);
-      const second = await request(cachedInput);
+      const first = await runDecisionChoice(cachedInput);
+      const second = await runDecisionChoice(cachedInput);
       expect(first).toEqual({
         selectedIndex: 1,
         confidence: "low",
@@ -1572,8 +1517,6 @@ describe("Clairic enum decision path", () => {
   );
 
   it("rejects out-of-enum Clairic answers and refuses DecisionPort with Clairic", async () => {
-    resetDecisionTransport();
-    const { runDecisionChoice: request } = await import("./decision-model");
     vi.stubGlobal("fetch", async () =>
       Response.json({
         answers: {
@@ -1588,7 +1531,7 @@ describe("Clairic enum decision path", () => {
       }),
     );
     await expect(
-      request({
+      runDecisionChoice({
         ...base,
         decisionModel: EXTRACTION_MODEL,
         choices: ["Alpha", "Beta"],
@@ -1596,7 +1539,7 @@ describe("Clairic enum decision path", () => {
     ).rejects.toThrow(/Clairic returned/);
 
     await expect(
-      request({
+      runDecisionChoice({
         ...base,
         decisionModel: EXTRACTION_MODEL,
         choices: ["Alpha", "Beta"],

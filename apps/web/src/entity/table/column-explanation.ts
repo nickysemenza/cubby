@@ -33,7 +33,6 @@ export function columnExplanationResolver(
   queryClient: QueryClient,
   explanation: ColumnExplanation | RowColumnExplanation<never> | undefined,
   columnId: string,
-  surface: "list" | "summary" = "list",
 ): (
   row: unknown,
   parsed: ParsedShortcode | null,
@@ -51,8 +50,7 @@ export function columnExplanationResolver(
           (candidate) => candidate.key === resolved.field,
         );
       path =
-        field?.explanation?.projections?.[surface] ??
-        field?.explanation?.readPath;
+        field?.explanation?.projections?.list ?? field?.explanation?.readPath;
       paths.set(key, path);
     }
     return path ? { ...resolved, path } : resolved;

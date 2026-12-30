@@ -12,7 +12,7 @@
 //   pnpm apple ios           build Cubby-iOS, install + launch on the iPhone
 //   pnpm apple sim           build Cubby-iOS, install + launch on a simulator
 //   pnpm apple gen           build-rust.sh → pnpm generate → xcodegen
-//   pnpm apple test          swift test for CubbyKit
+//   pnpm apple test          swift test for CubbyKit and CubbyFeatures
 //   pnpm apple check [host|app|lint]  native checks (all by default)
 //   pnpm apple clean [--apply]  preview/remove this checkout's build artifacts
 //
@@ -74,7 +74,7 @@ const BUNDLE_ID = APPLE_APP_IDENTITIES.production.bundleIdentifier;
 const PRODUCT = `${APPLE_APP_IDENTITIES.production.productName}.app`;
 const MAC_IDENTITY = APPLE_APP_IDENTITIES.development;
 
-const usage = `usage: pnpm apple <cli|mac|ios|sim|gen|test|check|clean> [--device <name>] [--sim <name>] [--server <local origin>] [--verbose] [--timing] [--apply (clean)] [-- <cli args>]`;
+const usage = `usage: pnpm apple <cli|mac|ios|sim|gen|test|check|build-check|clean> [--device <name>] [--sim <name>] [--server <local origin>] [--verbose] [--timing] [--apply (clean)] [<cli args>]`;
 
 type Options = {
   command: string;
@@ -118,8 +118,12 @@ const parseArguments = (argv: readonly string[]): Options => {
       }
       case "--device":
       case "--sim": {
+        const requiredCommand = argument === "--device" ? "ios" : "sim";
+        if (command !== requiredCommand)
+          throw new Error(`${argument} requires ${requiredCommand}\n${usage}`);
         const value = tail[index + 1];
-        if (!value) throw new Error(`${argument} requires a value\n${usage}`);
+        if (!value || value.startsWith("-"))
+          throw new Error(`${argument} requires a value\n${usage}`);
         if (argument === "--device") options.device = value;
         else options.sim = value;
         index += 1;
@@ -314,10 +318,17 @@ const assertTeamSigned = (app: string) => {
     ],
     { encoding: "utf8" },
   );
+  if (verified.error)
+    throw new Error(
+      `Could not run codesign for ${app}: ${verified.error.message}`,
+      {
+        cause: verified.error,
+      },
+    );
   if (verified.status !== 0)
     throw new Error(
       `${app} is not signed by team ${APPLE_DEVELOPMENT_TEAM}; launching it would reset macOS privacy approvals. ` +
-        `Remove apps/apple/DerivedData/Build/Products/Debug/${MAC_IDENTITY.productName}.app and rerun.\n${verified.stderr.trim()}`,
+        `Remove apps/apple/DerivedData/Build/Products/Debug/${MAC_IDENTITY.productName}.app and rerun.\n${verified.stderr?.trim() ?? ""}`,
     );
 };
 
@@ -379,8 +390,7 @@ const devicectlJson = <T>(arguments_: readonly string[]): T => {
   const output = join(directory, "out.json");
   try {
     capture("xcrun", ["devicectl", ...arguments_, "--json-output", output]);
-    // SAFETY: devicectl's JSON schema is Apple's, not ours; callers read only
-    // the fields they declare and a missing one surfaces as a TypeError.
+    // The consuming command declares the fields it expects from devicectl JSON.
     return JSON.parse(readFileSync(output, "utf8")) as T;
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -454,8 +464,7 @@ const ios = (options: Options) => {
 };
 
 const pickSimulator = (name: string | undefined) => {
-  // SAFETY: simctl's JSON schema is Apple's; selectIOSSimulator reads only the
-  // declared fields. This script stays dependency-free, so no Zod parse here.
+  // selectIOSSimulator reads the runtime and device fields from Apple's inventory.
   const inventory = JSON.parse(
     capture("xcrun", ["simctl", "list", "devices", "available", "-j"]),
   ) as SimulatorInventory;
@@ -464,7 +473,7 @@ const pickSimulator = (name: string | undefined) => {
   });
   if (!simulator)
     throw new Error(
-      `no iPhone 17 simulator${name ? ` named '${name}'` : ""}; create one with \`xcrun simctl create\``,
+      `no ${name ? `iPhone simulator named '${name}'` : "available iPhone simulator"}; create one with \`xcrun simctl create\``,
     );
   return simulator;
 };

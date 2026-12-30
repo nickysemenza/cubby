@@ -20,22 +20,14 @@ export type CurrentParty = {
 };
 
 /**
- * Pool reads shared by one inbound HTTP request, keyed by its database scope.
+ * Pool reads shared by one inbound HTTP request, keyed by its database scope,
+ * then pool client object (so strong and stale reads never share), then user.
  * Queue, cron and Durable Object work reads every time.
  */
 const requestPartyReads = new WeakMap<
   object,
-  Map<string, Promise<CurrentParty | null>>
+  WeakMap<object, Map<UserId, Promise<CurrentParty | null>>>
 >();
-
-/** Memo keys name each pool handle, so strong and stale reads never share. */
-const poolHandleIds = new WeakMap<object, number>();
-let nextPoolHandleId = 0;
-const poolHandleId = (client: object) => {
-  let id = poolHandleIds.get(client);
-  if (id === undefined) poolHandleIds.set(client, (id = ++nextPoolHandleId));
-  return id;
-};
 
 /**
  * The live `member` ledger party the acting login is linked to, if any. A
@@ -51,15 +43,16 @@ export async function currentMemberLedgerParty(
   const scope = getRequestDbScope();
   if ("rollback" in client || scope?.kind !== "http")
     return readMemberLedgerParty(client, actor.userId);
-  let reads = requestPartyReads.get(scope);
-  if (!reads) requestPartyReads.set(scope, (reads = new Map()));
-  const key = `${poolHandleId(client)}:${actor.userId}`;
-  const existing = reads.get(key);
+  let byClient = requestPartyReads.get(scope);
+  if (!byClient) requestPartyReads.set(scope, (byClient = new WeakMap()));
+  let reads = byClient.get(client);
+  if (!reads) byClient.set(client, (reads = new Map()));
+  const existing = reads.get(actor.userId);
   if (existing) return existing;
   const pending = readMemberLedgerParty(client, actor.userId);
-  reads.set(key, pending);
+  reads.set(actor.userId, pending);
   const forget = () => {
-    if (reads.get(key) === pending) reads.delete(key);
+    if (reads.get(actor.userId) === pending) reads.delete(actor.userId);
   };
   void pending.then((party) => party ?? forget(), forget);
   return pending;

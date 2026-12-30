@@ -93,45 +93,15 @@ describe("Google Calendar sync", () => {
       kind: "member",
       userId: ctx.actor.userId,
     });
-    const accountId = crypto.randomUUID();
-    await getDb(ctx.db)
-      .insert(account)
-      .values({
-        id: accountId,
-        accountId: "synthetic-google-subject",
-        providerId: "google",
-        userId: ctx.actor.userId,
-        scope: `openid email ${GOOGLE_CALENDAR_READONLY_SCOPE}`,
-        updatedAt: new Date(),
-      });
-    const [source] = await getDb(ctx.db)
-      .insert(googleCalendarSource)
-      .values({
-        accountId,
-        remoteCalendarId: "synthetic@example.test",
-        kind: "google",
-        name: "Synthetic calendar",
-        backgroundColor: "#0b8043",
-        timeZone: LA,
-        enabled: true,
-        memberId: member.id,
-      })
-      .returning();
-
+    const source = await connectSource(member.id);
     const calls: string[] = [];
     let script: (cursor: {
       syncToken?: string | null;
       pageToken?: string | null;
     }) => Page = () => page([], { syncToken: "s0" });
-    const client = fromPartial<GoogleCalendarClient>({
-      listCalendars: async () => [],
-      listEventsPage: async (
-        _calendarId: string,
-        cursor: { syncToken?: string | null; pageToken?: string | null } = {},
-      ) => {
-        calls.push(`${cursor.syncToken ?? "-"}/${cursor.pageToken ?? "-"}`);
-        return script(cursor);
-      },
+    const client = scripted((cursor) => {
+      calls.push(`${cursor.syncToken ?? "-"}/${cursor.pageToken ?? "-"}`);
+      return script(cursor);
     });
     const sync = () =>
       syncGoogleCalendars(ctx.db, {
@@ -159,7 +129,7 @@ describe("Google Calendar sync", () => {
     expect(range[0]).toMatchObject({
       memberIds: [member.shortcode],
       shared: false,
-      calendars: [{ id: source!.id, color: "#0b8043" }],
+      calendars: [{ id: source.id, color: "#0b8043" }],
     });
     // Feed-only kinds never see Google events.
     expect(
@@ -187,7 +157,7 @@ describe("Google Calendar sync", () => {
     const [state] = await getDb(ctx.db)
       .select()
       .from(googleCalendarSync)
-      .where(eq(googleCalendarSync.sourceId, source!.id));
+      .where(eq(googleCalendarSync.sourceId, source.id));
     expect(state).toMatchObject({
       syncToken: "s3",
       leaseId: null,
@@ -198,7 +168,7 @@ describe("Google Calendar sync", () => {
     const generations = await getDb(ctx.db)
       .selectDistinct({ generation: googleCalendarEvent.generation })
       .from(googleCalendarEvent)
-      .where(eq(googleCalendarEvent.sourceId, source!.id));
+      .where(eq(googleCalendarEvent.sourceId, source.id));
     expect(generations).toEqual([{ generation: state!.activeGeneration }]);
     expect(calls).toEqual(["-/-", "-/p2", "s1/-", "s2/-", "-/-"]);
     expect(
@@ -211,7 +181,7 @@ describe("Google Calendar sync", () => {
     await getDb(ctx.db)
       .update(googleCalendarSync)
       .set({ leaseUntil: new Date(Date.now() + 60_000) })
-      .where(eq(googleCalendarSync.sourceId, source!.id));
+      .where(eq(googleCalendarSync.sourceId, source.id));
     expect((await sync()).results).toEqual([]);
 
     const listed = await listGoogleCalendars(ctx.db, ctx.actor.userId);
@@ -229,7 +199,9 @@ describe("Google Calendar sync", () => {
   });
 
   /** A Google account with one enabled calendar on the test actor. */
-  const connectSource = async () => {
+  const connectSource = async (
+    memberId?: (typeof googleCalendarSource.$inferInsert)["memberId"],
+  ) => {
     const accountId = crypto.randomUUID();
     await getDb(ctx.db)
       .insert(account)
@@ -251,6 +223,7 @@ describe("Google Calendar sync", () => {
         backgroundColor: "#0b8043",
         timeZone: LA,
         enabled: true,
+        memberId,
       })
       .returning();
     return source!;
@@ -769,12 +742,38 @@ describe("Google Calendar sync", () => {
     expect(report.operator?.health).toBe("ok");
   });
 
-  it("keeps listGoogleCalendars strictly read-only", async () => {
-    const before = await listGoogleCalendars(ctx.db, ctx.actor.userId);
-    expect(before.connections).toHaveLength(0);
-    const storedBefore = await getDb(ctx.db)
-      .select()
-      .from(googleCalendarSource);
-    expect(storedBefore).toHaveLength(0);
+  it("lists a connected source inside a read-only transaction without modifying it", async () => {
+    const source = await connectSource();
+    const readState = async () => {
+      const q = getDb(ctx.db);
+      const [accounts, calendars, snapshots] = await Promise.all([
+        q.select().from(account).where(eq(account.userId, ctx.actor.userId)),
+        q
+          .select()
+          .from(googleCalendarSource)
+          .where(eq(googleCalendarSource.id, source.id)),
+        q
+          .select()
+          .from(googleCalendarSync)
+          .where(eq(googleCalendarSync.sourceId, source.id)),
+      ]);
+      return { accounts, calendars, snapshots };
+    };
+    const before = await readState();
+    expect(before.calendars).toHaveLength(1);
+
+    const listed = await withTransactionDatabase(
+      ctx.db,
+      (readOnly) => listGoogleCalendars(readOnly, ctx.actor.userId),
+      { accessMode: "read only" },
+    );
+
+    expect(listed.connections).toEqual([
+      expect.objectContaining({
+        accountId: source.accountId,
+        sources: [expect.objectContaining({ id: source.id, enabled: true })],
+      }),
+    ]);
+    expect(await readState()).toEqual(before);
   });
 });

@@ -36,7 +36,6 @@ function setup(
   render(
     <QueryClientProvider client={client}>
       <SharedPortionBalancer
-        open
         sourceMealId={DINNER}
         targetMealId={DINNER}
         mealRecipeId={preparation.mealRecipeId}

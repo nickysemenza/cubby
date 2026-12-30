@@ -24,9 +24,11 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { expense, purchase as purchaseTable } from "~/server/db/schema";
-import { setDataException } from "~/server/generic/data-quality/repo/exceptions";
+import {
+  clearDataException,
+  setDataException,
+} from "~/server/generic/data-quality/repo/exceptions";
 import { loadDataQualities as readDataQualities } from "~/server/generic/data-quality/repo/hydrate";
-import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   publishAllQualityFixtures,
@@ -47,25 +49,26 @@ import { purchaseOperatorReport } from "./report-purchase-operator";
 // recorded `confirmed` exception removes a purchase from it.
 // Shared aggregates must retain zero and signed totals, cent tolerance, vendor
 // line liveness and null-cost counts while waivers remain durable.
+const purchaseList = async (
+  db: Database,
+  filters: PurchaseFilters,
+  sorts: SortParams[],
+  pagination: PaginationParams,
+) => {
+  await publishQualityFixtures(db, "purchase");
+  const page = await purchaseScaffold.read(db, {
+    filters,
+    sorts,
+    pagination,
+  });
+  return {
+    ...page,
+    data: page.data.map((row) => rawPurchaseListItemOut.parse(row)),
+  };
+};
+
 describe("purchase reconciliation=mismatch filter", () => {
   const ctx = withTestDb();
-  const purchaseList = async (
-    db: Database,
-    filters: PurchaseFilters,
-    sorts: SortParams[],
-    pagination: PaginationParams,
-  ) => {
-    await publishQualityFixtures(ctx.db, "purchase");
-    const page = await purchaseScaffold.read(db, {
-      filters,
-      sorts,
-      pagination,
-    });
-    return {
-      ...page,
-      data: page.data.map((row) => rawPurchaseListItemOut.parse(row)),
-    };
-  };
 
   const makePurchase = async (
     label: string,
@@ -137,6 +140,27 @@ describe("purchase reconciliation=mismatch filter", () => {
     const after = await mismatchIds();
     expect(after).toContain(mismatch.shortcode);
     expect(after).not.toContain(excepted.shortcode);
+
+    await updatePurchase(
+      ctx.db,
+      excepted.shortcode,
+      { notes: "Filed" },
+      ctx.actor,
+    );
+    expect(await mismatchIds()).not.toContain(excepted.shortcode);
+    await updatePurchase(
+      ctx.db,
+      excepted.shortcode,
+      { statedTotal: 120 },
+      ctx.actor,
+    );
+    expect(await mismatchIds()).not.toContain(excepted.shortcode);
+    await clearDataException(
+      ctx.db,
+      { entityId: excepted.shortcode, check: "paperwork_mismatch" },
+      ctx.actor,
+    );
+    expect(await mismatchIds()).toContain(excepted.shortcode);
   });
 });
 
@@ -144,23 +168,6 @@ describe("purchase reconciliation=mismatch filter", () => {
 // (`display.labelPath`) so no client re-derives the verdict.
 describe("purchase list display labels", () => {
   const ctx = withTestDb();
-  const purchaseList = async (
-    db: Database,
-    filters: PurchaseFilters,
-    sorts: SortParams[],
-    pagination: PaginationParams,
-  ) => {
-    await publishQualityFixtures(ctx.db, "purchase");
-    const page = await purchaseScaffold.read(db, {
-      filters,
-      sorts,
-      pagination,
-    });
-    return {
-      ...page,
-      data: page.data.map((row) => rawPurchaseListItemOut.parse(row)),
-    };
-  };
 
   it("composes the expense count, reconciliation verdict and settlement status", async () => {
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
@@ -290,11 +297,7 @@ describe("financial Work sources", () => {
       identity: { kind: "cash" },
       ledgerPartyId: member.shortcode,
     });
-    const accountId = await resolveOrThrow(
-      ctx.db,
-      "financialAccount",
-      account.output.id,
-    );
+    const accountId = account.entityId;
     const transfer = await seedBankTransaction(ctx.db, {
       accountId,
       kind: "account_transfer",
@@ -686,16 +689,10 @@ describe("settlement posting grace", () => {
           }),
         )
         .parse(result);
-      expect({
-        day: householdLocalDate(now),
-        actual: rows.map(({ start, awaiting }) => ({ start, awaiting })),
-      }).toEqual({
-        day: householdLocalDate(now),
-        actual: rows.map(({ start, expected }) => ({
-          start,
-          awaiting: expected,
-        })),
-      });
+      for (const { start, awaiting, expected } of rows)
+        expect(awaiting, `${householdLocalDate(now)} / ${start}`).toBe(
+          expected,
+        );
     }
     for (const [start, now, expected] of [
       ["2026-03-06", "2026-03-11T06:59:59Z", true],

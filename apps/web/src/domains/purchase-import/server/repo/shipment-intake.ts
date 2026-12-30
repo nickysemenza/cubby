@@ -106,21 +106,20 @@ export async function recordImportedShipmentEvidence(
         return {
           ...packet,
           purpose: purpose.success ? purpose.data : "unknown",
-          observations: packet.observations.map((observation) => ({
-            ...observation,
+          observations: packet.observations.map((observation) => {
             // Only a date supplied here has known fallback provenance. A retained
             // date without provenance must not become a claimed stated event.
-            ...(observation.time.kind === "unknown" && original.receivedAt
-              ? { timeBasis: observation.timeBasis ?? "notification_received" }
-              : {}),
-            time:
-              observation.time.kind === "unknown" && original.receivedAt
-                ? {
-                    kind: "date",
-                    value: householdLocalDate(original.receivedAt),
-                  }
-                : observation.time,
-          })),
+            if (observation.time.kind !== "unknown" || !original.receivedAt)
+              return observation;
+            return {
+              ...observation,
+              timeBasis: observation.timeBasis ?? "notification_received",
+              time: {
+                kind: "date",
+                value: householdLocalDate(original.receivedAt),
+              },
+            };
+          }),
         };
       }),
     },

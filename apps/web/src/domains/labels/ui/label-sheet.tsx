@@ -9,7 +9,6 @@ interface InteractiveLabelCellProps {
   role?: "button";
   tabIndex?: number;
   "aria-label"?: string;
-  "aria-pressed"?: boolean;
 }
 
 function getLabelColor(item: LabelItem): string {
@@ -41,8 +40,7 @@ function LabelCell({
     interactionProps.onClick = () => onToggle(item.shortcode);
     interactionProps.role = "button";
     interactionProps.tabIndex = 0;
-    interactionProps["aria-label"] = `Include ${item.name} on printed labels`;
-    interactionProps["aria-pressed"] = true;
+    interactionProps["aria-label"] = `Hide all copies of ${item.name}`;
     interactionProps.onKeyDown = (event) => {
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
@@ -129,7 +127,6 @@ export function LabelSheet({
   const interactive = preview && !!onToggle;
   const n = layout.labelsPerSheet;
 
-  // Build flat list of cell elements: spacers then labels
   const cells: React.ReactNode[] = [];
   for (let i = 0; i < skip; i++) {
     cells.push(
@@ -159,8 +156,9 @@ export function LabelSheet({
   }
 
   // For on-screen, insert page separators between pages
-  const gridChildren: React.ReactNode[] = [];
+  let gridChildren: React.ReactNode[] = cells;
   if (!printOnly && cells.length > n) {
+    gridChildren = [];
     for (let i = 0; i < cells.length; i++) {
       if (i > 0 && i % n === 0) {
         gridChildren.push(
@@ -172,8 +170,6 @@ export function LabelSheet({
       }
       gridChildren.push(cells[i]);
     }
-  } else {
-    gridChildren.push(...cells);
   }
 
   const sheet = (

@@ -44,11 +44,7 @@ package final class RecordSelectionResolver {
         if selection.missing.contains(id) { return "Missing \(descriptor.singular.lowercased())" }
         if selection.errors[id] != nil { return "Unavailable \(descriptor.singular)" }
         guard let row = selection.rows[id] else { return "Loading \(descriptor.singular.lowercased())…" }
-        guard row.title != id, !row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
-            return "Unnamed \(descriptor.singular)"
-        }
-        return row.title
+        return descriptor.pickerTitle(of: row)
     }
 
     package func remember(_ row: EntityRow, entity: EntityKey) {
@@ -196,7 +192,13 @@ package struct StoredRecordSelection: View {
     }
 }
 
-private extension EntityDescriptor {
+extension EntityDescriptor {
+    /// A row's name, falling back when the source only has its ID.
+    func pickerTitle(of row: EntityRow) -> String {
+        row.title == row.id || row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Unnamed \(singular)" : row.title
+    }
+
     /// Keep the same title, thumbnail and record-specific glyph as a picked list row.
     var selectionFields: [String] {
         var fields = [titleField, "displayCover"]

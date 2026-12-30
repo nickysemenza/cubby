@@ -1,6 +1,7 @@
 import type { PurchaseShortcode } from "@cubby/schemas/identifiers";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type ExpenseCreateInput } from "@cubby/schemas/project";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
@@ -8,16 +9,16 @@ import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { updateBankTransactionsWhere } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { updatePurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   readPurchaseById,
   purchaseScaffold,
-  updatePurchase,
 } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { financialTransaction, ingredient } from "~/server/db/schema";
 import { pruneUnusedIngredientAliasesBatch } from "~/server/generic/problems/service/problems.service";
-import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
@@ -60,8 +61,16 @@ describe("Purchase Needs review view", () => {
   const seedLine = (overrides: Partial<ExpenseCreateInput>) =>
     unwrap(createRepoEntity(ctx, "expense", makeExpenseInput(overrides)));
 
-  const setStated = (id: PurchaseShortcode, statedTotal: number) =>
-    unwrap(updatePurchase(ctx.db, id, { statedTotal }, ctx.actor));
+  const setStated = async (code: PurchaseShortcode, statedTotal: number) => {
+    const id = await resolveOrThrow(ctx.db, "purchase", code);
+    await updatePurchaseEventRecords(
+      ctx.db,
+      "purchase",
+      [{ id, values: { statedTotal: moneyToMinor(statedTotal) } }],
+      ctx.actor,
+    );
+    return readPurchaseById(ctx.db, id);
+  };
 
   it("lists paperwork mismatches without modifying matching or mismatched Purchases", async () => {
     const big = await seedLine({
@@ -104,11 +113,8 @@ describe("Purchase Needs review view", () => {
     );
 
     const scopedIds = await Promise.all(
-      [bigCharge.id, smallCharge.id, okCharge.id].map(async (code) =>
-        parseEntityId(
-          "purchase",
-          (await resolveLiveShortcode(ctx.db, code, "purchase"))!,
-        ),
+      [bigCharge.id, smallCharge.id, okCharge.id].map((code) =>
+        resolveOrThrow(ctx.db, "purchase", code),
       ),
     );
     const read = () =>
@@ -131,10 +137,7 @@ describe("Purchase Needs review view", () => {
       parseShortcodeFor("purchase", line.purchaseId),
       100,
     );
-    const purchaseId = parseEntityId(
-      "purchase",
-      (await resolveLiveShortcode(ctx.db, charge.id, "purchase"))!,
-    );
+    const purchaseId = await resolveOrThrow(ctx.db, "purchase", charge.id);
     const account = await insertWithShortcode(ctx.db, "financialAccount", {
       name: "Posted Refund Card",
       identity: {

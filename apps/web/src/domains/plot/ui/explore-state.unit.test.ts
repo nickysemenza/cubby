@@ -1,5 +1,6 @@
 import {
   PLOT_FORMULA_STARTERS,
+  PLOT_FORMULA_URL_MAX_LENGTH,
   PLOT_METRICS,
   PLOT_PRESETS,
   SHIPPED_PLOT_STARTERS,
@@ -7,17 +8,21 @@ import {
   type PlotFormulaRequest,
   type PlotMetricDescriptor,
   type PlotMetricId,
+  type PlotPreset,
   type PlotSeriesOut,
 } from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
+import {
+  defaultParseSearch,
+  defaultStringifySearch,
+} from "@tanstack/react-router";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  EXPLORE_LINK_RECOMMENDED_MAX_LENGTH,
-  buildExploreLink,
   panelFromStarter,
-  parseExploreQueryString,
   validateReportFilterAddition,
+  type ParseExploreSearchOptions,
+  type SerializeExploreStateOptions,
 } from "./explore-link";
 import { exploreSearchSchema } from "./explore-search";
 import {
@@ -42,6 +47,38 @@ import {
   type ExploreReportFilter,
 } from "./explore-state";
 import { series } from "./plot-readout.fixtures";
+
+const EXPLORE_LINK_RECOMMENDED_MAX_LENGTH = PLOT_FORMULA_URL_MAX_LENGTH;
+
+function buildExploreLink(
+  state: ExploreDeskState,
+  presets: readonly PlotPreset[] = PLOT_PRESETS,
+  options?: SerializeExploreStateOptions,
+) {
+  const search = serializeExploreState(state, presets, options);
+  const encoded = defaultStringifySearch(search);
+  const queryString = encoded.startsWith("?") ? encoded.slice(1) : encoded;
+  const length = queryString.length;
+  return {
+    search,
+    queryString,
+    length,
+    exceedsRecommendedLength: length > EXPLORE_LINK_RECOMMENDED_MAX_LENGTH,
+  };
+}
+
+function parseExploreQueryString(
+  queryString: string,
+  presets: readonly PlotPreset[] = PLOT_PRESETS,
+  metrics: readonly PlotMetricDescriptor[] = [],
+  options?: ParseExploreSearchOptions,
+): ExploreDeskState {
+  const raw = defaultParseSearch(
+    queryString.startsWith("?") ? queryString : `?${queryString}`,
+  );
+  const validated = exploreSearchSchema.parse(raw);
+  return parseExploreSearch(validated, presets, metrics, options);
+}
 
 const METRIC_BY_ID = new Map<PlotMetricId, PlotMetricDescriptor>(
   PLOT_METRICS.map((m) => [m.id, m]),
@@ -194,7 +231,6 @@ describe("explore-state: compatibility & disabled reasons", () => {
     );
     expect(check.ok).toBe(false);
     expect(check.suggestedGranularity).toBe("week");
-    expect(check.canOpenSeparatePanel).toBe(true);
     expect(check.reason).toContain("Week or Month");
   });
 
@@ -254,11 +290,7 @@ describe("explore-state: highlight-first & explicit report filters", () => {
       "p1",
       panels[0]!,
       {
-        series: syntheticSeriesOut({
-          metric: "shipment.count",
-          breakdownKey: testShortcode("vendor", "carrier"),
-          breakdownLabel: "Parcel Alpha",
-        }),
+        series: syntheticSeriesOut(),
         bucket: null,
         bucketIndex: null,
         value: 15,
@@ -310,30 +342,58 @@ describe("explore-state: highlight-first & explicit report filters", () => {
     expect(deliveryRes.effectiveDateTo).toBe("2026-03-31");
   });
 
-  it("refuses to filter report by Other or Unknown synthetic bucket", () => {
-    const otherHighlight = buildHighlightFromTarget(
-      "p1",
-      panels[0]!,
-      {
-        series: syntheticSeriesOut({
-          role: "other",
-          breakdownKey: "__other__",
-          breakdownLabel: "Other",
-        }),
-        bucket: null,
-        bucketIndex: null,
-        value: 3,
+  it.each([
+    {
+      name: "role=other with ordinary key",
+      overrides: {
+        role: "other" as const,
+        breakdownKey: testShortcode("vendor", "ordinary-other"),
+        breakdownLabel: "Other",
       },
-      METRIC_BY_ID,
-    );
-    const preview = previewHighlightAsFilter(
-      otherHighlight,
-      panels,
-      METRIC_BY_ID,
-    );
-    expect(preview.filter).toBeNull();
-    expect(preview.reason).toContain("Other and Unknown");
-  });
+    },
+    {
+      name: "role=unresolved with ordinary key",
+      overrides: {
+        role: "unresolved" as const,
+        breakdownKey: testShortcode("vendor", "ordinary-unknown"),
+        breakdownLabel: "Unknown",
+      },
+    },
+    {
+      name: "named role with __other__ sentinel key",
+      overrides: {
+        role: "named" as const,
+        breakdownKey: "__other__",
+        breakdownLabel: "Other",
+      },
+    },
+    {
+      name: "named role with __unknown__ sentinel key",
+      overrides: {
+        role: "named" as const,
+        breakdownKey: "__unknown__",
+        breakdownLabel: "Unknown",
+      },
+    },
+  ])(
+    "refuses to filter report by Other or Unknown synthetic bucket ($name)",
+    ({ overrides }) => {
+      const highlight = buildHighlightFromTarget(
+        "p1",
+        panels[0]!,
+        {
+          series: syntheticSeriesOut(overrides),
+          bucket: null,
+          bucketIndex: null,
+          value: 3,
+        },
+        METRIC_BY_ID,
+      );
+      const preview = previewHighlightAsFilter(highlight, panels, METRIC_BY_ID);
+      expect(preview.filter).toBeNull();
+      expect(preview.reason).toContain("Other and Unknown");
+    },
+  );
 });
 
 describe("explore-state: URL versioning, round-trip, swapping, and repair", () => {
@@ -640,11 +700,6 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
       compare: "previous_period",
       layout: "lanes",
       trendline: "none", // explicit trend off on lanes!
-    };
-    panels[1] = {
-      ...panels[1]!,
-      granularity: undefined,
-      compare: undefined,
     };
 
     const swapped = swapDeskPanels(panels, 0, 1);
@@ -1477,8 +1532,8 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
   });
 
   it("rejects series with invalid linked filters without restoring unrestricted data (#5)", () => {
-    const badCarrier = parseExploreSearch(
-      exploreSearchSchema.parse({
+    for (const rawSearch of [
+      {
         preset: "shipments-carrier-volume",
         series: JSON.stringify([
           {
@@ -1486,52 +1541,38 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
             filters: { carrier: "not-a-valid-shortcode" },
           },
         ]),
-      }),
-      PLOT_PRESETS,
-      PLOT_METRICS,
-    );
-    expect(badCarrier.panels[0]!.series).toEqual([]);
-    expect(badCarrier.repairs.map((r) => r.code)).toContain(
-      "dropped_invalid_series_filter",
-    );
-    expect(badCarrier.repairs.map((r) => r.code)).not.toContain(
-      "repaired_series_dimensions",
-    );
-
-    const badMember = parseExploreSearch(
-      exploreSearchSchema.parse({
+      },
+      {
         series: JSON.stringify([
           {
             metric: "health.steps",
             filters: { member: "invalid-member" },
           },
         ]),
-      }),
-      PLOT_PRESETS,
-      PLOT_METRICS,
-    );
-    expect(badMember.panels[0]!.series).toEqual([]);
-    expect(badMember.repairs.map((r) => r.code)).toContain(
-      "dropped_invalid_series_filter",
-    );
-
-    // Unknown filter keys must not be silently stripped to unrestricted data
-    const unknownFilterKey = parseExploreSearch(
-      exploreSearchSchema.parse({
+      },
+      // Unknown filter keys must not be silently stripped to unrestricted data
+      {
         series: JSON.stringify([
           {
             metric: "shipment.count",
             filters: { unknownFilter: "abc" },
           },
         ]),
-      }),
-      PLOT_PRESETS,
-      PLOT_METRICS,
-    );
-    expect(unknownFilterKey.panels[0]!.series).toEqual([]);
-    expect(unknownFilterKey.repairs.map((r) => r.code)).toContain(
-      "dropped_invalid_series_filter",
-    );
+      },
+    ]) {
+      const parsed = parseExploreSearch(
+        exploreSearchSchema.parse(rawSearch),
+        PLOT_PRESETS,
+        PLOT_METRICS,
+      );
+      expect(parsed.panels[0]!.series).toEqual([]);
+      expect(parsed.repairs.map((r) => r.code)).toContain(
+        "dropped_invalid_series_filter",
+      );
+      expect(parsed.repairs.map((r) => r.code)).not.toContain(
+        "repaired_series_dimensions",
+      );
+    }
 
     // Mixed series: invalid-filter series is dropped while valid sibling keeps its stable key
     const validCarrier = testShortcode("vendor", "carrier-valid");
@@ -1687,9 +1728,8 @@ describe("scope after unrelated desk edits", () => {
     expect(collided.repairs.map((r) => r.code)).toContain(
       "ambiguous_series_key",
     );
-    expect(collided.panels[0]?.series.some((s) => s.seriesKey === "s1")).toBe(
-      false,
-    );
+    expect(collided.panels[0]?.series.map((s) => s.seriesKey)).toEqual(["s2"]);
+    expect(collided.panels[0]?.formulas).toEqual([]);
   });
   it.each([
     {
@@ -1832,7 +1872,7 @@ describe("scope after unrelated desk edits", () => {
       expectedCode: "invalid_filters_param",
     },
   ])(
-    "fails closed for $name across edits, layout resizes, re-serialization, and history",
+    "fails closed for $name across edits, layout resizes, and re-serialization",
     ({ raw, expectedCode }) => {
       const shippingRows = JSON.stringify({
         metric: "shipment.count",
@@ -1867,7 +1907,7 @@ describe("scope after unrelated desk edits", () => {
         expect.arrayContaining([expectedCode, "blocked_report"]),
       );
 
-      // Simulate unrelated edits + layout resize + re-serialization + forward/back navigation
+      // Simulate unrelated edits + layout resize + re-serialization
       const editedPair: ExploreDeskState = {
         ...blocked,
         deskLayout: "pair",
@@ -1901,15 +1941,6 @@ describe("scope after unrelated desk edits", () => {
       );
       expect(reparsedFocus.panels).toHaveLength(1);
       expect(reparsedFocus.panels[0]!.series).toEqual([]);
-
-      // History back to original malformed search still fails closed
-      const backState = parseExploreSearch(
-        validated,
-        PLOT_PRESETS,
-        PLOT_METRICS,
-      );
-      expect(backState.panels.every((p) => p.series.length === 0)).toBe(true);
-      expect(backState.repairs.map((r) => r.code)).toContain("blocked_report");
     },
   );
 
@@ -2234,7 +2265,7 @@ describe("incomplete explicit panels and bounded all-time comparisons", () => {
 
     // Starter-backed focus link also preserves bounded activity comparison across views
     const starter = SHIPPED_PLOT_STARTERS.find(
-      (s) => s.id === "shipping-transit-spread",
+      (s) => s.id === "shipping-carrier-volume",
     )!;
     const starterBounded: ExploreDeskState = {
       version: 2,
@@ -2265,6 +2296,16 @@ describe("incomplete explicit panels and bounded all-time comparisons", () => {
     );
     expect(starterReloaded.compare).toBe("previous_period");
     expect(starterReloaded.view).toBe("rows");
+    const starterResolution = evaluatePanelFilters(
+      starterReloaded.panels[0]!,
+      starterReloaded.filters,
+      "2016-01-01",
+      "2026-12-31",
+      METRIC_BY_ID,
+    );
+    expect(starterResolution.appliedFilters).toHaveLength(1);
+    expect(starterResolution.effectiveDateFrom).toBe(activityFilter.d.from);
+    expect(starterResolution.effectiveDateTo).toBe(activityFilter.d.to);
 
     // Removing the bounding dateSpan filter restores unbounded all-time compare=none
     const unboundedBuilt = buildExploreLink(

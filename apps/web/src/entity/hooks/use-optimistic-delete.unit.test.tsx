@@ -13,8 +13,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import type { EntityEditResult } from "~/entity/editing/types";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
-import { useCubbyTable } from "~/ui/data-ink/table/table-features";
 
+import { resolveEntityActionHandles } from "../actions/entity-action-runtime";
 import type { DeletableConfig } from "./use-deletable-config";
 import { useOptimisticDelete } from "./use-optimistic-delete";
 
@@ -57,14 +57,6 @@ function imageDeletable(requests: string[][]): DeletableConfig {
     entityLabel: "Image",
     entity: "image",
   };
-}
-
-function useTableRows(rows: TestRow[]) {
-  return useCubbyTable({
-    data: rows,
-    columns: [],
-    getRowId: (row) => row.id,
-  }).getRowModel().rows;
 }
 
 function createDeferredCommandPort() {
@@ -175,8 +167,14 @@ describe("useOptimisticDelete", () => {
     await waitFor(() => expect(command.requests).toHaveLength(1));
     command.resolve(refusedProduct);
     await waitFor(() =>
-      expect(harness.queryClient.getQueryData(key)).toEqual(original),
+      expect(
+        harness.queryClient
+          .getMutationCache()
+          .getAll()
+          .map(({ state }) => state.error?.message),
+      ).toContain("Delete refused"),
     );
+    expect(harness.queryClient.getQueryData(key)).toEqual(original);
   });
 
   it("opens one real confirmation dialog for every selected row and preserves selection on cancel", async () => {
@@ -186,22 +184,26 @@ describe("useOptimisticDelete", () => {
       { id: "PRD-3333", name: "Bananas" },
     ];
     const hook = renderHook(
-      () =>
-        useOptimisticDelete<TestRow>({
+      () => {
+        const del = useOptimisticDelete<TestRow>({
           deletable: registeredDeletable(),
           commandPort: command.commandPort,
-        }),
+        });
+        const bound =
+          del.deleteActionDefinition &&
+          resolveEntityActionHandles(del.deleteActionDefinition, "product");
+        return { ...del, runBulkDelete: bound?.run };
+      },
       { wrapper: QueryHarness },
     );
-    const table = renderHook(() => useTableRows(rows), {
-      wrapper: QueryHarness,
-    });
-    const action = hook.result.current.deleteBulkAction;
-    if (!action) throw new Error("Expected delete bulk action");
+    const runBulkDelete = hook.result.current.runBulkDelete;
+    if (!runBulkDelete) throw new Error("Expected delete action definition");
 
     let outcome: Promise<{ success: boolean }> | undefined;
     act(() => {
-      outcome = action.onExecute(table.result.current);
+      outcome = Promise.resolve(runBulkDelete(rows)) as Promise<{
+        success: boolean;
+      }>;
     });
     if (!outcome) throw new Error("Expected bulk delete outcome.");
     render(<>{hook.result.current.deleteDialog}</>, { wrapper: QueryHarness });
@@ -221,22 +223,26 @@ describe("useOptimisticDelete", () => {
       { id: "PRD-3333", name: "Bananas" },
     ];
     const hook = renderHook(
-      () =>
-        useOptimisticDelete<TestRow>({
+      () => {
+        const del = useOptimisticDelete<TestRow>({
           deletable: registeredDeletable(),
           commandPort: command.commandPort,
-        }),
+        });
+        const bound =
+          del.deleteActionDefinition &&
+          resolveEntityActionHandles(del.deleteActionDefinition, "product");
+        return { ...del, runBulkDelete: bound?.run };
+      },
       { wrapper: QueryHarness },
     );
-    const table = renderHook(() => useTableRows(rows), {
-      wrapper: QueryHarness,
-    });
-    const action = hook.result.current.deleteBulkAction;
-    if (!action) throw new Error("Expected delete bulk action");
+    const runBulkDelete = hook.result.current.runBulkDelete;
+    if (!runBulkDelete) throw new Error("Expected delete action definition");
 
     let outcome: Promise<{ success: boolean }> | undefined;
     act(() => {
-      outcome = action.onExecute(table.result.current);
+      outcome = Promise.resolve(runBulkDelete(rows)) as Promise<{
+        success: boolean;
+      }>;
     });
     if (!outcome) throw new Error("Expected bulk delete outcome.");
     render(<>{hook.result.current.deleteDialog}</>, { wrapper: QueryHarness });
@@ -306,24 +312,26 @@ describe("useOptimisticDelete", () => {
       { id: "PRD-3333", name: "Bananas" },
     ];
     const hook = renderHook(
-      () =>
-        useOptimisticDelete<TestRow>({
+      () => {
+        const del = useOptimisticDelete<TestRow>({
           deletable: registeredDeletable(),
           commandPort: command.commandPort,
           impactPreviewOperations: {
             connections: blockingConnections(previewed),
           },
-        }),
+        });
+        const bound =
+          del.deleteActionDefinition &&
+          resolveEntityActionHandles(del.deleteActionDefinition, "product");
+        return { ...del, runBulkDelete: bound?.run };
+      },
       { wrapper: QueryHarness },
     );
-    const table = renderHook(() => useTableRows(rows), {
-      wrapper: QueryHarness,
-    });
-    const action = hook.result.current.deleteBulkAction;
-    if (!action) throw new Error("Expected delete bulk action");
+    const runBulkDelete = hook.result.current.runBulkDelete;
+    if (!runBulkDelete) throw new Error("Expected delete action definition");
 
     act(() => {
-      void action.onExecute(table.result.current);
+      void runBulkDelete(rows);
     });
     render(<>{hook.result.current.deleteDialog}</>, { wrapper: QueryHarness });
 

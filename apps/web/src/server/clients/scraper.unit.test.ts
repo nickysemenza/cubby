@@ -302,15 +302,20 @@ describe("fetchRecipePageOrScrape", () => {
 
   it("surfaces both direct and Browser Run diagnostics and manual HTML paste guidance when both fail", async () => {
     const fetchResponse = vi.fn(async () => htmlResponse("Blocked", 403));
-    const browser = createBrowserMock(() =>
-      browserJsonResponse(
-        {
-          success: true,
-          result: "<html><body>Access Denied</body></html>",
-          meta: { status: 403, title: "Access Denied" },
-        },
-        { status: 200 },
-      ),
+    const browser = createBrowserMock((action) =>
+      action === "markdown"
+        ? browserJsonResponse({
+            success: false,
+            errors: [{ message: "Synthetic markdown failure" }],
+          })
+        : browserJsonResponse(
+            {
+              success: true,
+              result: "<html><body>Access Denied</body></html>",
+              meta: { status: 403, title: "Access Denied" },
+            },
+            { status: 200 },
+          ),
     );
 
     await expect(
@@ -322,7 +327,7 @@ describe("fetchRecipePageOrScrape", () => {
         },
       ),
     ).rejects.toThrow(
-      /direct fetch failed \(HTTP 403\); Browser Run fallback failed \(rendered page returned HTTP 403\)\. Paste the page HTML manually\./u,
+      /direct fetch failed \(HTTP 403\); Browser Run fallback failed \(rendered page returned HTTP 403\); markdown fallback failed \(.*Synthetic markdown failure.*\)\. Paste the page HTML manually\./u,
     );
   });
 
@@ -801,6 +806,7 @@ describe("fetchPageMarkdownWithBrowserFallback shared wall-clock budget", () => 
       const browser = createBrowserMock(() => new Promise<Response>(() => {}));
 
       const startedAt = Date.now();
+      let settledAt: number | undefined;
       const promise = fetchPageMarkdownWithBrowserFallback(
         "https://receipts.example.test/slow",
         {
@@ -808,7 +814,10 @@ describe("fetchPageMarkdownWithBrowserFallback shared wall-clock budget", () => 
           fetchResponse,
           browser: browser.binding,
         },
-      );
+      ).then((value) => {
+        settledAt = Date.now();
+        return value;
+      });
 
       // Direct fetch caps at 5s, leaving 9s of the 14s budget for Browser Run.
       await vi.advanceTimersByTimeAsync(5_000);
@@ -820,7 +829,7 @@ describe("fetchPageMarkdownWithBrowserFallback shared wall-clock budget", () => 
 
       await vi.advanceTimersByTimeAsync(9_000);
       const result = await promise;
-      expect(Date.now() - startedAt).toBe(14_000);
+      expect(settledAt).toBe(startedAt + 14_000);
       expect(result).toMatchObject({
         outcome: "unavailable",
         reason: "timeout",
@@ -849,10 +858,14 @@ describe("fetchPageMarkdownWithBrowserFallback shared wall-clock budget", () => 
       const browser = createBrowserMock(() => new Promise<Response>(() => {}));
 
       const startedAt = Date.now();
+      let settledAt: number | undefined;
       const promise = fetchPageMarkdownWithBrowserFallback(
         "https://shop.example.test/slow",
         { fetchResponse, browser: browser.binding },
-      );
+      ).then((value) => {
+        settledAt = Date.now();
+        return value;
+      });
 
       await vi.advanceTimersByTimeAsync(5_000);
       expect(fetchResponse).toHaveBeenCalledWith(
@@ -863,7 +876,7 @@ describe("fetchPageMarkdownWithBrowserFallback shared wall-clock budget", () => 
 
       await vi.advanceTimersByTimeAsync(4_000);
       const result = await promise;
-      expect(Date.now() - startedAt).toBe(9_000);
+      expect(settledAt).toBe(startedAt + 9_000);
       expect(result).toMatchObject({
         outcome: "unavailable",
         reason: "timeout",

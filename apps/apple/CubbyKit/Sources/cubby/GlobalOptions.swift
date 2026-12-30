@@ -59,8 +59,6 @@ struct CLIContext {
     /// The CLI's own product name; it carries no installation id (that concept is native-app only).
     let identity: ClientIdentity
     let client: CubbyClient
-    let json: Bool
-    let compact: Bool
 
     static func make(from options: GlobalOptions) throws -> CLIContext {
         let baseURL = try options.resolvedBaseURL
@@ -82,9 +80,7 @@ struct CLIContext {
             host: host,
             credentials: credentials,
             identity: identity,
-            client: CubbyClient(baseURL: baseURL, credentials: credentials, identity: identity),
-            json: options.json,
-            compact: options.compact
+            client: CubbyClient(baseURL: baseURL, credentials: credentials, identity: identity)
         )
     }
 }

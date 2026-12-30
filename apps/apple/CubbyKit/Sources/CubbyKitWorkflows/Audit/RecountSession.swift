@@ -606,7 +606,6 @@ public final class RecountSession {
         var unit: String? = nil
         var upperValue: Double? = nil
         var target: String? = nil
-        var targetName: String? = nil
 
         init(_ resolution: RecountResolution) {
             switch resolution {
@@ -617,10 +616,9 @@ public final class RecountSession {
                 value = amount.value
                 unit = amount.unit
                 upperValue = amount.upperValue
-            case .relocate(let location, let name):
+            case .relocate(let location, _):
                 kind = .relocate
                 target = location.rawValue
-                targetName = name
             }
         }
 

@@ -1,5 +1,8 @@
 import type { WorkflowCommandRequest } from "@cubby/schemas/workflow-command";
-import { useQueryClient } from "@tanstack/react-query";
+import {
+  type MutationFunctionContext,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
@@ -24,10 +27,18 @@ export function useWorkflowCommand({
     mutationFn: () => ({
       mutationFn: async (request: WorkflowCommandRequest) => {
         const declared = await loadWorkflowCommandOptions(request.operation);
-        const { command } = declared;
+        const { command, mutationFn: declaredMutationFn } = declared;
+        if (!declaredMutationFn) {
+          throw new Error(
+            `Workflow command "${request.operation}" has no mutationFn`,
+          );
+        }
         const options = {
-          mutationFn: async (body: WorkflowCommandRequest["body"]) => {
-            const result = await declared.mutationFn(body);
+          mutationFn: async (
+            body: WorkflowCommandRequest["body"],
+            context: MutationFunctionContext,
+          ) => {
+            const result = await declaredMutationFn(body, context);
             try {
               // Synchronous receipt patches precede invalidation; follow-up work
               // cannot turn an accepted transport write into a retryable failure.
@@ -63,11 +74,8 @@ export function useWorkflowCommand({
             ? [`${field.label}: ${value}`]
             : [];
         });
-        const message = facts.length ? facts.join("; ") : undefined;
-        if (typeof message === "string" || command.success)
-          toast.success(
-            typeof message === "string" ? message : command.success,
-          );
+        const message = facts.length ? facts.join("; ") : command.success;
+        if (message) toast.success(message);
         return { request, result };
       },
     }),

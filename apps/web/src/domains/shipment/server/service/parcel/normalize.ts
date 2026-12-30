@@ -33,14 +33,10 @@ const parcelDelivery = z.object({
 });
 export type ParcelDelivery = z.infer<typeof parcelDelivery>;
 
-/** Parcel's documented delivery status codes. */
+/** Parcel delivery status codes referenced by Cubby's status mapping. */
 const PARCEL_STATUS = {
   completed: 0,
-  frozen: 1,
-  inTransit: 2,
-  expectingPickup: 3,
   outForDelivery: 4,
-  notFound: 5,
   failedAttempt: 6,
   exception: 7,
   infoReceived: 8,
@@ -157,6 +153,20 @@ const WORDED =
  *
  * Returns null for anything else; the event is then left out, never guessed.
  */
+function dateOrLocal(
+  day: string,
+  hh: string | undefined,
+  mm: string | undefined,
+  ss: string | undefined,
+  meridiem?: string,
+): Exclude<EventTime, { kind: "unknown" }> | null {
+  if (hh === undefined) return { kind: "date", value: day };
+  const time = clock(hh, mm, ss, meridiem);
+  return time
+    ? { kind: "local", value: `${day}T${time}`, timezone: null }
+    : null;
+}
+
 export function parseParcelDate(
   raw: string,
   capturedAt: Date,
@@ -167,12 +177,7 @@ export function parseParcelDate(
   if (iso) {
     const [, y, m, d, hh, mm, ss] = iso;
     if (!calendarDay(Number(y), Number(m), Number(d))) return null;
-    const day = `${y}-${m}-${d}`;
-    if (hh === undefined) return { kind: "date", value: day };
-    const time = clock(hh, mm, ss, undefined);
-    return time
-      ? { kind: "local", value: `${day}T${time}`, timezone: null }
-      : null;
+    return dateOrLocal(`${y}-${m}-${d}`, hh, mm, ss);
   }
   const worded = WORDED.exec(text);
   if (!worded) return null;
@@ -193,12 +198,13 @@ export function parseParcelDate(
     ? Number(yearText)
     : inferYear(month, day, weekday, capturedAt);
   if (year === undefined || !calendarDay(year, month, day)) return null;
-  const date = plainDate(year, month, day);
-  if (hh === undefined) return { kind: "date", value: date };
-  const time = clock(hh, mm, ss, meridiem?.replaceAll(".", ""));
-  return time
-    ? { kind: "local", value: `${date}T${time}`, timezone: null }
-    : null;
+  return dateOrLocal(
+    plainDate(year, month, day),
+    hh,
+    mm,
+    ss,
+    meridiem?.replaceAll(".", ""),
+  );
 }
 
 /**
@@ -379,20 +385,22 @@ export function normalizeParcelDelivery(
   );
   // Parcel lists the newest scan first.
   for (const event of events) {
-    const time = event.date
-      ? parseParcelDate(event.date, context.capturedAt)
+    const printedDate = event.date?.trim() ?? "";
+    const time = printedDate
+      ? parseParcelDate(printedDate, context.capturedAt)
       : null;
     const wording = event.event.trim();
     if (!time || !wording) continue;
-    const scanDay = dayOf(time);
-    if (scanDay !== null && scanDay > latestScanDay) continue;
+    if (time.value.slice(0, 10) > latestScanDay) continue;
     const additional = event.additional?.trim() || null;
     const rawStatus = (
       additional ? `${wording} — ${additional}` : wording
     ).slice(0, 4000);
     const location = event.location?.trim() || null;
-    const sourceEventKey =
-      `${event.date!.trim()}|${wording}|${location ?? ""}`.slice(0, 500);
+    const sourceEventKey = `${printedDate}|${wording}|${location ?? ""}`.slice(
+      0,
+      500,
+    );
     if (seen.has(sourceEventKey)) continue;
     seen.add(sourceEventKey);
     const stated = parcelEventKind(rawStatus);
@@ -421,6 +429,7 @@ export function normalizeParcelDelivery(
     });
     if (observations.length >= MAX_OBSERVATIONS) break;
   }
+  const newestStated = observations[0];
   const emptyDeliveredWarning =
     statusCode === PARCEL_STATUS.completed && observations.length === 0;
   const delivered =
@@ -449,9 +458,6 @@ export function normalizeParcelDelivery(
     capturedAt: context.capturedAt.toISOString(),
     content,
   };
-  const stated = observations.filter(
-    (observation) => observation.timeBasis === "stated_event",
-  );
   const sourceShipmentKey = amazon
     ? parcelAmazonPackageKey(amazon.orderId, amazon.shipmentId ?? "order")
     : `parcel:${carrierCode}:${providerTrackingNumber}`;
@@ -481,10 +487,10 @@ export function normalizeParcelDelivery(
     outForDelivery:
       !delivered &&
       (statusCode === PARCEL_STATUS.outForDelivery ||
-        stated[0]?.kind === "out_for_delivery"),
+        newestStated?.kind === "out_for_delivery"),
     emptyDeliveredWarning,
     expectedDay: expected ? dayOf(expected.time) : null,
-    lastEventDay: stated[0] ? dayOf(stated[0].time) : null,
+    lastEventDay: newestStated ? dayOf(newestStated.time) : null,
     source,
     packet,
   };

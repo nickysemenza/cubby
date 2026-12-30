@@ -94,8 +94,7 @@ export const isOperationEntity = (
   operation: OperationId,
   value: string | null | undefined,
 ): value is string =>
-  value != null &&
-  new Set<string>(operationDefinition(operation).entities).has(value);
+  value != null && operationDefinition(operation).entities.includes(value);
 
 export const operationDefinition = <Id extends OperationId>(
   operation: Id,

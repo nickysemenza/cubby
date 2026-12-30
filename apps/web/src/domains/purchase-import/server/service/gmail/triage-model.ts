@@ -7,6 +7,7 @@ import { paidRunPreflight } from "~/domains/purchase-import/server/service/execu
 import {
   decisionChoiceFitsContext,
   decisionModelFor,
+  type DecisionChoiceResult,
   runDecisionChoice,
 } from "~/server/ai/decision-model";
 import {
@@ -66,12 +67,17 @@ export const productionMailTriage =
       promptVersion: MAILBOX_TRIAGE_FEATURE.promptVersion,
       operation: "mailbox-triage",
     });
-    if (result.selectedIndex === null) return "uncertain";
-    const choice = mailTriageChoices[result.selectedIndex] ?? "uncertain";
-    return choice === "unrelated" && result.confidence !== "high"
-      ? "uncertain"
-      : choice;
+    return mailTriageClassification(result);
   };
+
+export function mailTriageClassification({
+  selectedIndex,
+  confidence,
+}: Pick<DecisionChoiceResult, "selectedIndex" | "confidence">) {
+  if (selectedIndex === null) return "uncertain";
+  const choice = mailTriageChoices[selectedIndex] ?? "uncertain";
+  return choice === "unrelated" && confidence !== "high" ? "uncertain" : choice;
+}
 
 export const productionMailRelevance =
   (

@@ -1,7 +1,7 @@
 import { lazy, type ReactNode } from "react";
 
 import type { GuideSegment } from "../guide-segments";
-import { docSlug } from "./doc-paths";
+import { docSectionMeta, type DocSectionMeta } from "./docs-meta";
 
 // This registry is imported by the eager route tree. Each Markdown guide is
 // pre-rendered at build/dev time by `docsPrerender()` into a lazy module of
@@ -18,28 +18,14 @@ const FeaturesSection = lazy(() =>
   })),
 );
 
-export interface DocSection {
-  slug: string;
-  title: string;
-  group: string;
-  sourcePath?: string;
+export interface DocSection extends DocSectionMeta {
   render: () => ReactNode;
 }
 
-const referenceSections: DocSection[] = [
-  {
-    slug: "concepts",
-    title: "Concepts",
-    group: "Reference",
-    render: () => <ConceptsSection />,
-  },
-  {
-    slug: "features",
-    title: "Features",
-    group: "Reference",
-    render: () => <FeaturesSection />,
-  },
-];
+const REFERENCE_RENDERERS: Record<string, () => ReactNode> = {
+  concepts: () => <ConceptsSection />,
+  features: () => <FeaturesSection />,
+};
 
 const DOCS_PREFIX = "../../../../../../docs/guide/";
 const guideModules = import.meta.glob<readonly GuideSegment[]>(
@@ -47,53 +33,31 @@ const guideModules = import.meta.glob<readonly GuideSegment[]>(
   { query: "?cubby-guide", import: "default" },
 );
 
-function sectionTitle(filename: string): string {
-  const title = filename.replace(/\.md$/i, "");
-  if (title.toLowerCase() === "readme") return "Overview";
-  return title
-    .replaceAll("-", " ")
-    .replace(/^\p{L}/u, (letter) => letter.toUpperCase());
-}
-
-const markdownSections: DocSection[] = Object.entries(guideModules)
-  .sort(([left], [right]) => {
-    const leftPath = left.slice(DOCS_PREFIX.length);
-    const rightPath = right.slice(DOCS_PREFIX.length);
-    if (leftPath === "README.md") return -1;
-    if (rightPath === "README.md") return 1;
-    const leftNested = leftPath.includes("/");
-    const rightNested = rightPath.includes("/");
-    return (
-      Number(leftNested) - Number(rightNested) || left.localeCompare(right)
-    );
-  })
-  .map(([modulePath, load]) => {
-    const sourcePath = modulePath.slice(DOCS_PREFIX.length);
-    const parts = sourcePath.split("/");
-    const GuideSection = lazy(async () => {
-      const [segments, { GuideDoc }] = await Promise.all([
-        load(),
-        import("./components/guide-doc"),
-      ]);
-      return {
-        default: () => <GuideDoc segments={segments} />,
-      };
-    });
-
+/** The sidebar and route use the same source-backed list. */
+export const docSections: DocSection[] = docSectionMeta.map((meta) => {
+  if (!meta.sourcePath) {
+    const render = REFERENCE_RENDERERS[meta.slug];
+    if (!render)
+      throw new Error(`Missing docs renderer for reference slug: ${meta.slug}`);
+    return { ...meta, render };
+  }
+  const load = guideModules[`${DOCS_PREFIX}${meta.sourcePath}`];
+  if (!load)
+    throw new Error(`Missing docs guide module for path: ${meta.sourcePath}`);
+  const GuideSection = lazy(async () => {
+    const [segments, { GuideDoc }] = await Promise.all([
+      load(),
+      import("./components/guide-doc"),
+    ]);
     return {
-      slug: docSlug(sourcePath),
-      title: sectionTitle(parts.at(-1)!),
-      group: parts.length > 1 ? parts[0]! : "Guide",
-      sourcePath,
-      render: () => <GuideSection />,
+      default: () => <GuideDoc segments={segments} />,
     };
   });
-
-/** The sidebar and route use the same source-backed list. */
-export const docSections: DocSection[] = [
-  ...markdownSections,
-  ...referenceSections,
-];
+  return {
+    ...meta,
+    render: () => <GuideSection />,
+  };
+});
 
 export function getDocSection(slug: string): DocSection | undefined {
   return docSections.find((section) => section.slug === slug);

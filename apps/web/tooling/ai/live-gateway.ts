@@ -184,10 +184,10 @@ function precheckFunding(
 
 async function reserveEvaluation(
   env: Env,
-  request: Request,
   route: string,
   body: ArrayBuffer | undefined,
   model: string | undefined,
+  resolveWorkersModel: () => string,
 ) {
   if (!env.EVAL_BUDGET_URL) return undefined;
   const questions =
@@ -201,12 +201,7 @@ async function reserveEvaluation(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       action: "reserve",
-      model:
-        route === "workers-ai"
-          ? workersAiModel(
-              new URL(request.url).pathname.slice("/workers-ai/".length),
-            )
-          : model,
+      model: route === "workers-ai" ? resolveWorkersModel() : model,
       route,
       count: questions?.success
         ? Object.keys(questions.data.questions).length
@@ -237,6 +232,7 @@ async function reportEvaluationFailure(
   // refusal is only a zero-cost candidate; the host also requires the exact
   // failed receipt with no usage before releasing it.
   let refused = false;
+  let classifyError: Error | undefined;
   try {
     const funding = route && creditFundingFor(route);
     if (upstream && funding)
@@ -246,13 +242,52 @@ async function reportEvaluationFailure(
           text: await upstream.clone().text(),
           funding,
         }) !== null;
-  } finally {
-    await fetch(env.EVAL_BUDGET_URL, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: refused ? "refused" : "failed", id }),
-    });
+  } catch (error) {
+    classifyError =
+      error instanceof Error
+        ? error
+        : new Error(String(error), { cause: error });
   }
+  const action = refused ? "refused" : "failed";
+  const report = await fetch(env.EVAL_BUDGET_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, id }),
+  });
+  const reportBody = await report.text();
+  if (action === "refused") {
+    if (report.status !== 200) {
+      const reportError = new Error(
+        `Evaluation budget refused-report failed (${report.status}): ${reportBody.slice(0, 400)}`,
+      );
+      if (classifyError !== undefined) {
+        throw new AggregateError(
+          [classifyError, reportError],
+          "Evaluation refusal classification and budget report failed",
+          { cause: classifyError },
+        );
+      }
+      throw reportError;
+    }
+  } else {
+    const expectedStop =
+      report.status === 403 &&
+      reportBody.includes("Unknown physical-call outcome");
+    if (!expectedStop && report.status !== 200) {
+      const reportError = new Error(
+        `Evaluation budget failure-report failed (${report.status}): ${reportBody.slice(0, 400)}`,
+      );
+      if (classifyError !== undefined) {
+        throw new AggregateError(
+          [classifyError, reportError],
+          "Evaluation failure classification and budget report failed",
+          { cause: classifyError },
+        );
+      }
+      throw reportError;
+    }
+  }
+  if (classifyError !== undefined) throw classifyError;
 }
 
 const bodyModel = z.looseObject({ model: z.string() });
@@ -277,6 +312,7 @@ function forward(
   body: ArrayBuffer | undefined,
   metadata: ReturnType<typeof proxiedAiGatewayMetadata>,
   env: Env,
+  resolveWorkersModel: () => string,
 ): Promise<Response> {
   if (route === "workers-ai") {
     let run: ReturnType<typeof workersAiRunRequest>;
@@ -284,7 +320,7 @@ function forward(
       run = workersAiRunRequest({
         accountId: env.ACCOUNT_ID,
         token: env.GATEWAY_TOKEN,
-        model: workersAiModel(url.pathname.slice("/workers-ai/".length)),
+        model: resolveWorkersModel(),
         input: JSON.parse(new TextDecoder().decode(body)),
         gateway: { id: CUBBY_AI_GATEWAY_ID, metadata, skipCache: true },
       });
@@ -389,12 +425,23 @@ export default {
         }),
       ).buffer;
     }
+    let cachedWorkersModel: string | undefined;
+    const resolveWorkersModel = () =>
+      (cachedWorkersModel ??= workersAiModel(
+        url.pathname.slice("/workers-ai/".length),
+      ));
     const model =
       isChatGatewayProvider(route) &&
       getChatProvider(route).protocol === "generate-content"
         ? /\/models\/([^:]+):/u.exec(url.pathname)?.[1]
         : body && wireModel(body);
-    const admission = await reserveEvaluation(env, request, route, body, model);
+    const admission = await reserveEvaluation(
+      env,
+      route,
+      body,
+      model,
+      resolveWorkersModel,
+    );
     if (admission instanceof Response) return admission;
     const metadata = proxiedAiGatewayMetadata(
       request.headers.get("cf-aig-metadata"),
@@ -446,15 +493,20 @@ export default {
       }
     }
     entry.requests += 1;
-    const countedModel =
-      route === "workers-ai"
-        ? workersAiModel(url.pathname.slice("/workers-ai/".length))
-        : model;
+    const countedModel = route === "workers-ai" ? resolveWorkersModel() : model;
     if (countedModel)
       entry.models[countedModel] = (entry.models[countedModel] ?? 0) + 1;
     let upstream: Response;
     try {
-      upstream = await forward(request, url, route, body, metadata, env);
+      upstream = await forward(
+        request,
+        url,
+        route,
+        body,
+        metadata,
+        env,
+        resolveWorkersModel,
+      );
     } catch (error) {
       entry.failed += 1;
       if (admission) await reportEvaluationFailure(env, admission.id);

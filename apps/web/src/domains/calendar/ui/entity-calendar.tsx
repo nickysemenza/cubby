@@ -3,17 +3,17 @@ import type {
   EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar";
 import { calendarSourceEntity } from "@cubby/schemas/calendar";
-import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
-
-import { useRepeatMeals } from "~/domains/meal/ui/copy-meals";
-import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
 import {
   buildFiltersFromManifest,
   decodeFilters,
   filterGetterFromColumnFilters,
   resolveOpeningFilters,
-} from "~/entity/filters";
+} from "@cubby/schemas/entity-definitions/list-filters";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo } from "react";
+
+import { useRepeatMeals } from "~/domains/meal/ui/copy-meals";
+import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
@@ -31,24 +31,20 @@ export function entityCalendar(kind: EntityCalendarItemKind) {
   const source: EntityCalendarSourceKind =
     kind === "expense" || kind === "purchase" ? "spending" : kind;
   const kinds: EntityCalendarSourceKind[] = [source];
+  const entity = calendarSourceEntity(source);
   return function EntityCalendar({ search, navigate }: ListSlotProps) {
     const queryClient = useQueryClient();
-    useEntityMetadata(calendarSourceEntity(source));
+    useEntityMetadata(entity);
     const specs = useMemo(
       () => calendarEntityFilterSpecs(queryClient, source),
       [queryClient],
     );
     // Opens on the same default as the entity's other list views.
-    const { initialFilter } = entityMetadata(
-      queryClient,
-      calendarSourceEntity(source),
-    ).summary.list;
+    const { initialFilter } = entityMetadata(queryClient, entity).summary.list;
     const isMobile = useIsMobile();
     const defaultPeriod = defaultCalendarPeriod(isMobile);
     const period = calendarPeriodParam.parse(search.period) ?? defaultPeriod;
-    const filterOptions = useDeferredReferenceFilterOptions(
-      calendarSourceEntity(source),
-    );
+    const filterOptions = useDeferredReferenceFilterOptions(entity);
     const filters = useMemo(
       () => ({
         filters: {

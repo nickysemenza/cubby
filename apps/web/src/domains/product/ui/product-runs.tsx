@@ -1,5 +1,4 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { isServiceProductFeature } from "@cubby/schemas/product-category-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
@@ -39,17 +38,24 @@ function JourneyStep({
   );
 }
 
+function projectProductOwnership(
+  product: Parameters<DetailSlotComponent<"product">>[0]["record"],
+) {
+  return {
+    service: isServiceProductFeature(
+      fieldValueOf(product.fields.categoryFeature),
+    ),
+    evidence: product.ownershipEvidence,
+    ownPhotos: product.attachments.filter((image) => image.source === "own")
+      .length,
+  };
+}
+
 /** One-line summary in the folded Ownership & evidence section heading. */
 export const ProductOwnershipSummary: DetailSlotComponent<"product"> = ({
   record: product,
 }) => {
-  const service = isServiceProductFeature(
-    fieldValueOf(product.fields.categoryFeature),
-  );
-  const evidence = product.ownershipEvidence;
-  const ownPhotos = product.attachments.filter(
-    (image) => image.source === "own",
-  ).length;
+  const { service, evidence, ownPhotos } = projectProductOwnership(product);
   const status = service
     ? "Tracked via expenses"
     : evidence.state === "exited"
@@ -75,20 +81,16 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
   record: product,
 }) => {
   const effectiveProductOnHandUnits = fieldValueOf(product.fields.onHandUnits);
+  const hasInventory =
+    effectiveProductOnHandUnits !== null && effectiveProductOnHandUnits > 0;
 
   const purchases = useQuery(
     entityListFor("purchase").queryOptions({
-      filters: { productId: parseShortcodeFor("product", product.id) },
+      filters: { productId: product.id },
       pagination: { pageIndex: 0, pageSize: 12 },
     }),
   );
-  const service = isServiceProductFeature(
-    fieldValueOf(product.fields.categoryFeature),
-  );
-  const evidence = product.ownershipEvidence;
-  const ownPhotos = product.attachments.filter(
-    (image) => image.source === "own",
-  ).length;
+  const { service, evidence, ownPhotos } = projectProductOwnership(product);
   const linkedPurchases = purchases.data?.items ?? [];
   return (
     <Stack gap="sm">
@@ -111,17 +113,13 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
           <JourneyStep
             label="Inventory"
             detail={
-              effectiveProductOnHandUnits !== null &&
-              effectiveProductOnHandUnits > 0
+              hasInventory
                 ? "Inventory recorded"
                 : evidence.state === "uncertain"
                   ? "Confirm whether you still own it before recording stock"
                   : "Record where it lives"
             }
-            complete={
-              effectiveProductOnHandUnits !== null &&
-              effectiveProductOnHandUnits > 0
-            }
+            complete={hasInventory}
           />
         </RecordList>
       ) : null}
@@ -146,17 +144,16 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
 
             const matched =
               effectivePurchaseFinancialReconciliation?.status === "match";
+            const matchLabel = matched
+              ? "Statement matched"
+              : "Statement evidence not matched";
             return (
               <RecordRow
                 key={purchase.id}
                 leading={
                   <RecordDot
                     state={matched ? "done" : "warning"}
-                    label={
-                      matched
-                        ? "Statement matched"
-                        : "Statement evidence not matched"
-                    }
+                    label={matchLabel}
                   />
                 }
                 primary={
@@ -166,11 +163,7 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
                     name={purchaseLabel(purchase)}
                   />
                 }
-                secondary={
-                  matched
-                    ? "Statement matched"
-                    : "Statement evidence not matched"
-                }
+                secondary={matchLabel}
               />
             );
           })}

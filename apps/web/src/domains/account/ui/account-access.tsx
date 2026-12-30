@@ -82,14 +82,13 @@ export function SessionSettings({
 }) {
   const currentId = authClient.useSession().data?.session.id;
   const [confirmOthers, setConfirmOthers] = useState(false);
-  const refresh = () => sessions.refetch();
 
   const revoke = useMutation({
     mutationFn: (token: string) =>
       unwrapAuth(authClient.revokeSession({ token })),
     onSuccess: async () => {
       toast.success("Session revoked");
-      await refresh();
+      await sessions.refetch();
     },
   });
   const revokeOthers = useMutation({
@@ -97,7 +96,7 @@ export function SessionSettings({
     onSuccess: async () => {
       setConfirmOthers(false);
       toast.success("Signed out everywhere else");
-      await refresh();
+      await sessions.refetch();
     },
   });
 

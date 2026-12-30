@@ -1,8 +1,7 @@
 import { countLabel } from "@cubby/schemas/values/pluralize";
 
-import { backfillProductUpcImagesStream } from "~/domains/product/ui/product-streams";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
-import { aiStreams } from "~/integrations/tanstack-query/generated/domains/aiStreams.gen";
+import { productStreams } from "~/integrations/tanstack-query/generated/domains/productStreams.gen";
 
 import type { BackfillButtonProps } from "./backfill-button";
 
@@ -13,16 +12,6 @@ import type { BackfillButtonProps } from "./backfill-button";
  */
 const def = <TResult,>(config: BackfillButtonProps<TResult>) => config;
 
-/**
- * The batch backfills that appear on BOTH surfaces: a Problems reason group's
- * declared action in the Work queue, and a force-run row in Settings →
- * Maintenance. The mutation, invalidation, toast wording, and button labels
- * live here once, so the two surfaces can't drift.
- *
- * Recompute and the two WASM parse-sweeps (re-parse lines, prune unused aliases)
- * are intentionally absent — they're Maintenance-only dry-run/fix-all actions
- * (no Problems-page section), declared at their own call site in settings.tsx.
- */
 export const BACKFILL = {
   fetchUpcImages: def<{
     found: number;
@@ -30,7 +19,8 @@ export const BACKFILL = {
     failed: number;
     skipped: number;
   }>({
-    run: backfillProductUpcImagesStream,
+    run: (signal) =>
+      productStreams.backfillUPCImages.open(undefined, { signal }),
     invalidateTags: ripple.product,
     // Runs entirely inside the held-open stream (no durable queue), so warn while
     // it runs (see BackfillButton `foreground`).
@@ -38,27 +28,8 @@ export const BACKFILL = {
     idleLabel: "Fetch images",
     pendingLabel: "Fetching…",
     toastResult: (r) => ({
-      tone: r.imported > 0 ? "success" : "info",
-      message: `Imported ${countLabel(r.imported, "image")} · ${r.found} found, ${r.skipped} skipped.`,
-    }),
-  }),
-  analyzeDescriptions: def<{
-    enqueued: number;
-    total: number;
-  }>({
-    run: (signal) =>
-      aiStreams.backfillLocationDescriptions.open(undefined, { signal }),
-    invalidateTags: ripple.location,
-    idleLabel: "Analyze all",
-    pendingLabel: "Enqueuing…",
-    // Durable: the work runs on the queue, so this reports what was enqueued
-    // rather than waiting for it to finish.
-    toastResult: (r) => ({
-      tone: r.enqueued > 0 ? "success" : "info",
-      message:
-        r.enqueued > 0
-          ? `Enqueued ${r.enqueued} of ${countLabel(r.total, "location")} for analysis.`
-          : "No locations need analysis.",
+      tone: r.imported > 0 && r.failed === 0 ? "success" : "info",
+      message: `Imported ${countLabel(r.imported, "image")} · ${r.found} found, ${r.skipped} skipped, ${r.failed} failed.`,
     }),
   }),
 };

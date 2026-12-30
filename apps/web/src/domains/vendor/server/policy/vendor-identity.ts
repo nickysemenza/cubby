@@ -16,27 +16,6 @@ type VendorKeyRow = {
   aliases: readonly string[];
 };
 
-/** Whitespace- and punctuation-stripped Vendor label key for spacing/punctuation collision checks. */
-export const compactVendorNameKey = (name: string): string =>
-  compactStatementMerchantKey(name);
-
-/**
- * True when two labels differ by whitespace or punctuation alone (never exact
- * `statementMerchantKey` matches) and have enough alphanumeric characters to
- * be a probable spelling duplicate (e.g., "Acme Ofwidgets" vs "Acme of Widgets").
- */
-export function isCompactVendorNameCollision(
-  left: string,
-  right: string,
-): boolean {
-  const leftKey = statementMerchantKey(left);
-  const rightKey = statementMerchantKey(right);
-  if (!leftKey || !rightKey || leftKey === rightKey) return false;
-  const leftCompact = compactVendorNameKey(left);
-  if (leftCompact.length < MIN_COMPACT_MERCHANT_KEY_LENGTH) return false;
-  return leftCompact === compactVendorNameKey(right);
-}
-
 /**
  * Live Vendors whose name or alias collides with `name` once whitespace and
  * punctuation are stripped, excluding exact `statementMerchantKey` matches,
@@ -50,7 +29,7 @@ export function compactVendorNameCollisions<Row extends VendorKeyRow>(
   excludeId?: string,
 ): Row[] {
   const exactKey = statementMerchantKey(name);
-  const compactKey = compactVendorNameKey(name);
+  const compactKey = compactStatementMerchantKey(name);
   if (!exactKey || compactKey.length < MIN_COMPACT_MERCHANT_KEY_LENGTH) {
     return [];
   }
@@ -64,7 +43,9 @@ export function compactVendorNameCollisions<Row extends VendorKeyRow>(
     if (labels.some((label) => statementMerchantKey(label) === exactKey)) {
       return false;
     }
-    return labels.some((label) => compactVendorNameKey(label) === compactKey);
+    return labels.some(
+      (label) => compactStatementMerchantKey(label) === compactKey,
+    );
   });
 }
 

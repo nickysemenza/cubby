@@ -10,11 +10,7 @@ import { Button } from "~/ui/primitives/button";
 /** The snapshot facts Sources and Quality share: both read through the night cache. */
 type SnapshotMeta = Pick<
   QualityOverview["meta"],
-  | "computedAt"
-  | "fromCache"
-  | "nightMode"
-  | "quietHoursActive"
-  | "quietHoursUntil"
+  "computedAt" | "fromCache" | "quietHoursActive" | "quietHoursUntil"
 >;
 
 /** Quiet hours end at a fixed Pacific hour; the server names the instant. */

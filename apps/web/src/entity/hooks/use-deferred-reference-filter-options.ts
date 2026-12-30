@@ -3,7 +3,10 @@ import {
   tagFilterEntity,
   type FilterOptionsInput,
 } from "@cubby/schemas/filter-options";
-import { relatedViewKeySchema } from "@cubby/schemas/related-view";
+import {
+  relatedViewKeySchema,
+  type RelatedViewKey,
+} from "@cubby/schemas/related-view";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import {
   hashKey,
@@ -22,7 +25,10 @@ import {
   getEntityFilters,
   referenceFilterOptionsKey,
 } from "~/entity/filter-manifest";
-import { recordFilterOption } from "~/entity/filter-option-presentation";
+import {
+  recordFilterOption,
+  tagFilterOption,
+} from "~/entity/filter-option-presentation";
 import { isPickerEntity, recordSource } from "~/entity/picker/picker";
 import { entityFilterOptions } from "~/integrations/tanstack-query/generated/domains/entityFilterOptions.gen";
 import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
@@ -35,32 +41,30 @@ export function useDeferredReferenceFilterOptions(
   entity: BrowserRoutedEntity,
 ): RuntimeFilterOptions {
   const queryClient = useQueryClient();
-  const references = useMemo(
-    () =>
-      getEntityFilters(queryClient, entity).flatMap<
-        DeferredEntityRoster | DeferredTagRoster
-      >((spec) => {
-        const tagEntity = tagFilterEntity.safeParse(entity);
-        if (spec.optionsKey === "tags" && tagEntity.success)
-          return [{ key: "tags", target: tagEntity.data, tags: true }];
-        if (!spec.referenceEntity) return [];
-        const key = referenceFilterOptionsKey(spec);
-        return key
-          ? [
-              {
-                key,
-                target: spec.referenceEntity,
-                optionsKind: spec.referenceOptionsKind,
-                relationKey:
-                  spec.optionSource?.kind === "relation"
-                    ? relatedViewKeySchema.parse(spec.optionSource.relationKey)
-                    : undefined,
-              },
-            ]
-          : [];
-      }),
-    [entity, queryClient],
-  );
+  const references = useMemo(() => {
+    const tagEntity = tagFilterEntity.safeParse(entity);
+    return getEntityFilters(queryClient, entity).flatMap<
+      DeferredEntityRoster | DeferredTagRoster
+    >((spec) => {
+      if (spec.optionsKey === "tags" && tagEntity.success)
+        return [{ key: "tags", target: tagEntity.data, tags: true }];
+      if (!spec.referenceEntity) return [];
+      const key = referenceFilterOptionsKey(spec);
+      return key
+        ? [
+            {
+              key,
+              target: spec.referenceEntity,
+              optionsKind: spec.referenceOptionsKind,
+              relationKey:
+                spec.optionSource?.kind === "relation"
+                  ? relatedViewKeySchema.parse(spec.optionSource.relationKey)
+                  : undefined,
+            },
+          ]
+        : [];
+    });
+  }, [entity, queryClient]);
   return useDeferredEntityRosters(references);
 }
 
@@ -84,7 +88,7 @@ export type DeferredEntityRoster = {
   tags?: never;
   key: string;
   target: BrowserRoutedEntity;
-  relationKey?: string;
+  relationKey?: RelatedViewKey;
   optionsKind?:
     | "locationWithInventory"
     | "ingredientWithProduct"
@@ -138,14 +142,23 @@ export function useDeferredEntityRosters(
   );
   const { uniqueQueries, requestToUnique } = useMemo(() => {
     const raw = requests.map(
-      ({ key, target, tags, optionsKind, relationKey, cursor, selection }) => ({
+      ({
+        key,
+        target,
+        tags,
+        optionsKind,
+        relationKey,
+        cursor,
+        scope,
+        selection,
+      }) => ({
         ...entityFilterOptions.filterOptions.queryOptions({
           ...(tags
             ? { source: "tags" as const, entity: target }
             : relationKey
               ? {
                   source: "relation" as const,
-                  relationKey: relatedViewKeySchema.parse(relationKey),
+                  relationKey,
                 }
               : optionsKind
                 ? { source: "kind" as const, kind: optionsKind }
@@ -154,7 +167,7 @@ export function useDeferredEntityRosters(
                     entity: target,
                     include: ["emoji" as const],
                   }),
-          search: selection ? "" : (debouncedSearch[key] ?? ""),
+          search: selection ? "" : scope,
           selectedIds: selection ? [...(selected[key] ?? [])] : [],
           cursor,
           limit: selection ? 1 : 25,
@@ -181,7 +194,7 @@ export function useDeferredEntityRosters(
       }
     }
     return { uniqueQueries: unique, requestToUnique: mapping };
-  }, [requests, debouncedSearch, selected, active]);
+  }, [requests, selected, active]);
   const uniqueResults = useQueries({
     queries: uniqueQueries,
     combine: rosterResults,
@@ -286,14 +299,7 @@ export function useDeferredEntityRosters(
               options:
                 roster?.items.map((item) =>
                   tags
-                    ? {
-                        value: item.id,
-                        label: item.label,
-                        hint:
-                          item.count === undefined
-                            ? undefined
-                            : String(item.count),
-                      }
+                    ? tagFilterOption(item)
                     : recordFilterOption(
                         target,
                         item,

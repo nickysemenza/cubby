@@ -157,30 +157,12 @@ export async function setImageOwnDeviceSource(
     );
 }
 
-interface UpsertImageSightingInput {
+type UpsertImageSightingInput = ImageSightingReportFields & {
   imageId: ImageId;
   ledgerPartyId: LedgerPartyId;
   deviceId: DeviceId;
-  assetKey: string;
-  cloudIdentifier?: string | null | undefined;
-  localIdentifier?: string | null | undefined;
-  sourceType: ImageSightingRecordItem["sourceType"];
-  mediaSubtypes: string[];
-  originalFilename?: string | null | undefined;
-  pixelWidth?: number | null | undefined;
-  pixelHeight?: number | null | undefined;
-  hasAdjustments: boolean;
-  capturedAt?: Date | null | undefined;
-  capturedAtOffsetMinutes?: number | null | undefined;
-  addedAt?: Date | null | undefined;
-  location?: ImageSightingRecordItem["location"];
-  placeName?: string | null | undefined;
-  camera?: ImageSightingRecordItem["camera"];
   matchKind: ImageSightingRecordItem["matchKind"];
-  hashDistance?: number | null | undefined;
-  aspectGate?: boolean | null | undefined;
-  observedAt: Date;
-}
+};
 
 /**
  * The upsert itself, on an already-open transaction: every caller —

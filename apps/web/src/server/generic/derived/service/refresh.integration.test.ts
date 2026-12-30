@@ -529,21 +529,18 @@ describe("targeted derived refresh", () => {
     expect(bOpt?.subRecipeId).toBe(aId);
 
     const refreshedTotals: string[] = [];
-    const baseTotals = derivedComputes["recipe.totals"]!;
+    const baseTotals = derivedComputes["recipe.totals"];
+    if (!baseTotals || !isDerivedSink(baseTotals))
+      throw new Error("Expected recipe.totals to be a derived sink");
     const trackingComputes: DerivedComputes = {
       ...derivedComputes,
-      "recipe.totals": isDerivedSink(baseTotals)
-        ? {
-            ...baseTotals,
-            prepare: async (db, ids) => {
-              refreshedTotals.push(...ids);
-              return baseTotals.prepare(db, ids);
-            },
-          }
-        : async (db, ids) => {
-            refreshedTotals.push(...ids);
-            return baseTotals(db, ids);
-          },
+      "recipe.totals": {
+        ...baseTotals,
+        prepare: async (db, ids) => {
+          refreshedTotals.push(...ids);
+          return baseTotals.prepare(db, ids);
+        },
+      },
     };
 
     await refreshDerivedForWrite(ctx.db, trackingComputes, [

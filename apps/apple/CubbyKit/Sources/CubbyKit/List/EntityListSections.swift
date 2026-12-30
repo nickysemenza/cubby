@@ -60,11 +60,10 @@ public struct EntityListSection: Identifiable, Sendable, Hashable {
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let labelByPath = Dictionary(
             groups.map { ($0.path, $0.label) }, uniquingKeysWith: { first, _ in first })
-        let parentPaths = Set(
-            groups.flatMap { group -> [[String]] in
-                guard group.path.count > 1 else { return [] }
-                return (1..<group.path.count).map { Array(group.path.prefix($0)) }
-            })
+        func ancestors(of path: [String]) -> [[String]] {
+            path.dropLast().indices.map { Array(path.prefix($0 + 1)) }
+        }
+        let parentPaths = Set(groups.flatMap { ancestors(of: $0.path) })
 
         let membershipsByPath = Dictionary(grouping: memberships, by: \.path)
         var loadedByLeafPath: [[String]: [EntityRow]] = [:]
@@ -82,11 +81,7 @@ public struct EntityListSection: Identifiable, Sendable, Hashable {
             }
         }
 
-        let keptAncestorPaths = Set(
-            keptLeafPaths.flatMap { path -> [[String]] in
-                guard path.count > 1 else { return [] }
-                return (1..<path.count).map { Array(path.prefix($0)) }
-            })
+        let keptAncestorPaths = Set(keptLeafPaths.flatMap { ancestors(of: $0) })
 
         return groups.compactMap { group in
             let isParent = parentPaths.contains(group.path)
@@ -97,17 +92,14 @@ public struct EntityListSection: Identifiable, Sendable, Hashable {
             } else {
                 guard keptLeafPaths.contains(group.path) else { return nil }
             }
-            let ancestors =
-                group.path.count > 1
-                ? (1..<group.path.count).compactMap { labelByPath[Array(group.path.prefix($0))] }
-                : []
+            let ancestorLabels = ancestors(of: group.path).compactMap { labelByPath[$0] }
             return .init(
                 id: group.key,
                 label: group.label,
                 count: group.count,
                 subtree: group.subtree,
                 path: group.path,
-                ancestorLabels: ancestors,
+                ancestorLabels: ancestorLabels,
                 isParentGroup: isParent,
                 rows: isParent ? [] : (loadedByLeafPath[group.path] ?? []),
                 sums: sums[group.path] ?? [:])
@@ -155,7 +147,7 @@ extension EntityDescriptor {
         _ state: EntityFilterState, value key: String, subtree: Bool, dimension: ListGroupDimension
     ) -> EntityFilterState? {
         guard let choice = groupChoice(dimension.key), let binding = choice.filter,
-            let filter = filters.first(where: { $0.columnId == binding.columnId })
+            let filter = filter(binding.columnId)
         else { return nil }
         let none = key == EntityListSection.noValueKey
         if none && !binding.noValue { return nil }
@@ -250,7 +242,7 @@ extension EntityDescriptor {
     ) -> EntityFilterState? {
         guard section.path.count == 1, let key = section.path.first, dimension.bucket == nil,
             let choice = groupChoice(dimension.key), let binding = choice.filter,
-            let filter = filters.first(where: { $0.columnId == binding.columnId }),
+            let filter = filter(binding.columnId),
             case .param(let name) = filter.wire, let exclude = filter.excludeParam
         else { return nil }
         if dimension.level != nil && filter.subtreeParam == nil && section.subtree { return nil }
@@ -260,10 +252,7 @@ extension EntityDescriptor {
             guard binding.noValue, let presence = filter.presenceParam else { return nil }
             // Picking No value includes exactly the rows this hides; drop that pick.
             if state[presence] == [PresenceFilterValue.none.rawValue] { next.remove(presence) }
-            if !excluded.contains(key) { next.set(excluded + [key], for: exclude) }
-            return next
-        }
-        if let subtreeParam = filter.subtreeParam {
+        } else if let subtreeParam = filter.subtreeParam {
             let scopedValues = ((state[name] ?? []) + excluded).filter { !Self.filterSentinels.contains($0) }
             let includesSubtree = state[subtreeParam] != ["false"]
             if !scopedValues.isEmpty && includesSubtree != section.subtree { return nil }

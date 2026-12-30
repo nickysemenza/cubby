@@ -1,35 +1,28 @@
 import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
+import { ID_CHUNK_SIZE } from "@cubby/schemas/entity-media";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { FIELD_RESET_LABEL } from "@cubby/schemas/field-envelope-presentation";
 import { type ProductFilters } from "@cubby/schemas/product";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-
-import {
-  PaidPriceCell,
-  PriceComparison,
-  PaidPriceSeries,
-} from "~/domains/product/ui/paid-price-series";
-import { ProductCostValue } from "~/entity/display/product-cost-value";
-import { useEntityMetadata } from "~/entity/metadata";
-import { useIsMobile } from "~/lib/hooks/use-mobile";
-import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
-import { AttributeIcon } from "~/ui/domain/attribute-icon";
-
-type ProductListItem = EntityFieldEnvelopeRead<"product", "list">;
-import { ID_CHUNK_SIZE } from "@cubby/schemas/entity-media";
 import type { KitComponentRowOut } from "@cubby/schemas/product-components";
 import {
+  type QueryClient,
   type UseQueryResult,
+  useMutation,
   useQueries,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import { chunk, uniq } from "es-toolkit";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { useCreateInventoryMutation } from "~/domains/inventory/ui/hooks/use-inventory-mutation";
 import { InventoryEntriesQuickEditDialog } from "~/domains/inventory/ui/inventory-entries-quick-edit-dialog";
 import { createInventoryEntriesColumn } from "~/domains/inventory/ui/list-columns";
+import {
+  PaidPriceCell,
+  PriceComparison,
+  PaidPriceSeries,
+} from "~/domains/product/ui/paid-price-series";
 import {
   buildProductTreeRows,
   groupComponentsByParent,
@@ -38,11 +31,16 @@ import {
   isProductTreeStatusRow,
   type ProductTreeRow,
   productTreeRowCanExpand,
-  productTreeRowKey,
-  productTreeSubRows,
 } from "~/domains/product/ui/product-kit-rows";
 import { ProductGtin } from "~/entity/components/product-gtin";
 import { entityListHiddenColumns } from "~/entity/display/entity-display";
+import { ProductCostValue } from "~/entity/display/product-cost-value";
+import { useEntityMetadata } from "~/entity/metadata";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { AttributeIcon } from "~/ui/domain/attribute-icon";
+
+type ProductListItem = EntityFieldEnvelopeRead<"product", "list">;
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
 import {
   useEntityDisplayImages,
@@ -62,7 +60,7 @@ import {
 import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import {
   createBooleanColumn,
-  createExternalLinkColumn,
+  createUsdaLinkColumn,
   createSingleEntityInlineLinkColumn,
 } from "~/entity/table/column-helpers";
 import { EditableCell } from "~/entity/table/editable-cell";
@@ -203,31 +201,34 @@ function useProductFilterOptions() {
     }),
     externalIdSources: externalIdSourceOptions,
   };
+  const externalSourceStatus = {
+    error: externalIdSourceOptionsQuery.error?.message ?? null,
+    onRetry: () => {
+      void externalIdSourceOptionsQuery.refetch();
+    },
+    isLoading: externalIdSourceOptionsQuery.isFetching,
+  };
+  const categoriesStatus = {
+    error: categoriesError?.message ?? null,
+    onRetry: retryCategories,
+    isLoading: categoriesLoading,
+  };
   return useFilterOptions(
     Object.fromEntries(
-      Object.entries(options).map(([key, options]) => [
-        key,
-        {
-          options,
-          onActivate: () => activate(key),
-          error:
-            (key === "externalIdSources"
-              ? externalIdSourceOptionsQuery.error
-              : categoriesError
-            )?.message ?? null,
-          onRetry:
-            key === "externalIdSources"
-              ? () => {
-                  void externalIdSourceOptionsQuery.refetch();
-                }
-              : retryCategories,
-          isLoading:
-            active[key] === true &&
-            (key === "externalIdSources"
-              ? externalIdSourceOptionsQuery.isFetching
-              : categoriesLoading),
-        },
-      ]),
+      Object.entries(options).map(([key, options]) => {
+        const status =
+          key === "externalIdSources" ? externalSourceStatus : categoriesStatus;
+        return [
+          key,
+          {
+            options,
+            onActivate: () => activate(key),
+            error: status.error,
+            onRetry: status.onRetry,
+            isLoading: active[key] === true && status.isLoading,
+          },
+        ];
+      }),
     ),
   );
 }
@@ -250,7 +251,9 @@ export const productListOverride = defineListOverride<
       entity: "inventory",
     });
     const compactActions = useIsMobile();
-    const createInventoryMutation = useCreateInventoryMutation();
+    const createInventoryMutation = useMutation(
+      entityMutationOptionsFactory("inventory", "create")(),
+    );
     // Column memos key on these stable functions, never on the mutation
     // result objects: those change every render, and a column rebuild
     // remounts every cell (it swallowed row-checkbox clicks mid-hover).
@@ -302,7 +305,7 @@ export const productListOverride = defineListOverride<
             ),
           );
           add(
-            createExternalLinkColumn(columnHelper, "fdc_id", "/usda/$id", {
+            createUsdaLinkColumn(columnHelper, "fdc_id", {
               className: "w-32",
               editable: {
                 onSave: async (newValue, product) => {
@@ -601,12 +604,12 @@ export const productListOverride = defineListOverride<
             LoadedFoldedMembers<ProductListItem>
           >,
         ) => buildProductTreeRows(rows, componentsByParent, foldedMembers),
-        getSubRows: productTreeSubRows,
+        getSubRows: (row: ProductTreeRow) => row.subRows,
         getRowCanExpand: productTreeRowCanExpand,
         expandable: true,
         // `id` stays the real shortcode at both depths, so uniqueness lives
         // here — see `ProductTreeRow.rowKey`.
-        rowKey: productTreeRowKey,
+        rowKey: (row: ProductTreeRow) => row.rowKey,
         // Folded group headers, tree status rows, and kit components cannot be
         // bulk-selected or given per-record row menus; opened group members
         // behave as ordinary selectable/editable rows.

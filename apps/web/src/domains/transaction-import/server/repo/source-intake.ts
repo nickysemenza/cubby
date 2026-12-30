@@ -69,9 +69,7 @@ export async function recordSourceTransactionRecords(
     });
   // A dry run previews without the money lock. A commit takes only its
   // source's money scope and re-reads every owner under it.
-  const result = dryRun
+  return dryRun
     ? await intake(db)
     : await withMoneyScope(db, sourceIntakeMoneyScopes(input), intake);
-  const { occurrenceCodes: _occurrenceCodes, ...receipt } = result;
-  return receipt;
 }

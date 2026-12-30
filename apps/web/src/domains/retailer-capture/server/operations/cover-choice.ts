@@ -31,7 +31,7 @@ export async function coverChoice(
         continue;
       return { verdict, confidence: result.probability, model };
     } catch {
-      // Full Clef may have a cached answer even when a fresh send is disallowed.
+      // SILENT: fall through from fast Clef to full Clef, which may have a cached answer even when a fresh send is disallowed.
       if (model === VISION_DECISION_MODEL)
         throw createAppError(
           "OPERATION_KIND_UNSUPPORTED",

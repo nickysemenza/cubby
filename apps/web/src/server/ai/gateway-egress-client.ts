@@ -33,15 +33,12 @@ export class GatewayAdmissionWaitError extends Error {
     super("AI Gateway admission is waiting for shared capacity");
   }
 }
-const gatewayAdmissionWait = (error: UnparsedError) =>
+export const isGatewayAdmissionWait = (error: UnparsedError) =>
   findErrorCause(
     error,
     (cause): cause is GatewayAdmissionWaitError =>
       cause instanceof GatewayAdmissionWaitError,
-  );
-
-export const isGatewayAdmissionWait = (error: UnparsedError) =>
-  gatewayAdmissionWait(error) !== undefined;
+  ) !== undefined;
 
 /**
  * Work refused for shared capacity or an execution wait, which may never have

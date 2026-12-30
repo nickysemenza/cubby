@@ -1,4 +1,3 @@
-import { isAdditiveForRecord } from "@cubby/schemas/entity-fields";
 import type { RowData } from "@tanstack/react-table";
 
 import type { CubbyColumn, CubbyRow } from "../table-features";
@@ -30,14 +29,4 @@ export function tableMoneyTotals<TData extends RowData>(
         ]
       : [];
   });
-}
-
-/**
- * Whether a table scoped to one record may total this column. Delegates to the
- * shared `isAdditiveForRecord` provenance rule exported for both web and Swift.
- */
-export function additiveForRecord<TData extends RowData>(
-  column: CubbyColumn<TData, unknown>,
-) {
-  return isAdditiveForRecord(column.columnDef.meta?.provenance);
 }

@@ -93,14 +93,15 @@ export function defineMutationWriter<
           const full = await (readFull
             ? readFull()
             : config.read(receipt, ...args));
-          const envelope = z
-            .object({ output: z.looseObject({}) })
-            .safeParse(full);
-          const item =
-            config.item?.(full) ??
-            (envelope.success
+          let item = config.item?.(full);
+          if (item === undefined) {
+            const envelope = z
+              .object({ output: z.looseObject({}) })
+              .safeParse(full);
+            item = envelope.success
               ? envelope.data.output
-              : z.looseObject({}).parse(full));
+              : z.looseObject({}).parse(full);
+          }
           return {
             ...receipt,
             output: selectListReadFields(

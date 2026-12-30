@@ -42,6 +42,10 @@ export function RelatednessRail({ entity, id }: RelatednessInput) {
       })) ?? [],
     [visibleItems],
   );
+  const startAndRefetch = () => {
+    poll.start();
+    void query.refetch();
+  };
   return (
     <Stack gap="sm">
       {query.isPending ? <Skeleton className="h-12 w-full" /> : null}
@@ -69,12 +73,7 @@ export function RelatednessRail({ entity, id }: RelatednessInput) {
             onClick={() =>
               refresh.mutate(
                 { entityKind: entity, entityId: id },
-                {
-                  onSuccess: () => {
-                    poll.start();
-                    void query.refetch();
-                  },
-                },
+                { onSuccess: startAndRefetch },
               )
             }
           >
@@ -87,14 +86,7 @@ export function RelatednessRail({ entity, id }: RelatednessInput) {
         </>
       ) : null}
       {poll.timedOut ? (
-        <Button
-          variant="outline"
-          onClick={() =>
-            poll.checkAgain(() => {
-              void query.refetch();
-            })
-          }
-        >
+        <Button variant="outline" onClick={startAndRefetch}>
           Still indexing — check again
         </Button>
       ) : null}

@@ -10,10 +10,6 @@
  * editor has to receive `stored`, or it would prefill with the derived
  * fallback and quietly persist it as a real name on the next save.
  */
-import { z } from "zod";
-
-const nameValueSchema = z.unknown();
-type NameValueInput = z.input<typeof nameValueSchema>;
 
 interface NameLabel {
   stored: string;
@@ -21,7 +17,7 @@ interface NameLabel {
 }
 
 export const nameLabel = <T>(
-  raw: NameValueInput,
+  raw: unknown,
   row: T,
   emptyLabel?: (row: T) => string,
 ): NameLabel => {

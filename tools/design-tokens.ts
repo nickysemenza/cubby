@@ -281,14 +281,18 @@ function assertColorGroupsCoverAll(colors: Record<string, ColorRole>) {
   }
 }
 
+function metricPixels(values: Record<string, string>, token: string): string {
+  const raw = values[token];
+  if (!raw || !/^\d+px$/.test(raw)) {
+    throw new Error(`Invalid metric ${token}: ${raw}`);
+  }
+  return raw.slice(0, -2);
+}
+
+const swiftMetricIdentifier = (token: string) =>
+  token.replace(/-([a-z\d])/g, (_, letter: string) => letter.toUpperCase());
+
 export function renderCatalogJson(values: Record<string, string>) {
-  const pxValue = (token: string) => {
-    const raw = values[token];
-    if (!raw || !/^\d+px$/.test(raw)) {
-      throw new Error(`Invalid metric ${token}: ${raw}`);
-    }
-    return Number(raw.slice(0, -2));
-  };
   const json = `${JSON.stringify(
     {
       colorGroups: TOKEN_COLOR_GROUPS.map((group) => ({
@@ -301,13 +305,13 @@ export function renderCatalogJson(values: Record<string, string>) {
         name,
         token,
         value: values[token],
-        px: pxValue(token),
+        px: Number(metricPixels(values, token)),
       })),
       spaces: SPACE_STEPS.map(([name, token]) => ({
         name,
         token,
         value: values[token],
-        px: pxValue(token),
+        px: Number(metricPixels(values, token)),
       })),
     },
     null,
@@ -333,14 +337,17 @@ const heatDeclarations = (steps: readonly number[]) =>
   steps.map((percent, index) => `  --brand-heat-${index + 1}: ${percent}%;`);
 
 function assertHeatSteps(heat: HeatSteps) {
+  if (heat.light.length === 0 || heat.light.length !== heat.dark.length) {
+    throw new Error("Heat palettes must have the same nonzero number of steps");
+  }
   for (const scheme of ["light", "dark"] as const) {
     const steps = heat[scheme];
     const rising = steps.every(
       (percent, index) => percent > (steps[index - 1] ?? 0) && percent < 100,
     );
-    if (steps.length !== heat.light.length || !rising) {
+    if (!rising) {
       throw new Error(
-        `Heat steps (${scheme}) must rise between 0 and 100, one per light step: ${steps.join(", ")}`,
+        `Heat steps (${scheme}) must rise between 0 and 100: ${steps.join(", ")}`,
       );
     }
   }
@@ -489,30 +496,10 @@ export function renderMetricsSwift(
 ) {
   const heatFractions = (steps: readonly number[]) =>
     steps.map((percent) => (percent / 100).toFixed(2)).join(", ");
-  const names = [
-    "radius-tray",
-    "radius-sheet",
-    "radius-well",
-    "radius-control",
-    "radius-panel",
-    "radius-chip",
-    "radius-pill",
-    "space-1",
-    "space-2",
-    "space-3",
-    "space-4",
-    "space-5",
-    "space-6",
-  ];
-  const declarations = names.map((name) => {
-    const value = values[name];
-    if (!value || !/^\d+px$/.test(value))
-      throw new Error(`Invalid metric ${name}: ${value}`);
-    const identifier = name.replace(/-([a-z\d])/g, (_, letter: string) =>
-      letter.toUpperCase(),
-    );
-    return `    static let ${identifier}: CGFloat = ${value.slice(0, -2)}`;
-  });
+  const declarations = [...RADIUS_STEPS, ...SPACE_STEPS].map(
+    ([, token]) =>
+      `    static let ${swiftMetricIdentifier(token)}: CGFloat = ${metricPixels(values, token)}`,
+  );
   const domainColors = Object.entries(assetRoles).filter(
     ([, role]) => role.startsWith("domain-") && !role.endsWith("-surface"),
   );
@@ -631,18 +618,14 @@ export function renderMetricsSwift(
     "",
     "    package static let spaceSteps: [MetricStep] = [",
     ...SPACE_STEPS.map(([name, token]) => {
-      const id = token.replace(/-([a-z\d])/g, (_, letter: string) =>
-        letter.toUpperCase(),
-      );
+      const id = swiftMetricIdentifier(token);
       return `        MetricStep(id: ${JSON.stringify(name)}, value: ${id}),`;
     }),
     "    ]",
     "",
     "    package static let radiusSteps: [MetricStep] = [",
     ...RADIUS_STEPS.map(([name, token]) => {
-      const id = token.replace(/-([a-z\d])/g, (_, letter: string) =>
-        letter.toUpperCase(),
-      );
+      const id = swiftMetricIdentifier(token);
       return `        MetricStep(id: ${JSON.stringify(name)}, value: ${id}),`;
     }),
     "    ]",
@@ -769,14 +752,10 @@ function assertContrastFloors(colors: Record<string, ColorRole>) {
       }
     }
   }
-  const inputBorder = colors["input-border"];
-  const inputBorderHover = colors["input-border-hover"];
-  const surface = colors.surface;
-  if (!inputBorder || !inputBorderHover || !surface) {
-    throw new Error(
-      "Missing input-border / input-border-hover / surface tokens.",
-    );
-  }
+  // The contrast pairs above require these three roles.
+  const inputBorder = colors["input-border"]!;
+  const inputBorderHover = colors["input-border-hover"]!;
+  const surface = colors.surface!;
   for (const scheme of ["light", "dark"] as const) {
     const rest = contrastRatio(inputBorder[scheme], surface[scheme]);
     const hover = contrastRatio(inputBorderHover[scheme], surface[scheme]);

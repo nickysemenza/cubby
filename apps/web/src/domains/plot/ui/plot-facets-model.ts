@@ -25,13 +25,16 @@ import {
   type PlotSharedYExtent,
 } from "./plot-options";
 import {
-  isModeledTrendMetric,
   resolveYAxisScale,
   type PlotScaleMode,
   type ResolvedYAxisScale,
 } from "./plot-scale";
 import { buildTrendlineSeries, type PlotTrendlineMode } from "./plot-trendline";
-import { resolveSeriesDisplay, type SeriesDisplay } from "./series-display";
+import {
+  resolveSeriesDisplay,
+  type ResolvedSeriesDisplay,
+  type SeriesDisplay,
+} from "./series-display";
 
 export const FACET_OTHER_KEY = "__other__";
 const FACET_UNSPLIT_REMAINDER_KEY = "__unsplit_remainder__";
@@ -60,7 +63,6 @@ interface FacetChoiceOption {
   key: string;
   label: string;
   kind: FacetCategoryKind;
-  seriesCount: number;
 }
 
 interface FacetColorCategory {
@@ -206,10 +208,9 @@ function resolveCategoryForDimension(
 
   // Server folded an earlier dimension into `Other`, leaving a shorter path.
   if (seriesHasOtherPathSegment(series)) {
-    const otherSeg = series.path?.find((s) => s.key === FACET_OTHER_KEY);
-    const suffix = otherSeg?.label?.trim()
-      ? normalizeRemainderLabel(otherSeg.label)
-      : "Other";
+    const suffix = normalizeRemainderLabel(
+      series.path?.find((s) => s.key === FACET_OTHER_KEY)?.label,
+    );
     return {
       key: FACET_UNSPLIT_REMAINDER_KEY,
       label: `${suffix} (unsplit)`,
@@ -616,19 +617,18 @@ function resolveFacetSharedYScale(
   }
 
   const primaryUnit = nonEmptyPanes[0]!.plotted[0]!.unit;
+  let rawMin = Infinity;
+  let rawMax = -Infinity;
+  const includeValue = (v: number | null | undefined) => {
+    if (!isFiniteNumber(v)) return;
+    if (v < rawMin) rawMin = v;
+    if (v > rawMax) rawMax = v;
+  };
 
   if (displayMode === "volume") {
     if (nonEmptyPanes.length < 2) {
       return { status: "single_axis", extent: null, reason: null };
     }
-
-    let rawMin = Infinity;
-    let rawMax = -Infinity;
-    const includeValue = (v: number | null | undefined) => {
-      if (!isFiniteNumber(v)) return;
-      if (v < rawMin) rawMin = v;
-      if (v > rawMax) rawMax = v;
-    };
 
     for (const { pane, plotted, rollup } of nonEmptyPanes) {
       const bucketCount = pane.data.buckets.length;
@@ -699,52 +699,25 @@ function resolveFacetSharedYScale(
     barsPresent: boolean;
   }> = [];
 
-  let rawMin = Infinity;
-  let rawMax = -Infinity;
   const includeSeriesValues = (
     s: PlotSeriesOut,
     paneData: PlotQueryOutput,
-    useBar: boolean,
-    sharedOverlayAxis: boolean,
+    resolvedDisplay: ResolvedSeriesDisplay,
   ) => {
-    const resolvedDisplay = resolveSeriesDisplay({
-      series: s,
-      display: input.seriesDisplay,
-      panel: {
-        trendline: panelTrendline,
-        gapMode: "open",
-        scaleMode: panelScaleMode,
-        compareMode: paneData.compare,
-      },
-      layout: isSeparate ? "lanes" : "overlay",
-      useBar,
-      sharedOverlayAxis,
-    });
-
-    const record = (v: number | null | undefined) => {
-      if (!isFiniteNumber(v)) return;
-      if (v < rawMin) rawMin = v;
-      if (v > rawMax) rawMax = v;
-    };
-
-    for (const v of s.values) record(v);
+    for (const v of s.values) includeValue(v);
 
     if (resolvedDisplay.showCompare && s.compareValues) {
-      for (const v of s.compareValues) record(v);
+      for (const v of s.compareValues) includeValue(v);
     }
 
-    const effectiveTrendMode: PlotTrendlineMode =
-      resolvedDisplay.trendline === "rolling" && isModeledTrendMetric(s.metric)
-        ? "none"
-        : resolvedDisplay.trendline;
-    if (effectiveTrendMode !== "none") {
+    if (resolvedDisplay.trendline !== "none") {
       const trend = buildTrendlineSeries(
         s.values,
-        effectiveTrendMode,
+        resolvedDisplay.trendline,
         paneData.granularity,
       );
       if (trend) {
-        for (const v of trend.values) record(v);
+        for (const v of trend.values) includeValue(v);
       }
     }
   };
@@ -774,17 +747,16 @@ function resolveFacetSharedYScale(
           barsPresent: useBar,
         });
         axisResolutions.push({ resolvedScale, barsPresent: useBar });
-        includeSeriesValues(s, pane.data, useBar, false);
+        includeSeriesValues(s, pane.data, resolvedDisplay);
       }
     } else {
       const barsPresent =
         plotted.length === 1 && isBarSeriesForPlot(plotted[0]!);
       const sharedOverlayAxis = plotted.length > 1;
-      const overlayScaleMode =
-        !sharedOverlayAxis && plotted.length === 1
-          ? (input.seriesDisplay?.[plotted[0]!.requestId]?.scaleMode ??
-            panelScaleMode)
-          : panelScaleMode;
+      const overlayScaleMode = !sharedOverlayAxis
+        ? (input.seriesDisplay?.[plotted[0]!.requestId]?.scaleMode ??
+          panelScaleMode)
+        : panelScaleMode;
       const resolvedScale = resolveYAxisScale({
         mode: overlayScaleMode,
         unit: primaryUnit,
@@ -793,7 +765,20 @@ function resolveFacetSharedYScale(
       });
       axisResolutions.push({ resolvedScale, barsPresent });
       for (const s of plotted) {
-        includeSeriesValues(s, pane.data, barsPresent, sharedOverlayAxis);
+        const resolvedDisplay = resolveSeriesDisplay({
+          series: s,
+          display: input.seriesDisplay,
+          panel: {
+            trendline: panelTrendline,
+            gapMode: "open",
+            scaleMode: panelScaleMode,
+            compareMode: pane.data.compare,
+          },
+          layout: "overlay",
+          useBar: barsPresent,
+          sharedOverlayAxis,
+        });
+        includeSeriesValues(s, pane.data, resolvedDisplay);
       }
     }
   }
@@ -904,6 +889,14 @@ export function resolveFacetPlan(
     data.series.map((s) => [s.id, s]),
   );
 
+  const compareFacetBuckets = (
+    a: { kind: FacetCategoryKind; score: number; key: string },
+    b: { kind: FacetCategoryKind; score: number; key: string },
+  ) =>
+    kindSortOrder(a.kind) - kindSortOrder(b.kind) ||
+    b.score - a.score ||
+    a.key.localeCompare(b.key);
+
   const roles = resolveFacetRoles(dimensions, state);
 
   // Step 1: Resolve 3rd dimension choice (if 3D).
@@ -943,32 +936,22 @@ export function resolveFacetPlan(
       }
     }
 
-    const sortedChoices = [...byChoice.values()].sort(
-      (a, b) =>
-        kindSortOrder(a.kind) - kindSortOrder(b.kind) ||
-        b.score - a.score ||
-        a.key.localeCompare(b.key),
-    );
+    const sortedChoices = [...byChoice.values()].sort(compareFacetBuckets);
 
     choiceOptions = sortedChoices.map((c) => ({
       key: c.key,
       label: c.label,
       kind: c.kind,
-      seriesCount: c.series.length,
     }));
 
+    // Eligible plans have nonempty leaves, so sortedChoices is guaranteed nonempty.
     const selected =
       (state?.choiceKey
         ? sortedChoices.find((c) => c.key === state.choiceKey)
-        : undefined) ?? sortedChoices[0];
-
-    if (selected) {
-      activeChoiceKey = selected.key;
-      activeChoiceLabel = selected.label;
-      sliceSeries = selected.series;
-    } else {
-      sliceSeries = [];
-    }
+        : undefined) ?? sortedChoices[0]!;
+    activeChoiceKey = selected.key;
+    activeChoiceLabel = selected.label;
+    sliceSeries = selected.series;
   }
 
   // Step 2: Collect color categories and panel groups across the active slice.
@@ -1030,12 +1013,7 @@ export function resolveFacetPlan(
   }
 
   // Deterministic color ordering & shared ranks across every pane.
-  const sortedColors = [...colorBuckets.values()].sort(
-    (a, b) =>
-      kindSortOrder(a.kind) - kindSortOrder(b.kind) ||
-      b.score - a.score ||
-      a.key.localeCompare(b.key),
-  );
+  const sortedColors = [...colorBuckets.values()].sort(compareFacetBuckets);
   let nextNamedRank = 0;
   const allColors: FacetColorCategory[] = sortedColors.map((c) => {
     const role: PlotSeriesOut["role"] =
@@ -1056,17 +1034,13 @@ export function resolveFacetPlan(
     };
   });
 
-  const visibleColors = allColors.slice(0, maxColors);
-  const visibleColorByKey = new Map(visibleColors.map((c) => [c.key, c]));
-  const colorOrderByKey = new Map(visibleColors.map((c, idx) => [c.key, idx]));
+  const rankedColors = allColors.slice(0, maxColors);
+  const colorsCapped = rankedColors.length < allColors.length;
+  const visibleColorByKey = new Map(rankedColors.map((c) => [c.key, c]));
+  const colorOrderByKey = new Map(rankedColors.map((c, idx) => [c.key, idx]));
 
   // Deterministic panel ordering & density cap.
-  const sortedPanels = [...panelBuckets.values()].sort(
-    (a, b) =>
-      kindSortOrder(a.kind) - kindSortOrder(b.kind) ||
-      b.score - a.score ||
-      a.key.localeCompare(b.key),
-  );
+  const sortedPanels = [...panelBuckets.values()].sort(compareFacetBuckets);
 
   // Filter out panes that would have 0 visible series after color capping.
   const populatedPanels = sortedPanels.filter((panel) =>
@@ -1074,11 +1048,7 @@ export function resolveFacetPlan(
   );
   const visiblePanelBuckets = populatedPanels.slice(0, maxPanes);
 
-  const hiddenColorCount = Math.max(0, allColors.length - visibleColors.length);
-  const hiddenPaneCount = Math.max(
-    0,
-    sortedPanels.length - visiblePanelBuckets.length,
-  );
+  const hiddenPaneCount = sortedPanels.length - visiblePanelBuckets.length;
 
   // Step 3: Build pane-scoped `PlotQueryOutput` preserving original IDs, paths & drills.
   const panes: FacetPane[] = visiblePanelBuckets.map((panel) => {
@@ -1109,10 +1079,10 @@ export function resolveFacetPlan(
       colorKeys.push(colorMeta.colorKey);
     }
 
-    // Attach an exact server-provided prefix rollup ONLY when 2D, uncapped,
-    // and the server emitted an exact 1-segment rollup for this panel key.
+    // Color capping can hide rows within a pane. Pane capping leaves the
+    // surviving panes' exact prefix totals usable.
     let exactPaneRollup: PlotSeriesOut | null = null;
-    if (roles.choice === null && hiddenColorCount === 0) {
+    if (roles.choice === null && !colorsCapped) {
       const matched = rollups.find(
         (r) =>
           r.path?.length === 1 &&
@@ -1146,6 +1116,11 @@ export function resolveFacetPlan(
   });
 
   // Step 4: Determine meaningful display modes.
+  const drawnColorKeys = new Set(panes.flatMap((pane) => pane.colorKeys));
+  const visibleColors = rankedColors.filter((c) =>
+    drawnColorKeys.has(c.colorKey),
+  );
+  const hiddenColorCount = allColors.length - visibleColors.length;
   const visiblePlottedSeries = panes.flatMap((p) => p.series);
   const negativeKeySet = options?.negativeKeys?.length
     ? new Set(options.negativeKeys)
@@ -1165,7 +1140,7 @@ export function resolveFacetPlan(
   const canShare =
     canVolume &&
     hasMultipleColors &&
-    hiddenColorCount === 0 &&
+    !colorsCapped &&
     canUseShareLayout(visiblePlottedSeries, negativeKeySet);
   const canSeparate = hasMultipleColors;
 
@@ -1178,9 +1153,8 @@ export function resolveFacetPlan(
       ]
     : ["overlay", ...(canSeparate ? (["separate"] as const) : [])];
 
-  const firstSeries = visiblePlottedSeries[0];
   const defaultDisplayMode: PlotFacetDisplayMode =
-    canVolume && firstSeries && isBarSeriesForPlot(firstSeries)
+    canVolume && isBarSeriesForPlot(visiblePlottedSeries[0]!)
       ? "volume"
       : "overlay";
 
@@ -1207,10 +1181,7 @@ export function resolveFacetPlan(
 
   const shownSeriesCount = visiblePlottedSeries.length;
   const totalSliceSeriesCount = sliceSeries.length;
-  const hiddenSeriesCount = Math.max(
-    0,
-    totalSliceSeriesCount - shownSeriesCount,
-  );
+  const hiddenSeriesCount = totalSliceSeriesCount - shownSeriesCount;
 
   const density: FacetDensityCue = {
     isCapped: hiddenPaneCount > 0 || hiddenColorCount > 0,

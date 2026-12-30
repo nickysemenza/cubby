@@ -46,9 +46,7 @@ export const SERVICE_PRODUCT_FEATURES: readonly ProductCategoryFeature[] = [
 
 export const isServiceProductCategory = (
   category: { feature: ProductCategoryFeature | null } | null | undefined,
-): boolean =>
-  category?.feature != null &&
-  SERVICE_PRODUCT_FEATURES.some((feature) => feature === category.feature);
+): boolean => isServiceProductFeature(category?.feature);
 
 export const isServiceProductFeature = (
   feature: ProductCategoryFeature | null | undefined,
@@ -65,7 +63,7 @@ const productCategoryPathNode = z
 export const rawProductCategorySummary = z.object({
   id: productCategoryShortcode,
   name: z.string().min(1),
-  path: z.array(productCategoryPathNode).min(1).max(3),
+  path: z.array(productCategoryPathNode).min(1).max(PRODUCT_CATEGORY_MAX_DEPTH),
   feature: productCategoryFeature.nullable(),
 });
 export type RawProductCategorySummary = z.infer<

@@ -1,8 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 /**
- * Ingredient merge: near-duplicate candidate detection (trigram self-join) and
- * the merge operation that folds aliases + re-points usages/products onto a
- * surviving target before hard-deleting the absorbed rows.
+ * Fold aliases and re-point usages and products to the surviving ingredient
+ * before removing the absorbed rows.
  */
 import type { RecipeId } from "@cubby/schemas/identifiers";
 import {
@@ -11,7 +10,7 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { type MergeSummaryOut } from "@cubby/schemas/ingredient";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, count, eq, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
@@ -45,14 +44,12 @@ type IngredientSurvivorChanges = {
  */
 export type MergeSummary = MergeSummaryOut & {
   affectedRecipeIds: RecipeId[];
-  deletedEntityIds: IngredientId[];
 };
 
 /**
  * Distinct recipe ids that use any of the given ingredients (directly on a
  * section line, as an alternative option on a section line, or as a recipe's
- * `defaultSubstituteIngredientId`). Read with the same `tx`/db client the
- * caller is on so a dry-run and the transactional path share one query shape.
+ * `defaultSubstituteIngredientId`).
  */
 const recipeIdsUsingIngredients = async (
   conn: Pick<ReturnType<typeof getDb>, "selectDistinct" | "select">,
@@ -147,16 +144,13 @@ export const mergeIngredients = async (
     { entity: "ingredient", keepId: input.keepId, mergeIds: input.mergeIds },
   );
 
-  // Validate + resolve against the given client; returns the survivor + the
-  // freshly-computed alias set + the absorbed recipes. Shared by both paths so
-  // the dry-run and the real merge can't diverge on what counts as valid.
+  // Resolve aliases and affected recipes before changing any links.
   const resolve = async (
     conn: ReturnType<typeof getDb>,
   ): Promise<{
     newAliases: string[];
     aliasesAdded: string[];
     deletedIds: IngredientShortcode[];
-    deletedEntityIds: IngredientId[];
     /** Recipes whose lines move off an alias onto the target (the summary count). */
     movedRecipeIds: RecipeId[];
     /**
@@ -210,12 +204,10 @@ export const mergeIngredients = async (
     // the post-merge target-using set the old `recomputeForIngredient(target)`
     // covered.
     const movedRecipeIds = await recipeIdsUsingIngredients(conn, uniqueAliases);
-    const affectedRecipeIds = await recipeIdsUsingIngredients(conn, [
-      ...uniqueAliases,
-      target,
-    ]);
-    const movedProducts = await conn
-      .select({ id: product.id })
+    const targetRecipeIds = await recipeIdsUsingIngredients(conn, [target]);
+    const affectedRecipeIds = uniq([...movedRecipeIds, ...targetRecipeIds]);
+    const [movedProducts] = await conn
+      .select({ count: count() })
       .from(product)
       .where(inArray(product.ingredientId, uniqueAliases));
     return {
@@ -224,10 +216,9 @@ export const mergeIngredients = async (
       deletedIds: aliasRecs.map((a) =>
         parseShortcodeFor("ingredient", a.shortcode),
       ),
-      deletedEntityIds: aliasRecs.map((a) => a.id),
       movedRecipeIds,
       affectedRecipeIds,
-      productsMoved: movedProducts.length,
+      productsMoved: movedProducts!.count,
     };
   };
 
@@ -423,7 +414,6 @@ export const mergeIngredients = async (
       productsMoved: r.productsMoved,
       merged: removed,
       deletedIds: r.deletedIds,
-      deletedEntityIds: r.deletedEntityIds,
       affectedRecipeIds: r.affectedRecipeIds,
     };
   });

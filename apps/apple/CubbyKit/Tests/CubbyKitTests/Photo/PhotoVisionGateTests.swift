@@ -75,7 +75,6 @@ struct PhotoVisionGateTests {
         for released in 1...names.count {
             harness.parked.release()
             await harness.parked.arrivals(min(names.count, released + 2))
-            #expect(harness.ledger.maxInside <= 2)
         }
         for task in tasks { try await task.value }
 

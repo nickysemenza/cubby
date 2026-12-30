@@ -12,9 +12,12 @@ import { ImageProvenanceAction, RecomputeAction } from "./maintenance-tools";
 const cursorOne = "00000000-0000-4000-8000-000000000001";
 const cursorTwo = "00000000-0000-4000-8000-000000000002";
 
-function page(nextCursor: string | null): ClassifyImageProvenanceOut {
+function page(
+  nextCursor: string | null,
+  dryRun = false,
+): ClassifyImageProvenanceOut {
   return {
-    dryRun: false,
+    dryRun,
     batches: 1,
     scanned: 25,
     classified: 1,
@@ -27,16 +30,15 @@ function page(nextCursor: string | null): ClassifyImageProvenanceOut {
 }
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
+beforeEach(() => {
+  harness = createBrowserTestHarness();
+});
+
+afterEach(() => {
+  harness.dispose();
+});
 
 describe("ImageProvenanceAction", () => {
-  beforeEach(() => {
-    harness = createBrowserTestHarness();
-  });
-
-  afterEach(() => {
-    harness.dispose();
-  });
-
   it("keeps preview and apply cursors separate and continues each from its own cursor", async () => {
     const calls: Array<{ dryRun: boolean; afterId?: string }> = [];
     const classify = maintenance.classifyImageProvenance.withTransport(
@@ -45,10 +47,12 @@ describe("ImageProvenanceAction", () => {
         if (input.dryRun) {
           return page(
             calls.filter((call) => call.dryRun).length === 1 ? cursorOne : null,
+            true,
           );
         }
         return page(
           calls.filter((call) => !call.dryRun).length === 1 ? cursorTwo : null,
+          false,
         );
       },
     );
@@ -61,10 +65,14 @@ describe("ImageProvenanceAction", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
     await waitFor(() => expect(calls).toHaveLength(1));
+    expect(
+      screen.getByText("would classify 1 of 25 · 25 unknown"),
+    ).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
     await waitFor(() => expect(calls).toHaveLength(2));
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(calls).toHaveLength(3));
+    expect(screen.getByText("classified 1 of 25 · 25 unknown")).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Continue" }),
     ).toBeInTheDocument();
@@ -103,14 +111,6 @@ describe("ImageProvenanceAction", () => {
 });
 
 describe("RecomputeAction", () => {
-  beforeEach(() => {
-    harness = createBrowserTestHarness();
-  });
-
-  afterEach(() => {
-    harness.dispose();
-  });
-
   it("pages dryRunRecomputeTotals across cursors and totals the full scan", async () => {
     const calls: Array<{ cursor?: string; pageSize?: number }> = [];
     const dryRun = recipe.dryRunRecomputeTotals.withTransport(

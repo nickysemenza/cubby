@@ -60,8 +60,10 @@ public struct ErrorDiagnostic: Sendable, Equatable, Identifiable {
     public let requestId: String?
     public let serverSentryEventId: String?
     public let serverSentryURL: URL?
-    public let clientSentryEventId: String?
-    public let clientSentryURL: URL?
+    public private(set) var clientSentryEventId: String?
+    public var clientSentryURL: URL? {
+        clientSentryEventId.flatMap(CubbyObservability.sentryEventURL(for:))
+    }
     public let cfRayId: String?
     public let cloudflareURL: URL?
     public let validationIssues: [CubbyAPIError.ValidationIssue]
@@ -149,16 +151,9 @@ extension ErrorDiagnostic {
 
     public func attachingClientSentry(eventId: String?) -> Self {
         guard let event = Self.clean(eventId) else { return self }
-        return Self(
-            id: id, timestamp: timestamp, title: title, summary: summary, code: code, reason: reason,
-            httpStatus: httpStatus, operation: operation, entity: entity, module: module, stage: stage,
-            context: context, failingURL: failingURL, requestId: requestId,
-            serverSentryEventId: serverSentryEventId,
-            serverSentryURL: serverSentryURL, clientSentryEventId: event,
-            clientSentryURL: CubbyObservability.sentryEventURL(for: event), cfRayId: cfRayId,
-            cloudflareURL: cloudflareURL, validationIssues: validationIssues, causes: causes,
-            truncatedCauses: truncatedCauses, httpFailure: httpFailure, errorType: errorType,
-            rawDetails: rawDetails)
+        var diagnostic = self
+        diagnostic.clientSentryEventId = event
+        return diagnostic
     }
 
     private init(
@@ -180,7 +175,7 @@ extension ErrorDiagnostic {
         var details: String?
         if api != nil || detail != nil {
             switch status ?? 0 {
-            case 426: headline = "Update required"
+            case CubbyAPIError.clientUpdateRequiredStatus: headline = "Update required"
             case 401: headline = "Sign in required"
             case 400 where detail?.validationIssues?.isEmpty == false: headline = "Validation failed"
             case 409: headline = "Conflict"
@@ -253,14 +248,11 @@ extension ErrorDiagnostic {
             CubbyObservability.validatedSentryURL(diagnostics?.sentryUrl)
             ?? serverSentryEventId.flatMap(CubbyObservability.sentryEventURL(for:))
         clientSentryEventId = Self.clean(clientEvent)
-        clientSentryURL = clientSentryEventId.flatMap(CubbyObservability.sentryEventURL(for:))
         cfRayId = Self.clean(api?.resolvedCFRayId ?? diagnostics?.cfRayId)
         cloudflareURL =
             CubbyObservability.validatedCloudflareURL(diagnostics?.cloudflareUrl)
             ?? cfRayId.map { _ in CubbyObservability.cloudflareObservabilityURL }
-        validationIssues = (detail?.validationIssues ?? []).map {
-            .init(code: $0.code, path: $0.path, message: $0.message)
-        }
+        validationIssues = detail?.validationIssues ?? []
         if let diagnostics {
             causes = diagnostics.causes.map {
                 Cause(

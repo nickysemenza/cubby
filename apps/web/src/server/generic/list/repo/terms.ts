@@ -11,5 +11,5 @@ import { wasm } from "~/server/wasm";
 export const listTermExpanders = {
   // A barcode in every encoding a person might type: the digits read off a
   // package are usually a suffix of the stored GTIN-14.
-  productCode: (term) => [...new Set(wasm.product_code_search_terms(term))],
+  productCode: (term) => wasm.product_code_search_terms(term),
 } satisfies Record<GeneratedListTermKey, (term: string) => readonly string[]>;

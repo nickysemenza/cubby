@@ -29,18 +29,14 @@ export function pickerLexicalQueryOptions(
         pageParamSchema: z.number().int().nonnegative(),
         initialPageParam: 0,
         page: (pageInput, offset) => ({ ...pageInput, offset }),
-        getNextPageParam: () => undefined,
+        getNextPageParam: (page, _pages, offset) =>
+          page.length === limit ? offset + limit : undefined,
       },
     ),
     select: (data: InfiniteData<SearchHit[], number>) => ({
       ...data,
       items: flattenUniquePageItems(data.pages.map((items) => ({ items }))),
     }),
-    getNextPageParam: (
-      page: SearchHit[],
-      _pages: SearchHit[][],
-      offset: number,
-    ) => (page.length === limit ? offset + limit : undefined),
     placeholderData: keepPreviousData,
     staleTime: 60_000,
   };
@@ -138,7 +134,7 @@ export interface UseEntitySearchConfig<TId extends string, TRow, TDetail> {
   buildDetail: (row: TDetail) => ComboboxItem<TId>;
   /** Maps a global-search hit into a picker item for the typed-query branch
    * (vendor's name-keyed picker overrides the id onto the hit's title). */
-  buildSearchHit: (hit: SearchHit) => ComboboxItem<TId>;
+  buildSearchHit?: (hit: SearchHit) => ComboboxItem<TId>;
   /**
    * Hook-shaped: resolves the value handed to the picker as `onCreateNew`.
    * Receives the raw dialog-opening function; returns `undefined` for
@@ -147,13 +143,6 @@ export interface UseEntitySearchConfig<TId extends string, TRow, TDetail> {
   useOnCreateNew: (
     openDialog: (name: string) => Promise<ComboboxItem<TId>>,
   ) => ((name: string) => Promise<ComboboxItem<TId>>) | undefined;
-  /**
-   * "dialog" renders `EntitySearchCreateDialog` (the generic
-   * `EntityEditDialog` capture request) on create; "none" leaves creation
-   * entirely to `useOnCreateNew` (vendor mints its own row on save, with no
-   * dialog in the picker at all).
-   */
-  createNew: "dialog" | "none";
 }
 
 /**
@@ -192,10 +181,6 @@ function useEntitySearchWithDialog<TId extends string = string>() {
     reject: (error: Error) => void;
   } | null>(null);
 
-  const onSearchChange = useCallback((query: string) => {
-    setSearchQuery(query);
-  }, []);
-
   const openDialog = useCallback((name: string): Promise<ComboboxItem<TId>> => {
     setPendingName(name);
     setIsDialogOpen(true);
@@ -228,12 +213,11 @@ function useEntitySearchWithDialog<TId extends string = string>() {
 
   return {
     searchQuery,
-    onSearchChange,
+    onSearchChange: setSearchQuery,
     isDialogOpen,
     setIsDialogOpen: handleDialogOpenChange,
     pendingName,
     openDialog,
-    closeDialog,
     resolveWithEntity,
   };
 }
@@ -347,7 +331,9 @@ const buildSearchItems = <
         ? config.buildBlank(rows ?? [])
         : (rows ?? []).map(config.build),
     );
-  return (searchHits ?? []).map(config.buildSearchHit);
+  return config.buildSearchHit
+    ? (searchHits ?? []).map(config.buildSearchHit)
+    : [];
 };
 
 const searchLoading = (
@@ -417,18 +403,10 @@ export function useEntitySearchRows<
       entityKinds: [globalSearchEntity],
       limit: pagination.pageSize,
     }),
-    enabled:
-      enabled &&
-      scopeReady &&
-      !searchingByCode &&
-      config.splitBlankTyped &&
-      !useBlankPath,
+    enabled: enabled && scopeReady && !searchingByCode && !useBlankPath,
   });
   const rows = rowSource.data;
-  const searchHits = useMemo(
-    () => searchSource.data?.items,
-    [searchSource.data],
-  );
+  const searchHits = searchSource.data?.items;
   const detailCode = scopedExactCode ? null : exactCode;
   const exactSource = useQuery(
     entityDetailFor(entity).queryOptions(

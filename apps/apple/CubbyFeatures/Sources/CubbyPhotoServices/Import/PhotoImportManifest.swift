@@ -11,17 +11,6 @@ package final class PhotoImportManifest {
     package var selectedIDs: Set<String>
     /// The hero's current item. Preview focus is independent of the batch assignment selection.
     package var focusedItemID: String?
-    /// Set by the sheet from `path.isEmpty` (A1): true while a chooser/editor is pushed on top of
-    /// the review list. Preview focus stays on the photo being edited until the sheet pops back
-    /// and drains `pendingFocusAdvance`; assignments preserve the member's selection.
-    package var isNavigating = false {
-        didSet {
-            guard !isNavigating, pendingFocusAdvance else { return }
-            pendingFocusAdvance = false
-            advanceFocusAfterAssignment()
-        }
-    }
-    private var pendingFocusAdvance = false
     private var assignments: [String: PhotoDestinationAssignment] = [:]
     private var manuallyAssignedIDs: Set<String> = []
     private var assignmentRevision = 0
@@ -31,17 +20,12 @@ package final class PhotoImportManifest {
     package private(set) var progress = "Preparing…"
     package private(set) var errorMessage: String?
     package private(set) var hasCommitted = false
-    package private(set) var suggestions: [String: String] = [:]
     package private(set) var suggestedSourceTypes: [String: EntityKey] = [:]
     package private(set) var suggestedSourceRecords: [String: EntityRow] = [:]
     package private(set) var foundationModelSummary: String?
     package private(set) var analysisLog: [PhotoAnalysisLogEntry] = []
     package private(set) var commitRequiresReview = false
     package private(set) var duplicateCandidates: [String: [DedupCandidate]] = [:]
-    /// Developer overlays: each photo's best-scoring candidate from the deterministic
-    /// evidence pass, kept alongside its `PhotoEvidenceScorer.Score` breakdown rather than only the
-    /// combined value the routing decision already used.
-    package private(set) var suggestionScores: [String: PhotoEvidenceScorer.Score] = [:]
     /// Every destination with evidence, best first across types, each with its reason label.
     package private(set) var rankedSuggestions: [RankedPhotoSuggestion] = []
     /// Bumped whenever analysis republishes suggestions (types, ranked destinations, automatic
@@ -169,16 +153,12 @@ package final class PhotoImportManifest {
             if let index = evidenceRank[key] { return (1, index) }
             return key == .product ? (2, 0) : (3, 0)
         }
-        return routes.keys.sorted {
-            let left = rank($0)
-            let right = rank($1)
+        return routes.sorted {
+            let left = rank($0.key)
+            let right = rank($1.key)
             return left == right
-                ? EntityCatalog[$0].plural < EntityCatalog[$1].plural : left < right
-        }.compactMap {
-            guard let options = routes[$0] else { return nil }
-            return PhotoSourceTypeOption(
-                source: $0, options: options.sorted { $0.menuTitle < $1.menuTitle })
-        }
+                ? EntityCatalog[$0.key].plural < EntityCatalog[$1.key].plural : left < right
+        }.map { PhotoSourceTypeOption(source: $0.key, options: $0.value) }
     }
 
     package var selectedItems: [PhotoSelectionItem] {
@@ -239,8 +219,8 @@ package final class PhotoImportManifest {
                 guard let assignment = assignments[item.id] else { return nil }
                 return (item, assignment)
             }, by: { $0.1.id }
-        ).values.compactMap { values in
-            guard let first = values.first else { return nil }
+        ).values.map { values in
+            let first = values[0]
             return PhotoImportGroup(
                 id: first.1.id,
                 title: first.1.title,
@@ -379,16 +359,9 @@ package final class PhotoImportManifest {
         // 8a: a route's `primaryWhen` (at most one per source, compiler-enforced) outranks the
         // unconditional `.primary` when the picked record's field matches one of its values —
         // e.g. a raised-bed Location routes to the Garden Entry route instead of its own gallery.
-        let conditionalPrimary = type.options.first { option in
-            guard let predicate = option.route.primaryWhen else { return false }
-            return row.raw.recordValue(predicate.field)?.stringValue.map(predicate.values.contains) ?? false
+        guard let primary = type.primaryOption(for: row, fallbackToFirst: true) else {
+            return .routePicker
         }
-        guard
-            let primary =
-                conditionalPrimary
-                ?? type.options.first(where: { $0.route.choice == .primary })
-                ?? type.options.sorted(by: { $0.id < $1.id }).first
-        else { return .routePicker }
         // Developer overlays: the decision this automatic resolution records, shared by
         // every branch below regardless of which physical route (self, existing, create) it ends
         // up taking — `primary`'s predicate/choice is what determined the pick either way.
@@ -459,12 +432,6 @@ package final class PhotoImportManifest {
                         photoIDs: result.ids, decision: decision, automatic: true)
                 }
             }
-            for unresolved in pending {
-                for id in unresolved.ids {
-                    suggestions[id] =
-                        "Choose a \(pair.existing.descriptor.singular.lowercased()) for this photo's day"
-                }
-            }
             if let first = pending.first {
                 selectPhotos(Array(first.ids))
                 for result in resolved {
@@ -522,10 +489,6 @@ package final class PhotoImportManifest {
             let undated = scope.filter { $0.capturedAt == nil }.map(\.id)
             let dated = scope.filter { $0.capturedAt != nil }
             if !undated.isEmpty, !dated.isEmpty {
-                for id in undated {
-                    suggestions[id] =
-                        "Enter a date for this photo's \(option.descriptor.singular.lowercased())"
-                }
                 guard
                     PhotoCreateForm.hasOnlyOptionalFields(
                         option: option, source: source, captureDate: dated.compactMap(\.capturedAt).min())
@@ -587,7 +550,6 @@ package final class PhotoImportManifest {
                     detail: analysisLogSummary(analysis), photoID: item.id, kind: .progress)
                 if let suggestion = suggestedSource(for: analysis) {
                     suggestedSourceTypes[item.id] = suggestion.source
-                    suggestions[item.id] = suggestion.label
                     appendAnalysisLog(
                         "Type suggestion: \(EntityCatalog[suggestion.source].plural)",
                         detail: suggestion.label, photoID: item.id, kind: .decision)
@@ -707,9 +669,9 @@ package final class PhotoImportManifest {
             // Publish deterministic decisions before optional Foundation Models work begins.
             let deterministic = reranker.deterministic(evidence: evidence, candidates: routingCandidates)
             appendDecisionLog(
-                deterministic.decisions, candidates: byID, stage: "Deterministic routing")
+                deterministic, candidates: byID, stage: "Deterministic routing")
             await apply(
-                decisions: deterministic.decisions, candidates: byID, generation: generation, client: client)
+                decisions: deterministic, candidates: byID, generation: generation, client: client)
             guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
             analysisState = .running("Refining suggestions on this device…")
             appendAnalysisLog(
@@ -763,7 +725,6 @@ package final class PhotoImportManifest {
             else { continue }
             suggestedSourceTypes[decision.photoID] = candidate.option.route.source
             suggestedSourceRecords[decision.photoID] = candidate.row
-            suggestions[decision.photoID] = "\(candidate.row.title) · \(decision.explanation)"
             await stageAutomaticSuggestion(
                 candidate, photoID: decision.photoID, explanation: decision.explanation,
                 generation: generation, client: client)
@@ -781,14 +742,8 @@ package final class PhotoImportManifest {
             let item = items.first(where: { $0.id == photoID })
         else { return }
         let row = candidate.row
-        let primary =
-            type.options.first { option in
-                guard let predicate = option.route.primaryWhen,
-                    let value = row.raw.recordValue(predicate.field)?.stringValue
-                else { return false }
-                return predicate.values.contains(value)
-            } ?? type.options.first(where: { $0.route.choice == .primary })
-        guard let primary, primary.route.enabled,
+        guard let primary = type.primaryOption(for: row, fallbackToFirst: false),
+            primary.route.enabled,
             !(primary.route.requiresReplaceConfirmation && row.imageURL != nil)
         else { return }
         var option = primary
@@ -839,7 +794,7 @@ package final class PhotoImportManifest {
             assignments[photoID] = PhotoDestinationAssignment(
                 route: option.route, source: EntityRef(entity: option.route.source, id: row.id),
                 sourceRow: row, recordID: destination.id, title: destination.title,
-                shortcode: destination.id, replaceConfirmed: false,
+                replaceConfirmed: false,
                 evidence: "Suggested · \(explanation)", decision: decision)
         case .createSelf:
             break
@@ -883,7 +838,6 @@ package final class PhotoImportManifest {
             sourceRow: nil,
             recordID: nil,
             title: "Upload without attaching",
-            shortcode: "Image",
             replaceConfirmed: false,
             evidence: "Saves to Images for later triage",
             createDraft: nil,
@@ -902,7 +856,7 @@ package final class PhotoImportManifest {
         let assignment = PhotoDestinationAssignment(
             route: option.route, source: EntityRef(entity: option.route.source, id: row.id),
             sourceRow: row, recordID: row.id, title: row.title,
-            shortcode: row.id, replaceConfirmed: replace, evidence: "Assigned manually",
+            replaceConfirmed: replace, evidence: "Assigned manually",
             decision: decision)
         for id in editable(selectedIDs) { assignments[id] = assignment }
         advanceFocusAfterAssignment()
@@ -925,7 +879,6 @@ package final class PhotoImportManifest {
             sourceRow: source,
             recordID: destination.id,
             title: destination.title,
-            shortcode: destination.id,
             replaceConfirmed: false,
             evidence: evidence,
             decision: decision)
@@ -988,7 +941,7 @@ package final class PhotoImportManifest {
             let assignment = PhotoDestinationAssignment(
                 route: option.route, source: draft.source, sourceRow: source, recordID: nil,
                 title: draft.title,
-                shortcode: "New", replaceConfirmed: false,
+                replaceConfirmed: false,
                 evidence:
                     "New \(option.descriptor.singular) · \(draftDay == "undated" ? "date needed" : draftDay)",
                 createDraft: draft, decision: decision)
@@ -1029,7 +982,7 @@ package final class PhotoImportManifest {
             captureDate: captureDate)
         let assignment = PhotoDestinationAssignment(
             route: option.route, source: nil, sourceRow: nil, recordID: nil,
-            title: title, shortcode: "New", replaceConfirmed: false,
+            title: title, replaceConfirmed: false,
             evidence: "New \(option.descriptor.singular)",
             createDraft: draft, decision: decision)
         for item in itemsToStage { assignments[item.id] = assignment }
@@ -1037,12 +990,7 @@ package final class PhotoImportManifest {
     }
 
     /// Move the preview focus to an unresolved photo without changing the member's batch selection.
-    /// Deferred while a chooser/editor is pushed (`isNavigating`) — see that property's doc.
     private func advanceFocusAfterAssignment() {
-        guard !isNavigating else {
-            pendingFocusAdvance = true
-            return
-        }
         let next = needsDestination.first
         if let next { focusedItemID = next }
     }
@@ -1623,9 +1571,10 @@ package final class PhotoImportManifest {
                 sourceFingerprint: query.sourceFingerprint,
                 width: width, height: height)
         }
-        guard !entries.isEmpty, !Task.isCancelled, let index = try? HashIndex(entries: entries) else {
+        guard !entries.isEmpty, !Task.isCancelled else {
             return [:]
         }
+        let index = HashIndex(entries: entries)
         let rows = Array(queries)
         return Dictionary(
             uniqueKeysWithValues: zip(rows, index.candidatesBatch(for: rows.map(\.value))).map {
@@ -1681,10 +1630,7 @@ package final class PhotoImportManifest {
     private var primaryOptionsBySource: [EntityKey: PhotoDestinationOption] {
         Dictionary(
             sourceTypeOptions.compactMap { type -> (EntityKey, PhotoDestinationOption)? in
-                let option =
-                    type.options.first(where: { $0.route.choice == .primary })
-                    ?? type.options.sorted { $0.id < $1.id }.first
-                return option.map { (type.source, $0) }
+                type.defaultOption.map { (type.source, $0) }
             }, uniquingKeysWith: { first, _ in first })
     }
 
@@ -1968,10 +1914,6 @@ package final class PhotoImportManifest {
         let byID = Dictionary(candidates.map { ($0.routing.id, $0) }, uniquingKeysWith: { first, _ in first })
         let rankings = scores.mapValues { PhotoSuggestionEngine.ordered($0, candidates: byID) }
         publishedRankings = rankings
-        for (photoID, ranking) in rankings {
-            // Developer overlays: the photo's best candidate's full breakdown.
-            if let best = ranking.first { suggestionScores[photoID] = best.score }
-        }
         analysisRevision += 1
         if let top = rankedSuggestions.first {
             appendAnalysisLog(
@@ -2054,12 +1996,6 @@ package final class PhotoImportManifest {
         return sorted(score(visual)).map(\.0)
     }
 
-    /// The rows the chooser's "Suggested" section shows for `source`: this analysis's ranked
-    /// destinations of that type, best first.
-    package func suggestedRows(for source: EntityKey, limit: Int = 5) -> [EntityRow] {
-        Array(rankedSuggestions.filter { $0.source == source }.prefix(limit).map(\.row))
-    }
-
     private func evidenceSummary(
         _ analysis: PhotoLocalAnalysis, authoritativeOwners: [String],
         visualMatch: PhotoVisualEvidenceMatch?, candidates: [Candidate]
@@ -2069,7 +2005,7 @@ package final class PhotoImportManifest {
         let date = analysis.capturedAt.map { DatePresentation.absolute($0) } ?? "unknown date"
         let identity =
             authoritativeOwners.isEmpty
-            ? "" : " Matched authoritative image: \(authoritativeOwners.sorted().joined(separator: ", "))."
+            ? "" : " Matched authoritative image: \(authoritativeOwners.joined(separator: ", "))."
         let visual =
             visualMatch.flatMap { match in
                 candidates.first(where: { $0.routing.id == match.candidateID }).map {

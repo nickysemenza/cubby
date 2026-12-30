@@ -30,17 +30,18 @@ import { ledgerParty, product, project, task } from "~/server/db/schema";
 import { inheritedFieldResolutionsSql } from "~/server/generic/derived/repo/inherited-resolution";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-const effectiveTaskProjectSql = (alias: string) =>
-  effectiveFieldSql<ProjectId | null>("task", "projectId", alias);
-
 /**
  * Select-list additions for readers that hydrate Task rows outside the normal
  * repository. Keep the names stable: calendar, search, and embeddings can
  * carry these values through their own projections without reimplementing the
  * inheritance expression.
  */
-const taskInheritanceReadExtras = (alias = "Task") => ({
-  effectiveProjectId: effectiveTaskProjectSql(alias),
+const taskInheritanceReadExtras = (alias: string) => ({
+  effectiveProjectId: effectiveFieldSql<ProjectId | null>(
+    "task",
+    "projectId",
+    alias,
+  ),
   effectiveSubjectProductId: effectiveFieldSql<ProductId | null>(
     "task",
     "subjectProductId",
@@ -232,18 +233,17 @@ export async function resolveDraftTaskFields(
       : null,
     trade: draft.trade ?? null,
   };
-  const extras = await taskResolutionExtras("candidate");
-  const selection = sql.join(
-    Object.entries(extras).map(
-      ([key, expression]) => sql`${expression} AS ${sql.identifier(key)}`,
-    ),
-    sql`, `,
+  const fieldResolutions = await inheritedFieldResolutionsSql(
+    "task",
+    "candidate",
   );
-  const result = await getDb(db).execute<ResolvedAssignment>(sql`
+  const result = await getDb(db).execute<{
+    fieldResolutions: FieldResolutions;
+  }>(sql`
     WITH candidate AS (SELECT NULL::uuid AS "id", ${row.assigneeId}::uuid AS "assigneeId", ${row.assigneeMode}::text AS "assigneeMode", ${row.projectId}::uuid AS "projectId", ${row.projectMode}::text AS "projectMode",
       ${row.subjectProductId}::uuid AS "subjectProductId", ${row.subjectProductMode}::text AS "subjectProductMode",
       ${row.parentTaskId}::uuid AS "parentTaskId", ${row.trade}::text AS "trade")
-    SELECT ${selection} FROM candidate
+    SELECT ${fieldResolutions} AS "fieldResolutions" FROM candidate
   `);
   const extra = result.rows[0];
   if (!extra) throw new Error("Task draft resolution returned no row");

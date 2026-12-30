@@ -41,19 +41,18 @@ final class CookLiveActivity: CookStepActivity {
         let attributes = CookActivityAttributes(
             recipeID: recipeID, recipeTitle: title, startedAt: .now,
             destination: CubbyLink.entity(.recipe, id: recipeID).url.absoluteString)
+        let previousStart = startTask
         startTask = Task { [weak self] in
+            await previousStart?.value
+            guard !Task.isCancelled else { return }
             let outcome = await CookActivityAttributes.startSole(attributes, state: state)
-            guard let self else {
+            guard let self, self.generation == startGen, self.recipeID == recipeID else {
                 if case .started(let id) = outcome { await CookActivityAttributes.end(id) }
                 return
             }
             switch outcome {
             case .started(let id):
                 self.startBackoff.succeeded()
-                guard self.generation == startGen, self.recipeID == recipeID else {
-                    await CookActivityAttributes.end(id)
-                    return
-                }
                 self.activityID = id
                 if let latest = self.latestState, latest != state {
                     await CookActivityAttributes.update(id, state: latest)
@@ -61,16 +60,12 @@ final class CookLiveActivity: CookStepActivity {
             case .disabled, .refused:
                 // Off, backgrounded or over quota: cooking goes on without a Lock Screen card.
                 if case .refused = outcome { self.startBackoff.refused(at: .now) }
-                if self.generation == startGen {
-                    self.recipeID = nil
-                    self.latestState = nil
-                }
+                self.recipeID = nil
+                self.latestState = nil
             case .failed(let error):
                 self.startBackoff.refused(at: .now)
-                if self.generation == startGen {
-                    self.recipeID = nil
-                    self.latestState = nil
-                }
+                self.recipeID = nil
+                self.latestState = nil
                 Diagnostics.report(error, context: "cook.liveActivity.start")
             }
         }
@@ -78,8 +73,8 @@ final class CookLiveActivity: CookStepActivity {
 
     func end() {
         generation += 1
+        // The replacement waits for this transition to exit before it can end stale cards.
         startTask?.cancel()
-        startTask = nil
         recipeID = nil
         latestState = nil
         guard let activityID else { return }
@@ -100,6 +95,8 @@ final class CountLiveActivity {
     private var last: CountActivityAttributes.ContentState?
     private var generation = 0
     private var starting = false
+    private var startTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
     private var startBackoff = LiveActivityRequestPolicy.Backoff()
 
     func track(_ session: RecountSession) {
@@ -112,11 +109,18 @@ final class CountLiveActivity {
     func end() {
         generation += 1
         starting = false
+        startTask?.cancel()
+        retryTask?.cancel()
+        retryTask = nil
         session = nil
         last = nil
         guard let activityID else { return }
         self.activityID = nil
         Task { await CountActivityAttributes.end(activityID) }
+    }
+
+    func refresh() {
+        if let session { reconcile(session) }
     }
 
     private func observe() {
@@ -135,9 +139,10 @@ final class CountLiveActivity {
         let state = CountActivityAttributes.ContentState(
             counted: min(total, session.completed.count), total: total,
             binName: session.currentBin?.name ?? "", isComplete: complete)
-        guard state != last else { return }
+        let stateChanged = state != last
         last = state
         if let activityID {
+            guard stateChanged else { return }
             if complete {
                 self.activityID = nil
                 Task { await Self.finish(activityID, state: state) }
@@ -146,30 +151,33 @@ final class CountLiveActivity {
             }
             return
         }
-        guard !complete, !starting, LiveActivityRequestPolicy.canRequest, startBackoff.allows(at: .now)
-        else { return }
+        guard !complete, !starting, LiveActivityRequestPolicy.canRequest else { return }
+        let now = Date.now
+        guard startBackoff.allows(at: now) else {
+            scheduleRetry(after: startBackoff.notBefore.timeIntervalSince(now))
+            return
+        }
+        retryTask?.cancel()
+        retryTask = nil
         starting = true
         generation += 1
         let startGen = generation
         let attributes = CountActivityAttributes(
             scopeName: scope.name,
             destination: CubbyLink.camera(mode: .count, locationId: scope.id).url.absoluteString)
-        Task { [weak self] in
+        let previousStart = startTask
+        startTask = Task { [weak self] in
+            await previousStart?.value
+            guard !Task.isCancelled else { return }
             let outcome = await CountActivityAttributes.startSole(attributes, state: state)
-            guard let self else {
+            guard let self, self.generation == startGen, self.session != nil else {
                 if case .started(let id) = outcome { await CountActivityAttributes.end(id) }
                 return
             }
-            if self.generation == startGen {
-                self.starting = false
-            }
+            self.starting = false
             switch outcome {
             case .started(let id):
                 self.startBackoff.succeeded()
-                guard self.generation == startGen, self.session != nil else {
-                    await CountActivityAttributes.end(id)
-                    return
-                }
                 if let latest = self.last, latest.isComplete {
                     await Self.finish(id, state: latest)
                 } else {
@@ -181,12 +189,23 @@ final class CountLiveActivity {
             case .disabled:
                 break
             case .refused:
-                // Backgrounded or over quota: wait out the backoff before the next bin asks.
                 self.startBackoff.refused(at: .now)
+                self.refresh()
             case .failed(let error):
                 self.startBackoff.refused(at: .now)
+                self.refresh()
                 Diagnostics.report(error, context: "count.liveActivity.start")
             }
+        }
+    }
+
+    private func scheduleRetry(after delay: TimeInterval) {
+        guard retryTask == nil else { return }
+        retryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.retryTask = nil
+            self.refresh()
         }
     }
 

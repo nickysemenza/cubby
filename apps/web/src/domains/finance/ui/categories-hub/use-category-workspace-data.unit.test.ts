@@ -38,7 +38,6 @@ describe("rollupCategoryMatrixCells", () => {
       [
         "CAT-household",
         {
-          id: "CAT-household",
           parentId: null,
           effectiveSpendingCategoryId: null,
         },
@@ -46,7 +45,6 @@ describe("rollupCategoryMatrixCells", () => {
       [
         "CAT-detergent",
         {
-          id: "CAT-detergent",
           parentId: "CAT-household",
           effectiveSpendingCategoryId: "SPC-cleaning",
         },
@@ -74,7 +72,6 @@ describe("rollupCategoryMatrixCells", () => {
       netCents: 4250,
       count: 3,
       unpricedCount: 0,
-      matchedCount: 3,
       divergedCount: 0,
       unmappedCount: 0,
     });
@@ -91,14 +88,10 @@ describe("rollupCategoryMatrixCells", () => {
 
   it("propagates leaf overrides and unmapped spend accurately to ancestor rows", () => {
     const products = new Map([
-      [
-        "CAT-root",
-        { id: "CAT-root", parentId: null, effectiveSpendingCategoryId: null },
-      ],
+      ["CAT-root", { parentId: null, effectiveSpendingCategoryId: null }],
       [
         "CAT-mapped",
         {
-          id: "CAT-mapped",
           parentId: "CAT-root",
           effectiveSpendingCategoryId: "SPC-home",
         },
@@ -106,7 +99,6 @@ describe("rollupCategoryMatrixCells", () => {
       [
         "CAT-unmapped",
         {
-          id: "CAT-unmapped",
           parentId: "CAT-root",
           effectiveSpendingCategoryId: null,
         },
@@ -140,14 +132,12 @@ describe("rollupCategoryMatrixCells", () => {
     expect(
       result.rootSplitsByProduct.get("CAT-root")?.get("SPC-travel"),
     ).toMatchObject({
-      matchedCount: 0,
       divergedCount: 2,
       unmappedCount: 0,
     });
     expect(
       result.rootSplitsByProduct.get("CAT-root")?.get("SPC-home"),
     ).toMatchObject({
-      matchedCount: 0,
       divergedCount: 0,
       unmappedCount: 1,
     });
@@ -156,7 +146,6 @@ describe("rollupCategoryMatrixCells", () => {
         .get("CAT-root")
         ?.get(UNCATEGORIZED_SPENDING_KEY),
     ).toMatchObject({
-      matchedCount: 0,
       divergedCount: 1,
       unmappedCount: 0,
     });

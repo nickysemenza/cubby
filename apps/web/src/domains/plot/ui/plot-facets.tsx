@@ -22,7 +22,6 @@ import { Stack } from "~/ui/surfaces/stack";
 import type { ExploreHighlight } from "./explore-state";
 import {
   PlotCanvas,
-  type BreakdownDisplayMode,
   type PlotCanvasProps,
   type PlotInspectTarget,
 } from "./plot-canvas";
@@ -117,14 +116,6 @@ function paneCsvFilename(
   return base.endsWith(".csv")
     ? `${base.slice(0, -4)}-${slug}.csv`
     : `${base}-${slug}`;
-}
-
-function breakdownModeToFacetDisplay(
-  mode: BreakdownDisplayMode,
-): PlotFacetDisplayMode {
-  if (mode === "amount") return "volume";
-  if (mode === "percent") return "share";
-  return "overlay";
 }
 
 /**
@@ -288,33 +279,31 @@ export function PlotFacets({ canvas, state, onChange }: PlotFacetsProps) {
                     {facetDimensionLabel(plan.roles.panel)}
                   </strong>
                 </span>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() =>
-                    onChange(swapFacetColorAndPanel(plan.roles, state))
-                  }
-                >
-                  Swap roles
-                </Button>
               </>
             ) : (
-              <>
-                <Row gap="xs" align="center">
-                  <span className="text-xs text-muted-foreground">Color</span>
+              (
+                [
+                  ["color", "Color", "Color dimension", plan.roles.color],
+                  ["panel", "Panels", "Panel dimension", plan.roles.panel],
+                  ["choice", "Slice", "Slice dimension", plan.roles.choice],
+                ] as const
+              ).map(([role, caption, label, value]) => (
+                <Row key={role} gap="xs" align="center">
+                  <span className="text-xs text-muted-foreground">
+                    {caption}
+                  </span>
                   <Picker
                     mode="choose"
                     compact
-                    label="Color dimension"
-                    value={plan.roles.color}
+                    label={label}
+                    value={value}
                     options={dimOptions}
                     onValueChange={(val) => {
                       if (!val) return;
                       onChange(
                         assignFacetRole(
                           plan.roles,
-                          "color",
+                          role,
                           val as PlotGroupBy,
                           state,
                         ),
@@ -322,93 +311,61 @@ export function PlotFacets({ canvas, state, onChange }: PlotFacetsProps) {
                     }}
                   />
                 </Row>
-                <Row gap="xs" align="center">
-                  <span className="text-xs text-muted-foreground">Panels</span>
-                  <Picker
-                    mode="choose"
-                    compact
-                    label="Panel dimension"
-                    value={plan.roles.panel}
-                    options={dimOptions}
-                    onValueChange={(val) => {
-                      if (!val) return;
-                      onChange(
-                        assignFacetRole(
-                          plan.roles,
-                          "panel",
-                          val as PlotGroupBy,
-                          state,
-                        ),
-                      );
-                    }}
-                  />
-                </Row>
-                <Row gap="xs" align="center">
-                  <span className="text-xs text-muted-foreground">Slice</span>
-                  <Picker
-                    mode="choose"
-                    compact
-                    label="Slice dimension"
-                    value={plan.roles.choice}
-                    options={dimOptions}
-                    onValueChange={(val) => {
-                      if (!val) return;
-                      onChange(
-                        assignFacetRole(
-                          plan.roles,
-                          "choice",
-                          val as PlotGroupBy,
-                          state,
-                        ),
-                      );
-                    }}
-                  />
-                </Row>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() =>
-                    onChange(swapFacetColorAndPanel(plan.roles, state))
-                  }
-                >
-                  Swap roles
-                </Button>
-                {plan.choiceOptions.length > 0 && plan.activeChoiceKey ? (
-                  <Row gap="xs" align="center">
-                    <span className="text-xs text-muted-foreground">
-                      {facetDimensionLabel(plan.roles.choice)}
-                    </span>
-                    <Picker
-                      mode="choose"
-                      compact
-                      label={`${facetDimensionLabel(plan.roles.choice)} choice`}
-                      value={plan.activeChoiceKey}
-                      options={plan.choiceOptions.map((opt) => ({
-                        value: opt.key,
-                        label:
-                          opt.kind === "other"
-                            ? `${opt.label} (Remainder)`
-                            : opt.kind === "missing"
-                              ? `${opt.label} (Missing)`
-                              : opt.label,
-                      }))}
-                      onValueChange={(val) => {
-                        if (!val || !plan.roles.choice) return;
-                        onChange({
-                          ...state,
-                          raw: false,
-                          color: plan.roles.color,
-                          panel: plan.roles.panel,
-                          choice: plan.roles.choice,
-                          choiceKey: val,
-                        });
-                      }}
-                    />
-                  </Row>
-                ) : null}
-              </>
+              ))
             )}
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() =>
+                onChange(swapFacetColorAndPanel(plan.roles, state))
+              }
+            >
+              Swap roles
+            </Button>
+            {(() => {
+              const choiceDim = plan.roles.choice;
+              if (
+                choiceDim === null ||
+                plan.choiceOptions.length === 0 ||
+                !plan.activeChoiceKey
+              ) {
+                return null;
+              }
+              return (
+                <Row gap="xs" align="center">
+                  <span className="text-xs text-muted-foreground">
+                    {facetDimensionLabel(choiceDim)}
+                  </span>
+                  <Picker
+                    mode="choose"
+                    compact
+                    label={`${facetDimensionLabel(choiceDim)} choice`}
+                    value={plan.activeChoiceKey}
+                    options={plan.choiceOptions.map((opt) => ({
+                      value: opt.key,
+                      label:
+                        opt.kind === "other"
+                          ? `${opt.label} (Remainder)`
+                          : opt.kind === "missing"
+                            ? `${opt.label} (Missing)`
+                            : opt.label,
+                    }))}
+                    onValueChange={(val) => {
+                      if (!val) return;
+                      onChange({
+                        ...state,
+                        raw: false,
+                        color: plan.roles.color,
+                        panel: plan.roles.panel,
+                        choice: choiceDim,
+                        choiceKey: val,
+                      });
+                    }}
+                  />
+                </Row>
+              );
+            })()}
           </Row>
 
           {/* Meaningful display mode picker + clear back to raw plot */}
@@ -462,7 +419,7 @@ export function PlotFacets({ canvas, state, onChange }: PlotFacetsProps) {
         ) : null}
 
         {/* Exact density cap ledger cue */}
-        {plan.density.isCapped && plan.density.message ? (
+        {plan.density.message ? (
           <output className="flex items-center gap-1.5 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground">
             <TableIcon aria-hidden="true" className="size-3.5 shrink-0" />
             <span>{plan.density.message}</span>
@@ -491,18 +448,7 @@ export function PlotFacets({ canvas, state, onChange }: PlotFacetsProps) {
                 layout={plan.canvasLayout}
                 breakdownMode={plan.canvasBreakdownMode}
                 sharedYExtent={plan.sharedYScale.extent}
-                onBreakdownModeChange={(nextMode) => {
-                  const mapped = breakdownModeToFacetDisplay(nextMode);
-                  if (!plan.availableDisplayModes.includes(mapped)) return;
-                  onChange({
-                    ...state,
-                    raw: false,
-                    color: plan.roles.color,
-                    panel: plan.roles.panel,
-                    ...(plan.roles.choice ? { choice: plan.roles.choice } : {}),
-                    display: mapped,
-                  });
-                }}
+                showBreakdownModePicker={false}
                 title={pane.label}
                 subtitle={paneSubtitle(
                   pane,

@@ -2,7 +2,6 @@ import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-br
 
 import type { EntityOverrides } from "#web/tooling/factories/build.ts";
 import { taxonomyShortcode } from "#web/tooling/test/product-category-fixtures.ts";
-import { type TaskStatus } from "@cubby/schemas/project";
 import type { Page } from "@playwright/test";
 
 import { createFixtureGraph, createEntityFixture } from "./core";
@@ -13,14 +12,12 @@ export const seedProductCategoryPrerequisite = (
   opts: {
     name: string;
     parentId?: string | null;
-    aliases?: string[];
-    description?: string | null;
   },
 ) =>
   createEntityFixture(page, "productCategory", {
     name: opts.name,
-    aliases: opts.aliases ?? [],
-    description: opts.description ?? null,
+    aliases: [],
+    description: null,
     parentId: opts.parentId ?? null,
     sortOrder: 0,
     feature: null,
@@ -31,43 +28,12 @@ export const seedTaskPrerequisite = (
   opts: {
     name: string;
     due?: EntityOverrides<"task">["due"];
-    status?: TaskStatus;
-    projectId?: string;
   },
 ) =>
   createEntityFixture(page, "task", {
     name: opts.name,
     trade: "other",
     due: opts.due,
-    status: opts.status,
-    projectId: opts.projectId,
-  });
-
-export const seedLocationPrerequisite = (
-  page: Page,
-  name: string,
-  opts: { parentId?: string } = {},
-) =>
-  createEntityFixture(page, "location", {
-    name,
-    type: "room",
-    parentId: opts.parentId ?? null,
-  });
-
-export const seedPlantingPrerequisite = (
-  page: Page,
-  opts: {
-    plantId: string;
-    locationId?: string;
-    status?: EntityOverrides<"planting">["status"];
-    taskId?: string;
-  },
-) =>
-  createEntityFixture(page, "planting", {
-    plantId: opts.plantId,
-    locationId: opts.locationId ?? null,
-    status: opts.status,
-    taskId: opts.taskId,
   });
 
 export const seedProductPrerequisite = (
@@ -81,20 +47,6 @@ export const seedProductPrerequisite = (
         ? brandId
         : await resolveProductBrandName(db, brandName ?? "E2E fixture");
     return create("product", { ...product, brandId: reference });
-  });
-
-export const seedProjectPrerequisite = (page: Page, name: string) =>
-  createEntityFixture(page, "project", { name });
-
-export const seedUnlinkedExpensePrerequisite = (page: Page, name: string) =>
-  createEntityFixture(page, "expense", {
-    name,
-    cost: 87,
-    date: "2026-01-05",
-    costType: "materials",
-    trade: "other",
-    lineKind: "principal",
-    lineBasis: "item_line",
   });
 
 export const seedInventoryPrerequisites = (
@@ -127,48 +79,6 @@ export const seedInventoryPrerequisites = (
     }
     return { products, location };
   });
-
-export async function seedToolFlowPrerequisite(
-  page: Page,
-  groups: ReadonlyArray<{
-    locationName: string;
-    productNames: readonly string[];
-  }>,
-) {
-  return createFixtureGraph(page, async (create, db) => {
-    const brandId = await resolveProductBrandName(db, "Flow fixture maker");
-    const located = [];
-    for (const group of groups) {
-      const location = await create("location", {
-        name: group.locationName,
-        type: "room",
-        parentId: null,
-      });
-      const products = [];
-      for (const name of group.productNames) {
-        const product = await create("product", {
-          name,
-          brandId,
-          categoryId: taxonomyShortcode("tools"),
-        });
-        await create("inventory", {
-          productId: product.id,
-          locationId: location.id,
-          amount: { value: 1, unit: "each" },
-        });
-        products.push(product);
-      }
-      located.push({ ...group, location, products });
-    }
-    return located;
-  });
-}
-
-export const seedIngredientPrerequisite = (page: Page, name: string) =>
-  createEntityFixture(page, "ingredient", { name });
-
-export const seedPlantPrerequisite = (page: Page, name: string) =>
-  createEntityFixture(page, "plant", { name });
 
 /** One catalog garment, two independently owned quantities in different places. */
 export async function seedWardrobePrerequisites(page: Page, name: string) {
@@ -211,14 +121,6 @@ export async function seedWardrobePrerequisites(page: Page, name: string) {
       ownershipMode: "explicit",
       ownerLedgerPartyId: other.id,
     });
-    return { owner, other, location, otherLocation, product, entry };
+    return { owner, location, entry };
   });
 }
-
-export const seedVendorDisplayPrerequisite = (page: Page, name: string) =>
-  createEntityFixture(page, "vendor", {
-    name,
-    website: "https://example.com",
-    orderUrlTemplate: "https://example.com/orders/{orderId}",
-    notes: `${name} notes`,
-  });

@@ -78,9 +78,6 @@ export async function loadProductProvenance(
 
   const [productRow] = await client
     .select({
-      id: product.id,
-      shortcode: product.shortcode,
-      name: product.name,
       model: product.model,
       sizeSystem: product.sizeSystem,
       size: product.size,
@@ -113,7 +110,6 @@ export async function loadProductProvenance(
         id: inventoryEntry.id,
         shortcode: inventoryEntry.shortcode,
         productId: inventoryEntry.productId,
-        locationShortcode: location.shortcode,
         locationName: location.name,
         amountValue: inventoryEntry.amountValue,
         amountUnit: inventoryEntry.amountUnit,
@@ -122,7 +118,6 @@ export async function loadProductProvenance(
         ownerShortcode: ledgerParty.shortcode,
         ownerName: ledgerParty.name,
         sourceExpenseId: inventoryEntry.sourceExpenseId,
-        sourcePurchaseId: inventoryEntry.sourcePurchaseId,
       })
       .from(inventoryEntry)
       .innerJoin(
@@ -146,7 +141,6 @@ export async function loadProductProvenance(
       .select({
         id: actualLine.id,
         shortcode: actualLine.shortcode,
-        name: actualLine.name,
         cost: actualLine.cost,
         unitPriceMinor: sql<
           string | null

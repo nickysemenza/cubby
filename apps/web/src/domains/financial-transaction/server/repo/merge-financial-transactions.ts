@@ -271,18 +271,11 @@ function planAllocationReconciliation(input: {
   const foldedPurchase =
     survivingPurchase.id === keeperPurchase.id ? loserPurchase : keeperPurchase;
 
-  const violations = checkPurchaseMergeSet(
+  const violation = checkPurchaseMergeSet(
     [keeperPurchase, loserPurchase],
     survivingPurchase,
-  );
-  for (const violation of violations) {
-    if (violation.kind === "cross-vendor") {
-      return {
-        kind: "refuse",
-        code: "CONSTRAINT_VIOLATION",
-        message: `Cannot merge ${loserShortcode} into ${keeperShortcode}: allocated purchases ${keeperPurchase.shortcode} and ${loserPurchase.shortcode} belong to different vendors.`,
-      };
-    }
+  ).find((issue) => issue.kind === "order-collision");
+  if (violation) {
     return {
       kind: "refuse",
       code: "PURCHASE_MERGE_ORDER_COLLISION",

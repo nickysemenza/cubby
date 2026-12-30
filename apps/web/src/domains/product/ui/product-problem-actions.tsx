@@ -12,9 +12,8 @@ import { Stack } from "~/ui/surfaces/stack";
 const deleteProduct = entityMutationOptionsFactory("product", "delete");
 
 /**
- * Delete an orphaned product. findOrphanedProducts and deleteProducts' safety
- * checks agree on the same two acquisition edges (inventory, expenses), so a
- * product surfaced here can't trip either guard.
+ * Delete an orphaned product candidate. `deleteProducts` transactionally
+ * revalidates all blocking edges and shelf reminders before committing.
  */
 export function OrphanedDeleteFix({
   id,

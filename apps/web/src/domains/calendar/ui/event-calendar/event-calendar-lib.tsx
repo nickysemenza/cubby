@@ -12,15 +12,13 @@ import {
 import { TZDate } from "@date-fns/tz";
 import {
   addDays,
-  addMonths,
   addWeeks,
   differenceInCalendarDays,
   startOfDay,
-  startOfMonth,
   startOfWeek,
 } from "date-fns";
 
-import { WEEK_ALIGNED_SPAN } from "~/domains/calendar/ui/calendar-period";
+import { getCalendarPeriodRange } from "~/domains/calendar/ui/calendar-period";
 import type {
   CalendarEvent,
   CalendarPeriod,
@@ -29,8 +27,6 @@ import type {
   EventCalendarSegment,
 } from "~/domains/calendar/ui/event-calendar/event-calendar-types";
 import { formatPlainDate } from "~/lib/plain-date";
-
-type WeekStartsOn = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
 /** The instant re-expressed in the display time zone (TZDate extends Date). */
 function toZoned(date: Date, timeZone: string): TZDate {
@@ -47,11 +43,6 @@ function getDayKey(date: Date, timeZone: string): string {
   return formatPlainDate(toZoned(date, timeZone));
 }
 
-interface ViewRangeOptions {
-  timeZone: string;
-  weekStartsOn: WeekStartsOn;
-}
-
 interface ViewDateRanges {
   visibleRange: EventCalendarDateRange;
   activeRange: EventCalendarDateRange;
@@ -60,53 +51,25 @@ interface ViewDateRanges {
 function getViewDateRange(
   period: CalendarPeriod,
   date: Date,
-  opts: ViewRangeOptions,
+  { timeZone }: { timeZone: string },
 ): ViewDateRanges {
-  const { timeZone, weekStartsOn } = opts;
-  const zoned = toZoned(date, timeZone);
-
-  const weeks = WEEK_ALIGNED_SPAN.get(period);
-  if (weeks) {
-    const start = startOfWeek(zoned, { weekStartsOn });
-    const end = addWeeks(start, weeks);
-    // Week trails the next week, drawn compact below it; the period (and its
-    // totals) stays the one week. Otherwise every drawn day is the period's.
-    return {
-      activeRange: { start, end },
-      visibleRange: {
-        start,
-        end: period === "week" ? addWeeks(start, 1 + weeks) : end,
-      },
-    };
-  }
-
-  // A month draws only the weeks it touches: four to six rows.
-  const activeStart = startOfMonth(zoned);
-  const activeEnd = startOfMonth(addMonths(zoned, 1));
+  const range = getCalendarPeriodRange(
+    toZoned(date, timeZone),
+    period,
+    undefined,
+    timeZone,
+  );
   return {
-    activeRange: { start: activeStart, end: activeEnd },
-    visibleRange: {
-      start: startOfWeek(activeStart, { weekStartsOn }),
-      end: addWeeks(startOfWeek(addDays(activeEnd, -1), { weekStartsOn }), 1),
-    },
+    activeRange: { start: range.activeStart, end: range.activeEnd },
+    visibleRange: { start: range.visibleStart, end: range.visibleEnd },
   };
-}
-
-function rangesIntersect(
-  a: EventCalendarDateRange,
-  b: EventCalendarDateRange,
-): boolean {
-  return a.start < b.end && a.end > b.start;
 }
 
 /**
  * The one canonical multi-day segmentation. Splits an occurrence into per-day
- * segments clamped to the range. Rules (unit-tested in M1): exclusive end - an
- * event ending exactly at zoned midnight emits NO segment for that day;
- * zero-duration events emit one min-height segment; allDay occurrences walk
- * the same absolute instants as timed ones and only drop startMin/endMin, so
- * their bounds have to already BE display-zone midnights (see
- * CalendarEvent.allDay) or the bar paints on the wrong days.
+ * segments clamped to the range. Event ends are exclusive: an event
+ * ending at local midnight emits no segment for that day. A point event
+ * emits one segment. All-day bounds must already be local midnights.
  */
 function segmentOccurrence<TData>(
   occurrence: EventCalendarOccurrence<TData>,
@@ -128,10 +91,7 @@ function segmentOccurrence<TData>(
   // The first pass always runs: a zero-length occurrence emits exactly one
   // segment, and a non-empty one starts at or before clampStart < clampEnd.
   do {
-    const next = zonedStartOfDay(
-      addDays(toZoned(cursor, timeZone), 1),
-      timeZone,
-    );
+    const next = addDays(cursor, 1);
     const segStart = clampStart > cursor ? clampStart : cursor;
     const segEnd = clampEnd < next ? clampEnd : next;
 
@@ -155,16 +115,16 @@ function segmentOccurrence<TData>(
   return segments;
 }
 
-function occurrenceSpansCalendarDays(
-  occurrence: EventCalendarOccurrence,
+function spansCalendarDays(
+  { start, end }: EventCalendarDateRange,
   timeZone: string,
 ): boolean {
-  if (occurrence.end <= occurrence.start) return false;
-  const finalCoveredInstant = new Date(occurrence.end.getTime() - 1);
+  if (end <= start) return false;
+  const finalCoveredInstant = new Date(end.getTime() - 1);
   return (
     differenceInCalendarDays(
       toZoned(finalCoveredInstant, timeZone),
-      toZoned(occurrence.start, timeZone),
+      toZoned(start, timeZone),
     ) > 0
   );
 }
@@ -206,7 +166,6 @@ interface EventCalendarIndex<TData = unknown> {
 
 interface BuildIndexOptions<TData> {
   timeZone: string;
-  weekStartsOn: WeekStartsOn;
   eventOrder?: (
     a: EventCalendarOccurrence<TData>,
     b: EventCalendarOccurrence<TData>,
@@ -231,14 +190,14 @@ function buildEventIndex<TData>(
   visibleRange: EventCalendarDateRange,
   opts: BuildIndexOptions<TData>,
 ): EventCalendarIndex<TData> {
-  const { timeZone, weekStartsOn } = opts;
+  const { timeZone } = opts;
   const order = opts.eventOrder ?? defaultEventOrder;
 
   const occurrences: EventCalendarOccurrence<TData>[] = [];
   for (const event of events) {
     const isPoint = event.end.getTime() === event.start.getTime();
     if (
-      !rangesIntersect({ start: event.start, end: event.end }, visibleRange) &&
+      !(event.start < visibleRange.end && event.end > visibleRange.start) &&
       !(
         isPoint &&
         event.start >= visibleRange.start &&
@@ -259,7 +218,7 @@ function buildEventIndex<TData>(
 
   const byDay = new Map<string, EventCalendarDayBucket<TData>>();
   const firstRowStart = startOfWeek(toZoned(visibleRange.start, timeZone), {
-    weekStartsOn,
+    weekStartsOn: 0,
   });
   // The shared layout engine works on day integers; the grid's zoned
   // midnights convert through their day keys, so DST weeks stay seven days.
@@ -273,7 +232,7 @@ function buildEventIndex<TData>(
   const segmentDays = new Map<string, Date>();
   for (const occurrence of occurrences) {
     const segments = segmentOccurrence(occurrence, visibleRange, timeZone);
-    const bar = occurrenceSpansCalendarDays(occurrence, timeZone);
+    const bar = spansCalendarDays(occurrence, timeZone);
     for (const seg of segments) {
       const key = getDayKey(seg.day, timeZone);
       let bucket = byDay.get(key);
@@ -306,25 +265,23 @@ function buildEventIndex<TData>(
   const weekRows: EventCalendarWeekRow<TData>[] = [];
   for (const [rowIndex, runs] of runsByRow) {
     const rowStart = addWeeks(firstRowStart, rowIndex);
-    const spans = runs.flatMap((run) => {
+    const spans = runs.map((run) => {
       const occurrence = barOccurrences.get(run.id);
-      if (!occurrence) return [];
-      return [
-        {
-          occurrence,
-          day:
-            segmentDays.get(
-              `${occurrence.key}@${plainDateOfEpochDay(run.firstDay)}`,
-            ) ?? rowStart,
-          isStart: !run.clippedStart,
-          isEnd: !run.clippedEnd,
-          continuesBefore: run.clippedStart,
-          continuesAfter: run.clippedEnd,
-          rowIndex,
-          colStart: run.from,
-          colSpan: run.to - run.from,
-        },
-      ];
+      if (!occurrence)
+        throw new Error(`Missing bar occurrence for span run ${run.id}`);
+      return {
+        occurrence,
+        day:
+          segmentDays.get(
+            `${occurrence.key}@${plainDateOfEpochDay(run.firstDay)}`,
+          ) ?? rowStart,
+        isStart: !run.clippedStart,
+        isEnd: !run.clippedEnd,
+        continuesBefore: run.clippedStart,
+        continuesAfter: run.clippedEnd,
+        colStart: run.from,
+        colSpan: run.to - run.from,
+      };
     });
     const layout = packWeekBars(spans, placement.cols, SPAN_LANE_CAP);
     weekRows.push({
@@ -492,7 +449,7 @@ function getRangeKey(range: EventCalendarDateRange): string {
   return `${range.start.getTime()}-${range.end.getTime()}`;
 }
 
-export type { EventCalendarDayBucket, EventCalendarIndex, WeekStartsOn };
+export type { EventCalendarDayBucket, EventCalendarIndex };
 export {
   buildEventIndex,
   compactWeekBars,
@@ -501,6 +458,7 @@ export {
   getDayKey,
   getRangeKey,
   getViewDateRange,
+  spansCalendarDays,
   toZoned,
   WEEK_ROW,
   weekRowMinHeights,

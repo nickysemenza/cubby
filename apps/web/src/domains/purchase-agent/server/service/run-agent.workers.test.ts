@@ -5,6 +5,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import type { DispatchInput } from "./environment";
 import {
   compactOversizedContextMessages,
   MAX_LIVE_CONTEXT_TEXT_BYTES,
@@ -167,5 +168,70 @@ describe("PurchaseImportRunAgent memory hygiene", () => {
       expect(a).toBe(b);
       expect(new TextDecoder().decode(a)).toContain('"status":"idle"');
     });
+  });
+});
+
+it("rolls back a failed submission admission and leaves the newest submission intact on redelivery", async () => {
+  const identity = {
+    runId: crypto.randomUUID(),
+    purpose: "mail_import",
+  } as const;
+  const stub = env.PURCHASE_IMPORT_RUN.getByName(
+    importRunAgentIdentity(identity.runId, identity.purpose),
+  );
+  await runInDurableObject(stub, (_instance, state) => {
+    const agent = new PurchaseImportRunAgent(state, fromPartial({}));
+    const internals = agent as unknown as {
+      admitSubmission(input: DispatchInput): void;
+    };
+    const sql = state.storage.sql;
+    const write = (key: string, value: string) =>
+      sql.exec(
+        "INSERT INTO cubby_state (key, value) VALUES (?, ?)",
+        key,
+        value,
+      );
+    const read = (key: string) =>
+      sql
+        .exec<{ value: string }>(
+          "SELECT value FROM cubby_state WHERE key = ?",
+          key,
+        )
+        .toArray()[0]?.value;
+    write("first_mail_submission", "first");
+    write("initial_mail", "cached");
+    const admit = (operationId: string) =>
+      internals.admitSubmission({
+        identity,
+        operationId,
+        generation: `generation-${operationId}`,
+        signal: {
+          type: "purchase-import.start_or_resume",
+          attributes: { eventId: `event-${operationId}` },
+          body: "{}",
+        },
+      } satisfies DispatchInput);
+
+    admit("first");
+    sql.exec(`CREATE TRIGGER abort_admission BEFORE UPDATE ON cubby_state
+      WHEN NEW.key = 'received_events'
+      BEGIN SELECT RAISE(ABORT, 'Synthetic admission failure'); END`);
+    expect(() => admit("next")).toThrow("Synthetic admission failure");
+    expect(read("latest_submission")).toBe("first");
+    expect(read("submission-generation:next")).toBeUndefined();
+    expect(read("initial_mail")).toBe("cached");
+    expect(read("received_events")).toBe('["event-first"]');
+
+    sql.exec("DROP TRIGGER abort_admission");
+    admit("next");
+    expect(read("latest_submission")).toBe("next");
+    expect(read("submission-generation:next")).toBe("generation-next");
+    expect(read("initial_mail")).toBe("");
+    expect(read("received_events")).toBe('["event-first","event-next"]');
+
+    admit("first");
+    expect(read("latest_submission")).toBe("next");
+    expect(read("submission-generation:first")).toBe("generation-first");
+    expect(read("received_events")).toBe('["event-first","event-next"]');
   });
 });

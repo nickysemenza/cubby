@@ -1,5 +1,4 @@
 import { reportSlot } from "@cubby/schemas/entity-report-slots";
-import type { ResolvedRecordPage } from "@cubby/schemas/record-page";
 import { describe, expect, it } from "vite-plus/test";
 
 import { reportIsEmpty } from "../report-empty";
@@ -12,26 +11,25 @@ import {
 describe("page-loads helpers", () => {
   it("keeps an empty cached result visible as an error when refetch fails", () => {
     expect(
-      resolveQueryLoad(
-        { data: { count: 0 }, isPending: false, isError: true },
-        ({ count }) => ({ state: "ready", count }),
-      ),
+      resolveQueryLoad({ data: { count: 0 }, isError: true }, ({ count }) => ({
+        state: "ready",
+        count,
+      })),
     ).toEqual({ state: "error" });
 
     expect(
-      resolveQueryLoad(
-        { data: [] as unknown[], isPending: false, isError: true },
-        (items) => ({ state: items.length > 0 ? "ready" : "empty" }),
-      ),
+      resolveQueryLoad({ data: [] as unknown[], isError: true }, (items) => ({
+        state: items.length > 0 ? "ready" : "empty",
+      })),
     ).toEqual({ state: "error" });
   });
 
   it("preserves stale data alongside a refetch error", () => {
     expect(
-      resolveQueryLoad(
-        { data: { count: 5 }, isPending: false, isError: true },
-        ({ count }) => ({ state: "ready", count }),
-      ),
+      resolveQueryLoad({ data: { count: 5 }, isError: true }, ({ count }) => ({
+        state: "ready",
+        count,
+      })),
     ).toEqual({ state: "ready", count: 5, error: true });
   });
 
@@ -119,6 +117,3 @@ describe("reportIsEmpty", () => {
     ).toBe(false);
   });
 });
-
-// Compile-time guard that ResolvedRecordPage accepts our helper types.
-export type _Check = ResolvedRecordPage;

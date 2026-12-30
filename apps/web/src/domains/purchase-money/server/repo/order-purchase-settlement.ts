@@ -276,7 +276,7 @@ export async function commitOrderEvidence(
         : Promise.resolve([]),
       settledPurchaseIds.length > 0
         ? getDb(database)
-            .selectDistinct({ id: purchase.id })
+            .select({ id: purchase.id })
             .from(purchase)
             .where(
               and(
@@ -361,7 +361,7 @@ export async function readOrderSettlement(
       .from(sourceOrderObservation)
       .where(inArray(sourceOrderObservation.id, missingObservationIds));
     for (const row of freshObs) {
-      if (row.purchaseId && !observationPurchaseId.has(row.id)) {
+      if (row.purchaseId) {
         observationPurchaseId.set(row.id, row.purchaseId);
       }
     }

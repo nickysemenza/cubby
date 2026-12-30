@@ -27,13 +27,6 @@ export type ExternalAccountState = {
 /** Meta keys to merge; `null` deletes a key. */
 export type ExternalAccountMetaPatch = { [key: string]: z.JSONType | null };
 
-export type ExternalAccountStatePatch = {
-  provider: ExternalAccountProvider;
-  connected?: boolean;
-  accountLabel?: string | null;
-  meta?: ExternalAccountJsonObject | null;
-};
-
 /** The provider gate as the account object holds it (ADR 0034). */
 export type ExternalAccountGate = {
   provider: ExternalAccountProvider | null;
@@ -121,9 +114,6 @@ export type ExternalAccountBurst = {
 
 export interface ExternalAccountCoreRpc {
   getAccountState(): Promise<ExternalAccountState>;
-  setAccountState(
-    patch: ExternalAccountStatePatch,
-  ): Promise<ExternalAccountState>;
   /**
    * Merges keys into `meta` inside one transaction, so concurrent callers never
    * lose each other's keys to a read-modify-write across two calls.
@@ -162,9 +152,6 @@ export interface ExternalAccountCoreRpc {
   getQuotaStatus(
     quotas: readonly ExternalAccountQuotaPolicy[],
   ): Promise<ExternalAccountQuotaStatus[]>;
-  getKv(key: string): Promise<ExternalAccountJson | null>;
-  setKv(key: string, value: ExternalAccountJson): Promise<void>;
-  deleteKv(key: string): Promise<boolean>;
   scheduleBurstAlarm(input: {
     ledgerPartyId: string;
     intervalMs?: number;

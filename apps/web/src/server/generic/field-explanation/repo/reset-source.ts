@@ -166,13 +166,14 @@ const sources = {
 
 /** A SQL port's resolution facts over the reset row. */
 async function sqlPreviewFacts(
-  source: (typeof sources)[keyof typeof sources],
+  source: Exclude<
+    (typeof sources)[keyof typeof sources],
+    { resolve: ResetResolver }
+  >,
   field: string,
 ): Promise<SQL> {
   if ("resolution" in source) return source.resolution("reset_row", field);
-  if ("value" in source)
-    return sql`jsonb_build_object('value', to_jsonb(${await source.value("reset_row")}), 'sourceEntity', NULL)`;
-  throw new Error("Reset source has no SQL resolution");
+  return sql`jsonb_build_object('value', to_jsonb(${await source.value("reset_row")}), 'sourceEntity', NULL)`;
 }
 
 /** Apply the ordinary reset patch to a typed row without writing any data. */

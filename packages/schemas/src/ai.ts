@@ -1,5 +1,6 @@
 import { sha256HexSchema } from "./identifier-fields";
 import { runPurpose } from "./activity-fields";
+import { batchProgressEvent } from "./batch";
 import { suggestionChildHandle } from "./suggestion-reference";
 import {
   aiCacheStatus,
@@ -57,10 +58,7 @@ export const optionalAiUnavailableSchema = z.object({
 });
 export type OptionalAiUnavailable = z.infer<typeof optionalAiUnavailableSchema>;
 
-// Confidence level values - single source of truth
-const confidenceValues = ["high", "medium", "low"] as const;
-
-export const confidence = z.enum(confidenceValues);
+export const confidence = z.enum(["high", "medium", "low"]);
 
 export type Confidence = z.infer<typeof confidence>;
 
@@ -81,7 +79,11 @@ export function formatConfidence(
   bucket: Confidence = "low",
 ): string {
   if (probability === null) return bucket;
-  return `${Math.floor(probability * 100)}% · ${decisionConfidence(probability)}`;
+  const percent = probability * 100;
+  const nearest = Math.round(percent);
+  const displayed =
+    probability === nearest / 100 ? nearest : Math.floor(percent);
+  return `${displayed}% · ${decisionConfidence(probability)}`;
 }
 
 // One shared result shape for the generic "AI selection" helper
@@ -249,8 +251,7 @@ export const mealFoodEstimateInput = z
     jpegBase64: z.string().max(MAX_MEAL_FOOD_JPEG_BASE64_CHARS).optional(),
   })
   .refine(
-    (input) =>
-      Boolean(input.description?.trim()) || Boolean(input.jpegBase64?.trim()),
+    (input) => Boolean(input.description) || Boolean(input.jpegBase64?.trim()),
     {
       message: "Provide a food description, a JPEG photo, or both.",
     },
@@ -276,23 +277,16 @@ export const usdaFoodSuggestionInput = z.object({
   ingredientName: z.string().min(1),
 });
 
-const usdaFoodSuggestionFields = {
+export const usdaFoodSuggestionOut = z.object({
   food: usdaFoodListRow.nullable(),
   confidence,
   reasoning: z.string(),
-};
-
-export const usdaFoodSuggestionOut = z.object(usdaFoodSuggestionFields);
-
-const aiStreamProgressFields = {
-  done: z.number().int().nonnegative(),
-  total: z.number().int().nonnegative(),
-};
+});
 
 export const aiBackfillLocationDescriptionsEventSchema = z.discriminatedUnion(
   "type",
   [
-    z.object({ type: z.literal("progress"), ...aiStreamProgressFields }),
+    batchProgressEvent,
     z.object({
       type: z.literal("done"),
       result: z.object({
@@ -713,13 +707,6 @@ export type DecisionCoverage = z.infer<typeof decisionCoverageOut>[number];
 export const decisionCatalogOut = z.array(decisionCatalogRowSchema);
 export type DecisionCatalogRow = z.infer<typeof decisionCatalogRowSchema>;
 /**
- * One target's answer: `value` is the raw field value (a shortcode for a
- * reference target, the enum member for an enum target, the chosen string
- * for a text-roster target), `label` is display text, and `detail` is
- * secondary context (e.g. a location's ancestor path) when the spec has one.
- * `null` means no suggestion could be made — see `outcomes` for why.
- */
-/**
  * A runner-up from the decision model's calibrated distribution over every choice, so a
  * picker can pin the top few candidates instead of only the winner. Empty on
  * the roster-overflow path (a chat-tier pick has no distribution).
@@ -751,6 +738,13 @@ export type FieldSuggestionRemoval = z.infer<
   typeof fieldSuggestionRemovalSchema
 >;
 
+/**
+ * One target's answer: `value` is the raw field value (a shortcode for a
+ * reference target, the enum member for an enum target, the chosen string
+ * for a text-roster target), `label` is display text, and `detail` is
+ * secondary context (e.g. a location's ancestor path) when the spec has one.
+ * `null` means no suggestion could be made — see `outcomes` for why.
+ */
 const fieldSuggestionSchema = z
   .object({
     suggestionId: suggestionChildHandle.optional(),
@@ -776,6 +770,11 @@ const fieldSuggestionSchema = z
   .meta({ id: "FieldSuggestion" });
 export type FieldSuggestion = z.infer<typeof fieldSuggestionSchema>;
 
+const fieldSuggestionOutcomeReviewFields = {
+  semanticUnavailable: optionalAiUnavailableSchema.optional(),
+  reviewStatus: z.literal("rejected").optional(),
+};
+
 /**
  * What happened to one requested target, whether or not `suggestions[target]`
  * carries a proposal. `skipped` means the decision tier was never asked:
@@ -795,8 +794,7 @@ const fieldSuggestionOutcomeSchema = z
   .discriminatedUnion("kind", [
     z.object({
       kind: z.literal("skipped"),
-      semanticUnavailable: optionalAiUnavailableSchema.optional(),
-      reviewStatus: z.literal("rejected").optional(),
+      ...fieldSuggestionOutcomeReviewFields,
       reason: z.enum([
         "no_signal",
         "no_candidates",
@@ -806,14 +804,12 @@ const fieldSuggestionOutcomeSchema = z
     }),
     z.object({
       kind: z.literal("failed"),
-      semanticUnavailable: optionalAiUnavailableSchema.optional(),
-      reviewStatus: z.literal("rejected").optional(),
+      ...fieldSuggestionOutcomeReviewFields,
       reason: z.literal("invalid_choice"),
     }),
     z.object({
       kind: z.literal("evaluated"),
-      semanticUnavailable: optionalAiUnavailableSchema.optional(),
-      reviewStatus: z.literal("rejected").optional(),
+      ...fieldSuggestionOutcomeReviewFields,
       suggestionId: suggestionChildHandle.optional(),
       answer: suggestionAnswer,
       confidence,
@@ -854,6 +850,7 @@ export type ExternalIdKindSuggestionInput = z.infer<
 >;
 
 export const fieldSuggestionsOut = z.object({
+  /** Swift drops dictionary entries whose suggestion is null. */
   suggestions: z.record(z.string(), fieldSuggestionSchema.nullable()),
   /** Authoritative inheritance state for this exact draft snapshot. */
   fields: z.record(z.string(), fieldEnvelope(z.json(), z.json())).optional(),
@@ -865,14 +862,12 @@ export const fieldSuggestionsOut = z.object({
 });
 export type FieldSuggestionsOut = z.infer<typeof fieldSuggestionsOut>;
 
-/** Swift keeps nullable object properties, but drops nullable dictionary values. */
 /** JSON-safe provider runtime details, independent of any feature result schema. */
 export type AiAnalysisRuntime = Record<
   string,
   z.infer<ReturnType<typeof z.json>>
 >;
 
-/** Observed database invocations with an acquisition are a proxy for Neon wakes. */
 /** The last day's derived drain batches, from telemetry. */
 export const derivedDrainStats = z.object({
   batches: z.number().int().nonnegative(),
@@ -938,6 +933,7 @@ export const executionMetrics = z.object({
       cronFallbackCount: z.number(),
     }),
   ),
+  /** Database invocations with an observed acquisition approximate Neon wakes. */
   neonTimeline: z.array(
     z.object({
       hour: z.iso.datetime(),

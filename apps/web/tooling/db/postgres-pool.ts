@@ -8,12 +8,12 @@ import { z } from "zod";
 const POSTGRES_POOLS = Symbol.for("cubby.testing.postgres-pools");
 const poolGlobals: typeof globalThis & {
   [POSTGRES_POOLS]?: {
-    clientClosures: WeakMap<Pool, Map<PoolClient, Promise<void>>>;
+    registeredPools: WeakSet<Pool>;
     openClients: Map<PoolClient, Promise<void>>;
   };
 } = globalThis;
-const { clientClosures, openClients } = (poolGlobals[POSTGRES_POOLS] ??= {
-  clientClosures: new WeakMap(),
+const { registeredPools, openClients } = (poolGlobals[POSTGRES_POOLS] ??= {
+  registeredPools: new WeakSet(),
   openClients: new Map(),
 });
 
@@ -21,6 +21,16 @@ const { clientClosures, openClients } = (poolGlobals[POSTGRES_POOLS] ??= {
 const postgresBackendKey = z.object({ processID: z.number().int().positive() });
 const backendPid = (client: PoolClient): number =>
   postgresBackendKey.parse(client).processID;
+
+/**
+ * Returns true for idle-backend errors caused by `terminateOtherPostgresConnections`
+ * during per-test database reset (PostgreSQL `57P01` admin shutdown or its
+ * follow-up unexpected socket close). Unrelated pool errors must surface.
+ */
+export function isExpectedResetPoolError(error: Error): boolean {
+  if ("code" in error && error.code === "57P01") return true;
+  return error.message === "Connection terminated unexpectedly";
+}
 
 /**
  * Reset must not hand a killed idle client to the next test before its error
@@ -35,7 +45,7 @@ const backendPid = (client: PoolClient): number =>
 export async function terminateOtherPostgresConnections(
   pool: Pool,
 ): Promise<void> {
-  if (!clientClosures.has(pool))
+  if (!registeredPools.has(pool))
     throw new Error("Reset requires a createPostgresPool pool");
   const control = await pool.connect();
   try {
@@ -79,10 +89,7 @@ export async function terminateOtherPostgresConnections(
     const targets = selected.map(({ pid }) => byPid.get(pid)!);
     const listeners = targets.map(({ client }) => {
       const expectedTermination = (error: Error) => {
-        if ("code" in error && error.code === "57P01") {
-          return;
-        }
-        if (error.message === "Connection terminated unexpectedly") return;
+        if (isExpectedResetPoolError(error)) return;
         throw error;
       };
       // A client can move from idle to checked out while the fatal packet is buffered.
@@ -123,16 +130,13 @@ export function createPostgresPool(config: PoolConfig): Pool {
   // Match production (src/server/db.ts): raw `execute` keeps date/time text.
   const pool = new Pool({ types: nodePgRawTextTypes, ...config });
   const openSockets = new Set<Promise<void>>();
-  const clients = new Map<PoolClient, Promise<void>>();
-  clientClosures.set(pool, clients);
+  registeredPools.add(pool);
   pool.on("connect", (client) => {
     const closed = new Promise<void>((resolve) => client.once("end", resolve));
     openSockets.add(closed);
-    clients.set(client, closed);
     openClients.set(client, closed);
     void closed.then(() => {
       openSockets.delete(closed);
-      clients.delete(client);
       openClients.delete(client);
     });
   });

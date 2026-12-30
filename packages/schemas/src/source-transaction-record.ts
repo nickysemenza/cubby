@@ -213,66 +213,6 @@ export const recordSourceTransactionRecordsOut = z.object({
 });
 
 /**
- * Which rows a bulk write addresses.
- *
- * Two shapes because triage has two scales. Naming ids is right for a handful
- * of judged rows; a filter is the only workable shape for the bulk of the
- * backlog, where roughly 9,000 of 15,386 rows are consumer spend that will
- * never match and dispositioning them one id at a time is not practical.
- *
- * `filter` deliberately reuses the list filters, so what you select is exactly
- * what you were just looking at. An empty filter is refused rather than treated
- * as "everything" — the one case where "unrestricted" is the wrong default,
- * since here it would silently rewrite the whole ledger's judgments.
- */
-type SourceTransactionRecordFilterValue =
-  SourceTransactionRecordLegacyFilters[keyof SourceTransactionRecordLegacyFilters];
-const hasSourceTransactionRecordFilterValue = (
-  value: SourceTransactionRecordFilterValue,
-): boolean => value !== undefined && value !== "";
-
-const sourceTransactionRecordSelector = z.union([
-  z.strictObject({
-    source: externalIdSource,
-    externalIds: z.array(z.string()).min(1).max(500),
-  }),
-  z.strictObject({
-    filter: sourceTransactionRecordLegacyFilters.refine(
-      (value) =>
-        Object.values(value).some(hasSourceTransactionRecordFilterValue),
-      "filter must restrict something; an empty filter would address every row",
-    ),
-  }),
-]);
-export type SourceTransactionRecordSelector = z.infer<
-  typeof sourceTransactionRecordSelector
->;
-
-/**
- * Only the judgment fields. Provider evidence is immutable after ingest, which
- * is enforced by this schema's shape rather than by convention.
- */
-
-const sourceTransactionRecordLegacyUpdateData = z.strictObject({
-  accountId: financialAccountShortcode.nullable().optional(),
-  disposition: sourceTransactionRecordDisposition.optional(),
-  dispositionReason: sourceTransactionRecordDispositionReason
-    .nullable()
-    .optional(),
-  dispositionNote: z.string().nullable().optional(),
-  supersededByExternalId: z.string().nullable().optional(),
-  notes: z.string().nullable().optional(),
-});
-
-const updateSourceTransactionRecordsInput = z.strictObject({
-  selector: sourceTransactionRecordSelector,
-  data: sourceTransactionRecordLegacyUpdateData,
-});
-export type UpdateSourceTransactionRecordsInput = z.infer<
-  typeof updateSourceTransactionRecordsInput
->;
-
-/**
  * Possible duplicate source evidence. Similar amount/date/description is a review
  * hint only; accepted ownership is the occurrence FK. A member may explicitly
  * retain a replacement edge, without declaring the two identities equivalent.
@@ -291,11 +231,8 @@ const sourceTransactionRecordDriftCandidate = z.object({
   statementDate: plainDate,
   providerAmount: z.number(),
   /**
-   * The rows came from different exports — the signature of descriptor drift,
-   * since one export speaks one descriptor vocabulary. On the full 33,681-row
-   * ledger this separates the two findings exactly: all 9 known drift pairs are
-   * cross-batch, and all 240 same-batch groups are genuine same-day same-amount
-   * coincidences (two payroll deposits, a repeated coffee).
+   * Rows came from different exports, where the provider's descriptors can
+   * change for the same transaction.
    */
   crossBatch: z.boolean(),
   rows: z.array(
@@ -324,10 +261,8 @@ export const findSourceTransactionRecordDriftInput = z.object({
   /**
    * Also report groups whose rows all came from ONE export.
    *
-   * Off by default: a single export speaks one descriptor vocabulary, so two of
-   * its rows differing only in description are two real charges, not one charge
-   * seen twice. On the production ledger that is 240 groups of noise against 0
-   * real findings — enough to bury the drift the sweep exists to surface.
+   * Off by default because same-batch groups are a weaker signal of provider
+   * descriptor drift.
    */
   includeSameBatch: z.boolean().default(false),
   limit: z.number().int().min(1).max(200).default(50),

@@ -77,22 +77,18 @@ export async function changeMailImport(
   await withTransactionDatabase(context.db, async (tx) => {
     if (change.kind === "switch") await setMailImport(tx, change);
     else await resumeControlledMailImport(tx, change.mailboxId);
-    await publishBackgroundTasks(
-      tx,
-      [
-        {
-          kind: "maintenance.purchase-discovery",
-          wake: "mail",
-          requestedAt: new Date().toISOString(),
-        },
-        {
-          kind: "maintenance.purchase-discovery",
-          wake: "repair",
-          requestedAt: new Date().toISOString(),
-        },
-      ],
-      { source: "mail-import-setting" },
-    );
+    await publishBackgroundTasks(tx, [
+      {
+        kind: "maintenance.purchase-discovery",
+        wake: "mail",
+        requestedAt: new Date().toISOString(),
+      },
+      {
+        kind: "maintenance.purchase-discovery",
+        wake: "repair",
+        requestedAt: new Date().toISOString(),
+      },
+    ]);
   });
   return mailImportStatusFor(context);
 }

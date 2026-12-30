@@ -12,6 +12,21 @@ describe("change row identity", () => {
     expect(transferPeople(title)).toEqual(people);
   });
 
+  it("keeps a delimiter in a structured party name", () => {
+    expect(
+      transferPeople("Avery → Label → Blake", {
+        fromPartyName: "Avery → Label",
+        toPartyName: "Blake",
+      }),
+    ).toEqual(["Avery → Label", "Blake"]);
+    expect(
+      transferPeople(undefined, {
+        fromPartyName: "Avery",
+        toPartyName: "Avery",
+      }),
+    ).toEqual(["Avery"]);
+  });
+
   it.each([
     ["claude-code/2.1.358", "Claude Code"],
     ["codex-mcp-client/0.4", "Codex"],

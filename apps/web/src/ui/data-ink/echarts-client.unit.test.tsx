@@ -40,22 +40,17 @@ function createControllableSpecialistLoader() {
         missing.map((key) => {
           const existing = pending.get(key);
           if (existing) return existing.promise;
-          let resolveLoad!: () => void;
-          let rejectLoad!: (err: Error) => void;
-          const promise = new Promise<void>((resolve, reject) => {
-            resolveLoad = () => {
+          const { promise, resolve, reject } = Promise.withResolvers<void>();
+          pending.set(key, {
+            resolve: () => {
               loaded.add(key);
               pending.delete(key);
               resolve();
-            };
-            rejectLoad = (err: Error) => {
+            },
+            reject: (err: Error) => {
               pending.delete(key);
               reject(err);
-            };
-          });
-          pending.set(key, {
-            resolve: resolveLoad,
-            reject: rejectLoad,
+            },
             promise,
           });
           return promise;
@@ -159,19 +154,39 @@ describe("EChartClient rendering lifecycle", () => {
     return instance as unknown as EChartsType;
   }) as typeof echarts.init;
 
+  const originalVisibilityDescriptor = Object.getOwnPropertyDescriptor(
+    document,
+    "visibilityState",
+  );
+  const setVisibility = (state: DocumentVisibilityState) => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: state,
+    });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  };
+  let media!: ReturnType<typeof stubMatchMedia>;
+
   beforeEach(() => {
     initCalls.length = 0;
     instances.length = 0;
-    stubMatchMedia(false);
+    media = stubMatchMedia(false);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "visible",
-    });
+    if (originalVisibilityDescriptor) {
+      Object.defineProperty(
+        document,
+        "visibilityState",
+        originalVisibilityDescriptor,
+      );
+    } else {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
   });
 
   it("uses full-frame canvas rendering and avoids option replacement or reinit on cursor and pin", () => {
@@ -316,13 +331,7 @@ describe("EChartClient rendering lifecycle", () => {
     expect(chart.setOption).toHaveBeenCalledTimes(1);
     chart.setOption.mockClear();
 
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "hidden",
-    });
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    setVisibility("hidden");
 
     view.rerender(
       <EChartClient
@@ -333,19 +342,12 @@ describe("EChartClient rendering lifecycle", () => {
     );
     expect(chart.setOption).not.toHaveBeenCalled();
 
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "visible",
-    });
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    setVisibility("visible");
     expect(chart.setOption).toHaveBeenCalledTimes(1);
     expect(initCalls).toHaveLength(1);
   });
 
   it("reacts to reduced motion, wires aria-describedby/decal, and supports keyboard navigation", () => {
-    const media = stubMatchMedia(false);
     const focused: number[] = [];
     const selected: number[] = [];
     let cleared = 0;
@@ -550,13 +552,7 @@ describe("EChartClient rendering lifecycle", () => {
     expect(specialists.loadCalls).toEqual([["boxplot"]]);
 
     // Document becomes hidden before boxplot finishes loading.
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "hidden",
-    });
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    setVisibility("hidden");
 
     await act(async () => {
       specialists.resolve("boxplot");
@@ -565,13 +561,7 @@ describe("EChartClient rendering lifecycle", () => {
     expect(initCalls).toHaveLength(0);
 
     // Tab becomes visible again: mounts once synchronously with already-loaded specialist.
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "visible",
-    });
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
+    setVisibility("visible");
     expect(initCalls).toHaveLength(1);
     const chart = instances[0]!;
     expect(chart.setOption).toHaveBeenCalledTimes(1);

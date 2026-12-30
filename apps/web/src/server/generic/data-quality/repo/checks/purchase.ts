@@ -2,7 +2,6 @@ import {
   emailLinkEvidenceKind,
   emailPurchaseLinkState,
 } from "@cubby/schemas/email-fields";
-import { decisionChannel } from "@cubby/schemas/field-provenance";
 import {
   financialTransactionKind,
   financialTransactionStatus,
@@ -13,20 +12,18 @@ import { cents } from "@cubby/schemas/values/money";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  DERIVED_BROAD_ENTITY_ID,
-  derivedWriteOpSchema,
-} from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { purchase, vendor } from "~/server/db/schema";
-import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
+import { sqlEnumList } from "~/server/db/sql-enum";
 import { loadPurchaseQualityCheckHooks } from "~/server/entity-kernel/plugins";
 import { hasOpenNeedsYouQuestionSql } from "~/server/generic/data-quality/repo/builders";
 import { paperworkReconciles } from "~/server/generic/data-quality/repo/checks/purchase-paperwork";
 import { not, over, present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
+
+import { purchaseAssignmentDirtySql } from "./purchase-assignment-dirty";
 
 /** Bump when the rules or their declared scoring metadata change. */
 const PURCHASE_QUALITY_RULES_VERSION = 16;
@@ -61,10 +58,6 @@ const PURCHASE_QUALITY_WATCHED_PURCHASE_COLUMNS = [
   "lifecycleDisposition",
 ] as const;
 
-const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
-  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
-);
-
 /**
  * Purchase quality reads `Decision` only through:
  * - `emailLinkDecisionsForPurchasesSql` (`channel = 'assignment'`, `field LIKE 'link:%'` / `slot LIKE 'link:%'`, or `value ? 'purchaseId'`)
@@ -74,27 +67,11 @@ const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
  * Non-insert ops (`delete`/`update`), coalesced `INSERT`+`UPDATE` rows (`previous IS NOT NULL`),
  * broad markers, and missing rows conservatively invalidate.
  */
-const purchaseDecisionDirtyPredicate = (alias: string): SQL => {
-  const w = sql.identifier(alias);
-  return sql`(
-    ${w}.op <> ${sqlEnumConstant(derivedWriteOpSchema, derivedWriteOpSchema.enum.insert)}
-    OR ${w}."entityId" = ${DERIVED_BROAD_ENTITY_ID_SQL}
-    OR ${w}.previous IS NOT NULL
-    OR NOT EXISTS (SELECT 1 FROM "Decision" dq_dec WHERE dq_dec.id = ${w}."entityId")
-    OR EXISTS (
-      SELECT 1 FROM "Decision" dq_dec
-      WHERE dq_dec.id = ${w}."entityId"
-        AND dq_dec.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-        AND (
-          (jsonb_typeof(dq_dec.value) = 'object' AND dq_dec.value ? 'purchaseId')
-          OR dq_dec.field LIKE 'link:%'
-          OR dq_dec.slot LIKE 'link:%'
-          OR dq_dec.field = 'reimport-purchase'
-          OR dq_dec.slot LIKE 'line-record:%'
-        )
-    )
-  )`;
-};
+const purchaseDecisionDirtyPredicate = (alias: string): SQL =>
+  purchaseAssignmentDirtySql(
+    alias,
+    sql`dq_dec.field LIKE 'link:%' OR dq_dec.slot LIKE 'link:%'`,
+  );
 
 export const purchaseChecks = defineStoredEntityChecks({
   entity: "purchase",
@@ -280,7 +257,6 @@ async function loadPurchaseQualityRecords(
       ${settlingKinds} AS "settlingKind",
       (${settlingKinds} AND qft.status <> ${financialTransactionStatus.enum.void}) AS settles,
       ${allocationIntegrityDefectSql("qft")} AS broken,
-      (qft.status = ${financialTransactionStatus.enum.posted} AND NOT ${allocationIntegrityDefectSql("qft")}) AS verified,
       (qft.kind <> ${financialTransactionKind.enum.refund}) AS charge
     FROM "FinancialTransactionAllocation" qa
     JOIN "FinancialTransaction" qft ON qft.id = qa."transactionId" AND ${notDeleted("qft")}
@@ -351,14 +327,15 @@ async function loadPurchaseQualityRecords(
     WHERE qp.charge
     OFFSET 0
   `);
+  const verified = sql`qft.status = ${financialTransactionStatus.enum.posted} AND NOT qft.broken`;
   const settlements = sql`(SELECT qft."purchaseId",
     bool_or(qft.settles AND qft.broken) AS broken,
     coalesce(bool_or(qft.settles), false) AS "hasSettlement",
     count(*) FILTER (WHERE qft.settles AND qft.status = ${financialTransactionStatus.enum.posted})::int AS "postedSettlementCount",
     coalesce(sum(qft."amountMinor") FILTER (WHERE qft.settles), 0)::double precision / 100 AS "comparisonTotal",
-    coalesce(sum(qft."amountMinor") FILTER (WHERE qft.settles AND qft.verified), 0)::double precision / 100 AS "verifiedPostedTotal",
+    coalesce(sum(qft."amountMinor") FILTER (WHERE qft.settles AND ${verified}), 0)::double precision / 100 AS "verifiedPostedTotal",
     max(${partialSettlementProofTotalSql(sql`qft."allocationId"`, sql`qft."purchaseId"`, sql`qft."amountMinor"`, sql`qft."allocationUpdatedAt"`)})
-      FILTER (WHERE qft.settles AND qft.verified)::double precision AS "partialProofTotal",
+      FILTER (WHERE qft.settles AND ${verified})::double precision AS "partialProofTotal",
     coalesce(sum((qft."amountMinor"::numeric / 100)) FILTER (WHERE ${sql.raw(postedRefundPredicate("qft"))}), 0)::double precision AS "postedRefundTotal",
     coalesce(sum((qft."amountMinor"::numeric / 100)) FILTER (WHERE qft.settles AND qft.charge AND qft.status = ${financialTransactionStatus.enum.posted}), 0)::double precision AS "postedChargeTotal",
     coalesce(bool_or(qfa.id IS NOT NULL AND ${sql.raw(settlementReferencePredicate("qft", "qfa"))}), false) AS "hasSettlementReference",
@@ -464,12 +441,7 @@ async function loadPurchaseQualityRecords(
       settlements,
       sql`quality_settlements."purchaseId" = ${purchase.id}`,
     )
-    .where(
-      and(
-        notDeleted(purchase),
-        sql`${purchase.id} IN (SELECT id FROM ${requested})`,
-      ),
-    );
+    .where(sql`${purchase.id} IN (SELECT id FROM ${requested})`);
   const broken = await brokenCancellationIds(
     db,
     rows.filter((r) => r.lifecycleDisposition === "cancelled").map((r) => r.id),

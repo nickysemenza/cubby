@@ -8,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   COLOR_FILTER_KEY,
   allotCatalogRows,
+  analyzeProductCatalogSearch,
   canGroupByColor,
   type CatalogFilterState,
   type CatalogSortState,
@@ -19,6 +20,25 @@ import {
   toggleCatalogFilter,
   toggleCatalogSort,
 } from "./catalog-table-model";
+
+it("tells Catalog users when multiple category filters cannot be applied", () => {
+  const first = testShortcode("productCategory", "catalog-first");
+  const second = testShortcode("productCategory", "catalog-second");
+  const filters = [
+    { columnId: "categoryId", urlKey: "category", kind: "idMulti" },
+  ] as const;
+  expect(
+    analyzeProductCatalogSearch({ category: `${first},${second}` }, filters),
+  ).toEqual({
+    singleCategoryId: null,
+    hasOtherFilters: true,
+    clearOtherFiltersPatch: {
+      category: undefined,
+      searchQuery: undefined,
+      view: "catalog",
+    },
+  });
+});
 
 function makeRow(
   seed: string,

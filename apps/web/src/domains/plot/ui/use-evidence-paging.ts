@@ -37,7 +37,13 @@ export function useEvidencePaging(sliceKey: string) {
   const activeRowIndex =
     paging.sliceKey === sliceKey ? paging.activeRowIndex : null;
   const rowRefs = useRef<Array<HTMLTableRowElement | null>>([]);
+  const focusRequest = useRef<{
+    sliceKey: string;
+    pageIndex: number;
+    origin: Element | null;
+  } | null>(null);
   const reset = useCallback(() => {
+    focusRequest.current = null;
     setPaging({ sliceKey, pageIndex: 0, activeRowIndex: null });
   }, [sliceKey]);
   const setActiveRowIndex = (activeRowIndex: number | null) =>
@@ -47,12 +53,14 @@ export function useEvidencePaging(sliceKey: string) {
     itemCount,
     totalCount,
     pageSize = EVIDENCE_PAGE_SIZE,
+    stale = false,
     nextCursor,
     onNextCursor,
   }: {
     itemCount: number;
     totalCount: number | null;
     pageSize?: number;
+    stale?: boolean;
     /** Set by cursor-paged reads, whose cursor alone says whether a page follows. */
     nextCursor?: string | null;
     onNextCursor?: (cursor: string, pageIndex: number) => void;
@@ -71,11 +79,20 @@ export function useEvidencePaging(sliceKey: string) {
     const turn = (step: 1 | -1, activeRow: number | null) => {
       if (step === 1 ? !pageSummary.hasNext : !pageSummary.hasPrev) return;
       if (step === 1 && nextCursor) onNextCursor?.(nextCursor, pageIndex);
-      setPaging((previous) => ({
+      const nextPageIndex = Math.max(0, pageIndex + step);
+      focusRequest.current =
+        activeRow === null
+          ? null
+          : {
+              sliceKey,
+              pageIndex: nextPageIndex,
+              origin: document.activeElement,
+            };
+      setPaging({
         sliceKey,
-        pageIndex: Math.max(0, previous.pageIndex + step),
+        pageIndex: nextPageIndex,
         activeRowIndex: activeRow,
-      }));
+      });
     };
     const stepRow = (step: 1 | -1) => {
       const next = stepEvidenceRowIndex(activeRowIndex, step, itemCount);
@@ -86,6 +103,7 @@ export function useEvidencePaging(sliceKey: string) {
     const onKeyDown = (event: KeyboardEvent<HTMLTableElement>) => {
       const target = event.target as HTMLElement | null;
       if (
+        stale ||
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
         target?.isContentEditable
@@ -123,6 +141,17 @@ export function useEvidencePaging(sliceKey: string) {
     const focusableRow = (index: number) => ({
       ref: (el: HTMLTableRowElement | null) => {
         rowRefs.current[index] = el;
+        const request = focusRequest.current;
+        if (!el || index !== 0 || !request || stale) return;
+        if (request.sliceKey !== sliceKey || request.pageIndex !== pageIndex) {
+          focusRequest.current = null;
+          return;
+        }
+        focusRequest.current = null;
+        const { activeElement, body } = el.ownerDocument;
+        if (activeElement === request.origin || activeElement === body) {
+          el.focus();
+        }
       },
       tabIndex: 0,
       onFocus: () => setActiveRowIndex(index),

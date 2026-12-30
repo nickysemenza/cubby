@@ -319,7 +319,9 @@ public actor PhotoAnalysisStore {
         try database.read { db in
             let rows = try StoredRecord.fetchAll(
                 db, sql: Self.selectSQL + " WHERE classify_version >= ?", arguments: [classifyVersion])
-            return Set(rows.lazy.filter { $0.categories.contains(category) }.map(\.localIdentifier))
+            return Set(
+                rows.lazy.filter { $0.snapshot.categories.contains(category) }.map(\.snapshot.localIdentifier)
+            )
         }
     }
 
@@ -562,10 +564,10 @@ public actor PhotoAnalysisStore {
         for localIdentifier: String, modificationDate: Date?,
         revision: Int = PerceptualHash64.algorithmRevision
     ) throws -> PerceptualHash64? {
-        guard let snapshot = try record(for: localIdentifier), snapshot.hashRevision == revision,
-            snapshot.modificationDate == modificationDate, let hash = snapshot.perceptualHash
+        guard let record = try hashes(for: [localIdentifier])[localIdentifier],
+            record.hashRevision == revision, record.modificationDate == modificationDate
         else { return nil }
-        return hash
+        return record.perceptualHash
     }
 
     /// Reads only the fingerprint columns — this runs over the whole library at launch, and going
@@ -601,7 +603,7 @@ public actor PhotoAnalysisStore {
     }
 
     public func analysisStatuses(for localIdentifiers: [String]) throws -> [String: PhotoAnalysisStatus] {
-        try snapshots(for: localIdentifiers).mapValues(\.status)
+        try snapshots(for: localIdentifiers, includeFullAnalysis: false).mapValues(\.status)
     }
 
     /// `includeFullAnalysis: false` skips copying the `full_analysis` BLOB (the snapshot's
@@ -610,7 +612,7 @@ public actor PhotoAnalysisStore {
         for localIdentifiers: [String], includeFullAnalysis: Bool = true
     ) throws -> [String: PhotoAssetSnapshot] {
         guard !localIdentifiers.isEmpty else { return [:] }
-        let select = includeFullAnalysis ? Self.selectSQL : Self.selectWithoutFullAnalysisSQL
+        let select = Self.selectSQL(includeFullAnalysis: includeFullAnalysis)
         return try database.read { db in
             var results: [String: PhotoAssetSnapshot] = [:]
             for start in stride(from: 0, to: localIdentifiers.count, by: 900) {
@@ -621,25 +623,23 @@ public actor PhotoAnalysisStore {
                     db,
                     sql: select + " WHERE local_identifier IN (\(placeholders))",
                     arguments: StatementArguments(identifiers))
-                for row in rows { results[row.localIdentifier] = row.snapshot }
+                for row in rows { results[row.snapshot.localIdentifier] = row.snapshot }
             }
             return results
         }
     }
 
-    private static let selectSQL = """
-        SELECT local_identifier, modification_date, perceptual_hash, hash_revision, categories,
-               top_labels, classify_version, classify_ms, classified_at, full_analysis,
-               full_analysis_version
-        FROM photo_analysis
-        """
+    private static let selectSQL = selectSQL(includeFullAnalysis: true)
 
-    private static let selectWithoutFullAnalysisSQL = """
-        SELECT local_identifier, modification_date, perceptual_hash, hash_revision, categories,
-               top_labels, classify_version, classify_ms, classified_at, NULL AS full_analysis,
-               full_analysis_version
-        FROM photo_analysis
-        """
+    private static func selectSQL(includeFullAnalysis: Bool) -> String {
+        let fullAnalysisColumn = includeFullAnalysis ? "full_analysis" : "NULL AS full_analysis"
+        return """
+            SELECT local_identifier, modification_date, perceptual_hash, hash_revision, categories,
+                   top_labels, classify_version, classify_ms, classified_at, \(fullAnalysisColumn),
+                   full_analysis_version
+            FROM photo_analysis
+            """
+    }
 
     private static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
@@ -754,43 +754,25 @@ private struct SentSightingRow: FetchableRecord {
 }
 
 private struct StoredRecord: FetchableRecord {
-    let localIdentifier: String
-    let modificationDate: Date?
-    let perceptualHash: PerceptualHash64?
-    let hashRevision: Int
-    let categories: [String]
-    let topLabels: [PhotoLabelScore]
-    let classifyVersion: Int
-    let classifyMs: Double?
-    let classifiedAt: Date?
-    let fullAnalysis: Data?
-    let fullAnalysisVersion: Int?
+    let snapshot: PhotoAssetSnapshot
 
     init(row: Row) throws {
-        localIdentifier = row["local_identifier"]
         let modificationDateValue: Double? = row["modification_date"]
-        modificationDate = modificationDateValue.map(Date.init(timeIntervalSinceReferenceDate:))
         let hashValue: Int64? = row["perceptual_hash"]
-        perceptualHash = hashValue.map { PerceptualHash64(value: UInt64(bitPattern: $0)) }
-        hashRevision = row["hash_revision"]
         let categoriesData: Data = row["categories"]
-        categories = try JSONDecoder().decode([String].self, from: categoriesData)
         let topLabelsData: Data = row["top_labels"]
-        topLabels = try JSONDecoder().decode([PhotoLabelScore].self, from: topLabelsData)
-        classifyVersion = row["classify_version"]
-        classifyMs = row["classify_ms"]
         let classifiedAtValue: Double? = row["classified_at"]
-        classifiedAt = classifiedAtValue.map(Date.init(timeIntervalSinceReferenceDate:))
-        fullAnalysis = row["full_analysis"]
-        fullAnalysisVersion = row["full_analysis_version"]
-    }
-
-    var snapshot: PhotoAssetSnapshot {
-        PhotoAssetSnapshot(
-            localIdentifier: localIdentifier, modificationDate: modificationDate,
-            perceptualHash: perceptualHash, hashRevision: hashRevision, categories: categories,
-            topLabels: topLabels, classifyVersion: classifyVersion, classifyMs: classifyMs,
-            classifiedAt: classifiedAt, fullAnalysis: fullAnalysis,
-            fullAnalysisVersion: fullAnalysisVersion)
+        snapshot = PhotoAssetSnapshot(
+            localIdentifier: row["local_identifier"],
+            modificationDate: modificationDateValue.map(Date.init(timeIntervalSinceReferenceDate:)),
+            perceptualHash: hashValue.map { PerceptualHash64(value: UInt64(bitPattern: $0)) },
+            hashRevision: row["hash_revision"],
+            categories: try JSONDecoder().decode([String].self, from: categoriesData),
+            topLabels: try JSONDecoder().decode([PhotoLabelScore].self, from: topLabelsData),
+            classifyVersion: row["classify_version"],
+            classifyMs: row["classify_ms"],
+            classifiedAt: classifiedAtValue.map(Date.init(timeIntervalSinceReferenceDate:)),
+            fullAnalysis: row["full_analysis"],
+            fullAnalysisVersion: row["full_analysis_version"])
     }
 }

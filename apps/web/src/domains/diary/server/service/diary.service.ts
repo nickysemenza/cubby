@@ -415,9 +415,6 @@ export function rankFoodSuggestions(params: {
   mealType: MealType;
   date: string;
   limit: number;
-  stock: (
-    row: DiaryFoodRow,
-  ) => { onHand: boolean; stockEntries: number } | null;
 }): DiaryFoodSuggestion[] {
   return rankRepeats({
     ...params,
@@ -445,7 +442,7 @@ export function rankFoodSuggestions(params: {
           timesLogged: rows.length,
           timesInMealType: inSlot.length,
           lastLoggedOn: latest.date,
-          inventory: params.stock(latest),
+          inventory: null,
           draft,
         },
       ];
@@ -610,7 +607,7 @@ export function findCombinations(params: {
   }
   const bySignature = new Map<
     string,
-    { meals: DiaryFoodRow[][]; keys: string[] }
+    { latest: DiaryFoodRow[]; count: number }
   >();
   for (const rows of byMeal.values()) {
     const unique = new Map<string, DiaryFoodRow>();
@@ -619,15 +616,18 @@ export function findCombinations(params: {
     const keys = [...unique.keys()].sort();
     const signature = JSON.stringify(keys);
     const seen = bySignature.get(signature);
-    const ordered = keys.map((key) => unique.get(key)!);
-    if (seen) seen.meals.push(ordered);
-    else bySignature.set(signature, { meals: [ordered], keys });
+    if (seen) seen.count += 1;
+    else
+      bySignature.set(signature, {
+        latest: keys.map((key) => unique.get(key)!),
+        count: 1,
+      });
   }
   return [...bySignature]
-    .filter(([, group]) => group.meals.length >= 2)
+    .filter(([, group]) => group.count >= 2)
     .flatMap(([signature, group]): DiaryCombinationSuggestion[] => {
-      // byMeal preserves newest-first insertion, so meals[0] is the latest.
-      const latest = group.meals[0]!;
+      // byMeal preserves newest-first insertion, so the first seen meal is latest.
+      const { latest } = group;
       const drafts = latest.flatMap((row) => {
         const draft = draftOf(row, params.ledgerPartyId, row.amount);
         return draft ? [draft] : [];
@@ -637,7 +637,7 @@ export function findCombinations(params: {
         {
           key: signature,
           name: latest.map((row) => row.name).join(", "),
-          timesLogged: group.meals.length,
+          timesLogged: group.count,
           lastLoggedOn: latest[0]!.date,
           lastMealId: latest[0]!.mealId,
           foods: latest.map((row) => ({

@@ -1,6 +1,6 @@
 import { productFieldEnvelopeSchemas } from "./generated/entity-field-envelopes.product.gen";
 import { readSchemas as usdaReadSchemas } from "./entity-definitions/17-usda-food.entity";
-import { dataTypeEnum, foodLookupParam } from "@cubby/schemas/usda-food";
+import { dataTypeEnum, fdcId, foodLookupParam } from "@cubby/schemas/usda-food";
 import { z } from "zod";
 import {
   createPaginatedResponseSchema,
@@ -29,7 +29,7 @@ export const usdaListInput = z.object({
 export const usdaFoodLookupInput = foodLookupParam;
 
 export const usdaFoodIdInput = z.object({
-  id: z.number().int().positive(),
+  id: fdcId,
 });
 
 // Enhanced food summary with unit mappings and linked products.

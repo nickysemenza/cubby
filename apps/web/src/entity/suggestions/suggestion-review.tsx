@@ -38,8 +38,6 @@ const SuggestionVisitContext = createContext<{
   dismiss: (key: string) => void;
 } | null>(null);
 
-const useSuggestionVisit = () => useContext(SuggestionVisitContext);
-
 export function SuggestionVisitProvider({ children }: { children: ReactNode }) {
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
   const visit = useMemo(
@@ -62,7 +60,7 @@ function useSuggestionActions(
   pending: boolean | undefined,
   onDismiss?: () => void | Promise<void>,
 ) {
-  const visit = useSuggestionVisit();
+  const visit = useContext(SuggestionVisitContext);
   const [localDismissed, setLocalDismissed] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<unknown>(null);

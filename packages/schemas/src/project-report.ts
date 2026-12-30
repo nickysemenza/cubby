@@ -45,8 +45,9 @@ const draftKey = z
   );
 const shortText = z.string().trim().min(1).max(200);
 /** A day that exists, so the report's month axis always runs forward. */
+const isoDate = z.iso.date();
 const phaseDay = plainDate.refine(
-  (value) => z.iso.date().safeParse(value).success,
+  (value) => isoDate.safeParse(value).success,
   "Expected a real calendar day",
 );
 const longText = z.string().trim().min(1).max(2_000);
@@ -224,13 +225,18 @@ const savedDraft = <Content extends z.ZodTypeAny>(content: Content) =>
 const range = z.object({ low: money, likely: money, high: money });
 export type ProjectReportRange = z.infer<typeof range>;
 
-const tradeRow = z.object({
-  trade: tradeSchema.nullable(),
-  label: z.string(),
+const costSplit = z.object({
   materials: money,
   services: money,
   tools: money,
   net: money,
+});
+export type ProjectReportCostSplit = z.infer<typeof costSplit>;
+
+const tradeRow = z.object({
+  trade: tradeSchema.nullable(),
+  label: z.string(),
+  ...costSplit.shape,
   /** Net by month, aligned to `months`; undated spend is in `undated`. */
   byMonth: z.array(money),
   undated: money,
@@ -241,14 +247,6 @@ const tradeRow = z.object({
   handsOff: range.nullable(),
 });
 export type ProjectReportTrade = z.infer<typeof tradeRow>;
-
-const costSplit = z.object({
-  materials: money,
-  services: money,
-  tools: money,
-  net: money,
-});
-export type ProjectReportCostSplit = z.infer<typeof costSplit>;
 
 const phaseRow = costSplit.extend({
   key: draftKey,

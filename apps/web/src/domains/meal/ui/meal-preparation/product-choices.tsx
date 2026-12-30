@@ -12,6 +12,7 @@ import { productEvidence } from "~/lib/label-nutrition";
 import { productServingGrams } from "~/lib/meal-food-nutrition";
 import { formatCurrency } from "~/lib/number-format";
 import { formatKcal } from "~/lib/nutrition-format";
+import { formatDisplayQuantity } from "~/lib/quantity-presentation";
 import type { RecipeCostingIngredient } from "~/lib/recipe-costing";
 import {
   applySubRecipeDecision,
@@ -25,7 +26,6 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { formatAmount } from "../meal-format";
 import { hasMissingAlternatives } from "../meal-measurement";
 import type { MealPreparation } from "./types";
 
@@ -84,8 +84,8 @@ export function MealRecipeProductChoices({
         : resolvedByPath.get(path.slice(0, parentSeparator));
     const amounts = line.amounts.map(({ value, unit, upperValue }) =>
       upperValue == null
-        ? formatAmount(value, unit)
-        : `${formatAmount(value, null)}–${formatAmount(upperValue, unit)}`,
+        ? formatDisplayQuantity(value, unit)
+        : `${formatDisplayQuantity(value, null)}–${formatDisplayQuantity(upperValue, unit)}`,
     );
     const section = sectionByLineId.get(path.slice(parentSeparator + 1));
     const context = [parent?.name, section, ...amounts]
@@ -228,9 +228,9 @@ function productDetail(product: LinkedProduct) {
   const serving = productServingGrams(product);
   const nutrients = [
     kcal != null && formatKcal(kcal),
-    protein != null && `${formatAmount(protein, "g")} protein`,
-    carbs != null && `${formatAmount(carbs, "g")} carbs`,
-    fat != null && `${formatAmount(fat, "g")} fat`,
+    protein != null && `${formatDisplayQuantity(protein, "g")} protein`,
+    carbs != null && `${formatDisplayQuantity(carbs, "g")} carbs`,
+    fat != null && `${formatDisplayQuantity(fat, "g")} fat`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -245,7 +245,7 @@ function productDetail(product: LinkedProduct) {
       ? (label.source ?? "Nutrition label")
       : product.food && `USDA · ${product.food.foodInfo.description}`,
     nutrients ? `${nutrients} per ${basis}` : "Nutrition unavailable",
-    serving != null && `1 serving · ${formatAmount(serving, "g")}`,
+    serving != null && `1 serving · ${formatDisplayQuantity(serving, "g")}`,
     product.price != null && formatCurrency(product.price),
     product.primaryGtin && `GTIN ${product.primaryGtin}`,
   ]

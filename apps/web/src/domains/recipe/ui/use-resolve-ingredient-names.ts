@@ -37,7 +37,7 @@ export function useResolveIngredientNames() {
   ): Promise<Map<string, IngredientMatch>> => {
     const unique = uniqBy(
       names.map((name) => name.trim()).filter((name) => name.length > 0),
-      ingredientNameKey,
+      (name) => name.toLowerCase(),
     );
     if (unique.length === 0) return new Map();
 

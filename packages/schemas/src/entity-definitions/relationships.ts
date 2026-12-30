@@ -105,23 +105,26 @@ const reverseSteps = (steps: Inverse["steps"]): Inverse["steps"] =>
     edge,
     direction: direction === "outgoing" ? "incoming" : "outgoing",
   }));
-const traversable = <F extends string, T extends string, C extends Cardinality>(
-  from: F,
-  target: T,
-  cardinality: C,
-  provenance: Extract<Provenance, { kind: "local-path" | "query" }>,
-): TraversableRelationshipHandle<F, T, C> => {
-  const steps =
-    provenance.kind === "local-path"
-      ? provenance.steps
-      : [
+const provenanceSteps = (provenance: Provenance): Inverse["steps"] =>
+  provenance.kind === "local-path"
+    ? provenance.steps
+    : provenance.kind === "query"
+      ? [
           {
             edge: `Relationship.${provenance.query}`,
             direction: provenance.reverse
               ? ("incoming" as const)
               : ("outgoing" as const),
           },
-        ];
+        ]
+      : [];
+const traversable = <F extends string, T extends string, C extends Cardinality>(
+  from: F,
+  target: T,
+  cardinality: C,
+  provenance: Extract<Provenance, { kind: "local-path" | "query" }>,
+): TraversableRelationshipHandle<F, T, C> => {
+  const steps = provenanceSteps(provenance);
   function inverse(): TraversableRelationshipHandle<T, F, "many">;
   function inverse<IC extends Cardinality>(
     value: IC,
@@ -146,19 +149,7 @@ const traversable = <F extends string, T extends string, C extends Cardinality>(
         throw new Error(
           `Cannot compose ${from} → ${target} with ${next.from} → ${next.target}.`,
         );
-      const nextSteps =
-        next.provenance.kind === "local-path"
-          ? next.provenance.steps
-          : next.provenance.kind === "query"
-            ? [
-                {
-                  edge: `Relationship.${next.provenance.query}`,
-                  direction: next.provenance.reverse
-                    ? ("incoming" as const)
-                    : ("outgoing" as const),
-                },
-              ]
-            : [];
+      const nextSteps = provenanceSteps(next.provenance);
       if (nextSteps.length === 0)
         throw new Error("Only traversable relationships can be composed.");
       // A composed path identifies records, never an unambiguous write operation.

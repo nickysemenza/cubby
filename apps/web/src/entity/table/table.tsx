@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import { isAdditiveForRecord } from "@cubby/schemas/entity-fields";
 import type { RowData } from "@tanstack/react-table";
 import { flexRender } from "@tanstack/react-table";
 import { cn } from "cn";
@@ -16,14 +17,11 @@ import {
 } from "react";
 
 import { entities, EntityIcon, isBrowserRoutedEntity } from "~/entity/entities";
-import { usePageIdentity, usePageWorkbenchTarget } from "~/entity/page/page";
+import { usePageWorkbench, usePageWorkbenchTarget } from "~/entity/page/page";
 import type { QueryTiming } from "~/lib/query-timing";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import type { BulkActionPreview } from "~/ui/data-ink/table/bulk-actions.types";
-import {
-  additiveForRecord,
-  tableMoneyTotals,
-} from "~/ui/data-ink/table/bulk/table-money";
+import { tableMoneyTotals } from "~/ui/data-ink/table/bulk/table-money";
 import { isNarrowTable } from "~/ui/data-ink/table/column-kind-widths";
 import {
   pinnedColumnPosition,
@@ -141,9 +139,6 @@ type DesktopPaneStyle = React.CSSProperties & {
   "--row-accent"?: string;
 };
 
-const tableChromeVariant = (embedded: boolean): "page" | "embedded" =>
-  embedded ? "embedded" : "page";
-
 function desktopPaneStyle({
   embedded,
   fillViewport,
@@ -156,13 +151,13 @@ function desktopPaneStyle({
   entity?: Entity;
 }): DesktopPaneStyle {
   const style: DesktopPaneStyle = {};
+  if (entity && isBrowserRoutedEntity(entity))
+    style["--row-accent"] = entities[entity].color.accent;
   if (embedded && fillViewport) {
     // A relation table alone on its tab grows down to the viewport's bottom
     // edge; it sets no height, so a short table stays compact.
     style.maxHeight =
       paneMaxHeight === null ? "calc(100dvh - 14rem)" : `${paneMaxHeight}px`;
-    if (entity && isBrowserRoutedEntity(entity))
-      style["--row-accent"] = entities[entity].color.accent;
     return style;
   }
   // Match the virtualizer's initial estimate so the first layout cannot mount
@@ -173,9 +168,6 @@ function desktopPaneStyle({
   // A page list fills its pane, so the footer holds the viewport's bottom edge
   // however few rows there are.
   if (!embedded) style.height = height;
-  if (entity && isBrowserRoutedEntity(entity)) {
-    style["--row-accent"] = entities[entity].color.accent;
-  }
   return style;
 }
 
@@ -643,7 +635,9 @@ function PinnedFooterCell<TItem extends RowData>({
     header.column,
   );
   const loaded = table.getFilteredRowModel().rows;
-  const additive = additiveForRecord(header.column);
+  const additive = isAdditiveForRecord(
+    header.column.columnDef.meta?.provenance,
+  );
   const money = additive
     ? tableMoneyTotals([header.column], loaded)[0]
     : undefined;
@@ -703,7 +697,7 @@ function TableWithEntityActions({
   children,
 }: {
   entity: Entity;
-  children: () => ReactNode;
+  children: ReactNode;
 }) {
   const { rowMenuItems, rowQuickAction, dialogs } = useEntityActions(entity);
   // Read through a ref, the same way `useListBulkActions` publishes its own:
@@ -723,7 +717,7 @@ function TableWithEntityActions({
   );
   return (
     <EntityActionsProvider value={rowActions}>
-      {children()}
+      {children}
       {dialogs}
     </EntityActionsProvider>
   );
@@ -808,18 +802,18 @@ export default function RTable<TItem extends RowData>(
     </>
   );
   if (rowActions) {
-    const inner = content;
     content = (
-      <EntityActionsProvider value={rowActions}>{inner}</EntityActionsProvider>
+      <EntityActionsProvider value={rowActions}>
+        {content}
+      </EntityActionsProvider>
     );
   }
   // Nested, not merged in one call: each entity needs its own hook instance,
   // and the provider merges what it finds above it.
   if (subjectEntity && subjectEntity !== entity) {
-    const inner = content;
     content = (
       <TableWithEntityActions key={subjectEntity} entity={subjectEntity}>
-        {() => inner}
+        {content}
       </TableWithEntityActions>
     );
   }
@@ -827,10 +821,9 @@ export default function RTable<TItem extends RowData>(
   // surface already resolved would give the bar's actions and their dialogs
   // different state.
   if (entity && !rowActions) {
-    const inner = content;
     content = (
       <TableWithEntityActions key={entity} entity={entity}>
-        {() => inner}
+        {content}
       </TableWithEntityActions>
     );
   }
@@ -1127,7 +1120,11 @@ function DesktopTableView<TItem extends RowData>({
         {showFooter ? (
           <TableFooterBar
             table={table}
-            loadedRows={rows.length}
+            loadedRows={
+              !infiniteScroll && !table.options.manualPagination
+                ? table.getPrePaginatedRowModel().rows.length
+                : rows.length
+            }
             hasMore={infiniteScroll?.hasNextPage ?? false}
             noun={noun}
             pending={isTransitioning}
@@ -1139,8 +1136,7 @@ function DesktopTableView<TItem extends RowData>({
                 <DataTablePagination
                   table={table}
                   timing={timing}
-                  showPaginationControls={showPager}
-                  variant={tableChromeVariant(embedded)}
+                  variant={embedded ? "embedded" : "page"}
                 />
               ) : undefined
             }
@@ -1184,9 +1180,11 @@ function tableChrome<TItem extends RowData>({
       .getAllLeafColumns()
       .some((column) => column.columnDef.meta?.filterConfig),
   );
-  const hasToolbarContent = Boolean(
-    actions ?? bulkActionBar ?? additionalToolbarContent ?? hasFilterConfig,
-  );
+  const hasToolbarContent =
+    hasFilterConfig ||
+    [actions, bulkActionBar, additionalToolbarContent].some(
+      (slot) => slot != null && typeof slot !== "boolean" && slot !== "",
+    );
   return {
     showToolbar:
       toolbarMode !== "none" &&
@@ -1244,7 +1242,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     detailRowIds: rowDetail?.openIds,
     verticalAlign,
   });
-  const pageIdentity = usePageIdentity();
+  const hasPageIdentity = usePageWorkbench();
   const { rows, columnsKey, tableContainerRef, dConfig, isTransitioning } =
     controller;
   const bodyRef = useRef<VirtualTableBodyHandle>(null);
@@ -1293,7 +1291,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     bulkActionBar,
     additionalToolbarContent,
     toolbarMode,
-    hasPageIdentity: pageIdentity !== null,
+    hasPageIdentity,
     hasWorkbenchTarget: workbenchTarget !== null,
   });
 

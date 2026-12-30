@@ -28,7 +28,9 @@ struct NutrientFact: Identifiable {
         unit = amount.total == nil ? nil : style.unit
         spoken = MeasuredText.spoken(amount, style: style, estimated: estimated)
         isPartial = amount.bounds != nil && amount.hasUnknownContribution
-        if let dailyValue, dailyValue > 0, let bounds = amount.bounds {
+        if !amount.isPartial, let dailyValue, dailyValue > 0,
+            let bounds = amount.bounds, bounds.supplementFdcIds.isEmpty
+        {
             let share = amount.scaled(by: 100 / dailyValue)
             self.dailyValue = "\(MeasuredText.value(share, style: .percent))% DV"
             spokenDailyValue =

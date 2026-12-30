@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 import { generatedFieldSuggestionPolicies } from "./generated/entity-field-suggestion-policy.gen";
 import type { ShortcodeEntity } from "./entity-manifest";
 
@@ -25,7 +23,6 @@ const undecidedPlaceholders = new Map<string, string>(
       : [],
   ),
 );
-const blankValue = z.union([z.null(), z.undefined(), z.literal("")]);
 
 /**
  * Whether a stored value records no decision: blank, or the field's declared
@@ -38,10 +35,11 @@ export function undecidedFieldValue(
 ): boolean {
   const placeholder = undecidedPlaceholders.get(`${entity}.${field}`);
   return (
-    placeholder === undefined
-      ? blankValue
-      : z.union([blankValue, z.literal(placeholder)])
-  ).safeParse(value).success;
+    value === null ||
+    value === undefined ||
+    value === "" ||
+    (placeholder !== undefined && value === placeholder)
+  );
 }
 
 /** Every declared spending review, preserving its entity/field/context correlation. */

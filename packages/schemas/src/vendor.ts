@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { purchaseShortcode, vendorShortcode } from "./identifiers";
 import { presenceFilter } from "./pagination";
+import { vendorEmailSender } from "./vendor-import-fields";
 
 /** Comparison key for photo Brand evidence, member rejections and batch choices. */
 export const brandNameKey = (text: string): string =>
@@ -20,16 +21,11 @@ export const brandNameKey = (text: string): string =>
  * a vendor issues purchases (`purchase`), each of which carries one or more
  * categorized lines of spend (`expense`). All money lives on `expense`; a
  * vendor holds identity only.
- *
- * Deliberately thin in v1. Contractor metadata (license number, COI expiry) and
- * vendor-level documents (W-9, signed contracts) are the natural follow-ons once
- * the roster exists — they'd have had nowhere to live while `vendor` was a
- * free-text column repeated on every ledger row.
  */
 
 export const fetchVendorLogoInput = z.object({ id: vendorShortcode });
 export const setVendorSenderInput = z.strictObject({
-  sender: z.email().trim().toLowerCase(),
+  sender: vendorEmailSender,
   vendorId: vendorShortcode.nullable(),
   expectedVendorIds: z.array(vendorShortcode),
 });
@@ -243,7 +239,6 @@ export const purchaseOrderUrl = (value: {
   if (isSyntheticOrderId(orderId)) return null;
 
   const url = template.replaceAll(ORDER_ID_TOKEN, encodeURIComponent(orderId));
-  if (!URL.canParse(url)) return null;
-  const { protocol } = new URL(url);
+  const protocol = URL.parse(url)?.protocol;
   return protocol === "http:" || protocol === "https:" ? url : null;
 };

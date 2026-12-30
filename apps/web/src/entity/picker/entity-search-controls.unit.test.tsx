@@ -56,7 +56,6 @@ function setup(inScope: boolean) {
     buildDetail: identity,
     buildSearchHit: () => candidate,
     useOnCreateNew: () => undefined,
-    createNew: "none",
   };
   const initialProps: { filters: EntitySearchScope | null | undefined } = {
     filters: scope,

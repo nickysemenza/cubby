@@ -2,9 +2,6 @@ import CubbyAPI
 import CubbyAPISupport
 import Foundation
 
-/// A detail slot the server composes a report for (`entityReport.get`); the raw value is the
-/// manifest's slot id, so `ReportSlot(rawValue: slot.rawValue)` maps a declared slot.
-
 /// The server-composed `entityReport.get` blocks as plain values the one generic report view
 /// draws. The server owns every figure and series; this only formats numbers and answers
 /// view questions such as a stack's scale.
@@ -275,20 +272,13 @@ public struct ReportPresentation: Hashable, Sendable {
 
         /// These rows with `more` stacked after them (a later page).
         public func adding(_ more: [RecordRow]) -> Records {
-            Records(
-                filmstrip: filmstrip, timeline: timeline,
-                hasOtherPresentation: hasOtherPresentation, disclosureLabel: disclosureLabel,
-                title: title, totalCount: totalCount,
-                listLink: listLink, connectionSource: connectionSource, connectionViewKey: connectionViewKey,
-                rows: rows
-                    + more.enumerated().map { offset, row in
-                        var next = row
-                        next.id = rows.count + offset
-                        return next
-                    },
-                empty: empty, actions: actions,
-                largeThumbnails: largeThumbnails, footer: footer, verbs: verbs, commands: commands,
-                form: form)
+            var result = self
+            result.rows += more.enumerated().map { offset, row in
+                var next = row
+                next.id = rows.count + offset
+                return next
+            }
+            return result
         }
     }
 

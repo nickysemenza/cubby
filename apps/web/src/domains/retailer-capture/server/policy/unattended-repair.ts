@@ -41,7 +41,9 @@ function plainAddress(url: URL) {
     const plain = forms && forms.length < 3 ? forms.at(-1) : undefined;
     return plain && !/[/?#]/u.test(plain) ? plain : null;
   });
-  const query = [...url.searchParams].toSorted(([a], [b]) => (a < b ? -1 : 1));
+  const query = [...url.searchParams].toSorted(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
   if (parts.includes(null) || query.some(([, value]) => value.includes("%")))
     return null;
   return { parts, query, key: JSON.stringify([url.origin, parts, query]) };

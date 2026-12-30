@@ -51,9 +51,7 @@ interface UseInfiniteTableListOptions<
   summaryOnly?: boolean;
 }
 
-export interface InfiniteScrollControls<
-  TData extends IdentifiedListRow = IdentifiedListRow,
-> {
+export interface InfiniteScrollControls {
   fetchNextPage: () => void;
   hasNextPage: boolean;
   isFetchingNextPage: boolean;
@@ -62,13 +60,6 @@ export interface InfiniteScrollControls<
   retryNextPage?: () => void;
   /** The row model is not ready for scope-bound actions. */
   isTransitioning: boolean;
-  /**
-   * Fetch every remaining page (up to `cap` accumulated rows) so all matching
-   * rows are in memory, resolving with the full flattened set. Used by "select
-   * all N matching": callers select from the RETURNED items, not the table's
-   * row model, which hasn't re-rendered with the new pages yet.
-   */
-  loadAllPages: (cap?: number) => Promise<TData[]>;
 }
 
 /** Extra declared filters and a page size for one scoped read (a batch command). */
@@ -118,7 +109,7 @@ interface UseInfiniteTableListReturn<
     pageIndex: number,
   ) => ReturnType<ListQueryOptionsFn<unknown, TData, TPage>>;
   timing: QueryTiming;
-  infiniteScroll: InfiniteScrollControls<TData>;
+  infiniteScroll: InfiniteScrollControls;
   refreshControls: {
     onRefresh: () => Promise<void>;
   };
@@ -161,9 +152,9 @@ function useInfiniteTableListPlan<
         {
           pagination: { pageIndex, pageSize },
           filters,
+          includeCount,
+          includeTotals: includeTotals && pageIndex === 0,
         };
-      if (includeCount !== undefined) params.includeCount = includeCount;
-      params.includeTotals = includeTotals && pageIndex === 0;
       if (queryParams.sort !== undefined) params.sort = sortParams;
       if (groupBy) params.groupBy = groupBy;
       if (nesting) params.nesting = nesting;
@@ -265,22 +256,9 @@ export function useInfiniteTableList<
   TFilters,
   TData extends IdentifiedListRow,
   TPage extends ListQueryResponse<TData> = ListQueryResponse<TData>,
->({
-  queryOptions,
-  buildFilters,
-  tableState,
-  groupBy,
-  nesting,
-  foldGroups,
-  resultMembership,
-  includeCount = false,
-  includeTotals = true,
-  summaryOnly,
-}: UseInfiniteTableListOptions<
-  TFilters,
-  TData,
-  TPage
->): UseInfiniteTableListReturn<TData, TPage> {
+>(
+  options: UseInfiniteTableListOptions<TFilters, TData, TPage>,
+): UseInfiniteTableListReturn<TData, TPage> {
   const queryClient = useQueryClient();
   const {
     firstPageOptions,
@@ -289,18 +267,7 @@ export function useInfiniteTableList<
     memberPlanFor,
     infiniteQueryKey,
     scope,
-  } = useInfiniteTableListPlan({
-    queryOptions,
-    buildFilters,
-    tableState,
-    groupBy,
-    nesting,
-    foldGroups,
-    resultMembership,
-    includeCount,
-    includeTotals,
-    summaryOnly,
-  });
+  } = useInfiniteTableListPlan(options);
 
   // SAFETY: this adapter narrows TanStack's observer result to the exact
   // page/result members consumed below; queryFn and getNextPageParam carry the
@@ -389,22 +356,17 @@ export function useInfiniteTableList<
     request: Promise<FetchResult>;
     startedFetching: boolean;
   } | null>(null);
-  const queryScope = scope;
-  const activeQueryScopeRef = useRef(queryScope);
-  if (activeQueryScopeRef.current !== queryScope) {
-    activeQueryScopeRef.current = queryScope;
+  const activeQueryScopeRef = useRef(scope);
+  if (activeQueryScopeRef.current !== scope) {
+    activeQueryScopeRef.current = scope;
     nextPageInFlightRef.current = null;
   }
-  const latestStateRef = useRef({
+  const latestState = {
     hasNextPage: hasNextPage ?? false,
     pagingBlocked: isRefetching || Boolean(error),
-    pages: infiniteData?.pages,
-  });
-  latestStateRef.current = {
-    hasNextPage: hasNextPage ?? false,
-    pagingBlocked: isRefetching || Boolean(error),
-    pages: infiniteData?.pages,
   };
+  const latestStateRef = useRef(latestState);
+  latestStateRef.current = latestState;
 
   // Serialize next-page requests at the callback boundary so duplicate
   // triggers in the same turn coalesce into one fetch, while still allowing
@@ -456,36 +418,7 @@ export function useInfiniteTableList<
     void requestNextPage(true);
   }, [requestNextPage]);
 
-  // Pull every remaining page into memory (bounded), awaiting each fetch's
-  // resolved result so we know when the set is complete.
-  const loadAllPages = useCallback(
-    async (cap = 3000): Promise<TData[]> => {
-      let items = flattenUniquePageItems(latestStateRef.current.pages);
-      if (latestStateRef.current.pagingBlocked) return items;
-
-      // Guard against an unbounded loop if the server keeps claiming more.
-      let guard = 0;
-      while (
-        latestStateRef.current.hasNextPage &&
-        items.length < cap &&
-        guard < 100
-      ) {
-        guard += 1;
-        const result = await requestNextPage();
-        if (!result) break;
-        items = flattenUniquePageItems(result.data?.pages);
-        latestStateRef.current = {
-          ...latestStateRef.current,
-          hasNextPage: result.hasNextPage ?? false,
-          pages: result.data?.pages,
-        };
-      }
-      return items;
-    },
-    [requestNextPage],
-  );
-
-  const infiniteScroll = useMemo<InfiniteScrollControls<TData>>(
+  const infiniteScroll = useMemo<InfiniteScrollControls>(
     () => ({
       fetchNextPage: guardedFetchNextPage,
       // Reconcile retained pages before requesting offsets from their metadata.
@@ -496,7 +429,6 @@ export function useInfiniteTableList<
       // A same-key refresh retains the current row model; only a missing
       // first page pauses its scope-bound actions.
       isTransitioning: isLoading,
-      loadAllPages,
     }),
     [
       guardedFetchNextPage,
@@ -507,7 +439,6 @@ export function useInfiniteTableList<
       isLoading,
       isRefetching,
       error,
-      loadAllPages,
     ],
   );
 
@@ -526,8 +457,8 @@ export function useInfiniteTableList<
     memberships,
     isLoading,
     error: error instanceof Error ? error : null,
-    tableState,
-    scope: queryScope,
+    tableState: options.tableState,
+    scope,
     scopedPlan,
     memberPlanFor,
     // Infinite scroll doesn't track per-query timing

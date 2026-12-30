@@ -43,7 +43,6 @@ export interface PhotoViewerMetadata {
   ownerRef?: EntityRef | null;
   ownerLabel?: string | null;
   viaRef?: EntityRef | null;
-  ruleId?: string;
   observedAt?: string | null;
   caption?: string | null;
   captureDeviceLabel?: string | null;
@@ -180,7 +179,7 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
       }
       return true;
     },
-    { enabled: Boolean(isOpen && image), scopeRef: viewerRef },
+    { enabled: Boolean(isOpen && image), ownerRef: viewerRef, capture: true },
   );
 
   if (!image) return null;
@@ -410,6 +409,7 @@ function PhotoViewerHeader({
           >
             <button
               type="button"
+              aria-pressed={!showCutout}
               onClick={() => onShowCutoutChange(false)}
               className={cn(
                 "rounded px-2 py-0.5 transition-colors",
@@ -422,6 +422,7 @@ function PhotoViewerHeader({
             </button>
             <button
               type="button"
+              aria-pressed={showCutout}
               onClick={() => onShowCutoutChange(true)}
               className={cn(
                 "rounded px-2 py-0.5 transition-colors",
@@ -566,6 +567,7 @@ function PhotoViewerInfoPanel({
           <button
             type="button"
             className="font-medium text-link hover:underline"
+            aria-expanded={showWhyCover}
             onClick={onToggleWhyCover}
           >
             {showWhyCover ? "Hide cover chain" : "Why this cover"}

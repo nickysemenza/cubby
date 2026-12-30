@@ -10,13 +10,9 @@ import { CALENDAR_VIEW_PERIODS } from "@cubby/schemas/values/calendar-layout/per
 import { ORDER_SCOPES } from "@cubby/schemas/values/filter";
 import { z } from "zod";
 
-import { urlStringParam } from "~/lib/search-params";
+import { urlPlainDateParam, urlStringParam } from "~/lib/search-params";
 
-export const calendarDateParam = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/)
-  .optional()
-  .catch(undefined);
+export const calendarDateParam = urlPlainDateParam;
 
 export const calendarPeriodParam = z
   .enum(["4-weeks", "month", "fortnight", "week"])
@@ -69,12 +65,14 @@ export function parseCalendarRecord(
 ): CalendarRecordRef | undefined {
   if (!value) return undefined;
   const split = value.indexOf(":");
-  const kind = entityCalendarItemKind
-    .or(z.literal("event"))
-    .safeParse(value.slice(0, split));
-  const id = value.slice(split + 1);
-  return split > 0 && kind.success && id ? { kind: kind.data, id } : undefined;
+  if (split <= 0 || split === value.length - 1) return undefined;
+  const kind = calendarRecordKind.safeParse(value.slice(0, split));
+  return kind.success
+    ? { kind: kind.data, id: value.slice(split + 1) }
+    : undefined;
 }
+
+const calendarRecordKind = entityCalendarItemKind.or(z.literal("event"));
 
 const calendarRecordParam = z
   .string()
@@ -111,7 +109,7 @@ export const calendarSearchSchema = z
     yearLayout: z.enum(yearLayouts).optional().catch(undefined),
     shade: calendarShade.optional().catch(undefined),
   })
-  .catchall(z.preprocess((value) => value, urlStringParam));
+  .catchall(urlStringParam);
 export const calendarSearchDefaults = Object.fromEntries(
   Object.keys(calendarSearchSchema.shape).map((key) => [key, undefined]),
 );

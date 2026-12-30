@@ -197,6 +197,33 @@ export async function insertWithShortcode<T extends ShortcodeType>(
   return created;
 }
 
+async function finalizeInsertedEntityGuards(
+  tx: RepositoryQueryInput,
+  entity: ShortcodeType,
+  insertedIds: readonly string[],
+  shipmentGuard: Awaited<ReturnType<typeof loadShipmentIdentityGuard>> | null,
+) {
+  if (insertedIds.length === 0) return;
+  if (entity === "purchase") {
+    const { deferPurchaseVendorOrderIdentity } =
+      await loadPurchaseOrderIdentityGuard();
+    await deferPurchaseVendorOrderIdentity(
+      tx,
+      insertedIds.map((purchaseId) => ({
+        purchaseId,
+        baseline: { kind: "insert" },
+      })),
+    );
+  }
+  if (shipmentGuard) {
+    await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
+      changedIds: [...insertedIds],
+      syncTrackingKeys: true,
+      validate: true,
+    });
+  }
+}
+
 /**
  * Multi-row {@link insertWithShortcode}: one identity insert and one payload
  * insert, returned in input order.
@@ -212,31 +239,26 @@ export async function insertManyWithShortcode<T extends ShortcodeType>(
   // the generated table map's indexed union, while every generated member is
   // checked against ShortcodeTable at the declaration above.
   const table = SHORTCODE_TABLE[entity] as ShortcodeTable;
-
   return runSerializedOnTransaction(db, async () => {
     // Standalone writes also need a transaction: a rejected payload must
     // release its identity.
     const created = await repositorySavepoint(db, async (tx) => {
       const shipmentGuard =
         entity === "shipment" ? await loadShipmentIdentityGuard() : null;
-      const rowsToInsert: readonly EntityPayloadValues<ShortcodeTable>[] =
-        shipmentGuard
-          ? values.map((row) => ({
-              ...row,
-              id:
-                "id" in row && typeof row.id === "string"
-                  ? row.id
-                  : crypto.randomUUID(),
-            }))
-          : values;
+      let rowsToInsert: readonly EntityPayloadValues<ShortcodeTable>[] = values;
       if (shipmentGuard) {
+        const shipmentRows = values.map((row) => ({
+          ...row,
+          id:
+            "id" in row && typeof row.id === "string"
+              ? row.id
+              : crypto.randomUUID(),
+        }));
+        rowsToInsert = shipmentRows;
         await shipmentGuard.prepareShipmentInsertGuard(
           tx,
-          rowsToInsert.map((row) => ({
-            id:
-              "id" in row && typeof row.id === "string"
-                ? row.id
-                : crypto.randomUUID(),
+          shipmentRows.map((row) => ({
+            id: row.id,
             trackingNumber:
               "trackingNumber" in row && typeof row.trackingNumber === "string"
                 ? row.trackingNumber
@@ -253,24 +275,12 @@ export async function insertManyWithShortcode<T extends ShortcodeType>(
         rowsToInsert,
         generator,
       );
-      if (entity === "purchase" && inserted.length > 0) {
-        const { deferPurchaseVendorOrderIdentity } =
-          await loadPurchaseOrderIdentityGuard();
-        await deferPurchaseVendorOrderIdentity(
-          tx,
-          inserted.map((row) => ({
-            purchaseId: String(row.id),
-            baseline: { kind: "insert" },
-          })),
-        );
-      }
-      if (shipmentGuard && inserted.length > 0) {
-        await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
-          changedIds: inserted.map((row) => String(row.id)),
-          syncTrackingKeys: true,
-          validate: true,
-        });
-      }
+      await finalizeInsertedEntityGuards(
+        tx,
+        entity,
+        inserted.map((row) => String(row.id)),
+        shipmentGuard,
+      );
       return inserted;
     });
     // SAFETY: The insert used SHORTCODE_TABLE[entity], so the selected
@@ -376,24 +386,12 @@ export class EntityInsertLayer {
       .returning(getTableColumns(table));
     // SAFETY: the insert used SHORTCODE_TABLE[entity] and returned every column.
     const stored = created as InferSelectModel<ShortcodeTableFor<T>>[];
-    if (entity === "purchase" && stored.length > 0) {
-      const { deferPurchaseVendorOrderIdentity } =
-        await loadPurchaseOrderIdentityGuard();
-      await deferPurchaseVendorOrderIdentity(
-        this.tx,
-        stored.map((row) => ({
-          purchaseId: String(row.id),
-          baseline: { kind: "insert" },
-        })),
-      );
-    }
-    if (shipmentGuard && stored.length > 0) {
-      await shipmentGuard.finalizeShipmentRowsWriteGuard(this.tx, {
-        changedIds: stored.map((row) => String(row.id)),
-        syncTrackingKeys: true,
-        validate: true,
-      });
-    }
+    await finalizeInsertedEntityGuards(
+      this.tx,
+      entity,
+      stored.map((row) => String(row.id)),
+      shipmentGuard,
+    );
     return stored.map((row) => parseShortcodeRow(entity, row));
   }
 }

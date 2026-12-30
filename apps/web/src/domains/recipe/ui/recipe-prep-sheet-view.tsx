@@ -2,7 +2,6 @@ import type {
   IngredientShortcode,
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
-import type { RecipeGraphOut } from "@cubby/schemas/recipe";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
@@ -18,8 +17,7 @@ import {
 } from "~/entity/presentation/recipe-utils";
 import { formatYield } from "~/entity/presentation/recipe-yield";
 import { MarkdownText } from "~/entity/prose/markdown";
-import { formatCurrencyRange } from "~/lib/number-format";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCurrency, formatCurrencyRange } from "~/lib/number-format";
 import type { DecisionRecipeGraph } from "~/lib/recipe-decisions";
 import { blockReasonText } from "~/lib/sub-recipe-reason";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -45,31 +43,8 @@ import {
   recipeTreeDisplayImage,
 } from "./recipe-tree";
 
-const StepNumberBadge = ({
-  children,
-  className,
-}: {
-  children: ReactNode;
-  className?: string;
-}) => (
-  <span
-    className={cn(
-      "mt-px inline-flex size-[16px] shrink-0 items-center justify-center rounded-full border border-[var(--border)] font-mono text-2xs text-muted-foreground tabular-nums",
-      className,
-    )}
-  >
-    {children}
-  </span>
-);
-
-const StubWarning = ({
-  children,
-  className,
-}: {
-  children: ReactNode;
-  className?: string;
-}) => (
-  <span className={cn("text-xs font-medium text-warning-ink", className)}>
+const StepNumberBadge = ({ children }: { children: ReactNode }) => (
+  <span className="mt-px inline-flex size-[16px] shrink-0 items-center justify-center rounded-full border border-[var(--border)] font-mono text-2xs text-muted-foreground tabular-nums">
     {children}
   </span>
 );
@@ -134,7 +109,7 @@ function ShoppingList({
               align="baseline"
               justify="between"
               gap="sm"
-              key={need.ingredientId}
+              key={need.ingredientShortcode}
               className="border-b border-dashed border-border/50 py-1"
             >
               <span className="truncate" title={need.name}>
@@ -184,6 +159,22 @@ function PrepRow({
   gramById: Map<string, { text: string; estimated: boolean }>;
   decisionHandlers: PrepDecisionHandlers;
 }) {
+  const choices = (
+    <RecipeLineChoiceControls
+      row={row.row}
+      linePath={row.linePath}
+      ownerRecipeId={ownerRecipeId}
+      resolved={row.resolved}
+      {...decisionHandlers}
+      renderPrimaryName={() =>
+        row.kind === "stub" ? (
+          row.name
+        ) : (
+          <TreeRowNameLink row={row} name={row.resolved.name} />
+        )
+      }
+    />
+  );
   if (row.kind === "stub") {
     return (
       <Row
@@ -193,23 +184,10 @@ function PrepRow({
       >
         <span className="size-3.5 shrink-0" />
         <span className="flex-1 text-sm text-muted-foreground italic">
-          <RecipeLineChoiceControls
-            row={row.row}
-            linePath={row.linePath}
-            ownerRecipeId={ownerRecipeId}
-            resolved={row.resolved}
-            rootRecipe={decisionHandlers.rootRecipe}
-            recipeMap={decisionHandlers.recipeMap}
-            decisions={decisionHandlers.decisions}
-            onDecisionsChange={decisionHandlers.onDecisionsChange}
-            onPromoteOption={decisionHandlers.onPromoteOption}
-            onSetSubRecipeDefault={decisionHandlers.onSetSubRecipeDefault}
-            isMutating={decisionHandlers.isMutating}
-            renderPrimaryName={() => row.name}
-          />{" "}
-          <StubWarning>
+          {choices}{" "}
+          <span className="text-xs font-medium text-warning-ink">
             {row.reason === "cycle" ? "↻ cycle" : "missing"}
-          </StubWarning>
+          </span>
         </span>
       </Row>
     );
@@ -247,20 +225,7 @@ function PrepRow({
         </span>
       )}
       <span className="min-w-0 flex-1 text-sm leading-snug [&>span]:flex-wrap">
-        <RecipeLineChoiceControls
-          row={row.row}
-          linePath={row.linePath}
-          ownerRecipeId={ownerRecipeId}
-          resolved={row.resolved}
-          rootRecipe={decisionHandlers.rootRecipe}
-          recipeMap={decisionHandlers.recipeMap}
-          decisions={decisionHandlers.decisions}
-          onDecisionsChange={decisionHandlers.onDecisionsChange}
-          onPromoteOption={decisionHandlers.onPromoteOption}
-          onSetSubRecipeDefault={decisionHandlers.onSetSubRecipeDefault}
-          isMutating={decisionHandlers.isMutating}
-          renderPrimaryName={() => <TreeRowNameLink row={row} name={name} />}
-        />
+        {choices}
       </span>
       <IngredientQuantities
         quantities={quantities}
@@ -355,7 +320,6 @@ function Component({
         </div>
       </Row>
 
-      {/* Per-serving macro split (kcal · P · F · C), the macro atom. */}
       {macro && macro.parts.length > 0 && (
         <div className="mb-2 font-mono text-2xs tracking-wide text-muted-foreground lowercase">
           {macro.basisLabel} · {macro.parts.join(" · ")}
@@ -363,7 +327,7 @@ function Component({
       )}
 
       <div className="border-t border-[var(--border)]">
-        {node.sections.map((section, si) => (
+        {node.sections.map((section) => (
           <div key={section.id}>
             {node.sections.length > 1 && section.name && (
               <div className="pt-2 pb-1 eyebrow">{section.name}</div>
@@ -377,22 +341,22 @@ function Component({
                 decisionHandlers={decisionHandlers}
               />
             ))}
-            {si === node.sections.length - 1 && steps.length > 0 && (
-              <Stack as="ol" gap="sm" className="mt-2 pl-0">
-                {steps.map((step) => (
-                  <Row as="li" gap="sm" key={step.n}>
-                    <StepNumberBadge>{step.n}</StepNumberBadge>
-                    <span className="text-sm leading-snug text-muted-foreground">
-                      <MarkdownText className="[&_p]:my-0">
-                        {step.text}
-                      </MarkdownText>
-                    </span>
-                  </Row>
-                ))}
-              </Stack>
-            )}
           </div>
         ))}
+        {steps.length > 0 && (
+          <Stack as="ol" gap="sm" className="mt-2 pl-0">
+            {steps.map((step) => (
+              <Row as="li" gap="sm" key={step.n}>
+                <StepNumberBadge>{step.n}</StepNumberBadge>
+                <span className="text-sm leading-snug text-muted-foreground">
+                  <MarkdownText className="[&_p]:my-0">
+                    {step.text}
+                  </MarkdownText>
+                </span>
+              </Row>
+            ))}
+          </Stack>
+        )}
       </div>
     </section>
   );
@@ -416,20 +380,8 @@ export const RecipePrepSheetView = memo(function RecipePrepSheetView({
   tree: RecipeTreeNode;
   /** Name the recipe on the sheet: print has no page header to do it. */
   titled?: boolean;
-  recipeMap?: Readonly<Record<string, RecipeGraphOut | DecisionRecipeGraph>>;
-  decisions?: RecipeDecisions;
-  onDecisionsChange?: (next: RecipeDecisions) => void;
-  onPromoteOption?: (
-    ownerRecipeId: RecipeShortcode,
-    lineId: string,
-    optionIndex: number,
-  ) => void;
-  onSetSubRecipeDefault?: (
-    subRecipeId: RecipeShortcode,
-    ingredientId: IngredientShortcode | null,
-  ) => void;
-  isMutating?: boolean;
-}) {
+  recipeMap?: PrepDecisionHandlers["recipeMap"];
+} & Omit<PrepDecisionHandlers, "rootRecipe" | "recipeMap">) {
   const recipe = tree.recipe;
   const decisionHandlers = useMemo<PrepDecisionHandlers>(
     () => ({

@@ -84,19 +84,7 @@ const workWaitingOn = z.discriminatedUnion("reason", [
   }),
 ]);
 export type WorkWaitingOn = z.infer<typeof workWaitingOn>;
-const workWaitingOnReason = z.enum([
-  "due",
-  "waiting_device",
-  "waiting_funding",
-  "leased",
-  "backing_off",
-  "blocked",
-  "paused",
-  "update_required",
-] satisfies readonly WorkWaitingOn["reason"][]);
-export type WorkWaitingOnReason = z.infer<typeof workWaitingOnReason>;
-
-/** Failures after which never-exhausting work also shows as needing attention. */
+export type WorkWaitingOnReason = WorkWaitingOn["reason"];
 
 const JOB_WAITING_ON_LABEL = {
   due: "Due",
@@ -117,10 +105,10 @@ function jobSpanText(seconds: number): string {
   const hours = Math.round(minutes / 60);
   return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`;
 }
-const untilText = (iso: string, now: Date) => {
-  const seconds = (Date.parse(iso) - now.getTime()) / 1000;
-  return seconds > 0 ? `for ${jobSpanText(seconds)}` : "until now";
-};
+const secondsUntil = (iso: string, now: Date) =>
+  (Date.parse(iso) - now.getTime()) / 1000;
+const untilText = (seconds: number) =>
+  seconds > 0 ? `for ${jobSpanText(seconds)}` : "until now";
 
 /**
  * One line naming what a claim waits on, for every text surface (generated
@@ -138,7 +126,7 @@ export function describeWorkWaitingOn(
       return JOB_WAITING_ON_LABEL.waiting_device;
     case "waiting_funding":
       return waitingOn.until
-        ? `Waiting for AI funding ${untilText(waitingOn.until, now)}`
+        ? `Waiting for AI funding ${untilText(secondsUntil(waitingOn.until, now))}`
         : "Waiting for AI funding";
     case "leased": {
       const who = waitingOn.executor ?? "an executor";
@@ -146,13 +134,14 @@ export function describeWorkWaitingOn(
         ? `Lease on ${who} expired; waiting to be reclaimed`
         : `In progress on ${who}`;
     }
-    case "backing_off":
-      if (Date.parse(waitingOn.until) <= now.getTime()) return "Due now";
+    case "backing_off": {
+      const seconds = secondsUntil(waitingOn.until, now);
+      if (seconds <= 0) return "Due now";
       if (waitingOn.cause === workWaitCause.enum.search_coverage)
-        return `${WORK_WAIT_CAUSE_TEXT[waitingOn.cause]}; next attempt in ${jobSpanText((Date.parse(waitingOn.until) - now.getTime()) / 1000)}`;
-      if (waitingOn.attempts === 0)
-        return `Due in ${jobSpanText((Date.parse(waitingOn.until) - now.getTime()) / 1000)}`;
-      return `Backing off ${untilText(waitingOn.until, now)} after ${waitingOn.attempts} ${waitingOn.attempts === 1 ? "failure" : "failures"}`;
+        return `${WORK_WAIT_CAUSE_TEXT[waitingOn.cause]}; next attempt in ${jobSpanText(seconds)}`;
+      if (waitingOn.attempts === 0) return `Due in ${jobSpanText(seconds)}`;
+      return `Backing off ${untilText(seconds)} after ${waitingOn.attempts} ${waitingOn.attempts === 1 ? "failure" : "failures"}`;
+    }
     case "blocked":
       return `Blocked by ${waitingOn.by}`;
     case "paused":
@@ -171,7 +160,9 @@ function describeWorkRollup(
   /** Running claims whose lease lapsed; they are live but in no `counts` reason. */
   expiredLeases = 0,
 ): string | null {
-  const parts = workWaitingOnReason.options.flatMap((reason) => {
+  const parts = (
+    Object.keys(JOB_WAITING_ON_LABEL) as WorkWaitingOnReason[]
+  ).flatMap((reason) => {
     const count = counts[reason] ?? 0;
     const label = JOB_WAITING_ON_LABEL[reason];
     // Only the leading letter: "Apple" and "AI" keep their case.
@@ -186,7 +177,7 @@ function describeWorkRollup(
   return parts.length ? parts.join(" · ") : null;
 }
 
-/** A failed page waits `baseMs · 2^(failures - 1)`, capped at `maxMs`. */
+/** Reasons a group of claims waits before it can run. */
 const workQueueWaitReason = z.enum([
   ...executionWaitReasons,
   "retry",

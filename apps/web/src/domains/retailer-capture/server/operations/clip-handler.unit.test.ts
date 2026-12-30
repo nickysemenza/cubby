@@ -133,8 +133,7 @@ const input = (patch: Partial<BrowserClipInput> = {}): BrowserClipInput => ({
   ...patch,
 });
 
-const run = (clip: BrowserClipInput, p: ClipPorts) =>
-  handleClip({ ports: p }, clip);
+const run = (clip: BrowserClipInput, p: ClipPorts) => handleClip(p, clip);
 
 describe("order clips", () => {
   const STAGED = parseShortcodeFor("image", "IMG-BBBB");
@@ -173,9 +172,13 @@ describe("order clips", () => {
     ["manual", "member"],
     [undefined, "member"],
   ] as const)(
-    "hands a new order from a %s visit to a Run as %s, asking no model",
+    "hands a new order from a %s visit to a Run as %s without inline product extraction",
     async (trigger, authority) => {
-      const p = ports();
+      const classifyPage = vi.fn(async () => ({
+        pageKind: "order_receipt" as const,
+        confidence: 0.95,
+      }));
+      const p = ports({ classifyPage });
       const clip = input({ trigger, orderId: "SYN-1001" });
       expect(await run(clip, p)).toMatchObject({
         destination: "order",
@@ -193,6 +196,7 @@ describe("order clips", () => {
         purchaseShortcodes: [],
       });
       expect(p.extractProduct).not.toHaveBeenCalled();
+      expect(classifyPage).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -595,123 +599,6 @@ describe("line links", () => {
     ).toBe(true);
     expect(titlesMatch("Oats", "Oats with raisins")).toBe(false);
   });
-
-  it("keeps verified product links on the store and drops off-store links", () => {
-    const evidence: BrowserEvidenceDocument = {
-      blocks: [
-        {
-          id: "b1",
-          text: "Synthetic widget $10.00",
-          groupId: "g1",
-          linkIds: ["L1"],
-          imageIds: ["I1"],
-        },
-        {
-          id: "b2",
-          text: "Synthetic gadget $4.00",
-          groupId: "g2",
-          linkIds: ["L2"],
-        },
-      ],
-      links: [
-        {
-          id: "L1",
-          href: "https://shop.example.test/p/widget?utm_source=mail",
-          text: "Synthetic widget",
-          groupId: "g1",
-        },
-        {
-          id: "L2",
-          href: "https://elsewhere.store.test/p/gadget",
-          text: "Synthetic gadget",
-          groupId: "g2",
-        },
-      ],
-      images: [
-        {
-          id: "I1",
-          url: "https://cdn.example.test/widget.jpg",
-          groupId: "g1",
-        },
-      ],
-    };
-    const order: BrowserExtractedOrder = {
-      ...extracted,
-      lines: [
-        {
-          ...extracted.lines[0]!,
-          title: "Synthetic widget",
-          amount: 10,
-          sourceBlockIds: ["b1"],
-          productLinkId: "L1",
-          imageId: "I1",
-        },
-        {
-          ...extracted.lines[0]!,
-          title: "Synthetic gadget",
-          amount: 4,
-          sourceBlockIds: ["b2"],
-          productLinkId: "L2",
-          imageId: null,
-        },
-      ],
-    };
-    const { lineLinks } = resolveEvidenceBindings(
-      order,
-      evidence,
-      "shop.example.test",
-    );
-    expect(lineLinks.get(0)).toEqual({
-      imageUrl: "https://cdn.example.test/widget.jpg",
-    });
-    expect(lineLinks.has(1)).toBe(false);
-  });
-
-  it("keeps public CDN image links, drops off-store product links", () => {
-    const { lineLinks: links } = resolveEvidenceBindings(
-      {
-        ...extracted,
-        lines: [
-          {
-            ...extracted.lines[0]!,
-            sourceBlockIds: ["b1"],
-            productLinkId: "L1",
-            imageId: "I1",
-          },
-        ],
-      },
-      {
-        blocks: [
-          {
-            id: "b1",
-            text: "Synthetic widget $10.00",
-            groupId: "g1",
-            linkIds: ["L1"],
-            imageIds: ["I1"],
-          },
-        ],
-        links: [
-          {
-            id: "L1",
-            href: "https://other.store.test/p/widget",
-            text: "Synthetic widget",
-            groupId: "g1",
-          },
-        ],
-        images: [
-          {
-            id: "I1",
-            url: "https://cdn.other.test/widget.jpg",
-            groupId: "g1",
-          },
-        ],
-      },
-      "shop.example.test",
-    );
-    expect(links.get(0)).toEqual({
-      imageUrl: "https://cdn.other.test/widget.jpg",
-    });
-  });
 });
 
 describe("round 2 containment", () => {
@@ -735,7 +622,7 @@ describe("round 2 containment", () => {
   });
 
   describe("enrichment image hosts", () => {
-    it("keeps public CDN thumbnails, drops off-store product links, private hosts and denied image hosts", () => {
+    it("keeps public CDN thumbnails and clean store links while dropping tracking-query, off-store, private, and denied hosts", () => {
       const docWithHosts: BrowserEvidenceDocument = {
         blocks: [
           {
@@ -782,6 +669,13 @@ describe("round 2 containment", () => {
             groupId: "g7",
             imageIds: ["I7"],
           },
+          {
+            id: "b8",
+            text: "Synthetic tracked",
+            groupId: "g8",
+            linkIds: ["L8"],
+            imageIds: ["I8"],
+          },
         ],
         links: [
           {
@@ -793,6 +687,11 @@ describe("round 2 containment", () => {
             id: "L2",
             href: "https://shop.example.test/p/gadget",
             groupId: "g2",
+          },
+          {
+            id: "L8",
+            href: "https://shop.example.test/p/tracked?utm_source=mail",
+            groupId: "g8",
           },
         ],
         images: [
@@ -838,6 +737,11 @@ describe("round 2 containment", () => {
             groupId: "g7",
             stagedMediaKey: STAGED,
           },
+          {
+            id: "I8",
+            url: "https://cdn.other.test/tracked.jpg",
+            groupId: "g8",
+          },
         ],
       };
       const baseLine = (
@@ -867,6 +771,7 @@ describe("round 2 containment", () => {
             baseLine("Synthetic local", "b5", null, "I5"),
             baseLine("Synthetic internal", "b6", null, "I6"),
             baseLine("Synthetic sublocalhost", "b7", null, "I7"),
+            baseLine("Synthetic tracked", "b8", "L8", "I8"),
           ],
         },
         docWithHosts,
@@ -890,6 +795,10 @@ describe("round 2 containment", () => {
         { title: "Synthetic local" },
         { title: "Synthetic internal" },
         { title: "Synthetic sublocalhost" },
+        {
+          title: "Synthetic tracked",
+          imageUrl: "https://cdn.other.test/tracked.jpg",
+        },
       ]);
     });
   });
@@ -1376,7 +1285,7 @@ describe("round 2 containment", () => {
       ["its own number", "204518", "204518"],
       ["a short code", "407", "407"],
     ])("binds a bare number that is %s as SKU %s: %s", (_, sku, bound) => {
-      const { lineLinks, boundLines } = resolveEvidenceBindings(
+      const { lineLinks, boundLines, rowTexts } = resolveEvidenceBindings(
         {
           ...extracted,
           lines: [
@@ -1404,6 +1313,7 @@ describe("round 2 containment", () => {
         },
         "shop.example.test",
       );
+      expect(rowTexts.get(0)).toContain("Synthetic mug 204518 407");
       expect(boundLines[0]?.sku).toBe(bound);
       expect(lineLinks.get(0)?.sku).toBe(bound);
     });
@@ -1428,7 +1338,6 @@ describe("round 2 containment", () => {
         quantity: 1.2,
         measured: true,
       });
-      expect(titlesMatch(boundLines[0]!.title, bookedName)).toBe(true);
     });
 
     it("preserves the last grouped item block and legend inside the 24k formatEvidenceDoc budget", () => {
@@ -2194,9 +2103,7 @@ describe("round 2 containment", () => {
     });
 
     it("refuses 404 and error pages on both new clips and targeted refreshes while allowing legitimate numeric titles", async () => {
-      const pError = ports({
-        extractProduct: vi.fn(async () => null),
-      });
+      const pError = ports();
       await expect(
         run(
           input({
@@ -2246,9 +2153,7 @@ describe("round 2 containment", () => {
         "500 Piece Puzzle",
         "400 Thread Count Sheets",
       ]) {
-        const pReal = ports({
-          extractProduct: vi.fn(async () => null),
-        });
+        const pReal = ports();
         const outReal = await run(
           input({
             destination: "product",
@@ -2262,7 +2167,7 @@ describe("round 2 containment", () => {
       }
     });
 
-    it("refuses destination auto on generic homepages without product evidence while allowing priced or explicit product clips", async () => {
+    it("refuses destination auto on generic homepages without product evidence while allowing priced auto or explicit product clips", async () => {
       const pHome = ports({
         extractProduct: vi.fn(async () => ({
           title: "Synthetic Marketplace: Furniture, Art and Design",
@@ -2289,10 +2194,31 @@ describe("round 2 containment", () => {
       expect(pHome.createProduct).not.toHaveBeenCalled();
       expect(pHome.attachStaged).not.toHaveBeenCalled();
 
-      // Explicit destination: "product" still saves when the member chose it.
-      const pExplicit = ports({
-        extractProduct: vi.fn(async () => null),
+      // Priced auto clip on a homepage passes the product evidence check.
+      const pPricedAuto = ports({
+        extractProduct: vi.fn(async () => ({
+          title: "Synthetic Linen Throw",
+          brand: null,
+          variant: null,
+          price: 89,
+          currency: "USD",
+          identifiers: [],
+          confidence: "medium" as const,
+        })),
       });
+      const outPricedAuto = await run(
+        input({
+          destination: "auto",
+          pageUrl: "https://shop.example.test/",
+          title: "Synthetic Linen Throw",
+          compactText: "Synthetic Linen Throw $89.00",
+        }),
+        pPricedAuto,
+      );
+      expect(outPricedAuto.stage).toBe("created");
+
+      // Explicit destination: "product" still saves when the member chose it.
+      const pExplicit = ports();
       const outExplicit = await run(
         input({
           destination: "product",
@@ -2307,27 +2233,36 @@ describe("round 2 containment", () => {
   });
 
   describe("cheap-AI clip pipeline (Jev + Clef-flash)", () => {
-    it("rejects Jev-classified error_or_404 and login_or_challenge pages without side effects", async () => {
-      const p = ports({
-        classifyPage: vi.fn(async () => ({
-          pageKind: "error_or_404" as const,
-          confidence: 0.96,
-        })),
-      });
-      await expect(
-        run(
-          input({
-            destination: "auto",
-            pageUrl: "https://shop.example.test/products/gone",
-            title: "Oops — Item Removed",
-            compactText: "Sorry, this listing is no longer available.",
-          }),
-          p,
-        ),
-      ).rejects.toMatchObject({ code: "invalid_payload" });
-      expect(p.createProduct).not.toHaveBeenCalled();
-      expect(p.attachStaged).not.toHaveBeenCalled();
-    });
+    it.each([
+      ["error_or_404", /error or 404 page/i],
+      ["login_or_challenge", /sign-in or challenge screen/i],
+    ] as const)(
+      "rejects Jev-classified %s pages without side effects",
+      async (pageKind, expectedMessage) => {
+        const p = ports({
+          classifyPage: vi.fn(async () => ({
+            pageKind,
+            confidence: 0.96,
+          })),
+        });
+        await expect(
+          run(
+            input({
+              destination: "auto",
+              pageUrl: "https://shop.example.test/products/item",
+              title: "Synthetic Store",
+              compactText: "Continue to view this page.",
+            }),
+            p,
+          ),
+        ).rejects.toMatchObject({
+          code: "invalid_payload",
+          message: expect.stringMatching(expectedMessage),
+        });
+        expect(p.createProduct).not.toHaveBeenCalled();
+        expect(p.attachStaged).not.toHaveBeenCalled();
+      },
+    );
 
     it("requires an explicit create when several Products match", async () => {
       const p = ports({
@@ -2448,10 +2383,6 @@ describe("round 2 containment", () => {
 
     it("honors forceCreate so Save as new creates a new Product instead of updating a match", async () => {
       const p = ports({
-        findProduct: vi.fn(async () => ({
-          shortcode: "PRD-OLD1",
-          name: "Existing Synthetic Kettle",
-        })),
         createProduct: vi.fn(async () => ({
           shortcode: "PRD-NEW1",
           name: "New Synthetic Kettle",
@@ -2481,7 +2412,7 @@ describe("round 2 containment", () => {
       expect(p.createProduct).toHaveBeenCalledOnce();
     });
 
-    it("links a fuzzy Recipe match on a different URL when intent is enrich and selects one cover for Project clips", async () => {
+    it("enriches a targeted Recipe on a different URL and selects one cover only when missing", async () => {
       const first = parseShortcodeFor("image", "IMG-AAAA");
       const winner = parseShortcodeFor("image", "IMG-BBBB");
       const pRecipe = ports({

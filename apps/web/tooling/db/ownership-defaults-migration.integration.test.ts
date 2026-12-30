@@ -1,6 +1,5 @@
-import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { readdirSync } from "node:fs";
+import { resolve } from "node:path";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it } from "vite-plus/test";
 import { migrateDatabase } from "./db-migrate";
@@ -10,17 +9,18 @@ const MIGRATION = "20261228052124_puzzling_christian_walker";
 
 it("drops FinancialAccount.inventoryOwnerDefaultEnabled and defaults VendorAccount opt-out to true", async () => {
   const root = resolve(import.meta.dirname, "../../drizzle");
-  const previous = mkdtempSync(join(tmpdir(), "cubby-ownership-defaults-"));
-  try {
-    for (const folder of readdirSync(root)) {
-      if (/^\d+_/.test(folder) && folder < MIGRATION)
-        cpSync(join(root, folder), join(previous, folder), { recursive: true });
-    }
-    await withMigrationDatabase(async (client) => {
-      const db = drizzle({ client, paramsInErrors: true });
-      await migrateDatabase(db, { migrationsFolder: previous });
+  const folders = readdirSync(root)
+    .filter((folder) => /^\d+_/.test(folder))
+    .sort();
+  const targetIndex = folders.indexOf(MIGRATION);
+  const previous = targetIndex > 0 ? folders[targetIndex - 1] : undefined;
+  if (!previous)
+    throw new Error(`Missing predecessor migration before ${MIGRATION}`);
+  await withMigrationDatabase(async (client) => {
+    const db = drizzle({ client, paramsInErrors: true });
+    await migrateDatabase(db, { migrationsFolder: root, through: previous });
 
-      await client.query(`
+    await client.query(`
         INSERT INTO "Entity"(id,kind,shortcode) VALUES
           (gen_random_uuid(),'ledgerParty','LPY-SYN2'),
           (gen_random_uuid(),'vendor','VEN-SYN2'),
@@ -45,31 +45,31 @@ it("drops FinancialAccount.inventoryOwnerDefaultEnabled and defaults VendorAccou
           WHERE fa.shortcode='FAC-SYN2' AND p.shortcode='LPY-SYN2';
       `);
 
-      await migrateDatabase(db, { migrationsFolder: root });
+    await migrateDatabase(db, { migrationsFolder: root });
 
-      const dropped = await client.query<{ column_name: string }>(`
+    const dropped = await client.query<{ column_name: string }>(`
         SELECT column_name FROM information_schema.columns
         WHERE table_schema = 'public'
           AND table_name = 'FinancialAccount'
           AND column_name = 'inventoryOwnerDefaultEnabled'
       `);
-      expect(dropped.rows).toEqual([]);
+    expect(dropped.rows).toEqual([]);
 
-      const accounts = await client.query<{
-        shortcode: string;
-        inventoryOwnerDefaultEnabled: boolean;
-      }>(`
+    const accounts = await client.query<{
+      shortcode: string;
+      inventoryOwnerDefaultEnabled: boolean;
+    }>(`
         SELECT shortcode, "inventoryOwnerDefaultEnabled"
         FROM "VendorAccount"
         ORDER BY shortcode
       `);
-      expect(accounts.rows).toEqual([
-        { shortcode: "VACCT-SYN2", inventoryOwnerDefaultEnabled: true },
-        { shortcode: "VACCT-SYN3", inventoryOwnerDefaultEnabled: true },
-      ]);
+    expect(accounts.rows).toEqual([
+      { shortcode: "VACCT-SYN2", inventoryOwnerDefaultEnabled: true },
+      { shortcode: "VACCT-SYN3", inventoryOwnerDefaultEnabled: true },
+    ]);
 
-      // New inserts without specifying the flag default to true.
-      await client.query(`
+    // New inserts without specifying the flag default to true.
+    await client.query(`
         INSERT INTO "Entity"(id,kind,shortcode) VALUES
           (gen_random_uuid(),'vendor','VEN-SYN4'),
           (gen_random_uuid(),'vendorAccount','VACCT-SYN4');
@@ -82,14 +82,11 @@ it("drops FinancialAccount.inventoryOwnerDefaultEnabled and defaults VendorAccou
           CROSS JOIN "Entity" p
           WHERE va.shortcode='VACCT-SYN4' AND v.shortcode='VEN-SYN4' AND p.shortcode='LPY-SYN2';
       `);
-      const inserted = await client.query<{
-        inventoryOwnerDefaultEnabled: boolean;
-      }>(`
+    const inserted = await client.query<{
+      inventoryOwnerDefaultEnabled: boolean;
+    }>(`
         SELECT "inventoryOwnerDefaultEnabled" FROM "VendorAccount" WHERE shortcode = 'VACCT-SYN4'
       `);
-      expect(inserted.rows).toEqual([{ inventoryOwnerDefaultEnabled: true }]);
-    });
-  } finally {
-    rmSync(previous, { recursive: true, force: true });
-  }
+    expect(inserted.rows).toEqual([{ inventoryOwnerDefaultEnabled: true }]);
+  });
 });

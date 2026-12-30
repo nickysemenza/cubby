@@ -67,29 +67,43 @@ export function matchProductFacts<P extends RankableProduct>(
   const identity = profile.sameRank
     ? variantAttributeKeys(profile)
     : Object.keys(facts.attributes);
-  const words = (product: RankableProduct) =>
-    new Set(fold(product.name)?.split(" "));
-  const stated = words(facts);
-  const plausible = products.filter((product) => {
-    const own = words(product);
-    const [fewer, more] =
-      own.size < stated.size ? [own, stated] : [stated, own];
-    if (fewer.size === 0 || ![...fewer].every((word) => more.has(word)))
-      return false;
-    return ["brand", "size", ...identity].every((key) => {
-      const a = valueOf(product, key);
-      const b = valueOf(facts, key);
-      return a === null || b === null || a === b;
-    });
-  });
-  const exact = plausible.filter((product) =>
-    ["name", "brand", ...(facts.size ? ["size"] : []), ...identity].every(
-      (key) => valueOf(product, key) === valueOf(facts, key),
-    ),
-  );
+  const statedName = fold(facts.name);
+  const stated = new Set(statedName?.split(" "));
+  const plausibleKeys = ["brand", "size", ...identity];
+  const statedPlausible = plausibleKeys.map((key) => valueOf(facts, key));
+  const checkSizeExact = Boolean(facts.size);
   const complete = ["brand", ...identity].every(
     (key) => valueOf(facts, key) !== null,
   );
+
+  const plausible: P[] = [];
+  const exact: P[] = [];
+  for (const product of products) {
+    const candidateName = fold(product.name);
+    const own = new Set(candidateName?.split(" "));
+    const [fewer, more] =
+      own.size < stated.size ? [own, stated] : [stated, own];
+    if (fewer.size === 0 || ![...fewer].every((word) => more.has(word)))
+      continue;
+
+    let isPlausible = true;
+    let isExact = candidateName === statedName;
+    for (let i = 0; i < plausibleKeys.length; i++) {
+      const key = plausibleKeys[i]!;
+      const a = valueOf(product, key);
+      const b = statedPlausible[i] ?? null;
+      if (a !== null && b !== null && a !== b) {
+        isPlausible = false;
+        break;
+      }
+      if (isExact && (key !== "size" || checkSizeExact) && a !== b) {
+        isExact = false;
+      }
+    }
+    if (!isPlausible) continue;
+    plausible.push(product);
+    if (isExact) exact.push(product);
+  }
   const [only] = exact;
   if (only && exact.length === 1 && (plausible.length === 1 || complete))
     return { kind: "one", product: only };

@@ -72,19 +72,30 @@ async function renderScaledJpeg(
   return null;
 }
 
+/** Validate an image at the RPC boundary without copying its bytes. */
+export function triageImagePayload(bytes: Uint8Array, mime: string) {
+  const normalized = canonicalMime(mime);
+  return bytes.byteLength > 0 &&
+    bytes.byteLength <= TRIAGE_MAX_BYTES &&
+    SUPPORTED_VISION_MIMES.has(normalized)
+    ? { bytes, mime: normalized }
+    : null;
+}
+
 /**
  * Prepare raw archive image bytes for vision triage without mutating the caller's
- * buffer. Returns a <= 3.5 MiB JPEG/PNG/WebP suitable for `cookbookDecide`.
+ * buffer. Returns a <= 3.5 MiB JPEG/PNG/WebP, or null for metadata-only triage.
  */
 export async function prepareImageForTriage(
   bytes: Uint8Array,
   mime: string,
-): Promise<{ bytes: Uint8Array; mime: string }> {
+): Promise<{ bytes: Uint8Array; mime: string } | null> {
   const normalized = canonicalMime(mime);
-  if (bytes.byteLength === 0) return { bytes, mime: normalized };
+  if (bytes.byteLength === 0) return null;
+  const fallback = triageImagePayload(bytes, normalized);
   // Non-browser environments (SSR / jsdom unit tests) have no bitmap decoder.
   if (typeof createImageBitmap !== "function") {
-    return { bytes, mime: normalized };
+    return fallback;
   }
 
   const copy = new ArrayBuffer(bytes.byteLength);
@@ -97,7 +108,7 @@ export async function prepareImageForTriage(
   try {
     bitmap = await createImageBitmap(blob);
   } catch {
-    return { bytes, mime: normalized };
+    return fallback;
   }
 
   try {
@@ -107,10 +118,9 @@ export async function prepareImageForTriage(
       bitmap.width <= TRIAGE_MAX_EDGE_PX &&
       bitmap.height <= TRIAGE_MAX_EDGE_PX;
     if (alreadyCompact) {
-      return { bytes, mime: normalized };
+      return fallback;
     }
 
-    let lastEncoded: Uint8Array | null = null;
     for (const rung of ENCODE_LADDER) {
       const encoded = await renderScaledJpeg(
         bitmap,
@@ -118,16 +128,14 @@ export async function prepareImageForTriage(
         rung.quality,
       );
       if (!encoded) break;
-      lastEncoded = encoded;
-      if (encoded.byteLength <= TRIAGE_MAX_BYTES) {
+      if (encoded.byteLength > 0 && encoded.byteLength <= TRIAGE_MAX_BYTES) {
         return { bytes: encoded, mime: "image/jpeg" };
       }
     }
 
-    if (lastEncoded && lastEncoded.byteLength < bytes.byteLength) {
-      return { bytes: lastEncoded, mime: "image/jpeg" };
-    }
-    return { bytes, mime: normalized };
+    return fallback;
+  } catch {
+    return fallback;
   } finally {
     bitmap.close();
   }

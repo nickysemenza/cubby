@@ -72,50 +72,20 @@ describe("shipmentInvoiceDate & paymentProofAnchor", () => {
       "2026-09-13T12:00:00.000Z",
     );
 
-    const estimated = baseShipped({
-      shipments: [
-        {
-          ...shipped.shipments![0]!,
-          observations: [
-            {
-              ...shipped.shipments![0]!.observations[0]!,
-              timeBasis: "estimate",
-            },
-          ],
-        },
-      ],
-    });
-    expect(shipmentInvoiceDate(estimated)).toBeNull();
-
-    const notificationReceived = baseShipped({
-      shipments: [
-        {
-          ...shipped.shipments![0]!,
-          observations: [
-            {
-              ...shipped.shipments![0]!.observations[0]!,
-              timeBasis: "notification_received",
-            },
-          ],
-        },
-      ],
-    });
-    expect(shipmentInvoiceDate(notificationReceived)).toBeNull();
-
-    const absentTimeBasis = baseShipped({
-      shipments: [
-        {
-          ...shipped.shipments![0]!,
-          observations: [
-            {
-              ...shipped.shipments![0]!.observations[0]!,
-              timeBasis: undefined,
-            },
-          ],
-        },
-      ],
-    });
-    expect(shipmentInvoiceDate(absentTimeBasis)).toBeNull();
+    const shipment = shipped.shipments![0]!;
+    const observation = shipment.observations[0]!;
+    for (const timeBasis of [
+      "estimate",
+      "notification_received",
+      undefined,
+    ] as const) {
+      const candidate = baseShipped({
+        shipments: [
+          { ...shipment, observations: [{ ...observation, timeBasis }] },
+        ],
+      });
+      expect(shipmentInvoiceDate(candidate)).toBeNull();
+    }
 
     // Offset-bearing instants normalize to UTC calendar day consistently with SQL.
     const offsetInstants = baseShipped({
@@ -174,13 +144,7 @@ describe("shipmentInvoiceDate & paymentProofAnchor", () => {
       date: new Date("2026-09-13T12:00:00.000Z"),
       proved: true,
     });
-    expect(
-      paymentProofAnchor(
-        {},
-        { shipments: [], sourceEvent: "confirmation" },
-        "2026-09-01",
-      ),
-    ).toEqual({
+    expect(paymentProofAnchor({}, { shipments: [] }, "2026-09-01")).toEqual({
       date: new Date("2026-09-01T12:00:00.000Z"),
       proved: false,
     });

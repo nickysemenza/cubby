@@ -24,20 +24,28 @@ import {
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
+import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 /** Candidate heads per synchronous AI-triaged history apply page. */
 const APPLY_HISTORY_AI_PAGE_SIZE = 25;
+
+async function requireStatementHistoryMember(
+  context: Pick<AuthenticatedOperationContext, "actorContext" | "currentParty">,
+  message: string,
+): Promise<void> {
+  if (context.actorContext.runId || !(await context.currentParty()))
+    throw createAppError("HOUSEHOLD_MEMBER_REQUIRED", message);
+}
 
 export const sourceTransactionRecordHandlers = implementOperationDomain(
   sourceTransactionRecordContract,
   {
     apply: async (context, input) => {
       if ("history" in input) {
-        if (context.actorContext.runId || !(await context.currentParty()))
-          throw createAppError(
-            "HOUSEHOLD_MEMBER_REQUIRED",
-            "Accepting bank history requires a Member session.",
-          );
+        await requireStatementHistoryMember(
+          context,
+          "Accepting bank history requires a Member session.",
+        );
         if (input.history.preview)
           return acceptStatementHistory(
             context.db,
@@ -129,11 +137,10 @@ export const sourceTransactionRecordHandlers = implementOperationDomain(
           : null,
       }),
     drainHistory: async (context, input) => {
-      if (context.actorContext.runId || !(await context.currentParty()))
-        throw createAppError(
-          "HOUSEHOLD_MEMBER_REQUIRED",
-          "Draining bank history requires a Member session.",
-        );
+      await requireStatementHistoryMember(
+        context,
+        "Draining bank history requires a Member session.",
+      );
       return startStatementHistoryDrain(
         context.db,
         context.actorContext,

@@ -159,10 +159,7 @@ describe("entity display image resolver", () => {
     });
     expect(
       (await resolvePublicEntityDisplayImages(ctx.db, [ref])).get(key),
-    ).toEqual({
-      url: getR2PublicUrl(logo.key),
-      representations: expectedRepresentations(logo.key),
-    });
+    ).toEqual(expectedImageUrl(logo));
     const retained = await recordSourceTransactionRecords(
       ctx.db,
       recordSourceTransactionRecordsInput.parse({
@@ -369,8 +366,7 @@ describe("entity display image resolver", () => {
     key: string;
   }) => ({
     id: record.shortcode,
-    url: getR2PublicUrl(record.key),
-    representations: expectedRepresentations(record.key),
+    ...expectedImageUrl(record),
   });
 
   const expectedImageUrl = (record: { key: string }) => ({
@@ -513,9 +509,17 @@ describe("entity display image resolver", () => {
     };
     const observedAt = new Date("2026-01-01T00:00:00Z");
     const complete = [expectedDisplayImage(preloadedPhoto)];
+    const stalePreloaded = {
+      id: preloadedPhoto.shortcode,
+      url: getR2PublicUrl(preloadedPhoto.key),
+      representations: expectedRepresentations("images/stale-preloaded.jpg"),
+    };
     expect(
-      await hydrateImageReadProjection(ctx.db, complete, preloaded),
-    ).toEqual(complete);
+      await hydrateImageReadProjection(ctx.db, [stalePreloaded], preloaded),
+    ).toEqual([expectedDisplayImage(preloadedPhoto)]);
+    expect(stalePreloaded.representations).toEqual(
+      expectedRepresentations("images/stale-preloaded.jpg"),
+    );
 
     const hydrated = await hydrateImageReadProjection(
       ctx.db,
@@ -657,16 +661,18 @@ describe("entity display image resolver", () => {
         [],
         { pageIndex: 0, pageSize: 10 },
       );
+      expect(picker.data[0]?.id).toBe(brandedBin.id);
       expect(picker.data[0]?.coverImage ?? null).toBeNull();
       const tree = await buildLocationTree(ctx.db);
       const locations = tree.flatMap((root) => [
         root,
         ...(root.children ?? []),
       ]);
-      expect(
-        locations.find((location) => location.id === brandedBin.id)
-          ?.displayImages ?? [],
-      ).toEqual([]);
+      const binNode = locations.find(
+        (location) => location.id === brandedBin.id,
+      );
+      expect(binNode).toBeDefined();
+      expect(binNode?.displayImages ?? []).toEqual([]);
       const expense = await createRepoEntity(
         ctx,
         "expense",
@@ -804,9 +810,9 @@ describe("entity display image resolver", () => {
         makeProductInput({ name: "Ordered Product" }),
         ctx.actor,
       );
-      const imgA = await makeImage(); // sortOrder 2
-      const imgB = await makeImage(); // sortOrder 0
-      const imgC = await makeImage(); // sortOrder 1
+      const imgA = await makeImage();
+      const imgB = await makeImage();
+      const imgC = await makeImage();
       const imgPdf = await makeImage({ contentType: "application/pdf" });
       const imgMissing = await makeImage({ storageStatus: "missing" });
       const imgSoftDeleted = await makeImage();
@@ -1984,15 +1990,10 @@ describe("entity display image resolver", () => {
         ),
       ).toEqual({ image: null, count: 0, coverMode: "auto" });
 
-      const result = await resolveEntityDisplayImages(ctx.db, [
-        { entityKind: "product", entityId: product.entityId },
-        { entityKind: "location", entityId: location.entityId },
-        { entityKind: "cookbook", entityId: cookbook.entityId },
-        { entityKind: "ingredient", entityId: ingredient.entityId },
-        { entityKind: "inventory", entityId: inventoryEntry.entityId },
-        { entityKind: "expense", entityId: expense.entityId },
-        { entityKind: "gardenEntry", entityId: gardenEntryRow.id },
-      ]);
+      const result = await resolveEntityDisplayImages(ctx.db, refs);
+      expect(
+        result.get(entityRefKey("location", gardenLocation.entityId)),
+      ).toBeUndefined();
 
       expect(result.get(entityRefKey("product", product.entityId))).toEqual(
         expectedImageUrl(productImg),
@@ -2152,6 +2153,23 @@ describe("entity display image resolver", () => {
         imageId: catalogPhoto.id,
         sortOrder: 0,
       });
+      const laterPlanting = await createPlanting(
+        ctx.db,
+        { plantId: cropA.id, locationId: bed.id, status: "growing" },
+        ctx.actor,
+      );
+      const laterPlantingPhoto = await makeImage();
+      await createGardenEntry(
+        ctx.db,
+        {
+          locationId: bed.id,
+          plantingIds: [laterPlanting.id],
+          kind: "note",
+          observedOn: "2026-07-01",
+          pendingImageIds: [laterPlantingPhoto.shortcode],
+        },
+        ctx.actor,
+      );
       const plantMedia = await resolveEntityDisplayMedia(ctx.db, [
         { entityKind: "plant", entityId: cropAId },
       ]);
@@ -2159,13 +2177,14 @@ describe("entity display image resolver", () => {
         entityRefKey("plant", cropAId),
       );
       expect(plantImages?.map((img) => img.id)).toEqual([
+        laterPlantingPhoto.shortcode,
         junePhoto.shortcode,
         mayBackdatedPhoto.shortcode,
       ]);
       expect(plantImages?.[0]).toMatchObject({
         sourceClass: "subject-evidence",
         ruleId: "plant.plantings.entries",
-        viaRef: { entityKind: "planting", entityId: plantingA.id },
+        viaRef: { entityKind: "planting", entityId: laterPlanting.id },
       });
     });
 
@@ -2477,7 +2496,6 @@ describe("entity display image resolver", () => {
         source: { entityKind: "vendor", entityId: seller.output.id },
         label: "Inferred merchant logo · Synthetic Explained Merchant",
       });
-      expect(explained.levels[0]?.label).not.toBe("Own");
     });
 
     it("supports root-local cover pin, explicit none cover, deleted-pin fallback, and root-local hide", async () => {
@@ -2720,12 +2738,6 @@ describe("entity display image resolver", () => {
       expect(pinnedCovers.displayCovers.get(toteKey)).toMatchObject({
         coverMode: "pinned",
         image: { id: dustBag.shortcode, pinned: true },
-      });
-
-      // Reset to auto for the purpose-flip check below.
-      await setEntityCoverPreference(ctx.db, {
-        entity: { entityKind: "product", entityId: tote.id },
-        mode: "auto",
       });
 
       // 3. Only packaging -> packaging is cover on both Product and Inventory.

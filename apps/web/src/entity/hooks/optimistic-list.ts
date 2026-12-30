@@ -31,73 +31,68 @@ type CachedSnapshotResult<TSnapshot, TItem extends ListIdentity> =
   | CachedEnvelope
   | TItem[]
   | TSnapshot;
-type ListTransform<TItem extends ListIdentity> = (item: TItem) => TItem | null;
 
-function isListItem<TItem extends ListIdentity, TValue>(
-  value: TValue,
-): value is TValue & TItem {
+function isListItem<TValue>(value: TValue): value is TValue & ListIdentity {
   return listIdentitySchema.safeParse(value).success;
 }
 
-function transformList<TItem extends ListIdentity, TValue>(
+function removeFromList<TValue>(
   values: TValue[],
-  transform: ListTransform<TItem>,
-): TValue[] | Array<TValue | TItem> {
+  deletedIds: ReadonlySet<string>,
+  removedAcrossPages?: Set<string>,
+): TValue[] {
   let changed = false;
-  const next: Array<TValue | TItem> = [];
+  const next: TValue[] = [];
   for (const value of values) {
-    if (!isListItem<TItem, TValue>(value)) {
-      next.push(value);
-      continue;
-    }
-    const replacement = transform(value);
-    if (replacement === null) {
+    if (isListItem(value) && deletedIds.has(value.id)) {
+      removedAcrossPages?.add(value.id);
       changed = true;
       continue;
     }
-    if (replacement !== value) changed = true;
-    next.push(replacement);
+    next.push(value);
   }
   return changed ? next : values;
 }
 
 /** Walk the list envelopes stored by finite and infinite entity queries. */
-function walkCachedListEnvelope<
-  TItem extends ListIdentity,
-  TSnapshot = unknown,
->(
+function walkCachedListEnvelope<TSnapshot = unknown>(
   old: TSnapshot,
-  transform: ListTransform<TItem>,
-): CachedSnapshotResult<TSnapshot, TItem> {
+  deletedIds: ReadonlySet<string>,
+  removedAcrossPages?: Set<string>,
+): CachedSnapshotResult<TSnapshot, ListIdentity> {
   const parsed = cachedEnvelopeSchema.safeParse(old);
   if (!parsed.success) {
     if (!Array.isArray(old)) return old;
-    return transformList(old, transform);
+    return removeFromList(old, deletedIds, removedAcrossPages);
   }
 
   const envelope = parsed.data;
   if (Array.isArray(envelope.pages)) {
+    const removed = removedAcrossPages ?? new Set<string>();
     const pages = envelope.pages.map((page) =>
-      walkCachedListEnvelope<TItem, typeof page>(page, transform),
+      walkCachedListEnvelope(page, deletedIds, removed),
     );
     if (pages.every((page, index) => page === envelope.pages?.[index])) {
       return old;
     }
     return {
       ...envelope,
-      pages,
+      pages:
+        removedAcrossPages || removed.size === 0
+          ? pages
+          : pages.map((page) => decrementRosterTotal(page, removed.size)),
     };
   }
 
-  const source = Array.isArray(envelope.items)
-    ? "items"
+  const selected = Array.isArray(envelope.items)
+    ? { source: "items" as const, current: envelope.items }
     : Array.isArray(envelope.data)
-      ? "data"
+      ? { source: "data" as const, current: envelope.data }
       : null;
-  if (source === null) return old;
+  if (selected === null) return old;
 
-  const current = envelope[source] ?? [];
-  const next = transformList(current, transform);
+  const { source, current } = selected;
+  const next = removeFromList(current, deletedIds, removedAcrossPages);
   if (next === current) return old;
 
   const removed = Math.max(0, current.length - next.length);
@@ -108,35 +103,31 @@ function walkCachedListEnvelope<
   const count = z.number().safeParse(envelope.count);
   if (removed > 0 && count.success)
     result.count = Math.max(0, count.data - removed);
-  const meta = listMetadataSchema.safeParse(envelope.meta);
-  if (removed > 0 && meta.success && meta.data.totalCount !== undefined)
-    result.meta = {
-      ...meta.data,
-      totalCount: Math.max(0, meta.data.totalCount - removed),
-    };
-  return result;
+  return removed > 0 && !removedAcrossPages
+    ? decrementRosterTotal(result, removed)
+    : result;
 }
 
-/**
- * Patch one row across whatever shape a cache entry actually holds.
- *
- * A tag predicate can match plain pages, infinite pages and detail queries.
- * Rather than guessing at unrelated cache entries,
- * the shared envelope walker recurses into pages, patches `items` or `data`
- * when either is really an array, and hands anything else back untouched
- * rather than guessing.
- */
-export function patchCachedListItem<
-  TItem extends ListIdentity,
-  TSnapshot = unknown,
->(
-  old: TSnapshot,
-  id: string,
-  patch: (item: TItem) => TItem,
-): CachedSnapshotResult<TSnapshot, TItem> {
-  return walkCachedListEnvelope<TItem, TSnapshot>(old, (item) =>
-    item.id === id ? patch(item) : item,
-  );
+function decrementRosterTotal<T>(page: T, removed: number): T | CachedEnvelope {
+  const parsed = cachedEnvelopeSchema.safeParse(page);
+  if (!parsed.success) return page;
+  const envelope = parsed.data;
+  if (envelope.pages)
+    return {
+      ...envelope,
+      pages: envelope.pages.map((nested) =>
+        decrementRosterTotal(nested, removed),
+      ),
+    };
+  const meta = listMetadataSchema.safeParse(envelope.meta);
+  if (!meta.success || meta.data.totalCount === undefined) return page;
+  return {
+    ...envelope,
+    meta: {
+      ...meta.data,
+      totalCount: Math.max(0, meta.data.totalCount - removed),
+    },
+  };
 }
 
 /** Remove rows from any supported list envelope and keep totals in sync. */
@@ -144,7 +135,5 @@ export function removeCachedListItems<TSnapshot = unknown>(
   old: TSnapshot,
   deletedIds: ReadonlySet<string>,
 ): CachedSnapshotResult<TSnapshot, ListIdentity> {
-  return walkCachedListEnvelope<ListIdentity, TSnapshot>(old, (item) =>
-    deletedIds.has(item.id) ? null : item,
-  );
+  return walkCachedListEnvelope(old, deletedIds);
 }

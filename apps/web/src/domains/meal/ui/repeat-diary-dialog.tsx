@@ -21,22 +21,23 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { lastWeekRange, useRepeatMeals } from "./copy-meals";
 import { sortMealsChronologically } from "./diary-model";
-import { SpokenMeasure } from "./meal-contributions";
+import { isEatenFood, SpokenMeasure } from "./meal-contributions";
 import { hasMissingAlternatives, mealEstimateText } from "./meal-measurement";
 import { mealTypeIcon } from "./meal-options";
+
+type RepeatDiaryContentProps = {
+  targetDate: string;
+  /** First day of the week shown around `targetDate`. */
+  weekStart: string;
+  onOpenChange: (open: boolean) => void;
+};
 
 export function RepeatDiaryDialog({
   open,
   targetDate,
   weekStart,
   onOpenChange,
-}: {
-  open: boolean;
-  targetDate: string;
-  /** First day of the week shown around `targetDate`. */
-  weekStart: string;
-  onOpenChange: (open: boolean) => void;
-}) {
+}: RepeatDiaryContentProps & { open: boolean }) {
   if (!open) return null;
   return (
     <RepeatDiaryContent
@@ -52,12 +53,7 @@ function RepeatDiaryContent({
   targetDate,
   weekStart,
   onOpenChange,
-}: {
-  targetDate: string;
-  /** First day of the week shown around `targetDate`. */
-  weekStart: string;
-  onOpenChange: (open: boolean) => void;
-}) {
+}: RepeatDiaryContentProps) {
   const [sourceDate, setSourceDate] = useState(() =>
     shiftPlainDate(targetDate, -1),
   );
@@ -166,11 +162,7 @@ function RepeatDiaryContent({
                   const foods = person.foods.filter(
                     (food) => food.meal.id === m.id,
                   );
-                  const eaten = foods.filter(
-                    (food) =>
-                      food.intakeState === "logged" ||
-                      food.intakeState === "assumed_eaten",
-                  );
+                  const eaten = foods.filter(isEatenFood);
                   return {
                     eater: person.eater,
                     kcal: mealEstimateText(

@@ -8,11 +8,6 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  project as searchTableproject,
-  product as searchTableproduct,
-  task as searchTabletask,
-} from "~/server/db/schema";
 import { product, project, task } from "~/server/db/schema";
 import { buildTaskEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
@@ -72,7 +67,7 @@ export const taskSearch = {
   },
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.task}, t."id"::text, t."shortcode", t."name", p."name", ${effectiveFieldSql("task", "trade", "t")}, ARRAY[]::text[], ARRAY[${effectiveFieldSql("task", "trade", "t")}, sp."name"]::text[]
-      FROM "Task" t LEFT JOIN "Project" p ON p."id" = ${effectiveFieldSql("task", "projectId", "t")} AND ${notDeleted(alias(searchTableproject, "p"))} LEFT JOIN "Product" sp ON sp."id" = ${effectiveFieldSql("task", "subjectProductId", "t")} AND ${notDeleted(alias(searchTableproduct, "sp"))}
-      WHERE ${notDeleted(alias(searchTabletask, "t"))} AND ${entitySchema.enum.task} IN (${types}) AND ${requested?.match({ entity: "task", id: sql`t."id"` }) ?? sql`TRUE`} AND ${bounded(sql`t."createdAt"`)}`,
+      FROM "Task" t LEFT JOIN "Project" p ON p."id" = ${effectiveFieldSql("task", "projectId", "t")} AND ${notDeleted(alias(project, "p"))} LEFT JOIN "Product" sp ON sp."id" = ${effectiveFieldSql("task", "subjectProductId", "t")} AND ${notDeleted(alias(product, "sp"))}
+      WHERE ${notDeleted(alias(task, "t"))} AND ${entitySchema.enum.task} IN (${types}) AND ${requested?.match({ entity: "task", id: sql`t."id"` }) ?? sql`TRUE`} AND ${bounded(sql`t."createdAt"`)}`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

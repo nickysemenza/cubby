@@ -145,7 +145,11 @@ private final class FakeReports: ReportServing {
     }
     func controlRun(_ input: JSONValue) async throws -> String? {
         calls.withLock { $0.controls.append(input) }
-        if controlFails.withLock({ $0 }) { throw URLError(.badServerResponse) }
+        if controlFails.withLock({ $0 }) {
+            throw CubbyAPIError(
+                status: 409, operationID: "run.command",
+                detail: .init(code: "CONFLICT", message: "Distinctive control failure"))
+        }
         return nil
     }
     func reprocessCookbook(_ input: CookbookReprocessChunkInput) async throws -> CookbookChunkResult {
@@ -584,7 +588,7 @@ struct ReportSlotModelTests {
         service.controlFails.withLock { $0 = true }
         let model = model(service)
         #expect(await model.run(retry, confirmed: false) == nil)
-        #expect(model.actionError != nil)
+        #expect(model.actionError == "CONFLICT: Distinctive control failure")
         #expect(model.busyActionID == nil)
     }
 

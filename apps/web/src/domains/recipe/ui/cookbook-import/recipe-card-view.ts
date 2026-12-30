@@ -60,6 +60,10 @@ const cardTimes = (
   };
 };
 
+export type CookbookRecipeCardView = Omit<ImportRecipe, "meta"> & {
+  meta: Omit<ImportRecipe["meta"], "recipe_yield"> & { recipe_yield?: string };
+};
+
 /**
  * A cookbook tree item, in the shape `RecipeImportCard` renders.
  *
@@ -75,7 +79,9 @@ const cardTimes = (
  * what makes "imported · no changes" legible in a book that prints the same
  * title twice.
  */
-export const toRecipeCardView = (item: CookbookRecipe): ImportRecipe => ({
+export const toRecipeCardView = (
+  item: CookbookRecipe,
+): CookbookRecipeCardView => ({
   meta: {
     title: item.name,
     description: item.meta.description.join("\n\n"),

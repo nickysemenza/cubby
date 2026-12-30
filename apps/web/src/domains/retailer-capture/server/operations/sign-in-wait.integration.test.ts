@@ -303,7 +303,11 @@ describe("a member's Run that ends at a sign-in", () => {
         const { own, queue, share, taken, left } = await group();
         const shared = whose === "a shared";
         const first = shared ? await share("9", 0) : await queue(0);
-        expect(shared ? await share("0", 0) : first).toMatchObject(first);
+        expect(first).toMatchObject({ status: "queued" });
+        const second = shared ? await share("0", 0) : null;
+        expect(second ? second.commandId : first.status).toBe(
+          shared ? first.commandId : "queued",
+        );
         expect(await queue(1)).toMatchObject({ status: "queued" });
         const ended = await readBrowserCommand(ctx.db, own.id, {
           commandId: await taken(0),
@@ -444,6 +448,18 @@ describe("a member's Run that ends at a sign-in", () => {
       ],
     ])("asks once, a minute after a %s stop", async (reason, title, act) => {
       const { order, grant } = await ended(reason);
+      const [stoppedCmd] = await q()
+        .select({ completedAt: browserAgentCommand.completedAt })
+        .from(browserAgentCommand);
+      const [delivery] = await q()
+        .select({ availableAt: deviceAlertDelivery.availableAt })
+        .from(deviceAlertDelivery);
+      expect(stoppedCmd?.completedAt).toBeInstanceOf(Date);
+      expect(delivery?.availableAt).toBeInstanceOf(Date);
+      const delayMs =
+        delivery!.availableAt.getTime() - stoppedCmd!.completedAt!.getTime();
+      expect(delayMs).toBeGreaterThanOrEqual(59_000);
+      expect(delayMs).toBeLessThanOrEqual(65_000);
       await q()
         .update(browserCompanionGrant)
         .set({ deviceLabel: "Synthetic phone Safari" })

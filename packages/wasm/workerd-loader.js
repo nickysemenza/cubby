@@ -14,24 +14,36 @@ export function createWorkerdWasm(
   { reclaimMemoryBytes } = {},
 ) {
   let instance;
+  let startupFailure;
   // The isolate's high-water linear memory, kept across reclamation so
   // telemetry still observes a spike whose instance is already gone.
   let peakBytes = 0;
   let depth = 0;
   const liveBytes = () => instance?.exports?.memory?.buffer?.byteLength ?? 0;
   const exportsOnDemand = () => {
+    if (startupFailure) throw startupFailure.error;
     if (instance) return instance.exports;
-    instance = new WebAssembly.Instance(module, {
-      [importNamespace]: bindings,
-    });
-    // Start imports may access memory/externrefs. Install the real exports
-    // before starting so they cannot recursively instantiate the module.
-    bindings.__wbg_set_wasm(instance.exports);
-    if (typeof instance.exports.__wbindgen_start !== "function") {
-      throw new Error(`${importNamespace} WASM is missing its start export`);
+    try {
+      const next = new WebAssembly.Instance(module, {
+        [importNamespace]: bindings,
+      });
+      // Start imports may access memory/externrefs. Install the real exports
+      // before starting so they cannot recursively instantiate the module.
+      bindings.__wbg_set_wasm(next.exports);
+      if (typeof next.exports.__wbindgen_start !== "function") {
+        throw new Error(`${importNamespace} WASM is missing its start export`);
+      }
+      next.exports.__wbindgen_start();
+      instance = next;
+      return next.exports;
+    } catch (error) {
+      // A failed start can have modified wasm-bindgen's cached views. Keep
+      // the startup error for this loader so no call can use those views
+      // with a different instance.
+      startupFailure = { error };
+      bindings.__wbg_set_wasm(onDemand);
+      throw error;
     }
-    instance.exports.__wbindgen_start();
-    return instance.exports;
   };
 
   // wasm-bindgen's functions access exports only when called. Importing the

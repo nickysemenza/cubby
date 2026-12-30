@@ -1,14 +1,10 @@
-import { z } from "zod";
-
 import { SERVER_FAILURE_RETRYABLE } from "~/domains/image-processing/server/repo/image-processing";
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 /** Provider/storage errors can contain signed request URLs; never persist them. */
 export function safeImageProcessingError(error: unknown): string {
-  const parsed = z.instanceof(Error).safeParse(error);
-  const message = parsed.success
-    ? parsed.data.message
-    : "Image processing failed";
+  const message =
+    error instanceof Error ? error.message : "Image processing failed";
   return (
     message
       .replace(/https?:\/\/[^\s<>"']+/gi, "[URL omitted]")

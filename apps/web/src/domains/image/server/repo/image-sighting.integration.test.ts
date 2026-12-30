@@ -25,10 +25,8 @@ import {
 import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login-write";
 import { getDb } from "~/server/db/helpers/core";
 import { auditLog, imageSighting } from "~/server/db/schema";
-import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
-import { resolveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { deleteThroughKernel } from "~/server/testing/entity-kernel";
 import { createImageFixture } from "~/server/testing/repo.fixtures";
 
@@ -317,12 +315,8 @@ describe("image-sighting", () => {
     });
   });
 
-  it("no longer resolves an IMS- code: the prefix is unknown and no identity row exists", async () => {
+  it("no longer parses an IMS- code: the prefix is unknown", () => {
     expect(parseShortcode("IMS-4K7M")).toBeNull();
-    expect(await resolveShortcode(ctx.db, "IMS-4K7M")).toBeNull();
-    expect(await resolveEntityIdentity(ctx.db, "IMS-4K7M")).toEqual({
-      state: "missing",
-    });
   });
 
   it("one party reporting from two devices with the same synced assetKey upserts to a single row, and derives that party as the capturer", async () => {

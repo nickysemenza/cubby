@@ -332,7 +332,6 @@ export function projectBrowserLiveState(
 
 // ---- Tool helpers --------------------------------------------------------
 
-const COMMAND_PARK_MS = BROWSER_COMMAND_TTL_MS;
 /** Then the Run ends. Cubby starts again once the member has signed in. */
 const MEMBER_WAIT_PARK_MS = 60_000;
 
@@ -469,12 +468,7 @@ async function recordFailedBrowserCommand(args: {
         ref = existing.pageRef;
       } else {
         const nextRef = `p${doc.pageOrder.length + 1}`;
-        let origin = "";
-        try {
-          origin = new URL(verifiedUrl).origin;
-        } catch {
-          // SILENT: verifiedUrl is server-validated HTTPS; fallback keeps doc valid.
-        }
+        const origin = URL.parse(verifiedUrl)?.origin ?? "";
         doc.pages[nextRef] = {
           pageRef: nextRef,
           url: verifiedUrl,
@@ -691,7 +685,7 @@ async function executeParkedBrowserCommand(args: {
     kind: "sleep",
     signals: [BrowserCommandSignal.key(enqueued.commandId)],
     until: Math.min(
-      api.now() + COMMAND_PARK_MS,
+      api.now() + BROWSER_COMMAND_TTL_MS,
       Date.parse(enqueued.expiresAt),
     ),
     checkpoint: { commandId: enqueued.commandId },

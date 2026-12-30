@@ -164,7 +164,7 @@ describe("A · Impact Ledger operator UI", () => {
     }
   });
 
-  it("ranks impact items deterministically, labels auth_required and run_failed honestly, and surfaces coarse member-privacy notice", async () => {
+  it("ranks impact items deterministically, labels auth_required honestly, and surfaces coarse member-privacy notice", async () => {
     const focusChanges: Array<string | null> = [];
     const diagnostics = makeDiagnostics({
       otherMemberStuckWork: true,
@@ -300,9 +300,13 @@ describe("A · Impact Ledger operator UI", () => {
       "href",
       "/system/sources?source=ai&focus=pass%3Aprovider%3Aopenai%3Aprovider_blocked",
     );
-    expect(
-      screen.getAllByText(/Next eligible retry/i).length,
-    ).toBeGreaterThanOrEqual(1);
+    const inspector = document.querySelector<HTMLElement>(
+      "[data-impact-inspector-focus]",
+    );
+    expect(inspector).not.toBeNull();
+    const retryTerm = within(inspector!).getByText("Next eligible retry");
+    expect(retryTerm).toBeVisible();
+    expect(retryTerm.nextElementSibling).toHaveTextContent("+10 min");
     expect(
       screen.queryByRole("button", {
         name: /Clear block|Clear expired block/i,

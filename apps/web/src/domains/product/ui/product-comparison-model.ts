@@ -19,6 +19,7 @@ const FACT_ORDER = [
 ];
 
 const MEASURE_UNIT_ALIASES: Record<string, string> = {
+  floz: "fl oz",
   inches: "in",
   inch: "in",
   feet: "ft",
@@ -149,11 +150,9 @@ export function comparisonFacts(
     if (values.has(label)) continue;
     const normalized = comparableFactValue(label, value);
     if (
-      [...values].some(
-        ([otherLabel, otherValue]) =>
-          (label === otherLabel ||
-            !["Color", "Flavor", "Per pack"].includes(label)) &&
-          comparableFactValue(label, otherValue) === normalized,
+      !["Color", "Flavor", "Per pack"].includes(label) &&
+      [...values.values()].some(
+        (otherValue) => comparableFactValue(label, otherValue) === normalized,
       )
     )
       continue;

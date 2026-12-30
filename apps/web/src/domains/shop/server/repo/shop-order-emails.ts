@@ -311,7 +311,10 @@ export function shopOrderContentMatchWindows(
   return windows;
 }
 
-const emailPillLabel = (subject: string | null, shortcode: string): string => {
+export const emailPillLabel = (
+  subject: string | null,
+  shortcode: string,
+): string => {
   const trimmed = subject?.trim();
   return trimmed ? trimmed : shortcode;
 };

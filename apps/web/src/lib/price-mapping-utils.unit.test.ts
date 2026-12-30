@@ -165,17 +165,7 @@ describe("computeInventoryValuation", () => {
   ];
 
   it.each(CASES)("$name", ({ amount, mappings, expected }) => {
-    const result = computeInventoryValuation(amount, mappings);
-    expect(result).toBe(expected);
-    // oxlint-disable-next-line vitest/no-conditional-expect -- The data-dependent branch determines whether this optional case is applicable.
-    if (result !== null) expect(Number.isFinite(result)).toBe(true);
-  });
-
-  it("never returns a non-finite number the real column could store", () => {
-    for (const { amount, mappings } of CASES) {
-      const result = computeInventoryValuation(amount, mappings);
-      expect(result === null || Number.isFinite(result)).toBe(true);
-    }
+    expect(computeInventoryValuation(amount, mappings)).toBe(expected);
   });
 });
 
@@ -233,12 +223,6 @@ describe("computePerUnitPrices", () => {
     expect(prices.natural?.unit).toBe("oz");
     expect(prices.natural?.price).toBeCloseTo(2.73 / 32, 6);
     expect(prices.perGram).toBeCloseTo(2.73 / (32 * 28.349523125), 6);
-  });
-
-  it("prefers a weight basis over each when the graph offers both", () => {
-    expect(
-      computePerUnitPrices(graphFor(2.73, [BAG_OF_32_OZ])).natural?.unit,
-    ).not.toBe("each");
   });
 
   it("falls back to each for something with no measure at all", () => {

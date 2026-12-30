@@ -31,6 +31,23 @@ struct PhotoRelatedDestinationList: View {
         let captureDate: Date?
     }
 
+    private struct RankingInput: Equatable {
+        let enabled: Bool
+        let scope: RelatedScope
+        let rowIDs: [String]
+        let revision: Int
+        let photoIDs: [String]
+        let session: Int
+    }
+
+    private var rankingInput: RankingInput {
+        RankingInput(
+            enabled: developerOverlays, scope: scope, rowIDs: rows.map(\.id),
+            revision: importManifest.analysisRevision, photoIDs: importManifest.scopedPendingPhotoIDs,
+            session: appModel.sessionGeneration)
+    }
+    private var lane: String { search.isEmpty ? "date" : "search" }
+
     private static let pageSize = 25
     private var descriptor: EntityDescriptor { context.option.descriptor }
     private var scope: RelatedScope { RelatedScope(contextID: context.id, captureDate: captureDate) }
@@ -47,7 +64,7 @@ struct PhotoRelatedDestinationList: View {
     var body: some View {
         VStack(spacing: 0) {
             if !heroItems.isEmpty {
-                PhotoImportHero(items: heroItems, heightCap: (120, 0.14))
+                PhotoImportHero(items: heroItems)
             }
             if developerOverlays { PhotoAnalysisDisclosure(manifest: importManifest) }
             Group {
@@ -99,7 +116,7 @@ struct PhotoRelatedDestinationList: View {
                 await model.loadInitial()
             }
         }
-        .task(id: rows.map(\.id)) { await rankRows() }
+        .task(id: rankingInput) { await rankRows() }
     }
 
     private func destinationList(_ model: GenericEntityListModel) -> some View {
@@ -218,10 +235,14 @@ struct PhotoRelatedDestinationList: View {
     /// Developer overlays: this chooser has one flat list (no separate date/recent lanes),
     /// so ranking only adds the `combined` score; rank position is the list's own display order.
     private func rankRows() async {
-        guard developerOverlays, !rows.isEmpty else { return }
+        let input = rankingInput
+        guard !Task.isCancelled else { return }
+        rankScores = [:]
+        guard input.enabled, !input.rowIDs.isEmpty else { return }
         do {
             let ranked = try await importManifest.rankRows(
                 for: context.option.route.target, rows: rows, client: appModel.client)
+            guard !Task.isCancelled, rankingInput == input else { return }
             rankScores = Dictionary(uniqueKeysWithValues: ranked.map { ($0.row.id, $0.score) })
         } catch is CancellationError {
         } catch {
@@ -233,7 +254,6 @@ struct PhotoRelatedDestinationList: View {
     /// lane is "search" only while the local filter narrows it, else "date".
     private func rankDiagnosticCaption(for row: EntityRow, rank: Int) -> String {
         let combined = rankScores[row.id].map { String(format: "%.2f", $0.combined) } ?? "—"
-        let lane = search.isEmpty ? "date" : "search"
         return "#\(rank + 1) · \(combined) · \(lane)"
     }
 
@@ -241,7 +261,7 @@ struct PhotoRelatedDestinationList: View {
         filteredRows.enumerated().map { index, row in
             PhotoChooserRowDiagnostic(
                 id: row.id, rank: index, combined: rankScores[row.id]?.combined,
-                lane: search.isEmpty ? "date" : "search")
+                lane: lane)
         }
     }
 }

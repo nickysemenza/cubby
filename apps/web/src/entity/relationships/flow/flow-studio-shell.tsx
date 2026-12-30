@@ -16,16 +16,13 @@ import { cn } from "cn";
 import {
   type ReactNode,
   type Ref,
+  type RefObject,
   useEffect,
   useEffectEvent,
   useState,
 } from "react";
 
 import { useColorScheme } from "~/lib/hooks/use-appearance";
-import { useIsMobile } from "~/lib/hooks/use-mobile";
-import { CloseIcon } from "~/ui/icons/close.gen";
-import { Button } from "~/ui/primitives/button";
-import { Overlay } from "~/ui/surfaces/overlay";
 
 import "@xyflow/react/dist/style.css";
 import "~/ui/data-ink/graph-canvas.css";
@@ -59,20 +56,21 @@ export function useFlowShowEdgeLabels(): boolean {
 }
 
 /**
- * Window-level studio shortcuts: `V` select, `H` pan, held `Space` temporary
+ * Canvas shortcuts: `V` select, `H` pan, held `Space` temporary
  * pan, `F` fit view, `Esc` clear. Every other key (including modifier chords)
  * goes to `onShortcut`. Typing in inputs and editable content is ignored.
  */
 export function useFlowStudioKeyboard({
+  containerRef,
   onFitView,
   onEscape,
   onShortcut,
 }: {
+  containerRef: RefObject<HTMLElement | null>;
   onFitView: () => void;
   onEscape?: () => void;
   onShortcut?: (event: KeyboardEvent) => void;
 }): {
-  toolMode: FlowToolMode;
   setToolMode: (mode: FlowToolMode) => void;
   /** True while the pan tool is active or `Space` is held. */
   panMode: boolean;
@@ -81,17 +79,27 @@ export function useFlowStudioKeyboard({
   const [spacePanning, setSpacePanning] = useState(false);
 
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    const container = containerRef.current;
     const target = event.target;
     if (
-      target instanceof HTMLElement &&
-      (target.tagName === "INPUT" ||
-        target.tagName === "TEXTAREA" ||
-        target.isContentEditable)
+      event.defaultPrevented ||
+      !(target instanceof Element) ||
+      !container?.contains(target) ||
+      container.closest("[inert]") ||
+      target.closest(
+        'input, textarea, select, button, a, [contenteditable], [role="textbox"], [role="menuitem"], [role="combobox"]',
+      )
     ) {
       return;
     }
-    if (event.code === "Space" && !event.repeat) {
-      setSpacePanning(true);
+    if (
+      event.code === "Space" &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      if (!event.repeat) setSpacePanning(true);
       return;
     }
     if (event.metaKey || event.ctrlKey) {
@@ -111,16 +119,18 @@ export function useFlowStudioKeyboard({
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.code === "Space") setSpacePanning(false);
     };
+    const clearSpacePanning = () => setSpacePanning(false);
+    window.addEventListener("blur", clearSpacePanning);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     return () => {
+      window.removeEventListener("blur", clearSpacePanning);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
   }, []);
 
   return {
-    toolMode,
     setToolMode,
     panMode: toolMode === "pan" || spacePanning,
   };
@@ -148,21 +158,14 @@ export interface FlowStudioShellProps<
   miniMapNodeColor?: MiniMapProps<N>["nodeColor"];
   /** Polite live-region text announced by screen readers. */
   statusMessage?: string;
-  /** Bar rendered above the canvas. */
-  topSlot?: ReactNode;
   /** Rendered inside React Flow: `Panel`s, docks, and `Controls`. */
   children?: ReactNode;
-  /** Right inspector: a 360px rail on desktop, a bottom `Sheet` on mobile. */
-  inspectorContent?: ReactNode;
-  inspectorOpen?: boolean;
-  inspectorTitle?: string;
-  onCloseInspector?: () => void;
   className?: string;
 }
 
 /**
  * Shared React Flow studio frame: themed canvas, dot background, optional
- * minimap, slots for a top bar and in-canvas docks, and a responsive inspector.
+ * minimap and in-canvas docks.
  * Wraps everything in a `ReactFlowProvider` so slots can call `useReactFlow`.
  */
 export function FlowStudioShell<N extends Node, E extends Edge>({
@@ -175,12 +178,7 @@ export function FlowStudioShell<N extends Node, E extends Edge>({
   showMiniMap = false,
   miniMapNodeColor,
   statusMessage,
-  topSlot,
   children,
-  inspectorContent,
-  inspectorOpen = false,
-  inspectorTitle = "Inspector",
-  onCloseInspector,
   className,
   ...flowProps
 }: FlowStudioShellProps<N, E>) {
@@ -190,9 +188,9 @@ export function FlowStudioShell<N extends Node, E extends Edge>({
     <ReactFlowProvider>
       <div className={cn("flex min-h-0", className)}>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {topSlot}
           <section
             ref={canvasRef}
+            tabIndex={-1}
             className="graph-canvas graph-map @container min-h-0 flex-1"
             data-full-bleed={fullBleed}
             {...canvasAttributes}
@@ -235,74 +233,7 @@ export function FlowStudioShell<N extends Node, E extends Edge>({
             ) : null}
           </section>
         </div>
-        {inspectorContent === undefined ? null : (
-          <FlowStudioInspector
-            open={inspectorOpen}
-            title={inspectorTitle}
-            onClose={onCloseInspector}
-          >
-            {inspectorContent}
-          </FlowStudioInspector>
-        )}
       </div>
     </ReactFlowProvider>
-  );
-}
-
-function FlowStudioInspector({
-  open,
-  title,
-  onClose,
-  children,
-}: {
-  open: boolean;
-  title: string;
-  onClose?: () => void;
-  children: ReactNode;
-}) {
-  const isMobile = useIsMobile();
-
-  if (isMobile) {
-    return (
-      <Overlay
-        open={open}
-        onOpenChange={(next) => {
-          if (!next) onClose?.();
-        }}
-        title={title}
-        className="max-h-[80dvh]"
-      >
-        {children}
-      </Overlay>
-    );
-  }
-
-  return (
-    <aside
-      aria-label={title}
-      aria-hidden={!open}
-      inert={!open ? true : undefined}
-      className={cn(
-        "h-full shrink-0 overflow-hidden bg-card/95 backdrop-blur-sm transition-[width] duration-200 ease-linear motion-reduce:transition-none",
-        open ? "w-[360px] border-l border-border" : "w-0",
-      )}
-    >
-      <div className="flex h-full w-[360px] flex-col">
-        <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-          <h2 className="min-w-0 truncate text-sm font-semibold">{title}</h2>
-          {onClose ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Close ${title}`}
-              onClick={onClose}
-            >
-              <CloseIcon aria-hidden />
-            </Button>
-          ) : null}
-        </header>
-        <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
-      </div>
-    </aside>
   );
 }

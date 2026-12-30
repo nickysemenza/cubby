@@ -3,12 +3,10 @@ import type { FoodSummaryWithLinkedProducts } from "@cubby/schemas/usda";
 
 import { expenseLineRoleClassifier } from "~/domains/expense/server/service/expense-line-role";
 import {
-  findProductsByFoodIdentifier,
-  getFoodLookupsForLinkedProducts,
-} from "~/domains/product/server/repo/lookup";
-import {
   countProductsByFoodIdentifiers,
+  findProductsByFoodIdentifier,
   findProductsByFoodIdentifiers,
+  getFoodLookupsForLinkedProducts,
 } from "~/domains/product/server/repo/lookup";
 import { createUpcLookupService } from "~/domains/product/server/service/upc-lookup";
 import { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
@@ -53,13 +51,12 @@ export const buildRequestServices = (
         ]);
         return groups[0] ?? [];
       },
-      async () => await getFoodLookupsForLinkedProducts(database),
+      () => getFoodLookupsForLinkedProducts(database),
       async (lookups) =>
         publicLinkedProducts(
           await findProductsByFoodIdentifiers(database, lookups),
         ),
-      async (lookups) =>
-        await countProductsByFoodIdentifiers(database, lookups),
+      (lookups) => countProductsByFoodIdentifiers(database, lookups),
     ),
     services: {
       availability: new AvailabilityService(database, usdaClient),

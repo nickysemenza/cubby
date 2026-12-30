@@ -35,7 +35,6 @@ import {
   CALENDAR_OVERVIEW_SPEND_FLOOR,
   calendarOverviewDrawsShipments,
   calendarOverviewScale,
-  calendarSources,
   calendarItemKey,
   calendarItemLateDays,
   calendarSourceMatches,
@@ -142,6 +141,7 @@ import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-c
 import type { NestedListScaffold } from "~/server/generic/list/repo/list";
 
 import { loadCalendarEventItems } from "./calendar-events";
+import { loadHouseholdMemberShortcodes } from "./calendar-members";
 import { loadCalendarOutingItems } from "./calendar-outings";
 import {
   loadCalendarPlantings,
@@ -265,6 +265,45 @@ type CalendarPage = { limit: number; offset: number };
 /** A source's fields, and whether its field facts load for envelopes. */
 type SourceRead<S extends z.ZodObject> = { schema: S; fieldReads: boolean };
 
+const hydrateCalendarScaffoldPage = async <S extends z.ZodObject>(
+  db: Database,
+  scaffold: {
+    get: (
+      db: Database,
+      codes: string[],
+      fields: string[],
+      actor: undefined,
+      options: { includeFieldReads?: boolean },
+    ) => Promise<{
+      data: unknown[];
+      fieldReads?: PageFieldReadContexts;
+    }>;
+  },
+  query: {
+    limit: (n: number) => {
+      offset: (n: number) => Promise<{ code: string }[]>;
+    };
+  } & PromiseLike<{ code: string }[]>,
+  read: SourceRead<S>,
+  page?: CalendarPage,
+) => {
+  const codes = page
+    ? await query.limit(page.limit).offset(page.offset)
+    : await query;
+  const loaded = await scaffold.get(
+    db,
+    codes.map((row) => row.code),
+    Object.keys(read.schema.shape),
+    undefined,
+    { includeFieldReads: read.fieldReads },
+  );
+  return {
+    rows: loaded.data.map((row) => read.schema.parse(row)),
+    hasMore: page !== undefined && codes.length === page.limit,
+    fieldReads: loaded.fieldReads,
+  };
+};
+
 const loadCalendarMeals = async <S extends z.ZodObject>(
   db: Database,
   input: CalendarRangeInput,
@@ -281,26 +320,12 @@ const loadCalendarMeals = async <S extends z.ZodObject>(
     .where(
       and(
         condition,
-        gte(meal[calendarSources.meal.dates[0]], input.startDate),
-        lte(meal[calendarSources.meal.dates[0]], endInclusive),
+        gte(meal.date, input.startDate),
+        lte(meal.date, endInclusive),
       ),
     )
     .orderBy(asc(meal.date), asc(meal.id));
-  const codes = page
-    ? await query.limit(page.limit).offset(page.offset)
-    : await query;
-  const loaded = await mealScaffold.get(
-    db,
-    codes.map((row) => row.code),
-    Object.keys(read.schema.shape),
-    undefined,
-    { includeFieldReads: read.fieldReads },
-  );
-  return {
-    rows: loaded.data.map((row) => read.schema.parse(row)),
-    hasMore: page !== undefined && codes.length === page.limit,
-    fieldReads: loaded.fieldReads,
-  };
+  return hydrateCalendarScaffoldPage(db, mealScaffold, query, read, page);
 };
 
 const loadCalendarTasks = async <S extends z.ZodObject>(
@@ -325,21 +350,7 @@ const loadCalendarTasks = async <S extends z.ZodObject>(
       ),
     )
     .orderBy(asc(task.dueDate), asc(task.name), asc(task.id));
-  const codes = page
-    ? await query.limit(page.limit).offset(page.offset)
-    : await query;
-  const loaded = await taskScaffold.get(
-    db,
-    codes.map((row) => row.code),
-    Object.keys(read.schema.shape),
-    undefined,
-    { includeFieldReads: read.fieldReads },
-  );
-  return {
-    rows: loaded.data.map((row) => read.schema.parse(row)),
-    hasMore: page !== undefined && codes.length === page.limit,
-    fieldReads: loaded.fieldReads,
-  };
+  return hydrateCalendarScaffoldPage(db, taskScaffold, query, read, page);
 };
 
 type ExpenseOrderAttribution = {
@@ -379,9 +390,9 @@ const loadCalendarExpenses = async <S extends z.ZodObject>(
           ? [isMineSql("expense", sql`${expense.id}`, mineMember)]
           : []),
         sql`NOT (coalesce(${expense.cost}, 0) = 0 AND coalesce(${expense.productQuantity}, 0) < 0)`,
-        isNotNull(expense[calendarSources.spending.dates[0]]),
-        gte(expense[calendarSources.spending.dates[0]], input.startDate),
-        lte(expense[calendarSources.spending.dates[0]], endInclusive),
+        isNotNull(expense.date),
+        gte(expense.date, input.startDate),
+        lte(expense.date, endInclusive),
       ),
     )
     .orderBy(asc(expense.date), asc(expense.name));
@@ -537,10 +548,7 @@ const loadCalendarProjects = async (
       .filter((row): row is typeof row & { projectId: string } =>
         Boolean(row.projectId),
       )
-      .map((row) => [
-        row.projectId,
-        row.total > 0 ? { done: row.done, total: row.total } : null,
-      ]),
+      .map((row) => [row.projectId, { done: row.done, total: row.total }]),
   );
   return rows.map((row) => ({
     ...row,
@@ -548,16 +556,16 @@ const loadCalendarProjects = async (
   }));
 };
 
-const mapMealItems = async (
+const mapMealItems = (
   meals: readonly z.output<typeof calendarMealRead>[],
-): Promise<RawCalendarItem[]> => {
+): RawCalendarItem[] => {
   return meals.map((meal) => ({
     kind: "meal",
     id: meal.id,
     title: meal.displayName,
     name: meal.name,
-    startDate: meal[calendarSources.meal.dates[0]],
-    endDateExclusive: shiftPlainDate(meal[calendarSources.meal.dates[0]], 1),
+    startDate: meal.date,
+    endDateExclusive: shiftPlainDate(meal.date, 1),
     interaction: "move" as const,
     sortOrder: meal.sortOrder,
     source: rawCalendarMealSource.parse(meal),
@@ -626,12 +634,12 @@ const mapExpenseItems = (
       : [],
   );
 
-const mapProjectItems = async (
+const mapProjectItems = (
   rows: Awaited<ReturnType<typeof loadCalendarProjects>>,
   projectDates: Awaited<ReturnType<typeof loadProjectDateWindows>> | null,
   input: CalendarRangeInput,
-): Promise<RawCalendarItem[]> => {
-  const selected = rows.flatMap((row) => {
+): RawCalendarItem[] =>
+  rows.flatMap((row) => {
     const window = projectDates?.dateWindows.get(row.id);
     const firstDate = window?.effectiveStart ?? window?.effectiveEnd;
     const lastDate = window?.effectiveEnd ?? window?.effectiveStart;
@@ -643,33 +651,24 @@ const mapProjectItems = async (
       !endDate ||
       startDate >= input.endDateExclusive ||
       endDate < input.startDate;
-    return outsideRange
-      ? []
-      : [
-          {
-            kind: "project" as const,
-            displayImages: [],
-            id: parseShortcodeFor("project", row.shortcode),
-            title: row.name,
-            emoji: row.emoji ?? null,
-            taskProgress: row.taskProgress ?? null,
-            startDate,
-            endDateExclusive: shiftPlainDate(endDate, 1),
-            interaction: "read-only" as const,
-            status: row.status,
-            source: {
-              id: parseShortcodeFor("project", row.shortcode),
-              kind: row.kind,
-            },
-          },
-        ];
+    if (outsideRange) return [];
+    const id = parseShortcodeFor("project", row.shortcode);
+    return [
+      {
+        kind: "project",
+        displayImages: [],
+        id,
+        title: row.name,
+        emoji: row.emoji ?? null,
+        taskProgress: row.taskProgress ?? null,
+        startDate,
+        endDateExclusive: shiftPlainDate(endDate, 1),
+        interaction: "read-only",
+        status: row.status,
+        source: rawCalendarProjectSource.parse({ id, kind: row.kind }),
+      },
+    ];
   });
-
-  return selected.map((item) => ({
-    ...item,
-    source: rawCalendarProjectSource.parse(item.source),
-  }));
-};
 
 /** What ordering reads, from a rich or a compact item. */
 type CalendarSortFacts = CalendarItemKeyFacts & {
@@ -1043,12 +1042,9 @@ const loadSpendingContext = async (
       : []
     ).map((row) => [row.id, row.emoji]),
   );
-  const spendingByLine = new Map<string, typeof spendingRows>();
-  for (const row of spendingRows) {
-    const rows = spendingByLine.get(row.shortcode) ?? [];
-    rows.push(row);
-    spendingByLine.set(row.shortcode, rows);
-  }
+  const spendingByLine = new Map(
+    spendingRows.map((row) => [row.shortcode, row]),
+  );
   return {
     spendingByLine,
     allocations,
@@ -1089,16 +1085,6 @@ const loadSpendingLineNames = async (db: Database, codes: readonly string[]) =>
         .where(and(inArray(expense.shortcode, [...codes]), notDeleted(expense)))
     : [];
 
-const loadHouseholdMemberShortcodes = async (
-  db: Database,
-): Promise<string[]> => {
-  const rows = await getDb(db)
-    .select({ shortcode: ledgerParty.shortcode })
-    .from(ledgerParty)
-    .where(and(notDeleted(ledgerParty), eq(ledgerParty.kind, "member")));
-  return rows.map((row) => row.shortcode);
-};
-
 const loadMealMemberShortcodes = async (
   db: Database,
   mealShortcodes: readonly string[],
@@ -1107,42 +1093,28 @@ const loadMealMemberShortcodes = async (
   const unique = [...new Set(mealShortcodes)];
   if (unique.length === 0) return out;
   const q = getDb(db);
+  const loadFrom = (
+    entryTable: typeof mealFoodEntry | typeof mealRecipePortion,
+  ) =>
+    q
+      .select({
+        mealCode: meal.shortcode,
+        partyCode: ledgerParty.shortcode,
+      })
+      .from(entryTable)
+      .innerJoin(meal, and(eq(meal.id, entryTable.mealId), notDeleted(meal)))
+      .innerJoin(
+        ledgerParty,
+        and(
+          eq(ledgerParty.id, entryTable.ledgerPartyId),
+          notDeleted(ledgerParty),
+          eq(ledgerParty.kind, "member"),
+        ),
+      )
+      .where(inArray(meal.shortcode, unique));
   const [foodRows, portionRows] = await Promise.all([
-    q
-      .select({
-        mealCode: meal.shortcode,
-        partyCode: ledgerParty.shortcode,
-      })
-      .from(mealFoodEntry)
-      .innerJoin(meal, and(eq(meal.id, mealFoodEntry.mealId), notDeleted(meal)))
-      .innerJoin(
-        ledgerParty,
-        and(
-          eq(ledgerParty.id, mealFoodEntry.ledgerPartyId),
-          notDeleted(ledgerParty),
-          eq(ledgerParty.kind, "member"),
-        ),
-      )
-      .where(inArray(meal.shortcode, unique)),
-    q
-      .select({
-        mealCode: meal.shortcode,
-        partyCode: ledgerParty.shortcode,
-      })
-      .from(mealRecipePortion)
-      .innerJoin(
-        meal,
-        and(eq(meal.id, mealRecipePortion.mealId), notDeleted(meal)),
-      )
-      .innerJoin(
-        ledgerParty,
-        and(
-          eq(ledgerParty.id, mealRecipePortion.ledgerPartyId),
-          notDeleted(ledgerParty),
-          eq(ledgerParty.kind, "member"),
-        ),
-      )
-      .where(inArray(meal.shortcode, unique)),
+    loadFrom(mealFoodEntry),
+    loadFrom(mealRecipePortion),
   ]);
   for (const row of [...foodRows, ...portionRows]) {
     const list = out.get(row.mealCode) ?? [];
@@ -1249,10 +1221,7 @@ async function loadCalendarSources<
           const mineCondition = mineMember
             ? isMineSql("shipment", sql`${shipment.id}`, mineMember)
             : undefined;
-          const condition =
-            baseCondition && mineCondition
-              ? and(baseCondition, mineCondition)
-              : (baseCondition ?? mineCondition);
+          const condition = and(baseCondition, mineCondition);
           return loadCalendarShipmentItems(db, input, endInclusive, condition);
         })
       : Promise.resolve([]),
@@ -1277,7 +1246,7 @@ async function loadCalendarSources<
     expensePage,
     purchaseItems: purchasePage.items,
     purchasePartiesByCode: purchasePage.partiesByCode,
-    projectItems: await mapProjectItems(projectRows, projectDates, input),
+    projectItems: mapProjectItems(projectRows, projectDates, input),
     plantingItems: mapPlantingItems(plantingRows, input),
     shipmentItems,
     outingItems: outingPage.items,
@@ -1353,7 +1322,7 @@ async function getCalendarItems(
     options,
   );
   options.signal?.throwIfAborted();
-  const mealItems = await mapMealItems(mealPage.rows);
+  const mealItems = mapMealItems(mealPage.rows);
   const items = [
     ...mealItems,
     ...mapTaskItems(taskPage.rows),
@@ -1364,17 +1333,13 @@ async function getCalendarItems(
     ...shipmentItems,
     ...outingItems,
   ];
-  const spendingLineCodes = [
-    ...new Set(
-      items.flatMap((item) =>
-        item.kind === "expense"
-          ? [item.id]
-          : item.kind === "purchase"
-            ? item.lines.map((line) => line.id)
-            : [],
-      ),
-    ),
-  ];
+  const itemSpendingLineCodes = (item: (typeof items)[number]) =>
+    item.kind === "expense"
+      ? [item.id]
+      : item.kind === "purchase"
+        ? item.lines.map((line) => line.id)
+        : [];
+  const spendingLineCodes = [...new Set(items.flatMap(itemSpendingLineCodes))];
   // The source reads above already loaded these rows' field facts.
   const contexts = new Map<ShortcodeEntity, PageFieldReadContexts>(
     (
@@ -1450,13 +1415,10 @@ async function getCalendarItems(
     }),
   });
   const hydrated = items.map((item, index) => {
-    const rows = (
-      item.kind === "expense"
-        ? [item.id]
-        : item.kind === "purchase"
-          ? item.lines.map((line) => line.id)
-          : []
-    ).flatMap((code) => spendingByLine.get(code) ?? []);
+    const rows = itemSpendingLineCodes(item).flatMap((code) => {
+      const row = spendingByLine.get(code);
+      return row ? [row] : [];
+    });
     const parties = spendingParties(
       rows.map((row) => row.shortcode),
       beneficiarySources,
@@ -1475,7 +1437,7 @@ async function getCalendarItems(
           ...line,
           productName:
             line.productName ??
-            spendingByLine.get(line.id)?.[0]?.productName ??
+            spendingByLine.get(line.id)?.productName ??
             null,
           productImage: line.productId
             ? (covers.get(entityRefKey("product", line.productId)) ?? null)
@@ -1746,7 +1708,7 @@ async function getCompactCalendarItems(
     projectIds: sources.projectItems.map((item) => item.id),
     taskAssignees: taskAssigneesOf(sources.taskPage.rows),
   });
-  if (!lookup) return { items: sortCalendarItems(items, compactMealType) };
+  if (!lookup) return { items };
   const standaloneExpenseCodes = [
     ...new Set(
       items.flatMap((item) =>
@@ -1759,12 +1721,8 @@ async function getCompactCalendarItems(
   const beneficiarySources = lines.length
     ? await loadBeneficiarySources(db, lines)
     : new Map<string, BeneficiarySource>();
-  const live = new Set(lines.map((line) => line.shortcode));
   const partyIdsOf = (codes: readonly string[]) =>
-    spendingParties(
-      codes.filter((code) => live.has(code)),
-      beneficiarySources,
-    ).map((party) => party.id);
+    spendingParties(codes, beneficiarySources).map((party) => party.id);
   const filtered = filterCalendarMembers(items, input, lookup, (item) =>
     item.kind === "expense"
       ? {
@@ -1774,15 +1732,9 @@ async function getCompactCalendarItems(
           purchaserId: item.purchaserId ?? null,
           partyIds: item.hasPurchase ? undefined : partyIdsOf([item.id]),
         }
-      : item.kind === "outing"
-        ? { kind: item.kind, id: item.id, memberIds: item.memberIds }
-        : {
-            kind: item.kind,
-            id: item.id,
-            purchaserId: item.purchaserId ?? null,
-          },
+      : item,
   );
-  return { items: sortCalendarItems(filtered, compactMealType) };
+  return { items: filtered };
 }
 
 type CategoryShare = {
@@ -1893,7 +1845,7 @@ const loadLateBeforeWindow = async (
         lt(taskDue, input.startDate),
       )
     : null;
-  const expenseDate = expense[calendarSources.spending.dates[0]];
+  const expenseDate = expense.date;
   const lateExpense = expenseCondition
     ? and(
         expenseCondition,
@@ -2173,16 +2125,16 @@ export async function getCalendarSchedule(
         ),
       )
     : rawTasks;
-  const plantings = memberFilter
-    ? rawPlantings.filter(() =>
-        matchesCalendarMembers(
-          [],
-          householdMemberIds,
-          input.members,
-          input.membersExclude,
-        ),
-      )
-    : rawPlantings;
+  const plantings =
+    memberFilter &&
+    !matchesCalendarMembers(
+      [],
+      householdMemberIds,
+      input.members,
+      input.membersExclude,
+    )
+      ? []
+      : rawPlantings;
   tasks.sort(
     (a, b) =>
       (a.due?.start ?? a.due?.end ?? "9999-12-31").localeCompare(
@@ -2400,7 +2352,7 @@ const loadLateBetween = async (
       : null,
   ]);
   const taskDue = sql<string>`${effectiveTaskDueDateSql()}`;
-  const expenseDate = expense[calendarSources.spending.dates[0]];
+  const expenseDate = expense.date;
   const q = getDb(db);
   const [tasks, expenses] = await Promise.all([
     taskCondition
@@ -2484,9 +2436,7 @@ const loadLateBetween = async (
       : { items: [] },
   ]);
   return [...taskItems.items, ...expenseItems.items].filter(
-    (item) =>
-      (item.kind === "task" || (item.kind === "expense" && item.future)) &&
-      calendarItemLateDays(item, rollTo) !== null,
+    (item) => calendarItemLateDays(item, rollTo) !== null,
   );
 };
 
@@ -2579,6 +2529,7 @@ const timelineTaskRead = rawTaskOut.pick({
   name: true,
   due: true,
   status: true,
+  projectId: true,
   projectName: true,
   assigneeId: true,
 });
@@ -2655,6 +2606,7 @@ export async function getCalendarTimeline(
     name: row.name,
     due: row.due,
     status: row.status,
+    projectId: row.projectId,
     projectName: row.projectName,
   }));
   // A planting belongs to the household, never to one member.

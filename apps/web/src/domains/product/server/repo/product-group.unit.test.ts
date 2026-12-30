@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   comparableUnitPrices,
+  parseSortableNumber,
   readProductGroupFacts,
   sharedMeasures,
   sortProductGroupMembers,
@@ -84,18 +85,6 @@ describe("product group facts", () => {
   });
 
   it("shares a measure with every member that states it, and no other words", () => {
-    const filled = sharedMeasures(
-      [
-        ["Quillmoor Cord 1.75mm, Fig", { size: "1.75mm", flavor: "Fig" }],
-        ["Quillmoor Cord 1.75mm, Fig & Honey", {}],
-        ["Quillmoor Cord 2.85mm, Plum", {}],
-      ].map(([name, stated]) => {
-        const product = { ...plain, name: name as string };
-        return { product, facts: verifiedFacts(product, stated as object) };
-      }),
-    );
-    expect(filled[1]).toEqual({ size: { value: "1.75mm", from: "name" } });
-    expect(filled[2]).toEqual({});
     const share = (...members: [string, object][]) =>
       sharedMeasures(
         members.map(([name, stated]) => {
@@ -103,6 +92,13 @@ describe("product group facts", () => {
           return { product, facts: verifiedFacts(product, stated) };
         }),
       );
+    const filled = share(
+      ["Quillmoor Cord 1.75mm, Fig", { size: "1.75mm", flavor: "Fig" }],
+      ["Quillmoor Cord 1.75mm, Fig & Honey", {}],
+      ["Quillmoor Cord 2.85mm, Plum", {}],
+    );
+    expect(filled[1]).toEqual({ size: { value: "1.75mm", from: "name" } });
+    expect(filled[2]).toEqual({});
     expect(
       share(
         ["Quillmoor Rub, 5 Spice", { flavor: "5 Spice" }],
@@ -148,6 +144,23 @@ describe("product group facts", () => {
         priced("b", null, { amount: "1 l" }),
       ]).size,
     ).toBe(0);
+  });
+
+  it("prefers weight in a mass and volume tie regardless of member order", () => {
+    const members = [
+      priced("volume", 6, { amount: "1 L" }),
+      priced("ambiguous", 4, { amount: "8 oz" }),
+      priced("mass", 8, { amount: "1 lb" }),
+    ];
+    const prices = comparableUnitPrices(members);
+    expect(prices.get("ambiguous")).toMatchObject({ unit: "oz" });
+    expect(prices.get("mass")).toMatchObject({ unit: "oz" });
+    expect(prices.has("volume")).toBe(false);
+    expect(comparableUnitPrices([...members].reverse())).toEqual(prices);
+  });
+
+  it("converts a length with a Unicode fraction slash to millimeters", () => {
+    expect(parseSortableNumber("1⁄2 in", "length")).toBe(12.7);
   });
 
   it("reads a fraction, and never a nutrition claim, as the amount", () => {
@@ -428,6 +441,7 @@ describe("product group plan", () => {
     ];
     const keys = keysForSplit(split, current);
     expect([keys.get(b), keys.get(c)]).toEqual(["old", "old"]);
+    expect(keys.get(a)).toBeDefined();
     expect(keys.get(a)).toBe(keys.get(d));
     expect(keys.get(a)).not.toBe("old");
     const held = keysForSplit(split, current, new Set(["old"]));
@@ -500,7 +514,12 @@ describe("product group plan", () => {
     }));
     const sets = candidateSets(items, () => false);
     expect(sets.every((set) => set.length <= MAX_CANDIDATES)).toBe(true);
-    expect(sets.flat()).toHaveLength(60);
+    expect(
+      sets
+        .flat()
+        .map(({ id: memberId }) => memberId)
+        .sort(),
+    ).toEqual(items.map(({ id: memberId }) => memberId).sort());
   });
 
   it("orders group members by comparable net quantity or apparel size, falling back to name", () => {

@@ -133,7 +133,6 @@ describe("plot-statistics", () => {
     ]);
 
     const buckets = makeBuckets(12);
-    // Monotonic drifting levels -> triggers time_dependence in levels mode
     const drifting = analyzeRelationship({
       buckets,
       granularity: "day",
@@ -246,6 +245,21 @@ describe("plot-statistics", () => {
     });
     expect(included.exclusions.excludedPartial).toBe(0);
     expect(included.pairs).toHaveLength(4);
+  });
+
+  it("does not treat observations separated by empty buckets as adjacent", () => {
+    const values = [1, null, 2, null, 3, null, 4, null, 5, null, 6, null, 7];
+    const result = analyzeRelationship({
+      buckets: makeBuckets(values.length),
+      granularity: "day",
+      xSeries: { label: "X", values },
+      ySeries: { label: "Y", values },
+      transform: "levels",
+    });
+    expect(result.pairs).toHaveLength(7);
+    expect(result.cautions.map((caution) => caution.code)).not.toContain(
+      "time_dependence",
+    );
   });
 
   it("refuses to pair observations across mismatched or unverified member scopes", () => {

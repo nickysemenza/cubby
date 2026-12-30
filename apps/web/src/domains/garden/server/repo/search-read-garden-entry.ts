@@ -1,26 +1,24 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, and, eq, inArray } from "drizzle-orm";
+import { sql, and, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { alias } from "drizzle-orm/pg-core";
 
+import { loadEntryPlantings } from "~/domains/garden/server/repo/entry-plantings";
 import { gardenEntryTitleSql } from "~/domains/garden/server/repo/garden-entry-title";
 import { plantingDisplayName } from "~/domains/plant/server/repo/windows";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
 import {
-  planting as searchTableplanting,
-  plant as searchTableplant,
-  entityLink as searchTableentityLink,
-  location as searchTablelocation,
-  gardenEntry as searchTablegardenEntry,
+  entityLink,
+  gardenEntry,
+  location,
+  plant,
+  planting,
 } from "~/server/db/schema";
-import { entityLink, gardenEntry, plant, planting } from "~/server/db/schema";
 import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
 import { buildGardenEntryEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
-import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import type {
   EmbeddingLoadOptions,
   SearchableEntityText,
@@ -73,27 +71,10 @@ async function loadEmbeddingText(
   );
   const rows =
     await getRelationalDb(db).query.gardenEntry.findMany(queryConfig);
-  const linked =
-    rows.length === 0
-      ? []
-      : await unwrapDb(db)
-          .select({
-            entryId: entityLink.fromEntityId,
-            plantName: plant.name,
-            gardenGuideKey: plant.gardenGuideKey,
-          })
-          .from(entityLink)
-          .innerJoin(planting, eq(planting.id, entityLink.toEntityId))
-          .leftJoin(plant, eq(plant.id, planting.plantId))
-          .where(
-            and(
-              liveLinks("gardenEntryPlanting"),
-              inArray(
-                entityLink.fromEntityId,
-                rows.map((row) => row.id),
-              ),
-            ),
-          );
+  const plantingsByEntry = await loadEntryPlantings(
+    db,
+    rows.map((row) => row.id),
+  );
   return rows.map((row) => ({
     entityKind: "gardenEntry",
     entityId: row.id,
@@ -104,15 +85,8 @@ async function loadEmbeddingText(
       observedOn: row.observedOn,
       locationName: row.location.name,
       plantingName:
-        linked
-          .filter((link) => link.entryId === row.id)
-          .map((link) =>
-            plantingDisplayName(
-              link.plantName === null
-                ? null
-                : { name: link.plantName, gardenGuideKey: link.gardenGuideKey },
-            ),
-          )
+        (plantingsByEntry.get(row.id) ?? [])
+          .map((link) => plantingDisplayName(link.plant))
           .join(", ") || null,
       note: row.notes,
       harvestAmount: row.harvestAmount,
@@ -122,15 +96,15 @@ async function loadEmbeddingText(
 export const gardenEntrySearch = {
   document: ({ types, requested, bounded }) => sql`
       SELECT 'gardenEntry', ge."id"::text, ge."shortcode",
-        ${gardenEntryTitleSql(alias(searchTablegardenEntry, "ge"))},
+        ${gardenEntryTitleSql(alias(gardenEntry, "ge"))},
         (SELECT string_agg(COALESCE(p."name", 'Unknown plant'), ', ' ORDER BY pl."shortcode")
          FROM "EntityLink" gep
-         JOIN "Planting" pl ON pl."id" = gep."toEntityId" AND ${notDeleted(alias(searchTableplanting, "pl"))}
-         LEFT JOIN "Plant" p ON p."id" = pl."plantId" AND ${notDeleted(alias(searchTableplant, "p"))}
-         WHERE gep."fromEntityId" = ge."id" AND ${notDeleted(alias(searchTableentityLink, "gep"))} AND gep."kind" = 'gardenEntryPlanting'),
+         JOIN "Planting" pl ON pl."id" = gep."toEntityId" AND ${notDeleted(alias(planting, "pl"))}
+         LEFT JOIN "Plant" p ON p."id" = pl."plantId" AND ${notDeleted(alias(plant, "p"))}
+         WHERE gep."fromEntityId" = ge."id" AND ${notDeleted(alias(entityLink, "gep"))} AND gep."kind" = 'gardenEntryPlanting'),
         ge."kind", ARRAY[]::text[], ARRAY[l."name", ge."harvestAmount", ge."observedOn"::text]::text[]
       FROM "GardenEntry" ge
-      JOIN "Location" l ON l."id" = ge."locationId" AND ${notDeleted(alias(searchTablelocation, "l"))}
-      WHERE ${notDeleted(alias(searchTablegardenEntry, "ge"))} AND 'gardenEntry' IN (${types}) AND ${requested?.match({ entity: "gardenEntry", id: sql`ge."id"` }) ?? sql`TRUE`} AND ${bounded(sql`ge."createdAt"`)}`,
+      JOIN "Location" l ON l."id" = ge."locationId" AND ${notDeleted(alias(location, "l"))}
+      WHERE ${notDeleted(alias(gardenEntry, "ge"))} AND 'gardenEntry' IN (${types}) AND ${requested?.match({ entity: "gardenEntry", id: sql`ge."id"` }) ?? sql`TRUE`} AND ${bounded(sql`ge."createdAt"`)}`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

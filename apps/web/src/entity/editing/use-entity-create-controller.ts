@@ -2,7 +2,7 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 
-import { entities, entityDetailLink } from "~/entity/entities";
+import { entityDetailLink } from "~/entity/entities";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
 import type { EntityEditResultFor } from "./intent-types";
@@ -18,7 +18,6 @@ export function useEntityCreateController<
   entity: E,
   callbacks?: {
     onSuccess?: (result: EntityEditResultFor<E>) => void | Promise<void>;
-    onError?: () => void;
   },
 ) {
   const navigate = useNavigate();
@@ -57,7 +56,6 @@ export function useEntityCreateController<
       result = execution.result;
     } catch (cause) {
       setError(getErrorMessage(cause));
-      callbacks?.onError?.();
       throw cause;
     }
     accepted.current = result;
@@ -87,7 +85,5 @@ export function useEntityCreateController<
     // SILENT: `submitAsync` stores the failure in `error` above before
     // rethrowing; `submit` is the fire-and-forget form of the same call.
     submit: (data: TData) => void submitAsync(data).catch(() => undefined),
-    submitAsync,
-    cancel: () => navigate({ to: `/${entities[entity].basePath}` }),
   };
 }

@@ -5,7 +5,6 @@ import {
 import { useMutation } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
-import { z } from "zod";
 
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
 import { putPresignedObject } from "~/lib/presigned-upload";
@@ -15,7 +14,6 @@ export interface UploadedImage {
   id: string;
   url: string;
   filename: string;
-  key: string;
 }
 
 export type ImageUploadResult =
@@ -23,7 +21,30 @@ export type ImageUploadResult =
   | { state: "failed"; uploadedImage?: UploadedImage }
   | { state: "in-flight" };
 
-const imageContentTypeSchema = z.enum(ALLOWED_IMAGE_TYPES);
+type AllowedImageContentType = (typeof ALLOWED_IMAGE_TYPES)[number];
+
+export function validateImageUploadFile(
+  file: File,
+  options: { emptyTypeLabel?: string } = {},
+):
+  | { ok: true; contentType: AllowedImageContentType }
+  | { ok: false; message: string } {
+  const contentType = ALLOWED_IMAGE_TYPES.find((type) => type === file.type);
+  if (!contentType) {
+    const label = file.type || options.emptyTypeLabel || "";
+    return {
+      ok: false,
+      message: `Unsupported image type: ${label}. Allowed: JPEG, PNG, GIF, WebP, HEIC.`,
+    };
+  }
+  if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+    return {
+      ok: false,
+      message: `${file.name} exceeds the upload size limit.`,
+    };
+  }
+  return { ok: true, contentType };
+}
 
 type ImageUploadOperations = Pick<
   typeof imageUpload,
@@ -66,16 +87,14 @@ export function useImageUpload(
     ): Promise<ImageUploadResult> => {
       if (inFlightFilesRef.current.has(file)) return { state: "in-flight" };
 
-      const contentType = imageContentTypeSchema.safeParse(file.type);
-      if (!checkpoint && !contentType.success) {
-        toast.error(
-          `Unsupported image type: ${file.type}. Allowed: JPEG, PNG, GIF, WebP, HEIC.`,
-        );
-        return { state: "failed" };
-      }
-      if (!checkpoint && file.size > MAX_IMAGE_UPLOAD_BYTES) {
-        toast.error(`${file.name} exceeds the upload size limit.`);
-        return { state: "failed" };
+      let validatedContentType: AllowedImageContentType | undefined;
+      if (!checkpoint) {
+        const validation = validateImageUploadFile(file);
+        if (!validation.ok) {
+          toast.error(validation.message);
+          return { state: "failed" };
+        }
+        validatedContentType = validation.contentType;
       }
 
       inFlightFilesRef.current.add(file);
@@ -83,24 +102,22 @@ export function useImageUpload(
       let uploadedImage = checkpoint;
       try {
         if (!uploadedImage) {
-          // `contentType` has succeeded above when there is no checkpoint.
           const initResult = await uploadImageMutation.mutateAsync({
             filename: file.name,
-            contentType: contentType.data!,
+            contentType: validatedContentType!,
             size: file.size,
           });
 
           await putPresignedObject(
             initResult.uploadUrl,
             file,
-            contentType.data!,
+            validatedContentType!,
           );
 
           uploadedImage = {
             id: initResult.imageId,
             url: initResult.url,
             filename: file.name,
-            key: initResult.key,
           };
         }
 
@@ -117,23 +134,8 @@ export function useImageUpload(
     [markUploadedMutation, uploadImageMutation],
   );
 
-  /** Sequential (not `Promise.all`) — bounds presigned-PUT concurrency and
-   * keeps any per-file error toasts in selection order. */
-  const uploadFiles = useCallback(
-    async (files: File[]): Promise<UploadedImage[]> => {
-      const uploaded: UploadedImage[] = [];
-      for (const file of files) {
-        const result = await uploadFile(file);
-        if (result.state === "complete") uploaded.push(result.image);
-      }
-      return uploaded;
-    },
-    [uploadFile],
-  );
-
   return {
     uploadFile,
-    uploadFiles,
     isUploading: activeUploadCount > 0,
   };
 }

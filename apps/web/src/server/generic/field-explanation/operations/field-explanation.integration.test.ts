@@ -135,9 +135,6 @@ describe("derived field explanations against canonical records", () => {
     };
   }
 
-  // A field's recorded Sources must stay visible after the value changes, but
-  // must not read as supporting the new value.
-
   // Category explanation must follow the SQL owner's eligibility even for
   // assigned alternatives that lose to context, a block, or a stored reference.
   it.each([
@@ -321,10 +318,15 @@ describe("derived field explanations against canonical records", () => {
       trailing: "Synthetic grocery mapping",
       state: { kind: "skipped" },
     });
+    const vendorRows =
+      explanation.resolutionEvidence?.chain.rows.filter(
+        (row) => row.entity === "vendor",
+      ) ?? [];
+    expect(vendorRows.length).toBeGreaterThan(0);
     expect(
-      explanation.resolutionEvidence?.chain.rows
-        .filter((row) => row.entity === "vendor")
-        .every((row) => row.state?.label === "Not applicable to this line"),
+      vendorRows.every(
+        (row) => row.state?.label === "Not applicable to this line",
+      ),
     ).toBe(true);
     expect(
       explanation.resolutionEvidence?.chain.rows.find(
@@ -468,11 +470,6 @@ describe("derived field explanations against canonical records", () => {
         ?.map((block) => block.chain.rows[0]?.id)
         .sort(),
     ).toEqual([first.shortcode, second.shortcode].sort());
-    expect(
-      explanation.resolutionEvidence?.contributors?.every((block) =>
-        block.chain.rows.some((row) => row.state?.kind === "done"),
-      ),
-    ).toBe(true);
     expect(
       explanation.resolutionEvidence?.contributors
         ?.flatMap((block) => block.chain.rows[0]?.lines ?? [])

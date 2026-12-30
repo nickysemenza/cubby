@@ -97,18 +97,14 @@ struct EntityDetailConcurrencyTests {
             subject: EntityRef(entity: .purchase, id: row.id), client: client)
         var state = FullRecordSidecarState()
 
-        #expect(state.action(for: row.id, showsFullRecord: false) == nil)
-        #expect(operations.withLock { $0 }.isEmpty)
-
-        let action = try #require(state.action(for: row.id, showsFullRecord: true))
-        #expect(action == .loadInitial)
+        #expect(state.needsInitialLoad(for: row.id))
 
         let loadTask = Task {
             await EntityDetailConcurrency.loadFullRecordSidecars(
                 connectedRecords: connected,
                 quality: quality,
                 row: row,
-                refreshing: action == .refresh)
+                refreshing: false)
         }
 
         await gate.arrivals(2)
@@ -124,7 +120,7 @@ struct EntityDetailConcurrencyTests {
                 == Set(["entity.connectedRecordsPreview", "fieldExplanation.explain"]))
 
         state.markLoaded(rowID: row.id)
-        #expect(state.action(for: row.id, showsFullRecord: true) == nil)
+        #expect(!state.needsInitialLoad(for: row.id))
     }
 
     @Test func refreshSecondaryOverlapsSidecarsConcurrently()

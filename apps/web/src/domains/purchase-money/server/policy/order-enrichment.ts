@@ -208,8 +208,7 @@ export function checkLumpReplacementConservation(input: {
       actualMinor: null,
     };
   }
-  const allPriced = input.newLineAmountsMinor.every((amt) => amt !== null);
-  if (!allPriced) {
+  if (!input.newLineAmountsMinor.every((amt) => amt !== null)) {
     return {
       ok: false,
       reason: "unpriced_itemized_lines",
@@ -218,7 +217,7 @@ export function checkLumpReplacementConservation(input: {
     };
   }
   const linesSum = input.newLineAmountsMinor.reduce<bigint>(
-    (sum, amt) => sum + (amt ?? 0n),
+    (sum, amt) => sum + amt,
     0n,
   );
   const storedValueMinor = input.storedValueMinor ?? 0n;

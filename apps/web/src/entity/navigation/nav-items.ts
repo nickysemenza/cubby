@@ -91,9 +91,10 @@ export const navRoots: (NavItem & { root: NavRootId })[] = NAV_ROOTS.map(
 );
 /** The Records chooser: every record list by topic. */
 export const recordTopics: RecordTopic[] = SIDEBAR_SECTIONS.map((section) => {
-  const rows = section.destinations
-    .map((destination: CatalogueDestination) => destination)
-    .filter(({ id, root }) => root === "records" && id !== "records");
+  const destinations: readonly CatalogueDestination[] = section.destinations;
+  const rows = destinations.filter(
+    ({ id, root }) => root === "records" && id !== "records",
+  );
   return {
     id: section.id,
     label: section.label,

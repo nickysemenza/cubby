@@ -170,20 +170,6 @@ interface EntityRefFor<E extends ShortcodeEntity> {
   id: EntityId<E>;
 }
 
-const entityRefFields = z.object({ entity: z.string(), id: z.string() });
-const isEntityIdKind = (entity: string): entity is ShortcodeEntity =>
-  Object.hasOwn(ENTITY_ID_SCHEMA, entity);
-
-/** The catalog owns both the discriminator and the schema validating its UUID brand. */
-const checkedEntityRef = z.custom<EntityRef>((value) => {
-  const pair = entityRefFields.safeParse(value);
-  return (
-    pair.success &&
-    isEntityIdKind(pair.data.entity) &&
-    ENTITY_ID_SCHEMA[pair.data.entity].safeParse(pair.data.id).success
-  );
-});
-
 /**
  * Parse and correlate an internal entity discriminator with its UUID brand.
  */
@@ -196,7 +182,7 @@ export function parseEntityRef(
   value: unknown,
 ): EntityRef {
   // Preserve the selected UUID schema's diagnostics at the input boundary.
-  return checkedEntityRef.parse({ entity, id: parseEntityId(entity, value) });
+  return { entity, id: parseEntityId(entity, value) } as EntityRef;
 }
 
 // Shortcode schemas re-exported from the shared package (single source of

@@ -383,10 +383,8 @@ it("wakes each discovery scope once per commit and polls the mailbox once", asyn
   });
   await withCfEnv(env, () =>
     withTransactionDatabase(ctx.db, async (tx) => {
-      await publishBackgroundTasks(tx, [wake("mail"), wake("repair")], {
-        source: "synthetic",
-      });
-      await publishBackgroundTasks(tx, [wake("mail")], { source: "synthetic" });
+      await publishBackgroundTasks(tx, [wake("mail"), wake("repair")]);
+      await publishBackgroundTasks(tx, [wake("mail")]);
       expect(sent).toEqual([]);
     }),
   );

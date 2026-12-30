@@ -85,12 +85,14 @@ export function BulkActionBar<TData extends RowData>({
 
   // Offer "select all N" only once every loaded row is selected and the
   // server has more matching rows than are in memory.
-  const showSelectAll =
+  const eligibleSelection =
     selectAllMatching != null &&
     selectedCount >= selectAllMatching.loadedCount &&
     (selectAllMatching.totalCount === undefined
       ? selectAllMatching.hasNextPage === true
-      : selectAllMatching.loadedCount < selectAllMatching.totalCount);
+      : selectAllMatching.loadedCount < selectAllMatching.totalCount)
+      ? selectAllMatching
+      : undefined;
 
   const handleActionClick = (action: BulkAction<TData>) => {
     if (
@@ -158,21 +160,21 @@ export function BulkActionBar<TData extends RowData>({
         ))}
       </span>
 
-      {showSelectAll && selectAllMatching && (
+      {eligibleSelection && (
         <Button
           variant="ghost"
           size="sm"
           className={INK_BUTTON}
-          onClick={() => void selectAllMatching.onSelectAll()}
-          disabled={disabled || isExecuting || selectAllMatching.isSelectingAll}
+          onClick={() => void eligibleSelection.onSelectAll()}
+          disabled={disabled || isExecuting || eligibleSelection.isSelectingAll}
         >
-          {selectAllMatching.isSelectingAll && (
+          {eligibleSelection.isSelectingAll && (
             <Spinner className="mr-1 size-3" aria-hidden="true" />
           )}
           Select all{" "}
-          {selectAllMatching.totalCount == null
+          {eligibleSelection.totalCount == null
             ? "matching"
-            : formatCount(selectAllMatching.totalCount)}
+            : formatCount(eligibleSelection.totalCount)}
         </Button>
       )}
 
@@ -247,11 +249,17 @@ export function BulkActionBar<TData extends RowData>({
                       action.tone === "destructive" ? "destructive" : undefined
                     }
                     disabled={disabledReason != null}
-                    title={disabledReason}
                     onClick={() => handleActionClick(action)}
                   >
                     {action.icon}
-                    {action.label}
+                    <span className="min-w-0">
+                      {action.label}
+                      {disabledReason && (
+                        <span className="block text-xs text-muted-foreground">
+                          {disabledReason}
+                        </span>
+                      )}
+                    </span>
                   </DropdownMenuItem>
                 );
               })}

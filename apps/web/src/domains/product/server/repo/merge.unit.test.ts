@@ -82,7 +82,7 @@ describe("findMergeComponentCycle", () => {
   });
 
   it("blocks a loop that only closes once two acyclic edge sets are unioned", () => {
-    // KIT → PART is fine on its own; OTHER → SUB is fine on its own. Merging
+    // KIT → PART is fine on its own; OTHER → KIT is fine on its own. Merging
     // OTHER into PART identifies the two nodes and closes KIT → PART → KIT.
     const cycle = findMergeComponentCycle({
       edges: [edge(KIT, PART), edge(OTHER, KIT)],
@@ -109,15 +109,19 @@ describe("findMergeComponentCycle", () => {
   });
 
   it("finds the back-edge even when a shorter path reached the node first", () => {
-    // SUB is discovered via PART (no way back), then again via OTHER; the
-    // visited set must not suppress SUB's own edge back to the survivor.
+    // The stack walks the longer branch before visiting the directly reached SUB.
     const cycle = findMergeComponentCycle({
-      edges: [edge(KIT, PART), edge(PART, SUB), edge(SUB, KIT)],
+      edges: [
+        edge(KIT, SUB),
+        edge(KIT, PART),
+        edge(PART, OTHER),
+        edge(OTHER, SUB),
+        edge(SUB, KIT),
+      ],
       keepId: KIT,
       loserIds: [],
     });
-    expect(cycle?.at(0)).toBe(KIT);
-    expect(cycle?.at(-1)).toBe(KIT);
+    expect(cycle).toEqual([KIT, SUB, KIT]);
   });
 });
 

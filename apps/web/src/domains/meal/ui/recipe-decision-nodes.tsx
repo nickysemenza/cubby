@@ -8,13 +8,13 @@ import {
   EntityRefLink,
   SelectableEntityChip,
 } from "~/entity/components/entity-ref-link";
+import { formatDisplayQuantity } from "~/lib/quantity-presentation";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { formatAmount } from "./meal-format";
 import {
   activeDecisionNodeOption,
   buildDecisionUpdateForExcluded,
@@ -55,7 +55,7 @@ function DecisionNodeSubject({
         {node.options.map((opt, idx) => {
           const isActive = isDecisionNodeOptionActive(node, opt);
           const amountLabel = opt.amount
-            ? formatAmount(opt.amount.value, opt.amount.unit)
+            ? formatDisplayQuantity(opt.amount.value, opt.amount.unit)
             : null;
           return (
             <Fragment key={opt.optionIndex ?? `default-${opt.targetId}`}>
@@ -125,7 +125,7 @@ function DecisionNodeSubject({
       )}
       {primaryAmount ? (
         <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-          ({formatAmount(primaryAmount.value, primaryAmount.unit)})
+          ({formatDisplayQuantity(primaryAmount.value, primaryAmount.unit)})
         </span>
       ) : null}
     </Row>
@@ -269,22 +269,22 @@ function DecisionNodeRow({
 }
 
 /**
- * Shared per-recipe decision rows (ingredient alternatives, optional toggles,
- * transitive multi-use scope, and sub-recipe "Already made") used by both the
- * Shopping List and Meal Detail recipe rows.
+ * Per-recipe decision rows (ingredient alternatives, optional toggles,
+ * transitive multi-use scope, and sub-recipe "Already made") for the
+ * Shopping List.
  */
 export function RecipeDecisionNodesList({
   nodes,
-  allNodes = nodes,
+  allNodes,
   recipeName,
-  isPending = false,
+  isPending,
   onUpdateDecisions,
 }: {
   nodes: readonly ShoppingListDecisionNode[];
   /** Full node list used to detect sibling occurrences of the same sub-recipe. */
-  allNodes?: readonly ShoppingListDecisionNode[];
+  allNodes: readonly ShoppingListDecisionNode[];
   recipeName: string;
-  isPending?: boolean;
+  isPending: boolean;
   onUpdateDecisions: (
     mealRecipeId: MealRecipeId,
     decisions: RecipeDecisions,

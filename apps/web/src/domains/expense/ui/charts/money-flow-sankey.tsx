@@ -5,8 +5,10 @@ import type {
 } from "@cubby/schemas/project";
 import { useQuery } from "@tanstack/react-query";
 import type { EChartsCoreOption } from "echarts/core";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 
+import { buildSpendingParties } from "~/domains/finance/ui/spending-attribution-bar";
+import { useEntityOptions } from "~/entity/hooks/use-entity-options";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import {
   escapeTooltipHtml,
@@ -15,6 +17,7 @@ import {
   useChartTokens,
 } from "~/lib/chart-theme";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
 import { ChartCard, ChartRows } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
@@ -43,19 +46,6 @@ const GAP_BUCKETS = new Set([
 
 const REMAINDER_BUCKETS = new Set(["project:other", "spendingCategory:other"]);
 
-function useIsNarrowViewport(): boolean {
-  const [narrow, setNarrow] = useState(false);
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const mql = window.matchMedia("(max-width: 639px)");
-    setNarrow(mql.matches);
-    const onChange = (event: MediaQueryListEvent) => setNarrow(event.matches);
-    mql.addEventListener("change", onChange);
-    return () => mql.removeEventListener("change", onChange);
-  }, []);
-  return narrow;
-}
-
 const pathLabel = (
   path: ExpenseFlowSankeyOut["nonPositivePaths"][number],
   labels: ReadonlyMap<string, string>,
@@ -77,13 +67,17 @@ export function MoneyFlowSankey({
   onOpenLedger?: (filter: Record<string, string>) => void;
 }) {
   const hydrated = useHydrated();
-  const isNarrow = useIsNarrowViewport();
+  const isNarrow = useMediaQuery("(max-width: 639px)");
   const tokens = useChartTokens();
   const isBeneficiary = filters.attributionRole === "beneficiary";
   const partyPlural = isBeneficiary ? "beneficiaries" : "funders";
   const partyColumnLabel = isBeneficiary ? "Beneficiary" : "Funder";
   const query = useQuery(expense.flowSankey.queryOptions(filters));
   const data = hydrated ? query.data : undefined;
+  const { items: partyRoster } = useEntityOptions("ledgerParty", {
+    include: ["kind"],
+    enabled: (data?.links.length ?? 0) > 0,
+  });
   const visualization = visualizationState({
     data,
     isLoading: !hydrated || query.isLoading,
@@ -98,7 +92,6 @@ export function MoneyFlowSankey({
       data.links.flatMap((link) => [link.source, link.target]),
     );
     const nodeById = new Map(data.nodes.map((node) => [node.id, node]));
-    const names = new Map(data.nodes.map((node) => [node.id, node.label]));
     const labels = new Map(
       data.nodes.map((node) => [
         node.id,
@@ -111,22 +104,15 @@ export function MoneyFlowSankey({
       .slice(0, 5)
       .map(
         (link) =>
-          `${names.get(link.source)} to ${names.get(link.target)} ${formatCurrency(link.value)}`,
+          `${nodeById.get(link.source)?.label} to ${nodeById.get(link.target)?.label} ${formatCurrency(link.value)}`,
       );
 
-    // Use the canonical LedgerParty palette so Household anchors on Cobalt
-    // and members match every Finance & Plot view regardless of link order.
-    const linkedMemberFunders = data.nodes
-      .filter(
-        (node) =>
-          linked.has(node.id) &&
-          node.column === "funder" &&
-          !GAP_BUCKETS.has(node.id) &&
-          node.label.toLowerCase() !== "household",
-      )
-      .sort((a, b) => a.label.localeCompare(b.label));
-    const memberIndexById = new Map(
-      linkedMemberFunders.map((node, index) => [node.id, index]),
+    const partyColors = new Map(
+      buildSpendingParties({
+        roster: partyRoster,
+        partySeries: [],
+        effectiveHouseholdSplit: false,
+      }).map((party) => [`funder:${party.key}`, party.colorVar]),
     );
     const nodeColorCss = new Map<string, string>();
     for (const node of data.nodes) {
@@ -136,14 +122,9 @@ export function MoneyFlowSankey({
       } else if (REMAINDER_BUCKETS.has(node.id)) {
         nodeColorCss.set(node.id, "var(--chart-remainder)");
       } else if (node.column === "funder") {
-        // ExpenseFlowSankeyNode omits party kind; Household anchors on Cobalt by label.
-        const isHousehold = node.label.toLowerCase() === "household";
         nodeColorCss.set(
           node.id,
-          resolvePartyColorVar(
-            isHousehold ? "household" : "member",
-            memberIndexById.get(node.id) ?? 0,
-          ),
+          partyColors.get(node.id) ?? COLUMN_COLOR.funder,
         );
       } else {
         nodeColorCss.set(node.id, COLUMN_COLOR[node.column]);
@@ -194,10 +175,11 @@ export function MoneyFlowSankey({
       value,
     }));
 
+    const baseOption = orchardBaseOption(tokens);
     const option: EChartsCoreOption = {
-      ...orchardBaseOption(tokens),
+      ...baseOption,
       tooltip: {
-        ...orchardBaseOption(tokens).tooltip,
+        ...baseOption.tooltip,
         trigger: "item",
         formatter: (params: unknown) => {
           const item = params as {
@@ -265,7 +247,7 @@ export function MoneyFlowSankey({
       ),
       summary: `Money flow of ${formatCurrency(data.totals.linked)} from ${partyPlural} through projects to spending categories. Largest flows: ${topLinks.join("; ")}`,
     };
-  }, [data, partyPlural, tokens]);
+  }, [data, partyPlural, partyRoster, tokens]);
 
   const labels = view?.labels ?? new Map<string, string>();
 

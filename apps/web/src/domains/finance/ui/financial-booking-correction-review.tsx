@@ -61,6 +61,23 @@ export function FinancialBookingCorrectionReview({
   );
   if (!allowsBookingCorrection(transaction)) return null;
   const busy = preview.isPending || commit.isPending;
+  const resetReview = () => {
+    setReview(null);
+    preview.reset();
+    commit.reset();
+  };
+  const action =
+    kind === "attach_reimbursement" && purchase
+      ? {
+          kind: "attach_reimbursement" as const,
+          purchaseId: purchase.id,
+        }
+      : kind === "convert_to_transfer" && transfer
+        ? {
+            kind: "convert_to_transfer" as const,
+            transferId: transfer.id,
+          }
+        : null;
   return (
     <Stack gap="sm">
       <Picker
@@ -78,7 +95,7 @@ export function FinancialBookingCorrectionReview({
               ? "attach_reimbursement"
               : "convert_to_transfer",
           );
-          setReview(null);
+          resetReview();
         }}
         disabled={busy}
       />
@@ -89,7 +106,7 @@ export function FinancialBookingCorrectionReview({
           value={purchase}
           setValue={(item) => {
             setPurchase(item);
-            setReview(null);
+            resetReview();
           }}
           placeholder="Choose original purchase"
           disabled={busy}
@@ -101,7 +118,7 @@ export function FinancialBookingCorrectionReview({
           value={transfer}
           setValue={(item) => {
             setTransfer(item);
-            setReview(null);
+            resetReview();
           }}
           placeholder="Choose recorded transfer"
           disabled={busy}
@@ -151,11 +168,7 @@ export function FinancialBookingCorrectionReview({
             >
               {commit.isPending ? "Applying…" : "Apply reviewed correction"}
             </Button>
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => setReview(null)}
-            >
+            <Button variant="outline" disabled={busy} onClick={resetReview}>
               Back
             </Button>
           </Row>
@@ -163,22 +176,8 @@ export function FinancialBookingCorrectionReview({
       ) : (
         <Button
           variant="outline"
-          disabled={
-            busy || (kind === "attach_reimbursement" ? !purchase : !transfer)
-          }
+          disabled={busy || !action}
           onClick={() => {
-            const action =
-              kind === "attach_reimbursement" && purchase
-                ? {
-                    kind: "attach_reimbursement" as const,
-                    purchaseId: purchase.id,
-                  }
-                : kind === "convert_to_transfer" && transfer
-                  ? {
-                      kind: "convert_to_transfer" as const,
-                      transferId: transfer.id,
-                    }
-                  : null;
             if (action)
               preview.mutate(
                 { transactionId: transaction.id, action },

@@ -15,6 +15,7 @@ import {
   type MealEntryChange,
 } from "@cubby/schemas/meal-entry-change";
 import { and, eq, inArray } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import {
   lockIngredientsForReference,
@@ -113,12 +114,14 @@ export async function loadSelection(
           and(inArray(mealFoodEntry.id, foodIds), notDeleted(mealFoodEntry)),
         )
     : [];
+  const sourceMeal = alias(meal, "EntryChangeSourceMeal");
   const portions = batchIds.length
     ? await getDb(db)
         .select({
           id: mealRecipePortion.id,
           mealRecipeId: mealRecipe.id,
-          sourceMealId: mealRecipe.mealId,
+          sourceMealId: sourceMeal.id,
+          sourceCode: sourceMeal.shortcode,
           mealId: meal.id,
           mealCode: meal.shortcode,
           date: meal.date,
@@ -137,6 +140,10 @@ export async function loadSelection(
           and(eq(mealRecipePortion.mealId, meal.id), notDeleted(meal)),
         )
         .innerJoin(
+          sourceMeal,
+          and(eq(mealRecipe.mealId, sourceMeal.id), notDeleted(sourceMeal)),
+        )
+        .innerJoin(
           ledgerParty,
           and(
             eq(mealRecipePortion.ledgerPartyId, ledgerParty.id),
@@ -150,23 +157,6 @@ export async function loadSelection(
           ),
         )
     : [];
-  const sourceMeals = portions.length
-    ? await getDb(db)
-        .select({ id: meal.id, shortcode: meal.shortcode })
-        .from(meal)
-        .where(
-          and(
-            inArray(
-              meal.id,
-              portions.map((row) => row.sourceMealId),
-            ),
-            notDeleted(meal),
-          ),
-        )
-    : [];
-  const sourceMealCode = new Map(
-    sourceMeals.map((row) => [row.id, row.shortcode]),
-  );
   const byKey = new Map<string, SelectedRow>();
   for (const { id, mealCode, ...row } of foods) {
     const ref: EntryRef = {
@@ -174,27 +164,27 @@ export async function loadSelection(
       mealId: parseShortcodeFor("meal", mealCode),
       id,
     };
-    byKey.set(diaryEntryRefKey(ref), {
+    const key = diaryEntryRefKey(ref);
+    byKey.set(key, {
       ...row,
       ref,
-      key: diaryEntryRefKey(ref),
+      key,
       mealCode: ref.mealId,
       foodId: id,
     });
   }
-  for (const { id, mealCode, ...row } of portions) {
-    const sourceCode = sourceMealCode.get(row.sourceMealId);
-    if (!sourceCode) continue;
+  for (const { id, mealCode, sourceCode, ...row } of portions) {
     const ref: EntryRef = {
       entryKind: "recipePortion",
       mealRecipeId: row.mealRecipeId,
       mealId: parseShortcodeFor("meal", mealCode),
       ledgerPartyId: parseShortcodeFor("ledgerParty", row.eaterId),
     };
-    byKey.set(diaryEntryRefKey(ref), {
+    const key = diaryEntryRefKey(ref);
+    byKey.set(key, {
       ...row,
       ref,
-      key: diaryEntryRefKey(ref),
+      key,
       mealCode: ref.mealId,
       portionId: id,
       sourceMealCode: parseShortcodeFor("meal", sourceCode),

@@ -101,11 +101,10 @@ export function singlePackageAmount(name: string): PackageAmount | null {
     ),
   ];
   if (matches.length !== 1) return null;
-  const match = matches[0];
-  if (!match) return null;
-  const value = Number(match[1]);
+  const [, amountText, rawUnit] = matches[0]!;
+  const value = Number(amountText);
   if (!Number.isFinite(value) || value <= 0) return null;
-  const unitText = match[2]?.toLowerCase() ?? "";
+  const unitText = rawUnit!.toLowerCase();
   const unit =
     unitText === "kg" || unitText.startsWith("kilo")
       ? "kg"
@@ -131,6 +130,19 @@ async function candidateRows(
 ) {
   const database = getDb(db);
   const today = catalog?.after?.today ?? createIntakeClock().today;
+  const recentLoggedWindow = (
+    intentColumn:
+      | typeof mealRecipePortion.intakeIntent
+      | typeof mealFoodEntry.intakeIntent,
+  ) =>
+    and(
+      gte(meal.date, shiftPlainDate(today, -89)),
+      or(
+        lt(meal.date, today),
+        and(eq(meal.date, today), eq(intentColumn, "logged")),
+      ),
+      sql`${intentColumn} IS DISTINCT FROM ${mealIntakeIntent.enum.skipped}`,
+    );
   const recentRecipeUse = database
     .select({ id: mealRecipePortion.id })
     .from(mealRecipePortion)
@@ -164,15 +176,7 @@ async function candidateRows(
     .where(
       and(
         notDeleted(mealRecipePortion),
-        gte(meal.date, shiftPlainDate(today, -89)),
-        or(
-          lt(meal.date, today),
-          and(
-            eq(meal.date, today),
-            eq(mealRecipePortion.intakeIntent, "logged"),
-          ),
-        ),
-        sql`${mealRecipePortion.intakeIntent} IS DISTINCT FROM ${mealIntakeIntent.enum.skipped}`,
+        recentLoggedWindow(mealRecipePortion.intakeIntent),
       ),
     );
   const recentEntry = (includeIngredient: boolean) =>
@@ -189,12 +193,7 @@ async function candidateRows(
                 eq(mealFoodEntry.ingredientId, ingredient.id),
               )
             : eq(mealFoodEntry.productId, product.id),
-          gte(meal.date, shiftPlainDate(today, -89)),
-          or(
-            lt(meal.date, today),
-            and(eq(meal.date, today), eq(mealFoodEntry.intakeIntent, "logged")),
-          ),
-          sql`${mealFoodEntry.intakeIntent} IS DISTINCT FROM ${mealIntakeIntent.enum.skipped}`,
+          recentLoggedWindow(mealFoodEntry.intakeIntent),
         ),
       );
   const packageMapping = database
@@ -510,8 +509,7 @@ export async function previewNutritionCatalogPage(
   }
   const ingredients = [];
   for (const group of groups.values()) {
-    const [first] = group;
-    if (!first) continue;
+    const first = group[0]!;
     const products = group.map((row) => {
       const food = foods.get(row.rowId);
       const grams = food && productServingGrams(food);

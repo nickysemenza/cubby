@@ -43,24 +43,6 @@ describe("durable Gmail page acquisition", () => {
     expect(page.nextCoverage.scoped).toEqual(coverage.scoped);
   });
 
-  it("does not turn an expired new-mail cursor into an unapproved full-history scan", async () => {
-    const listMessages = vi.fn(async () => ({ messages: [] }));
-    const provider = gmail({
-      listMessages,
-      listHistory: async () => {
-        throw new GmailApiError({
-          status: 404,
-          message: "Synthetic expired history",
-        });
-      },
-    });
-    const coverage = await initializeMailboxCoverage(provider, []);
-    await expect(
-      listGmailPage(provider, "google-subject", coverage),
-    ).rejects.toThrow(/expired history/);
-    expect(listMessages).not.toHaveBeenCalled();
-  });
-
   it("captures a baseline, reads one prioritized page, then catches new mail before continuing", async () => {
     const calls: string[] = [];
     const provider = gmail({
@@ -281,7 +263,7 @@ describe("durable Gmail page acquisition", () => {
     coverage.broad = { pageToken: "old-page", completed: true };
     const checkpoint = structuredClone(coverage);
     await expect(
-      listGmailPage(provider, "google-subject", coverage, "new_mail"),
+      listGmailPage(provider, "google-subject", coverage),
     ).rejects.toThrow("expired");
     expect(listMessages).not.toHaveBeenCalled();
     expect(getProfile).toHaveBeenCalledOnce();

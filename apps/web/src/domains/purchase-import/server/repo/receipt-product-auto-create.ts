@@ -24,7 +24,7 @@ import type {
 import { productExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import type { importSourceKind } from "@cubby/schemas/purchase-import";
 import { sql } from "drizzle-orm";
-import type { z } from "zod";
+import { ZodError, type z } from "zod";
 
 import { decidedExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import { createProvenProduct } from "~/domains/product/server/repo/crud";
@@ -46,7 +46,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { AppError } from "~/server/errors/app-error";
-import { isUniqueViolation } from "~/server/errors/db-errors";
+import { findPgError, isUniqueViolation } from "~/server/errors/db-errors";
 
 import { lineProductName, namesStock } from "../policy/receipt-product";
 import { PurchaseProductExternalIdCollisionError } from "./external-id-learning";
@@ -108,6 +108,53 @@ const isIdentityRace = (error: unknown) =>
   (error instanceof AppError &&
     (error.reason === "PRODUCT_ALREADY_EXISTS" ||
       error.reason === "CONSTRAINT_VIOLATION"));
+
+function hasHttpPageHost(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      Boolean(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Expected issuer refusals from `resolveProductIdentifierSource` (domain-level
+ * validation/ownership refusals, not Postgres/driver or programming errors).
+ */
+const isIdentifierSourceRefusal = (error: unknown): boolean =>
+  error instanceof ZodError ||
+  (error instanceof Error &&
+    findPgError(error) === null &&
+    error.message.startsWith("Identifier issuer "));
+
+async function resolveLineIdentifierSource(
+  tx: Database,
+  input: { url?: string; vendorId: VendorId },
+): Promise<string | null> {
+  if (input.url && !hasHttpPageHost(input.url)) return null;
+  const attempt = () =>
+    withTransaction(tx, (savepoint) =>
+      resolveProductIdentifierSource(savepoint, input),
+    );
+  try {
+    return await attempt();
+  } catch (error) {
+    if (isUniqueViolation(error, "ExternalSource_vendor_issuer_key")) {
+      try {
+        return await attempt();
+      } catch (retryError) {
+        if (isIdentifierSourceRefusal(retryError)) return null;
+        throw retryError;
+      }
+    }
+    if (isIdentifierSourceRefusal(error)) return null;
+    throw error;
+  }
+}
 
 /**
  * Creates and returns a Product for each remaining qualifying principal line
@@ -175,12 +222,10 @@ export async function ensureReceiptLineProducts(
     if (!sourceByUrl.has(urlKey)) {
       sourceByUrl.set(
         urlKey,
-        await withTransaction(tx, (savepoint) =>
-          resolveProductIdentifierSource(savepoint, {
-            url: line.productUrl,
-            vendorId: input.vendorId,
-          }),
-        ).catch(() => null),
+        await resolveLineIdentifierSource(tx, {
+          url: line.productUrl,
+          vendorId: input.vendorId,
+        }),
       );
     }
     const source = sourceByUrl.get(urlKey);

@@ -337,8 +337,6 @@ function decisionExplanation(row: RunDecision): string {
   ].join(" ");
 }
 
-const account = (leg: Pick<TransferPairLeg, "accountName">) => leg.accountName;
-
 function Leg({
   leg,
   direction,
@@ -353,7 +351,7 @@ function Leg({
         aria-label={direction === "out" ? "Outflow" : "Inflow"}
         className="size-3 shrink-0 text-muted-foreground"
       />
-      <span className="truncate text-foreground">{account(leg)}</span>
+      <span className="truncate text-foreground">{leg.accountName}</span>
       <span className="shrink-0 text-xs text-muted-foreground">
         {formatInstant(`${leg.date}T12:00:00Z`, "dateShort")}
       </span>

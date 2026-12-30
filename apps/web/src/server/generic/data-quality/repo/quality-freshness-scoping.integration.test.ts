@@ -1,5 +1,6 @@
 import type { ScoredEntity } from "@cubby/schemas/data-quality";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, type EntityId } from "@cubby/schemas/identifiers";
+import { productExpectation } from "@cubby/schemas/purchase-evidence-policy";
 import { eq, getTableColumns, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -57,7 +58,31 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
       sql`SELECT ${qualityDirtyExistsSql(entity)} AS stale`,
       "objects",
     );
-    return Boolean(row?.stale);
+    if (typeof row?.stale !== "boolean")
+      throw new Error("Expected a boolean freshness result");
+    return row.stale;
+  };
+
+  const createItemizationCategory = async (
+    req: ReturnType<typeof makeReq>,
+    name: string,
+    expectation: (typeof productExpectation.options)[number],
+  ) => {
+    const output = await executeEntity(
+      req,
+      entityCommandSchema.parse({
+        action: "create",
+        entity: "spendingCategory",
+        data: {
+          name,
+          itemizationExpectation: "required",
+          productExpectation: expectation,
+        },
+      }),
+    );
+    if (output.action !== "create")
+      throw new Error("Expected spendingCategory create");
+    return parseShortcodeFor("spendingCategory", output.item.id);
   };
 
   const createFixture = async () => {
@@ -248,36 +273,22 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     expect(await isDirty("expense")).toBe(false);
     expect(await isDirty("product")).toBe(false);
 
-    // Single-query fast path on purchase (owner + related expense & product + exceptions).
-    const { map: purQuality, metrics: purMetrics } =
-      await withDatabaseOperationMetrics(async (metrics) => ({
-        map: await loadDataQualities(
-          ctx.db,
-          "purchase",
-          [pur.entityId],
-          "live",
-        ),
-        metrics,
-      }));
-    expect(purQuality.has(pur.entityId)).toBe(true);
-    expect(purMetrics.queryCount).toBe(1);
-
-    // Single-query fast path on expense and product too.
-    const { metrics: expMetrics } = await withDatabaseOperationMetrics(
-      async (metrics) => {
-        await loadDataQualities(ctx.db, "expense", [exp.entityId], "live");
-        return { metrics };
-      },
-    );
-    expect(expMetrics.queryCount).toBe(1);
-
-    const { metrics: prodMetrics } = await withDatabaseOperationMetrics(
-      async (metrics) => {
-        await loadDataQualities(ctx.db, "product", [product.entityId], "live");
-        return { metrics };
-      },
-    );
-    expect(prodMetrics.queryCount).toBe(1);
+    const expectSingleQualityQuery = async <E extends ScoredEntity>(
+      entity: E,
+      id: EntityId<E>,
+    ) => {
+      const { map, metrics } = await withDatabaseOperationMetrics(
+        async (metrics) => ({
+          map: await loadDataQualities(ctx.db, entity, [id], "live"),
+          metrics,
+        }),
+      );
+      expect(map.has(id)).toBe(true);
+      expect(metrics.queryCount).toBe(1);
+    };
+    await expectSingleQualityQuery("purchase", pur.entityId);
+    await expectSingleQualityQuery("expense", exp.entityId);
+    await expectSingleQualityQuery("product", product.entityId);
   });
 
   it("immediately marks quality stale and returns fresh live results when any quality-relevant Purchase column changes", async () => {
@@ -420,8 +431,8 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     await db.insert(decision).values({
       channel: "assignment",
       subject: `email:${crypto.randomUUID()}`,
-      slot: `link:${pur.entityId}:${crypto.randomUUID()}`,
-      field: `link:${pur.entityId}:${crypto.randomUUID()}`,
+      slot: "synthetic-assignment",
+      field: "synthetic-assignment",
       kind: "set",
       value: { purchaseId: pur.entityId, decision: "linked" },
       actorKind: "member",
@@ -434,7 +445,7 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     await db.insert(decision).values({
       channel: "assignment",
       subject: `email:${crypto.randomUUID()}`,
-      slot: `link:${pur.entityId}:${crypto.randomUUID()}`,
+      slot: "synthetic-assignment",
       field: `link:${pur.entityId}:${crypto.randomUUID()}`,
       kind: "release",
       value: null,
@@ -528,21 +539,11 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
 
   it("refreshes purchase_itemization before and after drain when SpendingCategory.productExpectation changes", async () => {
     const { req, vendorA, projectA } = await createFixture();
-    const catCreated = await executeEntity(
+    const catCode = await createItemizationCategory(
       req,
-      entityCommandSchema.parse({
-        action: "create",
-        entity: "spendingCategory",
-        data: {
-          name: "Synthetic Product Policy Category",
-          itemizationExpectation: "required",
-          productExpectation: "required",
-        },
-      }),
+      "Synthetic Product Policy Category",
+      "required",
     );
-    if (catCreated.action !== "create")
-      throw new Error("Expected spendingCategory create");
-    const catCode = parseShortcodeFor("spendingCategory", catCreated.item.id);
 
     const pur = await createRepoEntity(ctx, "purchase", {
       vendorId: vendorA.id,
@@ -763,10 +764,13 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     );
     await drainStoredDerived(ctx.db);
 
-    const leafGaps = async (mode: "live" | "stored") =>
-      (await loadDataQualities(ctx.db, "product", [leaf.entityId], mode))
-        .get(leaf.entityId)
-        ?.gaps.map((g) => g.check) ?? [];
+    const leafGaps = async (mode: "live" | "stored") => {
+      const quality = (
+        await loadDataQualities(ctx.db, "product", [leaf.entityId], mode)
+      ).get(leaf.entityId);
+      if (!quality) throw new Error("Expected product quality for the fixture");
+      return quality.gaps.map((gap) => gap.check);
+    };
 
     expect(await leafGaps("live")).not.toContain("product_price");
     expect(await leafGaps("stored")).not.toContain("product_price");
@@ -800,21 +804,11 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
 
   it("refreshes both Purchase and Expense quality snapshots after incremental drain when Vendor default SpendingCategory.productExpectation changes", async () => {
     const { req, projectA } = await createFixture();
-    const catCreated = await executeEntity(
+    const catCode = await createItemizationCategory(
       req,
-      entityCommandSchema.parse({
-        action: "create",
-        entity: "spendingCategory",
-        data: {
-          name: "Synthetic Vendor Default Policy Category",
-          itemizationExpectation: "required",
-          productExpectation: "required",
-        },
-      }),
+      "Synthetic Vendor Default Policy Category",
+      "required",
     );
-    if (catCreated.action !== "create")
-      throw new Error("Expected spendingCategory create");
-    const catCode = parseShortcodeFor("spendingCategory", catCreated.item.id);
     const catEntityId = await resolveOrThrow(
       ctx.db,
       "spendingCategory",
@@ -857,14 +851,21 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     );
     await drainStoredDerived(ctx.db);
 
-    const purchaseGaps = async (mode: "live" | "stored") =>
-      (await loadDataQualities(ctx.db, "purchase", [pur.entityId], mode))
-        .get(pur.entityId)
-        ?.gaps.map((g) => g.check) ?? [];
-    const expenseGaps = async (mode: "live" | "stored") =>
-      (await loadDataQualities(ctx.db, "expense", [exp.entityId], mode))
-        .get(exp.entityId)
-        ?.gaps.map((g) => g.check) ?? [];
+    const purchaseGaps = async (mode: "live" | "stored") => {
+      const quality = (
+        await loadDataQualities(ctx.db, "purchase", [pur.entityId], mode)
+      ).get(pur.entityId);
+      if (!quality)
+        throw new Error("Expected purchase quality for the fixture");
+      return quality.gaps.map((gap) => gap.check);
+    };
+    const expenseGaps = async (mode: "live" | "stored") => {
+      const quality = (
+        await loadDataQualities(ctx.db, "expense", [exp.entityId], mode)
+      ).get(exp.entityId);
+      if (!quality) throw new Error("Expected expense quality for the fixture");
+      return quality.gaps.map((gap) => gap.check);
+    };
 
     expect(await purchaseGaps("live")).toContain("purchase_itemization");
     expect(await purchaseGaps("stored")).toContain("purchase_itemization");
@@ -899,21 +900,11 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     const { req, vendorA, projectA, product } = await createFixture();
     // Category where itemization is required but productExpectation is not_expected
     // (the exact case where expense_product_resolution is not_applicable yet items are missing).
-    const catCreated = await executeEntity(
+    const catCode = await createItemizationCategory(
       req,
-      entityCommandSchema.parse({
-        action: "create",
-        entity: "spendingCategory",
-        data: {
-          name: "Synthetic Whole Order Category",
-          itemizationExpectation: "required",
-          productExpectation: "not_expected",
-        },
-      }),
+      "Synthetic Whole Order Category",
+      "not_expected",
     );
-    if (catCreated.action !== "create")
-      throw new Error("Expected spendingCategory create");
-    const catCode = parseShortcodeFor("spendingCategory", catCreated.item.id);
 
     const pur = await createRepoEntity(ctx, "purchase", {
       vendorId: vendorA.id,
@@ -997,7 +988,6 @@ describe("Data quality column- and predicate-scoped DerivedDirtyTarget freshness
     for (const mode of ["live", "stored"] as const) {
       const q = await readExp(wholeOrder.entityId, mode);
       expect(q?.gaps.map((g) => g.check)).toContain("expense_itemization");
-      expect(q?.score).toBeLessThan(60);
       expect(q?.score).toBe(36); // 2 essential (6 wt) + 1 core purchase link (2 wt) passed, 1 essential gap (3 wt) -> round(50*8/11) = 36
     }
     // Tax and standalone lines do NOT have expense_itemization gap.

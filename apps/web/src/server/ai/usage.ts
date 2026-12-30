@@ -65,7 +65,6 @@ const inlineBudgetUsage: AiUsagePort = {
 
 const productionAiUsagePort: AiUsagePort = {
   emit: emitTelemetry,
-  snapshot: snapshotAiUsagePrice,
 };
 
 // Open provider/model strings retain external extractor usage; the registry
@@ -305,7 +304,7 @@ export type RecordAiUsageInput = {
   attempt?: number;
   status?: "succeeded" | "failed";
   gatewayLogId?: string | null;
-  /** A failed call's provider refusal or error; scrubbed and bounded here. */
+  /** A failed call's provider refusal or error. */
   failure?: string | null;
   /**
    * The gateway's own response-cache verdict. Not persisted: a `hit` was not

@@ -17,9 +17,7 @@ import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import { defaultTimelinePage } from "~/server/generic/entity-timeline/repo/default-timeline";
 import type { EntityTimelineImplementation } from "~/server/generic/entity-timeline/service/contracts";
 
-const pad2 = (value: number) => String(value).padStart(2, "0");
-const lastDayOfMonth = (year: number, month: number) =>
-  new Date(Date.UTC(year, month, 0)).getUTCDate();
+import { seasonalGuideIntervals } from "./seasonal-guide-intervals";
 
 /** Plant-specific forecasts and seasonal reference bands for the page cohort. */
 const plantingForecastRows = async (
@@ -98,17 +96,8 @@ const plantingForecastRows = async (
     if (row.status === "finished") continue;
     const bands = guideBandMonthsFor(key);
     for (const method of ["sow", "transplant"] as const) {
-      const months = bands[method];
-      if (!months || months.length === 0) continue;
-      const min = Math.min(...months);
-      const max = Math.max(...months);
-      const start = `${year}-${pad2(min)}-01`;
-      const end = `${year}-${pad2(max)}-${pad2(lastDayOfMonth(year, max))}`;
-      if (
-        (window.from && end < window.from) ||
-        (window.to && start > window.to)
-      )
-        continue;
+      const intervals = seasonalGuideIntervals(bands[method], window, year);
+      if (intervals.length === 0) continue;
       out.push({
         id: `guide-${method}:${id}`,
         name: `Recommended ${method} · ${name}`,
@@ -116,13 +105,7 @@ const plantingForecastRows = async (
         // navigation still belongs to the live planting record.
         link: { entity: "planting", id },
         imageUrl: null,
-        intervals: [
-          {
-            start,
-            end,
-            confident: false,
-          },
-        ],
+        intervals,
         markers: [],
       });
     }

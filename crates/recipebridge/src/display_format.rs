@@ -152,13 +152,14 @@ pub(crate) fn format_short_decimal(value: f64) -> String {
         return format_number(value);
     }
     let abs = value.abs();
-    let (places, rounded) = (0..=2_i32)
-        .map(|places| {
-            let scale = 10_f64.powi(places);
-            (places, (abs * scale).round() / scale)
-        })
-        .find(|(places, rounded)| *places == 2 || (rounded - abs).abs() <= abs * TOLERANCE)
-        .unwrap_or((2, abs));
+    let round = |places: i32| {
+        let scale = 10_f64.powi(places);
+        (places, (abs * scale).round() / scale)
+    };
+    let (places, rounded) = (0..=1_i32)
+        .map(round)
+        .find(|(_, rounded)| (rounded - abs).abs() <= abs * TOLERANCE)
+        .unwrap_or_else(|| round(2));
     if rounded == 0.0 {
         return if abs == 0.0 { "0" } else { "<0.01" }.to_string();
     }
@@ -247,36 +248,24 @@ pub fn format_plain_date(value: &str) -> String {
     let month = component(5, 7);
     let day = component(8, 10);
     let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let days = match month {
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if leap {
-                29
-            } else {
-                28
-            }
-        }
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        _ => 0,
+    let (name, days) = match month {
+        1 => ("Jan", 31),
+        2 => ("Feb", if leap { 29 } else { 28 }),
+        3 => ("Mar", 31),
+        4 => ("Apr", 30),
+        5 => ("May", 31),
+        6 => ("Jun", 30),
+        7 => ("Jul", 31),
+        8 => ("Aug", 31),
+        9 => ("Sep", 30),
+        10 => ("Oct", 31),
+        11 => ("Nov", 30),
+        12 => ("Dec", 31),
+        _ => return value.to_string(),
     };
     if year == 0 || day == 0 || day > days {
         return value.to_string();
     }
-    let name = match month {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        12 => "Dec",
-        _ => return value.to_string(),
-    };
     format!("{name} {day}, {year}")
 }
 
@@ -426,16 +415,20 @@ pub fn format_currency_range(lower: f64, upper: Option<f64>) -> String {
     range_text(lower, upper, format_money)
 }
 
-/// ISO-4217 minor-unit exponents for currencies that are not two-decimal.
-/// HUF and TWD are listed as zero-decimal because card networks and receipts
-/// settle them in whole units. Every other code defaults to two decimals.
-pub fn currency_minor_digits(code: &str) -> u8 {
-    match code.trim().to_ascii_uppercase().as_str() {
+fn normalized_currency_minor_digits(code: &str) -> u8 {
+    match code {
         "BIF" | "CLP" | "DJF" | "GNF" | "HUF" | "ISK" | "JPY" | "KMF" | "KRW" | "PYG" | "RWF"
         | "TWD" | "UGX" | "UYI" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
         "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
         _ => 2,
     }
+}
+
+/// ISO-4217 minor-unit exponents for currencies that are not two-decimal.
+/// HUF and TWD are listed as zero-decimal because card networks and receipts
+/// settle them in whole units. Every other code defaults to two decimals.
+pub fn currency_minor_digits(code: &str) -> u8 {
+    normalized_currency_minor_digits(&code.trim().to_ascii_uppercase())
 }
 
 fn currency_prefix(code: &str) -> Option<&'static str> {
@@ -458,12 +451,12 @@ fn currency_prefix(code: &str) -> Option<&'static str> {
 }
 
 /// Source-currency minor units as display text with the currency's exact
-/// decimals: `€563.50`, `¥1,000`, `-£4.20`, `12.345 KWD`. A whole amount drops
+/// decimals: `€563.50`, `¥1,000`, `−£4.20`, `12.345 KWD`. A whole amount drops
 /// its zero fraction (`€563`, `15 SGD`), as USD money does.
 pub fn format_source_money(minor: i64, currency: &str) -> String {
     let code = currency.trim().to_ascii_uppercase();
-    let digits = usize::from(currency_minor_digits(&code));
-    let sign = if minor < 0 { "-" } else { "" };
+    let digits = usize::from(normalized_currency_minor_digits(&code));
+    let sign = if minor < 0 { "−" } else { "" };
     let abs = minor.unsigned_abs();
     let raw = abs.to_string();
     let padded = if raw.len() <= digits {
@@ -526,7 +519,7 @@ pub fn format_machinery_cost(micros: i64) -> String {
     if micros == 0 {
         return "$0".to_string();
     }
-    let sign = if micros < 0 { "-" } else { "" };
+    let sign = if micros < 0 { "−" } else { "" };
     let abs = micros.unsigned_abs();
     if abs >= 1_000_000 {
         let cents = (abs + 5_000) / 10_000;

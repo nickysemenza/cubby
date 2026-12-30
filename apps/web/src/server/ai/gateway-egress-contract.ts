@@ -48,26 +48,24 @@ export const gatewayEgressInput = z.object({
     privatePayload: z.boolean().optional(),
   }),
 });
-const gatewayAdmission = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("admitted"),
-    token: z.uuid(),
-    // Credit admissions: the refusal epoch their response is observed under.
-    epoch: z.number().optional(),
-  }),
-  z.object({
-    kind: z.literal("wait"),
-    until: z.number(),
-    providerRateLimit: z.literal(true).optional(),
-  }),
+export type GatewayAdmission =
+  | {
+      kind: "admitted";
+      token: string;
+      // Credit admissions: the refusal epoch their response is observed under.
+      epoch?: number;
+    }
+  | {
+      kind: "wait";
+      until: number;
+      providerRateLimit?: true;
+    }
   // A recorded provider funding refusal: refused now, with no upstream call.
-  z.object({
-    kind: z.literal("refused"),
-    until: z.number(),
-    reason: z.string(),
-  }),
-]);
-export type GatewayAdmission = z.infer<typeof gatewayAdmission>;
+  | {
+      kind: "refused";
+      until: number;
+      reason: string;
+    };
 /** `reason` is the provider's raw refusal body; `until` is epoch ms. */
 export type CreditRefusal = Omit<
   Extract<GatewayAdmission, { kind: "refused" }>,

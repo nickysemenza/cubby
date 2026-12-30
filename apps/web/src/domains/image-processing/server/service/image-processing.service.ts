@@ -33,6 +33,8 @@ import {
   getLeasedImageProcessingJobContext,
   withImageProcessingTransaction,
   type DeviceImageClaimBatch,
+  type TransparentOutputCheck,
+  type VerifiedImageDerivative,
 } from "~/domains/image-processing/server/repo/image-processing";
 import {
   assignImageProcessingExecutor,
@@ -64,24 +66,6 @@ export async function cleanupExpiredImageProcessingOrphans(
   await finalizeImageProcessingOrphans(db, keys);
   return keys.length;
 }
-
-type TransparentOutputCheck = {
-  failed: string[];
-  claimed: {
-    contentType: "image/png";
-    sha256: string;
-    width: number;
-    height: number;
-  };
-  stored: {
-    contentType: string | null;
-    detectedContentType: string;
-    sha256: string;
-    width: number | null;
-    height: number | null;
-    transparency: boolean;
-  };
-};
 
 class TransparentOutputMismatchError extends Error {
   constructor(
@@ -199,16 +183,9 @@ export async function completeCompanionImageProcessingResult(
     });
     return { adopted: false };
   }
-  const completion = await completeImageProcessingJob(db, prepared.input);
+  const completion = await completeImageProcessingJob(db, prepared);
   return { adopted: completion.adopted };
 }
-
-type VerifiedDerivative = {
-  sha256: string;
-  contentType: "image/png";
-  width: number;
-  height: number;
-};
 
 async function prepareCompanionCompletion(
   db: Database,
@@ -223,20 +200,14 @@ async function prepareCompanionCompletion(
       result,
       result.outcome,
     );
-    return verifiedDerivative
-      ? {
-          input: { result, verifiedDerivative },
-        }
-      : null;
+    return verifiedDerivative ? { result, verifiedDerivative } : null;
   }
   if (
     result.outcome.kind === "describe_image" &&
     result.outcome.status === "completed"
   )
     return prepareAppleDescriptionCompletion(db, result, result.outcome);
-  return {
-    input: { result },
-  };
+  return { result };
 }
 
 async function prepareSubjectLiftCompletion(
@@ -246,7 +217,7 @@ async function prepareSubjectLiftCompletion(
     ImageProcessingResult["outcome"],
     { kind: "subject_lift"; status: "completed" }
   >,
-): Promise<VerifiedDerivative | null> {
+): Promise<VerifiedImageDerivative | null> {
   const outputKey = await getLeasedImageProcessingOutputKey(db, result);
   if (!outputKey) return null;
   try {
@@ -306,23 +277,21 @@ async function prepareAppleDescriptionCompletion(
     },
   };
   return {
-    input: {
-      result: completionResult,
-      runtime: outcome.runtime,
-      appleAnalysis: {
+    result: completionResult,
+    runtime: outcome.runtime,
+    appleAnalysis: {
+      provider: "apple",
+      model,
+      promptRevision: IMAGE_DESCRIPTION_PROMPT_REVISION,
+      resultSchemaRevision: IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
+      inputFingerprint: imageDescriptionInputFingerprint({
+        sourceContentHash: context.sourceContentHash,
+        contentType: context.contentType,
         provider: "apple",
         model,
         promptRevision: IMAGE_DESCRIPTION_PROMPT_REVISION,
         resultSchemaRevision: IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
-        inputFingerprint: imageDescriptionInputFingerprint({
-          sourceContentHash: context.sourceContentHash,
-          contentType: context.contentType,
-          provider: "apple",
-          model,
-          promptRevision: IMAGE_DESCRIPTION_PROMPT_REVISION,
-          resultSchemaRevision: IMAGE_DESCRIPTION_RESULT_SCHEMA_REVISION,
-        }),
-      },
+      }),
     },
   };
 }
@@ -450,7 +419,6 @@ export async function pullCompanionImageProcessing(
         deviceInstallId: participation.deviceInstallId,
         fingerprint,
         remotePaused: participation.remotePaused,
-        automaticWork: participation.automaticWork,
         deviceGeneration: idle.deviceGeneration,
       }),
     );
@@ -574,25 +542,21 @@ export async function claimCompanionImageCommands(
         }
         const command = await prepareCompanionImageCommand(claimed);
         // Keep the savepoint: failed output reservation must undo the assignment.
-        const assigned = await withImageProcessingTransaction(
-          tx,
-          async (step) => {
-            const accepted = await assignImageProcessingExecutor(step, {
-              jobId: claimed.id,
-              attemptId: claimed.attemptId,
-              userId: input.userId,
-              sharedTransaction: true,
-              executor: {
-                kind: "device",
-                deviceId: device.deviceId,
-                name: device.deviceName ?? "Apple device",
-                platform: device.platform,
-                appVersion: device.appVersion,
-                osVersion: device.osVersion ?? null,
-              },
-            });
-            return accepted;
-          },
+        const assigned = await withImageProcessingTransaction(tx, (step) =>
+          assignImageProcessingExecutor(step, {
+            jobId: claimed.id,
+            attemptId: claimed.attemptId,
+            userId: input.userId,
+            sharedTransaction: true,
+            executor: {
+              kind: "device",
+              deviceId: device.deviceId,
+              name: device.deviceName ?? "Apple device",
+              platform: device.platform,
+              appVersion: device.appVersion,
+              osVersion: device.osVersion ?? null,
+            },
+          }),
         );
         if (!assigned) {
           await release("Device assignment was refused");
@@ -620,7 +584,6 @@ export async function claimCompanionImageCommands(
     if (commands.length) {
       const expires = await finalizeCompanionImageLeases(tx, {
         claims: commands,
-        deviceId: device.deviceId,
         leaseMs: input.leaseMs,
       });
       await ringDeviceWorkAt(tx, expires);

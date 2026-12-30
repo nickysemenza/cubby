@@ -141,10 +141,11 @@ const renderNewRoute = (entity: RoutedEntity): string => {
   );
 };
 
+const detailQuery = (entityKey: string, shortcode: string): string =>
+  `entityDetailFor(${JSON.stringify(entityKey)}).queryOptions(${shortcode})`;
+
 const renderDetailPageImpl = (entity: RoutedEntity): string => {
   const { detailParam } = browserRoutes(entity);
-  const query = (shortcode: string) =>
-    `entityDetailFor(${JSON.stringify(entity.key)}).queryOptions(${shortcode})`;
   const imports = [
     importLine(GENERIC_DETAIL),
     'import { detailPage, notFoundPage } from "~/entity/routing/detail-page";',
@@ -155,7 +156,7 @@ const renderDetailPageImpl = (entity: RoutedEntity): string => {
     `${imports.join("\n")}\n\n` +
     `export const Page = detailPage({\n` +
     `  entity: ${JSON.stringify(entity.key)},\n` +
-    `  query: (${detailParam}) => ${query(detailParam)},\n` +
+    `  query: (${detailParam}) => ${detailQuery(entity.key, detailParam)},\n` +
     `  render: (record, ${detailParam}) => <${GENERIC_DETAIL.export} key={${detailParam}} entity=${JSON.stringify(entity.key)} record={record} />,\n` +
     "});\n\n" +
     `export const NotFound = notFoundPage(${JSON.stringify(entity.key)});\n`
@@ -165,8 +166,6 @@ const renderDetailPageImpl = (entity: RoutedEntity): string => {
 const renderDetailRoute = (entity: RoutedEntity): string => {
   const { stem, basePath, detailParam } = browserRoutes(entity);
   const name = pascalCase(basePath);
-  const query = (shortcode: string) =>
-    `entityDetailFor(${JSON.stringify(entity.key)}).queryOptions(${shortcode})`;
   const imports = [
     'import { createFileRoute } from "@tanstack/react-router";',
     "",
@@ -183,7 +182,7 @@ const renderDetailRoute = (entity: RoutedEntity): string => {
     `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/(generated)/${basePath}/$${detailParam}`)})({\n` +
     "  loader: async ({ params, context, location }) => {\n" +
     "    await Promise.all([\n" +
-    `      ensureDetailRecord(context.queryClient, ${query(`params.${detailParam}`)}, {\n` +
+    `      ensureDetailRecord(context.queryClient, ${detailQuery(entity.key, `params.${detailParam}`)}, {\n` +
     `        entity: ${JSON.stringify(entity.key)},\n` +
     `        shortcode: params.${detailParam},\n` +
     "        href: location.href,\n" +

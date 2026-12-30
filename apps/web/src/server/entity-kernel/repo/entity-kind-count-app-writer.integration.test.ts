@@ -18,7 +18,6 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db/database";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { entityIdentity } from "~/server/db/schema";
-import { recordMergeRedirects } from "~/server/entity-kernel/repo/entity-identity";
 import {
   insertEntityIdentities,
   redirectAndTombstoneEntityIdentities,
@@ -57,12 +56,10 @@ async function readKindCountComparison(db: Database) {
   const trackedRes = await getDb(db).execute<{
     kind: string;
     signedTotal: number;
-    clampedTotal: number;
   }>(sql`
     SELECT
       "kind",
-      sum(n)::int AS "signedTotal",
-      GREATEST(0, sum(n))::int AS "clampedTotal"
+      sum(n)::int AS "signedTotal"
     FROM (
       SELECT "kind", "liveCount" AS n FROM "EntityKindCount"
       UNION ALL
@@ -73,31 +70,21 @@ async function readKindCountComparison(db: Database) {
 
   const actual = new Map(actualRes.rows.map((r) => [r.kind, r.live]));
   const signed = new Map(trackedRes.rows.map((r) => [r.kind, r.signedTotal]));
-  const clamped = new Map(trackedRes.rows.map((r) => [r.kind, r.clampedTotal]));
-  const allKinds = new Set([
-    ...actual.keys(),
-    ...signed.keys(),
-    ...clamped.keys(),
-  ]);
+  const allKinds = new Set([...actual.keys(), ...signed.keys()]);
 
   const actualObj: Record<string, number> = {};
   const signedObj: Record<string, number> = {};
-  const clampedObj: Record<string, number> = {};
   for (const kind of [...allKinds].sort()) {
     actualObj[kind] = actual.get(kind) ?? 0;
     signedObj[kind] = signed.get(kind) ?? 0;
-    clampedObj[kind] = clamped.get(kind) ?? 0;
   }
-  return { actualObj, signedObj, clampedObj };
+  return { actualObj, signedObj };
 }
 
 async function assertExactEntityKindCountParity(db: Database): Promise<void> {
-  const { actualObj, signedObj, clampedObj } =
-    await readKindCountComparison(db);
-  // Check unsigned AND raw signed totals so an over-decrement below 0 is never
-  // hidden by GREATEST(0, ...).
+  const { actualObj, signedObj } = await readKindCountComparison(db);
+  // Check raw signed totals so an over-decrement below 0 is never hidden.
   expect(signedObj).toEqual(actualObj);
-  expect(clampedObj).toEqual(actualObj);
 }
 
 describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
@@ -127,47 +114,6 @@ describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
       )
     `);
     expect(fnRows.rows).toHaveLength(0);
-    await assertExactEntityKindCountParity(ctx.db);
-
-    const keeperId = crypto.randomUUID();
-    const loserId = crypto.randomUUID();
-    const preDeletedId = crypto.randomUUID();
-    await insertEntityIdentities(ctx.db, [
-      {
-        id: keeperId,
-        kind: "product",
-        shortcode: generateShortcode("product"),
-      },
-      {
-        id: loserId,
-        kind: "product",
-        shortcode: generateShortcode("product"),
-      },
-      {
-        id: preDeletedId,
-        kind: "product",
-        shortcode: generateShortcode("product"),
-        deletedAt: new Date("2026-01-01T00:00:00.000Z"),
-      },
-    ]);
-    await assertExactEntityKindCountParity(ctx.db);
-
-    await tombstoneEntityIdentities(ctx.db, [loserId], new Date(), {
-      pruneSnapshots: false,
-    });
-    await assertExactEntityKindCountParity(ctx.db);
-
-    await restoreEntityIdentities(ctx.db, [loserId]);
-    await assertExactEntityKindCountParity(ctx.db);
-
-    await redirectAndTombstoneEntityIdentities(ctx.db, keeperId, [
-      loserId,
-      preDeletedId,
-    ]);
-    await assertExactEntityKindCountParity(ctx.db);
-
-    const compacted = await compactEntityKindCounts(ctx.db);
-    expect(compacted).toBeGreaterThan(0);
     await assertExactEntityKindCountParity(ctx.db);
   });
 
@@ -302,10 +248,10 @@ describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
     await redirectAndTombstoneEntityIdentities(ctx.db, prod2, [deadProd]);
     await assertExactEntityKindCountParity(ctx.db);
 
-    // Now merge live prod2 -> prod1 via recordMergeRedirects. This updates BOTH live prod2
+    // Now merge live prod2 -> prod1 via redirectAndTombstoneEntityIdentities. This updates BOTH live prod2
     // (live -> deleted, -1) AND already-deleted transitive redirect deadProd (stays deleted, 0 delta!).
     const redirected = await withTransaction(ctx.db, (tx) =>
-      recordMergeRedirects(tx, prod1, [prod2]),
+      redirectAndTombstoneEntityIdentities(tx, prod1, [prod2]),
     );
     expect(redirected.map((r) => r.id).sort()).toEqual(
       [prod2, deadProd].sort(),
@@ -348,6 +294,17 @@ describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
     const repointPgError = findPgError(repointLiveError);
     expect(repointPgError?.code).toBe("23514");
     expect(repointPgError?.constraint).toBe("Entity_merged_is_deleted_check");
+    await assertExactEntityKindCountParity(ctx.db);
+
+    // Mixed explicit-donor redirect (live + already-deleted in one call) and compaction drain.
+    await redirectAndTombstoneEntityIdentities(ctx.db, prod1, [
+      prod2,
+      deadProd2,
+    ]);
+    await assertExactEntityKindCountParity(ctx.db);
+
+    const compacted = await compactEntityKindCounts(ctx.db);
+    expect(compacted).toBeGreaterThan(0);
     await assertExactEntityKindCountParity(ctx.db);
   });
 
@@ -392,9 +349,8 @@ describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
     await Promise.all([...workers, ...compactors]);
     await assertExactEntityKindCountParity(ctx.db);
 
-    // Race tombstoneEntityIdentities vs redirectAndTombstoneEntityIdentities on overlapping
-    // multi-ID batches in opposing argument orders to prove FOR NO KEY UPDATE OF e ORDER BY id
-    // prevents deadlocks and never double-decrements a row.
+    // Concurrent smoke/parity check: overlapping multi-ID tombstones and redirects
+    // must settle without double-decrementing any row.
     const keeperId = crypto.randomUUID();
     const racedIds = Array.from({ length: 8 }, () => crypto.randomUUID());
     await insertEntityIdentities(ctx.db, [
@@ -448,9 +404,9 @@ describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
     await assertExactEntityKindCountParity(ctx.db);
 
     const finalCompacted = await compactEntityKindCounts(ctx.db);
-    expect(finalCompacted).toBeGreaterThanOrEqual(0);
-    const comparison = await readKindCountComparison(ctx.db);
-    expect(comparison.signedObj).toEqual(comparison.actualObj);
+    expect(finalCompacted).toBeGreaterThan(0);
+    expect(await compactEntityKindCounts(ctx.db)).toBe(0);
+    await assertExactEntityKindCountParity(ctx.db);
   });
 
   it("keeps exact EntityKindCount parity across grouped purchase fold with transitive redirect and undo", async () => {

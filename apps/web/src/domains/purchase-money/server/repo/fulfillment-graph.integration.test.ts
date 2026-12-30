@@ -1,6 +1,11 @@
 import { emailProvider } from "@cubby/schemas/email-fields";
 import { entitySchema } from "@cubby/schemas/entity";
-import { parseShortcodeFor, type ShipmentId } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  type ShipmentId,
+  type LedgerPartyId,
+  type VendorId,
+} from "@cubby/schemas/identifiers";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
 import {
   SHIPMENT_IDENTITY_PERIOD_DAYS,
@@ -30,7 +35,7 @@ import {
 } from "~/server/db/schema";
 
 import {
-  carrierOnlyEmailTrackingRefBranchSql,
+  carrierOnlyCandidatesCtes,
   emailTrackingRefCandidatesSql,
   findPurchaseForShopOrderViaShipment,
   resolveShipmentPurchaseFromSources,
@@ -225,46 +230,9 @@ describe("resolveCarrierOnlyPurchase EmailTrackingRef + resolvedTracking prefilt
     trackingNumber: string,
   ): Promise<string[]> {
     const number = shipmentTrackingIdentityNumber(trackingNumber);
-    const branch = carrierOnlyEmailTrackingRefBranchSql(number);
-    expect(branch).not.toBeNull();
     const rows = await getDb(ctx.db).execute<{ id: string }>(sql`
-      WITH shipment_window AS MATERIALIZED (
-        SELECT
-          first_day,
-          last_day,
-          ((last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int)::timestamp
-            AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_from,
-          ((first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS + 1}::int)::timestamp
-            AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_to
-        FROM ${shipmentIdentityWindowSql(sql`${shipmentId}::uuid`)} w
-      ),
-      candidate_ids AS MATERIALIZED (
-        ${branch!}
-        UNION
-        SELECT e.id
-        FROM shipment_window w
-        JOIN "Email" e
-          ON e."receivedAt" >= w.received_from
-          AND e."receivedAt" < w.received_to
-        WHERE ${notDeleted("e")}
-          AND e."mailKeysChecksum" = e.checksum
-          AND e."structuredSignals" IS NOT NULL
-          AND e."structuredSignals" ? 'resolvedTracking'
-          AND e."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
-      )
-      SELECT "Email".id
-      FROM candidate_ids c
-      CROSS JOIN shipment_window w
-      JOIN "Email" ON "Email".id = c.id
-      WHERE "Email"."receivedAt" >= w.received_from
-        AND "Email"."receivedAt" < w.received_to
-        AND ${notDeleted("Email")}
-        AND "Email"."mailKeysChecksum" = "Email".checksum
-        AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
-        AND NOT ${isNotificationSenderSql(sql`"Email"`)}
-        AND ("Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', ${number}::text))
-          OR "Email"."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', ${number}::text)))
-      ORDER BY "Email".id
+      WITH ${carrierOnlyCandidatesCtes(shipmentId, number)}
+      SELECT id FROM candidates ORDER BY id
     `);
     return rows.rows.map((r) => r.id);
   }
@@ -339,16 +307,8 @@ describe("resolveCarrierOnlyPurchase EmailTrackingRef + resolvedTracking prefilt
   }
 
   async function createLinkedMerchantEmail(input: {
-    partyId: ReturnType<typeof insert<"ledgerParty">> extends Promise<infer T>
-      ? T extends { id: infer Id }
-        ? Id
-        : never
-      : never;
-    sellerId: ReturnType<typeof insert<"vendor">> extends Promise<infer T>
-      ? T extends { id: infer Id }
-        ? Id
-        : never
-      : never;
+    partyId: LedgerPartyId;
+    sellerId: VendorId;
     orderId: string;
     messageSuffix: string;
     receivedAt: Date;
@@ -684,7 +644,6 @@ describe("findTrackingLinkedPurchases EmailTrackingRef prefilter parity and buff
   type PlanNode = {
     "Shared Hit Blocks"?: number;
     "Shared Read Blocks"?: number;
-    Plans?: PlanNode[];
   };
   const totalBuffers = (node: PlanNode): number =>
     (node["Shared Hit Blocks"] ?? 0) + (node["Shared Read Blocks"] ?? 0);

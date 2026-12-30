@@ -1,7 +1,6 @@
 import type {
   ImpactItem,
   OperationDisposition,
-  OperationEffect,
 } from "@cubby/schemas/entity-integrity";
 import { and, count, getTableColumns, inArray, type SQL } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
@@ -59,9 +58,7 @@ export async function countByTarget(
   if (!opts.includeDeleted) {
     // Guarded rather than assumed: a hard-delete-only child table has no
     // column to filter on.
-    const deletedAt = Object.entries(getTableColumns(table)).find(
-      ([columnName]) => columnName === "deletedAt",
-    )?.[1];
+    const deletedAt = getTableColumns(table).deletedAt;
     if (!deletedAt) {
       throw new Error(
         `countByTarget: ${String(column.name)}'s table has no deletedAt — pass includeDeleted for a hard-delete-only table.`,
@@ -78,17 +75,13 @@ export async function countByTarget(
     .groupBy(column);
 
   const out: Record<string, number> = {};
-  for (const row of rows) {
-    if (row.key != null) out[String(row.key)] = Number(row.n);
-  }
+  for (const row of rows) out[String(row.key)] = row.n;
   return out;
 }
 
 /** Build an {@link ImpactItem} from a per-target count map, or null if empty. */
 export function impact(args: {
-  disposition: Pick<OperationDisposition, "code" | "description"> & {
-    effect: OperationEffect;
-  };
+  disposition: Pick<OperationDisposition, "code" | "description" | "effect">;
   edgeKey?: string;
   label: string;
   byTargetId: Record<string, number>;
@@ -108,25 +101,22 @@ export function impact(args: {
 }
 
 /**
- * A consequence that isn't a row count at all — a recompute, a cache
- * invalidation, a queued embedding sweep. These are why `sideEffects` exists
- * separately from `changes`: they are real and worth surfacing, but there is
- * nothing to count per target.
+ * A counted consequence outside the incoming edge changes, such as a
+ * recompute triggered by the merge.
  */
 export function sideEffect(args: {
   code: string;
   label: string;
   description: string;
-  effect?: OperationEffect;
-  total?: number;
+  total: number;
   byTargetId?: Record<string, number>;
 }): ImpactItem {
   return {
     code: args.code,
-    effect: args.effect ?? "preserve",
+    effect: "preserve",
     label: args.label,
     description: args.description,
-    total: args.total ?? 0,
+    total: args.total,
     byTargetId: args.byTargetId ?? {},
   };
 }

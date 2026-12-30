@@ -28,7 +28,6 @@ import {
   eq,
   isNotNull,
   notExists,
-  or,
   type SQL,
   type SQLWrapper,
   sql,
@@ -42,11 +41,8 @@ import {
   type DerivedProjectionQuery,
   type ExpenseDerivedReadContext,
   type ExpenseDerivedBatchRead,
-  expenseDerivedCostRead,
-  expenseDerivedReadSql,
   expenseSelectionForWhere,
 } from "~/domains/expense/server/repo/expense-derived-read";
-import { effectiveExpenseProjectSql } from "~/domains/expense/server/repo/expense-inheritance";
 import {
   expenseAllocationScopeConditionSql,
   type ExpenseAllocationProjectScope,
@@ -202,10 +198,8 @@ type AllocatedFacetId = "trade" | "costType";
 const isExpenseAllocatedFacet = (id: FacetId): id is AllocatedFacetId =>
   id === "trade" || id === "costType";
 
-function isExpenseScalarFacet(
-  id: FacetId,
-): id is ScalarFacetId | AllocatedFacetId {
-  return Object.hasOwn(scalarFacetSpecs, id) || isExpenseAllocatedFacet(id);
+function isExpenseScalarFacet(id: FacetId): id is ScalarFacetId {
+  return Object.hasOwn(scalarFacetSpecs, id);
 }
 
 const zeroAggregate = (): ExpenseAnalyzeAggregate => ({
@@ -318,13 +312,6 @@ const suggestedNet = sql<
   number | null
 >`(sum(allocation."attributedCents"::bigint) filter (where allocation.suggested) / 100.0)::float`;
 
-const allocatedSharesRelation = (
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
-) =>
-  prepared?.allocations ??
-  sql`(${expenseDerivedReadSql("shares", { scope: allocationScope })}) allocation`;
-
 const allocatedScopeCondition = (
   allocationScope?: ExpenseAllocationProjectScope,
 ) =>
@@ -334,13 +321,12 @@ const allocatedScopeCondition = (
 
 function withAllocatedDimensionJoins<T extends PgSelect>(
   qb: T,
-  allocationScope: ExpenseAllocationProjectScope | undefined,
-  prepared: ExpenseDerivedBatchRead | undefined,
+  prepared: ExpenseDerivedBatchRead,
   chargeAlias?: string,
 ) {
   const base = qb
     .innerJoin(
-      allocatedSharesRelation(allocationScope, prepared),
+      prepared.allocations,
       sql`allocation."expenseId" = ${expense.id}`,
     )
     .leftJoin(
@@ -380,12 +366,9 @@ function withAllocatedDimensionJoins<T extends PgSelect>(
 }
 
 function scopeAggregateQuery(
-  db: Database,
   where: SQL | undefined,
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
+  read: ExpenseDerivedBatchRead,
 ) {
-  const read = prepared ?? expenseDerivedCostRead(db, allocationScope);
   return read.select({ ...read.aggregate, unpricedCount }).where(where);
 }
 
@@ -393,14 +376,14 @@ function allocatedAggregateQuery(
   db: Database,
   where: SQL | undefined,
   shareCondition: SQL,
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
+  allocationScope: ExpenseAllocationProjectScope | undefined,
+  prepared: ExpenseDerivedBatchRead,
 ) {
   return getDb(db)
     .select({ ...expenseShareAggregateFields(), unpricedCount })
     .from(expense)
     .innerJoin(
-      allocatedSharesRelation(allocationScope, prepared),
+      prepared.allocations,
       sql`allocation."expenseId" = ${expense.id}`,
     )
     .where(
@@ -412,8 +395,8 @@ function groupedDimensionQuery(
   db: Database,
   where: SQL | undefined,
   dimension: Dimension,
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
+  allocationScope: ExpenseAllocationProjectScope | undefined,
+  prepared: ExpenseDerivedBatchRead,
   rollup: Rollup = "none",
 ) {
   const spec = dimensionSpecFor(dimension, rollup);
@@ -430,7 +413,6 @@ function groupedDimensionQuery(
           })
           .from(expense)
           .$dynamic(),
-        allocationScope,
         prepared,
       )
         .where(
@@ -447,7 +429,7 @@ function groupedDimensionQuery(
     );
   }
   const charge = alias(purchase, "analyzeDimensionCharge");
-  const read = prepared ?? expenseDerivedCostRead(db, allocationScope);
+  const read = prepared;
   return read
     .select({
       key: spec.key,
@@ -455,10 +437,6 @@ function groupedDimensionQuery(
       ...read.aggregate,
       unpricedCount,
     })
-    .leftJoin(
-      project,
-      and(eq(effectiveExpenseProjectSql(), project.id), notDeleted(project)),
-    )
     .leftJoin(
       charge,
       and(eq(expense.purchaseId, charge.id), notDeleted(charge)),
@@ -485,8 +463,8 @@ function groupedCellsQuery(
   where: SQL | undefined,
   rowDimension: ExpenseAnalyzeRowDimension,
   columnDimension: ExpenseAnalyzeColumnDimension,
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
+  allocationScope: ExpenseAllocationProjectScope | undefined,
+  prepared: ExpenseDerivedBatchRead,
   rollup: Rollup = "none",
 ) {
   const row = dimensionSpecFor(rowDimension, rollup);
@@ -506,7 +484,6 @@ function groupedCellsQuery(
         })
         .from(expense)
         .$dynamic(),
-      allocationScope,
       prepared,
       "analyzeAllocatedCellCharge",
     )
@@ -529,7 +506,7 @@ function groupedCellsQuery(
       .orderBy(row.key, column.key);
   }
   const charge = alias(purchase, "analyzeCellCharge");
-  const read = prepared ?? expenseDerivedCostRead(db, allocationScope);
+  const read = prepared;
   return read
     .select({
       rowKey: row.key,
@@ -537,10 +514,6 @@ function groupedCellsQuery(
       ...read.aggregate,
       unpricedCount,
     })
-    .leftJoin(
-      project,
-      and(eq(effectiveExpenseProjectSql(), project.id), notDeleted(project)),
-    )
     .leftJoin(
       charge,
       and(eq(expense.purchaseId, charge.id), notDeleted(charge)),
@@ -566,8 +539,8 @@ function allocatedGridCountQuery(
   where: SQL | undefined,
   rowDimension: ExpenseAnalyzeRowDimension,
   columnDimension: ExpenseAnalyzeColumnDimension | null | undefined,
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
+  allocationScope: ExpenseAllocationProjectScope | undefined,
+  prepared: ExpenseDerivedBatchRead,
   rollup: Rollup = "none",
 ) {
   const countedColumn = keepsUncategorizedSpendingColumn(
@@ -590,7 +563,6 @@ function allocatedGridCountQuery(
       })
       .from(expense)
       .$dynamic(),
-    allocationScope,
     prepared,
     "analyzeGridCountCharge",
   ).where(and(where, ...keys, allocatedScopeCondition(allocationScope)));
@@ -709,13 +681,10 @@ function includeSelectedExpenseFacetZeroOptions(
 }
 
 function scalarFacetQuery(
-  db: Database,
   where: SQL | undefined,
   spec: (typeof scalarFacetSpecs)[keyof typeof scalarFacetSpecs],
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
+  read: ExpenseDerivedBatchRead,
 ) {
-  const read = prepared ?? expenseDerivedCostRead(db, allocationScope);
   return read
     .select({
       value: spec.value,
@@ -731,8 +700,8 @@ function allocatedFacetQuery(
   db: Database,
   where: SQL | undefined,
   id: AllocatedFacetId,
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
+  allocationScope: ExpenseAllocationProjectScope | undefined,
+  prepared: ExpenseDerivedBatchRead,
 ) {
   const value = dimensionSpecs[id].key;
   return getDb(db)
@@ -743,7 +712,7 @@ function allocatedFacetQuery(
     })
     .from(expense)
     .innerJoin(
-      allocatedSharesRelation(allocationScope, prepared),
+      prepared.allocations,
       sql`allocation."expenseId" = ${expense.id}`,
     )
     .where(
@@ -761,8 +730,8 @@ function entityFacetQuery(
   db: Database,
   where: SQL | undefined,
   dimension: "project" | "vendor",
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
+  allocationScope: ExpenseAllocationProjectScope | undefined,
+  prepared: ExpenseDerivedBatchRead,
 ) {
   if (dimension === "project") {
     return getDb(db)
@@ -773,7 +742,7 @@ function entityFacetQuery(
       })
       .from(expense)
       .innerJoin(
-        allocatedSharesRelation(allocationScope, prepared),
+        prepared.allocations,
         sql`allocation."expenseId" = ${expense.id}`,
       )
       .innerJoin(
@@ -787,7 +756,7 @@ function entityFacetQuery(
 
   const spec = dimensionSpecs[dimension];
   const charge = alias(purchase, "facetDimensionCharge");
-  const read = prepared ?? expenseDerivedCostRead(db, allocationScope);
+  const read = prepared;
   return read
     .select({
       value: spec.key,
@@ -815,12 +784,9 @@ const hasLiveVendor = sql`EXISTS (
 )`;
 
 function vendorPresenceFacetQuery(
-  db: Database,
   where: SQL | undefined,
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
+  read: ExpenseDerivedBatchRead,
 ) {
-  const read = prepared ?? expenseDerivedCostRead(db, allocationScope);
   return read
     .select({
       any: sql<number>`count(*) filter (where ${hasLiveVendor})::int`,
@@ -832,8 +798,7 @@ function vendorPresenceFacetQuery(
 function projectPresenceFacetQuery(
   db: Database,
   where: SQL | undefined,
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
+  prepared: ExpenseDerivedBatchRead,
 ) {
   return getDb(db)
     .select({
@@ -842,7 +807,7 @@ function projectPresenceFacetQuery(
     })
     .from(expense)
     .innerJoin(
-      allocatedSharesRelation(allocationScope, prepared),
+      prepared.allocations,
       sql`allocation."expenseId" = ${expense.id}`,
     )
     .where(where);
@@ -868,7 +833,6 @@ const asOneDimensionCells = (rows: BucketRow[]): CellRow[] =>
 
 export const loadExpenseAnalysisPeriod = async (
   db: Database,
-  gridWhere: SQL | undefined,
   scopeWhere: SQL | undefined,
   rowDimension: ExpenseAnalyzeRowDimension,
   columnDimension: ExpenseAnalyzeColumnDimension | null | undefined,
@@ -880,8 +844,8 @@ export const loadExpenseAnalysisPeriod = async (
     (columnDimension != null && isAllocatedDimension(columnDimension));
   const datedGridWhere =
     rowDimension === "month" || columnDimension === "month"
-      ? and(gridWhere, isNotNull(expense.date))
-      : gridWhere;
+      ? and(scopeWhere, isNotNull(expense.date))
+      : scopeWhere;
   const guestBeneficiaryWeightsSql =
     await prepareGuestBeneficiaryExclusionWeightsSql(db);
   const projections = await executeExpenseDerivedBatch(
@@ -889,9 +853,7 @@ export const loadExpenseAnalysisPeriod = async (
     {
       scope: allocationScope,
       where: scopeWhere,
-      expenseIds: expenseSelectionForWhere(
-        gridWhere && scopeWhere ? or(gridWhere, scopeWhere) : undefined,
-      ),
+      expenseIds: expenseSelectionForWhere(scopeWhere),
     },
     (read) => ({
       rows: groupedDimensionQuery(
@@ -902,33 +864,41 @@ export const loadExpenseAnalysisPeriod = async (
         read,
         rollup,
       ),
-      columns: groupedDimensionQuery(
-        db,
-        columnDimension ? datedGridWhere : sql`false`,
-        columnDimension ?? "month",
-        allocationScope,
-        read,
-        rollup,
-      ),
-      cells: groupedCellsQuery(
-        db,
-        columnDimension ? datedGridWhere : sql`false`,
-        rowDimension,
-        columnDimension ?? "month",
-        allocationScope,
-        read,
-        rollup,
-      ),
-      scope: scopeAggregateQuery(db, scopeWhere, allocationScope, read),
-      gridCount: allocatedGridCountQuery(
-        db,
-        allocated ? datedGridWhere : sql`false`,
-        rowDimension,
-        columnDimension,
-        allocationScope,
-        read,
-        rollup,
-      ),
+      ...(columnDimension
+        ? {
+            columns: groupedDimensionQuery(
+              db,
+              datedGridWhere,
+              columnDimension,
+              allocationScope,
+              read,
+              rollup,
+            ),
+            cells: groupedCellsQuery(
+              db,
+              datedGridWhere,
+              rowDimension,
+              columnDimension,
+              allocationScope,
+              read,
+              rollup,
+            ),
+          }
+        : {}),
+      scope: scopeAggregateQuery(scopeWhere, read),
+      ...(allocated
+        ? {
+            gridCount: allocatedGridCountQuery(
+              db,
+              datedGridWhere,
+              rowDimension,
+              columnDimension,
+              allocationScope,
+              read,
+              rollup,
+            ),
+          }
+        : {}),
       ...analysisCausesQueries(
         db,
         { rowDimension, columnDimension },
@@ -948,14 +918,17 @@ export const loadExpenseAnalysisPeriod = async (
     label: String(row.label),
   }));
   const columns = columnDimension
-    ? projections.columns.map((row) => ({
+    ? (projections.columns ?? []).map((row) => ({
         ...row,
         key: String(row.key),
         label: String(row.label),
       }))
     : [];
   const cells = columnDimension
-    ? projections.cells.map((row) => ({ ...row, rowKey: String(row.rowKey) }))
+    ? (projections.cells ?? []).map((row) => ({
+        ...row,
+        rowKey: String(row.rowKey),
+      }))
     : asOneDimensionCells(rows);
   return {
     rows,
@@ -963,10 +936,10 @@ export const loadExpenseAnalysisPeriod = async (
     cells,
     scope: aggregate(projections.scope[0]),
     gridCount: allocated
-      ? Number(projections.gridCount[0]?.count ?? 0)
+      ? Number(projections.gridCount?.[0]?.count ?? 0)
       : undefined,
     gridUnpricedCount: allocated
-      ? Number(projections.gridCount[0]?.unpricedCount ?? 0)
+      ? Number(projections.gridCount?.[0]?.unpricedCount ?? 0)
       : undefined,
     causes: analysisCausesFromRows(projections),
   };
@@ -1029,10 +1002,7 @@ const mergeAnalysisCells = (
   const cells = [...keys].map((key) => {
     const currentCell = current.get(key);
     const previousCell = previous.get(key);
-    const exemplar = currentCell ?? previousCell;
-    if (!exemplar) {
-      throw new Error(`Expense analysis cell ${key} has no source row`);
-    }
+    const exemplar = currentCell ?? previousCell!;
     return {
       rowKey: exemplar.rowKey,
       columnKey: exemplar.columnKey,
@@ -1047,8 +1017,8 @@ const analysisCausesQueries = (
   db: Database,
   input: Pick<ExpenseAnalyzeInput, "rowDimension" | "columnDimension">,
   where: SQL | undefined,
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
+  allocationScope: ExpenseAllocationProjectScope | undefined,
+  prepared: ExpenseDerivedBatchRead,
 ) => {
   const liveCharge = alias(purchase, "analyzeLiveCharge");
   const missingVendor = notExists(
@@ -1081,9 +1051,7 @@ const analysisCausesQueries = (
       prepared,
     ),
     unattributedVendor: scopeAggregateQuery(
-      db,
       input.rowDimension === "vendor" ? and(where, missingVendor) : sql`false`,
-      allocationScope,
       prepared,
     ),
   };
@@ -1098,30 +1066,6 @@ const analysisCausesFromRows = (rows: {
   unattributedProject: aggregate(rows.unattributedProject[0]),
   unattributedVendor: aggregate(rows.unattributedVendor[0]),
 });
-
-export const loadExpenseAnalysisCauses = async (
-  db: Database,
-  input: ExpenseAnalyzeInput,
-  where: SQL | undefined,
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseAnalysisCauses,
-): Promise<ExpenseAnalysisCauses> => {
-  if (prepared) return prepared;
-  const guestBeneficiaryWeightsSql =
-    await prepareGuestBeneficiaryExclusionWeightsSql(db);
-  return analysisCausesFromRows(
-    await executeExpenseDerivedBatch(
-      db,
-      {
-        scope: allocationScope,
-        where,
-        expenseIds: expenseSelectionForWhere(where),
-      },
-      (read) => analysisCausesQueries(db, input, where, allocationScope, read),
-      { guestBeneficiaryWeightsSql },
-    ),
-  );
-};
 
 /** Axes whose bucket keys are shortcodes of records that carry an emoji. */
 const markedDimensionEntities = {
@@ -1174,7 +1118,7 @@ const projectAnalysisBuckets = (
     filter: bucketFilter(dimension, row.key, rollup),
   }));
 
-export type ExpenseAnalysisCauses = ReturnType<typeof analysisCausesFromRows>;
+type ExpenseAnalysisCauses = ReturnType<typeof analysisCausesFromRows>;
 export type ExpenseAnalysisComparison = ReturnType<
   typeof previousExpenseFilters
 > | null;
@@ -1285,8 +1229,6 @@ export const readyExpenseAnalysisOutput = (
   current: ExpenseAnalysisPeriod,
   previous: ExpenseAnalysisPeriod | null,
   grid: ReturnType<typeof buildExpenseAnalysisGrid>,
-  currentCauses: ExpenseAnalysisCauses,
-  previousCauses: ExpenseAnalysisCauses | null,
   emoji: AnalysisBucketEmoji,
 ): ExpenseAnalyzeOut => {
   return {
@@ -1320,20 +1262,17 @@ export const readyExpenseAnalysisOutput = (
       current,
       previous,
       grid,
-      currentCauses,
-      previousCauses,
+      current.causes,
+      previous?.causes ?? null,
     ),
   };
 };
 
 function orderIdFacetQuery(
-  db: Database,
   where: SQL | undefined,
-  allocationScope?: ExpenseAllocationProjectScope,
-  prepared?: ExpenseDerivedBatchRead,
+  read: ExpenseDerivedBatchRead,
 ) {
   const charge = alias(purchase, "facetOrderCharge");
-  const read = prepared ?? expenseDerivedCostRead(db, allocationScope);
   const value = sql<string>`case when ${charge.orderId} is null then ${noValue} else ${hasValue} end`;
   return read
     .select({
@@ -1398,20 +1337,14 @@ export async function loadExpenseFacetCounts(
         if (isExpenseAllocatedFacet(id))
           queries[key] = allocatedFacetQuery(db, where, id, scope, read);
         else if (isExpenseScalarFacet(id))
-          queries[key] = scalarFacetQuery(
-            db,
-            where,
-            scalarFacetSpecs[id],
-            scope,
-            read,
-          );
+          queries[key] = scalarFacetQuery(where, scalarFacetSpecs[id], read);
         else if (id === "project" || id === "vendor") {
           queries[key] = entityFacetQuery(db, where, id, scope, read);
           queries[`presence_${id}`] =
             id === "project"
-              ? projectPresenceFacetQuery(db, where, scope, read)
-              : vendorPresenceFacetQuery(db, where, scope, read);
-        } else queries[key] = orderIdFacetQuery(db, where, scope, read);
+              ? projectPresenceFacetQuery(db, where, read)
+              : vendorPresenceFacetQuery(where, read);
+        } else queries[key] = orderIdFacetQuery(where, read);
       }
       return queries;
     },

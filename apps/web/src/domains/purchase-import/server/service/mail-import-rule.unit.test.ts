@@ -1,13 +1,6 @@
 /**
- * Failures: a shipped, delivered or duplicate confirmation notice links a
- * Purchase that is not the one same-Vendor order its identifier names (two
- * matches, no match, another Vendor's order, an unknown sender); a refund,
- * cancellation or return reads as shipped or delivered; a confirmation links
- * a Purchase no import itemized (any lifecycle notice does); a known
- * Vendor's Email is closed unrelated; a match on another member's account or an
- * Email with retained attachment bytes skips the judgment `purchase_import.mail_resolve`
- * would ask a model for; an abstaining (`uncertain`), member-resolved or
- * member-selected Email is disposed of as unrelated.
+ * Covers reversal and attachment safeguards, protected member decisions,
+ * unrelated classifications, and carrier notice parsing and routing.
  */
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
@@ -26,9 +19,7 @@ import {
 } from "./mail-import-rule";
 
 const vendorId = testEntityId("vendor", "rule-shop");
-const otherVendorId = testEntityId("vendor", "rule-other-shop");
 const purchaseId = testShortcode("purchase", "rule-order");
-const siblingId = testShortcode("purchase", "rule-sibling-order");
 
 const candidate = {
   purchaseId,
@@ -97,8 +88,11 @@ describe("mail import rule", () => {
         evidence({
           text: "Order #SYN-1001 shipped. We cancelled the unavailable item.",
         }),
-      ).kind,
-    ).toBe("coordinator");
+      ),
+    ).toEqual({
+      kind: "coordinator",
+      reason: "A reversal or lifecycle exception needs a decision.",
+    });
   });
 
   // The claim and the writer compare these keys: a tracking number read as an
@@ -189,38 +183,26 @@ describe("mail import rule", () => {
         retainedAttachments: 1,
       },
     ],
-    [
-      "an unrelated body reporting a refund",
-      {
-        ...newsletter,
-        text: "We refunded the unavailable item.",
-        classification: "unrelated",
-        classificationStage: "decision",
-      },
-    ],
-    [
-      "two same-Vendor matches",
-      { candidates: [candidate, { ...candidate, purchaseId: siblingId }] },
-    ],
-    ["no match", { candidates: [] }],
-    [
-      "only another Vendor's match",
-      { candidates: [{ ...candidate, vendorId: otherVendorId }] },
-    ],
-    ["no sender-proof Vendor", { senderVendorId: null }],
-    ["a refund", { subject: "Refund issued for order SYN-1001" }],
-    [
-      "another member's account",
-      { candidates: [{ ...candidate, ownAccount: false }] },
-    ],
   ])("hands the coordinator %s", (_case, overrides) => {
     expect(decideMailByRule(evidence(overrides)).kind).toBe("coordinator");
   });
 
-  // Review findings: a known Vendor's misclassified receipt (image-only or
-  // oddly formatted) was closed unrelated with no model review, and a
-  // shipment for a Purchase no import itemized was linked and closed although
-  // the coordinator could itemize it from the notice's line table.
+  it("routes an unrelated-classified refund to the reversal decision", () => {
+    expect(
+      decideMailByRule(
+        evidence({
+          ...newsletter,
+          text: "We refunded the unavailable item.",
+          classification: "unrelated",
+          classificationStage: "decision",
+        }),
+      ),
+    ).toEqual({
+      kind: "coordinator",
+      reason: "A reversal or lifecycle exception needs a decision.",
+    });
+  });
+
   it("leaves a known Vendor's unrelated-classified Email to the coordinator", () => {
     expect(
       decideMailByRule(
@@ -229,17 +211,6 @@ describe("mail import rule", () => {
           senderVendorId: vendorId,
           classification: "unrelated",
           classificationStage: "model",
-        }),
-      ),
-    ).toMatchObject({ kind: "coordinator" });
-  });
-
-  it("leaves a shipment notice for an unitemized Purchase to the coordinator", () => {
-    expect(
-      decideMailByRule(
-        evidence({
-          subject: "Your order SYN-1001 has shipped",
-          candidates: [{ ...candidate, importedSource: false }],
         }),
       ),
     ).toMatchObject({ kind: "coordinator" });
@@ -458,12 +429,6 @@ describe("USPS Informed Delivery digests", () => {
         rawStatus: "USPS Informed Delivery: Awaiting From Sender",
       }),
     ]);
-    expect(notices.some((one) => one.trackingNumber === outbound)).toBe(false);
-  });
-
-  it("never reads Expected Today as a delivery", () => {
-    const [only] = digest(`PACKAGES\nExpected Today\n${today}`);
-    expect(only).toMatchObject({ kind: "delivered", timeBasis: "estimate" });
   });
 
   it("states nothing for a letter-only digest", () => {

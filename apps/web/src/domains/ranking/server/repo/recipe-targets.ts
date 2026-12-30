@@ -75,9 +75,7 @@ export function selectTriedRecipes(
       });
     }
   }
-  return [...pool.values()].toSorted((a, b) =>
-    a.shortcode < b.shortcode ? -1 : a.shortcode > b.shortcode ? 1 : 0,
-  );
+  return [...pool.values()];
 }
 
 export function buildRecipeTargets(

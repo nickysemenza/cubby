@@ -1,3 +1,4 @@
+import { buildActorContext } from "@cubby/schemas/context";
 import { parseEntityId, userId } from "@cubby/schemas/identifiers";
 import {
   mailboxDiscoveryInput,
@@ -5,7 +6,7 @@ import {
   mailFinancialAssociation,
 } from "@cubby/schemas/mailbox-research";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -14,6 +15,7 @@ import {
   hasAcceptedEmailAssociation,
   readEmailAssociations,
 } from "~/domains/email/server/repo/email";
+import { emailFinancialAssociationsReadForTargets } from "~/domains/email/server/repo/email-decision-sql";
 import { readEmailFinancialAssociations } from "~/domains/email/server/repo/email-financial-associations";
 import { decideEmailFinancialAssociation } from "~/domains/email/server/repo/email-financial-decisions";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -49,6 +51,31 @@ import { getConnectedRecords } from "~/server/generic/entity-links/repo/connecte
 // Reused verdicts need membership in every handling Run; later Email writes cannot rewrite those outcomes.
 // Audit reads must page stored evidence, expose historical gaps, and refuse a foreign member.
 const ctx = withTestDb();
+function discoveryOwner(
+  party: {
+    id: NonNullable<typeof run.$inferSelect.ledgerPartyId>;
+    shortcode: NonNullable<typeof run.$inferSelect.actorLedgerPartyShortcode>;
+  },
+  mailboxId: string,
+) {
+  return insertWithShortcode(ctx.db, "run", {
+    purpose: "mail_discovery",
+    trigger: "manual",
+    status: "running",
+    actorUserId: ctx.actor.userId,
+    actorName: "Synthetic owner",
+    actorEmail: "synthetic@example.invalid",
+    actorLedgerPartyShortcode: party.shortcode,
+    ledgerPartyId: party.id,
+    input: mailboxDiscoveryInput.parse({
+      mailboxId,
+      scopedQueries: [],
+      executionPolicy: "classification_only",
+      emailAuditVersion: 1,
+    }),
+  });
+}
+
 it("retains reused discovery decisions without consuming queued reclassification or invoking inference", async () => {
   const party = await insertWithShortcode(ctx.db, "ledgerParty", {
     name: "Synthetic discovery owner",
@@ -100,24 +127,13 @@ it("retains reused discovery decisions without consuming queued reclassification
       emails: [{ emailId: selected.id, checksum }],
     },
   });
+  const [initialReclassification] = await getDb(ctx.db)
+    .select({ status: run.status })
+    .from(run)
+    .where(eq(run.id, reclassificationId));
   const owners = [];
   for (let index = 0; index < 2; index++) {
-    const owner = await insertWithShortcode(ctx.db, "run", {
-      purpose: "mail_discovery",
-      trigger: "manual",
-      status: "running",
-      actorUserId: ctx.actor.userId,
-      actorName: "Synthetic owner",
-      actorEmail: "synthetic@example.invalid",
-      actorLedgerPartyShortcode: party.shortcode,
-      ledgerPartyId: party.id,
-      input: mailboxDiscoveryInput.parse({
-        mailboxId,
-        scopedQueries: [],
-        executionPolicy: "classification_only",
-        emailAuditVersion: 1,
-      }),
-    });
+    const owner = await discoveryOwner(party, mailboxId);
     owners.push(owner);
     await ingestGmailMessages(
       ctx.db,
@@ -150,12 +166,18 @@ it("retains reused discovery decisions without consuming queued reclassification
     .select()
     .from(mailHandlingReceipt)
     .where(
-      inArray(
-        mailHandlingReceipt.runId,
-        owners.map((owner) => owner.id),
-      ),
+      inArray(mailHandlingReceipt.runId, [
+        ...owners.map((owner) => owner.id),
+        reclassificationId,
+      ]),
     );
   expect(requests.some((row) => row.runId === reclassificationId)).toBe(false);
+  const [finalReclassification] = await getDb(ctx.db)
+    .select({ status: run.status })
+    .from(run)
+    .where(eq(run.id, reclassificationId));
+  expect(initialReclassification).toBeDefined();
+  expect(finalReclassification).toEqual(initialReclassification);
   for (const owner of owners) {
     const handled = requests.filter((request) => request.runId === owner.id);
     expect(handled).toHaveLength(2);
@@ -282,22 +304,7 @@ it("records exact deleted history handling without inventing an Email, and prese
     userId: ctx.actor.userId,
   });
   const mailboxId = "synthetic-deletion-mailbox";
-  const owner = await insertWithShortcode(ctx.db, "run", {
-    purpose: "mail_discovery",
-    trigger: "manual",
-    status: "running",
-    actorUserId: ctx.actor.userId,
-    actorName: "Synthetic owner",
-    actorEmail: "synthetic@example.invalid",
-    actorLedgerPartyShortcode: party.shortcode,
-    ledgerPartyId: party.id,
-    input: mailboxDiscoveryInput.parse({
-      mailboxId,
-      scopedQueries: [],
-      executionPolicy: "classification_only",
-      emailAuditVersion: 1,
-    }),
-  });
+  const owner = await discoveryOwner(party, mailboxId);
   const current = await insertWithShortcode(ctx.db, "email", {
     ledgerPartyId: party.id,
     mailboxId,
@@ -359,22 +366,7 @@ it("does not count candidate extraction publication as another handled Email", a
     userId: ctx.actor.userId,
   });
   const mailboxId = "synthetic-preview-mailbox";
-  const owner = await insertWithShortcode(ctx.db, "run", {
-    purpose: "mail_discovery",
-    trigger: "manual",
-    status: "running",
-    actorUserId: ctx.actor.userId,
-    actorName: "Synthetic owner",
-    actorEmail: "synthetic@example.invalid",
-    actorLedgerPartyShortcode: party.shortcode,
-    ledgerPartyId: party.id,
-    input: mailboxDiscoveryInput.parse({
-      mailboxId,
-      scopedQueries: [],
-      executionPolicy: "classification_only",
-      emailAuditVersion: 1,
-    }),
-  });
+  const owner = await discoveryOwner(party, mailboxId);
   const message = {
     id: "synthetic-preview-message",
     payload: {
@@ -387,8 +379,6 @@ it("does not count candidate extraction publication as another handled Email", a
       },
     },
   };
-  const { ingestGmailMessages } =
-    await import("~/domains/purchase-import/server/service/gmail/ingest");
   await ingestGmailMessages(
     ctx.db,
     {
@@ -486,6 +476,51 @@ describe("reviewed Email financial evidence", () => {
         postedDate: "2026-09-03",
       },
     );
+    const automatic = await insertWithShortcode(
+      ctx.db,
+      "financialTransaction",
+      {
+        accountId: current.id,
+        kind: "refund",
+        status: "posted",
+        amount: moneyToMinor(-12),
+        postedDate: "2026-09-03",
+      },
+    );
+    await decideEmailFinancialAssociation(
+      ctx.db,
+      buildActorContext(ctx.actor.userId, "system"),
+      {
+        emailId,
+        evidenceChecksum: original.rawChecksum,
+        transactionId: automatic.id,
+        matchedAccountId: current.id,
+        sourceAccountLabel: "Synthetic automatic guess",
+        proposedBy: "agent",
+        authority: "automatic",
+        match: {
+          amountMinor: 1200,
+          currency: "USD",
+          paymentDate: "2026-09-03",
+          accountRule: "card_last_four",
+        },
+      },
+    );
+    const claims = emailFinancialAssociationsReadForTargets([
+      { field: "transactionId", ids: [transaction.id, automatic.id] },
+      { field: "accountId", id: sql`${reviewed.id}::uuid` },
+    ]);
+    const readClaims = () =>
+      getDb(ctx.db)
+        .select({
+          transactionId: claims.transactionId,
+          reviewedAccountId: claims.reviewedAccountId,
+        })
+        .from(claims)
+        .where(eq(claims.emailId, emailId));
+    expect(await readClaims()).toEqual([
+      { transactionId: automatic.id, reviewedAccountId: null },
+    ]);
     await decideEmailFinancialAssociation(ctx.db, ctx.actor, {
       emailId,
       evidenceChecksum: original.rawChecksum,
@@ -494,10 +529,21 @@ describe("reviewed Email financial evidence", () => {
       sourceAccountLabel: "Synthetic card ending 1234",
       reviewReason: "Matched refund and reviewed the statement account",
     });
+    expect(await readClaims()).toEqual([
+      { transactionId: transaction.id, reviewedAccountId: reviewed.id },
+    ]);
     const [recorded] = await getDb(ctx.db)
       .select({ at: decision.at })
       .from(decision)
-      .where(eq(decision.subject, `email:${emailId}`));
+      .where(
+        and(
+          eq(decision.subject, `email:${emailId}`),
+          eq(
+            decision.field,
+            `financial:${original.rawChecksum}:${transaction.id}`,
+          ),
+        ),
+      );
     if (!recorded) throw new Error("Synthetic financial decision missing");
     const reviewedAt = recorded.at;
     const expected = {
@@ -530,14 +576,11 @@ describe("reviewed Email financial evidence", () => {
     expect(inverse.items.map((item) => item.target.entityId)).toEqual([
       emailRecord.shortcode,
     ]);
-    expect(await readEmailFinancialAssociations(ctx.db, emailId)).toEqual([
+    const projected = await readEmailFinancialAssociations(ctx.db, emailId);
+    expect(projected).toEqual([expected]);
+    expect(mailFinancialAssociation.array().parse(projected)).toEqual([
       expected,
     ]);
-    expect(
-      mailFinancialAssociation
-        .array()
-        .parse(await readEmailFinancialAssociations(ctx.db, emailId)),
-    ).toEqual([expected]);
     expect(
       (await readEmailAssociations(ctx.db, emailRecord.shortcode, ctx.actor))
         .financialAssociations,

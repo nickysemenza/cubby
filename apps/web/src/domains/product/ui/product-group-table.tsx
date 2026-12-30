@@ -201,14 +201,13 @@ export function SameBrandProductPicker({
   onPick: (pickedId: ProductShortcode) => void;
 }) {
   const [searchQuery, setSearchQuery] = useState("");
-  const [pickerValue, setPickerValue] =
-    useState<ComboboxItem<ProductShortcode> | null>(null);
+  const trimmedQuery = searchQuery.trim();
 
   const candidates = useInfiniteQuery({
     ...entityListFor("product").infiniteQueryOptions({
       filters: {
         brandId: [brandId],
-        ...(searchQuery.trim() ? { searchQuery: searchQuery.trim() } : {}),
+        ...(trimmedQuery ? { searchQuery: trimmedQuery } : {}),
       },
       pagination,
     }),
@@ -242,10 +241,9 @@ export function SameBrandProductPicker({
       placeholder="Search same-brand products..."
       disabled={disabled}
       items={items}
-      value={pickerValue}
+      value={null}
       setValue={(next) => {
         if (!next) return;
-        setPickerValue(null);
         setSearchQuery("");
         onPick(next.id);
       }}

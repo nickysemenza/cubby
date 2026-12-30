@@ -33,7 +33,7 @@ const valueAt = (path: readonly string[], root: Json): Json | undefined => {
   return current;
 };
 
-/** The case of a variant value that its discriminator names, or undefined. */
+/** The case of a variant value that its discriminator names, or null. */
 const caseOf = <
   Case extends {
     readonly value: string;
@@ -44,11 +44,12 @@ const caseOf = <
   discriminator: string,
   cases: readonly Case[],
 ) => {
-  const tag = z.string().safeParse(value[discriminator]);
-  const match = tag.success
-    ? cases.find((candidate) => candidate.value === tag.data)
-    : undefined;
-  return tag.success && match !== undefined ? { tag: tag.data, match } : null;
+  const rawTag = value[discriminator];
+  const match =
+    typeof rawTag === "string"
+      ? cases.find((candidate) => candidate.value === rawTag)
+      : undefined;
+  return match !== undefined ? { tag: match.value, match } : null;
 };
 
 /**

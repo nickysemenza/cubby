@@ -97,7 +97,7 @@ const CASES: Case[] = [
   {
     name: "USDA-linked + priced, weight unreachable → weight mapping",
     ingredient: "egg",
-    line: [each(2)], // ndb set so don't re-suggest USDA; price ok, grams aren't
+    line: [each(2)],
     products: [prod({ price: 0.25, fdc: 1234 })],
     expected: {
       kind: "add-weight-mapping",

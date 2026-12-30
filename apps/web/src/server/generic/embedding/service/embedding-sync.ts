@@ -1,8 +1,7 @@
 import { ENTITY_EMBEDDING_FEATURE } from "~/server/ai/policy/features";
 import type { Database } from "~/server/db";
 import {
-  documentEmbeddingHash,
-  formatDocumentEmbeddingText,
+  prepareDocumentEmbedding,
   joinEmbeddingBody,
 } from "~/server/generic/embedding/repo/semantic/hash";
 import { entityVectorId } from "~/server/generic/embedding/service/semantic/vector-store";
@@ -36,7 +35,7 @@ const DELETE_BATCH_SIZE = 100;
 export async function syncEmbeddings(
   db: Database,
   cursor: PageJson | null,
-  claim?: DirectPageClaim,
+  _claim?: DirectPageClaim,
   port: EmbeddingRefreshPort = productionEmbeddingRefreshPort,
 ): Promise<DirectPageResult> {
   if (!port.configured()) return { cursor, done: true };
@@ -47,17 +46,13 @@ export async function syncEmbeddings(
   if (pending.length > 0) {
     const prepared = await Promise.all(
       pending.map(async (row) => {
-        const text = joinEmbeddingBody(row.body, row.imageText);
-        return {
-          row,
-          prompt: formatDocumentEmbeddingText(row.title, text),
-          embeddingTextHash: await documentEmbeddingHash({
-            title: row.title,
-            text,
-            model: config.model,
-            dimensions: config.dimensions,
-          }),
-        };
+        const { prompt, hash } = await prepareDocumentEmbedding({
+          title: row.title,
+          text: joinEmbeddingBody(row.body, row.imageText),
+          model: config.model,
+          dimensions: config.dimensions,
+        });
+        return { row, prompt, embeddingTextHash: hash };
       }),
     );
     const vectors = await port.embed(
@@ -69,7 +64,6 @@ export async function syncEmbeddings(
         operation: "embeddingSync",
       },
     );
-    if (claim) await claim.renew();
     await port.vectorStore.upsert(
       prepared.map((item, index) => ({
         id: entityVectorId(item.row.entityKind, item.row.entityId),

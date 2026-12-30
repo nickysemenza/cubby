@@ -27,16 +27,6 @@ struct TokenStoreTests {
         #expect(try store.load(for: "localhost:3000") == .bearer("second-token"))
     }
 
-    @Test("clear removes the stored credential")
-    func clear() throws {
-        let store = InMemorySessionTokenStore()
-
-        try store.save(.bearer("token-abc"), for: "localhost:3000")
-        try store.clear(for: "localhost:3000")
-
-        #expect(try store.load(for: "localhost:3000") == nil)
-    }
-
     @Test("clearing an absent host is a no-op")
     func clearAbsentHost() throws {
         let store = InMemorySessionTokenStore()

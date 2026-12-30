@@ -62,14 +62,17 @@ export async function loadTableColorText(
       .array(tableRow)
       .parse(rows)
       .flatMap((row) => {
-        const column = catalogColumnsWithAttributes(
+        const columns = catalogColumnsWithAttributes(
           row.columns,
           [row],
           ratingProfileFor(row.ratingProfile),
-        ).find(isColorColumn);
+        );
         const text =
           readProductGroupFacts(row).color?.value ||
-          (column && catalogCellText(row, column.key));
+          columns
+            .filter(isColorColumn)
+            .map(({ key }) => catalogCellText(row, key))
+            .find(Boolean);
         return text ? [[row.id, text] as const] : [];
       }),
   );

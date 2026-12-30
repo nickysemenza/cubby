@@ -284,15 +284,17 @@ describe("settling receipts ingested over MCP", () => {
       { reviewHold: { detail: UNCORROBORATED } },
     );
 
+  const orderDecisions = () =>
+    q()
+      .select({ subject: decision.subject, field: decision.field })
+      .from(decision)
+      .where(like(decision.subject, "purchaseEvent:%"))
+      .orderBy(asc(decision.subject), asc(decision.field));
+
   it("keeps a changed copy of a held receipt held, and files nothing for its order", async () => {
     const home = await household();
     const item = await insert(ctx.db, "product", { name: "Synthetic mug" });
     await hold(home, "TEST-1");
-    const orderDecisions = () =>
-      q()
-        .select({ subject: decision.subject })
-        .from(decision)
-        .where(like(decision.subject, "purchaseEvent:%"));
     const before = await orderDecisions();
     const base = order(home, "#test-1");
     const { items } = await ingest({
@@ -341,23 +343,38 @@ describe("settling receipts ingested over MCP", () => {
     ]);
   });
 
-  it("reports a booked order that lost an item, and books nothing again", async () => {
-    const home = await household();
-    const first = await ingest(order(home, "TEST-1"));
-    const [line] = await q().select().from(expense).where(notDeleted(expense));
-    await q()
-      .update(expense)
-      .set({ deletedAt: new Date() })
-      .where(eq(expense.id, line!.id));
-    expect((await ingest(order(home, "TEST-1"))).items).toMatchObject([
-      {
-        settlementStatus: "conflict",
-        settlementReason: expect.stringMatching(/removed/u),
-        purchaseId: first.items[0]!.purchaseId,
-      },
-    ]);
-    expect(await costs()).toHaveLength(1);
-  });
+  it.each([
+    ["replayed", false],
+    ["changed copy", true],
+  ] as const)(
+    "reports a booked order that lost an item (%s), and books nothing again",
+    async (_variant, changedSource) => {
+      const home = await household();
+      const first = await ingest(order(home, "TEST-1"));
+      const [line] = await q()
+        .select()
+        .from(expense)
+        .where(notDeleted(expense));
+      await q()
+        .update(expense)
+        .set({ deletedAt: new Date() })
+        .where(eq(expense.id, line!.id));
+      const base = order(home, "TEST-1");
+      const again = changedSource
+        ? { ...base, source: { externalKey: "synthetic:new" } }
+        : base;
+      const removedReason = expect.stringMatching(/removed/u);
+      const expected = changedSource
+        ? { settlementStatus: "conflict" }
+        : {
+            settlementStatus: "conflict",
+            settlementReason: removedReason,
+            purchaseId: first.items[0]!.purchaseId,
+          };
+      expect((await ingest(again)).items).toMatchObject([expected]);
+      expect(await costs()).toHaveLength(1);
+    },
+  );
 
   it.each(["moved", "deleted"])(
     "books nothing again once every item was %s",
@@ -429,22 +446,6 @@ describe("settling receipts ingested over MCP", () => {
       { settlementStatus: "conflict" },
     ]);
     expect(await costs()).toEqual(before);
-  });
-
-  it("reports a changed copy of an order that lost an item", async () => {
-    const home = await household();
-    await ingest(order(home, "TEST-1"));
-    const [line] = await q().select().from(expense).where(notDeleted(expense));
-    await q()
-      .update(expense)
-      .set({ deletedAt: new Date() })
-      .where(eq(expense.id, line!.id));
-    const { items } = await ingest({
-      ...order(home, "TEST-1"),
-      source: { externalKey: "synthetic:new" },
-    });
-    expect(items).toMatchObject([{ settlementStatus: "conflict" }]);
-    expect(await costs()).toHaveLength(1);
   });
 
   it("says so when the order's purchase was deleted", async () => {
@@ -843,6 +844,23 @@ describe("settling receipts ingested over MCP", () => {
         notDeleted(financialTransactionAllocation),
       );
 
+    const holdCardCopy = async (
+      home: Awaited<ReturnType<typeof household>>,
+      cardLastFour: string,
+      amounts: number[],
+      date: { chargedAt?: string },
+    ) => {
+      const { items } = await holdCopy(home, {
+        payments: amounts.map((amount) => ({
+          amount,
+          tender: "card",
+          cardLastFour,
+          ...date,
+        })),
+      });
+      return items[0]!.observationId;
+    };
+
     const dated = { chargedAt: `${DAY}T12:00:00Z` };
     it.each<[string, number[], { chargedAt?: string }]>([
       ["another card, with charge dates", [20], dated],
@@ -855,19 +873,8 @@ describe("settling receipts ingested over MCP", () => {
         const home = await household();
         await chargesOn(home, "4242", [10, 8, 2]);
         await chargesOn(home, "8181", []);
-        const hold = async (cardLastFour: string, amounts: number[]) => {
-          const { items } = await holdCopy(home, {
-            payments: amounts.map((amount) => ({
-              amount,
-              tender: "card",
-              cardLastFour,
-              ...date,
-            })),
-          });
-          return items[0]!.observationId;
-        };
-        const booking = await hold("8181", released);
-        const split = await hold("4242", [10, 8, 2]);
+        const booking = await holdCardCopy(home, "8181", released, date);
+        const split = await holdCardCopy(home, "4242", [10, 8, 2], date);
         expect(await release(home, booking)).toMatchObject({ released: true });
         expect(await purchases()).toHaveLength(1);
         expect(await allocated()).toBe(0);
@@ -910,19 +917,10 @@ describe("settling receipts ingested over MCP", () => {
       const home = await household();
       const later = "2026-04-20";
       await chargesOn(home, "4242", [10, 8, 2], later);
-      const hold = async (date: { chargedAt?: string }) => {
-        const { items } = await holdCopy(home, {
-          payments: [10, 8, 2].map((amount) => ({
-            amount,
-            tender: "card",
-            cardLastFour: "4242",
-            ...date,
-          })),
-        });
-        return items[0]!.observationId;
-      };
-      const undated = await hold({});
-      const paid = await hold({ chargedAt: `${later}T12:00:00Z` });
+      const undated = await holdCardCopy(home, "4242", [10, 8, 2], {});
+      const paid = await holdCardCopy(home, "4242", [10, 8, 2], {
+        chargedAt: `${later}T12:00:00Z`,
+      });
       await release(home, undated);
       expect(await purchases()).toHaveLength(1);
       expect(await allocated()).toBe(0);
@@ -1056,11 +1054,6 @@ describe("settling receipts ingested over MCP", () => {
       input({ ...other, source: { externalKey: "synthetic:other" } }),
       { reviewHold: { detail: "Synthetic hold" } },
     );
-    const orderDecisions = () =>
-      q()
-        .select({ subject: decision.subject, field: decision.field })
-        .from(decision)
-        .where(like(decision.subject, "purchaseEvent:%"));
     const before = await orderDecisions();
     const { items } = await ingest({
       ...named,

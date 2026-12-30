@@ -37,7 +37,7 @@ public final class ScanDrain<Outcome: Sendable> {
 
     private let work: Work
     private let debounceInterval: TimeInterval
-    private var queue: [(read: ScanRead, token: UUID)] = []
+    private var queue: [ScanRead] = []
     /// The running drain loop; `nil` once the queue is empty (tests await it through `idle()`).
     private var drainTask: Task<Void, Never>?
     private var generation = 0
@@ -58,20 +58,20 @@ public final class ScanDrain<Outcome: Sendable> {
             return nil
         }
         lastAccepted = (raw, date)
-        let token = UUID()
+        let read = ScanRead(raw: raw, anchor: anchor, at: date)
         pendingCount += 1
-        queue.append((ScanRead(raw: raw, anchor: anchor, at: date), token))
+        queue.append(read)
         if drainTask == nil {
             drainTask = Task {
                 await drain()
                 drainTask = nil
             }
         }
-        return token
+        return read.id
     }
 
     /// Drops everything queued and forgets the debounce state. Work in flight finishes, but its
-    /// outcome only settles if the anchor it was read at is still current.
+    /// outcome only settles if no reset or anchor change followed the read.
     public func reset() {
         generation += 1
         queue.removeAll()
@@ -87,11 +87,11 @@ public final class ScanDrain<Outcome: Sendable> {
 
     private func drain() async {
         while !queue.isEmpty {
-            let (read, token) = queue.removeFirst()
+            let read = queue.removeFirst()
             let readGeneration = generation
             let outcome = await work(read)
             guard readGeneration == generation, read.anchor == anchor else { continue }
-            onSettle(token, outcome)
+            onSettle(read.id, outcome)
             pendingCount = max(0, pendingCount - 1)
         }
     }

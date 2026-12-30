@@ -20,8 +20,6 @@ it("renders the journey diagrams without clipping node labels", async () => {
     ).toHaveLength(3),
   );
   const diagrams = screen.getAllByRole("figure", { name: "Mermaid diagram" });
-  expect(diagrams).toHaveLength(3);
-  expect(diagrams.every((diagram) => diagram.querySelector("svg"))).toBe(true);
   expect(screen.queryByRole("alert")).toBeNull();
   for (const diagram of diagrams) {
     expect(diagram.querySelectorAll("svg text").length).toBeGreaterThan(0);

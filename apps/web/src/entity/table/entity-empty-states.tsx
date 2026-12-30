@@ -39,10 +39,6 @@ export function EntityEmptyState({
 
   const entityDef = entities[entity];
 
-  if (!config || !entityDef) {
-    return <FilteredEmptyState />;
-  }
-
   // The create target comes from the action registry, which knows both shapes:
   // a `/new` route and a `?create=true` dialog. Reading `routes.new` directly
   // is what made meal/project/task render no button at all despite each

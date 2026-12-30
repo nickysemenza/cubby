@@ -2,8 +2,10 @@ import { z } from "zod";
 import { ledgerPartyRefOut } from "./ledger-party-fields";
 
 import { plainDate } from "./base-entity";
-import { financialTransactionKind } from "./financial-transaction-fields";
-import { financialTransactionSourceRef } from "./financial-transaction-fields";
+import {
+  financialTransactionKind,
+  financialTransactionSourceRef,
+} from "./financial-transaction-fields";
 import {
   financialAccountShortcode,
   financialTransactionShortcode,

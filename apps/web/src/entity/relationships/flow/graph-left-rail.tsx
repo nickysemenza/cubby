@@ -43,7 +43,6 @@ const VIEW_MODE_OPTIONS = [
 export interface GraphPinnedRootItem {
   key: string;
   entityKind: Entity;
-  entityId: string;
   label: string;
   isPrimary?: boolean;
 }
@@ -67,7 +66,7 @@ export interface GraphLeftRailProps {
   pinnedRoots: readonly GraphPinnedRootItem[];
   onAddRoot: (ref: { entity: Entity; id: string }) => void;
   onRemoveRoot: (item: GraphPinnedRootItem) => void;
-  onSelectRoot?: (item: GraphPinnedRootItem) => void;
+  onSelectRoot: (item: GraphPinnedRootItem) => void;
   depth: 1 | 2 | 3 | 4;
   onDepthChange: (depth: 1 | 2 | 3 | 4) => void;
   viewMode: GraphViewMode;
@@ -193,7 +192,7 @@ function MultiRootPinboardSection({
   pinnedRoots: readonly GraphPinnedRootItem[];
   onAddRoot: (ref: { entity: Entity; id: string }) => void;
   onRemoveRoot: (item: GraphPinnedRootItem) => void;
-  onSelectRoot?: (item: GraphPinnedRootItem) => void;
+  onSelectRoot: (item: GraphPinnedRootItem) => void;
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
 
@@ -230,59 +229,34 @@ function MultiRootPinboardSection({
         </div>
       ) : null}
 
-      {pinnedRoots.length > 0 ? (
-        <div className="flex flex-wrap gap-1.5">
-          {pinnedRoots.map((item) => (
-            <div
-              key={item.key}
-              className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-background px-1.5 py-0.5 text-2xs"
+      <div className="flex flex-wrap gap-1.5">
+        {pinnedRoots.map((item) => (
+          <div
+            key={item.key}
+            className="inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-background px-1.5 py-0.5 text-2xs"
+          >
+            <EntityIcon entity={item.entityKind} className="size-3 shrink-0" />
+            <button
+              type="button"
+              onClick={() => onSelectRoot(item)}
+              className="max-w-36 truncate text-left font-medium text-foreground hover:text-primary focus-visible:underline focus-visible:outline-none"
+              title={item.label}
             >
-              <EntityIcon
-                entity={item.entityKind}
-                className="size-3 shrink-0"
-              />
-              {onSelectRoot ? (
-                <button
-                  type="button"
-                  onClick={() => onSelectRoot(item)}
-                  className="max-w-36 truncate text-left font-medium text-foreground hover:text-primary focus-visible:underline focus-visible:outline-none"
-                  title={item.label}
-                >
-                  {item.label}
-                </button>
-              ) : (
-                <span
-                  className="max-w-36 truncate font-medium"
-                  title={item.label}
-                >
-                  {item.label}
-                </span>
-              )}
-              {!item.isPrimary ? (
-                <button
-                  type="button"
-                  aria-label={`Remove ${item.label} from map`}
-                  onClick={() => onRemoveRoot(item)}
-                  className="ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  <CloseIcon className="size-2.5" aria-hidden />
-                </button>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      ) : !pickerOpen ? (
-        <Button
-          variant="outline"
-          size="sm"
-          mobileSize="compact"
-          onClick={() => setPickerOpen(true)}
-          className="w-full justify-start gap-1.5 text-xs text-muted-foreground"
-        >
-          <AddIcon className="size-3.5" aria-hidden />
-          <span>Add record to map</span>
-        </Button>
-      ) : null}
+              {item.label}
+            </button>
+            {!item.isPrimary ? (
+              <button
+                type="button"
+                aria-label={`Remove ${item.label} from map`}
+                onClick={() => onRemoveRoot(item)}
+                className="ml-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <CloseIcon className="size-2.5" aria-hidden />
+              </button>
+            ) : null}
+          </div>
+        ))}
+      </div>
     </section>
   );
 }
@@ -366,7 +340,6 @@ function EntityTypesFilterSection({
   onIsolateEntityKind?: (entityKind: Entity) => void;
   onResetEntityKinds: () => void;
 }) {
-  if (entityTypes.length === 0) return null;
   const hasHidden = hiddenEntityKinds.size > 0;
 
   return (
@@ -455,7 +428,6 @@ function RelationshipTypesFilterSection({
   onToggleRelationshipType: (relationshipKey: string) => void;
   onResetRelationshipTypes: () => void;
 }) {
-  if (relationshipTypes.length === 0) return null;
   const hasHidden = hiddenRelationshipTypes.size > 0;
 
   return (
@@ -593,7 +565,7 @@ export function GraphLeftRail({
         aria-hidden={!open}
         inert={!open ? true : undefined}
         className={cn(
-          "flex h-full flex-col overflow-hidden bg-card/95 backdrop-blur-sm transition-[width] duration-200 ease-linear",
+          "flex h-full flex-col overflow-hidden bg-card/95 backdrop-blur-sm transition-[width] duration-200 ease-linear motion-reduce:transition-none",
           open ? "w-64 border-r border-border" : "w-0",
         )}
       >

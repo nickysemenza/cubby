@@ -111,6 +111,10 @@ interface PredicateValues {
   range: RangeValue;
 }
 
+type DerivedSelection =
+  | { options: readonly string[] }
+  | { min: number | undefined; max: number | undefined };
+
 /**
  * One ordered part of a derived value. A part orders NULLS LAST in the
  * requested direction unless it declares otherwise: `nulls: "high"` orders
@@ -118,10 +122,6 @@ interface PredicateValues {
  * default), and `direction` fixes the part's direction whatever the request
  * (an Email link state reads newest first within each state).
  */
-type DerivedSelection =
-  | { options: readonly string[] }
-  | { min: number | undefined; max: number | undefined };
-
 type DerivedPart =
   | SQL
   | {
@@ -287,17 +287,17 @@ export class ListPreparationScope {
   }
 }
 
-/**
- * The prepared data of one list request, loaded by `scaffold.context`, and
- * the quality read context its caller passed to `where`. `excluded` marks the
- * include predicates an Exclude key negates.
- */
 /** The caller a read serves: its actor and the clients its loaders may use. */
 export type ListReader = {
   actor?: ActorContext;
   usdaClient?: USDAClient;
 };
 
+/**
+ * The prepared data of one list request, loaded by `scaffold.context`, and
+ * the quality read context its caller passed to `where`. `excluded` marks the
+ * include predicates an Exclude key negates.
+ */
 export class ListContext {
   constructor(
     private readonly prepared: ReadonlyMap<ListPrepare<unknown>, unknown>,
@@ -511,24 +511,19 @@ export const derivedValueMatch = (
     : undefined;
 };
 
-/** Non-record sentinel group keys and labels declared on a derived value. */
-const derivedGroupSentinels = (
+/** The single ordered part read by a scalar filter or group. */
+const derivedValuePart = (
   entity: Entity,
   derived: AnyDerivedSql,
   key: string,
   context: ListContext,
-): readonly (readonly [string, string])[] => {
-  const parts = derivedValueParts(entity, derived, key, context);
-  const [part] = parts;
-  if (
-    parts.length !== 1 ||
-    !part ||
-    part instanceof SQL ||
-    !part.groupSentinels
-  ) {
-    return [];
-  }
-  return Object.entries(part.groupSentinels);
+): DerivedPart => {
+  const [value, ...rest] = derivedValueParts(entity, derived, key, context);
+  if (value === undefined || rest.length > 0)
+    throw new Error(
+      `${entity}.model.derived.${key} is a compound sort key and cannot filter`,
+    );
+  return value;
 };
 
 /** A derived value field's single SQL expression in `context`. */
@@ -538,11 +533,7 @@ export const derivedValueSql = (
   key: string,
   context: ListContext,
 ): SQL => {
-  const [value, ...rest] = derivedValueParts(entity, derived, key, context);
-  if (value === undefined || rest.length > 0)
-    throw new Error(
-      `${entity}.model.derived.${key} is a compound sort key and cannot filter`,
-    );
+  const value = derivedValuePart(entity, derived, key, context);
   return value instanceof SQL ? value : value.sql;
 };
 
@@ -638,7 +629,6 @@ const viaParts = (entity: Entity, field: ViaField) => {
     root: sql.raw(traversal.rootAlias),
     leaf,
     leafAlias: traversal.leafAlias,
-    leafTable: traversal.leafTable,
   };
 };
 
@@ -715,32 +705,42 @@ const rollupAggregateSql = (
         : sql`${sql.raw(rollup.aggregate)}(${value})`;
 };
 
-/**
- * A declared `rollup`: the aggregate of the live rows a relation path leads
- * to from the outer row of `table`. Each hop is live, like every `via`.
- */
-const rollupSql = (entity: Entity, rollup: Rollup, table: PgTable): SQL => {
+function rollupTraversal(entity: Entity, rollup: Rollup, table: PgTable) {
   const traversal = compileTraversal(entity, rollup.steps, "ru", {
     to: rollup.target,
     root: `"${getTableName(table)}"`,
   });
   const [first, ...rest] = traversal.hops;
-  if (first === undefined)
-    throw new Error(`${entity} rollup ${rollup.path} has no relation step`);
+  if (first === undefined) return null;
   const leaf = (column: string) =>
     sql`${sql.raw(traversal.leafAlias)}.${sql.identifier(column)}`;
-  const aggregate = rollupAggregateSql(rollup, leaf);
   const firstAlias = sql.raw(first.alias);
-  const conditions = [
-    sql`(${first.condition})`,
-    ...(first.softDelete
-      ? [sql`${isNull(sql`${firstAlias}."deletedAt"`)}`]
-      : []),
-    ...rollup.absent.map((column) => sql`${leaf(column)} IS NULL`),
-    ...rollup.unset.map((column) => sql`NOT ${leaf(column)}`),
-  ];
-  const joins = rest.length ? sql` ${renderJoins({ hops: rest })}` : sql``;
-  return sql`(SELECT ${aggregate} FROM ${sql.identifier(first.relation ?? first.table)} ${firstAlias}${joins} WHERE ${sql.join(conditions, sql` AND `)})`;
+  return {
+    first,
+    firstAlias,
+    aggregate: rollupAggregateSql(rollup, leaf),
+    conditions: [
+      ...(first.softDelete
+        ? [sql`${isNull(sql`${firstAlias}."deletedAt"`)}`]
+        : []),
+      ...rollup.absent.map((column) => sql`${leaf(column)} IS NULL`),
+      ...rollup.unset.map((column) => sql`NOT ${leaf(column)}`),
+    ],
+    joins: rest.length ? sql` ${renderJoins({ hops: rest })}` : sql``,
+    correlatedHop: traversal.hops.some((hop) => hop.candidate || hop.relation),
+  };
+}
+
+/**
+ * A declared `rollup`: the aggregate of the live rows a relation path leads
+ * to from the outer row of `table`. Each hop is live, like every `via`.
+ */
+const rollupSql = (entity: Entity, rollup: Rollup, table: PgTable): SQL => {
+  const parts = rollupTraversal(entity, rollup, table);
+  if (parts === null)
+    throw new Error(`${entity} rollup ${rollup.path} has no relation step`);
+  const { first, firstAlias, aggregate, joins, conditions } = parts;
+  return sql`(SELECT ${aggregate} FROM ${sql.identifier(first.relation ?? first.table)} ${firstAlias}${joins} WHERE ${sql.join([sql`(${first.condition})`, ...conditions], sql` AND `)})`;
 };
 
 export interface RollupTotalJoin {
@@ -769,17 +769,9 @@ export const declaredRollupTotalJoin = (
   const rollup = field.rollup;
   const firstEdge = plainIncomingEdge(rollup.steps[0]);
   if (firstEdge === null) return null;
-  const traversal = compileTraversal(entity, rollup.steps, "ru", {
-    to: rollup.target,
-    root: `"${getTableName(table)}"`,
-  });
-  const [first, ...rest] = traversal.hops;
-  if (first === undefined) return null;
-  if (traversal.hops.some((hop) => hop.candidate || hop.relation)) return null;
-  const leaf = (column: string) =>
-    sql`${sql.raw(traversal.leafAlias)}.${sql.identifier(column)}`;
-  const aggregate = rollupAggregateSql(rollup, leaf);
-  const firstAlias = sql.raw(first.alias);
+  const parts = rollupTraversal(entity, rollup, table);
+  if (parts === null || parts.correlatedHop) return null;
+  const { first, firstAlias, aggregate, joins, conditions: live } = parts;
   const ownerColumn = sql`${firstAlias}.${sql.identifier(firstEdge.sourceColumn)}`;
   const conditions = [
     sql`${ownerColumn} IS NOT NULL`,
@@ -788,13 +780,8 @@ export const declaredRollupTotalJoin = (
           sql`${firstAlias}.${sql.identifier(firstEdge.scope.column)} = ${firstEdge.scope.value}`,
         ]
       : []),
-    ...(first.softDelete
-      ? [sql`${isNull(sql`${firstAlias}."deletedAt"`)}`]
-      : []),
-    ...rollup.absent.map((column) => sql`${leaf(column)} IS NULL`),
-    ...rollup.unset.map((column) => sql`NOT ${leaf(column)}`),
+    ...live,
   ];
-  const joins = rest.length ? sql` ${renderJoins({ hops: rest })}` : sql``;
   const aliasId = sql.identifier(alias);
   const subquery = sql`SELECT ${ownerColumn} AS "ownerId", ${aggregate} AS "value" FROM ${sql.identifier(first.table)} ${firstAlias}${joins} WHERE ${sql.join(conditions, sql` AND `)} GROUP BY ${ownerColumn}`;
   const joined = sql`${aliasId}."value"`;
@@ -965,8 +952,8 @@ type RowsField = Extract<DerivedField, { shape: "rows" }>;
 /**
  * One declared row set (`model.rows`) of the list's outer row:
  * `matches(condition)` holds when one row of the set matches `condition`, so
- * every condition passed together holds on the same row; `empty()` when the
- * record has no row; and `column` is the SQL of a terminal on that row (a
+ * every condition passed together holds on the same row. `matchesOrEmpty`
+ * also admits an empty set. `column` is the SQL of a terminal on that row (a
  * column, a JSON item key, or the id of a referenced record).
  */
 export interface RowSetSql {
@@ -976,6 +963,8 @@ export interface RowSetSql {
   readonly column: (field: Pick<RowsField, "path" | "terminal">) => SQL;
   /** Correlated rows, shared by membership expansion and scalar rollups. */
   readonly select: (projection: SQL) => SQL;
+  /** Uncorrelated repository rows with their owner ids. */
+  readonly selectOwners?: (projection: SQL) => SQL;
 }
 
 /**
@@ -1044,6 +1033,8 @@ export const rowSetSql = (
     // Keep the owner reduction independent of the outer row so PostgreSQL
     // can join against it once for the list.
     return {
+      selectOwners: (projection) =>
+        sql`SELECT row_set.owner, ${projection} FROM (${relation()}) row_set`,
       select: (projection) =>
         sql`SELECT ${projection} FROM (${relation()}) row_set WHERE row_set."owner" = ${outer}."id"`,
       matches: (condition) =>
@@ -1243,15 +1234,10 @@ const recordMemberships = (
       column: value.column,
     },
   });
-  const storage = Object.entries(generatedEntityListFields[entity].rows).find(
-    ([key]) => key === value.rows,
-  )?.[1].storage;
-  return storage?.kind === "repository"
-    ? {
-        ids: sql`SELECT row_set.owner, ${referenced} AS "id" FROM (${repositoryRowSetSql(entity, value.rows, rows, context)}) row_set`,
-        owner,
-      }
-    : { ids: set.select(sql`${referenced} AS "id"`), owner: null };
+  const projection = sql`${referenced} AS "id"`;
+  return set.selectOwners
+    ? { ids: set.selectOwners(projection), owner }
+    : { ids: set.select(projection), owner: null };
 };
 
 const optionOrder = (
@@ -1273,12 +1259,6 @@ export const groupOptionPosition = (
   )}]::text[], ${key})`;
 };
 
-/**
- * Compiles a `model.grouping` choice for `table`. A choice the declaration
- * cannot group by fails with its derived reason, unmasked. At a `level`, a
- * related record groups under its ancestor at that level (itself when it
- * sits above it), so a section counts its key's descendants.
- */
 function recordGroupLabelSql(
   value: { target: Entity; titleColumn: string | null },
   recordTitles: ReadonlyMap<Entity, SQL>,
@@ -1291,6 +1271,22 @@ function recordGroupLabelSql(
   if (!title || !targetTable)
     throw new Error(`${value.target} canonical group title was not prepared`);
   return sql`(SELECT ${title} FROM ${sql.identifier(targetTable)} "__list_record" WHERE "__list_record"."id" = ${id})`;
+}
+
+function recordGroupProjection(
+  target: Entity,
+  targetTable: string,
+  leaf: SQL,
+  level: number | undefined,
+) {
+  const leafId = sql`${leaf}."id"`;
+  const id =
+    level === undefined ? leafId : hierarchyAncestorSql(target, leafId, level);
+  const at = (column: string) =>
+    level === undefined
+      ? sql`${leaf}.${sql.identifier(column)}`
+      : sql`(SELECT a.${sql.identifier(column)} FROM ${sql.identifier(targetTable)} a WHERE a."id" = ${id})`;
+  return { leafId, id, at };
 }
 
 /** A declared scalar record identity uses the same live target and title reader as paths. */
@@ -1317,23 +1313,17 @@ function projectedRecordGroupSql({
   const target = entityManifest[value.target];
   if (target.dbTable === null) throw new Error(`${value.target} has no table`);
   const targetTable = target.dbTable;
-  const reference = derivedValueSql(entity, derived, value.field, context);
-  const sentinels = derivedGroupSentinels(
-    entity,
-    derived,
-    value.field,
-    context,
-  );
+  const part = derivedValuePart(entity, derived, value.field, context);
+  const reference = part instanceof SQL ? part : part.sql;
+  const sentinels =
+    part instanceof SQL ? [] : Object.entries(part.groupSentinels ?? {});
   const leaf = sql`list_projected_record`;
-  const leafId = sql`${leaf}."id"`;
-  const id =
-    level === undefined
-      ? leafId
-      : hierarchyAncestorSql(value.target, leafId, level);
-  const at = (column: string): SQL =>
-    level === undefined
-      ? sql`${leaf}.${sql.identifier(column)}`
-      : sql`(SELECT a.${sql.identifier(column)} FROM ${sql.identifier(targetTable)} a WHERE a."id" = ${id})`;
+  const { leafId, id, at } = recordGroupProjection(
+    value.target,
+    targetTable,
+    leaf,
+    level,
+  );
   const select = (
     expression: SQL,
     matchValue: SQL = reference,
@@ -1405,6 +1395,12 @@ const requireGroupChoice = (
   return { choice, value };
 };
 
+/**
+ * Compiles a `model.grouping` choice for `table`. A choice the declaration
+ * cannot group by fails with its derived reason, unmasked. At a `level`, a
+ * related record groups under its ancestor at that level (itself when it
+ * sits above it), so a section counts its key's descendants.
+ */
 export const groupSql = (
   entity: Entity,
   { key, level, bucket }: ListGroupBy,
@@ -1444,15 +1440,12 @@ export const groupSql = (
         const targetTable = target.dbTable;
         if (targetTable === null)
           throw new Error(`${value.target} has no table to group by`);
-        const leafId = sql`list_row_record."id"`;
-        const id =
-          level === undefined
-            ? leafId
-            : hierarchyAncestorSql(value.target, leafId, level);
-        const at = (column: string) =>
-          level === undefined
-            ? sql`list_row_record.${sql.identifier(column)}`
-            : sql`(SELECT a.${sql.identifier(column)} FROM ${sql.identifier(targetTable)} a WHERE a."id" = ${id})`;
+        const { leafId, id, at } = recordGroupProjection(
+          value.target,
+          targetTable,
+          sql`list_row_record`,
+          level,
+        );
         return {
           choice,
           key: sql`null::text`,
@@ -1473,17 +1466,14 @@ export const groupSql = (
         const [first, ...rest] = traversal.hops;
         if (first === undefined)
           throw new Error(`${entity}.${key} has no relation step`);
-        const leafId = sql`${sql.raw(traversal.leafAlias)}."id"`;
-        const id =
-          level === undefined
-            ? leafId
-            : hierarchyAncestorSql(value.target, leafId, level);
         const dbTable = entityManifest[value.target].dbTable;
         if (dbTable === null) throw new Error(`${value.target} has no table`);
-        const at = (column: string) =>
-          level === undefined
-            ? sql`${sql.raw(traversal.leafAlias)}.${sql.identifier(column)}`
-            : sql`(SELECT a.${sql.identifier(column)} FROM ${sql.identifier(dbTable)} a WHERE a."id" = ${id})`;
+        const { leafId, id, at } = recordGroupProjection(
+          value.target,
+          dbTable,
+          sql.raw(traversal.leafAlias),
+          level,
+        );
         return {
           choice,
           key: sql`null::text`,
@@ -1540,14 +1530,12 @@ export const groupSql = (
             column.column === value.column && column.kind === "text-array",
         );
         const leaf = array ? sql`group_value` : raw;
-        const day =
-          choice.dateKind === "timestamp"
-            ? householdDaySql(leaf)
-            : sql`${leaf}::date`;
-        const text =
-          choice.dateKind === null
-            ? sql`NULLIF(${trimTextSql(sql`${leaf}::text`)}, '')`
-            : sql`date_trunc(${bucket ?? "day"}::text, ${day}::timestamp)::date::text`;
+        const { key: text } = scalarGroupSql(
+          choice,
+          value.options,
+          leaf,
+          bucket,
+        );
         return {
           choice,
           key: sql`null::text`,
@@ -1643,9 +1631,7 @@ export const listMetricSql = (
   table: PgTable,
   context: ListContext,
 ): SQL => {
-  const fields: Readonly<Record<string, GeneratedListField>> =
-    generatedEntityListFields[entity].derived;
-  const value = fields[key];
+  const value = derivedFieldsOf(entity)[key];
   if (value?.shape === "value" && value.type === "number")
     return derivedValueSql(entity, derived, key, context);
   const model = entityFieldModels[entity];

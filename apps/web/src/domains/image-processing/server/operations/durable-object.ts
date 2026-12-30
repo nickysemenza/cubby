@@ -49,7 +49,6 @@ type CachedDevice = {
   generation: number;
   fingerprint: string;
   remotePaused: boolean;
-  automaticWork: boolean;
   lastSyncedAtMs: number;
 };
 
@@ -167,7 +166,6 @@ export class ImageProcessingDurableObject
         generation: input.deviceGeneration,
         fingerprint: input.fingerprint,
         remotePaused: input.remotePaused,
-        automaticWork: input.automaticWork,
         lastSyncedAtMs: input.nowMs ?? Date.now(),
       });
     });

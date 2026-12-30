@@ -199,14 +199,7 @@ export const upsertCookbook = async (
 
   // Insert (existingId === null) or update one cookbook row, then associate the
   // cover image and log the audit entry — all in one transaction.
-  const commit = (
-    existingId: CookbookId | null,
-  ): Promise<{
-    output: { id: CookbookShortcode; name: string };
-    entityId: CookbookId;
-    productId: ProductId | null;
-    coverAttached: boolean;
-  }> =>
+  const commit = (existingId: CookbookId | null) =>
     withTransaction(db, async (tx) => {
       // Repeat source checks in the writer, including the name-conflict retry.
       const current = await resolveTarget(databaseForTransaction(tx));
@@ -437,11 +430,8 @@ const cookbookCrud = createEntityCrud({
   },
 });
 
-/** One live cookbook by public code, or null. */
-const readCookbook = cookbookCrud.getByShortcode;
-
 const cookbookSummaryOrThrow = async (db: Database, shortcode: string) => {
-  const summary = await readCookbook(db, shortcode);
+  const summary = await cookbookCrud.getByShortcode(db, shortcode);
   if (!summary) {
     throw createAppError(
       "COOKBOOK_NOT_FOUND",
@@ -575,8 +565,8 @@ const bundleImageAssetSchema = z.object({
 
 /**
  * Resolve a source recipe's photo only when it still belongs to the requested
- * live recipe (matched by the item's unique `name`, which the import stamps
- * as the recipe name). When `photoPath` is provided, resolves that exact photo
+ * live recipe by its extracted source recipe ID, falling back to a normalized
+ * name for unlinked legacy rows. When `photoPath` is provided, resolves that exact photo
  * in `source.recipe.photos`; otherwise defaults to the hero photo (`photos[0]`).
  *
  * Extracts only the single matching recipe item and optional bundle asset
@@ -814,6 +804,22 @@ export type CookbookReprocessSelection = {
  * Selection is separate from each reprocess write so a declarative stream can
  * keep the same honest total without inventing an item for importable extras.
  */
+function buildImportedSourceMatcher(
+  refs: readonly { sourceRecipeId: string | null; name: string }[],
+) {
+  const importedSourceIds = new Set(
+    refs.flatMap((row) => (row.sourceRecipeId ? [row.sourceRecipeId] : [])),
+  );
+  const legacyImportedTitles = new Set(
+    refs
+      .filter((row) => row.sourceRecipeId === null)
+      .map((row) => normalizeTitle(row.name)),
+  );
+  return (recipe: { id: string; name: string }) =>
+    importedSourceIds.has(recipe.id) ||
+    legacyImportedTitles.has(normalizeTitle(recipe.name));
+}
+
 export const prepareCookbookReprocessing = async (
   db: Database,
   id: CookbookId,
@@ -828,21 +834,13 @@ export const prepareCookbookReprocessing = async (
   const all = [...cookbookRecipesById(extraction).values()];
   const identities = await getCookbookRecipeIdentities(db, id);
   const sourceToId = indexCookbookRecipeSources(extraction, identities);
-  const storedSources = new Set(identities.map((row) => row.sourceRecipeId));
-  const legacyTitles = new Set(
-    identities
-      .filter((row) => row.sourceRecipeId === null)
-      .map((row) => normalizeTitle(row.name)),
-  );
+  const matchesStored = buildImportedSourceMatcher(identities);
 
   // A source ID or title with unresolved stored matches needs reconciliation.
   // Do not offer it as an extra or send it through the reprocess writer.
   const importableExtras = all
     .filter(
-      ({ recipe }) =>
-        !sourceToId.has(recipe.id) &&
-        !storedSources.has(recipe.id) &&
-        !legacyTitles.has(normalizeTitle(recipe.name)),
+      ({ recipe }) => !sourceToId.has(recipe.id) && !matchesStored(recipe),
     )
     .map(({ recipe }) => recipe.name);
 
@@ -881,7 +879,7 @@ export const reprocessCookbookRecipe = async (
   ).id;
 
 /**
- * The source recipes a book does not hold yet (matched by name, as the import and reprocess do)
+ * The source recipes a book does not hold yet, matched by source ID or legacy normalized name.
  * and how many it does. One rule for the report's list, a chunk's `remaining` and the commands.
  */
 export const getCookbookSourceCoverage = async (
@@ -890,22 +888,14 @@ export const getCookbookSourceCoverage = async (
 ) => {
   const source = await getCookbookSource(db, id);
   const existingRefs = await getCookbookRecipeCoverageRefs(db, id);
-  const importedSourceIds = new Set(
-    existingRefs.flatMap((row) =>
-      row.cookbookSourceRecipeId ? [row.cookbookSourceRecipeId] : [],
-    ),
-  );
-  const legacyImportedTitles = new Set(
-    existingRefs
-      .filter((row) => row.cookbookSourceRecipeId === null)
-      .map((row) => normalizeTitle(row.name)),
+  const matchesExisting = buildImportedSourceMatcher(
+    existingRefs.map((row) => ({
+      sourceRecipeId: row.cookbookSourceRecipeId,
+      name: row.name,
+    })),
   );
   const all = flattenCookbookRecipes(source.cookbook);
-  const missing = all.filter(
-    (entry) =>
-      !importedSourceIds.has(entry.recipe.id) &&
-      !legacyImportedTitles.has(normalizeTitle(entry.recipe.name)),
-  );
+  const missing = all.filter((entry) => !matchesExisting(entry.recipe));
   return { total: all.length, missing };
 };
 

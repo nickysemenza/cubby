@@ -203,22 +203,12 @@ function htmlIsRicher(
 const readableChars = (text: string) =>
   (text.match(/[\p{L}\p{N}]/gu) ?? []).length;
 
-/**
- * The read view of retained content: compact text from the HTML body when the
- * text part is empty or carries less readable text, or instead one explicitly
- * requested raw HTML page. Long retailer HTML is mostly inline styles and
- * layout tables, so the raw body overflows tool output caps before its totals.
- */
-export function mailReadContent(
-  content: Pick<
-    RetainedMailContent,
-    "snippet" | "bodyText" | "bodyHtml" | "headers"
-  >,
-  input: Pick<MailReadInput, "includeHtml" | "byteOffset" | "maxBytes">,
-): MailReadContent {
-  const htmlBytes = content.bodyHtml
-    ? encoder.encode(content.bodyHtml).length
-    : null;
+type ReadableMail = Pick<
+  RetainedMailContent,
+  "snippet" | "bodyText" | "bodyHtml" | "headers"
+>;
+
+function prepareBody(content: ReadableMail) {
   const compact = content.bodyHtml
     ? htmlWasm.compact_email_html(content.bodyHtml)
     : null;
@@ -227,7 +217,18 @@ export function mailReadContent(
     compact !== null &&
     compact.text.trim() !== "" &&
     (plain === null || htmlIsRicher(compact, plain));
-  const body = compacted ? compact.text : plain;
+  return { compact, compacted, body: compacted ? compact.text : plain };
+}
+
+/** Read compact text chosen by purchase cues and readability, or one raw HTML page. */
+export function mailReadContent(
+  content: ReadableMail,
+  input: Pick<MailReadInput, "includeHtml" | "byteOffset" | "maxBytes">,
+): MailReadContent {
+  const { compact, compacted, body } = prepareBody(content);
+  const htmlBytes = content.bodyHtml
+    ? encoder.encode(content.bodyHtml).length
+    : null;
   const page =
     input.includeHtml && htmlBytes !== null
       ? jsonPage(
@@ -246,12 +247,11 @@ export function mailReadContent(
       "MAIL_REQUEST_REFUSED",
       `Offset ${input.byteOffset} is past the end of this Email's ${encoder.encode(body ?? "").length}-byte compact body.`,
     );
-  // A compact page is truncated while more pages follow or evidence is
-  // missing; a fully paged body's last page is complete. An HTML page is
-  // always a fragment of the original.
+  // A compact page is truncated when more pages follow or compaction dropped
+  // evidence. Raw HTML is complete when the page spans the entire original.
   const truncated =
     page === null
-      ? (compacted && compact.truncated) ||
+      ? (compacted && (compact?.truncated ?? false)) ||
         (textPage !== null && textPage.nextByteOffset !== null)
       : page.start > 0 || page.nextByteOffset !== null;
   const structured = withinBytes(
@@ -295,36 +295,27 @@ export function readCompleteMail(content: RetainedMailContent): {
   links: string[];
   truncated: boolean;
 } {
+  const { compact, compacted, body } = prepareBody(content);
+  const { links } = boundedLinks(compact?.links ?? []);
+  let offset = 0;
+  let truncated = compacted && (compact?.truncated ?? false);
   const chunks: string[] = [];
-  const links = new Set<string>();
-  let preheader: string | null = null;
-  let byteOffset: number | undefined;
-  let truncated = false;
-  for (let pageIndex = 0; pageIndex < MAX_COMPLETE_BODY_PAGES; pageIndex++) {
-    const page = mailReadContent(
-      content,
-      byteOffset === undefined ? {} : { byteOffset },
-    );
-    if (pageIndex === 0 && page.preheader) preheader = page.preheader;
-    if (page.bodyText) chunks.push(page.bodyText);
-    for (const link of page.links) links.add(link.href);
-    if (page.nextByteOffset === null) {
-      // On the final page, `truncated: true` means HTML compaction itself
-      // dropped content before paging; fail closed rather than proving on partial text.
-      if (page.truncated) truncated = true;
-      break;
+  if (body !== null) {
+    for (let pageIndex = 0; pageIndex < MAX_COMPLETE_BODY_PAGES; pageIndex++) {
+      const page = jsonPage(body, offset, MAIL_READ_TEXT_MAX_BYTES);
+      chunks.push(page.text);
+      if (page.nextByteOffset === null) break;
+      offset = page.nextByteOffset;
+      if (pageIndex === MAX_COMPLETE_BODY_PAGES - 1) truncated = true;
     }
-    if (pageIndex === MAX_COMPLETE_BODY_PAGES - 1) {
-      truncated = true;
-      break;
-    }
-    byteOffset = page.nextByteOffset;
   }
-  // Concatenate bodyText pages without inserting separators so a 120KB page
-  // boundary cannot split an order identifier across a newline.
-  const body = chunks.join("");
-  const text = [preheader, body].filter(Boolean).join("\n");
-  return { text, links: [...links], truncated };
+  // Keep order identifiers intact across page boundaries.
+  const text = [compact?.preheader, chunks.join("")].filter(Boolean).join("\n");
+  return {
+    text,
+    links: [...new Set(links.map(({ href }) => href))],
+    truncated,
+  };
 }
 
 // Room for the MCP envelope around a read's serialized result.
@@ -339,28 +330,17 @@ function shortenBody(
   budget: number,
 ): MailReadContent | null {
   if (budget < 1) return null;
-  if (content.bodyHtml !== null) {
-    const pageBytes = encoder.encode(content.bodyHtml).length;
-    const start =
-      (content.nextByteOffset ?? content.htmlBytes ?? 0) - pageBytes;
-    const page = jsonPage(content.bodyHtml, 0, budget);
-    if (page.nextByteOffset === null) return content;
-    return {
-      ...content,
-      bodyHtml: page.text,
-      nextByteOffset: start + page.nextByteOffset,
-      truncated: true,
-      bodyShortened: true,
-    };
-  }
-  if (content.bodyText === null) return null;
-  const pageBytes = encoder.encode(content.bodyText).length;
-  const start = (content.nextByteOffset ?? content.textBytes ?? 0) - pageBytes;
-  const page = jsonPage(content.bodyText, 0, budget);
+  const field = content.bodyHtml !== null ? "bodyHtml" : "bodyText";
+  const body = content[field];
+  if (body === null) return null;
+  const total = field === "bodyHtml" ? content.htmlBytes : content.textBytes;
+  const start =
+    (content.nextByteOffset ?? total ?? 0) - encoder.encode(body).length;
+  const page = jsonPage(body, 0, budget);
   if (page.nextByteOffset === null) return content;
   return {
     ...content,
-    bodyText: page.text,
+    [field]: page.text,
     nextByteOffset: start + page.nextByteOffset,
     truncated: true,
     bodyShortened: true,
@@ -376,17 +356,19 @@ function withoutRepeatedLeads<T extends Pick<MailReadOut, "content">>(
   const { snippet, preheader, bodyText } = read.content;
   if (bodyText === null) return read;
   const body = squashed(bodyText).toLowerCase();
-  const repeated = (lead: string | null) =>
-    lead !== null &&
-    squashed(lead) !== "" &&
-    body.startsWith(squashed(lead).toLowerCase());
-  if (!repeated(snippet) && !repeated(preheader)) return read;
+  const repeated = (lead: string | null) => {
+    const normalized = squashed(lead ?? "").toLowerCase();
+    return normalized !== "" && body.startsWith(normalized);
+  };
+  const snippetRepeats = repeated(snippet);
+  const preheaderRepeats = repeated(preheader);
+  if (!snippetRepeats && !preheaderRepeats) return read;
   return {
     ...read,
     content: {
       ...read.content,
-      snippet: repeated(snippet) ? null : snippet,
-      preheader: repeated(preheader) ? null : preheader,
+      snippet: snippetRepeats ? null : snippet,
+      preheader: preheaderRepeats ? null : preheader,
     },
   };
 }
@@ -460,13 +442,17 @@ export function fitMailRead<
   const body = fitted.content.bodyHtml ?? fitted.content.bodyText;
   let budget =
     body === null ? 0 : encoder.encode(JSON.stringify(body)).length - 2;
-  while (!fits(fitted)) {
-    budget -= agentBytes(fitted) - MAIL_READ_RESPONSE_MAX_BYTES;
+  for (
+    let bytes = agentBytes(fitted);
+    bytes > MAIL_READ_RESPONSE_MAX_BYTES;
+    bytes = agentBytes(fitted)
+  ) {
+    budget -= bytes - MAIL_READ_RESPONSE_MAX_BYTES;
     const content = shortenBody(fitted.content, budget);
     if (content === null)
       throw createAppError(
         "MAIL_READ_TOO_LARGE",
-        `This Email read is ${agentBytes(fitted)} bytes without links or headers, over the ${MAIL_READ_RESPONSE_MAX_BYTES}-byte response cap even with its body cut; its Purchase associations or attachment list alone are too large.`,
+        `This Email read is ${bytes} bytes without links or headers, over the ${MAIL_READ_RESPONSE_MAX_BYTES}-byte response cap even with its body cut; its Purchase associations or attachment list alone are too large.`,
       );
     fitted.content = content;
   }

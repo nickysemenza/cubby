@@ -107,23 +107,17 @@ export function useBulkActions<TData extends RowData>({
           !action.preserveSelection &&
           config.clearSelectionOnComplete !== false
         ) {
-          if (result.succeededIds !== undefined) {
-            const succeeded = new Set(result.succeededIds);
-            if (succeeded.size > 0) {
-              // Keep unsuccessful rows selected while clearing only the rows
-              // that succeeded; selections added mid-flight survive.
-              onRowSelectionChange((current) =>
-                Object.fromEntries(
-                  Object.entries(current).filter(([id]) => !succeeded.has(id)),
-                ),
-              );
-            }
-          } else if (result.success) {
-            // Another row can be selected while the write/refetch is pending.
-            // Completion owns only the selection that this action received.
+          const completed =
+            result.succeededIds === undefined
+              ? result.success
+                ? actedRowIds
+                : undefined
+              : new Set(result.succeededIds);
+          if (completed?.size) {
+            // Clear only confirmed successes. New selections and failed rows survive.
             onRowSelectionChange((current) =>
               Object.fromEntries(
-                Object.entries(current).filter(([id]) => !actedRowIds.has(id)),
+                Object.entries(current).filter(([id]) => !completed.has(id)),
               ),
             );
           }

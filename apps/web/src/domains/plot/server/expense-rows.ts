@@ -62,13 +62,22 @@ function buildFilteredSharesSubquery(params: {
   db: Database;
   prepared: ExpenseDerivedBatchRead;
   input: PlotExpenseRowsInput;
+  path: NonNullable<PlotExpenseRowsInput["path"]>;
+  pathDimensions: readonly ExpensePlotDimension[];
   where: SQL | undefined;
   categoryParent?: string;
   attribution?: PreparedExpenseAttribution;
 }) {
-  const { db, prepared, input, where, categoryParent, attribution } = params;
-  const path = input.path ?? [];
-  const pathDimensions: ExpensePlotDimension[] = path.map((s) => s.dimension);
+  const {
+    db,
+    prepared,
+    input,
+    path,
+    pathDimensions,
+    where,
+    categoryParent,
+    attribution,
+  } = params;
   const signCond = expenseMetricSignCondition(input.metric);
   const pathConds = path.map((segment) =>
     expensePathSegmentConditionSql(segment, { categoryParent }),
@@ -153,50 +162,69 @@ function buildFilteredSharesSubquery(params: {
     .as("drill_shares");
 }
 
+function sharedExpenseRowBaseProjection() {
+  return {
+    expenseId: sql<string>`drill_shares."expenseId"::text`.as("expenseId"),
+    expenseShortcode: sql<string>`drill_shares."expenseShortcode"`.as(
+      "expenseShortcode",
+    ),
+    expenseName: sql<string>`drill_shares."expenseName"`.as("expenseName"),
+    date: sql<string | null>`drill_shares."date"`.as("date"),
+    future: sql<boolean>`drill_shares."future"`.as("future"),
+    lineKind: sql<string>`drill_shares."lineKind"`.as("lineKind"),
+    incomplete: sql<boolean>`bool_or(drill_shares."incomplete")`.as(
+      "incomplete",
+    ),
+    suggested: sql<boolean>`bool_or(drill_shares."suggested")`.as("suggested"),
+    allocatedCents:
+      sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`.as(
+        "allocatedCents",
+      ),
+    receiptCents: sql<number | null>`drill_shares."receiptCents"`.as(
+      "receiptCents",
+    ),
+    contributionCount: sql<number>`count(*)::int`.as("contributionCount"),
+    purchaseId: sql<string | null>`drill_shares."purchaseId"::text`.as(
+      "purchaseId",
+    ),
+    purchaseShortcode: sql<string | null>`drill_shares."purchaseShortcode"`.as(
+      "purchaseShortcode",
+    ),
+    purchaseName: sql<string | null>`drill_shares."purchaseName"`.as(
+      "purchaseName",
+    ),
+    vendorShortcode: sql<string | null>`drill_shares."vendorShortcode"`.as(
+      "vendorShortcode",
+    ),
+    vendorName: sql<string | null>`drill_shares."vendorName"`.as("vendorName"),
+  };
+}
+
+function sharedExpenseRowBaseGroupBy(): SQL[] {
+  return [
+    sql`drill_shares."expenseId"`,
+    sql`drill_shares."expenseShortcode"`,
+    sql`drill_shares."expenseName"`,
+    sql`drill_shares."date"`,
+    sql`drill_shares."future"`,
+    sql`drill_shares."lineKind"`,
+    sql`drill_shares."receiptCents"`,
+    sql`drill_shares."purchaseId"`,
+    sql`drill_shares."purchaseShortcode"`,
+    sql`drill_shares."purchaseName"`,
+    sql`drill_shares."vendorShortcode"`,
+    sql`drill_shares."vendorName"`,
+  ];
+}
+
 function buildContributionsSubquery(
   db: Database,
   shares: ReturnType<typeof buildFilteredSharesSubquery>,
 ) {
   return getDb(db)
     .select({
-      expenseId: sql<string>`drill_shares."expenseId"::text`.as("expenseId"),
-      expenseShortcode: sql<string>`drill_shares."expenseShortcode"`.as(
-        "expenseShortcode",
-      ),
-      expenseName: sql<string>`drill_shares."expenseName"`.as("expenseName"),
-      date: sql<string | null>`drill_shares."date"`.as("date"),
-      future: sql<boolean>`drill_shares."future"`.as("future"),
-      lineKind: sql<string>`drill_shares."lineKind"`.as("lineKind"),
+      ...sharedExpenseRowBaseProjection(),
       basis: sql<string | null>`drill_shares."basis"`.as("basis"),
-      incomplete: sql<boolean>`bool_or(drill_shares."incomplete")`.as(
-        "incomplete",
-      ),
-      suggested: sql<boolean>`bool_or(drill_shares."suggested")`.as(
-        "suggested",
-      ),
-      allocatedCents:
-        sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`.as(
-          "allocatedCents",
-        ),
-      receiptCents: sql<number | null>`drill_shares."receiptCents"`.as(
-        "receiptCents",
-      ),
-      contributionCount: sql<number>`count(*)::int`.as("contributionCount"),
-      purchaseId: sql<string | null>`drill_shares."purchaseId"::text`.as(
-        "purchaseId",
-      ),
-      purchaseShortcode: sql<
-        string | null
-      >`drill_shares."purchaseShortcode"`.as("purchaseShortcode"),
-      purchaseName: sql<string | null>`drill_shares."purchaseName"`.as(
-        "purchaseName",
-      ),
-      vendorShortcode: sql<string | null>`drill_shares."vendorShortcode"`.as(
-        "vendorShortcode",
-      ),
-      vendorName: sql<string | null>`drill_shares."vendorName"`.as(
-        "vendorName",
-      ),
       spendingCategoryShortcode: sql<
         string | null
       >`drill_shares."spendingCategoryShortcode"`.as(
@@ -216,19 +244,8 @@ function buildContributionsSubquery(
     })
     .from(shares)
     .groupBy(
-      sql`drill_shares."expenseId"`,
-      sql`drill_shares."expenseShortcode"`,
-      sql`drill_shares."expenseName"`,
-      sql`drill_shares."date"`,
-      sql`drill_shares."future"`,
-      sql`drill_shares."lineKind"`,
-      sql`drill_shares."receiptCents"`,
+      ...sharedExpenseRowBaseGroupBy(),
       sql`drill_shares."basis"`,
-      sql`drill_shares."purchaseId"`,
-      sql`drill_shares."purchaseShortcode"`,
-      sql`drill_shares."purchaseName"`,
-      sql`drill_shares."vendorShortcode"`,
-      sql`drill_shares."vendorName"`,
       sql`drill_shares."spendingCategoryShortcode"`,
       sql`drill_shares."spendingCategoryName"`,
       sql`drill_shares."projectShortcode"`,
@@ -245,47 +262,11 @@ function buildExpensesSubquery(
 ) {
   return getDb(db)
     .select({
-      expenseId: sql<string>`drill_shares."expenseId"::text`.as("expenseId"),
-      expenseShortcode: sql<string>`drill_shares."expenseShortcode"`.as(
-        "expenseShortcode",
-      ),
-      expenseName: sql<string>`drill_shares."expenseName"`.as("expenseName"),
-      date: sql<string | null>`drill_shares."date"`.as("date"),
-      future: sql<boolean>`drill_shares."future"`.as("future"),
-      lineKind: sql<string>`drill_shares."lineKind"`.as("lineKind"),
+      ...sharedExpenseRowBaseProjection(),
       basis: sql<
         string | null
       >`CASE WHEN count(distinct drill_shares."basis") = 1 THEN min(drill_shares."basis") ELSE NULL END`.as(
         "basis",
-      ),
-      incomplete: sql<boolean>`bool_or(drill_shares."incomplete")`.as(
-        "incomplete",
-      ),
-      suggested: sql<boolean>`bool_or(drill_shares."suggested")`.as(
-        "suggested",
-      ),
-      allocatedCents:
-        sql<number>`coalesce(sum(drill_shares."attributedCents"), 0)::bigint`.as(
-          "allocatedCents",
-        ),
-      receiptCents: sql<number | null>`drill_shares."receiptCents"`.as(
-        "receiptCents",
-      ),
-      contributionCount: sql<number>`count(*)::int`.as("contributionCount"),
-      purchaseId: sql<string | null>`drill_shares."purchaseId"::text`.as(
-        "purchaseId",
-      ),
-      purchaseShortcode: sql<
-        string | null
-      >`drill_shares."purchaseShortcode"`.as("purchaseShortcode"),
-      purchaseName: sql<string | null>`drill_shares."purchaseName"`.as(
-        "purchaseName",
-      ),
-      vendorShortcode: sql<string | null>`drill_shares."vendorShortcode"`.as(
-        "vendorShortcode",
-      ),
-      vendorName: sql<string | null>`drill_shares."vendorName"`.as(
-        "vendorName",
       ),
       spendingCategoryShortcode: sql<
         string | null
@@ -319,20 +300,7 @@ function buildExpensesSubquery(
       ),
     })
     .from(shares)
-    .groupBy(
-      sql`drill_shares."expenseId"`,
-      sql`drill_shares."expenseShortcode"`,
-      sql`drill_shares."expenseName"`,
-      sql`drill_shares."date"`,
-      sql`drill_shares."future"`,
-      sql`drill_shares."lineKind"`,
-      sql`drill_shares."receiptCents"`,
-      sql`drill_shares."purchaseId"`,
-      sql`drill_shares."purchaseShortcode"`,
-      sql`drill_shares."purchaseName"`,
-      sql`drill_shares."vendorShortcode"`,
-      sql`drill_shares."vendorName"`,
-    )
+    .groupBy(...sharedExpenseRowBaseGroupBy())
     .as("grouped_expenses");
 }
 
@@ -355,7 +323,7 @@ function buildOrderBy(
 
   return [
     primary,
-    sql`${col("date")} DESC NULLS LAST`,
+    ...(sortBy === "date" ? [] : [sql`${col("date")} DESC NULLS LAST`]),
     asc(col("expenseId")),
     asc(col("spendingCategoryShortcode")),
     asc(col("projectShortcode")),
@@ -427,9 +395,9 @@ export async function executePlotExpenseRows(
     return emptyRowsOutput();
   }
 
-  const categoryParent = input.path?.some(
-    (s) => s.dimension === "spendingCategory",
-  )
+  const path = input.path ?? [];
+  const pathDimensions: ExpensePlotDimension[] = path.map((s) => s.dimension);
+  const categoryParent = pathDimensions.includes("spendingCategory")
     ? input.filters?.spendingCategoryParent
     : undefined;
 
@@ -446,9 +414,6 @@ export async function executePlotExpenseRows(
     ? expenseAllocationScopeConditionSql("allocation", derivedRead.scope)
     : undefined;
 
-  const pathDimensions: ExpensePlotDimension[] = (input.path ?? []).map(
-    (s) => s.dimension,
-  );
   const attribution = await prepareExpenseAttribution({
     db,
     filters: input.filters,
@@ -468,6 +433,8 @@ export async function executePlotExpenseRows(
           db,
           prepared,
           input,
+          path,
+          pathDimensions,
           where: and(derivedRead.where, scopeCond),
           categoryParent,
           attribution,
@@ -495,7 +462,7 @@ export async function executePlotExpenseRows(
                   Number,
                 ),
               allocatedGrossCents:
-                sql<number>`coalesce(sum(drill_shares."attributedCents") filter (where drill_shares."attributedCents" > 0 and (drill_shares."future" = false or drill_shares."future" = true)), 0)::bigint`.mapWith(
+                sql<number>`coalesce(sum(drill_shares."attributedCents") filter (where drill_shares."attributedCents" > 0), 0)::bigint`.mapWith(
                   Number,
                 ),
               allocatedCreditsCents:
@@ -607,29 +574,13 @@ export async function executePlotExpenseRows(
           : allocatedNetCents;
 
   const rows: PlotExpenseContributionRow[] = pageRows.map((row) => ({
-    expenseId: row.expenseId,
-    expenseShortcode: row.expenseShortcode,
-    expenseName: row.expenseName,
-    date: row.date,
+    ...row,
     future: Boolean(row.future),
-    lineKind: row.lineKind,
-    basis: row.basis,
     incomplete: Boolean(row.incomplete),
     suggested: Boolean(row.suggested),
     allocatedCents: Number(row.allocatedCents),
     receiptCents: row.receiptCents === null ? null : Number(row.receiptCents),
     contributionCount: Number(row.contributionCount),
-    purchaseId: row.purchaseId,
-    purchaseShortcode: row.purchaseShortcode,
-    purchaseName: row.purchaseName,
-    vendorShortcode: row.vendorShortcode,
-    vendorName: row.vendorName,
-    spendingCategoryShortcode: row.spendingCategoryShortcode,
-    spendingCategoryName: row.spendingCategoryName,
-    projectShortcode: row.projectShortcode,
-    projectName: row.projectName,
-    costType: row.costType,
-    trade: row.trade,
   }));
 
   return {

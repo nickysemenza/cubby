@@ -454,10 +454,8 @@ fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision 
             // A metadata price needs a printed total or an item row with transaction context.
             let items = has_item_row;
             let context = ctx.has_transaction_context;
-            let corroborated = (items && context)
-                || (total.is_some()
-                    && (items || context)
-                    && (ctx.has_total_line || (context && has_item_row)));
+            let corroborated =
+                (items && context) || (total.is_some() && (items || context) && ctx.has_total_line);
             if ctx.primary_order_ids.len() == 1
                 && normalize_order_key(&ctx.primary_order_ids[0]) == id_key
                 && anchored_identity

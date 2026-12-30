@@ -164,12 +164,7 @@ public final class EntityBulkEditModel: Identifiable {
         self.ids = ids
         self.client = client
         let accepted = Set(descriptor.key.bulkUpdateFields)
-        let companions = Set(
-            descriptor.fields.flatMap { field -> [String] in
-                guard let resolution = field.resolution else { return [] }
-                return (Array(resolution.reset.keys) + Array((resolution.none ?? [:]).keys))
-                    .filter { $0 != field.key }
-            })
+        let companions = Set(descriptor.fields.flatMap(Self.companionKeys(for:)))
         fields = descriptor.fields.filter { field in
             accepted.contains(field.key) && field.inUpdate && field.controlKind != nil
                 && !companions.contains(field.key)
@@ -216,10 +211,8 @@ public final class EntityBulkEditModel: Identifiable {
         case (.value, .clear):
             return field.resolution?.none ?? [field.key: .null]
         case (.value, .set):
-            let companions =
-                field.resolution.map { Array($0.reset.keys) + Array(($0.none ?? [:]).keys) } ?? []
             var body: [String: JSONValue] = [:]
-            for key in [field.key] + companions {
+            for key in [field.key] + Self.companionKeys(for: field) {
                 guard var value = draft.draft[key], value != .null else { continue }
                 if let schema = descriptor.field(key)?.valueSchema {
                     value = StructuredValue.wireValue(value, schema: schema)
@@ -230,19 +223,23 @@ public final class EntityBulkEditModel: Identifiable {
         }
     }
 
+    private static func companionKeys(for field: FieldDescriptor) -> [String] {
+        guard let resolution = field.resolution else { return [] }
+        return (Array(resolution.reset.keys) + Array((resolution.none ?? [:]).keys))
+            .filter { $0 != field.key }
+    }
+
     private static func items(_ value: JSONValue?) -> [JSONValue] {
         value?.arrayValue?.filter { $0 != .null && $0 != .string("") } ?? []
     }
 
     /// Sends the one atomic bulk update; returns the updated count, or nil after a refusal.
     public func save() async -> Int? {
-        guard canSave else { return nil }
+        guard canSave, let field, let assignment else { return nil }
         guard let body else {
             validation =
-                field.map {
-                    assignment == .addRemove
-                        ? "Enter \($0.label) to add or remove." : "Enter a value for \($0.label)."
-                } ?? "Choose a field to change."
+                assignment == .addRemove
+                ? "Enter \(field.label) to add or remove." : "Enter a value for \(field.label)."
             return nil
         }
         isSaving = true

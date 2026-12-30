@@ -185,11 +185,7 @@ export async function provePaymentNotice(
         eq(financialTransaction.status, "posted"),
         eq(financialTransaction.kind, "credit_card_payment"),
         eq(financialTransaction.amount, -BigInt(event.amount.minor)),
-        between(
-          sql`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})`,
-          occurredOn,
-          lastDay,
-        ),
+        between(date, occurredOn, lastDay),
         notDeleted(financialTransaction),
       ),
     )

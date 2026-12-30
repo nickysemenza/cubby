@@ -21,7 +21,7 @@ struct CalendarCardTests {
     }
 
     @Test func readsTheServersWordsAndMapsItsIds() throws {
-        func money(tone: String, icon: String) throws -> CalendarCard.Money? {
+        func wiredCard(tone: String, icon: String) throws -> CalendarCard {
             try card(
                 """
                 , "card": {
@@ -30,15 +30,18 @@ struct CalendarCardTests {
                   "money": { "text": "Delivered", "tone": "\(tone)", "icon": \(icon) }
                 }
                 """
-            ).money
+            )
         }
-        #expect(
-            try money(tone: "accent", icon: #""delivered""#)
-                == .init(text: "Delivered", tone: .accent, symbol: .check))
+        let known = try wiredCard(tone: "accent", icon: #""delivered""#)
+        #expect(known.statusLabel == "Recurring")
+        #expect(known.context == "…4821")
+        #expect(known.contextFull == "TEST-4821")
+        #expect(known.detail == "Tomorrow")
+        #expect(known.gap == "1 gap")
+        #expect(known.money == .init(text: "Delivered", tone: .accent, symbol: .check))
         // A tone or icon this build does not know still shows its words.
-        #expect(
-            try money(tone: "sparkling", icon: #""confetti""#)
-                == .init(text: "Delivered", tone: .standard, symbol: nil))
+        let unknown = try wiredCard(tone: "sparkling", icon: #""confetti""#)
+        #expect(unknown.money == .init(text: "Delivered", tone: .standard, symbol: nil))
     }
 
     @Test func aServerWithoutCardsLeavesTheWordsOut() throws {

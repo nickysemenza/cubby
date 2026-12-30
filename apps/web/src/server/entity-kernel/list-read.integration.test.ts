@@ -2,7 +2,6 @@ import { vendorOut } from "@cubby/schemas/entities/vendor";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { type LedgerPartyShortcode } from "@cubby/schemas/identifiers";
-import { drizzle, type NodePgClient } from "drizzle-orm/node-postgres";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -12,10 +11,6 @@ import { createInventoryEntry } from "~/domains/inventory/server/repo/crud";
 import { setInventoryOwnership } from "~/domains/inventory/server/repo/ownership-mutations";
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import {
-  createDatabase,
-  resolveDatabaseRuntime,
-} from "~/server/db/database-runtime";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
@@ -24,6 +19,7 @@ import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createOperationDispatch } from "~/server/operation-runtime/operation-dispatch.server";
 import { drainStoredDerived } from "~/server/testing/background-queue";
+import { logTestDatabaseQueries } from "~/server/testing/log-database-queries";
 import {
   createLocationFixture,
   createProductIdentityFixture,
@@ -369,7 +365,6 @@ describe("complete list composition", () => {
       filters: {},
       pagination: { pageIndex: 0, pageSize: 2 },
     });
-    expect(result.action).toBe("list");
     if (result.action !== "list") throw new Error("Wrong list action");
     expect(result.items.length).toBeGreaterThan(0);
     for (const row of result.items) {
@@ -384,27 +379,7 @@ describe("complete list composition", () => {
     const second = await insertWithShortcode(ctx.db, "vendor", {
       name: "Synthetic HTTP Vendor B",
     });
-    const executedSql: string[] = [];
-    const logger = {
-      logQuery(query: string) {
-        executedSql.push(query);
-      },
-    };
-    const baseRuntime = resolveDatabaseRuntime(ctx.db);
-    const pgClientOf = (client: typeof baseRuntime.client) =>
-      // SAFETY: `withTestDb` backs `DatabaseRuntime` with `drizzle-orm/node-postgres`.
-      (client as unknown as { $client: NodePgClient }).$client;
-    const loggedClient = drizzle({
-      client: pgClientOf(baseRuntime.client),
-      logger,
-    });
-    const loggedDb = createDatabase(() => ({
-      client: loggedClient,
-      withConnection: (fn) =>
-        baseRuntime.withConnection((conn) =>
-          fn(drizzle({ client: pgClientOf(conn), logger })),
-        ),
-    }));
+    const { loggedDb, executedSql } = logTestDatabaseQueries(ctx.db);
     const apiContext = requireActor(
       createTestRequestContext(loggedDb, {
         auth: { userId: ctx.actor.userId },

@@ -60,7 +60,13 @@ export function createRequestBatcher<TInput, TOutput>(
   const dispatch = (batch: Pending<TInput, TOutput>[]) => {
     const [lone] = batch;
     if (sendOne && lone && batch.length === 1) {
-      sendOne(lone.input, lone.signal).then(lone.resolve).catch(lone.reject);
+      try {
+        void sendOne(lone.input, lone.signal)
+          .then(lone.resolve)
+          .catch(lone.reject);
+      } catch (error) {
+        lone.reject(error);
+      }
       return;
     }
     const controller = new AbortController();
@@ -124,12 +130,22 @@ export function createRequestBatcher<TInput, TOutput>(
           reject(abortError());
           return;
         }
-        // Promise settlement is idempotent, so a late abort after resolve
-        // (or a result after abort) is a no-op.
-        signal.addEventListener("abort", () => reject(abortError()), {
-          once: true,
+        const onAbort = () => settleReject(abortError());
+        const settleReject = (reason: UnparsedError) => {
+          signal.removeEventListener("abort", onAbort);
+          // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- preserve transport rejection details for the operation error boundary.
+          reject(reason);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        queued.push({
+          input,
+          signal,
+          resolve: (value) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(value);
+          },
+          reject: settleReject,
         });
-        queued.push({ input, signal, resolve, reject });
         if (!scheduled) {
           scheduled = true;
           // Flush on the microtask queue so synchronous loader prefetches and

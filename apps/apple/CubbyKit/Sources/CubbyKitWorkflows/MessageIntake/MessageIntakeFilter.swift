@@ -50,7 +50,7 @@ public nonisolated struct MessageIntakeFilter: Sendable {
     }
 
     public enum Decision: Sendable, Equatable {
-        /// Send it; `domain` is the first matching cue's, receipt before shipment.
+        /// Forward under the highest-priority matching domain: receipt, shipment, then alphabetical order.
         case forward(domain: String)
         case drop(DropReason)
     }

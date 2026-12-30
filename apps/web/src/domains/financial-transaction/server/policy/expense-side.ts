@@ -258,8 +258,7 @@ export function classifyPurchaseExpenseSides<
   const hasRefund = hasRefundLine || hasRefundAllocation;
   const result = new Map<L, PurchaseExpenseSide>();
 
-  for (const line of expenses) {
-    const side = initial.get(line) ?? "out_of_scope";
+  for (const [line, side] of initial) {
     if (side === "charge" || side === "refund" || side === "out_of_scope") {
       result.set(line, side);
       continue;

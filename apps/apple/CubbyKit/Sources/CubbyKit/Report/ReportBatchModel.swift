@@ -123,7 +123,7 @@ public enum RunReportBatch {
     public static var slots: [ReportSlot] { batchableSlots() }
 
     public static func contains(_ slot: ReportSlot) -> Bool {
-        !pagedSlots.contains(slot) && slots.contains(slot)
+        slots.contains(slot)
     }
 }
 
@@ -208,12 +208,8 @@ public final class ReportBatchModel: PolledReadOwner {
             guard !Task.isCancelled, isLoaded || loadFailure == nil else { return }
         }
         if isLoaded {
-            guard !isCurrentForLatestMutation else { return }
-            if let current = currentMutationRevision?() {
-                await refresh(forMutationRevision: current)
-            } else {
-                await refresh()
-            }
+            guard let current = currentMutationRevision?(), loadedMutationRevision != current else { return }
+            await refresh(forMutationRevision: current)
             return
         }
         await refresh()
@@ -409,8 +405,6 @@ public final class ReportBatchModel: PolledReadOwner {
 @MainActor @Observable
 public final class ReportBatchStore {
     public let plan: ReportSlotPlan
-    /// Eager batch slots (`first`), kept for callers inspecting primary batch slots.
-    public var slots: [ReportSlot] { plan.eager }
     private var eagerBatches: [String: ReportBatchModel] = [:]
     private var closedEvidenceBatches: [String: ReportBatchModel] = [:]
     /// Keyed by `"\(id)|\(sectionID)"`.
@@ -427,10 +421,6 @@ public final class ReportBatchStore {
 
     public convenience init(descriptor: EntityDescriptor) {
         self.init(plan: RunReportBatch.slotPlan(for: descriptor))
-    }
-
-    public convenience init(slots: [ReportSlot]) {
-        self.init(plan: ReportSlotPlan(eager: slots))
     }
 
     public func contains(_ slot: ReportSlot) -> Bool {

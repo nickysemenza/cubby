@@ -26,55 +26,6 @@ import { calendarEventLabel } from "./calendar-event-style";
 import { CalendarItemPresentation } from "./calendar-item-row";
 import { calendarRangeLabel } from "./calendar-range-bar";
 
-/** Days carry items; empty days collapse into a single line between them. */
-type AgendaGroup<T extends CalendarItem> = { day: string; items: T[] };
-
-export const groupItemsByDay = <T extends CalendarItem>(
-  items: readonly T[],
-  includesDay: (item: T, day: string) => boolean,
-  range?: { startDate: string; endDateExclusive: string },
-  includeEmptyDays = false,
-): AgendaGroup<T>[] => {
-  const days = new Set<string>();
-  if (range && includeEmptyDays) {
-    for (
-      let day = range.startDate;
-      day < range.endDateExclusive;
-      day = shiftPlainDate(day, 1)
-    ) {
-      days.add(day);
-    }
-  }
-  for (const item of items) {
-    // A long-running project can begin years before the month being viewed.
-    // The phone agenda is an in-range reading of the current month, not an
-    // unbounded chronological history: anchor its first visible row to the
-    // first day this item occupies inside the active range.
-    if (range) {
-      const firstVisible =
-        item.startDate < range.startDate ? range.startDate : item.startDate;
-      if (
-        firstVisible >= range.startDate &&
-        firstVisible < range.endDateExclusive &&
-        item.endDateExclusive > range.startDate
-      ) {
-        days.add(firstVisible);
-      }
-    } else {
-      days.add(item.startDate);
-    }
-  }
-
-  return [...days]
-    .sort((a, b) => a.localeCompare(b))
-    .map((day) => ({
-      day,
-      // Not `startDate === day`: a multi-day task or project span belongs to
-      // every day it covers, the same rule the month grid paints by.
-      items: items.filter((item) => includesDay(item, day)),
-    }));
-};
-
 const PLAN_AHEAD_DAYS = 14;
 
 /** Whether a day gets a "+ Plan dinner" slot: today or within two weeks, with no dinner yet. */

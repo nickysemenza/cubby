@@ -1,5 +1,3 @@
-import type { UserId } from "@cubby/schemas/identifiers";
-
 import {
   GmailApiError,
   type GmailProvider,
@@ -42,7 +40,7 @@ export const gmailOAuthConfigured = (): boolean => {
 /** A member's Gmail API client, refreshing their stored Google token as needed. */
 export async function gmailProviderForUser(
   db: Database,
-  userId: UserId | string,
+  userId: string,
   expectedMailboxId?: string,
   options: { readOnly?: boolean; signal?: AbortSignal } = {},
 ): Promise<GmailProvider> {
@@ -60,6 +58,12 @@ export async function gmailProviderForUser(
     ...localGmailEndpoints(),
   })(userId);
   const gateKey = `gmail:${userId}`;
+  const deferRateLimit = (error: GmailApiError, until: Date): never => {
+    if (options.readOnly) throw error;
+    const deferred = new WorkDeferredError(error.message, until, "rate_limit");
+    deferred.cause = error;
+    throw deferred;
+  };
   const guarded = async <T>(request: () => Promise<T>): Promise<T> => {
     const stub = getCronGateStub();
     const admission = stub
@@ -74,14 +78,7 @@ export async function gmailProviderForUser(
         message: "Gmail provider is waiting for shared capacity",
         retryAt: until.getTime(),
       });
-      if (options.readOnly) throw error;
-      const deferred = new WorkDeferredError(
-        error.message,
-        until,
-        "rate_limit",
-      );
-      deferred.cause = error;
-      throw deferred;
+      deferRateLimit(error, until);
     }
     try {
       const response = await request();
@@ -101,10 +98,7 @@ export async function gmailProviderForUser(
           retryAfterMs: Math.max(0, next.getTime() - Date.now()),
         }).catch(() => undefined);
       }
-      if (options.readOnly) throw error;
-      const deferred = new WorkDeferredError(error.message, next, "rate_limit");
-      deferred.cause = error;
-      throw deferred;
+      return deferRateLimit(error, next);
     }
   };
   return {

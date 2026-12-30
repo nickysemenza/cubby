@@ -56,34 +56,16 @@ export const findDuplicateVendors = async (
     else groups.set(key, [index]);
   };
   for (const [index, row] of rows.entries()) {
-    if (row.aliases.length === 0) {
-      const key = statementMerchantKey(row.value);
-      if (key) add(`name:${key}`, index);
-      const compact = compactStatementMerchantKey(row.value);
+    const keys = new Set<string>();
+    for (const label of [row.value, ...row.aliases]) {
+      const key = statementMerchantKey(label);
+      if (key) keys.add(`name:${key}`);
+      const compact = compactStatementMerchantKey(label);
       if (compact.length >= MIN_COMPACT_MERCHANT_KEY_LENGTH) {
-        add(`compact:${compact}`, index);
+        keys.add(`compact:${compact}`);
       }
-    } else {
-      const names = new Set<string>();
-      const compacts = new Set<string>();
-      const addLabel = (label: string) => {
-        const key = statementMerchantKey(label);
-        if (key && !names.has(key)) {
-          names.add(key);
-          add(`name:${key}`, index);
-        }
-        const compact = compactStatementMerchantKey(label);
-        if (
-          compact.length >= MIN_COMPACT_MERCHANT_KEY_LENGTH &&
-          !compacts.has(compact)
-        ) {
-          compacts.add(compact);
-          add(`compact:${compact}`, index);
-        }
-      };
-      addLabel(row.value);
-      for (const alias of row.aliases) addLabel(alias);
     }
+    for (const key of keys) add(key, index);
     const site = distinctWebsiteDomain(row.website);
     if (site) add(`site:${site}`, index);
   }

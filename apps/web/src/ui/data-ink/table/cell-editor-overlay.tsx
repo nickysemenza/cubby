@@ -30,9 +30,8 @@ export const CellEditorPendingContext = React.createContext<
 function useAnchoredOverlayStyle(
   anchorEl: HTMLElement | null,
   overlayRef: React.RefObject<HTMLDivElement | null>,
-  opts?: { maxWidth?: number },
 ): React.CSSProperties | null {
-  const maxWidth = opts?.maxWidth ?? 420;
+  const maxWidth = 420;
   const [style, setStyle] = React.useState<React.CSSProperties | null>(null);
 
   const update = React.useCallback(() => {
@@ -224,14 +223,14 @@ export function CellEditorOverlay({
       if (!(target instanceof Element)) return;
       if (overlayRef.current?.contains(target)) return;
       if (
-        target.closest?.('[data-combobox-popup], [data-slot="popover-content"]')
+        target.closest('[data-combobox-popup], [data-slot="popover-content"]')
       )
         return;
       if (anchorEl?.contains(target)) return;
       // Even editors that preserve invalid drafts on ordinary outside focus
       // must yield when another cell starts editing. Each cell owns local edit
       // state, so this is the shared single-editor coordinator.
-      if (target.closest?.("[data-cell-edit-trigger]")) {
+      if (target.closest("[data-cell-edit-trigger]")) {
         onRequestCancel({ preventScroll: true });
         return;
       }

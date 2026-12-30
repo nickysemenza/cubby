@@ -6,6 +6,7 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { sql } from "drizzle-orm";
 
 import { refreshPaymentEvidence } from "~/domains/financial-transaction/server/repo/spending-predictions";
+import { FIELD_SUGGESTION_FEATURE } from "~/server/ai/policy/features";
 import { getBackgroundQueue } from "~/server/cf-env";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { runAfterCommit } from "~/server/db/helpers/core";
@@ -15,6 +16,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import type { AuditEntryInput } from "~/server/generic/audit-log/repo/audit-log";
 import { createLogger } from "~/server/observability/log";
 import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
   enqueueBackgroundJobs,
 } from "~/server/worker/background-jobs";
@@ -84,7 +86,7 @@ export async function refreshCategoryPrecedents(
         const rows = await categoryPrecedentPeers(committed, changes);
         const sent = await enqueueBackgroundJobs(
           rows.map(({ id }) => ({
-            version: 4,
+            version: BACKGROUND_JOB_MESSAGE_VERSION,
             kind: "field_fill",
             entity: "product",
             recordId: id,
@@ -141,7 +143,7 @@ async function refreshProductGroups(
       try {
         await enqueueBackgroundJobs(
           [...new Set(ids)].map((productId) => ({
-            version: 4,
+            version: BACKGROUND_JOB_MESSAGE_VERSION,
             kind: "product_group",
             productId,
           })),
@@ -247,7 +249,7 @@ export async function refreshPredictionInputs(
       }
       try {
         await enqueueBackgroundJob({
-          version: 4,
+          version: BACKGROUND_JOB_MESSAGE_VERSION,
           kind: "taxonomy_refresh",
           catalogs: [...catalogs],
           ...(vendorIds.size && !catalogs.has("spendingCategory")
@@ -281,7 +283,7 @@ export async function previousCategoryAnswers(
     JOIN "Entity" e ON e.kind=slot.entity
     JOIN "Answer" a ON a.field=slot.field AND a."recordKey" = e.kind || ':' || e.id
     WHERE ${notDeleted("e")}
-      AND a.feature = 'field-suggestion' AND a.producer = ${answerProducer.enum.model}
+      AND a.feature = ${FIELD_SUGGESTION_FEATURE.feature} AND a.producer = ${answerProducer.enum.model}
       AND (NOT slot."linkedOnly" OR (e.kind,e.id) IN (
         SELECT subject.kind,subject.id
         FROM "Expense" line

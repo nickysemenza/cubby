@@ -226,6 +226,7 @@ export async function readMailClaimContext(
               notDeleted(shopOrderTable),
             ),
           )
+          .orderBy(desc(shopOrderTable.updatedAt), shopOrderTable.id)
           .limit(MATCHES_MAX)
       : [],
     input.trackingNumbers.length
@@ -255,6 +256,7 @@ export async function readMailClaimContext(
               notDeleted(shipmentTable),
             ),
           )
+          .orderBy(desc(shipmentTable.updatedAt), shipmentTable.id)
           .limit(MATCHES_MAX)
       : [],
     readOrderShipments(db, { ...input, ledgerPartyId }),
@@ -322,6 +324,11 @@ async function readOrderShipments(
   const states = await loadShipmentDeliveryStates(db, reached.shipmentIds);
   const open = [...states.values()]
     .filter((state) => state.lifecycle === "active")
+    .sort(
+      (a, b) =>
+        (b.lastEventDay ?? "").localeCompare(a.lastEventDay ?? "") ||
+        a.id.localeCompare(b.id),
+    )
     .slice(0, MATCHES_MAX);
   if (!open.length) return [];
   const rows = await database
@@ -350,13 +357,22 @@ async function readOrderShipments(
         open.map((state) => parseEntityId("shipment", state.id)),
       ),
     );
-  return rows.map((row) => ({
-    id: row.shortcode,
-    trackingNumber: row.trackingNumber,
-    purpose: row.purpose,
-    purchaseId: row.purchaseId,
-    anotherBuyer: row.anotherBuyer,
-    via: "order" as const,
-    status: states.get(row.id)?.status ?? null,
-  }));
+  const byId = new Map<string, (typeof rows)[number]>(
+    rows.map((row) => [row.id, row]),
+  );
+  return open.flatMap((state) => {
+    const row = byId.get(state.id);
+    if (!row) return [];
+    return [
+      {
+        id: row.shortcode,
+        trackingNumber: row.trackingNumber,
+        purpose: row.purpose,
+        purchaseId: row.purchaseId,
+        anotherBuyer: row.anotherBuyer,
+        via: "order" as const,
+        status: state.status,
+      },
+    ];
+  });
 }

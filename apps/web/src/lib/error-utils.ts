@@ -103,14 +103,13 @@ export function isFetchNetworkTypeError(error: UnparsedError): boolean {
   return hasNetworkCauseCode(error);
 }
 
-const unparsedErrorSchema = z.unknown();
 const namedErrorSchema = z.object({ name: z.string(), message: z.string() });
 const appErrorReasonSchema = z.custom<AppErrorReason>(
   (value): value is AppErrorReason =>
     typeof value === "string" && value in AppErrors,
 );
 
-export type UnparsedError = z.input<typeof unparsedErrorSchema>;
+export type UnparsedError = unknown;
 
 function getNamedError(error: UnparsedError) {
   const parsed = namedErrorSchema.safeParse(error);
@@ -173,22 +172,8 @@ export function isReplayConflictError(error: UnparsedError): boolean {
 export function isUncertainOperationError(error: UnparsedError): boolean {
   if (isAbortError(error)) return false;
   if (isFetchNetworkTypeError(error)) return true;
-  if (error instanceof OperationError) {
-    if (
-      error.data.reason !== undefined &&
-      UNCERTAIN_ERROR_REASONS.has(error.data.reason)
-    )
-      return true;
-    const status = error.data.diagnostics?.http?.status;
-    if (error.data.code === "INVALID_TRANSPORT_RESPONSE") {
-      return !isDefiniteHttpClientRefusal(status);
-    }
-    if (UNCERTAIN_ERROR_CODES.has(error.data.code)) return true;
-    if (status !== undefined && UNCERTAIN_HTTP_STATUSES.has(status))
-      return true;
-    return false;
-  }
-  const details = getAppErrorDetails(error);
+  const details =
+    error instanceof OperationError ? error.data : getAppErrorDetails(error);
   if (details.reason && UNCERTAIN_ERROR_REASONS.has(details.reason))
     return true;
   const status = details.diagnostics?.http?.status;

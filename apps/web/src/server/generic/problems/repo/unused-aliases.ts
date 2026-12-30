@@ -17,10 +17,8 @@ interface ComputeUnusedAliasesArgs {
 }
 
 /**
- * Returns the subset of `aliases` that are unused (redundant OR not matched by
- * recipes). For a case-insensitive duplicate the FIRST occurrence is kept and
- * later ones are flagged. Preserves the original casing of each flagged alias so
- * the caller can strip them by value.
+ * Flags later case-insensitive duplicate occurrences and returns each flagged
+ * alias with its original spelling.
  */
 export function computeUnusedAliases(args: ComputeUnusedAliasesArgs): string[] {
   const { id, name, aliases, resolvedNameToIngredientIds } = args;

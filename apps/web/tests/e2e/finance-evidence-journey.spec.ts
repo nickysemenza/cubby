@@ -59,8 +59,7 @@ test("source evidence uses generic records while provider facts remain immutable
     .from(schema.sourceTransactionRecord)
     .where(eq(schema.sourceTransactionRecord.batchId, collection.id))
     .limit(1);
-  if (!evidence || !collection)
-    throw new Error("Retained source evidence missing");
+  if (!evidence) throw new Error("Retained source evidence missing");
 
   await gotoAuthenticatedPage(
     page,

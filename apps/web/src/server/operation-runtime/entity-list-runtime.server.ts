@@ -19,7 +19,7 @@ import { implementOperationDomain } from "~/server/operation-runtime/operation-d
  * overrides, and the output schema depends on the parsed input's entity.
  */
 export const entityListHandlers = implementOperationDomain(entityListContract, {
-  selectionIds: (context, input) => executeEntitySelectionIds(context, input),
+  selectionIds: executeEntitySelectionIds,
   facetCounts: async (context, input) =>
     (await listOperations(input.entity)).facets(context, input),
   viewCounts: async (context, input) =>

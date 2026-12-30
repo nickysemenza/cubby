@@ -9,9 +9,10 @@ import {
   Suspense,
   useCallback,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 
 import { ErrorDisplay } from "./error-display";
@@ -94,13 +95,10 @@ function SectionErrorProvider({
   return <SectionErrorContext value={value}>{children}</SectionErrorContext>;
 }
 
-/** Where a fallback showed, and what already sat beside it. */
-type FallbackSite = { parent: Element; siblings: ReadonlySet<Element> };
-
 /**
- * Content that replaced a visible fallback fades in; a section that was ready at
- * first paint does not. Adds no wrapper, because callers and their CSS (`:empty`
- * cells, flex children) depend on the section's exact DOM.
+ * Scope the arrival to the section itself. The hidden boundary markers are
+ * only mounted during a reveal and removed before paint, keeping the ready
+ * section's DOM transparent to layouts and selectors such as :empty.
  */
 function SlowArrival({
   children,
@@ -109,21 +107,17 @@ function SlowArrival({
   children: ReactNode;
   fallback: ReactNode;
 }) {
-  const site = useRef<FallbackSite | null>(null);
-  const recordSite = useCallback((next: FallbackSite) => {
-    site.current = next;
-  }, []);
-  const takeSite = useCallback(() => {
-    const arrived = site.current;
-    site.current = null;
-    return arrived;
-  }, []);
+  const [waiting, setWaiting] = useState(false);
+  const onFallback = useCallback(() => setWaiting(true), []);
+  const onArrival = useCallback(() => setWaiting(false), []);
+  const start = useRef<HTMLSpanElement>(null);
+  const end = useRef<HTMLSpanElement>(null);
   return (
-    <Suspense
-      fallback={<FallbackMark onMark={recordSite}>{fallback}</FallbackMark>}
-    >
-      <ArrivalFade takeSite={takeSite} />
+    <Suspense fallback={<FallbackMark onMark={onFallback}>{fallback}</FallbackMark>}>
+      {waiting && <span ref={start} hidden />}
       {children}
+      {waiting && <span ref={end} hidden />}
+      {waiting && <ArrivalFade start={start} end={end} onArrival={onArrival} />}
     </Suspense>
   );
 }
@@ -133,36 +127,36 @@ function FallbackMark({
   onMark,
 }: {
   children: ReactNode;
-  onMark: (site: FallbackSite) => void;
+  onMark: () => void;
 }) {
-  const marker = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    const parent = marker.current?.parentElement;
-    if (!parent) return;
-    onMark({ parent, siblings: new Set(parent.children) });
-  }, [onMark]);
-  return (
-    <>
-      <span ref={marker} hidden />
-      {children}
-    </>
-  );
+  useLayoutEffect(onMark, [onMark]);
+  return children;
 }
 
-function ArrivalFade({ takeSite }: { takeSite: () => FallbackSite | null }) {
-  useEffect(() => {
-    const arrived = takeSite();
-    if (
-      !arrived ||
-      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches
-    )
-      return;
-    for (const child of arrived.parent.children)
-      if (!arrived.siblings.has(child))
-        child.animate?.([{ opacity: 0 }, { opacity: 1 }], {
+function ArrivalFade({
+  start,
+  end,
+  onArrival,
+}: {
+  start: { current: HTMLSpanElement | null };
+  end: { current: HTMLSpanElement | null };
+  onArrival: () => void;
+}) {
+  useLayoutEffect(() => {
+    const last = end.current;
+    if (last && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+      for (
+        let node = start.current?.nextElementSibling;
+        node && node !== last;
+        node = node.nextElementSibling
+      ) {
+        node.animate?.([{ opacity: 0 }, { opacity: 1 }], {
           duration: 120,
           easing: "cubic-bezier(0.2, 0, 0, 1)",
         });
-  }, [takeSite]);
+      }
+    }
+    onArrival();
+  }, [start, end, onArrival]);
   return null;
 }

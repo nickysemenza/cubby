@@ -76,7 +76,7 @@ export function AnalyticsRangeControls({
 /**
  * Shared bare analytics toolbar strip matching Cash Flow's Orchard chrome:
  * segmented window/scope pickers on the left, quiet "Open in Explore" link
- * pinned on the right (icon-only below `sm`).
+ * pinned on the right.
  */
 export function AnalyticsToolbar({
   children,

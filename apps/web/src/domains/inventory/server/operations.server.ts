@@ -351,7 +351,6 @@ async function reconcileSessionWorkflow(
     expectedInventoryEntryIds: input.expectedInventoryEntryIds.map((id) =>
       parseEntityId("inventory", resolvedInventories.get(id)!),
     ),
-    snapshotToken: input.snapshotToken,
     resolutions: input.resolutions.map((resolution) => {
       const inventoryEntryId = parseEntityId(
         "inventory",

@@ -65,7 +65,7 @@ struct PhotoSuggestionEngineTests {
             photos: ["p1": photo], candidates: [dated, owner], context: Self.context)
         let ranked = PhotoSuggestionEngine.rank(scores, candidates: [dated, owner])
 
-        #expect(ranked.map(\.id) == [owner.routing.id, dated.routing.id])
+        try #require(ranked.map(\.id) == [owner.routing.id, dated.routing.id])
         #expect(ranked[0].score.isIdentityTier)
         #expect(ranked[0].reasonLabel == "Already attached")
         #expect(ranked[1].score.date > 0)
@@ -97,9 +97,12 @@ struct PhotoSuggestionEngineTests {
 
         #expect(routing.deterministicCandidateID == nil)
         #expect(routing.isAmbiguous)
-        #expect(routing.allowedCandidateIDs.count == PhotoRoutingEvidence.maximumAllowedCandidates)
         // Ties fall back to shortcode order, never dictionary order.
-        #expect(routing.allowedCandidateIDs.first == "product-self:PRD-0001")
+        #expect(
+            routing.allowedCandidateIDs == [
+                "product-self:PRD-0001", "product-self:PRD-0002", "product-self:PRD-0003",
+                "product-self:PRD-0004", "product-self:PRD-0005",
+            ])
     }
 
     @Test func ingressRequirementsAreReportedBeforeCommit() throws {

@@ -57,7 +57,6 @@ export type Expense = Named & {
 export type Order = Named & {
   vendor: string;
   vendorName: string;
-  disposition: string;
 };
 export type Meal = Named & {
   recipe: string | null;
@@ -73,7 +72,7 @@ export type ProjectActivity = Named & {
   project: string;
   projectName: string;
 };
-export type Run = Named & { status: string; purpose: string };
+export type Run = Dated & { id: string; status: string; purpose: string };
 
 const healthTypes = {
   walking: "HKQuantityTypeIdentifierStepCount",
@@ -226,8 +225,7 @@ export async function readMoney(viewer: Viewer, range: DateRange) {
   const orderRows = await db.execute<Order>(sql`
     WITH ${ctes}
     SELECT p.shortcode AS id, p.date::text AS day,
-      coalesce(nullif(p."displayLabel", ''), v.name) AS label, v.shortcode AS vendor, v.name AS "vendorName",
-      p."lifecycleDisposition" AS disposition
+      coalesce(nullif(p."displayLabel", ''), v.name) AS label, v.shortcode AS vendor, v.name AS "vendorName"
     ${orders} AND ${between(sql`p.date`, range)}
   `);
   // The allocator weighs live siblings. Withhold dimensions if any sibling is
@@ -320,7 +318,7 @@ export async function readHousehold(viewer: Viewer, range: DateRange) {
 export async function readRuns(viewer: Viewer, range: DateRange) {
   const { runs } = scoping(viewer);
   const result = await repositoryQueries(viewer.db).execute<Run>(sql`
-    SELECT r.shortcode AS id, ${runDay}::text AS day, r.purpose AS label, r.purpose, r.status
+    SELECT r.shortcode AS id, ${runDay}::text AS day, r.purpose, r.status
     FROM "Run" r WHERE ${runs} AND ${between(runDay, range)}
   `);
   return result.rows;

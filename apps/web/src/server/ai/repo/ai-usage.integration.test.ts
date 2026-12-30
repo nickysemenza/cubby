@@ -13,7 +13,7 @@ import {
   beforeEach,
 } from "vite-plus/test";
 
-import { seedImageExecutionReceipts } from "~/domains/image-processing/server/repo/image-execution.fixtures";
+import { seedImageExecutionReceipts } from "~/domains/image-processing/server/testing/image-execution.fixtures";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -447,8 +447,7 @@ describe("AiUsage transport", () => {
     }
   });
 
-  // Rows written before the writer zeroed them carry tokens but no cost; the
-  // read-time fallback must not price a replay or plan call as API spend.
+  // Rows persisted with null cost stay null on read across every transport.
   it("never prices an unpriced cache or ChatGPT row from its tokens", async () => {
     stubPricingCatalog({
       openai: {

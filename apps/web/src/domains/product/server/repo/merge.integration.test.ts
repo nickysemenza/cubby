@@ -1328,11 +1328,6 @@ describe("mergeProducts", () => {
     ).toEqual(care);
   });
 
-  // Two losers on ONE shelf. Folding per-row reads the unmutated target each
-  // pass, so the second write overwrites the first: 2 + 3 + 4 persists as 6 and
-  // a quantity vanishes inside a destructive operation. `planSlotCollisions`
-  // groups by target so the sum happens once.
-
   it("refuses — and previews a blocker — when shared-location units disagree", async () => {
     const shelf = await seedLocation("Mismatch Shelf");
     const keeper = await seedProduct("Keeper Screws", { model: "SCREW-1" });

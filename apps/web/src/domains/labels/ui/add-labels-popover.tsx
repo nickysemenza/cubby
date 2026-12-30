@@ -5,8 +5,7 @@ import {
   type LocationShortcode,
 } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQueryClient } from "@tanstack/react-query";
-import { uniq } from "es-toolkit";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Suspense, useState } from "react";
 import { toast } from "sonner";
 
@@ -18,6 +17,7 @@ import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { PeopleIcon } from "~/ui/icons/people.gen";
 import { Button } from "~/ui/primitives/button";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import {
   Popover,
   PopoverContent,
@@ -47,67 +47,74 @@ export function AddLabelsPopover({
       : null;
   const product = productShortcode.safeParse(selected?.id);
 
-  function mergeCodes(newShortcodes: string[]) {
-    const existing =
+  function mergeCodes(newShortcodes: readonly string[]) {
+    const merged = new Set(
       codes
         ?.split(",")
-        .map((c) => c.trim())
-        .filter((c) => c.length > 0) ?? [];
-    const merged = uniq([...existing, ...newShortcodes]);
-    onCodesChange(merged.join(","));
+        .map((code) => code.trim())
+        .filter(Boolean),
+    );
+    const existingCount = merged.size;
+    for (const code of newShortcodes) merged.add(code);
+    const added = merged.size - existingCount;
+    if (added > 0) onCodesChange([...merged].join(","));
+    return added;
   }
 
-  async function handleAddSingle(location: {
-    id: LocationShortcode;
-    name: string;
-  }) {
-    const full = await queryClient.fetchQuery(
-      entityDetailFor("location").queryOptions(location.id),
-    );
-    if (!full) {
-      toast.warning(`${location.name} no longer exists`);
-      return;
-    }
-    if (!typeSupportsQrCode(fieldValueOf(full.fields.type))) {
-      toast.warning(
-        `${location.name} is a ${fieldValueOf(full.fields.type)} and doesn't support QR labels`,
+  function addSingle(id: string, name: string) {
+    if (mergeCodes([id]) > 0) toast.success(`Added ${name}`);
+    else toast.info(`${name} is already selected.`);
+  }
+
+  const readLocation = useMutation({
+    mutationFn: ({
+      id,
+    }: {
+      id: LocationShortcode;
+      name: string;
+      children: boolean;
+    }) => queryClient.fetchQuery(entityDetailFor("location").queryOptions(id)),
+    onSuccess: (full, { id, name, children: includeChildren }) => {
+      if (!full) {
+        toast.warning(`${name} no longer exists`);
+        return;
+      }
+      if (!includeChildren) {
+        const type = fieldValueOf(full.fields.type);
+        if (!typeSupportsQrCode(type)) {
+          toast.warning(`${name} is a ${type} and doesn't support QR labels`);
+          return;
+        }
+        addSingle(id, name);
+        return;
+      }
+
+      const children = full.children ?? [];
+      const eligible = children.filter((child) =>
+        typeSupportsQrCode(fieldValueOf(child.fields.type)),
       );
-      return;
-    }
-    mergeCodes([location.id]);
-    toast.success(`Added ${location.name}`);
-  }
+      if (!eligible.length) {
+        toast.warning(
+          `No QR-eligible children found in ${name} (rooms/areas are excluded)`,
+        );
+        return;
+      }
 
-  async function handleAddChildren(location: {
-    id: LocationShortcode;
-    name: string;
-  }) {
-    const full = await queryClient.fetchQuery(
-      entityDetailFor("location").queryOptions(location.id),
-    );
-    if (!full) {
-      toast.warning(`${location.name} no longer exists`);
-      return;
-    }
-    const children = full.children ?? [];
-    const eligible = children.filter((c) =>
-      typeSupportsQrCode(fieldValueOf(c.fields.type)),
-    );
-
-    if (eligible.length === 0) {
-      toast.warning(
-        `No QR-eligible children found in ${location.name} (rooms/areas are excluded)`,
+      const added = mergeCodes(eligible.map((child) => child.id));
+      if (!added) {
+        toast.info(`All QR-eligible children of ${name} are already selected.`);
+        return;
+      }
+      const skipped = children.length - eligible.length;
+      toast.success(
+        `Added ${countLabel(added, "label")} from ${name}` +
+          (skipped ? ` (skipped ${skipped} without QR support)` : ""),
       );
-      return;
-    }
-
-    const skipped = children.length - eligible.length;
-    mergeCodes(eligible.map((c) => c.id));
-    toast.success(
-      `Added ${countLabel(eligible.length, "label")} from ${location.name}` +
-        (skipped > 0 ? ` (skipped ${skipped} without QR support)` : ""),
-    );
-  }
+    },
+  });
+  const failedRequest = readLocation.isError
+    ? readLocation.variables
+    : undefined;
 
   return (
     <Popover
@@ -136,6 +143,18 @@ export function AddLabelsPopover({
               <LabelPicker selected={selected} setSelected={setSelected} />
             </Suspense>
           )}
+          {failedRequest ? (
+            <ErrorDisplay
+              title={
+                failedRequest.children
+                  ? "loading location children"
+                  : "loading location"
+              }
+              error={readLocation.error}
+              live="alert"
+              onRetry={() => readLocation.mutate(failedRequest)}
+            />
+          ) : null}
           {selected && (
             <Row gap="sm" justify="end">
               {location && (
@@ -143,7 +162,10 @@ export function AddLabelsPopover({
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => void handleAddChildren(location)}
+                  disabled={readLocation.isPending}
+                  onClick={() =>
+                    readLocation.mutate({ ...location, children: true })
+                  }
                 >
                   <PeopleIcon className="size-4" />
                   Add children
@@ -152,13 +174,14 @@ export function AddLabelsPopover({
               <Button
                 type="button"
                 size="sm"
-                disabled={!location && !product.success}
+                disabled={
+                  readLocation.isPending || (!location && !product.success)
+                }
                 onClick={() => {
-                  if (location) void handleAddSingle(location);
-                  else if (product.success) {
-                    mergeCodes([product.data]);
-                    toast.success(`Added ${selected.name}`);
-                  }
+                  if (location)
+                    readLocation.mutate({ ...location, children: false });
+                  else if (product.success)
+                    addSingle(product.data, selected.name);
                 }}
               >
                 Add {selected.name}

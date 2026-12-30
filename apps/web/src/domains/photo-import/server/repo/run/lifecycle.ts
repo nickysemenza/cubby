@@ -1,5 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { ImageId, ImageShortcode } from "@cubby/schemas/identifiers";
+import type { ImageShortcode } from "@cubby/schemas/identifiers";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import {
   photoRunProcessor,
@@ -38,7 +38,7 @@ import {
 } from "~/domains/photo-import/server/repo/run/run-state";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
-import type { Database } from "~/server/db";
+import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   getDb,
   withTransaction,
@@ -62,7 +62,6 @@ import {
   advancePhotoRunProgressWithRepair,
   advancePhotoRunQuietlyWithRepair,
   advancePhotoRunWithRepair,
-  advancePhotoRunsForImageWithRepair,
 } from "./photo-run-advance";
 import { startPhotoInventoryCoordinator } from "./photo-run-coordinator";
 import {
@@ -100,15 +99,6 @@ export async function advancePhotoRun(db: Database, publicId: string) {
   );
 }
 
-/** Description settlement advances each active photo Run that references this source. */
-export async function advancePhotoRunsForImage(db: Database, imageId: ImageId) {
-  return advancePhotoRunsForImageWithRepair(
-    db,
-    imageId,
-    schedulePhotoRunImageProcessing,
-  );
-}
-
 /** Best-effort advance for hooks whose own work already committed. */
 export async function advancePhotoRunQuietly(
   db: Database,
@@ -121,12 +111,11 @@ export async function advancePhotoRunQuietly(
   );
 }
 
-type PhotoRunTransaction = Parameters<Parameters<typeof withTransaction>[1]>[0];
 type PhotoRunInputChange<T> = {
   input: PhotoInventoryRunInput;
   result: T;
   set?: object;
-  after?: (tx: PhotoRunTransaction) => Promise<void>;
+  after?: (tx: DrizzleTransaction) => Promise<void>;
 };
 
 export async function requirePhotoUploadMember(
@@ -309,7 +298,7 @@ export async function admitPhotoRunBatch(
         failureCode: null,
         endedAt: null,
       };
-      const restoreUnresolved = async (tx: PhotoRunTransaction) => {
+      const restoreUnresolved = async (tx: DrizzleTransaction) => {
         await tx
           .update(photoRunImage)
           .set({ state: "pending", updatedAt: new Date() })
@@ -432,9 +421,8 @@ export async function sealPhotoRunBatch(
 }
 
 /**
- * Switch who groups the Run. Switching to `external` stops future automatic
- * dispatch; a coordinator already running is not interrupted. Switching to
- * `cubby` clears a recorded dispatch error so the advance retries.
+ * Switch who groups the Run. A processor change clears the dispatch error
+ * when no dispatch is recorded. It leaves a running coordinator alone.
  */
 export async function setPhotoRunProcessor(
   db: Database,

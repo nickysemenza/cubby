@@ -6,7 +6,10 @@ import {
   type ProductShortcode,
   type PurchaseShortcode,
 } from "@cubby/schemas/identifiers";
-import { purchaseLinkExpenseCandidate } from "@cubby/schemas/purchase";
+import {
+  purchaseLinkExpenseCandidate,
+  SPLIT_NEEDS_PURCHASE_REASON,
+} from "@cubby/schemas/purchase";
 import type {
   purchaseLinkExpensesCandidatesInput,
   purchaseLinkExpensesCandidatesOut,
@@ -252,7 +255,7 @@ export async function checkSplitFor(
     return {
       ...result,
       split: null,
-      reason: "Cannot split an expense without an attached Purchase.",
+      reason: SPLIT_NEEDS_PURCHASE_REASON,
     };
   try {
     const purchaseId = await resolveOrThrow(

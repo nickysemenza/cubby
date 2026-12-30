@@ -14,9 +14,7 @@ import SwiftUI
     import UIKit
 #endif
 
-/// Settings, in five sections: Server, Notifications, Browser Companion, Advanced (this device's
-/// automatic work, image-job slots and photo analysis) and About. iPhone pushes it from Today and iPad shows it as
-/// a sidebar pane; Mac opens the same sections as panes of its Settings window (`SettingsWindow`).
+/// iPhone pushes Settings from Today, iPad shows it in the sidebar, and Mac opens a Settings window.
 struct SettingsView: View {
     var isSidebarRoot = false
     @Environment(AppModel.self) private var model
@@ -486,8 +484,8 @@ private struct PhotoAnalysisSettingsSection: View {
     @Environment(AppModel.self) private var model
     @AppStorage("photoAnalysisWindow") private var photoAnalysisWindowRaw = PhotoAnalysisWindow.thisYear
         .rawValue
-    @State private var photoAnalysisSummary: (analysed: Int, total: Int)?
     @State private var photoStorageSummary: PhotoAnalysisStorageSummary?
+    @State private var photoStorageError: String?
 
     var body: some View {
         Section {
@@ -500,6 +498,9 @@ private struct PhotoAnalysisSettingsSection: View {
                 .settingsRowHeight()
                 .task(id: model.photoLibrary.count) { await loadPhotoAnalysisSummary() }
             PhotoStorageRows(summary: photoStorageSummary)
+            if let photoStorageError {
+                InlineLoadFailure(message: photoStorageError) { await loadPhotoAnalysisSummary() }
+            }
         } header: {
             Text("Photo analysis")
         } footer: {
@@ -519,21 +520,21 @@ private struct PhotoAnalysisSettingsSection: View {
     }
 
     private var photoAnalysisSummaryText: String {
-        guard let photoAnalysisSummary else { return "…" }
-        return "\(photoAnalysisSummary.analysed) of \(photoAnalysisSummary.total)"
+        guard let photoStorageSummary else { return photoStorageError == nil ? "…" : "Unavailable" }
+        return "\(photoStorageSummary.classifiedCount) of \(model.photoLibrary.count)"
     }
 
     private func loadPhotoAnalysisSummary() async {
         guard let analysisStore = model.photoAnalysisStore else { return }
-        let total = model.photoLibrary.count
-        let analysed =
-            (try? await analysisStore.classifiedCount(
-                newerThan: PhotoClassificationSweep.classifyVersion)) ?? 0
-        photoAnalysisSummary = (analysed, total)
         do {
-            photoStorageSummary = try await analysisStore.storageSummary(
+            let summary = try await analysisStore.storageSummary(
                 classifyVersion: PhotoClassificationSweep.classifyVersion)
+            try Task.checkCancellation()
+            photoStorageSummary = summary
+            photoStorageError = nil
         } catch {
+            guard !Task.isCancelled, !error.isCancellation else { return }
+            photoStorageError = error.userMessage
             Diagnostics.report(error, context: "settings.photoStorage")
         }
     }

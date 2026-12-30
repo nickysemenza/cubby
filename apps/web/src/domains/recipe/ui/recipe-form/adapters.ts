@@ -15,15 +15,11 @@ import type {
   recipeInstructionInput,
   recipeSectionInput,
 } from "@cubby/schemas/recipe";
-import { match, P } from "ts-pattern";
+import { match } from "ts-pattern";
 import type { z } from "zod";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { normalizeImportRecipe } from "~/lib/import-recipe-normalizer";
-import {
-  getOptionalIngredientId,
-  getOptionalRecipeId,
-} from "~/ui/forms/form-fields";
 import { buildUpdateObject } from "~/ui/forms/form-utils";
 
 import {
@@ -87,7 +83,6 @@ const mapOptionToApi = (opt: IngOptionDraft): RecipeLineOptionInput => {
   const normalizedModifier =
     opt.modifier === undefined ? undefined : opt.modifier?.trim() || null;
   const shared = {
-    ...(opt.id ? { id: opt.id } : {}),
     ...(amounts && amounts.length > 0 ? { amounts } : {}),
     ...(opt.quantity !== undefined ? { quantity: opt.quantity } : {}),
     ...(normalizedModifier !== undefined
@@ -177,33 +172,34 @@ export const recipeToFormValues = (
       ? recipe.sections.map((section) => ({
           id: section.id,
           name: section.name,
-          ingredients: section.ingredients.map((ing): IngItem =>
-            match(ing)
+          ingredients: section.ingredients.map((ing): IngItem => {
+            const shared = {
+              id: ing.id,
+              amounts: ing.amounts.length > 0 ? ing.amounts : [blankAmount],
+              ...ingredientProvenanceFromRecipe(ing),
+            };
+            return match(ing)
               .with({ type: "ingredient" }, (ing) => ({
-                id: ing.id,
+                ...shared,
                 type: "ingredient" as const,
                 ingredient: {
                   id: ing.ingredient.id,
                   name: ing.ingredient.name,
                 },
                 recipe: null,
-                amounts: ing.amounts.length > 0 ? ing.amounts : [blankAmount],
-                ...ingredientProvenanceFromRecipe(ing),
                 aliases: ing.ingredient.aliases ?? [],
               }))
               .with({ type: "recipe" }, (ing) => ({
-                id: ing.id,
+                ...shared,
                 type: "recipe" as const,
                 ingredient: null,
                 recipe: {
                   id: ing.recipe.id,
                   name: ing.recipe.name,
                 },
-                amounts: ing.amounts.length > 0 ? ing.amounts : [blankAmount],
-                ...ingredientProvenanceFromRecipe(ing),
               }))
-              .exhaustive(),
-          ),
+              .exhaustive();
+          }),
           instructions: section.instructions,
         }))
       : [
@@ -216,37 +212,33 @@ export const recipeToFormValues = (
   };
 };
 
-const mapIngredientToApiFormat = (ing: IngItem): RecipeIngredientInput =>
-  match(ing)
-    .with({ type: "ingredient", ingredient: P.nonNullable }, (ing) => ({
-      type: "ingredient" as const,
-      ingredientId: getOptionalIngredientId(ing.ingredient)!,
-      recipeId: null,
-      amounts: normalizeAmounts(ing.amounts),
-      id: ing.id,
-      ...ingredientProvenanceToApi(ing),
-    }))
-    .with({ type: "recipe", recipe: P.nonNullable }, (ing) => ({
-      type: "recipe" as const,
-      recipeId: getOptionalRecipeId(ing.recipe)!,
-      ingredientId: null,
-      amounts: normalizeAmounts(ing.amounts),
-      id: ing.id,
-      ...ingredientProvenanceToApi(ing),
-    }))
-    // type says ingredient/recipe but the nested data isn't filled yet.
-    .otherwise((ing) => {
-      throw new Error(
-        `Invalid ingredient type or missing data: ${JSON.stringify(ing)}`,
-      );
-    });
+const mapIngredientToApiFormat = (ing: IngItem): RecipeIngredientInput => {
+  const shared = {
+    amounts: normalizeAmounts(ing.amounts),
+    id: ing.id,
+    ...ingredientProvenanceToApi(ing),
+  };
+  return ing.type === "ingredient"
+    ? {
+        ...shared,
+        type: "ingredient",
+        ingredientId: ingredientShortcode.parse(ing.ingredient.id),
+        recipeId: null,
+      }
+    : {
+        ...shared,
+        type: "recipe",
+        recipeId: recipeShortcode.parse(ing.recipe.id),
+        ingredientId: null,
+      };
+};
 
 const mapSectionToApiFormat = (
   section: RecipeFormValues["sections"][number],
 ): z.infer<typeof recipeSectionInput> => {
   const ingredients = section.ingredients.map(mapIngredientToApiFormat);
   return {
-    name: section.name,
+    name: section.name?.trim() || null,
     ingredients: ingredients.length > 0 ? ingredients : undefined,
     instructions:
       section.instructions.length > 0 ? section.instructions : undefined,
@@ -263,19 +255,12 @@ export const importRecipeToFormPatch = (
   const times = normalized.meta?.times ?? null;
   const hasTimes =
     times !== null && Object.values(times).some((value) => value != null);
-  const equipment = normalized.meta?.equipment ?? null;
-  const page = normalized.meta?.page ?? null;
 
   return {
     name: current.name ? current.name : normalized.name,
     meta:
-      url || hasTimes || equipment || page
-        ? {
-            url,
-            times: hasTimes ? times : null,
-            equipment,
-            page,
-          }
+      url || hasTimes || normalized.meta?.equipment || normalized.meta?.page
+        ? { ...normalized.meta, url, times: hasTimes ? times : null }
         : null,
     servings: normalized.servings,
     yield: normalized.yield ? { ...normalized.yield } : null,
@@ -401,8 +386,9 @@ export const recipeFormValuesToUpdateInput = (
     const sectionUpdate: z.infer<typeof recipeSectionInput> = {
       id: section.id,
     };
-    if (originalSection.name !== section.name)
-      sectionUpdate.name = section.name;
+    const name = section.name?.trim() || null;
+    if ((originalSection.name?.trim() || null) !== name)
+      sectionUpdate.name = name;
 
     if (
       haveIngredientsChanged(originalSection.ingredients, section.ingredients)

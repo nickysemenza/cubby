@@ -21,6 +21,8 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { product } from "~/server/db/schema";
 import type { ListFoldConfig } from "~/server/generic/list/repo/list";
 
+import { readProductGroupFacts } from "./product-group-facts";
+
 const leaderGroupSchema = z.object({
   brandId: z.uuid(),
   groupKey: z.uuid(),
@@ -28,14 +30,21 @@ const leaderGroupSchema = z.object({
 
 const memberFactRowSchema = z.object({
   id: z.uuid(),
+  name: z.string(),
+  size: z.string().nullable(),
+  color: z.string().nullable(),
   facts: productGroupFacts,
 });
 
 const FOLD_MAKER_ALIAS = "fold_maker";
 
+/** ECMAScript WhiteSpace + LineTerminator set so SQL matches JS `String.prototype.trim()`. */
+const JS_TRIM_CHARS =
+  " \t\n\r\v\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF";
+
 /** Single SQL normalization copy; matches `normalizeGroupFactValue` in `@cubby/schemas/product-group`. */
 const normalizedFactSql = (alias: string, key: string): SQL =>
-  sql`lower(btrim(coalesce(${sql.identifier(alias)}.facts->${key}->>'value', '')))`;
+  sql`lower(btrim(coalesce(${sql.identifier(alias)}.facts->${key}->>'value', ''), ${JS_TRIM_CHARS}))`;
 
 const makerAndKeySql = (alias: string): SQL =>
   sql`${sql.identifier(FOLD_MAKER_ALIAS)}.id IS NOT NULL AND ${sql.identifier(alias)}."groupKey" IS NOT NULL`;
@@ -94,12 +103,15 @@ export const productGroupFoldConfig: ListFoldConfig = {
   ): Promise<ReadonlyMap<string, string>> => {
     if (ids.length < 2) return new Map();
     const { rows } = await unwrapDb(db).execute<Record<string, unknown>>(sql`
-      SELECT entry."productId" AS id, coalesce(entry.facts, '{}'::jsonb) AS facts
+      SELECT p.id, p.name, p.size, p.color, coalesce(entry.facts, '{}'::jsonb) AS facts
       FROM "ProductCatalogEntry" entry
+      JOIN "Product" p ON p.id = entry."productId" AND ${notDeleted("p")}
       WHERE entry."productId" = ANY(${uuidArrayParam(ids)})
     `);
     const parsed = z.array(memberFactRowSchema).parse(rows);
-    const byId = new Map(parsed.map((row) => [row.id, row.facts]));
+    const byId = new Map(
+      parsed.map((row) => [row.id, readProductGroupFacts(row)]),
+    );
     const allFacts = ids.map((id) => byId.get(id) ?? {});
     const differing = differingGroupFactKeys(allFacts);
     if (differing.length === 0) return new Map();

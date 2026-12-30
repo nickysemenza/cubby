@@ -91,9 +91,8 @@ const CONTRIBUTION_EXPENSE_COLUMNS = [
 
 const dirtyMatchesColumns = (
   alias: string,
-  columns: readonly string[] | null,
+  columns: readonly string[],
 ): SQL => {
-  if (columns === null) return sql`true`;
   const a = sql.identifier(alias);
   return sql`(${a}.op <> ${sqlEnumConstant(derivedWriteOpSchema, "update")} OR ${a}.columns IS NULL OR EXISTS (SELECT 1 FROM unnest(${a}.columns) AS col WHERE col = ANY(${textArrayParam(columns)})))`;
 };
@@ -857,6 +856,107 @@ export function activeHouseholdMembersSql(): SQL {
   `;
 }
 
+/** Allocate signed cents before excluding guests or filtering parties. The seeded
+ * rows carry each report's purchase, category and date alongside its party weights.
+ * Only the household's awarded cents are split among active members. */
+export function expenseAllocationCtes(effectiveHouseholdSplit: boolean): SQL {
+  const householdKind = ledgerPartyKind.enum.household;
+  const memberKind = ledgerPartyKind.enum.member;
+  const effectiveAllocCtes = effectiveHouseholdSplit
+    ? sql`
+    effective_members AS MATERIALIZED (${activeHouseholdMembersSql()}),
+    allocated AS (
+      SELECT
+        expense_id,
+        purchase_id,
+        category_key,
+        bucket_day,
+        party_key,
+        min(party_kind) AS party_kind,
+        (
+          CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
+          * sum(abs_party_cents)
+        )::bigint AS attributed_cents
+      FROM (
+        SELECT
+          r.expense_id,
+          r.purchase_id,
+          r.category_key,
+          r.bucket_day,
+          r.cost_cents,
+          r.party_key,
+          r.party_kind,
+          r.abs_party_cents
+        FROM raw_allocated r
+        WHERE r.party_kind IS DISTINCT FROM ${householdKind}
+           OR NOT EXISTS (SELECT 1 FROM effective_members)
+        UNION ALL
+        SELECT
+          r.expense_id,
+          r.purchase_id,
+          r.category_key,
+          r.bucket_day,
+          r.cost_cents,
+          em._member_key AS party_key,
+          ${memberKind}::text AS party_kind,
+          (
+            (r.abs_party_cents / em._member_count)
+            + CASE WHEN em._member_rank <= (r.abs_party_cents % em._member_count) THEN 1 ELSE 0 END
+          )::bigint AS abs_party_cents
+        FROM raw_allocated r
+        CROSS JOIN effective_members em
+        WHERE r.party_kind = ${householdKind}
+      ) expanded
+      GROUP BY expense_id, purchase_id, category_key, bucket_day, cost_cents, party_key
+    )`
+    : sql`
+    allocated AS (
+      SELECT
+        expense_id,
+        purchase_id,
+        category_key,
+        bucket_day,
+        party_key,
+        party_kind,
+        (
+          CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
+          * abs_party_cents
+        )::bigint AS attributed_cents
+      FROM raw_allocated
+    )`;
+
+  return sql`
+    based AS (
+      SELECT
+        s.*,
+        floor(abs(s.cost_cents)::numeric * s.weight / s.total_weight)::bigint AS base_cents,
+        mod(abs(s.cost_cents)::numeric * s.weight, s.total_weight) AS rem
+      FROM seeded s
+    ),
+    raw_allocated AS (
+      SELECT
+        b.expense_id,
+        b.purchase_id,
+        b.category_key,
+        b.bucket_day,
+        b.cost_cents,
+        b.party_key,
+        b.party_kind,
+        (b.base_cents + CASE WHEN b.r <= abs(b.cost_cents) - b.assigned THEN 1 ELSE 0 END)::bigint AS abs_party_cents
+      FROM (
+        SELECT
+          based.*,
+          sum(based.base_cents) OVER (PARTITION BY based.expense_id)::bigint AS assigned,
+          row_number() OVER (
+            PARTITION BY based.expense_id
+            ORDER BY based.rem DESC, based.party_key ASC
+          ) AS r
+        FROM based
+      ) b
+    ),
+    ${effectiveAllocCtes}`;
+}
+
 /**
  * Stored-or-live SQL subquery yielding raw integer weights
  * `(expenseId, partyKey, partyLabel, partyKind, weight)` for one contribution
@@ -933,55 +1033,51 @@ export function buildExpenseContributionWeightsSql(params: {
         UNION ALL
         ${unpricedExplicitSource}
       `
-    : dirty.dirtyIds.length === 0
-      ? sql`
-          SELECT
-            ec."expenseId",
-            ec."ledgerPartyId",
-            ec."partyDeleted",
-            ec.weight
-          FROM "ExpenseContribution" ec
-          JOIN ${expense} ON ${expense.id} = ec."expenseId"
-          WHERE ec.role = ${roleSql}
-            AND ${condition}
-          UNION ALL
-          ${unpricedExplicitSource}
-        `
-      : sql`
-          SELECT
-            ec."expenseId",
-            ec."ledgerPartyId",
-            ec."partyDeleted",
-            ec.weight
-          FROM "ExpenseContribution" ec
-          JOIN ${expense} ON ${expense.id} = ec."expenseId"
-          WHERE ec.role = ${roleSql}
-            AND ${condition}
-            AND ec."expenseId" <> ALL(${uuidArrayParam(dirty.dirtyIds)})
-          UNION ALL
-          SELECT
-            live."expenseId",
-            live."ledgerPartyId",
-            live."partyDeleted",
-            live.weight
-          FROM (
-            ${expenseAllocationSeedsSql({
-              expenseIds: dirty.dirtyIds,
-              expandPurchaseSiblings: true,
-              includeFuture: true,
-            })}
-            SELECT
-              seeded."expenseId",
-              seeded."ledgerPartyId",
-              seeded."partyDeleted",
-              seeded.weight
-            FROM seeded
-            WHERE seeded.role = ${roleSql}
-              AND seeded."expenseId" = ANY(${uuidArrayParam(dirty.dirtyIds)})
-          ) live
-          UNION ALL
-          ${unpricedExplicitSource}
-        `;
+    : sql`
+        SELECT
+          ec."expenseId",
+          ec."ledgerPartyId",
+          ec."partyDeleted",
+          ec.weight
+        FROM "ExpenseContribution" ec
+        JOIN ${expense} ON ${expense.id} = ec."expenseId"
+        WHERE ec.role = ${roleSql}
+          AND ${condition}
+          ${
+            dirty.dirtyIds.length > 0
+              ? sql`AND ec."expenseId" <> ALL(${uuidArrayParam(dirty.dirtyIds)})`
+              : sql``
+          }
+        ${
+          dirty.dirtyIds.length > 0
+            ? sql`
+                UNION ALL
+                SELECT
+                  live."expenseId",
+                  live."ledgerPartyId",
+                  live."partyDeleted",
+                  live.weight
+                FROM (
+                  ${expenseAllocationSeedsSql({
+                    expenseIds: dirty.dirtyIds,
+                    expandPurchaseSiblings: true,
+                    includeFuture: true,
+                  })}
+                  SELECT
+                    seeded."expenseId",
+                    seeded."ledgerPartyId",
+                    seeded."partyDeleted",
+                    seeded.weight
+                  FROM seeded
+                  WHERE seeded.role = ${roleSql}
+                    AND seeded."expenseId" = ANY(${uuidArrayParam(dirty.dirtyIds)})
+                ) live
+              `
+            : sql``
+        }
+        UNION ALL
+        ${unpricedExplicitSource}
+      `;
 
   const isLive = sql`lp.id IS NOT NULL AND NOT raw."partyDeleted" AND ${notDeleted("lp")}`;
   const isDeletedGuest = sql`lp.id IS NOT NULL AND lp.kind = ${guestKindSql} AND (raw."partyDeleted" OR NOT (${notDeleted("lp")}))`;

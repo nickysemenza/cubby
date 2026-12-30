@@ -99,7 +99,7 @@ jobs:
               - "packages/schemas/src/values/apple-*.ts"
               - "packages/schemas/src/{browser-evidence,browser-repair,identifier-fields}.ts"
               - "packages/schemas/src/values/browser-domains.ts"
-              - "packages/schemas/src/values/browser-capture.ts"
+              - "packages/schemas/src/values/{browser-bridge,browser-capture,browser-order,receipt-digest}.ts"
               - "packages/schemas/src/values/sha256.ts"
               - "apps/web/cloudflare.config.ts"
               - "apps/web/tooling/workerd/cloudflare-public-config.ts"
@@ -120,25 +120,22 @@ jobs:
           CODEGEN: ${{ steps.paths.outputs.codegen }}
         run: |
           if [[ "$ACTION" == publish || ( "$ACTION" == compare && ( "$FULL" == true || "$NATIVE" == true ) ) ]]; then
-            echo "direct=true" >> "$GITHUB_OUTPUT"
-            echo "needs_generate=true" >> "$GITHUB_OUTPUT"
+            echo "decision=publish" >> "$GITHUB_OUTPUT"
           elif [[ "$ACTION" == compare && "$CODEGEN" == true ]]; then
-            echo "direct=false" >> "$GITHUB_OUTPUT"
-            echo "needs_generate=true" >> "$GITHUB_OUTPUT"
+            echo "decision=compare" >> "$GITHUB_OUTPUT"
           else
-            echo "direct=false" >> "$GITHUB_OUTPUT"
-            echo "needs_generate=false" >> "$GITHUB_OUTPUT"
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.preflight.outputs.needs_generate == 'true'
+      - if: steps.preflight.outputs.decision != 'skip'
         uses: ./.github/actions/setup-node-with-deps
         with:
           workspace-filter: "cubby @cubby/chrome..."
       - name: Generate Apple inputs
-        if: steps.preflight.outputs.needs_generate == 'true'
+        if: steps.preflight.outputs.decision != 'skip'
         run: pnpm generate
       - name: Hash generated Apple inputs
         id: gen-hash
-        if: steps.preflight.outputs.needs_generate == 'true'
+        if: steps.preflight.outputs.decision != 'skip'
         run: node apps/apple/tooling/apple-release.ts generated-outputs >> "$GITHUB_OUTPUT"
       - name: Report
         id: gate
@@ -148,14 +145,14 @@ jobs:
           FULL: ${{ steps.paths.outputs.full }}
           NATIVE: ${{ steps.paths.outputs.native }}
           CODEGEN: ${{ steps.paths.outputs.codegen }}
-          DIRECT: ${{ steps.preflight.outputs.direct }}
+          DECISION: ${{ steps.preflight.outputs.decision }}
           BASE_GEN_HASH: ${{ steps.plan.outputs.base_gen_hash }}
           HEAD_GEN_HASH: ${{ steps.gen-hash.outputs.hash }}
         run: |
-          if [[ "$DIRECT" == true ]]; then
+          if [[ "$DECISION" == publish ]]; then
             echo "::notice::Publishing TestFlight ($ACTION: $REASON, full=$FULL native=$NATIVE)"
             echo "publish=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$ACTION" == compare && "$CODEGEN" == true ]]; then
+          elif [[ "$DECISION" == compare ]]; then
             if [[ -n "$BASE_GEN_HASH" && "$HEAD_GEN_HASH" == "$BASE_GEN_HASH" ]]; then
               echo "::notice::Web/schema changes produced identical Apple generated artifacts ($HEAD_GEN_HASH); skipping TestFlight."
               echo "publish=false" >> "$GITHUB_OUTPUT"

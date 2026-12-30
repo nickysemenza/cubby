@@ -45,8 +45,10 @@ describe("entityActionStates", () => {
     expect(add(true)).toMatchObject({ enabled: false });
     expect(add(true)?.reason).toBeTruthy();
     for (const entity of listEntities) {
-      const answered = new Set(
-        recordPageActionStates(entity, {}).map(({ id }) => id),
+      const ids = recordPageActionStates(entity, {}).map(({ id }) => id);
+      const answered = new Set(ids);
+      expect(ids, `${entity} duplicate action states`).toHaveLength(
+        answered.size,
       );
       const declared = entitySummary[entity].page.sections
         .flatMap(({ empty }) => [empty.keep, ...empty.offer])
@@ -147,6 +149,8 @@ describe("entityActionStates", () => {
   });
 
   it("reads each rule's field on every list that offers the verb", () => {
+    expect(entityActionReadFields("expense")).toContain("productId");
+    expect(entityActionReadFields("task")).toContain("status");
     for (const entity of listEntities) {
       const fields = entityActionReadFields(entity);
       const readable = ENTITY_REPOSITORY_READ_SCHEMAS[entity].schema.shape;

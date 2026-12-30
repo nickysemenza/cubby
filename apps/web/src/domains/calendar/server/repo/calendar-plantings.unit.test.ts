@@ -51,7 +51,6 @@ describe("calendar planting commitments and milestones", () => {
     ]);
 
     const commitment = openCommitment[1]!;
-    expect(commitment.kind).toBe("planting");
     if (commitment.kind !== "planting") throw new Error("expected planting");
     const plannedCard = calendarCardFor(
       calendarPlantingItem.parse({

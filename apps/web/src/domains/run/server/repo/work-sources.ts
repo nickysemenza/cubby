@@ -22,7 +22,7 @@ import { workRunReviewRead } from "~/domains/run/server/repo/work-owners";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, householdDaySql } from "~/server/db/helpers/query";
 import { related, outer } from "~/server/db/helpers/related";
-import { run, run as runTable } from "~/server/db/schema";
+import { run } from "~/server/db/schema";
 import { recordScope } from "~/server/generic/work-queue/repo/work-declarations";
 import {
   selectWorkCandidates,
@@ -33,7 +33,7 @@ const execution: WorkSource = {
   id: "execution:run",
   family: "execution",
   executor: "dynamic",
-  executors: ["automatic", "external", "human"],
+  executors: ["automatic", "human"],
   entity: "run",
   link: { kind: "record" },
   reasons: [
@@ -51,7 +51,7 @@ const execution: WorkSource = {
       exclusiveOwner: sql`"Run"."ledgerPartyId"`,
       date: householdDaySql(sql`"Run"."startedAt"`),
       // A Run stopped at its execution limit waits for a member to resume it.
-      executor: sql`CASE WHEN ("Run".status = ${runStatus.enum.running} OR ${queuedMailDiscoveryPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode), progress: outer(run.progress), includeParked: false })}) THEN ${workExecutor.enum.automatic} WHEN "Run".status = ${runStatus.enum.needs_review} THEN ${workExecutor.enum.human} ELSE ${workExecutor.enum.external} END`,
+      executor: sql`CASE WHEN "Run".status = ${runStatus.enum.needs_review} THEN ${workExecutor.enum.human} ELSE ${workExecutor.enum.automatic} END`,
       reason: execution.reasons[0]!.label,
       reasonKeys: [execution.id],
     })
@@ -59,9 +59,9 @@ const execution: WorkSource = {
       .where(
         and(
           sql`${notDeleted(alias(run, "Run"))} AND "Run".purpose <> ${runPurpose.enum.agent_work} AND NOT ${retiredRunPredicate(sql`"Run"."retiredAt"`)} AND (("Run".status = ${runStatus.enum.running} AND ("Run".purpose = ANY(${textArrayParam(EXECUTED_RUN_PURPOSES.filter((purpose) => !isStepRunPurpose(purpose)))} ) OR "Run"."dispatchEventId" IS NOT NULL)) OR ${queuedMailDiscoveryPredicate({ id: outer(run.id), purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode), progress: outer(run.progress), includeParked: false })} OR ("Run".status = ${runStatus.enum.needs_review} AND "Run"."failureCode" IN ('execution_limit') AND NOT ${related(
-            runTable,
+            run,
             (successor) =>
-              sql`${successor.predecessorRunId} = ${outer(runTable.id)} AND ${successor.predecessorRunId} IS NOT NULL`,
+              sql`${successor.predecessorRunId} = ${outer(run.id)} AND ${successor.predecessorRunId} IS NOT NULL`,
             // The work moved even to a deleted successor.
             { includeDeleted: true },
           ).exists()}))`,
@@ -94,7 +94,6 @@ const account: WorkSource = {
       executor: sql`CASE
         WHEN ${pendingPhotoProposals} THEN ${workExecutor.enum.human}
         WHEN "Run".status IN (${runStatus.enum.paused}, ${runStatus.enum.paused_auth}, ${runStatus.enum.paused_offline}) THEN ${workExecutor.enum.external}
-        WHEN "Run".status IN (${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed}) THEN ${workExecutor.enum.automatic}
         ELSE ${workExecutor.enum.automatic} END`,
       reason: account.reasons[0]!.label,
       reasonKeys: [account.id],

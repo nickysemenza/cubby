@@ -9,11 +9,10 @@ import SwiftUI
 /// side. SwiftUI restores these windows from their `RecordSelection` value at relaunch; each
 /// waits for the restored session the way the Connections window does.
 struct RecordWindowScene: Scene {
-    static let id = RecordSelection.windowID
     let model: AppModel
 
     var body: some Scene {
-        WindowGroup("Record", id: Self.id, for: RecordSelection.self) { selection in
+        WindowGroup("Record", id: RecordSelection.windowID, for: RecordSelection.self) { selection in
             if let record = selection.wrappedValue {
                 RecordWindow(record: record)
                     .environment(model)
@@ -61,7 +60,8 @@ struct RecordWindow: View {
                 )
                 .sheet(item: $creating) { request in
                     EntityEditorSheet(key: request.key, mode: .create(prefill: [:])) { id in
-                        openWindow(id: RecordWindowScene.id, value: RecordSelection(key: request.key, id: id))
+                        openWindow(
+                            id: RecordSelection.windowID, value: RecordSelection(key: request.key, id: id))
                     }
                     .environment(model)
                 }
@@ -97,8 +97,8 @@ struct MacRecordCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .newItem) {
             Button("Open in New Window") {
-                if case .record(let record) = scene?.target {
-                    openWindow(id: RecordWindowScene.id, value: record)
+                if let record = focusedRecord {
+                    openWindow(id: RecordSelection.windowID, value: record)
                 }
             }
             .keyboardShortcut("o", modifiers: [.shift, .command])

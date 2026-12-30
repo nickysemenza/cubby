@@ -1,3 +1,8 @@
+import {
+  buildFiltersFromManifest,
+  type FilterPatch,
+  filterGetterFromSearch,
+} from "@cubby/schemas/entity-definitions/list-filters";
 /**
  * The /projects dashboard scope as manifest filters. The Overview and
  * Analytics slots share `/projects` with the table, so they read the project
@@ -15,11 +20,6 @@ import {
 
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
 import type { FilterSpec } from "~/entity/filter-manifest";
-import {
-  buildFiltersFromManifest,
-  type FilterPatch,
-  filterGetterFromSearch,
-} from "~/entity/filters";
 import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
 
 /** The project list filters the dashboard scope carries, in bar order. */

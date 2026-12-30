@@ -53,7 +53,7 @@ const markdownSectionMeta: DocSectionMeta[] = markdownPaths
     };
   });
 
-const docSectionMeta: DocSectionMeta[] = [
+export const docSectionMeta: DocSectionMeta[] = [
   ...markdownSectionMeta,
   ...referenceSectionMeta,
 ];

@@ -7,8 +7,6 @@ export async function repairImageProcessingWork(db: Database) {
   const orphans = await cleanupExpiredImageProcessingOrphans(db, 100);
   return {
     orphans,
-    // Only deletions shrink their own selection; republished wakeups leave
-    // their jobs selectable until the queue lands them.
     more: orphans >= 100,
   };
 }

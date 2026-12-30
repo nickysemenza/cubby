@@ -19,7 +19,6 @@ const isImageContentType = (contentType: string) =>
 export async function publishImageMetadataExtractions(
   db: Database,
   images: readonly { imageId: ImageId; contentType: string }[],
-  _source: string,
 ): Promise<void> {
   const candidates = images
     .filter((entry) => isImageContentType(entry.contentType))
@@ -45,7 +44,6 @@ export async function publishImageMetadataExtraction(
   db: Database,
   imageId: ImageId,
   contentType: string,
-  source: string,
 ): Promise<void> {
-  await publishImageMetadataExtractions(db, [{ imageId, contentType }], source);
+  await publishImageMetadataExtractions(db, [{ imageId, contentType }]);
 }

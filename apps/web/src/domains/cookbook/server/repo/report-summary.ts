@@ -14,7 +14,7 @@ const rankedRow = z.object({
   name: z.string(),
   count: z.coerce.number().int().nonnegative(),
   total: z.coerce.number().int().nonnegative(),
-  latest: z.string().nullable(),
+  latest: z.string(),
 });
 
 /** The book's recipes last cooked, by cooked meals dated today or earlier: a planned meal is not cooked. */
@@ -47,9 +47,7 @@ export async function cookbookRecentRecipesSummary(
         id: row.id,
         title: row.name,
         trailing: countLabel(row.count, "meal"),
-        time: row.latest
-          ? ({ kind: "date", value: row.latest } satisfies ReportTime)
-          : undefined,
+        time: { kind: "date", value: row.latest } satisfies ReportTime,
       })),
       totalCount: rows[0]?.total ?? 0,
       empty: "None of this cookbook’s recipes has been cooked yet.",

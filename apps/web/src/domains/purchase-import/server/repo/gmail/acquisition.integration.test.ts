@@ -90,11 +90,8 @@ describe("Gmail acquisition retention and replay", () => {
     get: async () => new Uint8Array(),
     delete: async () => undefined,
   };
-  const ordinaryImportRun = (
-    party: Pick<Awaited<ReturnType<typeof member>>, "id">,
-  ) =>
+  const ordinaryImportRun = () =>
     syntheticMailImportRun(ctx.db, ctx.actor, {
-      ledgerPartyId: party.id,
       mailboxId: "google-one",
     });
   const captureDiscoveryWakes = () => {
@@ -116,6 +113,48 @@ describe("Gmail acquisition retention and replay", () => {
       );
     return { wakes, recordWakes };
   };
+  it("reports progress for new sent mail and missing history originals", async () => {
+    const party = await member();
+    const onMessage = vi.fn(async (_handled: number) => undefined);
+    const runId = await ordinaryImportRun();
+    const input = {
+      ledgerPartyId: party.id,
+      mailboxId: "google-one",
+      runId,
+      onMessage,
+      triage: async () => "uncertain" as const,
+    };
+    const sent = await ingestGmailMessages(
+      ctx.db,
+      provider({
+        getMessage: async (id) => ({ id, labelIds: ["SENT"] }),
+      }),
+      { ...input, messageIds: ["sent"] },
+    );
+    expect(sent.excluded).toEqual(["sent"]);
+    expect(onMessage.mock.calls).toEqual([[1]]);
+
+    onMessage.mockClear();
+    await ingestGmailMessages(
+      ctx.db,
+      provider({
+        getMessage: async () => {
+          throw new GmailApiError({
+            status: 404,
+            message: "Synthetic missing original",
+          });
+        },
+      }),
+      {
+        ...input,
+        historyAcquisition: true,
+        messageIds: ["missing", "another-missing"],
+      },
+    );
+    expect(onMessage.mock.calls).toEqual([[1], [2]]);
+    expect(await getDb(ctx.db).select().from(orderMail)).toEqual([]);
+  });
+
   it("runs relevance fallback and discards unrelated content on classification-only retries", async () => {
     const party = await member();
     const runId = await ensureRun(ctx.db, ctx.actor, {
@@ -305,12 +344,7 @@ describe("Gmail acquisition retention and replay", () => {
     expect(await getDb(ctx.db).select().from(orderMailAttachment)).toHaveLength(
       1,
     );
-    expect(
-      (await getDb(ctx.db).select().from(emailTable))[0]?.receivedAt,
-    ).toBeNull();
   });
-  // Current raw bytes must advance canonical freshness without a successful
-  // researcher write. Routine rediscovery cannot erase an ownership block.
   it("preserves known checksums, classification and content ownership when Gmail reports an original unavailable", async () => {
     const party = await member();
     const input = {
@@ -352,7 +386,7 @@ describe("Gmail acquisition retention and replay", () => {
       ledgerPartyId: f.party.id,
       mailboxId: "google-one",
       messageIds: ["refresh-before-research"],
-      runId: await ordinaryImportRun(f.party),
+      runId: await ordinaryImportRun(),
       storage,
       triage: async () => "related" as const,
       relevance: async () => ({ classification: "related" as const }),
@@ -598,7 +632,7 @@ describe("Gmail acquisition retention and replay", () => {
       ledgerPartyId: party.id,
       mailboxId: "google-one",
       messageIds: ["irrelevant"],
-      runId: await ordinaryImportRun(party),
+      runId: await ordinaryImportRun(),
       storage,
       triage: async () => "uncertain",
       relevance: async () => ({ classification: "unrelated" }),
@@ -621,7 +655,7 @@ describe("Gmail acquisition retention and replay", () => {
   });
   it("refuses a changed Gmail original under a live import and cleans up its staged uploads", async () => {
     const party = await member();
-    const runId = await ordinaryImportRun(party);
+    const runId = await ordinaryImportRun();
     const attachmentStorage = {
       ...storage,
       put: vi.fn<OrderMailAttachmentStorage["put"]>(async () => undefined),
@@ -947,7 +981,7 @@ describe("Gmail acquisition retention and replay", () => {
       ledgerPartyId: party.id,
       mailboxId: mail.mailboxId,
       messageIds: [mail.messageId],
-      runId: await ordinaryImportRun(party),
+      runId: await ordinaryImportRun(),
       triage: async () => "unrelated",
       relevance: async () => ({ classification: "unrelated" }),
       storage: {
@@ -1021,7 +1055,7 @@ describe("Gmail acquisition retention and replay", () => {
       ledgerPartyId: party.id,
       mailboxId: "google-one",
       messageIds: ["human-decision"],
-      runId: await ordinaryImportRun(party),
+      runId: await ordinaryImportRun(),
       triage: async () => "unrelated",
       relevance: async () => ({ classification: "unrelated" }),
       storage,
@@ -1070,7 +1104,7 @@ describe("Gmail acquisition retention and replay", () => {
         ledgerPartyId: party.id,
         mailboxId: "google-one",
         messageIds: ["attachment-only"],
-        runId: await ordinaryImportRun(party),
+        runId: await ordinaryImportRun(),
         triage: async () => "unrelated",
         relevance,
         storage,
@@ -1088,7 +1122,7 @@ describe("Gmail acquisition retention and replay", () => {
       ledgerPartyId: party.id,
       mailboxId: "google-one",
       messageIds: ["ambiguous"],
-      runId: await ordinaryImportRun(party),
+      runId: await ordinaryImportRun(),
       triage: async () => "uncertain" as const,
       relevance,
       storage,

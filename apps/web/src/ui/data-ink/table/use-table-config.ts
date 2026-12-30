@@ -217,45 +217,29 @@ export function useTableConfig<TData extends RowData>({
 
   // Memoize table options to prevent recreating on every render
   const tableOptions = useMemo(() => {
-    const meta = {
+    const meta: CubbyTableMeta = {
       defaultLayout,
       scrollRestorationId,
+      ...(serverTotals ? { serverTotals } : {}),
+      ...(closedGroupUnselectedCount ? { closedGroupUnselectedCount } : {}),
+      ...(filterFields?.length ? { filterFields } : {}),
+      ...(rowContentVersion !== undefined ? { rowContentVersion } : {}),
+      ...(valueChangeScope !== undefined ? { valueChangeScope } : {}),
+      ...(completeLocalData ? { completeLocalData } : {}),
+      ...(grouping ? { grouping } : {}),
+      ...(sortFields ? { sortFields } : {}),
     };
-    if (serverTotals) {
-      Object.assign(meta, { serverTotals });
-    }
-    if (closedGroupUnselectedCount) {
-      Object.assign(meta, { closedGroupUnselectedCount });
-    }
-    if (filterFields?.length) {
-      Object.assign(meta, { filterFields });
-    }
-    if (rowContentVersion !== undefined) {
-      Object.assign(meta, { rowContentVersion });
-    }
-    if (valueChangeScope !== undefined) {
-      Object.assign(meta, { valueChangeScope });
-    }
-    if (completeLocalData) Object.assign(meta, { completeLocalData });
-    if (grouping) {
-      Object.assign(meta, { grouping });
-    }
-    if (sortFields) Object.assign(meta, { sortFields });
 
     const state = {
       sorting,
       columnFilters,
       pagination,
       columnVisibility,
+      ...(rowSelection ? { rowSelection } : {}),
+      ...(expanded ? { expanded } : {}),
     };
-    if (rowSelection) {
-      Object.assign(state, { rowSelection });
-    }
-    if (expanded) {
-      Object.assign(state, { expanded });
-    }
 
-    const options = {
+    return {
       data,
       columns: tableColumns,
       onPaginationChange: setPagination,
@@ -284,43 +268,18 @@ export function useTableConfig<TData extends RowData>({
       rowCount: totalCount,
       meta,
       enableRowRangeSelection: true,
-      autoResetCellSelection: false,
-      enableMultiCellRangeSelection: false,
       state,
+      ...(enableSorting !== undefined ? { enableSorting } : {}),
+      ...(getRowId ? { getRowId } : {}),
+      ...(enableRowSelection !== undefined ? { enableRowSelection } : {}),
+      ...(onRowSelectionChange ? { onRowSelectionChange } : {}),
+      ...(getSubRows ? { getSubRows } : {}),
+      ...(filterFromLeafRows !== undefined ? { filterFromLeafRows } : {}),
+      ...(paginateExpandedRows !== undefined ? { paginateExpandedRows } : {}),
+      ...(autoResetExpanded !== undefined ? { autoResetExpanded } : {}),
+      ...(getRowCanExpand ? { getRowCanExpand } : {}),
+      ...(onExpandedChange ? { onExpandedChange } : {}),
     };
-
-    if (enableSorting !== undefined) {
-      Object.assign(options, { enableSorting });
-    }
-    if (getRowId) {
-      Object.assign(options, { getRowId });
-    }
-    if (enableRowSelection !== undefined) {
-      Object.assign(options, { enableRowSelection });
-    }
-    if (onRowSelectionChange) {
-      Object.assign(options, { onRowSelectionChange });
-    }
-    if (getSubRows) {
-      Object.assign(options, { getSubRows });
-    }
-    if (filterFromLeafRows !== undefined) {
-      Object.assign(options, { filterFromLeafRows });
-    }
-    if (paginateExpandedRows !== undefined) {
-      Object.assign(options, { paginateExpandedRows });
-    }
-    if (autoResetExpanded !== undefined) {
-      Object.assign(options, { autoResetExpanded });
-    }
-    if (getRowCanExpand) {
-      Object.assign(options, { getRowCanExpand });
-    }
-    if (onExpandedChange) {
-      Object.assign(options, { onExpandedChange });
-    }
-
-    return options;
   }, [
     data,
     tableColumns,

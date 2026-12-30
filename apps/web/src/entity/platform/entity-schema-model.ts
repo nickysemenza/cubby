@@ -85,8 +85,6 @@ export type SchemaEntity = {
   overrides: readonly OverrideComparison[];
 };
 
-type KernelAction = EntityKernelAction;
-
 /** The four CRUD slots; `read` needs both `get` and `list`. Anything else a
  * kernel declares (`search`, `bulkUpdate`, `merge`, `resolve`) is an extra. */
 export const CRUD_SLOTS = [
@@ -97,7 +95,7 @@ export const CRUD_SLOTS = [
 ] as const satisfies readonly {
   key: string;
   code: string;
-  needs: readonly KernelAction[];
+  needs: readonly EntityKernelAction[];
 }[];
 type RelationDetailStatus =
   | "declared"

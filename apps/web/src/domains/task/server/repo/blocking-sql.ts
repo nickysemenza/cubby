@@ -1,3 +1,4 @@
+import { MAX_PROJECT_TREE_DEPTH } from "@cubby/schemas/project";
 import { taskStatusSchema } from "@cubby/schemas/task-fields";
 /**
  * Shared recursive membership for task reads that need to distinguish work
@@ -7,6 +8,7 @@ import { taskStatusSchema } from "@cubby/schemas/task-fields";
  */
 import { sql } from "drizzle-orm";
 
+import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
@@ -28,7 +30,7 @@ export const openTaskBlockingCtes = sql`
     JOIN "Project" parent
       ON parent."id" = current."parentProjectId"
      AND ${notDeleted("parent")}
-    WHERE pa.depth < 100
+    WHERE pa.depth < ${MAX_PROJECT_TREE_DEPTH}
   ), blocked_tasks AS (
     SELECT t."id"
     FROM "Task" t
@@ -44,7 +46,8 @@ export const openTaskBlockingCtes = sql`
     UNION
     SELECT t."id"
     FROM "Task" t
-    JOIN project_ancestors pa ON pa."projectId" = t."projectId"
+    JOIN project_ancestors pa
+      ON pa."projectId" = ${effectiveFieldSql("task", "projectId", "t")}
     JOIN "Project" owner
       ON owner."id" = pa."ancestorId"
      AND ${notDeleted("owner")}

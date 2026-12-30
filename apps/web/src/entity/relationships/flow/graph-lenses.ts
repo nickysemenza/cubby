@@ -6,6 +6,7 @@ import type {
 import { round2 } from "@cubby/schemas/values/money";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 
+import { householdLocalDate } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
 
 import type {
@@ -25,6 +26,7 @@ interface GraphSpotlightSpendPredicate {
 
 type GraphSpotlightFlag =
   | "overdue"
+  | "critical"
   | "warning"
   | "pinned"
   | "hub"
@@ -33,7 +35,6 @@ type GraphSpotlightFlag =
   | "priced";
 
 interface ParsedGraphSpotlightQuery {
-  raw: string;
   terms: string[];
   entityKinds: string[];
   flags: GraphSpotlightFlag[];
@@ -129,20 +130,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function getFieldValue(
+function firstParsedField<T>(
   node: EntityGraphNode,
   keys: readonly string[],
-): unknown {
-  if (node.preview) {
+  parse: (raw: unknown, key: string) => T | undefined,
+): T | undefined {
+  for (const fields of [node.preview, node.metadata]) {
+    if (!fields) continue;
     for (const key of keys) {
-      if (key in node.preview && node.preview[key] !== undefined) {
-        return node.preview[key];
-      }
-    }
-  }
-  for (const key of keys) {
-    if (key in node.metadata && node.metadata[key] !== undefined) {
-      return node.metadata[key];
+      const value = parse(fields[key], key);
+      if (value !== undefined) return value;
     }
   }
   return undefined;
@@ -224,10 +221,42 @@ export function extractNodeSpend(node: EntityGraphNode): number | undefined {
 }
 
 function getNodePrice(node: EntityGraphNode): number | undefined {
-  const price = parseNonNegativeNumber(
-    getFieldValue(node, ["price", "effectivePrice", "effective_price"]),
+  const price = firstParsedField(
+    node,
+    ["price", "effectivePrice", "effective_price"],
+    (raw) => parseNonNegativeNumber(raw),
   );
   return price !== undefined && price > 0 ? price : undefined;
+}
+
+function normalizedNodeStatus(node: EntityGraphNode): string | undefined {
+  return firstParsedField(node, STATUS_KEYS, (raw) =>
+    parseStringValue(raw)?.toLowerCase(),
+  );
+}
+
+function isOverdue(
+  node: EntityGraphNode,
+  status = normalizedNodeStatus(node),
+  nowMs = Date.now(),
+): boolean {
+  if (status === "overdue") return true;
+  if (status && COMPLETED_STATUSES.has(status)) return false;
+  return (
+    firstParsedField(node, DUE_DATE_KEYS, (raw, key) => {
+      const date = parseStringValue(raw);
+      const instant = parseTimestampMs(raw);
+      if (instant === undefined) return undefined;
+      if (
+        (key === "dueDate" || key === "due_date") &&
+        date &&
+        /^\d{4}-\d{2}-\d{2}$/.test(date)
+      ) {
+        return date < householdLocalDate(new Date(nowMs));
+      }
+      return instant < nowMs;
+    }) ?? false
+  );
 }
 
 /**
@@ -238,8 +267,7 @@ export function extractNodeHealth(
   node: EntityGraphNode,
   nowMs = Date.now(),
 ): GraphNodeHealth {
-  const rawStatus = parseStringValue(getFieldValue(node, STATUS_KEYS));
-  const normalizedStatus = rawStatus?.toLowerCase();
+  const normalizedStatus = normalizedNodeStatus(node);
 
   if (normalizedStatus && CRITICAL_STATUSES.has(normalizedStatus)) {
     return {
@@ -248,10 +276,7 @@ export function extractNodeHealth(
     };
   }
 
-  const dueMs = parseTimestampMs(getFieldValue(node, DUE_DATE_KEYS));
-  const isCompleted =
-    normalizedStatus !== undefined && COMPLETED_STATUSES.has(normalizedStatus);
-  if (dueMs !== undefined && dueMs < nowMs && !isCompleted) {
+  if (isOverdue(node, normalizedStatus, nowMs)) {
     return {
       status: "critical",
       label: "Overdue",
@@ -272,7 +297,9 @@ export function extractNodeHealth(
     };
   }
 
-  const quantity = parseNonNegativeNumber(getFieldValue(node, QUANTITY_KEYS));
+  const quantity = firstParsedField(node, QUANTITY_KEYS, (raw) =>
+    parseNonNegativeNumber(raw),
+  );
   if (quantity === 0) {
     return {
       status: "warning",
@@ -297,21 +324,17 @@ export function extractNodeHealth(
 export function extractNodeRecencyMs(
   node: EntityGraphNode,
 ): number | undefined {
-  if (node.preview) {
-    for (const key of RECENCY_KEYS) {
-      if (key in node.preview) {
-        const ms = parseTimestampMs(node.preview[key]);
-        if (ms !== undefined) return ms;
-      }
-    }
-  }
-  for (const key of RECENCY_KEYS) {
-    if (key in node.metadata) {
-      const ms = parseTimestampMs(node.metadata[key]);
-      if (ms !== undefined) return ms;
-    }
-  }
-  return undefined;
+  return firstParsedField(node, RECENCY_KEYS, (raw) => parseTimestampMs(raw));
+}
+
+export function countGraphEntityKinds(kinds: Iterable<Entity>) {
+  const counts = new Map<Entity, number>();
+  for (const kind of kinds) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  return [...counts]
+    .map(([entityKind, count]) => ({ entityKind, count }))
+    .sort(
+      (a, b) => b.count - a.count || a.entityKind.localeCompare(b.entityKind),
+    );
 }
 
 /**
@@ -325,7 +348,6 @@ export function computeSubgraphRollup(
   let spendTotal = 0;
   const expenseIds = new Set<string>();
   let warningCount = 0;
-  const kindCounts = new Map<Entity, number>();
 
   for (const node of nodes) {
     const spend = extractNodeSpend(node.record);
@@ -334,21 +356,15 @@ export function computeSubgraphRollup(
       expenseIds.add(node.record.entityId);
     }
 
-    const healthStatus =
-      node.healthStatus ?? extractNodeHealth(node.record).status;
+    const healthStatus = nodeHealth(node).status;
     if (healthStatus === "warning" || healthStatus === "critical") {
       warningCount++;
     }
-
-    const kind = node.record.entityKind;
-    kindCounts.set(kind, (kindCounts.get(kind) ?? 0) + 1);
   }
 
-  const byEntityKind = [...kindCounts.entries()]
-    .map(([entityKind, count]) => ({ entityKind, count }))
-    .sort(
-      (a, b) => b.count - a.count || a.entityKind.localeCompare(b.entityKind),
-    );
+  const byEntityKind = countGraphEntityKinds(
+    nodes.map((node) => node.record.entityKind),
+  );
 
   return {
     nodeCount: nodes.length,
@@ -360,9 +376,8 @@ export function computeSubgraphRollup(
   };
 }
 
-function parseFlagName(token: string): GraphSpotlightFlag | undefined {
-  const normalized = token.toLowerCase();
-  if (normalized === "overdue" || normalized === "critical") return "overdue";
+function parseFlagName(normalized: string): GraphSpotlightFlag | undefined {
+  if (normalized === "overdue" || normalized === "critical") return normalized;
   if (
     normalized === "warning" ||
     normalized === "warnings" ||
@@ -390,7 +405,10 @@ function parseNumericToken(value: string): number | undefined {
  * Parses a natural-language or structured spotlight query into spend
  * predicates, entity kind filters, boolean flags, and free-text terms.
  */
-function parseGraphSpotlightQuery(rawQuery: string): ParsedGraphSpotlightQuery {
+function parseGraphSpotlightQuery(
+  rawQuery: string,
+  omitQuestionFiller = false,
+): ParsedGraphSpotlightQuery {
   const raw = rawQuery.trim();
   const terms: string[] = [];
   const entityKinds: string[] = [];
@@ -398,10 +416,8 @@ function parseGraphSpotlightQuery(rawQuery: string): ParsedGraphSpotlightQuery {
   const spendPredicates: GraphSpotlightSpendPredicate[] = [];
 
   if (!raw) {
-    return { raw, terms, entityKinds, flags, spendPredicates };
+    return { terms, entityKinds, flags, spendPredicates };
   }
-
-  let remainder = raw;
 
   // Extract natural-language spend predicates first ("over $50", "under $20", "at least $100")
   const nlSpendPatterns: Array<{
@@ -410,50 +426,58 @@ function parseGraphSpotlightQuery(rawQuery: string): ParsedGraphSpotlightQuery {
   }> = [
     {
       regex:
-        /\b(?:at\s+least|min(?:imum)?)\s*\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)/gi,
+        /\b(?:at\s+least|min(?:imum)?)\s*\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/gi,
       operator: ">=",
     },
     {
       regex:
-        /\b(?:at\s+most|max(?:imum)?)\s*\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)/gi,
+        /\b(?:at\s+most|max(?:imum)?)\s*\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/gi,
       operator: "<=",
     },
     {
       regex:
-        /\b(?:over|above|more\s+than|greater\s+than)\s*\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)/gi,
+        /\b(?:over|above|more\s+than|greater\s+than)\s*\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/gi,
       operator: ">",
     },
     {
       regex:
-        /\b(?:under|below|less\s+than)\s*\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)/gi,
+        /\b(?:under|below|less\s+than)\s*\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/gi,
       operator: "<",
     },
   ];
 
-  for (const { regex, operator } of nlSpendPatterns) {
-    remainder = remainder.replace(regex, (_match, amountStr: string) => {
-      const amount = parseNumericToken(amountStr);
-      if (amount !== undefined) {
-        spendPredicates.push({ operator, amount });
+  const remainder = raw
+    .split(/("[^"]+")/g)
+    .map((part, index) => {
+      if (index % 2 === 1) return part;
+      let remainder = part;
+      for (const { regex, operator } of nlSpendPatterns) {
+        remainder = remainder.replace(regex, (_match, amountStr: string) => {
+          const amount = parseNumericToken(amountStr);
+          if (amount !== undefined) {
+            spendPredicates.push({ operator, amount });
+          }
+          return " ";
+        });
       }
-      return " ";
-    });
-  }
 
-  // Extract symbolic spend predicates (>$100, >= 50, <$20, <=100)
-  remainder = remainder.replace(
-    /(>=|<=|>|<)\s*\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)/g,
-    (_match, op: string, amountStr: string) => {
-      const amount = parseNumericToken(amountStr);
-      if (
-        amount !== undefined &&
-        (op === ">" || op === ">=" || op === "<" || op === "<=")
-      ) {
-        spendPredicates.push({ operator: op, amount });
-      }
-      return " ";
-    },
-  );
+      // Extract symbolic spend predicates (>$100, >= 50, <$20, <=100)
+      remainder = remainder.replace(
+        /(>=|<=|>|<)\s*\$?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/g,
+        (
+          _match,
+          operator: GraphSpotlightSpendPredicate["operator"],
+          amountStr: string,
+        ) => {
+          const amount = parseNumericToken(amountStr);
+          if (amount !== undefined) spendPredicates.push({ operator, amount });
+          return " ";
+        },
+      );
+
+      return remainder;
+    })
+    .join("");
 
   // Tokenize quoted phrases and individual words
   const tokenRegex = /"([^"]+)"|(\S+)/g;
@@ -482,10 +506,13 @@ function parseGraphSpotlightQuery(rawQuery: string): ParsedGraphSpotlightQuery {
       }
     }
 
-    terms.push(token.toLowerCase());
+    const normalized = token.toLowerCase();
+    if (quoted || !omitQuestionFiller || !QUESTION_STOP_WORDS.has(normalized)) {
+      terms.push(normalized);
+    }
   }
 
-  return { raw, terms, entityKinds, flags, spendPredicates };
+  return { terms, entityKinds, flags, spendPredicates };
 }
 
 function collectPreviewStrings(value: unknown, out: string[], depth = 0): void {
@@ -550,24 +577,32 @@ function matchesEntityKindFilter(
   filterValue: string,
 ): boolean {
   const normalizedKind = entityKind.toLowerCase();
-  const normalizedFilter = filterValue.toLowerCase();
-  if (normalizedKind === normalizedFilter) return true;
-  if (normalizedKind.includes(normalizedFilter)) return true;
+  if (normalizedKind.includes(filterValue)) return true;
   const pluralKind = countLabel(2, entityKind)
     .replace(/^\d+\s+/, "")
     .toLowerCase();
-  return pluralKind === normalizedFilter;
+  return pluralKind === filterValue;
 }
 
 /**
  * Evaluates a spotlight query (structured or natural language) against a graph
  * node using multi-term AND matching.
  */
-export function matchesGraphSpotlight(
-  node: GraphNodeViewModel,
-  query: string,
-): boolean {
+export function compileGraphSpotlight(query: string) {
   const parsed = parseGraphSpotlightQuery(query);
+  return (node: GraphNodeViewModel) => matchesParsedSpotlight(node, parsed);
+}
+
+function nodeHealth(node: GraphNodeViewModel): GraphNodeHealth {
+  return node.healthStatus
+    ? { status: node.healthStatus, label: node.healthLabel }
+    : extractNodeHealth(node.record);
+}
+
+function matchesParsedSpotlight(
+  node: GraphNodeViewModel,
+  parsed: ParsedGraphSpotlightQuery,
+): boolean {
   if (
     parsed.terms.length === 0 &&
     parsed.entityKinds.length === 0 &&
@@ -590,11 +625,7 @@ export function matchesGraphSpotlight(
   }
 
   if (parsed.flags.length > 0) {
-    const computedHealth =
-      node.healthStatus !== undefined
-        ? { status: node.healthStatus, label: node.healthLabel }
-        : extractNodeHealth(node.record);
-
+    const computedHealth = nodeHealth(node);
     for (const flag of parsed.flags) {
       if (flag === "pinned" && !node.isPinned) return false;
       if (flag === "root" && !node.isRoot) return false;
@@ -605,13 +636,9 @@ export function matchesGraphSpotlight(
       if (flag === "priced" && getNodePrice(node.record) === undefined) {
         return false;
       }
-      if (
-        flag === "overdue" &&
-        computedHealth.status !== "critical" &&
-        !(computedHealth.label ?? "").toLowerCase().includes("overdue")
-      ) {
+      if (flag === "overdue" && !isOverdue(node.record)) return false;
+      if (flag === "critical" && computedHealth.status !== "critical")
         return false;
-      }
       if (
         flag === "warning" &&
         computedHealth.status !== "warning" &&
@@ -666,27 +693,6 @@ const QUESTION_STOP_WORDS = new Set([
   "an",
 ]);
 
-function stripQuestionFiller(question: string): string {
-  const cleaned = question.replace(/[?!.]+$/g, "").trim();
-  const parsed = parseGraphSpotlightQuery(cleaned);
-  const filteredTerms = parsed.terms.filter(
-    (term) => !QUESTION_STOP_WORDS.has(term),
-  );
-
-  const rebuilt: string[] = [];
-  for (const kind of parsed.entityKinds) rebuilt.push(`type:${kind}`);
-  for (const flag of parsed.flags) rebuilt.push(`is:${flag}`);
-  for (const pred of parsed.spendPredicates) {
-    rebuilt.push(`${pred.operator}${pred.amount}`);
-  }
-  rebuilt.push(...filteredTerms);
-  return rebuilt.join(" ");
-}
-
-function formatUsd(amount: number): string {
-  return formatCurrency(amount);
-}
-
 /**
  * Deterministic instant local graph intelligence engine for the "Ask this map"
  * drawer. Answers spend totals, top hubs, entity breakdowns, overdue/warning
@@ -707,21 +713,23 @@ export function summarizeSubgraphAnswer(
   }
 
   const trimmed = question.trim();
-  const lower = trimmed.toLowerCase();
+  const lower = trimmed.replace(/"[^"]+"/g, " ").toLowerCase();
   const rollup = computeSubgraphRollup(nodes, edges);
 
   // 1. Structured or spend-filtered queries (e.g. "expenses over $50", "type:product", "is:hub")
-  const cleanedQuery = stripQuestionFiller(trimmed);
-  const parsedQuery = parseGraphSpotlightQuery(cleanedQuery);
+  const parsedQuery = parseGraphSpotlightQuery(
+    trimmed.replace(/[?!.]+$/g, ""),
+    true,
+  );
+  const matchesQuestion = (node: GraphNodeViewModel) =>
+    matchesParsedSpotlight(node, parsedQuery);
   const hasStructuredFilter =
     parsedQuery.spendPredicates.length > 0 ||
     parsedQuery.entityKinds.length > 0 ||
     parsedQuery.flags.length > 0;
 
   if (hasStructuredFilter) {
-    const matches = nodes.filter((node) =>
-      matchesGraphSpotlight(node, cleanedQuery),
-    );
+    const matches = nodes.filter(matchesQuestion);
     if (matches.length === 0) {
       return {
         headline: `No records match "${trimmed}".`,
@@ -735,23 +743,21 @@ export function summarizeSubgraphAnswer(
     const matchRollup = computeSubgraphRollup(matches, []);
     const spendSuffix =
       matchRollup.spendNodeCount > 0
-        ? ` totaling ${formatUsd(matchRollup.spendTotal)}`
+        ? ` totaling ${formatCurrency(matchRollup.spendTotal)}`
         : "";
-    const sortedMatches = [...matches].sort((a, b) => {
-      const spendA = extractNodeSpend(a.record) ?? 0;
-      const spendB = extractNodeSpend(b.record) ?? 0;
-      return (
-        spendB - spendA ||
-        b.totalConnections - a.totalConnections ||
-        a.record.label.localeCompare(b.record.label)
+    const sortedMatches = matches
+      .map((node) => ({ node, spend: extractNodeSpend(node.record) }))
+      .sort(
+        (a, b) =>
+          (b.spend ?? 0) - (a.spend ?? 0) ||
+          b.node.totalConnections - a.node.totalConnections ||
+          a.node.record.label.localeCompare(b.node.record.label),
       );
-    });
 
-    const bullets = sortedMatches.slice(0, 5).map((node) => {
-      const spend = extractNodeSpend(node.record);
+    const bullets = sortedMatches.slice(0, 5).map(({ node, spend }) => {
       const detail =
         spend !== undefined
-          ? formatUsd(spend)
+          ? formatCurrency(spend)
           : countLabel(node.totalConnections, "connection");
       return `${node.record.label} (${node.record.entityId}) — ${detail}`;
     });
@@ -759,7 +765,7 @@ export function summarizeSubgraphAnswer(
     return {
       headline: `Found ${countLabel(matches.length, "matching record")}${spendSuffix}`,
       bullets,
-      matchingNodeKeys: sortedMatches.map((node) => node.key),
+      matchingNodeKeys: sortedMatches.map(({ node }) => node.key),
     };
   }
 
@@ -769,18 +775,22 @@ export function summarizeSubgraphAnswer(
       lower,
     )
   ) {
+    const overdue = /\boverdue\b/.test(lower);
+    const outOfStock = /\bout of stock\b/.test(lower);
+    const lowStock = /\blow stock\b/.test(lower);
+    const blocked = /\bblocked\b/.test(lower);
+    const specific = overdue || outOfStock || lowStock || blocked;
     const flagged = nodes
-      .map((node) => {
-        const health =
-          node.healthStatus !== undefined
-            ? { status: node.healthStatus, label: node.healthLabel }
-            : extractNodeHealth(node.record);
-        return { node, health };
+      .map((node) => ({ node, health: nodeHealth(node) }))
+      .filter(({ node, health }) => {
+        if (!specific) return health.status !== "ok";
+        return (
+          (overdue && isOverdue(node.record)) ||
+          (outOfStock && health.label === "Out of stock") ||
+          (lowStock && health.label === "Low stock") ||
+          (blocked && normalizedNodeStatus(node.record) === "blocked")
+        );
       })
-      .filter(
-        ({ health }) =>
-          health.status === "critical" || health.status === "warning",
-      )
       .sort((a, b) => {
         const rankA = a.health.status === "critical" ? 0 : 1;
         const rankB = b.health.status === "critical" ? 0 : 1;
@@ -792,8 +802,10 @@ export function summarizeSubgraphAnswer(
 
     if (flagged.length === 0) {
       return {
-        headline: `All ${countLabel(rollup.nodeCount, "record")} look healthy`,
-        bullets: ["No overdue dates, blocked statuses, or low-stock warnings."],
+        headline: specific
+          ? "No records match that health condition"
+          : `All ${countLabel(rollup.nodeCount, "record")} look healthy`,
+        bullets: [],
         matchingNodeKeys: [],
       };
     }
@@ -823,7 +835,7 @@ export function summarizeSubgraphAnswer(
         .slice(0, 5)
         .map(
           ({ node, price }) =>
-            `${node.record.label} (${node.record.entityId}) — ${formatUsd(price)}`,
+            `${node.record.label} (${node.record.entityId}) — ${formatCurrency(price)}`,
         ),
       matchingNodeKeys: priced.map(({ node }) => node.key),
     };
@@ -862,7 +874,7 @@ export function summarizeSubgraphAnswer(
       .slice(0, 5)
       .map(
         ({ node, spend }) =>
-          `${node.record.label} (${node.record.entityId}) — ${formatUsd(spend)}`,
+          `${node.record.label} (${node.record.entityId}) — ${formatCurrency(spend)}`,
       );
     if (spendNodes.length > 5) {
       bullets.push(
@@ -871,7 +883,7 @@ export function summarizeSubgraphAnswer(
     }
 
     return {
-      headline: `${formatUsd(rollup.spendTotal)} across ${countLabel(spendNodes.length, "record")}`,
+      headline: `${formatCurrency(rollup.spendTotal)} across ${countLabel(spendNodes.length, "record")}`,
       bullets,
       matchingNodeKeys: spendNodes.map(({ node }) => node.key),
     };
@@ -883,11 +895,13 @@ export function summarizeSubgraphAnswer(
       lower,
     )
   ) {
-    const byConnections = [...nodes].sort(
-      (a, b) =>
-        b.totalConnections - a.totalConnections ||
-        a.record.label.localeCompare(b.record.label),
-    );
+    const byConnections = nodes
+      .filter((node) => node.totalConnections > 0)
+      .sort(
+        (a, b) =>
+          b.totalConnections - a.totalConnections ||
+          a.record.label.localeCompare(b.record.label),
+      );
     const hubs = byConnections.filter(
       (node) => node.totalConnections >= HUB_CONNECTION_THRESHOLD,
     );
@@ -921,7 +935,7 @@ export function summarizeSubgraphAnswer(
       .map((entry) => countLabel(entry.count, entry.entityKind));
     if (rollup.spendNodeCount > 0) {
       bullets.push(
-        `${formatUsd(rollup.spendTotal)} total spend across ${countLabel(rollup.spendNodeCount, "record")}`,
+        `${formatCurrency(rollup.spendTotal)} total spend across ${countLabel(rollup.spendNodeCount, "record")}`,
       );
     }
     if (rollup.warningCount > 0) {
@@ -938,16 +952,14 @@ export function summarizeSubgraphAnswer(
   }
 
   // 6. Free-text spotlight fallback
-  const matches = nodes.filter((node) =>
-    matchesGraphSpotlight(node, cleanedQuery),
-  );
+  const matches = nodes.filter(matchesQuestion);
   if (matches.length > 0) {
     return {
       headline: `${countLabel(matches.length, "record")} match "${trimmed}"`,
       bullets: matches.slice(0, 5).map((node) => {
         const spend = extractNodeSpend(node.record);
         return spend !== undefined
-          ? `${node.record.label} (${node.record.entityId}) — ${formatUsd(spend)}`
+          ? `${node.record.label} (${node.record.entityId}) — ${formatCurrency(spend)}`
           : `${node.record.label} (${node.record.entityId})`;
       }),
       matchingNodeKeys: matches.map((node) => node.key),

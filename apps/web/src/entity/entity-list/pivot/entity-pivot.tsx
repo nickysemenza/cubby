@@ -88,8 +88,6 @@ export interface EntityPivotProps {
   onRetry: () => void;
   share: PivotShare;
   onShareChange?: (share: PivotShare) => void;
-  showFooter?: boolean;
-  footerLabel?: string;
   /** Open the records one cell counts in the table layout. */
   onDrill: (path: readonly string[]) => void;
 }
@@ -109,8 +107,6 @@ export function EntityPivot({
   onRetry,
   share,
   onShareChange,
-  showFooter = true,
-  footerLabel = "Total",
   onDrill,
   metricDefinitions = [],
 }: EntityPivotProps) {
@@ -125,26 +121,25 @@ export function EntityPivot({
   const container = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
   const current = isTransitioning ? undefined : summary;
-  const metricValues = useMemo(
-    () =>
-      new Map([
-        ...(current?.groups.map(
-          (group) =>
-            [
-              JSON.stringify([group.path.map((_, index) => index), group.path]),
-              group.metrics?.[selectedMetric?.key ?? ""],
-            ] as const,
-        ) ?? []),
-        ...(current?.margins.map(
-          (margin) =>
-            [
-              JSON.stringify([margin.dimensions, margin.path]),
-              margin.metrics?.[selectedMetric?.key ?? ""],
-            ] as const,
-        ) ?? []),
-      ]),
-    [current, selectedMetric?.key],
-  );
+  const metricValues = useMemo(() => {
+    if (!selectedMetric || !current) return new Map();
+    return new Map([
+      ...current.groups.map(
+        (group) =>
+          [
+            JSON.stringify([group.path.map((_, index) => index), group.path]),
+            group.metrics?.[selectedMetric.key],
+          ] as const,
+      ),
+      ...current.margins.map(
+        (margin) =>
+          [
+            JSON.stringify([margin.dimensions, margin.path]),
+            margin.metrics?.[selectedMetric.key],
+          ] as const,
+      ),
+    ]);
+  }, [current, selectedMetric]);
   const atMetric = (dimensions: readonly number[], path: readonly string[]) =>
     metricValues.get(JSON.stringify([dimensions, path]));
   const model = useMemo(
@@ -237,11 +232,12 @@ export function EntityPivot({
   const activeColumn = Math.min(active[1], Math.max(columns.length - 1, 0));
 
   const toggleSort = (column: string) =>
-    setSort((previous) =>
-      previous?.column === column
-        ? { column, desc: !previous.desc }
-        : { column, desc: column !== "label" },
-    );
+    setSort((previous) => {
+      const current = previous ?? { column: TOTAL_COLUMN, desc: true };
+      return current.column === column
+        ? { column, desc: !current.desc }
+        : { column, desc: column !== "label" };
+    });
   const sortMark = (column: string) => {
     const sorted =
       sort?.column === column || (sort === null && column === TOTAL_COLUMN);
@@ -291,14 +287,21 @@ export function EntityPivot({
     target.focus();
   };
 
+  const entryIndexByEntry = new Map(
+    entries.map((entry, index) => [entry, index]),
+  );
+  const columnIndexByColumn = new Map(
+    columns.map((column, index) => [column, index]),
+  );
+
   const renderCell = (
     entry: FlattenedMatrixRow<Entry>,
     column: RelationalMatrixColumn<PivotAxisValue>,
   ): RelationalMatrixCell => {
     const { row, parent } = entry.data;
     const count = row.cells.get(column.key) ?? 0;
-    const rowIndex = entries.indexOf(entry);
-    const columnIndex = columns.indexOf(column);
+    const rowIndex = entryIndexByEntry.get(entry) ?? -1;
+    const columnIndex = columnIndexByColumn.get(column) ?? -1;
     const position = `${rowIndex}:${columnIndex}`;
     const isActive = activeRow === rowIndex && activeColumn === columnIndex;
     const other = column.key === OTHER_COLUMN;
@@ -311,10 +314,12 @@ export function EntityPivot({
       grandTotal: model?.grandTotal ?? 0,
       maxCell,
     });
-    const metric = atMetric(
-      path.map((_, index) => index),
-      path,
-    );
+    const metric = selectedMetric
+      ? atMetric(
+          path.map((_, index) => index),
+          path,
+        )
+      : undefined;
     const heat =
       selectedMetric || other || count === 0 ? 0 : heatBucket(count, basis);
     const percent =
@@ -369,7 +374,6 @@ export function EntityPivot({
     const reason = count > 0 && !other && !drillable ? UNSUPPORTED : null;
     return {
       numericValue: count === 0 ? null : count,
-      exportText: count === 0 ? "" : formatCount(count),
       content: (
         <button
           type="button"
@@ -583,7 +587,6 @@ export function EntityPivot({
                     </button>
                   ),
                   cellClassName: totalCell,
-                  exportValue: ({ data: { row } }) => formatCount(row.total),
                   cell: ({ data: { row, parent } }) => (
                     <span className={cn(cellMono, "block", totalCell)}>
                       {selectedMetric ? (
@@ -601,37 +604,33 @@ export function EntityPivot({
                   ),
                 },
               ]}
-              footer={
-                showFooter
-                  ? [
-                      {
-                        key: "total",
-                        label: footerLabel,
-                        cell: (key) =>
-                          selectedMetric ? (
-                            <ListMetricValue
-                              value={atMetric([1], [key])}
-                              format={selectedMetric.format ?? "integer"}
-                            />
-                          ) : (
-                            formatCount(
-                              columns.find((column) => column.key === key)?.data
-                                .total ?? 0,
-                            )
-                          ),
-                        pinnedCell: () =>
-                          selectedMetric ? (
-                            <ListMetricValue
-                              value={current?.metrics?.[selectedMetric.key]}
-                              format={selectedMetric.format ?? "integer"}
-                            />
-                          ) : (
-                            formatCount(model.grandTotal)
-                          ),
-                      },
-                    ]
-                  : undefined
-              }
+              footer={[
+                {
+                  key: "total",
+                  label: "Total",
+                  cell: (key) =>
+                    selectedMetric ? (
+                      <ListMetricValue
+                        value={atMetric([1], [key])}
+                        format={selectedMetric.format ?? "integer"}
+                      />
+                    ) : (
+                      formatCount(
+                        columns.find((column) => column.key === key)?.data
+                          .total ?? 0,
+                      )
+                    ),
+                  pinnedCell: () =>
+                    selectedMetric ? (
+                      <ListMetricValue
+                        value={current?.metrics?.[selectedMetric.key]}
+                        format={selectedMetric.format ?? "integer"}
+                      />
+                    ) : (
+                      formatCount(model.grandTotal)
+                    ),
+                },
+              ]}
             />
           </div>
         )}

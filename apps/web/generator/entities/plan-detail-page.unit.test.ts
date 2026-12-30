@@ -325,8 +325,8 @@ describe("planDetailPage", () => {
     expect(asked.main[0]).toMatchObject({ id: "products", count: 0 });
   });
 
-  it("gives a section the record lacks no tab, slot or More entry", () => {
-    const page = syntheticPage(
+  const planFiveTabs = (options?: Parameters<typeof plan>[2]) => {
+    const five = syntheticPage(
       ["a", "b", "c", "d", "e"].map((id) => ({
         kind: "custom" as const,
         id,
@@ -335,16 +335,20 @@ describe("planDetailPage", () => {
         draws: [`view:${id}` as const],
       })),
     );
-    const planned = plan(
-      page,
+    return plan(
+      five,
       Object.fromEntries(
         ["a", "b", "c", "d", "e"].map((id) => [
           `view:${id}`,
           { state: "ready" },
         ]),
       ),
-      { applies: (id) => id !== "b" },
+      options,
     );
+  };
+
+  it("gives a section the record lacks no tab, slot or More entry", () => {
+    const planned = planFiveTabs({ applies: (id) => id !== "b" });
     const every = [
       ...ids(planned.tabs),
       ...planned.more.flatMap((item) => ("id" in item ? [item.id] : [])),
@@ -355,24 +359,7 @@ describe("planDetailPage", () => {
   });
 
   it("puts tabs past the limit in More", () => {
-    const many = syntheticPage(
-      ["a", "b", "c", "d", "e"].map((id) => ({
-        kind: "custom" as const,
-        id,
-        title: id,
-        tab: "always" as const,
-        draws: [`view:${id}` as const],
-      })),
-    );
-    const planned = plan(
-      many,
-      Object.fromEntries(
-        ["a", "b", "c", "d", "e"].map((id) => [
-          `view:${id}`,
-          { state: "ready" },
-        ]),
-      ),
-    );
+    const planned = planFiveTabs();
     expect(ids(planned.tabs)).toEqual(["a", "b", "c", "d"]);
     expect(planned.more[0]).toEqual({ kind: "section", id: "e", title: "e" });
     expect(planned.linkTargets.e?.place).toBe("tab");

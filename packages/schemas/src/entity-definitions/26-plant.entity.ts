@@ -44,11 +44,29 @@ const harvestFields = [
   daysField("daysFromTransplantMin", "From transplant (min)"),
   daysField("daysFromTransplantMax", "From transplant (max)"),
 ] as const;
-const derivedText = <const K extends string>(
-  key: K,
-  _label: string,
-  description: string,
-) => ({
+const gardenCropOptions = gardenCropKeys.map((key) => ({
+  value: key,
+  label: gardenCropLabel(key),
+}));
+const verdictOptions = [
+  {
+    value: "yes",
+    quiet: true,
+    label: "Yes",
+    color: "positive",
+  },
+  {
+    value: "maybe",
+    label: "Maybe",
+    color: "warning",
+  },
+  {
+    value: "no",
+    label: "No",
+    color: "destructive",
+  },
+] as const;
+const derivedText = <const K extends string>(key: K, description: string) => ({
   key,
   kind: "text" as const,
   nullable: true as const,
@@ -305,10 +323,7 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: {
           kind: "select",
-          options: gardenCropKeys.map((key) => ({
-            value: key,
-            label: gardenCropLabel(key),
-          })),
+          options: gardenCropOptions,
         },
         display: {
           columnGroup: "Garden plan",
@@ -326,24 +341,7 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         control: {
           kind: "select",
-          options: [
-            {
-              value: "yes",
-              quiet: true,
-              label: "Yes",
-              color: "positive",
-            },
-            {
-              value: "maybe",
-              label: "Maybe",
-              color: "warning",
-            },
-            {
-              value: "no",
-              label: "No",
-              color: "destructive",
-            },
-          ],
+          options: [...verdictOptions],
         },
         display: {
           columnGroup: "Garden plan",
@@ -382,17 +380,14 @@ const { definition, readSchemas } = defineEntityModel({
       }),
       derivedText(
         "guideSowWindow",
-        "Guide sow window",
         "The sowing window comes from this plant's crop guide adjusted to the household microclimate.",
       ),
       derivedText(
         "guideTransplantWindow",
-        "Guide transplant window",
         "The transplanting window comes from this plant's crop guide adjusted to the household microclimate.",
       ),
       derivedText(
         "routes",
-        "Start routes",
         "Each way the household starts this crop, read against this month's guide windows.",
       ),
       {
@@ -456,10 +451,7 @@ const { definition, readSchemas } = defineEntityModel({
           module: "@cubby/schemas/garden-guide",
           export: "gardenCropKey",
         },
-        options: gardenCropKeys.map((key) => ({
-          value: key,
-          label: gardenCropLabel(key),
-        })),
+        options: gardenCropOptions,
       },
       {
         columnId: "verdict",
@@ -470,11 +462,7 @@ const { definition, readSchemas } = defineEntityModel({
           module: "@cubby/schemas/garden-fields",
           export: "plantVerdict",
         },
-        options: [
-          { value: "yes", label: "Yes" },
-          { value: "maybe", label: "Maybe" },
-          { value: "no", label: "No" },
-        ],
+        options: verdictOptions.map(({ value, label }) => ({ value, label })),
       },
     ],
   },
@@ -535,7 +523,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           table: "Product",
           match: { growsPlantId: "id" },
-          columns: ["deletedAt", "id"],
+          columns: ["deletedAt", "id", "brandId"],
           path: [{ table: "Plant", from: "id", to: "id" }],
         },
         ...attachedImageInputs([
@@ -584,12 +572,6 @@ const { definition, readSchemas } = defineEntityModel({
           { table: "Planting", from: "id", to: "plantId" },
           { table: "Plant", from: "id", to: "id" },
         ]),
-        {
-          table: "Product",
-          match: { growsPlantId: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [{ table: "Plant", from: "id", to: "id" }],
-        },
         {
           table: "Vendor",
           match: { id: "id" },

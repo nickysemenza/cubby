@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { createDatabase } from "~/server/db/database-runtime";
 
 import type { DecisionPort } from "./decision-model";
+import { decisionPortFor } from "./decision-port.fixtures";
 import {
   type SettlementRank,
   suggestSettlementMatch,
@@ -28,25 +29,22 @@ const usage = {
 
 const code = (suffix: string) =>
   financialTransactionShortcode.parse(`FTX-${suffix}`);
-const rank = (
-  suffix: string,
-  exactAmount: boolean,
-  merchantMatches: boolean,
-): SettlementRank => ({
+const rank = (suffix: string): SettlementRank => ({
   transactionId: code(suffix),
-  days: 1,
-  exactAmount,
-  merchantMatches,
   conflicts: [],
 });
 
-const transaction = (id: string, amount: number) =>
+const transaction = (
+  id: string,
+  amount: number,
+  merchant = "Example Hardware",
+) =>
   fromPartial<RawFinancialTransactionOut>({
     id,
     amount,
     kind: "purchase",
-    merchant: "Example Hardware",
-    displayName: "Example Hardware",
+    merchant,
+    displayName: merchant,
     accountName: "Example Card",
     postedDate: "2026-03-04",
     transactionDate: "2026-03-03",
@@ -59,30 +57,13 @@ const subject = {
   orderId: "ORD-1001",
 };
 
-function decisionPortFor(
-  choice: string,
-  probabilities: Record<string, number>,
-) {
-  const port: DecisionPort = vi.fn(async () => ({
-    answers: {
-      selection: {
-        type: "choice" as const,
-        choice,
-        confidence: 0.9,
-        probabilities,
-      },
-    },
-  }));
-  return port;
-}
-
 describe("suggestSettlementMatch", () => {
   it("does not call the model or open a run when fewer than two candidates exist", async () => {
     const decisionPort = decisionPortFor("c0", { c0: 0.9, none: 0.1 });
     const openUsage = vi.fn(async () => usage);
     const result = await suggestSettlementMatch({
       subject,
-      ranks: [rank("4K7M", true, true)],
+      ranks: [rank("4K7M")],
       loadTransaction: async (id) => transaction(id, 42.5),
       openUsage,
       decisionPort,
@@ -105,14 +86,12 @@ describe("suggestSettlementMatch", () => {
     const loaded: string[] = [];
     const result = await suggestSettlementMatch({
       subject,
-      ranks: [
-        rank("4K7M", true, true),
-        rank("5N8P", true, true),
-        rank("6Q9R", false, false),
-      ],
+      ranks: [rank("4K7M"), rank("5N8P"), rank("6Q9R")],
       loadTransaction: async (id) => {
         loaded.push(id);
-        return transaction(id, 42.5);
+        return id === code("6Q9R")
+          ? transaction(id, 19.75, "Alternate Supply")
+          : transaction(id, 42.5);
       },
       openUsage: async () => usage,
       decisionPort,
@@ -125,6 +104,8 @@ describe("suggestSettlementMatch", () => {
     expect(input?.state).toContain("$42.50");
     expect(criteria.c0).toContain("$42.50");
     expect(criteria.c0).toContain("Example Card");
+    expect(criteria.c2).toContain("$19.75");
+    expect(criteria.c2).toContain("Alternate Supply");
     expect(result).toMatchObject({
       status: "ranked",
       advisory: true,
@@ -136,7 +117,7 @@ describe("suggestSettlementMatch", () => {
   it("reports a none pick without selecting a candidate", async () => {
     const result = await suggestSettlementMatch({
       subject,
-      ranks: [rank("4K7M", true, true), rank("5N8P", true, true)],
+      ranks: [rank("4K7M"), rank("5N8P")],
       loadTransaction: async (id) => transaction(id, 42.5),
       openUsage: async () => usage,
       decisionPort: decisionPortFor("none", { c0: 0.3, c1: 0.2, none: 0.5 }),
@@ -154,7 +135,7 @@ describe("suggestSettlementMatch", () => {
     });
     const result = await suggestSettlementMatch({
       subject,
-      ranks: [rank("4K7M", true, true), rank("5N8P", true, true)],
+      ranks: [rank("4K7M"), rank("5N8P")],
       loadTransaction: async (id) => transaction(id, 42.5),
       openUsage: async () => usage,
       decisionPort,

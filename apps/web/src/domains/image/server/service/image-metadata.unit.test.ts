@@ -324,7 +324,6 @@ describe("extractImageMetadata", () => {
     const garbage = new Uint8Array([
       0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff, 1, 2, 3,
     ]);
-    expect(() => extractImageMetadata(garbage, "image/jpeg")).not.toThrow();
     expect(extractImageMetadata(garbage, "image/jpeg")).toBeNull();
   });
 });

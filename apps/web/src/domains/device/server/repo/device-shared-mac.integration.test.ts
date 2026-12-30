@@ -62,27 +62,21 @@ describe("shared Mac across members", () => {
       });
     expect(b.deviceId).not.toBe(a.deviceId);
     expect(bDevice?.ledgerPartyId).toBe(memberB.id);
-    let outcome: string;
-    try {
-      await registerDevicePush(
-        ctx.db,
-        {
-          ...ctx.actor,
-          deviceId: b.deviceId,
-          deviceInstallId: b.deviceInstallId,
-        },
-        sessionId,
-        {
-          token: "b".repeat(64),
-          environment: "development",
-          appIdentity: "production",
-          enabled: true,
-        },
-      );
-      outcome = "registered";
-    } catch (error) {
-      outcome = `ERROR: ${(error as Error).message}`;
-    }
-    expect(outcome).toBe("registered");
+    const receipt = await registerDevicePush(
+      ctx.db,
+      {
+        ...ctx.actor,
+        deviceId: b.deviceId,
+        deviceInstallId: b.deviceInstallId,
+      },
+      sessionId,
+      {
+        token: "b".repeat(64),
+        environment: "development",
+        appIdentity: "production",
+        enabled: true,
+      },
+    );
+    expect(receipt).toEqual({ registered: true });
   });
 });

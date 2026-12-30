@@ -19,12 +19,11 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
-  entityExternalId as searchTableentityExternalId,
-  product as searchTableproduct,
-  location as searchTablelocation,
-  inventoryEntry as searchTableinventoryEntry,
+  entityExternalId,
+  inventoryEntry,
+  location,
+  product,
 } from "~/server/db/schema";
-import { inventoryEntry, location, product } from "~/server/db/schema";
 import {
   buildInventoryEmbeddingText,
   buildProductEmbeddingText,
@@ -124,10 +123,10 @@ export const inventorySearch = {
       SELECT ${entitySchema.enum.inventory}, ie."id"::text, ie."shortcode", p."name", l."name", ${categorySummarySql(sql`p."categoryId"`)}->>${"name"}, p."aliases",
         ARRAY[l."name"::text, l."type"::text] || ${productSearchKeywordsSql} ||
         COALESCE((SELECT array_agg(pei."externalId") FROM "EntityExternalId" pei
-                  WHERE pei."entityId" = p."id" AND pei."source" = ${GTIN_SOURCE} AND ${notDeleted(alias(searchTableentityExternalId, "pei"))}),
+                  WHERE pei."entityId" = p."id" AND pei."source" = ${GTIN_SOURCE} AND ${notDeleted(alias(entityExternalId, "pei"))}),
                  ARRAY[]::text[])
-      FROM "InventoryEntry" ie JOIN "Product" p ON p."id" = ie."productId" AND ${notDeleted(alias(searchTableproduct, "p"))} JOIN "Location" l ON l."id" = ie."locationId" AND ${notDeleted(alias(searchTablelocation, "l"))}
-      WHERE ${notDeleted(alias(searchTableinventoryEntry, "ie"))} AND ${entitySchema.enum.inventory} IN (${types}) AND ${requested?.match({ entity: "inventory", id: sql`ie."id"` }) ?? sql`TRUE`} AND ${bounded(sql`ie."createdAt"`)}`,
+      FROM "InventoryEntry" ie JOIN "Product" p ON p."id" = ie."productId" AND ${notDeleted(alias(product, "p"))} JOIN "Location" l ON l."id" = ie."locationId" AND ${notDeleted(alias(location, "l"))}
+      WHERE ${notDeleted(alias(inventoryEntry, "ie"))} AND ${entitySchema.enum.inventory} IN (${types}) AND ${requested?.match({ entity: "inventory", id: sql`ie."id"` }) ?? sql`TRUE`} AND ${bounded(sql`ie."createdAt"`)}`,
   embedding: loadEmbeddingText,
   // Matches the live Product and Location inner joins in both `document` and `embedding`.
   liveIds: async (db, ids) => {

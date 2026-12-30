@@ -1036,10 +1036,9 @@ async function linkMultiMailCitations(
   extraMails: readonly CitedMail["mail"][],
 ): Promise<string[]> {
   if (!mail || extraMails.length === 0) return [];
-  const citedMails = [mail, ...extraMails];
   const q = repositoryQueries(tx);
   const createdMailEventIds: string[] = [];
-  for (const entry of citedMails) {
+  for (const entry of [mail, ...extraMails]) {
     const { rows: linked } = await q.execute<{ hit: number }>(sql`
       SELECT 1 AS hit FROM "Email", LATERAL (${emailPurchaseAssociationsSql(false, "ignore")}) assoc
       WHERE "Email".id = ${entry.emailId}::uuid AND assoc."purchaseId" = ${purchaseId}::uuid LIMIT 1`);
@@ -1310,14 +1309,14 @@ async function checkSavedOrder(
   dispatch: RepairDispatch,
   request: ItemizePurchaseRequest,
 ) {
-  const { pageRef, emailShortcode, order, requestKey } = request;
+  const { order, requestKey } = request;
   const scope = await readSavedOrder(tx, actor, dispatch, request);
   const prior = (await runItemizations(tx, dispatch.runId)).find(
     ({ entry }) => entry.receipt.requestKey === requestKey,
   );
   if (prior) {
     const { shortcode, entry } = prior;
-    assertSameRequest(entry, digestValue({ pageRef, emailShortcode, order }));
+    assertSameRequest(entry, itemizationRequestDigest(request));
     return { replay: applied(shortcode, entry.receipt, true, entry.undone) };
   }
   await refuseIfStopped(tx);
@@ -2169,15 +2168,17 @@ async function moveMemberCategory(
       : target.spendingCategoryId;
   const isOther = own !== null && own !== placeholder.spendingCategoryId;
   if (own && !isOther && target.spendingCategoryOrigin === "manual") return;
-  const [chosen] = await repositoryQueries(tx)
-    .select({ shortcode: spendingCategory.shortcode })
-    .from(spendingCategory)
-    .where(
-      and(
-        sql`${spendingCategory.id}::text = ${placeholder.spendingCategoryId}`,
-        notDeleted(spendingCategory),
-      ),
-    );
+  const [chosen] = isOther
+    ? []
+    : await repositoryQueries(tx)
+        .select({ shortcode: spendingCategory.shortcode })
+        .from(spendingCategory)
+        .where(
+          and(
+            sql`${spendingCategory.id}::text = ${placeholder.spendingCategoryId}`,
+            notDeleted(spendingCategory),
+          ),
+        );
   if (isOther || !chosen)
     return refuse(
       "needs_member",

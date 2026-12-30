@@ -21,7 +21,6 @@ import {
   MEAL_KIND_LABELS,
 } from "@cubby/schemas/meal-classification";
 import {
-  nutrientKey,
   type NutritionTotals,
   type NutritionTotalsPartial,
 } from "@cubby/schemas/nutrition";
@@ -42,9 +41,9 @@ import {
   addRecipeToMeal,
   getMealsByDateRange,
   getUpcomingMealSummary,
-  removeMealRecipeWithEntityId,
+  removeMealRecipe,
   updateMeal,
-  updateMealRecipeWithEntityId,
+  updateMealRecipe,
 } from "~/domains/meal/server/repo/crud";
 import { readMealById } from "~/domains/meal/server/repo/crud";
 import {
@@ -100,47 +99,35 @@ type MealMutationContext = {
   actorContext: Parameters<typeof saveMealRecipePreparation>[2];
 };
 
+function recordMealMutation<T>(
+  db: Database,
+  write: (transactionDb: Database) => Promise<T>,
+): Promise<T> {
+  return withTransactionDatabase(db, async (transactionDb) => {
+    const result = await write(transactionDb);
+    await recordChange(transactionDb, { kind: "source", categories: ["meal"] });
+    return result;
+  });
+}
+
 export function saveMealRecipePreparationWorkflow(
   context: MealMutationContext,
   input: SaveMealRecipePreparationInput,
 ) {
-  return withTransactionDatabase(context.db, async (transactionDb) => {
-    const result = await saveMealRecipePreparation(
-      transactionDb,
-      input,
-      context.actorContext,
-    );
-    await recordChange(transactionDb, {
-      kind: "source",
-      categories: ["meal"],
-    });
-    return result;
-  });
+  return recordMealMutation(context.db, (db) =>
+    saveMealRecipePreparation(db, input, context.actorContext),
+  );
 }
 
 export function setMealIntakeIntentWorkflow(
   context: MealMutationContext,
   input: SetMealIntakeIntentInput,
 ) {
-  return withTransactionDatabase(context.db, async (transactionDb) => {
-    const result =
-      input.entryKind === "food"
-        ? await setMealFoodIntakeIntent(
-            transactionDb,
-            input,
-            context.actorContext,
-          )
-        : await setMealRecipePortionIntakeIntent(
-            transactionDb,
-            input,
-            context.actorContext,
-          );
-    await recordChange(transactionDb, {
-      kind: "source",
-      categories: ["meal"],
-    });
-    return result;
-  });
+  return recordMealMutation(context.db, (db) =>
+    input.entryKind === "food"
+      ? setMealFoodIntakeIntent(db, input, context.actorContext)
+      : setMealRecipePortionIntakeIntent(db, input, context.actorContext),
+  );
 }
 
 export async function addRecipeToMealWorkflow(
@@ -148,33 +135,26 @@ export async function addRecipeToMealWorkflow(
   input: typeof mealAddRecipeInput._output,
 ) {
   const mealId = await mealShortcodes.one(context.db, input.mealId);
-  return withTransactionDatabase(context.db, async (transactionDb) => {
-    const result = await withTransactionDatabase(transactionDb, async (db) => {
-      if (input.convertToCooked)
-        await updateMeal(
-          db,
-          mealId,
-          { mealKind: "cooked" },
-          context.actorContext,
-        );
-      return addRecipeToMeal(
+  return recordMealMutation(context.db, async (db) => {
+    if (input.convertToCooked)
+      await updateMeal(
         db,
         mealId,
-        {
-          recipeId: input.recipeId,
-          scale: input.scale,
-          sortOrder: input.sortOrder,
-          estimatedYieldGrams: input.estimatedYieldGrams,
-          decisions: input.decisions,
-        },
+        { mealKind: "cooked" },
         context.actorContext,
       );
-    });
-    await recordChange(transactionDb, {
-      kind: "source",
-      categories: ["meal"],
-    });
-    return result;
+    return addRecipeToMeal(
+      db,
+      mealId,
+      {
+        recipeId: input.recipeId,
+        scale: input.scale,
+        sortOrder: input.sortOrder,
+        estimatedYieldGrams: input.estimatedYieldGrams,
+        decisions: input.decisions,
+      },
+      context.actorContext,
+    );
   });
 }
 
@@ -183,87 +163,40 @@ export async function duplicateMealWorkflow(
   input: typeof mealDuplicateInput._output,
 ) {
   const mealId = await mealShortcodes.one(context.db, input.mealId);
-  return withTransactionDatabase(context.db, async (transactionDb) => {
-    const result = await duplicateMeal(
-      transactionDb,
-      context.actorContext,
-      mealId,
-      input.date,
-    );
-    await recordChange(transactionDb, {
-      kind: "source",
-      categories: ["meal"],
-    });
-    return result;
-  });
+  return recordMealMutation(context.db, (db) =>
+    duplicateMeal(db, context.actorContext, mealId, input.date),
+  );
 }
 
 export function copyMealRangeWorkflow(
   context: MealMutationContext,
   input: typeof mealCopyRangeInput._output,
 ) {
-  return withTransactionDatabase(context.db, async (transactionDb) => {
-    const result = await copyMealRange(
-      transactionDb,
-      context.actorContext,
-      input,
-    );
-    await recordChange(transactionDb, {
-      kind: "source",
-      categories: ["meal"],
-    });
-    return result;
-  });
-}
-
-export async function updateMealRecipeWorkflow(
-  context: MealMutationContext,
-  input: typeof mealUpdateRecipeInput._output,
-) {
-  const updated = await updateMealRecipeWithEntityId(
-    context.db,
-    input.id,
-    {
-      scale: input.scale,
-      sortOrder: input.sortOrder,
-      decisions: input.decisions,
-      expectedBatch: input.expectedBatch,
-      cookNote: input.cookNote,
-    },
-    context.actorContext,
+  return recordMealMutation(context.db, (db) =>
+    copyMealRange(db, context.actorContext, input),
   );
-  return updated.output;
 }
 
-export async function removeMealRecipeWorkflow(
+export function updateMealRecipeWorkflow(
+  context: MealMutationContext,
+  { id, ...data }: typeof mealUpdateRecipeInput._output,
+) {
+  return updateMealRecipe(context.db, id, data, context.actorContext);
+}
+
+export function removeMealRecipeWorkflow(
   context: MealMutationContext,
   input: typeof mealRecipeIdInput._output,
 ) {
-  const removed = await withTransactionDatabase(
-    context.db,
-    async (transactionDb) => {
-      const result = await removeMealRecipeWithEntityId(
-        transactionDb,
-        input.id,
-        context.actorContext,
-      );
-      await recordChange(transactionDb, {
-        kind: "source",
-        categories: ["meal"],
-      });
-      return result;
-    },
+  return recordMealMutation(context.db, (db) =>
+    removeMealRecipe(db, input.id, context.actorContext),
   );
-  return removed.output;
 }
 
 type ShoppingInput = typeof shoppingListInput._output;
-type ShoppingMeals = Awaited<ReturnType<typeof getMealsByDateRange>>;
+type MealRows = Awaited<ReturnType<typeof getMealsByDateRange>>;
 
-const selectShoppingRequirements = (
-  input: ShoppingInput,
-  meals: ShoppingMeals,
-) => {
+const selectShoppingRequirements = (input: ShoppingInput, meals: MealRows) => {
   const publicLines: PlannedLine[] = [];
   const lineMeta: (Omit<
     ShoppingListContribution,
@@ -271,6 +204,7 @@ const selectShoppingRequirements = (
     | "needUpperValue"
     | "lineIndex"
     | "via"
+    | "linePath"
     | "amount"
     | "allocation"
     | "unallocatedReason"
@@ -347,6 +281,7 @@ const presentShoppingRequirements = ({
               amount: s.amount,
               lineIndex: s.lineIndex,
               via: s.via,
+              ...(s.linePath === undefined ? {} : { linePath: s.linePath }),
               allocation: s.allocation ?? null,
               unallocatedReason: s.unallocatedReason ?? null,
             },
@@ -435,10 +370,7 @@ export async function getShoppingListWorkflow(
   });
 }
 
-async function readMeals(
-  db: Database,
-  rows: Awaited<ReturnType<typeof getMealsByDateRange>>,
-) {
+async function readMeals(db: Database, rows: MealRows) {
   return readPublicEntityRows({
     db,
     entity: "meal",
@@ -466,8 +398,7 @@ export const mealHandlers = implementOperationDomain(mealContract, {
     saveMealFood(context.db, input, context.actorContext, context.usdaClient),
   removeFood: (context, input) =>
     removeMealFood(context.db, input, context.actorContext),
-  setIntakeIntent: (context, input) =>
-    setMealIntakeIntentWorkflow(context, input),
+  setIntakeIntent: setMealIntakeIntentWorkflow,
   getByDateRange: async (context, input) =>
     readMeals(
       context.db,
@@ -516,8 +447,7 @@ export const mealHandlers = implementOperationDomain(mealContract, {
         await removeMealRecipeWorkflow(context, input),
       ])
     )[0]!,
-  savePreparation: (context, input) =>
-    saveMealRecipePreparationWorkflow(context, input),
+  savePreparation: saveMealRecipePreparationWorkflow,
   dailyIntake: async (context, input) =>
     dailyIntake(
       await getMealNutrition(
@@ -601,11 +531,9 @@ export function dailyIntake(
       ? ("partial" as const)
       : hasActual
         ? ("logged" as const)
-        : hasPlanned
+        : hasPlanned || params.date > today
           ? ("planned" as const)
-          : params.date > today
-            ? ("planned" as const)
-            : ("logged" as const);
+          : ("logged" as const);
   return {
     date: params.date,
     partyId: params.partyId,
@@ -687,14 +615,6 @@ export function addedMealRecipe(
   nutrition: z.output<typeof addRecipeNutritionDetail>,
 ) {
   const { meal } = result;
-  const keys =
-    nutrition === "full"
-      ? nutrientKey.options
-      : nutrition === "macros"
-        ? macroKeys
-        : nutrition === "kcal"
-          ? (["kcal"] as const)
-          : [];
   return {
     id: meal.id,
     mealRecipeId: result.mealRecipeId,
@@ -704,10 +624,6 @@ export function addedMealRecipe(
       kcal: compactValue(meal.totals.nutrition.kcal),
     },
     nutrition:
-      keys.length > 0
-        ? Object.fromEntries(
-            keys.map((key) => [key, compactValue(meal.totals.nutrition[key])]),
-          )
-        : undefined,
+      nutrition === "none" ? undefined : compactTotals(meal.totals, nutrition),
   };
 }

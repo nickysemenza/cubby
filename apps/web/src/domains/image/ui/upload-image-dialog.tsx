@@ -23,10 +23,10 @@ import { Stack } from "~/ui/surfaces/stack";
 import { type UploadedImage, useImageUpload } from "./use-image-upload";
 
 /**
- * `/images` toolbar entry point: file picker (multiple) + URL import. Not
- * drag-drop — that fights row selection on the images table underneath.
- * PDFs are deliberately out of scope here (`ALLOWED_IMAGE_TYPES` excludes
- * them — image-only surfaces never accept PDFs, see packages/schemas/src/image.ts).
+ * `/images` toolbar entry point: device file drop/picker/paste (multiple) +
+ * URL import. PDFs are deliberately out of scope here (`ALLOWED_IMAGE_TYPES`
+ * excludes them — image-only surfaces never accept PDFs, see
+ * packages/schemas/src/image.ts).
  */
 interface UploadImageDialogProps {
   /** Injectable transport seam for UI tests; production uses imageUpload. */

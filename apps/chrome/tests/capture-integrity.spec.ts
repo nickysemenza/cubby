@@ -1,7 +1,14 @@
 import { expect, test } from "@playwright/test";
 
 import { compactPageBundle, waitForStableDom } from "../src/compact-bundle.ts";
-import { badgeText, connect, launch, popupFor, visit } from "./harness.ts";
+import {
+  badgeText,
+  connect,
+  launch,
+  popupFor,
+  quiet,
+  visit,
+} from "./harness.ts";
 import { PNG } from "./mock-cubby.ts";
 
 const SHOP = "https://shop.example";
@@ -78,6 +85,8 @@ test("a failed exact lookup cannot turn a receipt photo into a new product", asy
         },
         { url, srcUrl, pageUrl },
       );
+    // Let the page's automatic order suggestion finish before testing manual saves.
+    await expect.poll(() => badgeText(harness, page)).toBe("+");
     await save(SHOP + "/orders/previous");
     await expect.poll(() => badgeText(harness, page)).toBe("!");
     expect(harness.mock.callsTo("context")).toEqual([]);
@@ -99,6 +108,12 @@ test("a failed exact lookup cannot turn a receipt photo into a new product", asy
         }, url),
       )
       .toContain("Couldn’t check where this media belongs");
+    // A title change schedules a second passive order probe on this same page.
+    await page.evaluate(() => {
+      document.title = "Receipt ready";
+    });
+    await quiet();
+    expect(await badgeText(harness, page)).toBe("!");
     expect(harness.mock.callsTo("clip")).toEqual([]);
 
     harness.mock.held.delete("context");

@@ -259,7 +259,8 @@ const elapsedMs = (from: number) =>
  */
 const moneyLockBoundaries = new WeakSet<object>();
 
-const insideMoneyLockBoundary = (db: Database): boolean => {
+/** True when `db` is already inside a {@link withMoneyLock} or {@link withMoneyScope} boundary. */
+export const hasActiveMoneyLockBoundary = (db: Database): boolean => {
   for (
     let handle: Database | undefined = db;
     handle;
@@ -268,10 +269,6 @@ const insideMoneyLockBoundary = (db: Database): boolean => {
     if (moneyLockBoundaries.has(repositoryQueries(handle))) return true;
   return false;
 };
-
-/** True when `db` is already inside a {@link withMoneyLock} or {@link withMoneyScope} boundary. */
-export const hasActiveMoneyLockBoundary = (db: Database): boolean =>
-  insideMoneyLockBoundary(db);
 
 type MoneyLockRequest =
   | { mode: "exclusive" }
@@ -283,13 +280,15 @@ const joinsMoneyLockRequest = (
 ): MoneyLockEntry | undefined => {
   const entry = repositoryMoneyLockEntry(db);
   if (!entry) return undefined;
-  if (request.mode === "shared")
-    return joinsMoneyScope(entry.hold, request.keys) ? entry : undefined;
+  if (request.mode === "shared") {
+    joinsMoneyScope(entry.hold, request.keys);
+    return entry;
+  }
   if (entry.hold.mode === "shared")
     throw new MoneyLockUpgradeError(
       `this transaction holds shared money scopes ${[...entry.hold.scopes].join(", ") || "(none)"}`,
     );
-  return entry.hold.mode === "exclusive" ? entry : undefined;
+  return entry;
 };
 
 async function withMoneyHold<T>(
@@ -301,7 +300,11 @@ async function withMoneyHold<T>(
   const { onMetrics } = options;
   const heldEntry = joinsMoneyLockRequest(db, request);
   // Queued limits are SET LOCAL on a fresh boundary; keep that path whole.
-  if (options.limits !== "queued" && heldEntry && insideMoneyLockBoundary(db)) {
+  if (
+    options.limits !== "queued" &&
+    heldEntry &&
+    hasActiveMoneyLockBoundary(db)
+  ) {
     if (heldEntry.pending) await heldEntry.pending;
     if (!onMetrics) return fn(db);
     const joinedAt = performance.now();

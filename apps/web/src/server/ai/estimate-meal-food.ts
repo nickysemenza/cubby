@@ -32,7 +32,6 @@ async function inspectRenderableJpeg(bytes: Uint8Array): Promise<void> {
 
 async function normalizeJpegBase64(
   raw: string | undefined,
-  inspectJpeg: (bytes: Uint8Array) => Promise<void>,
 ): Promise<string | undefined> {
   if (raw === undefined) return undefined;
   const trimmed = raw.trim();
@@ -41,11 +40,6 @@ async function normalizeJpegBase64(
   let payload = trimmed;
   if (JPEG_DATA_URL_PREFIX.test(payload)) {
     payload = payload.replace(JPEG_DATA_URL_PREFIX, "");
-    if (!payload.trim()) {
-      constraintViolation(
-        "Meal photo must be valid base64-encoded JPEG bytes.",
-      );
-    }
   } else if (ANY_DATA_URL_PREFIX.test(payload)) {
     constraintViolation("Meal photo must be a JPEG image.");
   }
@@ -64,7 +58,6 @@ async function normalizeJpegBase64(
 
   const bytes = Buffer.from(encoded, "base64");
   if (
-    bytes.byteLength === 0 ||
     bytes.byteLength > MAX_MEAL_FOOD_JPEG_BYTES ||
     bytes.toString("base64") !== encoded
   ) {
@@ -82,7 +75,7 @@ async function normalizeJpegBase64(
     constraintViolation("Meal photo must be a JPEG image.");
   }
 
-  await inspectJpeg(bytes);
+  await inspectRenderableJpeg(bytes);
   return encoded;
 }
 
@@ -125,19 +118,13 @@ function validateMealFoodEstimate(
   return issues.length === 0 ? { ok: true } : { ok: false, issues };
 }
 
-function roundKcal(value: number): number {
-  const rounded = Math.round(value);
-  return Object.is(rounded, -0) ? 0 : rounded;
-}
-
-function roundMacro(value: number): number {
-  const rounded = Math.round(value * 10) / 10;
+function roundNutrient(value: number, scale: 1 | 10): number {
+  const rounded = Math.round(value * scale) / scale;
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
 interface EstimateMealFoodPorts {
   structuredRunPorts?: StructuredRunPorts;
-  inspectJpeg?: (bytes: Uint8Array) => Promise<void>;
 }
 
 /**
@@ -154,10 +141,7 @@ export async function estimateMealFood(
   ports?: EstimateMealFoodPorts,
 ): Promise<MealFoodEstimateOut> {
   const description = input.description?.trim() || undefined;
-  const jpegBase64 = await normalizeJpegBase64(
-    input.jpegBase64,
-    ports?.inspectJpeg ?? inspectRenderableJpeg,
-  );
+  const jpegBase64 = await normalizeJpegBase64(input.jpegBase64);
   if (!description && !jpegBase64) {
     constraintViolation("Provide a food description, a JPEG photo, or both.");
   }
@@ -192,10 +176,10 @@ export async function estimateMealFood(
 
   return mealFoodEstimateOut.parse({
     name: raw.name.trim(),
-    kcal: roundKcal(raw.kcal),
-    protein: roundMacro(raw.protein),
-    carbs: roundMacro(raw.carbs),
-    fat: roundMacro(raw.fat),
+    kcal: roundNutrient(raw.kcal, 1),
+    protein: roundNutrient(raw.protein, 10),
+    carbs: roundNutrient(raw.carbs, 10),
+    fat: roundNutrient(raw.fat, 10),
     assumptions: raw.assumptions.trim(),
   });
 }

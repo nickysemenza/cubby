@@ -57,7 +57,7 @@ export async function withIsolateActivity<T>(
   };
   active[kind]++;
   try {
-    return await withLogContext(fields, () => fn());
+    return await withLogContext(fields, fn);
   } finally {
     active[kind]--;
   }

@@ -196,7 +196,6 @@ export const decideLineWrite = (
     aggregate.productId === null &&
     !aggregate.sourceClaimed &&
     aggregate.amount !== null &&
-    linesTotal(extracted) !== null &&
     cents(aggregate.amount) === linesTotal(extracted)
   ) {
     return { kind: "review_aggregate", aggregate, lines: extracted };

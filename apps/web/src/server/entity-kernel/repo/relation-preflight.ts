@@ -163,7 +163,7 @@ export async function loadRelationProducts(
 }
 
 /**
- * Turn one bucket of blocked ids into an `ImpactItem`.
+ * Turn one bucket of ids into an `ImpactItem`.
  *
  * uuid-keyed, like every other planner in the codebase: `byTargetId` carries
  * the raw database id inside the server, and `toPublicImpact` is the only way
@@ -175,11 +175,12 @@ export function relationImpact(opts: {
   label: string;
   description: string;
   ids: readonly string[];
+  effect?: "block" | "preserve";
 }): ImpactItem | null {
   if (opts.ids.length === 0) return null;
   return {
     code: opts.code,
-    effect: "block",
+    effect: opts.effect ?? "block",
     label: opts.label,
     description: opts.description,
     total: opts.ids.length,
@@ -279,6 +280,7 @@ export function planRelationAttach<Id extends string>(
     changes: presentImpacts([
       relationImpact({
         code: "relation-already-attached",
+        effect: "preserve",
         label: "already attached",
         description:
           "Already a live edge — re-asserting it writes nothing (the `alreadySatisfied` bucket).",
@@ -326,6 +328,7 @@ export function planRelationDetach<Id extends string>(
     changes: presentImpacts([
       relationImpact({
         code: "relation-already-detached",
+        effect: "preserve",
         label: "nothing to remove",
         description:
           "No live edge for this pair — never linked, or already removed.",

@@ -12,6 +12,7 @@ import {
 } from "~/domains/observability/server/repo/activity-digest";
 import { readFinanceAnomalies } from "~/domains/observability/server/repo/finance-anomalies";
 import { readHouseholdPulse } from "~/domains/observability/server/repo/household-pulse";
+import { readRecovery } from "~/domains/observability/server/repo/purchases";
 import { readRecordTrace } from "~/domains/observability/server/repo/record-trace";
 import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -195,6 +196,12 @@ it("finds an overdue regular bill, a category spike and an unallocated purchase 
       daysOpen: 11,
     },
   ]);
+  const recovery = await readRecovery(ctx.db);
+  expect(
+    recovery
+      .filter((entry) => entry.kind === "unallocated_charge")
+      .reduce((total, entry) => total + entry.orderCount, 0),
+  ).toBe(2);
   expect(result.missingRecurringBills).toContainEqual({
     vendorShortcode: vendor.shortcode,
     vendorName: vendor.name,
@@ -253,12 +260,17 @@ it("traces one expense to its purchase and product without crossing to other pur
     account.shortcode,
   ]);
   const compact = await readRecordTrace(ctx.db, line.shortcode, party.id, true);
-  expect(compact.steps.every((step) => step.label === step.shortcode)).toBe(
-    true,
+  expect(compact.steps.map((step) => step.shortcode)).toEqual(
+    trace.steps.map((step) => step.shortcode),
+  );
+  expect(compact.steps.map((step) => step.label)).toEqual(
+    trace.steps.map((step) => step.shortcode),
   );
   const anonymous = await readRecordTrace(ctx.db, line.shortcode, null, true);
-  expect(anonymous.steps.map((step) => step.shortcode)).not.toContain(
-    account.shortcode,
+  expect(anonymous.steps.map((step) => step.shortcode)).toEqual(
+    trace.steps
+      .map((step) => step.shortcode)
+      .filter((code) => code !== account.shortcode),
   );
   await expect(
     readRecordTrace(ctx.db, account.shortcode, null),

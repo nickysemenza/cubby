@@ -231,19 +231,7 @@ const mapDbProductToPickerItem = (
 });
 
 export const dbProductToPickerItemAPI = (
-  productData: Pick<
-    typeof product.$inferSelect,
-    "id" | "shortcode" | "name" | "categoryId"
-  > & {
-    brandCode: import("@cubby/schemas/identifiers").VendorShortcode | null;
-    brandName: string | null;
-    category: RawProductCategorySummary | null;
-    coverImageUrl: RawProductPickerItem["coverImageUrl"];
-    price: RawProductPickerItem["price"];
-    quantityLedger: RawProductPickerItem["quantityLedger"];
-    onHand: RawProductPickerItem["onHand"];
-    displayFacts: RawProductPickerItem["displayFacts"];
-  },
+  productData: Parameters<typeof mapDbProductToPickerItem>[0],
 ): RawProductPickerItem => {
   const result = mapDbProductToPickerItem(productData);
 

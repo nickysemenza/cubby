@@ -50,7 +50,8 @@ function readingOrder({
       offset >= (positions[i - 1]?.offset ?? 0),
   );
   const placed = new Set<string>();
-  if (!isPlaced) return { flow: printed(0), labels, placed };
+  const referenceRanges: { start: number; end: number }[] = [];
+  if (!isPlaced) return { flow: printed(0), labels, placed, referenceRanges };
   const named = new Set<string>();
   // A photo and its name often share one link.
   const here = new Set<string>();
@@ -67,11 +68,17 @@ function readingOrder({
     const label = labels.get(ref)!;
     const isPrinted =
       text.startsWith(label, at) || (ref.startsWith("i") && named.has(label));
-    flow += label && !isPrinted ? `[${ref} ${plain(label)}] ` : `[${ref}] `;
+    const reference =
+      label && !isPrinted ? `[${ref} ${plain(label)}]` : `[${ref}]`;
+    referenceRanges.push({
+      start: flow.length,
+      end: flow.length + reference.length,
+    });
+    flow += reference + " ";
     named.add(label);
     placed.add(ref);
   }
-  return { flow: flow + printed(at), labels, placed };
+  return { flow: flow + printed(at), labels, placed, referenceRanges };
 }
 
 /** What Pi sees of a page Chrome read. Refs resolve against the saved page. */
@@ -81,7 +88,7 @@ export function summarizeObservationForModel(
   compact = false,
 ): JsonValue {
   const limit = PAGE_PREVIEW_BYTES * (compact ? 1 : BROWSER_READ_BATCH_SIZE);
-  const { flow, labels, placed } = readingOrder(obs);
+  const { flow, labels, placed, referenceRanges } = readingOrder(obs);
   const chars = Array.from(flow);
   const menus = obs.links.flatMap(({ ref }) =>
     placed.has(ref) ? [] : [`[${ref} ${plain(labels.get(ref)!)}]`],
@@ -103,6 +110,19 @@ export function summarizeObservationForModel(
     obs.kind === "order" && !obs.challenge.detected
       ? (obs.collapsedItems ?? [])
       : [];
+  const identifierEntries = Object.entries(obs.identifiers);
+  // Reserve room for rendered evidence even if the page supplies many labels.
+  const identifierLimit = limit / 4;
+  const identifiers =
+    bytes(obs.identifiers) <= identifierLimit
+      ? obs.identifiers
+      : fit(
+          identifierEntries.length,
+          (n) => Object.fromEntries(identifierEntries.slice(0, n)),
+          identifierLimit,
+        );
+  const omittedIdentifiers =
+    identifierEntries.length - Object.keys(identifiers).length;
   const base = {
     pageRef,
     url: obs.finalUrl,
@@ -113,9 +133,8 @@ export function summarizeObservationForModel(
     ...(!obs.truncated &&
       !obs.incomplete &&
       !obs.challenge.detected && { capturedImageCount: obs.images.length }),
-    ...(Object.keys(obs.identifiers).length && {
-      identifiers: obs.identifiers,
-    }),
+    ...(Object.keys(identifiers).length && { identifiers }),
+    ...(omittedIdentifiers > 0 && { omittedIdentifiers }),
   };
   const orders = obs.visibleOrders?.length && {
     visibleOrders: obs.visibleOrders.map(({ orderId, linkRef }) => ({
@@ -145,20 +164,36 @@ export function summarizeObservationForModel(
     { ...(images.length && { images }) },
     { ...orders },
   ];
-  const render = (dropped: number) => (n: number) => ({
-    ...base,
-    ...Object.assign({}, ...extras.slice(dropped)),
-    text: chars
-      .slice(0, n)
-      .join("")
-      .replace(n < chars.length ? /\s*\[[^\]\n]*$/u : /$^/u, ""),
-    ...(n < chars.length && { omittedTextChars: chars.length - n }),
-    ...(dropped > 4 &&
-      collapsedItems.length && {
-        omittedCollapsedItems: collapsedItems.length,
-      }),
-    truncated: obs.truncated || n < chars.length || dropped > 0,
-  });
+  const render = (dropped: number) => (n: number) => {
+    const prefix = chars.slice(0, n).join("");
+    const splitReference = referenceRanges.find(
+      ({ start, end }) => start < prefix.length && prefix.length < end,
+    );
+    const text = splitReference
+      ? prefix.slice(0, splitReference.start)
+      : prefix;
+    const omittedTextChars =
+      chars.length -
+      n +
+      (splitReference
+        ? Array.from(prefix.slice(splitReference.start)).length
+        : 0);
+    return {
+      ...base,
+      ...Object.assign({}, ...extras.slice(dropped)),
+      text,
+      ...(omittedTextChars > 0 && { omittedTextChars }),
+      ...(dropped > 4 &&
+        collapsedItems.length && {
+          omittedCollapsedItems: collapsedItems.length,
+        }),
+      truncated:
+        obs.truncated ||
+        omittedTextChars > 0 ||
+        omittedIdentifiers > 0 ||
+        dropped > 0,
+    };
+  };
   const enough = Math.min(chars.length, 1_200);
   const someItems = (n: number) => ({
     ...render(5)(enough),

@@ -20,7 +20,7 @@ import {
   nullableMinorToMoney,
 } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { groupBy, uniq, isEqual } from "es-toolkit";
 
 import { readExpenseAttributionParties } from "~/domains/expense/server/repo/expense-attribution";
@@ -124,34 +124,24 @@ async function transactionsForBooking(
   db: Database,
   inputs: readonly FinancialBookingInput[],
   projections: readonly (BookingProjection | undefined)[] = [],
-  /** Live rows by code, read in this snapshot as this function reads them. */
-  known?: ReadonlyMap<string, FinancialTransactionDollars>,
 ) {
-  const knownRows =
-    known && inputs.every((input) => known.has(input.transactionId))
-      ? inputs.map((input) => known.get(input.transactionId)!)
-      : null;
-  const ids = knownRows
-    ? knownRows.map((row) => row.id)
-    : await resolveAllOrThrow(
-        db,
-        "financialTransaction",
-        inputs.map((input) => input.transactionId),
-      );
+  const ids = await resolveAllOrThrow(
+    db,
+    "financialTransaction",
+    inputs.map((input) => input.transactionId),
+  );
   const stored = new Map(
-    knownRows
-      ? knownRows.map((row) => [row.id, row] as const)
-      : (
-          await getDb(db)
-            .select()
-            .from(financialTransaction)
-            .where(
-              and(
-                inArray(financialTransaction.id, ids),
-                notDeleted(financialTransaction),
-              ),
-            )
-        ).map((row) => [row.id, transactionDollars(row)] as const),
+    (
+      await getDb(db)
+        .select()
+        .from(financialTransaction)
+        .where(
+          and(
+            inArray(financialTransaction.id, ids),
+            notDeleted(financialTransaction),
+          ),
+        )
+    ).map((row) => [row.id, transactionDollars(row)] as const),
   );
   return inputs.map((input, index) => {
     const live = stored.get(ids[index]!);
@@ -196,8 +186,18 @@ async function bookingGraph(
   db: Database,
   purchaseId: typeof purchase.$inferSelect.id | null,
 ) {
+  return selectBookingGraph(
+    purchaseId ? await bookingGraphs(db, [purchaseId]) : new Map(),
+    purchaseId,
+  );
+}
+
+function selectBookingGraph(
+  graphs: Awaited<ReturnType<typeof bookingGraphs>>,
+  purchaseId: typeof purchase.$inferSelect.id | null,
+) {
   if (!purchaseId) return { target: null, lines: [], attributions: [] };
-  const graph = (await bookingGraphs(db, [purchaseId])).get(purchaseId);
+  const graph = graphs.get(purchaseId);
   if (!graph)
     return constraintViolation("The selected Purchase is no longer live.");
   return graph;
@@ -258,10 +258,10 @@ async function bookingGraphs(
         .orderBy(expenseAttribution.id)
         .then((rows) => rows.map(dollarJoinedExpense))
     : [];
-  const linesByPurchase = groupBy(lines, (line) => line.purchaseId ?? "");
+  const linesByPurchase = groupBy(lines, (line) => line.purchaseId!);
   const attributionsByPurchase = groupBy(
     attributions,
-    (entry) => entry.Expense.purchaseId ?? "",
+    (entry) => entry.Expense.purchaseId!,
   );
   return new Map(
     targets.map((target) => [
@@ -597,7 +597,6 @@ export function statementProvesLoanEscrow(
       providerAmountMinor: record.providerAmount,
       description: resolveRawDescription(record),
       merchant: record.merchant,
-      sourceCategory: record.sourceCategory,
       loan: statementLoanInput(
         {
           source: record.source,
@@ -734,39 +733,8 @@ export async function previewFinancialBookings(
   projections: readonly (BookingProjection | undefined)[] = [],
   loanEscrowIds: ReadonlySet<string> = new Set(),
 ) {
-  return (
-    await prepareBookingPreviews(
-      db,
-      raws,
-      projections,
-      undefined,
-      loanEscrowIds,
-    )
-  ).previews;
+  return prepareBookingPreviews(db, raws, projections, loanEscrowIds);
 }
-
-/** Previews with the transaction rows they read, for a commit in the same snapshot. */
-/**
- * Facts this transaction already read the way a booking preview reads them,
- * so the preview reuses them instead of reading again. A missing entry falls
- * back to the read.
- */
-type KnownBookingFacts = {
-  transactions: ReadonlyMap<string, FinancialTransactionDollars>;
-  vendorIds: ReadonlyMap<string, VendorId>;
-  /** Live categories by code and by id. */
-  categories: ReadonlyMap<string, typeof spendingCategory.$inferSelect>;
-  /** The accounts' live parties by code; a purchaser may be another party. */
-  parties: ReadonlyMap<string, typeof ledgerParty.$inferSelect>;
-  /** Accounts with their LedgerParty, by id. */
-  accounts: ReadonlyMap<
-    string,
-    Awaited<ReturnType<typeof loadBookingAccounts>>[number]
-  >;
-  purchaserProofs: Awaited<ReturnType<typeof loadAccountPurchaserProofs>>;
-  /** Every named transaction was created in this transaction. */
-  fresh: true;
-};
 
 const loadBookingAccounts = (db: Database, ids: readonly string[]) =>
   getRelationalDb(db).query.financialAccount.findMany({
@@ -781,38 +749,20 @@ const loadBookingAccounts = (db: Database, ids: readonly string[]) =>
     with: { ledgerParty: true },
   });
 
-/** Each code's known value, or null when any code must be read. */
-const knownCodes = <T>(
-  codes: readonly (string | null | undefined)[],
-  known: ReadonlyMap<string, T> | undefined,
-) =>
-  known && codes.every((code) => !code || known.has(code))
-    ? codes.map((code) => (code ? known.get(code)! : null))
-    : null;
-
-async function liveBookingCategories(
-  db: Database,
-  wanted: readonly string[],
-  known: KnownBookingFacts | undefined,
-) {
-  const knownCategories = knownCodes(wanted, known?.categories);
-  return new Map(
-    (knownCategories
-      ? knownCategories.flatMap((category) => (category ? [category] : []))
-      : wanted.length
-        ? await getDb(db)
-            .select()
-            .from(spendingCategory)
-            .where(
-              and(
-                // SAFETY: wanted ids come from resolved or stored category references.
-                inArray(spendingCategory.id, wanted as never[]),
-                notDeleted(spendingCategory),
-              ),
-            )
-        : []
-    ).map((category) => [category.id, category]),
-  );
+async function liveBookingCategories(db: Database, wanted: readonly string[]) {
+  const rows = wanted.length
+    ? await getDb(db)
+        .select()
+        .from(spendingCategory)
+        .where(
+          and(
+            // SAFETY: wanted ids come from resolved or stored category references.
+            inArray(spendingCategory.id, wanted as never[]),
+            notDeleted(spendingCategory),
+          ),
+        )
+    : [];
+  return new Map(rows.map((category) => [category.id, category]));
 }
 
 /** The orders without a total this charge may pay instead of a new Purchase. A
@@ -848,26 +798,16 @@ async function openOrdersBeside(
 async function bookingPurchasers(
   db: Database,
   codes: readonly (string | null | undefined)[],
-  known: KnownBookingFacts | undefined,
 ) {
-  const knownParties = knownCodes(codes, known?.parties);
-  const purchaserIds =
-    knownParties?.map((party) => party?.id ?? null) ??
-    (await resolveOptional(db, "ledgerParty", codes));
+  const purchaserIds = await resolveOptional(db, "ledgerParty", codes);
   const wanted = uniq(purchaserIds.filter((id) => id !== null));
-  const purchasers = new Map(
-    (knownParties
-      ? knownParties.flatMap((party) => (party ? [party] : []))
-      : wanted.length
-        ? await getDb(db)
-            .select()
-            .from(ledgerParty)
-            .where(
-              and(inArray(ledgerParty.id, wanted), notDeleted(ledgerParty)),
-            )
-        : []
-    ).map((member) => [member.id, member]),
-  );
+  const members = wanted.length
+    ? await getDb(db)
+        .select()
+        .from(ledgerParty)
+        .where(and(inArray(ledgerParty.id, wanted), notDeleted(ledgerParty)))
+    : [];
+  const purchasers = new Map(members.map((member) => [member.id, member]));
   return { purchaserIds, purchasers };
 }
 
@@ -875,15 +815,13 @@ async function bookingPurchasers(
 async function bookingAccountProofs(
   db: Database,
   rows: readonly FinancialTransactionDollars[],
-  known: KnownBookingFacts | undefined,
 ) {
   const accountIds = uniq(rows.map((row) => row.accountId));
-  const knownAccounts = knownCodes(accountIds, known?.accounts);
   const accounts = new Map(
-    (
-      knownAccounts?.flatMap((account) => (account ? [account] : [])) ??
-      (await loadBookingAccounts(db, accountIds))
-    ).map((account) => [account.id, account]),
+    (await loadBookingAccounts(db, accountIds)).map((account) => [
+      account.id,
+      account,
+    ]),
   );
   const dated = rows.map((row) => ({
     account: accounts.get(row.accountId),
@@ -894,31 +832,25 @@ async function bookingAccountProofs(
       ? [{ accountId: account.id, date }]
       : [],
   );
-  const proofs =
-    known &&
-    needed.every(({ accountId, date }) =>
-      known.purchaserProofs.has(accountPurchaserKey(accountId, date)),
-    )
-      ? known.purchaserProofs
-      : await loadAccountPurchaserProofs(db, needed);
-  return { dated, proofs };
+  const proofs = await loadAccountPurchaserProofs(db, needed);
+  return dated.map(({ account, date }) => ({
+    account,
+    purchaserProof:
+      account && !financialAccountPurchaser(account, undefined)
+        ? proofs.get(accountPurchaserKey(account.id, date))
+        : undefined,
+  }));
 }
 
 async function prepareBookingPreviews(
   db: Database,
   raws: readonly FinancialBookingInput[],
   projections: readonly (BookingProjection | undefined)[] = [],
-  known?: KnownBookingFacts,
   loanEscrowIds: ReadonlySet<string> = new Set(),
 ) {
-  if (!raws.length) return { previews: [], rows: [] };
+  if (!raws.length) return [];
   const inputs = raws.map((raw) => financialBookingInput.parse(raw));
-  const rows = await transactionsForBooking(
-    db,
-    inputs,
-    projections,
-    known?.transactions,
-  );
+  const rows = await transactionsForBooking(db, inputs, projections);
   const names = rows.map((row, index) => {
     const fallback = row.merchant || row.rawDescription || "Reviewed spending";
     return inputs[index]!.economicRole === "reimbursement"
@@ -939,23 +871,14 @@ async function prepareBookingPreviews(
     db,
     purchaseIds.filter((id) => id !== null),
   );
-  const graphs = purchaseIds.map((purchaseId) => {
-    if (!purchaseId) return { target: null, lines: [], attributions: [] };
-    const graph = loadedGraphs.get(purchaseId);
-    if (!graph)
-      return constraintViolation("The selected Purchase is no longer live.");
-    return graph;
-  });
-  const overrideIds =
-    knownCodes(
-      inputs.map((input) => input.spendingCategoryId),
-      known?.categories,
-    )?.map((category) => category?.id ?? null) ??
-    (await resolveOptional(
-      db,
-      "spendingCategory",
-      inputs.map((input) => input.spendingCategoryId),
-    ));
+  const graphs = purchaseIds.map((purchaseId) =>
+    selectBookingGraph(loadedGraphs, purchaseId),
+  );
+  const overrideIds = await resolveOptional(
+    db,
+    "spendingCategory",
+    inputs.map((input) => input.spendingCategoryId),
+  );
   const categoryIds = inputs.map(
     (_, index) =>
       overrideIds[index] ??
@@ -965,7 +888,6 @@ async function prepareBookingPreviews(
   const liveCategories = await liveBookingCategories(
     db,
     uniq(categoryIds.filter((id) => id !== null)),
-    known,
   );
   const categories = inputs.map((input, index) => {
     const categoryId = categoryIds[index];
@@ -976,20 +898,14 @@ async function prepareBookingPreviews(
     // Retired inherited defaults leave display unclassified; only explicit intent refuses.
     return category ?? null;
   });
-  const vendorIds =
-    knownCodes(
-      inputs.map((input) => input.vendorId),
-      known?.vendorIds,
-    ) ??
-    (await resolveOptional(
-      db,
-      "vendor",
-      inputs.map((input) => input.vendorId),
-    ));
+  const vendorIds = await resolveOptional(
+    db,
+    "vendor",
+    inputs.map((input) => input.vendorId),
+  );
   const { purchaserIds, purchasers } = await bookingPurchasers(
     db,
     inputs.map((input) => input.purchaserId),
-    known,
   );
   for (const purchaserId of purchaserIds)
     if (purchaserId && purchasers.get(purchaserId)?.kind !== "member")
@@ -997,21 +913,20 @@ async function prepareBookingPreviews(
         "A purchaser override must name a live member LedgerParty.",
       );
   const storedAllocations = groupBy(
-    (known?.fresh
-      ? []
-      : await getDb(db)
-          .select()
-          .from(financialTransactionAllocation)
-          .where(
-            and(
-              inArray(
-                financialTransactionAllocation.transactionId,
-                uniq(rows.map((row) => row.id)),
-              ),
-              notDeleted(financialTransactionAllocation),
+    (
+      await getDb(db)
+        .select()
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            inArray(
+              financialTransactionAllocation.transactionId,
+              uniq(rows.map((row) => row.id)),
             ),
-          )
-          .orderBy(asc(financialTransactionAllocation.purchaseId))
+            notDeleted(financialTransactionAllocation),
+          ),
+        )
+        .orderBy(asc(financialTransactionAllocation.purchaseId))
     ).map(allocationDollars),
     (allocation) => allocation.transactionId,
   );
@@ -1100,12 +1015,8 @@ async function prepareBookingPreviews(
           }))
         : [],
     );
-  const { dated, proofs } = await bookingAccountProofs(db, rows, known);
-  const purchaserProofs = dated.map(({ account, date }) =>
-    account && !financialAccountPurchaser(account, undefined)
-      ? proofs.get(accountPurchaserKey(account.id, date))
-      : undefined,
-  );
+  const dated = await bookingAccountProofs(db, rows);
+  const purchaserProofs = dated.map(({ purchaserProof }) => purchaserProof);
   const escrowIds = await withProvenLoanEscrow(
     db,
     inputs,
@@ -1158,16 +1069,15 @@ async function prepareBookingPreviews(
     const effectiveCategory = effectiveCategories.get(index);
     const { account } = dated[index]!;
     const purchaserProof = purchaserProofs[index];
+    const categoryCode = category
+      ? parseShortcodeFor("spendingCategory", category.shortcode)
+      : null;
     const decision = {
       // Reparse after inference so optional keys have the same order on commit replay.
       ...financialBookingInput.parse(input),
       categoryOverride: input.spendingCategoryId,
-      spendingCategoryId: category
-        ? parseShortcodeFor("spendingCategory", category.shortcode)
-        : null,
-      candidateCategoryId: category
-        ? parseShortcodeFor("spendingCategory", category.shortcode)
-        : null,
+      spendingCategoryId: categoryCode,
+      candidateCategoryId: categoryCode,
       existingCategories: existingCategories[index]!,
       action: capacity.action,
       ...(effectiveCategory ? { effectiveCategory } : {}),
@@ -1202,7 +1112,7 @@ async function prepareBookingPreviews(
       }),
     );
   }
-  return { previews, rows };
+  return previews;
 }
 
 /**
@@ -1251,22 +1161,14 @@ export async function loadFinancialBookingLineage(
   db: Database,
   transactionCode: FinancialBookingInput["transactionId"],
 ) {
-  return (await loadFinancialBookingLineages(db, [transactionCode])).get(
-    transactionCode,
-  )!;
-}
-
-/** Each transaction's booked Expense lineage, read in three statements. */
-async function loadFinancialBookingLineages(
-  db: Database,
-  transactionCodes: readonly FinancialBookingInput["transactionId"][],
-) {
-  const codes = uniq(transactionCodes);
   const lines = await getDb(db)
     .select()
     .from(expense)
     .where(
-      and(inArray(expense.bookingTransactionCode, codes), notDeleted(expense)),
+      and(
+        eq(expense.bookingTransactionCode, transactionCode),
+        notDeleted(expense),
+      ),
     )
     .orderBy(expense.id)
     .then((rows) => rows.map(dollarExpense));
@@ -1276,7 +1178,7 @@ async function loadFinancialBookingLineages(
     .innerJoin(expense, eq(expense.id, expenseAttribution.expenseId))
     .where(
       and(
-        inArray(expense.bookingTransactionCode, codes),
+        eq(expense.bookingTransactionCode, transactionCode),
         notDeleted(expense),
         notDeleted(expenseAttribution),
       ),
@@ -1289,40 +1191,45 @@ async function loadFinancialBookingLineages(
     .innerJoin(expense, eq(expense.id, ledgerSourceClaim.expenseId))
     .where(
       and(
-        inArray(expense.bookingTransactionCode, codes),
+        eq(expense.bookingTransactionCode, transactionCode),
         notDeleted(expense),
         notDeleted(ledgerSourceClaim),
       ),
     )
     .orderBy(ledgerSourceClaim.id)
     .then((rows) => rows.map(dollarJoinedExpense));
-  return new Map(
-    codes.map((code) => [
-      code,
-      {
-        lines: lines.filter((line) => line.bookingTransactionCode === code),
-        attributions: attributions.filter(
-          (row) => row.Expense.bookingTransactionCode === code,
+  return {
+    lines,
+    attributions,
+    sourceClaims: sourceClaims.map((row) => ({
+      ...row,
+      // Preserve predecessor fingerprint key order and dollar values; storage bigint never enters JSON.
+      LedgerSourceClaim: Object.fromEntries(
+        Object.entries(row.LedgerSourceClaim).map(([key, value]) =>
+          key === "targetAmountMinor"
+            ? [
+                "targetAmountAtClaim",
+                minorToMoney(row.LedgerSourceClaim.targetAmountMinor),
+              ]
+            : [key, value],
         ),
-        sourceClaims: sourceClaims
-          .filter((row) => row.Expense.bookingTransactionCode === code)
-          .map((row) => ({
-            ...row,
-            // Preserve predecessor fingerprint key order and dollar values; storage bigint never enters JSON.
-            LedgerSourceClaim: Object.fromEntries(
-              Object.entries(row.LedgerSourceClaim).map(([key, value]) =>
-                key === "targetAmountMinor"
-                  ? [
-                      "targetAmountAtClaim",
-                      minorToMoney(row.LedgerSourceClaim.targetAmountMinor),
-                    ]
-                  : [key, value],
-              ),
-            ),
-          })),
-      },
-    ]),
+      ),
+    })),
+  };
+}
+
+export async function refreshBookingExpenseFingerprint(
+  db: Database,
+  transactionId: typeof financialTransaction.$inferSelect.id,
+  transactionCode: FinancialBookingInput["transactionId"],
+) {
+  const bookingExpenseFingerprint = digestValue(
+    await loadFinancialBookingLineage(db, transactionCode),
   );
+  await getDb(db)
+    .update(financialTransaction)
+    .set({ bookingExpenseFingerprint })
+    .where(eq(financialTransaction.id, transactionId));
 }
 
 /** A reviewed booking records choices; the event owner applies the money plan. */
@@ -1340,22 +1247,8 @@ async function replayBooking(
     return constraintViolation(
       "This transaction already has a different reviewed booking. Review its existing Expenses.",
     );
-  const account = await getRelationalDb(db).query.financialAccount.findFirst({
-    where: {
-      RAW: (account, { eq }) =>
-        relationalSql(account, eq(account.id, row.accountId)),
-    },
-    with: { ledgerParty: true },
-  });
-  const date = row.transactionDate ?? row.postedDate;
-  const purchaserProof =
-    account && !financialAccountPurchaser(account, undefined)
-      ? (
-          await loadAccountPurchaserProofs(db, [
-            { accountId: account.id, date },
-          ])
-        ).get(accountPurchaserKey(account.id, date))
-      : undefined;
+  const [context] = await bookingAccountProofs(db, [row]);
+  const { account, purchaserProof } = context!;
   // Unknown remains unknown across access/owner changes; compare its proof too.
   if (review.purchaserSnapshot !== digestValue({ account, purchaserProof }))
     return constraintViolation(
@@ -1415,6 +1308,30 @@ async function replayBooking(
     replayed: true,
   };
 }
+/** Current booking review values in input order, shared by preview and commit replay. */
+export async function readHeldBookingReviews(
+  db: Database,
+  ids: readonly string[],
+) {
+  if (ids.length === 0) return [];
+  const subjects = ids.map((id) => `purchaseEvent:${id}`);
+  const query = getDb(db)
+    .select({ subject: decision.subject, value: decision.value })
+    .from(decision)
+    .where(
+      and(
+        inArray(decision.subject, subjects),
+        eq(decision.field, "bookingReview"),
+      ),
+    )
+    .orderBy(desc(decision.at));
+  const rows = await (ids.length === 1 ? query.limit(1) : query);
+  const held = new Map<string, unknown>();
+  for (const row of rows)
+    if (!held.has(row.subject)) held.set(row.subject, row.value);
+  return subjects.map((subject) => held.get(subject));
+}
+
 export async function commitFinancialBooking(
   db: Database,
   review: FinancialBookingPreview,
@@ -1430,18 +1347,8 @@ export async function commitFinancialBooking(
       "financialTransaction",
       review.transactionId,
     );
-    const [held] = await getDb(database)
-      .select()
-      .from(decision)
-      .where(
-        and(
-          eq(decision.subject, `purchaseEvent:${id}`),
-          eq(decision.field, "bookingReview"),
-        ),
-      )
-      .orderBy(sql`${decision.at} DESC`)
-      .limit(1);
-    if (isEqual(held?.value, review)) {
+    const [held] = await readHeldBookingReviews(database, [id]);
+    if (isEqual(held, review)) {
       const [row] = await transactionsForBooking(database, [review]);
       const result = await replayBooking(database, review, row!);
       if (!result)

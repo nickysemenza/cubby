@@ -13,15 +13,6 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { ImpactLedger } from "./impact-ledger";
 
-const STATUS_INPUT = {};
-const statusQueryOptions = () => ({
-  ...workQueue.status.queryOptions(STATUS_INPUT),
-  refetchInterval: false as const,
-});
-const diagnosticsQueryOptions = () => workQueue.diagnostics.queryOptions({});
-
-const useDiagnostics = () => useSuspenseQuery(diagnosticsQueryOptions());
-
 function ago(at: string, now: number) {
   const relative = formatRelative(at, now);
   return relative === "now" ? "just now" : relative;
@@ -31,10 +22,8 @@ function ago(at: string, now: number) {
  * Always-on verdict line distinguishing stuck work, degraded sources, quiet
  * hours, catching-up lag, healthy recent work, and truly idle/no-observations.
  */
-function healthSentence(status: WorkStatus, now: number) {
+function healthSentence(status: WorkStatus, now: number, partial: boolean) {
   const stuck = status.stuckCount;
-  const partial =
-    !status.sources.runsAvailable || !status.sources.providersAvailable;
   const quietNote = status.quietHoursActive
     ? status.quietHoursUntil
       ? ` Quiet hours active until ${formatInstant(status.quietHoursUntil, "clock")} PT.`
@@ -79,7 +68,10 @@ export function HealthLine({ now }: { now: number }) {
 }
 
 function HealthSentence({ now }: { now: number }) {
-  const read = useSuspenseQuery(statusQueryOptions());
+  const read = useSuspenseQuery({
+    ...workQueue.status.queryOptions({}),
+    refetchInterval: false,
+  });
   const { data } = read;
   const partial =
     !data.sources.runsAvailable || !data.sources.providersAvailable;
@@ -94,7 +86,7 @@ function HealthSentence({ now }: { now: number }) {
         {read.isError
           ? `Observed ${formatInstant(data.readAt, "timestampExact")}. `
           : ""}
-        {healthSentence(data, now)}
+        {healthSentence(data, now, partial)}
       </p>
       {read.isError ? (
         <QueryError query={read} title="background status refresh" />
@@ -113,16 +105,14 @@ function HealthSentence({ now }: { now: number }) {
   /* oxlint-enable jsx-a11y/prefer-tag-over-role */
 }
 
-function WorkDiagnostics({
-  now,
-  focus,
-  onFocusChange,
-}: {
+interface StuckWorkProps {
   now?: number;
   focus?: string;
   onFocusChange?: (next: string | null) => void;
-}) {
-  const diagnostics = useDiagnostics();
+}
+
+function WorkDiagnostics({ now, focus, onFocusChange }: StuckWorkProps) {
+  const diagnostics = useSuspenseQuery(workQueue.diagnostics.queryOptions({}));
   return (
     <ImpactLedger
       data={diagnostics.data}
@@ -138,15 +128,7 @@ function WorkDiagnostics({
 }
 
 /** Impact-sorted stuck work & projection backlog ledger, with a placeholder while diagnostics read. */
-export function StuckWork({
-  now,
-  focus,
-  onFocusChange,
-}: {
-  now?: number;
-  focus?: string;
-  onFocusChange?: (next: string | null) => void;
-}) {
+export function StuckWork({ now, focus, onFocusChange }: StuckWorkProps) {
   return (
     <QuerySection
       title="impact ledger"

@@ -2,7 +2,6 @@ import { optionalAmountFromColumns } from "@cubby/schemas/codec";
 import type { DiaryRecentPreparation } from "@cubby/schemas/diary";
 import {
   type LedgerPartyId,
-  type MealShortcode,
   parseShortcodeFor,
   type RecipeId,
   type RecipeShortcode,
@@ -55,7 +54,6 @@ interface DiaryRecipeFacts {
 export interface DiaryRecipeRow extends ServingObservation {
   recipeRowId: RecipeId;
   recipe: DiaryRecipeFacts;
-  mealId: MealShortcode;
 }
 
 function recipeFacts(row: {
@@ -142,7 +140,6 @@ export async function readPersonRecipeRows(
   const rows = await getDb(db)
     .select({
       portion: mealRecipePortion,
-      mealShortcode: meal.shortcode,
       date: meal.date,
       mealType: meal.mealType,
       recipe: {
@@ -194,7 +191,6 @@ export async function readPersonRecipeRows(
     return {
       recipeRowId: row.recipe.id,
       recipe: shared,
-      mealId: parseShortcodeFor("meal", row.mealShortcode),
       date: row.date,
       mealType: row.mealType,
       amount: optionalAmountFromColumns(row.portion),

@@ -11,6 +11,9 @@ describe("decisionCatalogRows", () => {
 
     const lineKind = rows.find((row) => row.key === "expense.lineKind");
     expect(lineKind).toBeDefined();
+    expect(lineKind?.options).toEqual(
+      expect.arrayContaining([expect.objectContaining({ value: "principal" })]),
+    );
     const lineKindGlyphs = lineKind?.options.map((option) => option.glyph);
     expect(lineKindGlyphs?.every(Boolean)).toBe(true);
     expect(new Set(lineKindGlyphs).size).toBe(lineKind?.options.length);
@@ -52,8 +55,10 @@ describe("decisionCatalogRows", () => {
   });
 
   it("keeps automatic edit thresholds out of review and picker prompts", () => {
-    for (const row of fieldDecisionRows()) {
-      if (row.apply === "auto") continue;
+    const rows = fieldDecisionRows().filter(({ apply }) => apply !== "auto");
+    expect(rows.map((row) => row.apply)).toContain("review");
+    expect(rows.map((row) => row.apply)).toContain("offer");
+    for (const row of rows) {
       expect(row.rules).not.toMatch(/filled automatically/i);
       expect(JSON.stringify(row.prompt.input)).not.toMatch(
         /filled automatically/i,
@@ -62,7 +67,10 @@ describe("decisionCatalogRows", () => {
   });
 
   it("keeps fieldDecisionRows free of UI icon fields so policy fingerprints stay stable", () => {
-    for (const row of fieldDecisionRows()) {
+    const rows = fieldDecisionRows();
+    expect(rows.some((row) => row.basis.length > 0)).toBe(true);
+    expect(rows.some((row) => row.options.length > 0)).toBe(true);
+    for (const row of rows) {
       for (const item of row.basis) {
         expect("icon" in item).toBe(false);
       }

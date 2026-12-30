@@ -47,24 +47,15 @@ type Correction = Extract<
 type Stock = typeof inventoryEntry.$inferSelect;
 type Product = typeof product.$inferSelect;
 
-const productPatch = z
-  .object({
-    name: z.string(),
-    garmentType,
-    colorFamily: productColorFamily,
-    secondaryColorFamily: productColorFamily,
-    size: z.string(),
-    brandId: vendorShortcode,
-  })
-  .partial()
-  .extend({
-    garmentType: garmentType.nullish(),
-    colorFamily: productColorFamily.nullish(),
-    secondaryColorFamily: productColorFamily.nullish(),
-    colorSwatchHex: z.string().nullish(),
-    size: z.string().nullish(),
-    brandId: vendorShortcode.nullish(),
-  });
+const productPatch = z.object({
+  name: z.string().optional(),
+  garmentType: garmentType.nullish(),
+  colorFamily: productColorFamily.nullish(),
+  secondaryColorFamily: productColorFamily.nullish(),
+  colorSwatchHex: z.string().nullish(),
+  size: z.string().nullish(),
+  brandId: vendorShortcode.nullish(),
+});
 
 const assignment = z.object({
   field: z.string(),

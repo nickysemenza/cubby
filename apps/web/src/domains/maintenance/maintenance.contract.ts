@@ -142,7 +142,7 @@ export const maintenanceContract = defineContract(
     }),
     repairReferentialLiveness: mutation({
       description:
-        "Retire live child rows left behind on already soft-deleted parents by running removeDeclaredChildren for every referential-liveness violation whose declared delete policy is soft-delete or hard-delete and whose owning entity has no custom delete hooks (for example live ExpenseAttribution rows on soft-deleted Expenses). Violations on block, detach, preserve, or custom-hook edges are counted as manualRequired and left untouched. dryRun (default true) only counts; rerun while remainingRepairable > 0.",
+        "Retire live child rows left behind on already soft-deleted parents by running removeDeclaredChildren for eligible referential-liveness violations whose declared delete policy is soft-delete or hard-delete, excluding self-edges, entities with custom delete hooks, side-effect-bearing EntityAttachment or shortcode-entity cascades, and parents that still have any live non-cascade blocker (for example live ExpenseAttribution rows on soft-deleted Expenses). Ineligible violations (block, detach, preserve, custom-hook, self-edge, side-effect cascade, or mixed-parent) are counted as manualRequired and left untouched. dryRun (default true) only counts; rerun while remainingRepairable > 0.",
       input: repairReferentialLivenessInputSchema,
       output: repairReferentialLivenessOutSchema,
       invalidates: ["maintenance", "problems"],

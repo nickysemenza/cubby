@@ -356,7 +356,8 @@ export async function writePlacements(
   await wakeColorNames(
     tx,
     next.flatMap(({ row, entry: { facts } }) =>
-      facts.color?.from === "name" &&
+      facts.color &&
+      facts.color.from !== "color" &&
       facts.color.value !== row.entry?.facts.color?.value
         ? [row.id]
         : [],
@@ -484,10 +485,7 @@ export async function productsAwaitingPlacement(
         (p."categoryId" IS NOT NULL
           AND EXISTS (SELECT 1 FROM "CatalogTable" ct WHERE ct."categoryId" = p."categoryId")
           AND (entry."productId" IS NULL
-            OR entry."cellsHash" <> ${inputsHashSql}
-            OR (entry."tableId" IS NOT NULL
-              AND NOT EXISTS (SELECT 1 FROM "CatalogTable" ct
-                WHERE ct.id = entry."tableId" AND ct."categoryId" = p."categoryId"))))
+            OR entry."cellsHash" <> ${inputsHashSql}))
         OR ${splitFromGroupSql}
         OR (entry."tableId" IS NOT NULL
           AND (p."categoryId" IS NULL
@@ -676,7 +674,7 @@ export function withSharedMeasures(
     );
     return group.map((member, index) => ({
       ...member,
-      facts: facts[index] ?? member.facts,
+      facts: facts[index]!,
     }));
   });
   const byId = new Map(shared.map((member) => [member.row.id, member]));
@@ -688,9 +686,17 @@ export function withSharedMeasures(
   ];
 }
 
-const stillStates = (row: GroupInput, facts: ProductGroupFacts) =>
-  canonicalJson({ ...restated(row, facts), ...facts }) ===
-  canonicalJson(restated(row, facts));
+const stillStates = (row: GroupInput, facts: ProductGroupFacts) => {
+  const verified = restated(row, facts);
+  return Object.entries(facts).every(([key, fact]) => {
+    const current = verified[key as keyof ProductGroupFacts];
+    return (
+      current !== undefined &&
+      current.value === fact.value &&
+      current.from === fact.from
+    );
+  });
+};
 
 const auditRow = z.object({
   productId,

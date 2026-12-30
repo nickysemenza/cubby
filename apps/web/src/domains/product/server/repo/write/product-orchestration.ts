@@ -705,7 +705,6 @@ export interface UpcImageBackfillSummary {
   readonly imported: number;
   readonly failed: number;
   readonly skipped: number;
-  readonly details: readonly UpcImageBackfillResult[];
 }
 
 /**
@@ -775,6 +774,5 @@ export const summarizeUpcImageBackfill = (
     imported,
     failed,
     skipped,
-    details: [...results],
   };
 };

@@ -45,9 +45,6 @@ export function ErrorDisplay({
   const { code, reason, message } = getAppErrorDetails(error);
 
   const headline = title ? `Couldn't load ${title}.` : message;
-  // Once `title` claims the headline, the raw message becomes the reason
-  // line; without a title the message already is the headline, so only the
-  // operation code/reason (if any) rides along.
   const reasonText = title ? message : undefined;
   const opId = reason || code;
 

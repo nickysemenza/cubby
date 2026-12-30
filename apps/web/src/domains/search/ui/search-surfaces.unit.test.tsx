@@ -95,11 +95,37 @@ it("filters inspected results in inventory and toggles search timings", async ()
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  const shellShortcut = (event: KeyboardEvent) => {
+    if (event.key === "/" || event.key === "ArrowUp") event.preventDefault();
+  };
+  document.addEventListener("keydown", shellShortcut);
   try {
     expect(await screen.findByText("Showing 2 of 101+ matches")).toBeVisible();
     // A capped kind may have more; a complete one shows its exact count.
     expect(screen.getByText("100+")).toBeVisible();
     expect(screen.getByText("1", { selector: "span" })).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Inspect Sample soup" }),
+    );
+    const searchInput = screen.getByRole("searchbox", { name: "Search Cubby" });
+    fireEvent.keyDown(document.body, { key: "/" });
+    expect(searchInput).not.toHaveFocus();
+
+    for (const shortcut of [
+      { key: "k", metaKey: true },
+      { key: "ArrowDown", altKey: true },
+      { key: "ArrowUp" },
+      { key: "ArrowDown", shiftKey: true },
+    ]) {
+      fireEvent.keyDown(document.body, shortcut);
+      expect(
+        screen.getByRole("complementary", { name: "Sample soup preview" }),
+      ).toBeVisible();
+    }
+    fireEvent.keyDown(document.body, { key: "ArrowDown" });
+    expect(
+      screen.getByRole("complementary", { name: "Sample wrench preview" }),
+    ).toBeVisible();
     fireEvent.click(
       screen.getByRole("button", { name: "Inspect Sample soup" }),
     );
@@ -113,6 +139,7 @@ it("filters inspected results in inventory and toggles search timings", async ()
     fireEvent.click(screen.getByRole("button", { name: "Timings" }));
     expect(screen.getByLabelText("Search timings")).toBeVisible();
   } finally {
+    document.removeEventListener("keydown", shellShortcut);
     ui.unmount();
     scroll.mockRestore();
     client.clear();

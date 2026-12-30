@@ -204,7 +204,6 @@ function resolveDelivery(
     string,
     { iso: string; ms: number; day: string }
   >();
-  const coarseDays = new Set<string>();
   let hasLegacy = false;
 
   for (const event of confirmed) {
@@ -214,8 +213,6 @@ function resolveDelivery(
     const exact = observationExactInstant(event.time);
     if (exact) {
       exactByIso.set(exact.iso, exact);
-    } else if (day !== null) {
-      coarseDays.add(day);
     }
   }
 
@@ -281,20 +278,6 @@ function resolveDelivery(
   }
 
   const exact = exactInstants[0]!;
-  // Check coarse siblings agree on the household calendar day (already guaranteed by sortedDays.length === 1,
-  // but checked explicitly for defensive clarity).
-  const incompatibleCoarse = [...coarseDays].some((day) => day !== exact.day);
-  if (incompatibleCoarse) {
-    return {
-      hasAnyNonEstimate: true,
-      cohortDay: confirmedDay,
-      confirmedDay,
-      confirmedLegacyTimeBasis: hasLegacy,
-      dayExclusion: null,
-      exactInstant: null,
-      exactExclusion: "conflicting_delivery_times",
-    };
-  }
 
   return {
     hasAnyNonEstimate: true,

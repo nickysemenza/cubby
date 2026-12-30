@@ -1,5 +1,4 @@
 import { Panel, useViewportStore } from "@xyflow/react";
-import { cn } from "cn";
 
 import { formatCount } from "~/lib/number-format";
 import { GraphDockButton } from "~/ui/data-ink/graph-flow-primitives";
@@ -79,9 +78,6 @@ export interface GraphCanvasDockProps {
   onToggleSiblings?: () => void;
   onCollapseAll?: () => void;
   onExportSvg?: () => void;
-  /** Optional override when zoom is tracked externally; defaults to live React Flow transform. */
-  zoomPercent?: number;
-  className?: string;
 }
 
 const LAYOUT_OPTIONS: ReadonlyArray<{
@@ -130,22 +126,19 @@ function LensIcon({ mode }: { mode: GraphLensMode }) {
 }
 
 function ZoomPresetMenu({
-  zoomPercent,
   onZoomTo,
   onFitAll,
   onFitFocus,
   onCenterSelection,
 }: {
-  zoomPercent?: number;
   onZoomTo: (zoom: number) => void;
   onFitAll: () => void;
   onFitFocus: () => void;
   onCenterSelection: () => void;
 }) {
-  const storeZoom = useViewportStore((state) =>
+  const displayZoom = useViewportStore((state) =>
     Math.round(state.transform[2] * 100),
   );
-  const displayZoom = zoomPercent ?? storeZoom;
 
   return (
     <DropdownMenu>
@@ -466,11 +459,9 @@ export function GraphCanvasDock({
   onToggleSiblings,
   onCollapseAll,
   onExportSvg,
-  zoomPercent,
-  className,
 }: GraphCanvasDockProps) {
   return (
-    <Panel position="bottom-left" className={cn("m-3!", className)}>
+    <Panel position="bottom-left" className="m-3!">
       <div
         role="toolbar"
         aria-label="Canvas controls"
@@ -524,7 +515,6 @@ export function GraphCanvasDock({
             <ZoomOutIcon aria-hidden />
           </GraphDockButton>
           <ZoomPresetMenu
-            zoomPercent={zoomPercent}
             onZoomTo={onZoomTo}
             onFitAll={onFitAll}
             onFitFocus={onFitFocus}

@@ -20,6 +20,7 @@ it("preserves unrelated share IDs and folds the actual loser shares once", async
   const loser = await insertFieldsFixture(ctx.db, "ledgerParty", {
     name: "Synthetic loser",
     kind: "guest",
+    notes: "Synthetic note from the merged party",
   });
   const expense = (name: string) =>
     insertFieldsFixture(ctx.db, "expense", {
@@ -66,6 +67,7 @@ it("preserves unrelated share IDs and folds the actual loser shares once", async
     ctx.actor,
   );
   expect(result.mergeSummary.attributionEdgesRepointed).toBe(1);
+  expect(result.mergeSummary.carriedFields).toEqual(["notes"]);
 
   const shares = (expenseId: typeof shared.id) =>
     getDb(ctx.db)

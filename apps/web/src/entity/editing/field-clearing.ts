@@ -15,9 +15,10 @@ export function fieldClearing(
   cost?: unknown,
 ) {
   const expenseDate = entity === "expense" && key === "date";
-  const parsedCost = expenseCostSchema.safeParse(cost).data;
   const clearable =
-    nullable && (!expenseDate || canClearExpenseDate(parsedCost));
+    nullable &&
+    (!expenseDate ||
+      canClearExpenseDate(expenseCostSchema.safeParse(cost).data));
   return {
     clearable,
     clearLabel: expenseDate ? "Date unknown" : "Clear",
@@ -36,6 +37,9 @@ export function recordFieldClearing(
   nullable: boolean,
   record: unknown,
 ) {
-  const cost = expenseCostProjection.safeParse(record).data?.cost;
+  const cost =
+    nullable && entity === "expense" && key === "date"
+      ? expenseCostProjection.safeParse(record).data?.cost
+      : undefined;
   return fieldClearing(entity, key, nullable, cost);
 }

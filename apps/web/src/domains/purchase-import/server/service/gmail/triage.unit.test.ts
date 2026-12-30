@@ -25,6 +25,7 @@ import {
   uncertainMailEvidence,
 } from "./uncertain-mail";
 import { decideUncertainMail } from "./uncertain-mail-decision";
+import { uncertainMailReplayCases } from "./uncertain-mail-replay.fixtures";
 
 const part = (body: string, mimeType = "text/plain"): GmailMessagePart => ({
   mimeType,
@@ -647,4 +648,64 @@ it("flags a dropped MIME alternative and bounds attachment labels", () => {
       normalizeMessage("synthetic-mailbox", withoutAttachment),
     ),
   ).toMatchObject({ unavailableEvidence: true });
+});
+
+it("has readable prompt evidence for each isolated replay fixture", () => {
+  expect(uncertainMailReplayCases.length).toBeGreaterThan(0);
+  for (const { raw } of uncertainMailReplayCases) {
+    const evidence = uncertainMailEvidence(
+      raw,
+      normalizeMessage("synthetic-mailbox", raw),
+    );
+    expect({ id: raw.id, readable: Boolean(evidence?.text.trim()) }).toEqual({
+      id: raw.id,
+      readable: true,
+    });
+  }
+});
+
+it("refuses a negative brokerage rule when another MIME body was dropped", async () => {
+  const raw: GmailMessage = {
+    id: "synthetic-brokerage-omission",
+    payload: {
+      mimeType: "multipart/mixed",
+      headers: [
+        { name: "Subject", value: "Your trade confirmations are ready" },
+      ],
+      parts: [
+        part(
+          "Sign in to view the securities transactions in your brokerage account.",
+        ),
+        part("Order confirmed. Receipt for a paid lamp."),
+      ],
+    },
+  };
+  const classify = vi.fn(async () => ({
+    disposition: "classified" as const,
+    relevance: "unrelated" as const,
+    kind: "other" as const,
+    evidence: [],
+  }));
+  const route = (source: GmailMessage) =>
+    classifyIsolatedGmail(
+      source,
+      normalizeMessage("synthetic-mailbox", source),
+      { messageId: source.id, checksum: "a".repeat(64) },
+      classify,
+    );
+  const singleBody = {
+    ...raw,
+    payload: { ...raw.payload, parts: raw.payload?.parts?.slice(0, 1) },
+  };
+  expect(await route(singleBody)).toMatchObject({
+    classification: "unrelated",
+    stage: "rule",
+  });
+  expect(classify).not.toHaveBeenCalled();
+  expect(await route(raw)).toMatchObject({ classification: "uncertain" });
+  expect(classify).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      evidence: expect.objectContaining({ unavailableEvidence: true }),
+    }),
+  );
 });

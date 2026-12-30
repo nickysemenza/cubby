@@ -12,7 +12,6 @@ import {
   type YieldAmount,
 } from "@cubby/schemas/recipe-shared";
 import type { ReadonlyDeep } from "type-fest";
-import { z } from "zod";
 
 import { normalizeRecipeName } from "~/lib/recipe-normalization";
 import { recipeYieldServingBounds } from "~/lib/recipe-servings";
@@ -35,10 +34,9 @@ type NormalizedImportRecipe = {
   sections: NormalizedImportSection[];
 };
 
-type NormalizedImportYield = Pick<
-  NormalizedImportRecipe,
-  "yield" | "servings"
-> & { servingsFromYield: NormalizedImportRecipe["servings"] };
+type NormalizedImportYield = Pick<NormalizedImportRecipe, "yield"> & {
+  servingsFromYield: NormalizedImportRecipe["servings"];
+};
 
 const importRecipeUrl = (url: string | undefined): string | null =>
   /^https?:\/\//i.test(url ?? "") ? (url ?? null) : null;
@@ -161,28 +159,16 @@ export const normalizeImportTimes = (
 
 export const normalizeImportYield = (
   recipeYield: ImportRecipe["meta"]["recipe_yield"] | null,
-): Omit<NormalizedImportYield, "servings"> => {
-  const stringYield = z.string().safeParse(recipeYield);
-  if (stringYield.success) {
-    const parsed = wasm.parse_yield(stringYield.data);
-    const structured = wRecipeYieldToRecipeYield(parsed.recipe_yield);
-    return {
-      yield: structured,
-      servingsFromYield: exactServingsFromYield(structured),
-    };
-  }
-
-  if (recipeYield == null) {
-    return {
-      yield: null,
-      servingsFromYield: null,
-    };
-  }
-
-  const parsedYield = recipeYieldSchema.parse(recipeYield);
+): NormalizedImportYield => {
+  const structured =
+    typeof recipeYield === "string"
+      ? wRecipeYieldToRecipeYield(wasm.parse_yield(recipeYield).recipe_yield)
+      : recipeYield == null
+        ? null
+        : recipeYieldSchema.parse(recipeYield);
   return {
-    yield: parsedYield,
-    servingsFromYield: exactServingsFromYield(parsedYield),
+    yield: structured,
+    servingsFromYield: exactServingsFromYield(structured),
   };
 };
 

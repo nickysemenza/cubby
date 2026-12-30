@@ -1,4 +1,4 @@
-import { type ReactNode, useId, useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 import {
   Controller,
   type FieldValues,
@@ -48,8 +48,6 @@ export function OptionSelectField<TFieldValues extends FieldValues>({
   suggestion?: ReactNode;
   mode?: "search" | "choose";
 }) {
-  const controlId = useId();
-  const descriptionId = `${controlId}-description`;
   const items = useMemo(
     () =>
       nullable ? [{ value: NONE, label: noneLabel }, ...options] : options,
@@ -61,39 +59,42 @@ export function OptionSelectField<TFieldValues extends FieldValues>({
       name={name}
       render={({ field, fieldState }) => (
         <FormFieldGroup
-          htmlFor={controlId}
           label={label}
           hideLabel={hideLabel}
           description={description}
-          descriptionId={descriptionId}
           invalid={fieldState.invalid}
           error={fieldState.error}
         >
-          <Picker
-            mode={
-              mode ?? (items.length > CHOOSE_MODE_MAX ? "search" : "choose")
-            }
-            inputId={controlId}
-            inputRef={field.ref}
-            options={items}
-            isLoading={isLoading}
-            value={field.value ?? (nullable ? NONE : null)}
-            onOpenChange={(open) => {
-              if (!open) field.onBlur();
-            }}
-            onValueChange={(value) => {
-              field.onBlur();
-              field.onChange(value === NONE ? null : value);
-            }}
-            placeholder={
-              placeholder ??
-              (label ? `Choose ${label.toLowerCase()}…` : undefined)
-            }
-            label={label}
-            aria-describedby={description ? descriptionId : undefined}
-            disabled={disabled}
-          />
-          {suggestion}
+          {({ controlId, describedBy, invalid }) => (
+            <>
+              <Picker
+                mode={
+                  mode ?? (items.length > CHOOSE_MODE_MAX ? "search" : "choose")
+                }
+                inputId={controlId}
+                inputRef={field.ref}
+                options={items}
+                isLoading={isLoading}
+                value={field.value ?? (nullable ? NONE : null)}
+                onOpenChange={(open) => {
+                  if (!open) field.onBlur();
+                }}
+                onValueChange={(value) => {
+                  field.onBlur();
+                  field.onChange(value === NONE ? null : value);
+                }}
+                placeholder={
+                  placeholder ??
+                  (label ? `Choose ${label.toLowerCase()}…` : undefined)
+                }
+                label={label}
+                aria-describedby={describedBy}
+                aria-invalid={invalid}
+                disabled={disabled}
+              />
+              {suggestion}
+            </>
+          )}
         </FormFieldGroup>
       )}
     />

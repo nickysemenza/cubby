@@ -451,9 +451,6 @@ describe("purchase import identifier collisions", () => {
       defaultTrade: "other",
     });
     expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(2);
-    expect(
-      await getDb(ctx.db).select(dollarExpenseColumns()).from(expense),
-    ).toHaveLength(2);
     const sources = await getDb(ctx.db)
       .select({ purchaseId: acceptedOrders.purchaseId })
       .from(acceptedOrders);

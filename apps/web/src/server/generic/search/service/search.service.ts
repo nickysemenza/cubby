@@ -170,7 +170,7 @@ const loadSearchFacts = async (
   return new Map(results.flatMap((result) => [...result]));
 };
 
-const hydrateHits = async (
+export const hydrateHits = async (
   db: Database,
   candidates: InternalSearchCandidate[],
 ): Promise<InternalSearchHit[]> => {

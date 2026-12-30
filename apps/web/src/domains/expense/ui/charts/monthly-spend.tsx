@@ -6,7 +6,6 @@ import { monthLabel } from "~/domains/project/ui/project-formatting";
 import {
   crossesZero,
   escapeTooltipHtml,
-  formatCurrencyAxisTick,
   orchardBaseOption,
   patternedItemStyle,
   useChartTokens,
@@ -15,7 +14,7 @@ import {
   categoryAxis,
   valueAxis,
 } from "~/lib/chart-theme";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
 import { ChartCard, ChartInlineLegend } from "~/ui/data-ink/chart-card";
 import { PeriodChart } from "~/ui/data-ink/period-chart";
 import { Visualization } from "~/ui/data-ink/visualization";
@@ -112,7 +111,7 @@ export function MonthlySpend({
             index % stride === 0 || index === data.length - 1,
         },
       ),
-      yAxis: valueAxis(tokens, formatCurrencyAxisTick, { splitNumber: 5 }),
+      yAxis: valueAxis(tokens, formatCompactCurrency, { splitNumber: 5 }),
       series: [
         ...(crossesZero(data.flatMap((d) => [d.settled, d.committed]))
           ? [

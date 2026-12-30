@@ -110,10 +110,12 @@ export async function importToastReceipt(
   // The page reader first; the model when it reads nothing, or reads a
   // receipt that does not add up. Only a receipt conserving to the cent books.
   let parserStage: ToastReceiptOutcome["parserStage"] = "receipt_fetch";
-  let receipt = parseToastReceiptMarkdown(page.markdown);
-  let conserved = receipt ? verifyCentConservation(receipt) : null;
+  const parsed = parseToastReceiptMarkdown(page.markdown);
+  let reading = parsed
+    ? { receipt: parsed, conserved: verifyCentConservation(parsed) }
+    : null;
   let modelError: string | null = null;
-  if (!conserved?.ok) {
+  if (!reading?.conserved.ok) {
     parserStage = "llm";
     try {
       const read = await extractToastReceiptWithLlm(
@@ -122,15 +124,13 @@ export async function importToastReceipt(
         page.markdown,
         deps.extractors,
       );
-      if (read) {
-        conserved = verifyCentConservation(read);
-        receipt = read;
-      }
+      if (read)
+        reading = { receipt: read, conserved: verifyCentConservation(read) };
     } catch (error) {
       modelError = `Model reading failed: ${getErrorMessage(error)}`;
     }
   }
-  if (!receipt || !conserved)
+  if (!reading)
     return {
       status: "failed",
       parserStage,
@@ -140,6 +140,7 @@ export async function importToastReceipt(
       ),
       summary: "Toast receipt could not be read.",
     };
+  const { receipt, conserved } = reading;
   if (!conserved.ok)
     return {
       status: "failed",
@@ -384,7 +385,8 @@ async function resolveToastVendor(
       }),
     };
   } catch (error) {
-    if (!(error instanceof AppError)) throw error;
+    if (!(error instanceof AppError) || error.reason !== "CONSTRAINT_VIOLATION")
+      throw error;
     const [[resolved], compact] = await Promise.all([
       resolveVendorNames(db, [restaurantName]),
       findVendorCompactCollisions(db, { names: [restaurantName] }),
@@ -395,6 +397,7 @@ async function resolveToastVendor(
         ...compact.map((row) => row.shortcode),
       ]),
     ];
+    if (candidates.length === 0) throw error;
     return {
       kind: "ambiguous",
       candidates,

@@ -104,10 +104,8 @@ export async function getRecipeUsagesForIngredient(
   db: Database,
   ingredientId: IngredientId,
 ) {
-  return {
-    recipeUsages:
-      (await loadIngredientRecipeUsages(db, [ingredientId])).get(
-        ingredientId,
-      ) ?? [],
-  };
+  return (
+    (await loadIngredientRecipeUsages(db, [ingredientId])).get(ingredientId) ??
+    []
+  );
 }

@@ -304,19 +304,15 @@ async function checkCover(
   const { page, commandId } = await readRunPage(tx, scope, request.pageRef);
   if (!page.images.some((image) => image.stagedMediaKey === request.coverKey))
     refuse("source_unusable", "That page did not show this photo.");
+  const itsNames = its.map(({ name }) => name);
   await proveListing(tx, scope, request, page.finalUrl, item.id, {
-    its: its.map(({ name }) => name),
+    its: itsNames,
     others: lines
       .filter(({ productId }) => productId !== item.id)
       .map(({ name }) => name),
   });
   // Also a saved listing can be another size's.
-  const other = differ([
-    item.name,
-    item.size ?? "",
-    page.title,
-    ...its.map(({ name }) => name),
-  ]);
+  const other = differ([item.name, item.size ?? "", page.title, ...itsNames]);
   if (other)
     refuse(
       "wrong_target",

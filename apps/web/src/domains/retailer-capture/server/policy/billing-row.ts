@@ -66,18 +66,26 @@ function chargeTables(page: BrowserCommandObservation) {
   return { tables, isDay, isAmount, isOf };
 }
 
+/** Prepared per-page charge matcher so callers do not rescan tables per charge. */
+export function chargeMatcher(page: BrowserCommandObservation) {
+  const { tables, isOf } = chargeTables(page);
+  const tail = tables.findLast((rows) => rows.length)?.at(-1);
+  return {
+    hasRowOf: (charge: Charge) =>
+      tables.some((rows) => rows.some((row) => isOf(row, charge))),
+    endsWith: (charge: Charge) => !!tail && isOf(tail, charge),
+  };
+}
+
 /** Whether this charge's row ends the history, where the next page could go on
  * with another of the same day and amount. */
 export function endsWith(page: BrowserCommandObservation, charge: Charge) {
-  const { tables, isOf } = chargeTables(page);
-  const row = tables.findLast((rows) => rows.length)?.at(-1);
-  return !!row && isOf(row, charge);
+  return chargeMatcher(page).endsWith(charge);
 }
 
 /** Whether a row of the page has this charge's date and amount. */
 export function hasRowOf(page: BrowserCommandObservation, charge: Charge) {
-  const { tables, isOf } = chargeTables(page);
-  return tables.some((rows) => rows.some((row) => isOf(row, charge)));
+  return chargeMatcher(page).hasRowOf(charge);
 }
 
 /** What the second reader gets of a row. It is told no column and no name. */

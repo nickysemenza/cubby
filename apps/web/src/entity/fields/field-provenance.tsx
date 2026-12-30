@@ -98,6 +98,10 @@ export interface FieldProvenanceProps extends Omit<
   compact?: boolean;
 }
 
+function sourceKey(source: ProvenanceSource) {
+  return JSON.stringify([source.entity, source.label, source.relation]);
+}
+
 /** A quiet, non-interactive source line for dense field surfaces. */
 export function FieldProvenance({
   provenance,
@@ -108,8 +112,8 @@ export function FieldProvenance({
   if (!provenance) return null;
 
   const phrase = formatFieldProvenance(provenance);
-  const iconEntities = provenance.sources.flatMap((source) =>
-    source.entity ? [source.entity] : [],
+  const iconSources = provenance.sources.flatMap((source) =>
+    source.entity ? [{ key: sourceKey(source), entity: source.entity }] : [],
   );
   if (compact) {
     return (
@@ -127,14 +131,12 @@ export function FieldProvenance({
           .filter(Boolean)
           .join(" ")}
       >
-        {iconEntities.length === 0 ? (
-          // A labelled source ("Image storage") has no entity mark; a generic
-          // source glyph keeps its phrase discoverable.
+        {iconSources.length === 0 ? (
           <LinkIcon aria-hidden="true" className="size-3" />
         ) : (
-          iconEntities.map((entity) => (
+          iconSources.map(({ key, entity }) => (
             <EntityIcon
-              key={entity}
+              key={key}
               entity={entity}
               aria-hidden="true"
               className="size-3"
@@ -162,9 +164,7 @@ export function FieldProvenance({
         .join(" ")}
     >
       {provenance.sources.map((source, index) => (
-        <span
-          key={`${source.entity ?? ""}:${source.label ?? ""}:${source.relation ?? ""}`}
-        >
+        <span key={sourceKey(source)}>
           {source.entity ? (
             <EntityIcon
               entity={source.entity}

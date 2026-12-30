@@ -95,7 +95,7 @@ function indexSources(db: Database, member: CaptureMember) {
 }
 
 /** Raise when the same rows would make different keys or hashes. */
-const KNOWN_INDEX_RULES = 3;
+const KNOWN_INDEX_RULES = 4;
 
 /**
  * Names the index's present content without reading its rows out of Postgres:

@@ -48,7 +48,6 @@ function harness(headers?: Headers) {
   let refuseBeforeRun: Error | null = null;
   const context: AttachFileBatchContext = {
     principal,
-    itemPrincipal: () => principal,
     resultDetail: "full",
     headers,
     runOperation: async <T>(

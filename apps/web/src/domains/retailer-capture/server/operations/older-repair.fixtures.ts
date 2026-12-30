@@ -2,7 +2,6 @@ import {
   browserRepairApplySummary,
   browserRepairProposalPayload,
   type BrowserRepairAction,
-  type BrowserRepairProposalStatus,
   type BrowserRepairUndoRecord,
 } from "@cubby/schemas/browser-repair";
 
@@ -33,7 +32,6 @@ export async function storeOlderRepair(
     "purchaseId" | "productId" | "vendorAccountId"
   >,
   changes: OlderChange[],
-  status: BrowserRepairProposalStatus = "applied",
 ) {
   const id = crypto.randomUUID();
   const named = changes.map(({ undo, ...action }, index) => ({
@@ -55,7 +53,7 @@ export async function storeOlderRepair(
       userId: owned.actorUserId,
       generation: owned.dispatchEventId ?? "older",
       piTaskId: "older",
-      status,
+      status: "applied",
       proposal: browserRepairProposalPayload.parse({
         summary: "Older repair",
         findings: [],

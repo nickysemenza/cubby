@@ -25,6 +25,13 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { email, ledgerParty, purchase } from "~/server/db/schema";
 
+export type DeliveredMailCursor = {
+  emailId: EmailId;
+  purchaseId: PurchaseId;
+};
+
+const DELIVERED_MAIL_PAGE_SIZE = 50;
+
 export type PendingDeliveredOrderMail = Awaited<
   ReturnType<typeof pendingDeliveredOrderMail>
 >[number];
@@ -37,7 +44,11 @@ export type PendingDeliveredOrderMail = Awaited<
  * and `ShipmentObservation` are probed only for delivered events rather than
  * every linked order/shipping Email of the Purchase.
  */
-const pendingDeliveredPairsSql = (purchases: SQL, emailId: EmailId | null) =>
+const pendingDeliveredPairsSql = (
+  purchases: SQL,
+  emailId: EmailId | null,
+  after: DeliveredMailCursor | null,
+) =>
   sql`WITH delivered_links AS MATERIALIZED (
         SELECT DISTINCT link."emailId", link."purchaseId", event."orderMailId"
         FROM ${emailLinkDecisionsForPurchasesSql(purchases)} link
@@ -56,7 +67,12 @@ const pendingDeliveredPairsSql = (purchases: SQL, emailId: EmailId | null) =>
         JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
         WHERE s."purchaseId" = p.id
           AND o."sourceEventKey" = e.shortcode || ${":delivered"}
-      )`;
+      )
+      ${
+        after
+          ? sql`AND (e.id, p.id) > (${after.emailId}::uuid, ${after.purchaseId}::uuid)`
+          : sql``
+      }`;
 
 /**
  * Live Emails linked to these live Purchases by an active link on a current
@@ -68,22 +84,40 @@ export async function pendingDeliveredOrderMail(
   db: Database,
   input: { purchaseIds: readonly PurchaseId[]; emailId?: EmailId },
 ) {
+  return (await pendingDeliveredOrderMailPage(db, input)).items;
+}
+
+export async function pendingDeliveredOrderMailPage(
+  db: Database,
+  input: {
+    purchaseIds: readonly PurchaseId[];
+    emailId?: EmailId;
+    after?: DeliveredMailCursor;
+  },
+) {
   const purchaseIds = [...new Set(input.purchaseIds)];
-  if (!purchaseIds.length) return [];
-  const pairs = z
+  if (!purchaseIds.length) return { items: [], next: null };
+  const available = z
     .array(z.object({ emailId: z.string(), purchaseId: z.string() }))
     .parse([
       ...(await getDb(db).execute(
         sql`${pendingDeliveredPairsSql(
           sql`SELECT unnest(${uuidArrayParam(purchaseIds)}) AS id`,
           input.emailId ?? null,
+          input.after ?? null,
         )}
           ORDER BY 1, 2
-          LIMIT 50`,
+          LIMIT ${DELIVERED_MAIL_PAGE_SIZE + 1}`,
         "objects",
       )),
     ]);
-  if (!pairs.length) return [];
+  const pairs = available.slice(0, DELIVERED_MAIL_PAGE_SIZE).map((pair) => ({
+    emailId: parseEntityId("email", pair.emailId),
+    purchaseId: parseEntityId("purchase", pair.purchaseId),
+  }));
+  const last = pairs.at(-1);
+  if (!last) return { items: [], next: null };
+  const next = available.length > DELIVERED_MAIL_PAGE_SIZE ? last : null;
   const emails = new Map(
     (
       await getDb(db)
@@ -110,7 +144,7 @@ export async function pendingDeliveredOrderMail(
         .where(
           inArray(
             email.id,
-            pairs.map((pair) => parseEntityId("email", pair.emailId)),
+            pairs.map((pair) => pair.emailId),
           ),
         )
     ).map((row) => [row.id, row]),
@@ -127,14 +161,14 @@ export async function pendingDeliveredOrderMail(
         .where(
           inArray(
             purchase.id,
-            pairs.map((pair) => parseEntityId("purchase", pair.purchaseId)),
+            pairs.map((pair) => pair.purchaseId),
           ),
         )
     ).map((row) => [row.id, row]),
   );
-  return pairs.flatMap((pair) => {
-    const message = emails.get(parseEntityId("email", pair.emailId));
-    const order = purchases.get(parseEntityId("purchase", pair.purchaseId));
+  const items = pairs.flatMap((pair) => {
+    const message = emails.get(pair.emailId);
+    const order = purchases.get(pair.purchaseId);
     return message?.orderMailId && order
       ? [
           {
@@ -144,6 +178,7 @@ export async function pendingDeliveredOrderMail(
         ]
       : [];
   });
+  return { items, next };
 }
 
 /**
@@ -178,7 +213,12 @@ export type DeliveredOrderMailResolution = {
 };
 
 /**
- * Resolves a pending `delivered` Email's Shipment evidence and returns the
+ * Resolves a pending `delivered` Email's Shipment evidence on the one open
+ * Shipment its order reaches (`resolveOrderShipmentTargets`), else null:
+ * several open boxes, or one box while the order still has unshipped items,
+ * leave the choice to review rather than guessing. A deferred convergence
+ * (`deferred`) also abstains from a sole open box once a sibling box has a
+ * stated delivery, since the Email may describe that one. Returns the
  * hydrated mail alongside it so callers can preflight outside `cubby:money`
  * and revalidate under lock without repeating R2 fetches when `rawChecksum`
  * and content identity are unchanged.
@@ -269,29 +309,4 @@ export async function resolveDeliveredOrderMailEvidence(
       ],
     },
   };
-}
-
-/**
- * The Shipment evidence that records a pending `delivered` Email on the one
- * open Shipment its order reaches (`resolveOrderShipmentTargets`), else null:
- * several open boxes, or one box while the order still has unshipped items,
- * leave the choice to review rather than guessing. A deferred convergence
- * (`deferred`) also abstains from a sole open box once a sibling box has a
- * stated delivery, since the Email may describe that one.
- */
-export async function deliveredOrderMailEvidence(
-  db: Database,
-  pending: PendingDeliveredOrderMail,
-  options: {
-    deferred: boolean;
-    preloadedMail?: RetainedMail;
-    lock?: "share" | "update";
-  },
-): Promise<RecordShipmentEvidenceInput | null> {
-  const resolved = await resolveDeliveredOrderMailEvidence(
-    db,
-    pending,
-    options,
-  );
-  return resolved?.evidence ?? null;
 }

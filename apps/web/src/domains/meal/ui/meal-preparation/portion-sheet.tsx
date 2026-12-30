@@ -41,7 +41,12 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { FoodAmountEditor, formatFoodAmount } from "../food-amount-editor";
+import {
+  FoodAmountEditor,
+  formatFoodAmount,
+  preparationFoodAmountSource,
+} from "../food-amount-editor";
+import { amountRange } from "../meal-measurement";
 import {
   MealNutritionEstimates,
   ServingYieldWarnings,
@@ -154,7 +159,7 @@ function toContainerDrafts(
 function buildYieldDetailsFromDrafts(
   drafts: readonly ContainerDraft[],
   approxVolumeMl: string,
-): { value: MealRecipeYieldDetails | null; valid: boolean } {
+): MealRecipeYieldDetails | null {
   const containers: MealRecipeYieldContainer[] = [];
   for (const draft of drafts) {
     const gross = Number(draft.grossGrams);
@@ -167,7 +172,7 @@ function buildYieldDetailsFromDrafts(
       tare < 0 ||
       gross <= tare
     ) {
-      return { value: null, valid: false };
+      return null;
     }
     containers.push({
       ...(draft.productIds.length > 0 ? { productIds: draft.productIds } : {}),
@@ -176,17 +181,14 @@ function buildYieldDetailsFromDrafts(
       tareGrams: tare,
     });
   }
-  if (containers.length === 0) return { value: null, valid: false };
+  if (containers.length === 0) return null;
   const volNum = Number(approxVolumeMl);
   if (approxVolumeMl !== "" && (!Number.isFinite(volNum) || volNum <= 0)) {
-    return { value: null, valid: false };
+    return null;
   }
   return {
-    valid: true,
-    value: {
-      containers,
-      ...(approxVolumeMl !== "" ? { approximateVolumeMl: volNum } : {}),
-    },
+    containers,
+    ...(approxVolumeMl !== "" ? { approximateVolumeMl: volNum } : {}),
   };
 }
 
@@ -372,21 +374,21 @@ export function PortionSheet({
     );
   }, [firstEater, firstTarget]);
 
-  const containerYieldResult = useMemo(
+  const containerYieldDetails = useMemo(
     () =>
       useContainers
         ? buildYieldDetailsFromDrafts(containers, approxVolumeMl)
         : null,
     [approxVolumeMl, containers, useContainers],
   );
-  const containerNetTotal = containerYieldResult?.value
-    ? totalNetGramsForYieldDetails(containerYieldResult.value)
+  const containerNetTotal = containerYieldDetails
+    ? totalNetGramsForYieldDetails(containerYieldDetails)
     : null;
   const yieldNumber = useContainers
     ? (containerNetTotal ?? Number.NaN)
     : Number(actualYield);
   const yieldIsValid = useContainers
-    ? Boolean(containerYieldResult?.valid && containerNetTotal != null)
+    ? containerNetTotal != null
     : actualYield === "" || (yieldNumber > 0 && Number.isInteger(yieldNumber));
   const expectedNumber = Number(expectedYield);
   const expectedIsValid =
@@ -458,7 +460,7 @@ export function PortionSheet({
       containers,
       approxVolumeMl,
       containerNetTotal,
-      containerYieldDetails: containerYieldResult?.value ?? null,
+      containerYieldDetails,
       sharedNumber,
       closed,
     },
@@ -1095,7 +1097,10 @@ function YieldFields({
           Recipe declares{" "}
           {[
             source.recipeServings
-              ? countLabel(source.recipeServings, "serving")
+              ? source.recipeServingsUpper != null &&
+                source.recipeServingsUpper !== source.recipeServings
+                ? `${amountRange(source.recipeServings, source.recipeServingsUpper, 2).text} servings`
+                : countLabel(source.recipeServings, "serving")
               : null,
             source.recipeYield ? formatFoodAmount(source.recipeYield) : null,
           ]
@@ -1379,15 +1384,10 @@ function PortionDraftRow({
           suggestedUnits={suggestedUnits}
           estimate={
             row.amount
-              ? calculateFoodAmount(row.amount, {
-                  kind: "recipe",
-                  batch: source.totals,
-                  yieldBasis: source.yieldBasis,
-                  recipeYield: source.recipeYield,
-                  servings: source.recipeServings,
-                  servingsUpper: source.recipeServingsUpper,
-                  scale: source.scale,
-                })
+              ? calculateFoodAmount(
+                  row.amount,
+                  preparationFoodAmountSource(source),
+                )
               : null
           }
         />

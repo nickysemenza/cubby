@@ -28,5 +28,5 @@ export function useReparseUsage() {
       .catch(() => undefined);
   };
 
-  return { reparse, isPending: reparseLine.isPending };
+  return { reparse };
 }

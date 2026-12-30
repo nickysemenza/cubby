@@ -225,37 +225,38 @@ class QuantityCollector {
 function consume(
   text: string,
   pattern: RegExp,
-  onMatch: (match: RegExpMatchArray) => void,
+  onMatch: (...captures: (string | undefined)[]) => void,
 ): string {
-  for (const match of text.matchAll(pattern)) onMatch(match);
-  return text.replace(pattern, " ");
+  return text.replace(pattern, (...args) => {
+    onMatch(...(args.slice(0, -2) as (string | undefined)[]));
+    return " ";
+  });
 }
 
 function consumeNetQuantities(
   raw: string,
   collector?: QuantityCollector,
 ): string {
-  let text = consume(raw, MULTIPACK_RE, (match) => {
-    collector?.add("count:pack", parseQuantityAmount(match[1] ?? ""));
-    collector?.addContinuous(match[2] ?? "", match[3] ?? "");
+  let text = consume(raw, MULTIPACK_RE, (_all, count, amount, unit) => {
+    collector?.add("count:pack", parseQuantityAmount(count ?? ""));
+    collector?.addContinuous(amount ?? "", unit ?? "");
   });
-  text = consume(text, TRAILING_MULTIPACK_RE, (match) => {
-    collector?.addContinuous(match[1] ?? "", match[2] ?? "");
-    collector?.add("count:pack", parseQuantityAmount(match[3] ?? ""));
+  text = consume(text, TRAILING_MULTIPACK_RE, (_all, amount, unit, count) => {
+    collector?.addContinuous(amount ?? "", unit ?? "");
+    collector?.add("count:pack", parseQuantityAmount(count ?? ""));
   });
-  text = consume(text, PACK_OF_RE, (match) => {
-    collector?.add("count:pack", parseQuantityAmount(match[1] ?? ""));
+  text = consume(text, PACK_OF_RE, (_all, count) => {
+    collector?.add("count:pack", parseQuantityAmount(count ?? ""));
   });
-  text = consume(text, CONTINUOUS_RE, (match) => {
-    collector?.addContinuous(match[1] ?? "", match[2] ?? "");
+  text = consume(text, CONTINUOUS_RE, (_all, amount, unit) => {
+    collector?.addContinuous(amount ?? "", unit ?? "");
   });
-  text = consume(text, PACK_COUNT_RE, (match) => {
-    collector?.add("count:pack", parseQuantityAmount(match[1] ?? ""));
+  text = consume(text, PACK_COUNT_RE, (_all, count) => {
+    collector?.add("count:pack", parseQuantityAmount(count ?? ""));
   });
-  return consume(text, CONTAINER_COUNT_RE, (match) => {
-    const noun = CONTAINER_COUNT_NOUNS[match[2]?.toLowerCase() ?? ""];
-    if (noun)
-      collector?.add(`count:${noun}`, parseQuantityAmount(match[1] ?? ""));
+  return consume(text, CONTAINER_COUNT_RE, (_all, count, rawNoun) => {
+    const noun = CONTAINER_COUNT_NOUNS[rawNoun?.toLowerCase() ?? ""];
+    if (noun) collector?.add(`count:${noun}`, parseQuantityAmount(count ?? ""));
   });
 }
 

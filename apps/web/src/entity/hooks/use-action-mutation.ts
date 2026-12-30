@@ -7,14 +7,12 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 
-import type {
-  EntityActionData,
-  EntityActionVariables,
-  EntityMutationPort,
-} from "~/entity/editing/types";
+import type { EntityMutationPort } from "~/entity/editing/types";
 import { useEntityActionCommands } from "~/entity/editing/use-entity-commands";
 import type {
+  EntityMutationData,
   EntityMutationOptionsFactory,
+  EntityMutationVariables,
   StandardAction,
   StandardEntity,
 } from "~/entity/entity-contracts";
@@ -36,12 +34,6 @@ type ActionError<TError extends Error> = string | ((error: TError) => string);
 function isActionSuccessFactory<TData>(
   value: ActionSuccess<TData>,
 ): value is (data: TData) => ReactNode {
-  return typeof value === "function";
-}
-
-function isActionErrorFactory<TError extends Error>(
-  value: ActionError<TError>,
-): value is (error: TError) => string {
   return typeof value === "function";
 }
 
@@ -88,7 +80,7 @@ function showError<TError extends Error>(
     error,
     actionError === undefined
       ? getErrorMessage(error)
-      : isActionErrorFactory(actionError)
+      : typeof actionError === "function"
         ? actionError(error)
         : `${actionError}: ${getErrorMessage(error)}`,
   );
@@ -166,8 +158,8 @@ export function useDeferredActionMutation<
 
 type EntityActionExecutors<E extends StandardEntity> = {
   [A in StandardAction]: MutationFunction<
-    EntityActionData<E, A>,
-    EntityActionVariables<E, A>
+    EntityMutationData<E, A>,
+    EntityMutationVariables<E, A>
   >;
 };
 
@@ -192,7 +184,7 @@ export function useEntityActionMutation<
   intent = "capture",
   mutationPort,
   ...presentation
-}: ActionPresentation<EntityActionData<E, A>, Error> & {
+}: ActionPresentation<EntityMutationData<E, A>, Error> & {
   mutationFn: EntityMutationOptionsFactory<E, A>;
   entity: E;
   operation: A;
@@ -203,22 +195,22 @@ export function useEntityActionMutation<
   const queryClient = useQueryClient();
   const commands = useEntityActionCommands(entity, { mutationPort });
   const executors = {
-    create: async (data) => await commands.createAction(data, intent),
+    create: (data) => commands.createAction(data, intent),
     update: async (variables) => {
       const result = await commands.updateAction(variables, intent);
       await settleReceiptProjection(queryClient, mutationReceipt(result));
       return result;
     },
-    delete: async (variables) => await commands.deleteAction(variables),
-    bulkUpdate: async (variables) => await commands.bulkUpdateAction(variables),
+    delete: (variables) => commands.deleteAction(variables),
+    bulkUpdate: (variables) => commands.bulkUpdateAction(variables),
   } satisfies EntityActionExecutors<E>;
   const execute = executorFor(executors, operation);
   const actionOptions = mutationFn();
 
   return useMutation<
-    EntityActionData<E, A>,
+    EntityMutationData<E, A>,
     Error,
-    EntityActionVariables<E, A>
+    EntityMutationVariables<E, A>
   >({
     ...actionOptions,
     // The semantic command owns receipt reconciliation and invalidation.

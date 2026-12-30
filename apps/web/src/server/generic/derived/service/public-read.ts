@@ -56,8 +56,6 @@ export async function readPublicEntityRow<
 }: Omit<Parameters<typeof readPublicEntityRows<E, P>>[0], "rows"> & {
   row: unknown;
 }): Promise<EntityFieldEnvelopeRead<E, P>> {
-  const rows = await readPublicEntityRows({ ...options, rows: [row] });
-  const result = rows[0];
-  if (!result) throw new Error("A unary public entity read produced no row");
-  return result;
+  const [result] = await readPublicEntityRows({ ...options, rows: [row] });
+  return result!;
 }

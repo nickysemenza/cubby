@@ -92,38 +92,19 @@ const statusOptions = emailStatus.options.map((value) => ({
   ...STATUS_PRESENTATION[value],
 }));
 
-const linkStateOptions = [
-  {
-    value: "linked",
-    label: EMAIL_LINK_STATE_LABEL["linked"],
-    color: "positive",
-  },
-  {
-    value: "suggested",
-    label: EMAIL_LINK_STATE_LABEL["suggested"],
-    color: "warning",
-  },
-  {
-    value: "dismissed",
-    label: EMAIL_LINK_STATE_LABEL["dismissed"],
-    color: "neutral-status",
-  },
-  {
-    value: "distinct",
-    label: EMAIL_LINK_STATE_LABEL["distinct"],
-    color: "neutral-status",
-  },
-  {
-    value: "none",
-    label: EMAIL_LINK_STATE_LABEL["none"],
-    color: "neutral-status",
-  },
-] satisfies {
-  value: string;
-  label: string;
-  color?: import("@cubby/schemas/values/enum-palette").ColorToken;
-  glyph?: import("@cubby/schemas/values/enum-palette").EnumIcon;
-}[];
+const LINK_STATE_PRESENTATION = {
+  linked: { color: "positive" },
+  suggested: { color: "warning" },
+  dismissed: { color: "neutral-status" },
+  distinct: { color: "neutral-status" },
+  none: { color: "neutral-status" },
+} satisfies Record<z.infer<typeof emailLinkState>, OptionPresentation>;
+
+const linkStateOptions = emailLinkState.options.map((value) => ({
+  value,
+  label: EMAIL_LINK_STATE_LABEL[value],
+  ...LINK_STATE_PRESENTATION[value],
+}));
 const IMPORT_OUTCOME_PRESENTATION = {
   imported: { color: "positive" },
   linked: { color: "positive" },
@@ -152,6 +133,15 @@ const importOutcomeOptions = emailImportOutcome.options.map((value) => ({
 /**
  * The promoted processing ledger owns identity and headers; retained content is optional.
  */
+const purchaseLinkScopeFilters = {
+  purchase: "purchaseId",
+  vendor: "vendorId",
+  vendorAccount: "vendorAccountId",
+  product: "productId",
+  expense: "expenseId",
+  email: "samePurchaseEmailId",
+} as const;
+
 const { definition, readSchemas } = defineEntityModel({
   key: "email",
   edges: [
@@ -682,14 +672,7 @@ const { definition, readSchemas } = defineEntityModel({
         key: "linkState",
         explanation: {
           ruleId: "email.linkState",
-          scopeFilters: {
-            purchase: "purchaseId",
-            vendor: "vendorId",
-            vendorAccount: "vendorAccountId",
-            product: "productId",
-            expense: "expenseId",
-            email: "samePurchaseEmailId",
-          },
+          scopeFilters: purchaseLinkScopeFilters,
           description:
             "The strongest eligible Purchase pair in the requested list scope determines this state. All eligible pairs are folded before narrowing the scope so replacement warnings remain visible.",
           sourceDependencies: [
@@ -725,14 +708,7 @@ const { definition, readSchemas } = defineEntityModel({
         key: "purchaseLinks",
         explanation: {
           ruleId: "email.purchaseLinks",
-          scopeFilters: {
-            purchase: "purchaseId",
-            vendor: "vendorId",
-            vendorAccount: "vendorAccountId",
-            product: "productId",
-            expense: "expenseId",
-            email: "samePurchaseEmailId",
-          },
+          scopeFilters: purchaseLinkScopeFilters,
           description:
             "Published relationship facts are folded with current Purchase and account-owner eligibility, then narrowed to the requested list scope. Replacement warnings retain evidence from the complete eligible set.",
           sourceDependencies: [

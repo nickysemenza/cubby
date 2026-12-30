@@ -55,7 +55,11 @@ import {
   senderProofVendors,
 } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
-import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
+import {
+  householdDateTime,
+  householdLocalDate,
+  shiftPlainDate,
+} from "~/lib/household-date";
 import {
   distinctSenderDomain,
   senderAddress,
@@ -96,16 +100,12 @@ import {
 import { memberOwnsPurchase, ownedByReceipt } from "./purchase-scope";
 import {
   freeReceipt,
-  mailReceivedOn,
   readableReceipt,
   type RepairReceiptPdfTarget,
   repairReceiptSourcesSql,
   retainedOrderMailPdfs,
   settledReceipt,
 } from "./repair-receipt";
-
-/** A receipt mail as the evidence for an itemization, in place of a page or of
- * a payment. */
 
 const log = createLogger("order-mail");
 
@@ -805,7 +805,7 @@ export async function orderConfirmation(
   )
     return null;
   const total = moneyToMinor(candidate.printedGrandTotal);
-  const day = candidate.orderedAt ?? mailReceivedOn(mail.receivedAt);
+  const day = candidate.orderedAt ?? householdLocalDate(mail.receivedAt);
   if (
     normalizeOrderKey(candidate.orderId ?? "") !== key ||
     total !== target.statedTotal ||
@@ -830,6 +830,11 @@ export async function orderConfirmation(
   };
 }
 
+const isTiedToOrderKey = (
+  entry: Pick<StoreMail, "linked" | "named">,
+  key: string,
+) => entry.linked || entry.named.includes(key);
+
 /**
  * The cited mail as a page, once it is unchanged, from the purchase's own
  * store and, for a purchase without an order number, the only one that fits.
@@ -847,7 +852,7 @@ function resolveCitedIndices(
         (linked || offered) && shortcode === code,
     );
     const entry = at >= 0 ? current[at] : undefined;
-    const entryTied = !!entry && (entry.linked || entry.named.includes(key));
+    const entryTied = !!entry && isTiedToOrderKey(entry, key);
     if (
       !entry ||
       (entry.named.length && !entryTied) ||
@@ -980,10 +985,9 @@ export async function citedOrderMail(
   }
   const sameOrder = ({ orderKeys }: Pick<StoreMail, "orderKeys">) =>
     orderKeys?.includes(key);
-  const isTied = citedIndices.every((at) => {
-    const entry = current[at]!;
-    return entry.linked || entry.named.includes(key);
-  });
+  const isTied = citedIndices.every((at) =>
+    isTiedToOrderKey(current[at]!, key),
+  );
 
   const copies = new Set<StoreMail>();
   for (const at of citedIndices) {
@@ -1070,7 +1074,6 @@ export async function citedOrderMail(
     .select({
       vendorShortcode: vendor.shortcode,
       name: vendor.name,
-      aliases: vendor.aliases,
       ownerId: vendorAccount.ledgerPartyId,
     })
     .from(vendor)
@@ -1137,6 +1140,34 @@ const encoder = new TextEncoder();
 const exceedsMailBudget = (text: string) =>
   encoder.encode(text).length > MAIL_READ_TEXT_MAX_BYTES;
 
+function buildMailObservation(input: {
+  address: string;
+  title: string;
+  text: string;
+  observedAt: string;
+  sourceTruncated: boolean;
+}): BrowserCommandObservation {
+  return {
+    url: input.address,
+    finalUrl: input.address,
+    origin: input.address,
+    title: input.title,
+    kind: "order",
+    headings: [],
+    text: input.text,
+    tables: [],
+    identifiers: {},
+    links: [],
+    images: [],
+    challenge: { detected: false },
+    truncated:
+      input.sourceTruncated ||
+      !input.text.trim() ||
+      exceedsMailBudget(input.text),
+    observedAt: input.observedAt,
+  };
+}
+
 /** Combine multiple chronological emails of the same order into one deterministic observation. */
 function combinedMailPage(
   entries: readonly {
@@ -1150,25 +1181,13 @@ function combinedMailPage(
     const subject = entry.subject?.trim() || "(no subject)";
     return `--- Email ${index + 1} of ${total} (${entry.shortcode} · ${day} · Subject: ${subject}) ---\n${page.text}`;
   });
-  const text = parts.join("\n\n");
-  const address = `email:${entries.map(({ entry }) => entry.shortcode).join("+")}`;
-  const anyTruncated = entries.some(({ page }) => page.truncated);
-  return {
-    url: address,
-    finalUrl: address,
-    origin: address,
+  return buildMailObservation({
+    address: `email:${entries.map(({ entry }) => entry.shortcode).join("+")}`,
     title: entries[0]?.entry.subject ?? "",
-    kind: "order",
-    headings: [],
-    text,
-    tables: [],
-    identifiers: {},
-    links: [],
-    images: [],
-    challenge: { detected: false },
-    truncated: anyTruncated || !text.trim() || exceedsMailBudget(text),
+    text: parts.join("\n\n"),
     observedAt: entries[0]!.page.observedAt,
-  };
+    sourceTruncated: entries.some(({ page }) => page.truncated),
+  });
 }
 
 /** A mail in a page's shape. Its links are left out: Cubby follows none. Its
@@ -1182,22 +1201,12 @@ function mailPage(
     ? `${body}\n\nAttached PDF:\n${pdfText}`
     : body;
   const text = exceedsMailBudget(withPdf) ? body : withPdf;
-  const address = `email:${mail.shortcode}`;
-  const received = mailReceivedOn(mail.receivedAt ?? mail.createdAt);
-  return {
-    url: address,
-    finalUrl: address,
-    origin: address,
+  const received = householdLocalDate(mail.receivedAt ?? mail.createdAt);
+  return buildMailObservation({
+    address: `email:${mail.shortcode}`,
     title: mail.subject ?? "",
-    kind: "order",
-    headings: [],
     text,
-    tables: [],
-    identifiers: {},
-    links: [],
-    images: [],
-    challenge: { detected: false },
-    truncated: truncated || !text.trim() || exceedsMailBudget(text),
     observedAt: `${received}T00:00:00.000Z`,
-  };
+    sourceTruncated: truncated,
+  });
 }

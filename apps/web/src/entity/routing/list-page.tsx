@@ -8,17 +8,19 @@ import { type ComponentType, type ReactNode, useState } from "react";
 
 import { isBrowserRoutedEntity } from "~/entity/entities";
 import {
-  EntityListCardDensityProvider,
   GenericEntityList,
   type GenericEntityListProps,
-  listGroupBy,
-  useListSearch,
-  useEntityListCardDensity,
 } from "~/entity/entity-list/generic-entity-list";
 import {
   ListDisplaySections,
   ListViewSwitcher,
 } from "~/entity/entity-list/list-display-sections";
+import { listGroupBy } from "~/entity/entity-list/list-grouping";
+import {
+  EntityListCardDensityProvider,
+  useEntityListCardDensity,
+  useListSearch,
+} from "~/entity/entity-list/list-search";
 import { resolveListView } from "~/entity/entity-list/resolve-list-view";
 import { useEntityMetadata } from "~/entity/metadata";
 import { Page } from "~/entity/page/page";
@@ -32,9 +34,8 @@ import type { PageLayout } from "~/ui/surfaces/page-header";
  * ⚠️ These build **components**, never a `createFileRoute(...)` option object.
  * That is a hard constraint, not a style choice: the router plugin's code
  * splitter only fires when the argument to `createFileRoute(path)(…)` is a
- * literal object expression. `defaultBehavior` groups `component`,
- * `errorComponent`, and `notFoundComponent` together, and splits `loader`
- * separately out of the eager bundle. Hand it a call expression — a factory that
+ * literal object expression. `defaultBehavior` puts the loader, component and
+ * recovery UI into one lazy chunk. Hand it a call expression — a factory that
  * returns the whole options object — and it silently splits nothing, so every
  * route body lands in the first-load app shell.
  *
@@ -44,15 +45,15 @@ import type { PageLayout } from "~/ui/surfaces/page-header";
  * ```tsx
  * const VendorsPage = listPage({ entity: "vendor" });
  * export const Route = createFileRoute("/_authenticated/vendors/")({
- *   loader: …,              // split separately — it prefetches
- *   component: VendorsPage, // split
+ *   loader: …,
+ *   component: VendorsPage,
  * });
  * ```
  *
  * Because nothing here is referenced from an unsplittable property, this whole
  * module (and the page bodies it closes over) stays out of the app shell.
- * Keep it that way: anything a route needs at `loader` / `head` / `search` time
- * belongs in `./detail-loader`, not here.
+ * Keep dependencies of eager properties such as `head` and `validateSearch`
+ * outside this module.
  *
  * List and detail factories live in separate modules (`./detail-page`) so a
  * list route's closure never includes the generic detail page, and vice versa.
@@ -125,8 +126,6 @@ export function listPage({
         readProjection={readProjection}
       />
     ),
-    workbenchControls: () => <ListWorkbenchMenus entity={entity} />,
-    headerStatus: () => <ListViewSwitcher entity={entity} />,
     bodyGutter: function useBodyGutter() {
       return useListBodyGutter(entity);
     },

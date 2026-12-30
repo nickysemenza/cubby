@@ -98,11 +98,8 @@ export async function startImportRunFixture(
  * coordinator lifecycle subject (dispatch, acknowledgement, pause/resume,
  * settlement, expiry) without admitting retained mail.
  *
- * Public Run controls need the complete actor snapshot, agent session and
- * dispatch identity; copy attribution from an owned admitted scope rather
- * than inventing a minimally attributed row. A cloned Run mints its own UUID,
- * shortcode, dispatch event and agent session. A dispatch-failed Run takes the
- * public `abort` action; `cancel` applies only to active Runs.
+ * Insert a fresh Run using the member's actor snapshot and its own dispatch
+ * and agent session identities.
  */
 export async function startAgentRunFixture(
   db: Database,

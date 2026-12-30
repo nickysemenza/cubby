@@ -10,7 +10,6 @@ import {
   CANCELLED_ORDER_WITHOUT_PURCHASE,
   reconcilePurchaseOrder,
   type OrderReconcileGap,
-  type OrderRelatedPaymentOutcome,
   type ReconcilePurchaseOrderOptions,
   type ReconcilePurchaseOrderResult,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
@@ -18,14 +17,12 @@ import type { Database } from "~/server/db";
 import { withMoneyLock } from "~/server/db/money-lock";
 import type { sourceOrderObservation } from "~/server/db/schema";
 
-type SettleOrderGap = OrderReconcileGap;
-
 export type SettleOrderOutcome = {
   scope: { kind: "purchaseEvent"; key: string };
   observationId: string;
   purchaseId: string | null;
   status: "settled" | "waiting" | "failed" | "conflict";
-  gaps: SettleOrderGap[];
+  gaps: OrderReconcileGap[];
   error?: string;
   disagreements?: string[];
   result: ReconcilePurchaseOrderResult;
@@ -34,14 +31,11 @@ export type SettleOrderOutcome = {
 function paymentOutcomesFor(
   order: typeof sourceOrderObservation.$inferSelect,
   result: ReconcilePurchaseOrderResult,
-  paymentOutcomes: readonly OrderRelatedPaymentOutcome[] | undefined,
 ): SettleOrderOutcome[] {
-  if (!paymentOutcomes?.length) return [];
-  const purchaseId =
-    "purchaseId" in result
-      ? (result.purchaseId ?? order.purchaseId ?? null)
-      : (order.purchaseId ?? null);
-  return paymentOutcomes.map(({ paymentKey, gap }) => ({
+  if (!("paymentOutcomes" in result) || !result.paymentOutcomes?.length)
+    return [];
+  const purchaseId = result.purchaseId ?? order.purchaseId ?? null;
+  return result.paymentOutcomes.map(({ paymentKey, gap }) => ({
     scope: { kind: "purchaseEvent" as const, key: paymentKey },
     observationId: order.id,
     purchaseId,
@@ -190,11 +184,7 @@ function outcomesFromResult(
       };
       break;
   }
-  const related =
-    "paymentOutcomes" in result
-      ? paymentOutcomesFor(order, result, result.paymentOutcomes)
-      : [];
-  return [primary, ...related];
+  return [primary, ...paymentOutcomesFor(order, result)];
 }
 
 type OrderSettlementDependencies = {
@@ -214,8 +204,8 @@ const orderSettlementDependencies: OrderSettlementDependencies = {
  * under `withMoneyLock` (ADR 0036). Every caller (import commit, background
  * convergence, receipt intake, review and relink) records the order's
  * binding-safe Product enrichment requests in that same money transaction, so
- * a request exists exactly when its line binding does. Product enrichment
- * itself runs separately from settlement.
+ * a request exists exactly when its line binding does. Request writes roll
+ * back with settlement. Lookups run after commit.
  */
 export async function settleOrderEvidence(
   db: Database,
@@ -230,7 +220,6 @@ export async function settleOrderEvidence(
   },
   dependencies = orderSettlementDependencies,
 ): Promise<SettleOrderOutcome[]> {
-  if (!orders.length) return [];
   const outcomes: SettleOrderOutcome[] = [];
   for (const order of orders) {
     // A held Browser Companion clip waits for its member: no reconcile and

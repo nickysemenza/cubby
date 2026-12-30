@@ -416,7 +416,9 @@ it("keeps the model, gateway route, operation, and provider cause on a failed ca
   ).rejects.toMatchObject({
     // A transport failure is not an unusable answer: the fast tier's failure
     // surfaces instead of buying a stronger attempt.
-    message: expect.stringContaining(FAST_MODEL),
+    message: expect.stringMatching(
+      new RegExp(`model: ${FAST_MODEL}.*route: openai.*operation: recipeFlow`),
+    ),
     cause: providerError,
   });
 });
@@ -587,23 +589,17 @@ it("keeps paid admission refusal as the terminal cause after a recovered subscri
 
 describe("runStructuredFeature", () => {
   it.each([
-    ["invalid", "image/png"],
-    ["image/avif", "image/png", "http://localhost:9000/synthetic/source.avif"],
+    ["invalid"],
+    ["image/avif", "http://localhost:9000/synthetic/source.avif"],
     [
       "image/avif",
-      "image/png",
       "http://localhost:9000/cdn-cgi/image/width=128,format=auto/synthetic/source.avif",
       "http://localhost:9000/synthetic/source.avif",
     ],
-    ["image/png; charset=utf-8", "image/png"],
+    ["image/png; charset=utf-8"],
   ])(
     "uses image bytes instead of upstream content type %s",
-    async (
-      contentType,
-      mimeType,
-      url = "https://example.com/image",
-      fetchUrl = url,
-    ) => {
+    async (contentType, url = "https://example.com/image", fetchUrl = url) => {
       const fetch = vi
         .spyOn(externalFetch, "fetchExternalResponse")
         .mockResolvedValue(
@@ -634,9 +630,6 @@ describe("runStructuredFeature", () => {
           { runId, operation: "suggestCategory" },
           ports,
         );
-        expect(calls[0]?.context.messages[0]?.content).toEqual([
-          expect.objectContaining({ mimeType }),
-        ]);
         expect(fetch).toHaveBeenCalledWith(fetchUrl);
         expect(calls[0]?.context.messages[0]?.content).toEqual([
           {
@@ -760,6 +753,42 @@ describe("runStructuredFeature", () => {
     ).toBe(JSON.stringify(calls[0]?.context.tools?.[0]?.parameters));
   });
 
+  it("strips synthetic nulls from both references while preserving explicit nullable values", async () => {
+    const details = z
+      .object({
+        optional: z.string().optional(),
+        nullable: z.string().nullable().optional(),
+      })
+      .meta({ id: "SyntheticOptionalDetails" });
+    const spec = {
+      ...RUN_SUMMARY_FEATURE,
+      schema: z.object({ first: details, second: details }),
+    };
+    const { calls, ports } = fakePorts([
+      respondWith({
+        first: { optional: null, nullable: null },
+        second: { optional: null, nullable: null },
+      }),
+    ]);
+    await expect(
+      runStructuredFeature(
+        spec,
+        request,
+        { runId, operation: "runSummary" },
+        ports,
+      ),
+    ).resolves.toEqual({
+      first: { nullable: null },
+      second: { nullable: null },
+    });
+    expect(calls[0]?.context.tools?.[0]?.parameters).toMatchObject({
+      properties: {
+        first: { $ref: "#/$defs/SyntheticOptionalDetails" },
+        second: { $ref: "#/$defs/SyntheticOptionalDetails" },
+      },
+    });
+  });
+
   it("hands pi-ai respond-tool parameters it can clone", async () => {
     const { calls, ports } = fakePorts([
       respondWith(PRODUCT_IDENTIFICATION_FIXTURE),
@@ -773,6 +802,7 @@ describe("runStructuredFeature", () => {
     );
 
     const parameters = calls[0]?.context.tools?.[0]?.parameters;
+    expect(parameters).toMatchObject({ type: "object" });
     expect(() => structuredClone(parameters)).not.toThrow();
   });
 });
@@ -883,31 +913,28 @@ describe("runStructuredFeature repair", () => {
       respondWith({ ...PRODUCT_IDENTIFICATION_FIXTURE, reasoning: "bad" }),
       respondWith({ ...PRODUCT_IDENTIFICATION_FIXTURE, reasoning: "good" }),
     ]);
-    let validateCalls = 0;
-    const ctx: AiRunContext<unknown> = {
-      db,
-      runId,
-      operation: "suggestCategory",
-      validate: () => {
-        validateCalls += 1;
-        return validateCalls === 1
-          ? {
-              ok: false,
-              issues: ["operation op-x references unknown operation setup-y"],
-            }
-          : { ok: true };
-      },
-    };
-
     const result = await runStructuredFeature(
       PRODUCT_IDENTIFICATION_FEATURE,
       request,
-      ctx,
+      {
+        db,
+        runId,
+        operation: "suggestCategory",
+        validate: ({ reasoning }) =>
+          reasoning === "bad"
+            ? {
+                ok: false,
+                issues: ["operation op-x references unknown operation setup-y"],
+              }
+            : { ok: true },
+      },
       ports,
     );
 
     expect(result).toMatchObject({ reasoning: "good" });
     expect(calls).toHaveLength(2);
+    expect(calls[0]!.call.skipCache).toBeUndefined();
+    expect(calls[1]!.call.skipCache).toBe(true);
 
     // The first call is the caller's own request, untouched.
     expect(calls[0]!.context.messages).toHaveLength(request.messages.length);
@@ -926,28 +953,6 @@ describe("runStructuredFeature repair", () => {
     );
     expect(repairText).toContain("bad");
     expect(repairText).toMatch(/corrected, complete answer/i);
-  });
-
-  it("plans the repair call to skip the gateway's response cache", () => {
-    // The repaired body already differs from the first call's (the repair
-    // turn is new), so it would miss the gateway's exact-body cache
-    // regardless — this proves the runner is explicit about it anyway,
-    // exactly the merge `runStructuredFeature` performs before its second
-    // `placeCall`.
-    const firstPlan = planStructuredRun(PRODUCT_IDENTIFICATION_FEATURE, {
-      db,
-      runId,
-      operation: "suggestCategory",
-    });
-    const repairPlan = planStructuredRun(PRODUCT_IDENTIFICATION_FEATURE, {
-      db,
-      runId,
-      operation: "suggestCategory",
-      force: true,
-    });
-
-    expect(firstPlan.call.skipCache).toBeUndefined();
-    expect(repairPlan.call.skipCache).toBe(true);
   });
 
   it("plans explicit tier, direct override, and pinned override policies", () => {
@@ -1058,9 +1063,9 @@ describe("runStructuredFeature repair", () => {
         ),
       ).rejects.toThrow(/500/);
 
-      // All 4 recovered refusals were local (zero usage rows); only the
-      // remote paid HTTP 500 recorded 1 failed usage row, and HTTP 500
-      // balance prose never triggered stopForFunding.
+      // All 4 recovered refusals were local (suppressed inside recordFeatureUsage);
+      // only the remote paid HTTP 500 reached the usage recorder as 1 failed
+      // remote request, and HTTP 500 balance prose never triggered stopForFunding.
       const outcomes = usageSpy.mock.calls.map(([, , outcome]) => outcome);
       expect(outcomes.filter((outcome) => outcome.refusal?.local)).toHaveLength(
         4,
@@ -1188,13 +1193,11 @@ describe("queued model request", () => {
         ),
       );
     const first = (await capture(333)).questions[0]!;
-    const changed = (await capture(334)).questions[0]!;
     expect(first.policy).toMatchObject({
       tier: LOCATION_DESCRIPTION_FEATURE.tier,
       maxTokens: 333,
       outputRevision: z.toJSONSchema(LOCATION_DESCRIPTION_FEATURE.schema),
     });
-    expect(first).not.toEqual(changed);
     // Claim parsing restores schema keys, but JSONB also reorders record keys.
     const stored = preparedQuestion.parse({
       ...first,

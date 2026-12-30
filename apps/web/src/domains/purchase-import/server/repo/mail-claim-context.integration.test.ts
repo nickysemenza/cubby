@@ -16,7 +16,6 @@ import {
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
-import { z } from "zod";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { historyDeferredEmailSql } from "~/domains/email/server/repo/email-sql";
@@ -37,27 +36,7 @@ import {
 import { insertEntityFixtures } from "~/server/testing/repo.fixtures";
 
 import { readMailClaimContext } from "./mail-claim-context";
-
-const planNodeSchema = z.object({
-  "Node Type": z.string(),
-  "Relation Name": z.string().optional(),
-  "Index Name": z.string().optional(),
-  Plans: z.array(z.unknown()).optional(),
-});
-
-function collectPlanNodes(raw: unknown) {
-  const nodes: Array<z.infer<typeof planNodeSchema>> = [];
-  const visit = (value: unknown) => {
-    const node = planNodeSchema.parse(value);
-    nodes.push(node);
-    node.Plans?.forEach(visit);
-  };
-  const top = z
-    .array(z.object({ "QUERY PLAN": z.array(z.object({ Plan: z.unknown() })) }))
-    .parse(raw);
-  visit(top[0]!["QUERY PLAN"][0]!.Plan);
-  return nodes;
-}
+import { collectPlanNodes } from "./mail-plan.fixtures";
 
 describe("Email thread and claim context indexed lookups", () => {
   const ctx = withTestDb();
@@ -137,7 +116,7 @@ describe("Email thread and claim context indexed lookups", () => {
     const [
       targetMail,
       threadSibling,
-      deletedThreadSibling,
+      ,
       deferredThreadSibling,
       senderSibling,
       malformedSenderTarget,
@@ -294,9 +273,6 @@ describe("Email thread and claim context indexed lookups", () => {
         senderSibling!.shortcode,
       ].sort(),
     );
-    expect(
-      claimCtx.siblings.some((s) => s.id === deletedThreadSibling!.shortcode),
-    ).toBe(false);
 
     const malformedCtx = await readMailClaimContext(ctx.db, {
       emailId: malformedSenderTarget!.id,

@@ -25,7 +25,7 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
   /* Run tests in files in parallel */
   fullyParallel: true,
   /* Fail the build on CI if you accidentally left test.only in the source code. */
-  forbidOnly: !!process.env.CI,
+  forbidOnly: isCI,
   /* One CI retry turns a flake into a seconds-long "flaky" report instead of a
      whole-job rerun. A test reported flaky twice is fixed or deleted in the next
      PR, never quarantined; local runs keep failing fast. */
@@ -35,8 +35,6 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
      browser + workerd + Postgres stacks on a developer Mac; CI passes
      --workers=2 explicitly. */
   workers: 1,
-  // Independent scenarios keep reporting after failures; shard timeouts bound dead harnesses.
-  maxFailures: 0,
   /* Name the slowest spec files after the run; per-test page-load time is
      the `e2e-navigation-ms` annotation in the HTML report. */
   reportSlowTests: { max: 10, threshold: 60_000 },
@@ -56,6 +54,7 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
   },
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
   use: {
+    ...devices["Desktop Chrome"],
     /* Base URL to use in actions like `await page.goto('/')`. */
     baseURL: "http://localhost:3001",
     // The app's reduced-motion stylesheet removes animation and transition
@@ -85,7 +84,6 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
       testMatch: /(^|\/)gmail\.[^/]*\.spec\.ts$/,
       workers: 1,
       use: {
-        ...devices["Desktop Chrome"],
         workerdProfile: "gmail",
       },
     },
@@ -96,25 +94,18 @@ export default defineConfig<object, { workerdProfile: WorkerdProfile }>({
       testMatch: /\.spec\.ts$/,
       testIgnore:
         /(^|\/)(gmail\.[^/]*|purchase-import-run|household-exploration)\.spec\.ts$/,
-      use: {
-        ...devices["Desktop Chrome"],
-      },
     },
     /* Opt-in screenshot/exploration lane; never splits regression workers. */
     {
       name: "Household exploration",
       testMatch: /(^|\/)household-exploration\.spec\.ts$/,
       workers: 1,
-      use: { ...devices["Desktop Chrome"] },
     },
     /* The purchase agent with a scripted model: an informative CI lane
        (`test:e2e:ci:purchase-import`), outside the required desktop shards. */
     {
       name: "Purchase import agent",
       testMatch: /(^|\/)purchase-import-run\.spec\.ts$/,
-      use: {
-        ...devices["Desktop Chrome"],
-      },
     },
   ],
 

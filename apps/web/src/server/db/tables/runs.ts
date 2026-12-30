@@ -1,4 +1,8 @@
 import type { ActivityExecutor } from "@cubby/schemas/activity";
+import {
+  appleAppIdentity,
+  type AppleAppIdentity,
+} from "@cubby/schemas/device-fields";
 import { mailImportQuestion } from "@cubby/schemas/email-fields";
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type {
@@ -17,8 +21,6 @@ import {
   apnsEnvironment,
   photoGroupProposalOrigin,
   photoGroupProposalState,
-  photoRunImageState,
-  photoRunPushAppIdentity,
   runPushKind,
   runTargetDeviceWorkState,
   type ApnsEnvironment,
@@ -28,11 +30,13 @@ import {
   type PhotoGroupStoredInventory,
   type PhotoRunImageCommitReceipt,
   type PhotoRunImageOutcome,
-  type PhotoRunImageState,
-  type PhotoRunPushAppIdentity,
   type RunPushKind,
   type RunTargetDeviceWorkState,
 } from "@cubby/schemas/photo-import-run";
+import {
+  runTargetState,
+  type RunTargetState,
+} from "@cubby/schemas/purchase-import";
 import type { RunControlAction } from "@cubby/schemas/run-fields";
 import {
   runStepState,
@@ -109,10 +113,7 @@ export const photoRunImage = pgTable(
     imageId: uuid("imageId").notNull().$type<ImageId>(),
     workKey: text("workKey").notNull().default(""),
     position: integer("position"),
-    state: text("state")
-      .notNull()
-      .$type<PhotoRunImageState>()
-      .default("pending"),
+    state: text("state").notNull().$type<RunTargetState>().default("pending"),
     targetFingerprint: text("targetFingerprint").notNull(),
     outcome: text("outcome").$type<PhotoRunImageOutcome>(),
     skipReason: text("skipReason"),
@@ -147,7 +148,7 @@ export const photoRunImage = pgTable(
     index("PhotoRunImage_image_idx").on(table.imageId),
     check(
       "PhotoRunImage_state_check",
-      sql`${table.state} IN (${sqlEnumList(photoRunImageState)})`,
+      sql`${table.state} IN (${sqlEnumList(runTargetState)})`,
     ),
     check(
       "PhotoRunImage_outcome_check",
@@ -415,7 +416,7 @@ export const runPushRegistration = pgTable(
     kind: text("kind").notNull().$type<RunPushKind>(),
     pushToken: text("pushToken").notNull(),
     apnsEnvironment: text("apnsEnvironment").notNull().$type<ApnsEnvironment>(),
-    appIdentity: text("appIdentity").notNull().$type<PhotoRunPushAppIdentity>(),
+    appIdentity: text("appIdentity").notNull().$type<AppleAppIdentity>(),
     lastStateKey: text("lastStateKey"),
     lastSentAt: timestamp("lastSentAt", { mode: "date" }),
     lastError: text("lastError"),
@@ -459,7 +460,7 @@ export const runPushRegistration = pgTable(
     ),
     check(
       "RunPushRegistration_app_identity_check",
-      sql`${table.appIdentity} IN (${sqlEnumList(photoRunPushAppIdentity)})`,
+      sql`${table.appIdentity} IN (${sqlEnumList(appleAppIdentity)})`,
     ),
   ],
 );

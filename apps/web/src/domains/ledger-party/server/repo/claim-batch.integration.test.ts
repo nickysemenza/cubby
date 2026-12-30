@@ -87,4 +87,51 @@ describe("source claim sets", () => {
       { id: before[0]!.id, expenseId: second.owner.expenseId, deletedAt: null },
     ]);
   });
+
+  it("preserves bigint minor precision and skips patching unchanged claims", async () => {
+    const exactAmount = 999_999_999_999.99;
+    const expectedMinor = 99_999_999_999_999n;
+    const row = await createRepoEntity(ctx, "expense", {
+      trade: "other",
+      cost: exactAmount,
+    });
+    const item = {
+      shortcode: row.output.id,
+      owner: {
+        expenseId: parseEntityId("expense", row.entityId),
+        targetAmount: exactAmount,
+      },
+      claims: [
+        ledgerSourceClaimInput.parse({
+          source: "synthetic-provider",
+          providerId: "bigint-row-1",
+          normalizedEvidence: {
+            amount: exactAmount,
+            occurredOn: "2026-08-20",
+            description: "Synthetic bigint precision",
+            context: null,
+            disambiguator: null,
+          },
+          reconciliation: { decision: "amounts_match" },
+        }),
+      ],
+    };
+
+    await save([item]);
+    const [before] = await unwrapDb(ctx.db).select().from(ledgerSourceClaim);
+    expect(before?.targetAmountMinor).toBe(expectedMinor);
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await expectStatementBudget(() => save([item]), {
+      statements: 6,
+      parameters: 5,
+    });
+    const [after] = await unwrapDb(ctx.db).select().from(ledgerSourceClaim);
+    expect(after).toMatchObject({
+      id: before!.id,
+      targetAmountMinor: expectedMinor,
+      updatedAt: before!.updatedAt,
+      deletedAt: null,
+    });
+  });
 });

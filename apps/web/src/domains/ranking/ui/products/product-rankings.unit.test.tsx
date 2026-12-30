@@ -395,12 +395,20 @@ describe("Product rankings", () => {
   });
 
   it("moves only the experiences that were another Product", async () => {
+    const extra = experience(3, leaf, { date: "2026-05-01" });
     const { inputs } = renderProducts(
       { category: teaCategory },
       {
+        "ranking.experiences": ({ productId }) => ({
+          ledgerPartyId: me,
+          items: [...history, extra].filter(
+            (entry) => !productId || entry.product.id === productId,
+          ),
+          nextCursor: null,
+        }),
         "ranking.moveExperiences": (): RankingExperienceChangeOut => ({
           status: "saved",
-          experiences: [experience(2, bud)],
+          experiences: [{ ...extra, product: bud, targetId: bud.id }],
           candidates: [],
         }),
       },
@@ -429,10 +437,22 @@ describe("Product rankings", () => {
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Harvest" }), {
       target: { value: "2019" },
     });
+    const checklist = within(dialog).getByRole("group", { name: "Applies to" });
+    await waitFor(() =>
+      expect(within(checklist).getAllByRole("checkbox")).toHaveLength(2),
+    );
+    fireEvent.click(
+      within(checklist).getByRole("checkbox", { checked: false }),
+    );
+    const [opened, other] = within(checklist).getAllByRole("checkbox");
+    expect(opened).toBeChecked();
+    expect(other).toBeChecked();
+    fireEvent.click(opened!);
+    expect(other).toBeChecked();
     fireEvent.submit(dialog.querySelector("form")!);
     await waitFor(() =>
       expect(inputs("ranking.moveExperiences")[0]).toMatchObject({
-        experienceIds: [history[0]?.id],
+        experienceIds: [extra.id],
         fromProductId: teaA,
         target: {
           facts: { attributes: { harvest: "2019", region: "North" } },
@@ -475,7 +495,7 @@ describe("Product rankings", () => {
     ]);
   });
 
-  it("offers any category, and a ready setup only until one uses it", async () => {
+  it("offers any rated category and opens the form with a ready setup", async () => {
     renderProducts({});
     const rated = await screen.findByRole("list", { name: "Rated categories" });
     expect(
@@ -490,12 +510,33 @@ describe("Product rankings", () => {
     expect(setup.textContent).toContain("Wine");
   });
 
+  it("hides the ready setup when a category already uses it", async () => {
+    renderProducts(
+      {},
+      {
+        "ranking.scopes": () => ({
+          scopes: [{ ...teaScope, profileKey: "wine" }, penScope],
+          profiles: [{ key: "wine", profile: teaProfile }],
+          defaultProfile: generalProfile,
+        }),
+      },
+    );
+    expect(
+      await screen.findByRole("link", { name: "Synthetic Teas" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Create Tea category" }),
+    ).toBeNull();
+  });
+
   it("rates a category with no setup under general wording", async () => {
     renderProducts({ category: penCategory });
     expect(await screen.findByText("No experiences logged yet.")).toBeVisible();
-    expect(
-      screen.getAllByRole("button", { name: "Log experience" }).length,
-    ).toBeGreaterThan(0);
+    for (const button of screen.getAllByRole("button", {
+      name: "Log experience",
+    })) {
+      expect(button).toBeVisible();
+    }
   });
 
   const asked = (input: Input | undefined) =>

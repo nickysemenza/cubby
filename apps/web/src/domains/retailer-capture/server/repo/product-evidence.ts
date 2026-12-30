@@ -93,11 +93,11 @@ export async function listingHeldBy(
     return "other_product";
   if (holders.length) return "own";
   const domains = [...vendor.domains, ...siblingRetailerDomains(vendor)];
-  const isHere = (row: (typeof rows)[number]) =>
-    (row.vendorId && vendor.vendorIds.includes(row.vendorId)) ||
-    domains.some((domain) =>
-      browserHostMatchesDomain(normalizeBrowserDomain(row.url) ?? "", domain),
-    );
+  const isHere = (row: (typeof rows)[number]) => {
+    if (row.vendorId && vendor.vendorIds.includes(row.vendorId)) return true;
+    const host = normalizeBrowserDomain(row.url) ?? "";
+    return domains.some((domain) => browserHostMatchesDomain(host, domain));
+  };
   return rows.some((row) => row.productId === productId && isHere(row))
     ? "other_listing"
     : "free";

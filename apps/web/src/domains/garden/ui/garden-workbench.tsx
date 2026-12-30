@@ -3,7 +3,12 @@ import {
   type GardenPracticeEntry,
   gardenCropKey,
   gardenCropKeys,
+  gardenCropLabel,
 } from "@cubby/schemas/garden-guide";
+import {
+  locationShortcode,
+  type LocationShortcode,
+} from "@cubby/schemas/identifiers";
 import { cn } from "cn";
 import { type ReactNode, useMemo } from "react";
 
@@ -32,10 +37,8 @@ import { Stack } from "~/ui/surfaces/stack";
 import { Toolbar } from "~/ui/surfaces/toolbar";
 
 import {
-  cropName,
   guideScheduleRows,
   plantingScheduleRows,
-  shortGuideSourceName,
   yearWindow,
 } from "./garden-schedule";
 import { usePlantingScheduleLabel } from "./planting-schedule-label";
@@ -57,11 +60,11 @@ const modes: readonly (PickerOption & { value: GardenMode })[] = [
 ];
 
 const crops = [...gardenCropKeys].sort((a, b) =>
-  cropName(a).localeCompare(cropName(b)),
+  gardenCropLabel(a).localeCompare(gardenCropLabel(b)),
 );
 const CROP_OPTIONS: readonly PickerOption[] = [
   { value: "", label: "All crops" },
-  ...crops.map((key) => ({ value: key, label: cropName(key) })),
+  ...crops.map((key) => ({ value: key, label: gardenCropLabel(key) })),
 ];
 const EMPTY_PLANTINGS = [] as const;
 
@@ -157,7 +160,7 @@ function PracticeView({ crop }: { crop?: GardenCropKey }) {
         {rows.map(({ key, practice }) => (
           <li key={key} className="grid gap-0.5 py-2.5 text-sm">
             <h3 className="flex items-baseline justify-between gap-3 font-semibold">
-              <span className="min-w-0 truncate">{cropName(key)}</span>
+              <span className="min-w-0 truncate">{gardenCropLabel(key)}</span>
               <span className="shrink-0 text-xs font-normal text-muted-foreground">
                 {practice.successionWeeks
                   ? `Every ${practice.successionWeeks} wk`
@@ -183,7 +186,7 @@ function PracticeView({ crop }: { crop?: GardenCropKey }) {
         rows={rows}
         rowKey={({ key }) => key}
         columns={(col) => [
-          col.text("Crop", ({ key }) => cropName(key), {
+          col.text("Crop", ({ key }) => gardenCropLabel(key), {
             headClassName: "w-[20%]",
             cellClassName: "font-medium",
           }),
@@ -295,24 +298,7 @@ function TimingView({
 }) {
   const rows = useMemo(() => guideScheduleRows(year, crop), [year, crop]);
   const window = useMemo(() => yearWindow(year), [year]);
-  const baseScheduleLabel = usePlantingScheduleLabel(rows, EMPTY_PLANTINGS);
-  const scheduleLabel = (row: ScheduleRow) => {
-    const source = sourceFromRow(row);
-    if (source) {
-      return (
-        <a
-          href={source.url}
-          target="_blank"
-          rel="noreferrer"
-          title={source.name}
-          className="min-w-0 truncate text-primary hover:underline focus-visible:underline"
-        >
-          {shortGuideSourceName(source.id, source.name)}
-        </a>
-      );
-    }
-    return baseScheduleLabel(row);
-  };
+  const scheduleLabel = usePlantingScheduleLabel(rows, EMPTY_PLANTINGS);
   const stats = useMemo(
     () => [
       {
@@ -350,9 +336,9 @@ function TimingView({
             </Button>
           }
         >
-          {crop ? cropName(crop) : "This crop"} has no cited window in the sunny
-          or Bay Area calendars. Its household practice still lists start
-          methods and maturity.
+          {crop ? gardenCropLabel(crop) : "This crop"} has no cited window in
+          the sunny or Bay Area calendars. Its household practice still lists
+          start methods and maturity.
         </EmptyState>
       ) : (
         <ScheduleGrid
@@ -406,9 +392,7 @@ export function gardenPlanRows({
   const guide =
     guideKeys.length > 0
       ? guideKeys.flatMap((key) => guideScheduleRows(year, key))
-      : crop
-        ? []
-        : guideScheduleRows(year);
+      : guideScheduleRows(year);
   return [
     ...(guide.length > 0
       ? [
@@ -444,11 +428,11 @@ function PlanView({
 }: {
   year: number;
   crop?: GardenCropKey;
-  location?: string;
+  location?: LocationShortcode;
   plantings: AllEntityRecords<"planting">;
   plants: AllEntityRecords<"plant">;
   onCropChange: (crop?: GardenCropKey) => void;
-  onLocationChange: (location?: string) => void;
+  onLocationChange: (location?: LocationShortcode) => void;
 }) {
   const rows = useMemo(
     () =>
@@ -462,24 +446,7 @@ function PlanView({
     [crop, location, plantings.records, plants.records, year],
   );
   const window = useMemo(() => yearWindow(year), [year]);
-  const baseScheduleLabel = usePlantingScheduleLabel(rows, plantings.records);
-  const scheduleLabel = (row: ScheduleRow) => {
-    const source = sourceFromRow(row);
-    if (source) {
-      return (
-        <a
-          href={source.url}
-          target="_blank"
-          rel="noreferrer"
-          title={source.name}
-          className="min-w-0 truncate text-primary hover:underline focus-visible:underline"
-        >
-          {shortGuideSourceName(source.id, source.name)}
-        </a>
-      );
-    }
-    return baseScheduleLabel(row);
-  };
+  const scheduleLabel = usePlantingScheduleLabel(rows, plantings.records);
   const error = plantings.error ?? plants.error;
   const loading = plantings.isLoading || plants.isLoading;
   const stats = useMemo(() => {
@@ -588,11 +555,11 @@ interface GardenWorkbenchProps {
   mode: GardenMode;
   year: number;
   crop?: GardenCropKey;
-  location?: string;
+  location?: LocationShortcode;
   onModeChange: (mode: GardenMode) => void;
   onYearChange: (year: number) => void;
   onCropChange: (crop?: GardenCropKey) => void;
-  onLocationChange: (location?: string) => void;
+  onLocationChange: (location?: LocationShortcode) => void;
 }
 
 function GardenToolbar({
@@ -715,7 +682,10 @@ function GardenPlanWorkbench({
               label="Current location"
               options={locationOptions}
               value={location ?? ""}
-              onValueChange={(next) => onLocationChange(next || undefined)}
+              onValueChange={(next) => {
+                const parsed = locationShortcode.safeParse(next);
+                onLocationChange(parsed.success ? parsed.data : undefined);
+              }}
             />
           </ToolbarField>
         }

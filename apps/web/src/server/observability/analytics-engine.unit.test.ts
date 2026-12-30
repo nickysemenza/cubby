@@ -16,7 +16,6 @@ import {
   recordGateContentionMetric,
   sqlDateTimeLiteral,
   sqlStringLiteral,
-  TELEMETRY_EVENT_INDEX,
 } from "./analytics-engine";
 import { readDbMetrics } from "./db-metrics";
 import { readExecutionMetrics } from "./execution-metrics";
@@ -130,6 +129,12 @@ describe("Analytics Engine telemetry", () => {
       .spyOn(globalThis, "fetch")
       .mockImplementation(async (_url, init) => {
         const sql = String(init?.body);
+        expect(sql).toContain(
+          `timestamp>=${sqlDateTimeLiteral(new Date("2026-10-31T20:00:00Z"))}`,
+        );
+        expect(sql).toContain(
+          `timestamp<${sqlDateTimeLiteral(new Date("2026-11-01T20:00:00Z"))}`,
+        );
         if (sql.includes("AS routineFlag"))
           return Response.json({
             data: [
@@ -193,6 +198,12 @@ describe("Analytics Engine telemetry", () => {
                   wakeCount: "3",
                   maxAcquireMs: "420",
                   routine: "2",
+                },
+                {
+                  hour: "invalid timestamp",
+                  wakeCount: "99",
+                  maxAcquireMs: "99",
+                  routine: "99",
                 },
                 {
                   hour: "2026-11-01 09:00:00",
@@ -313,7 +324,7 @@ describe("Analytics Engine telemetry", () => {
 
     expect(writeDataPoint).toHaveBeenCalledOnce();
     expect(writeDataPoint).toHaveBeenCalledWith({
-      indexes: [TELEMETRY_EVENT_INDEX.mcpToolCall],
+      indexes: ["mcp_tool_call"],
       blobs: [
         eventId,
         "entity",
@@ -333,11 +344,11 @@ describe("Analytics Engine telemetry", () => {
     });
   });
 
-  it("no-ops cleanly when TELEMETRY dataset binding is absent", () => {
-    expect(() =>
-      recordMcpToolCall(
-        {
-          eventId: "9d4f70aa-5c8f-4f24-b7f8-d67d28111d86",
+  it("no-ops cleanly when TELEMETRY dataset binding is absent", async () => {
+    await withCfEnv(fromPartial<Env>({}), async () => {
+      expect(() =>
+        recordMcpToolCall({
+          eventId: "invalid-event-id",
           release: "unknown",
           toolName: "entity_read",
           outcome: "success",
@@ -345,14 +356,11 @@ describe("Analytics Engine telemetry", () => {
           surface: "external_mcp",
           userId: "user_1",
           clientId: null,
-        },
-        undefined,
-      ),
-    ).not.toThrow();
+        }),
+      ).not.toThrow();
 
-    expect(() =>
-      recordDbOperationMetric(
-        {
+      expect(() =>
+        recordDbOperationMetric({
           route: "GET /api/mcp",
           workload: "mcp",
           status: "200",
@@ -369,11 +377,17 @@ describe("Analytics Engine telemetry", () => {
             clientQueueActiveWallMs: 0,
             queryMaxConcurrency: 1,
           },
-        },
-        undefined,
-      ),
-    ).not.toThrow();
+        }),
+      ).not.toThrow();
+    });
   });
+
+  it.each(["", "   ", "0x10", "0b100"])(
+    "rejects non-decimal aggregate %j",
+    (value) => {
+      expect(analyticsCountSchema.safeParse(value).success).toBe(false);
+    },
+  );
 
   it("writes db_op operational/Hyperdrive metrics and preserves the optional blob slots", () => {
     const writeDataPoint = vi.fn();
@@ -404,7 +418,7 @@ describe("Analytics Engine telemetry", () => {
     );
 
     expect(writeDataPoint).toHaveBeenCalledWith({
-      indexes: [TELEMETRY_EVENT_INDEX.dbOp],
+      indexes: ["db_op"],
       blobs: [
         "POST /_serverFn/products",
         "web",

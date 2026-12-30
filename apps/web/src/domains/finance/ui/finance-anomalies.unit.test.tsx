@@ -113,6 +113,13 @@ describe("Finance anomalies", () => {
           trailingAvgCents: 60000,
           deltaPct: 50,
         },
+        {
+          categoryShortcode: "SPC-9P2Q",
+          categoryName: "Supplies",
+          current30dCents: 45000,
+          trailingAvgCents: 30000,
+          deltaPct: 55,
+        },
       ],
       unmatchedSettlements: [
         {
@@ -146,16 +153,16 @@ describe("Finance anomalies", () => {
     ).toBeNull();
     expect(screen.queryByText("No anomalies detected")).toBeNull();
     // One batched trend read per dimension, never one per row.
-    expect(sparkReads).toEqual(
-      expect.arrayContaining([
-        {
-          dimension: "spendingCategory",
-          ids: ["SPC-7M4K"],
-          categoryMode: "exact",
-        },
-        { dimension: "vendor", ids: ["VEN-4K7M"] },
-      ]),
-    );
+    expect(
+      sparkReads.toSorted((a, b) => a.dimension.localeCompare(b.dimension)),
+    ).toEqual([
+      {
+        dimension: "spendingCategory",
+        ids: ["SPC-7M4K", "SPC-9P2Q"],
+        categoryMode: "exact",
+      },
+      { dimension: "vendor", ids: ["VEN-4K7M"], categoryMode: undefined },
+    ]);
     expect(
       await screen.findByRole("button", {
         name: /Groceries net spend, last 12 months/,

@@ -286,7 +286,9 @@ function buildRefundPurchaseEvents<
   const bookableCreditAllocations = toDatedAllocations(
     isBookableCreditAllocation,
   );
-  const refundAllocations = toDatedAllocations(isRefundAllocation);
+  const refundAllocations = bookableCreditAllocations.filter(({ allocation }) =>
+    isRefundAllocation(allocation),
+  );
   const consumed = new Set<PurchaseSpendingAllocationInput>();
   const unconsumed = () =>
     refundAllocations.filter(({ allocation }) => !consumed.has(allocation));

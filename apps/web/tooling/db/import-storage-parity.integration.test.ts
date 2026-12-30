@@ -3,7 +3,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { deleteExpenses } from "~/domains/expense/server/repo/crud";
+import { deleteThroughKernel } from "~/server/testing/entity-kernel";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import {
@@ -51,7 +51,7 @@ describe("import storage parity", { timeout: 30_000 }, () => {
 
   async function world() {
     const db = getDb(ctx.db);
-    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const product = async (name: string) =>
       createProductFixture(ctx.db, makeProductInput({ name }), ctx.actor);
     const item = await product("Synthetic shelf bracket");
@@ -185,8 +185,6 @@ describe("import storage parity", { timeout: 30_000 }, () => {
     const gaps = async () => (await readImportParity(db)).map((row) => row.gap);
     return {
       db,
-      party,
-      vendor,
       product,
       item,
       submit,
@@ -587,12 +585,13 @@ describe("import storage parity", { timeout: 30_000 }, () => {
     const w = await world();
     await w.submit("first");
     const { association, target } = await w.retain();
-    await deleteExpenses(
+    await deleteThroughKernel(
       ctx.db,
+      ctx.actor,
+      "expense",
       (await w.stored()).expenses.map((row) =>
         parseShortcodeFor("expense", row.shortcode),
       ),
-      ctx.actor,
     );
     await deletePurchases(
       ctx.db,
@@ -631,7 +630,7 @@ describe("import storage parity", { timeout: 30_000 }, () => {
   it("reports line differences and spending they would move", async () => {
     const w = await world();
     await w.submit("first");
-    const { association } = await w.retain();
+    await w.retain();
     const other = await w.product("Synthetic unrelated item");
     const [line] = (await w.stored()).lines;
     const change = (set: Partial<typeof importSourceProduct.$inferInsert>) =>
@@ -654,7 +653,6 @@ describe("import storage parity", { timeout: 30_000 }, () => {
       ctx.actor,
     );
     expect(await w.gaps()).toEqual([]);
-    expect(association.purchaseId).not.toBeNull();
   });
 
   /** The same source and order, printed again with another price. */

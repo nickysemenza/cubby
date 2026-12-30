@@ -7,7 +7,6 @@ import { loadIngredientFacts } from "~/domains/ingredient/server/repo/search-fac
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { ingredient as searchTableingredient } from "~/server/db/schema";
 import { ingredient } from "~/server/db/schema";
 import { buildIngredientEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
 import type {
@@ -52,6 +51,6 @@ export const ingredientSearch = {
   facts: loadIngredientFacts,
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.ingredient}, i."id"::text, i."shortcode", i."name", NULL, NULL, i."aliases", ARRAY[]::text[]
-      FROM "Ingredient" i WHERE ${notDeleted(alias(searchTableingredient, "i"))} AND ${entitySchema.enum.ingredient} IN (${types}) AND ${requested?.match({ entity: "ingredient", id: sql`i."id"` }) ?? sql`TRUE`} AND ${bounded(sql`i."createdAt"`)}`,
+      FROM "Ingredient" i WHERE ${notDeleted(alias(ingredient, "i"))} AND ${entitySchema.enum.ingredient} IN (${types}) AND ${requested?.match({ entity: "ingredient", id: sql`i."id"` }) ?? sql`TRUE`} AND ${bounded(sql`i."createdAt"`)}`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

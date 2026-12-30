@@ -13,20 +13,15 @@ import {
 import type {
   attachCookbookRecipePhotoInput,
   attachCookbookRecipePhotoOut,
-  cookbookDecideInput,
   cookbookDiffInput,
-  cookbookExtractStructuredInput,
   cookbookIdInput,
   cookbookImportChunkInput,
   cookbookReprocessChunkInput,
-  finishCookbookExtractionRunInput,
   importCookbookStreamInput,
   importRecipeSchema,
   parseRecipeHtmlInput,
-  reportCookbookRunProgressInput,
   scrapeRecipeInput,
   setCookbookProductInput,
-  startCookbookExtractionRunInput,
   upsertCookbookInput,
 } from "@cubby/schemas/import-recipe";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
@@ -82,17 +77,11 @@ import {
 } from "~/domains/recipe/server/repo/crud";
 import {
   type CookbookImportContext,
+  type CookbookRecipeConvertOptions,
   indexCookbookRecipeSources,
   upsertCookbookRecipeFromCookbook,
   upsertImportRecipe,
 } from "~/domains/recipe/server/repo/import-recipe-convert";
-import {
-  finishCookbookExtractionRun,
-  reportCookbookRunProgress,
-  runCookbookDecision,
-  runCookbookStructuredExtraction,
-  startCookbookExtractionRun,
-} from "~/domains/recipe/server/service/cookbook-ai-transport.service";
 import { parseIngredientLinesHybrid } from "~/domains/recipe/server/service/hybrid-ingredient-parser";
 import { importSingleRecipe } from "~/domains/recipe/server/service/unified-recipe-import.service";
 import {
@@ -355,7 +344,6 @@ export async function upsertCookbookWorkflow(
         context.db,
         cover.record.pendingImageId,
         cover.record.contentType,
-        "cookbook.cover",
       );
   }
   // Preserve an already-linked Product on re-imports (e.g. a hardcover linked
@@ -409,8 +397,7 @@ const productionCookbookRecipePhotoPorts: CookbookRecipePhotoPorts = {
 };
 
 export async function attachCookbookRecipePhotoWorkflow(
-  context: Pick<AuthenticatedOperationContext, "db"> &
-    Partial<Pick<AuthenticatedOperationContext, "actorContext">>,
+  context: Pick<AuthenticatedOperationContext, "db">,
   input: CookbookRecipePhotoInput,
   ports: CookbookRecipePhotoPorts = productionCookbookRecipePhotoPorts,
 ): Promise<z.output<typeof attachCookbookRecipePhotoOut>> {
@@ -464,6 +451,27 @@ export async function attachCookbookRecipePhotoWorkflow(
       error,
     );
   }
+}
+
+function cookbookBatchConvertOptions(
+  db: Database,
+  actor: AuthenticatedOperationContext["actorContext"],
+  operation: "recipe.importCookbook" | "recipe.reprocessCookbook",
+): CookbookRecipeConvertOptions {
+  const owner = aiCallOwner(actor);
+  return {
+    parseLines: (rawLines) =>
+      parseIngredientLinesHybrid(rawLines, {
+        ai: { db, ...owner, operation, interactive: false },
+      }),
+    resolveLines: (lines, options) =>
+      resolveIngredientLinesBatch(lines, {
+        db,
+        owner,
+        cookbookContext: options.cookbookContext,
+        sharedIngredientCache: options.sharedIngredientCache,
+      }),
+  };
 }
 
 const COOKBOOK_IMPORT_CONCURRENCY = 4;
@@ -596,30 +604,13 @@ export async function* importCookbookWorkflow(
       context.db,
       actor,
       item.importContext,
-      {
-        parseLines: (rawLines) =>
-          parseIngredientLinesHybrid(rawLines, {
-            ai: {
-              db: context.db,
-              ...aiCallOwner(actor),
-              operation: "recipe.importCookbook",
-              interactive: false,
-            },
-          }),
-        resolveLines: (lines, opts) =>
-          resolveIngredientLinesBatch(lines, {
-            db: context.db,
-            owner: aiCallOwner(actor),
-            cookbookContext: opts.cookbookContext,
-            sharedIngredientCache: opts.sharedIngredientCache,
-          }),
-      },
+      cookbookBatchConvertOptions(context.db, actor, "recipe.importCookbook"),
     );
     committedIds.add(imported.id);
     return projectCookbookImportEvent(
       item.sourceRecipeId,
       imported,
-      Promise.resolve(existingImageIds.has(imported.id)),
+      existingImageIds.has(imported.id),
     );
   };
 
@@ -779,10 +770,9 @@ export async function setCookbookProductWorkflow(
   });
 }
 
-type DeleteCookbookInput = z.output<typeof cookbookIdInput>;
 export async function deleteCookbookWorkflow(
   context: AuthenticatedOperationContext,
-  input: DeleteCookbookInput,
+  input: CookbookIdInput,
 ) {
   const cookbookId = await cookbookShortcodes.one(context.db, input.cookbookId);
   const deleted = await deleteCookbook(
@@ -827,24 +817,11 @@ export async function* reprocessCookbookWorkflow(
         selection,
         recipe,
         context.actorContext,
-        {
-          parseLines: (rawLines) =>
-            parseIngredientLinesHybrid(rawLines, {
-              ai: {
-                db: context.db,
-                ...aiCallOwner(context.actorContext),
-                operation: "recipe.reprocessCookbook",
-                interactive: false,
-              },
-            }),
-          resolveLines: (lines, opts) =>
-            resolveIngredientLinesBatch(lines, {
-              db: context.db,
-              owner: aiCallOwner(context.actorContext),
-              cookbookContext: opts.cookbookContext,
-              sharedIngredientCache: opts.sharedIngredientCache,
-            }),
-        },
+        cookbookBatchConvertOptions(
+          context.db,
+          context.actorContext,
+          "recipe.reprocessCookbook",
+        ),
       ),
     finalize: async ({ succeeded }) => {
       await context.services.recipeCosting.dispatchRecompute(
@@ -904,7 +881,7 @@ export async function importCookbookChunkWorkflow(
 }
 
 /**
- * `reprocessCookbookWorkflow` for one bounded window of the imported recipes. `nextOffset` is
+ * `reprocessCookbookWorkflow` for one bounded window of the imported recipes. `nextStart` is
  * where the next call starts, or null once a window came up short (a full window may be followed
  * by an empty one).
  */
@@ -927,45 +904,4 @@ export async function reprocessCookbookChunkWorkflow(
     reprocessed,
     nextStart: reprocessed === limit ? input.start + limit : null,
   };
-}
-
-export async function startCookbookExtractionRunWorkflow(
-  context: AuthenticatedOperationContext,
-  input: z.output<typeof startCookbookExtractionRunInput>,
-) {
-  return startCookbookExtractionRun(context.db, context.actorContext, input);
-}
-
-export async function finishCookbookExtractionRunWorkflow(
-  context: AuthenticatedOperationContext,
-  input: z.output<typeof finishCookbookExtractionRunInput>,
-) {
-  return finishCookbookExtractionRun(context.db, context.actorContext, input);
-}
-
-export async function reportCookbookRunProgressWorkflow(
-  context: AuthenticatedOperationContext,
-  input: z.output<typeof reportCookbookRunProgressInput>,
-) {
-  return reportCookbookRunProgress(context.db, context.actorContext, input);
-}
-
-export async function cookbookDecideWorkflow(
-  context: AuthenticatedOperationContext,
-  input: z.output<typeof cookbookDecideInput>,
-) {
-  return runCookbookDecision(
-    { db: context.db, actorContext: context.actorContext },
-    input,
-  );
-}
-
-export async function cookbookExtractStructuredWorkflow(
-  context: AuthenticatedOperationContext,
-  input: z.output<typeof cookbookExtractStructuredInput>,
-) {
-  return runCookbookStructuredExtraction(
-    { db: context.db, actorContext: context.actorContext },
-    input,
-  );
 }

@@ -460,10 +460,7 @@ describe("AI suggestion as the last Expense category source", () => {
     for (const [index, { expected, ...answered }] of cases.entries()) {
       const line = await f.line(`case ${index}`, 5);
       await suggest(line.id, f.guess.id, answered);
-      expect({ ...answered, ...(await effective(line.id)) }).toEqual({
-        ...answered,
-        ...expected,
-      });
+      expect(await effective(line.id)).toEqual(expected);
       lines.push(line);
     }
     // A weak latest answer never falls back to the strong one before it.
@@ -502,10 +499,10 @@ describe("AI suggestion as the last Expense category source", () => {
       { ...base, outcome: null },
       { ...base, outcome: "none" },
       { ...base, outcome: "synthetic" },
-      { ...withConfidence("0.9") },
-      { ...withConfidence("NaN") },
-      { ...withConfidence(1.5) },
-      { ...withConfidence(true) },
+      withConfidence("0.9"),
+      withConfidence("NaN"),
+      withConfidence(1.5),
+      withConfidence(true),
     ];
     for (const [index, output] of malformed.entries()) {
       const line = await f.line(`malformed ${index}`, 5);
@@ -515,8 +512,7 @@ describe("AI suggestion as the last Expense category source", () => {
         at: new Date("2026-09-02"),
         output,
       });
-      expect({ output, ...(await effective(line.id)) }).toEqual({
-        output,
+      expect(await effective(line.id)).toEqual({
         category: null,
         suggested: false,
       });
@@ -741,7 +737,9 @@ describe("AI suggestion as the last Expense category source", () => {
     await suggest(returned.id, f.guess.id);
 
     const check = async () => {
-      expect(await allocations(splitTax.id)).toEqual(
+      const shares = await allocations(splitTax.id);
+      expect(shares).toHaveLength(2);
+      expect(shares).toEqual(
         expect.arrayContaining([
           {
             category: f.guess.id,

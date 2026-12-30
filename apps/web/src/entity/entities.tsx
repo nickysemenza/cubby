@@ -20,7 +20,8 @@ import {
 import { generatedSortRoster } from "./sortable-fields";
 import type { EntityDefinition } from "./types";
 
-const entityDefinitions = {
+/** Browser presentation exists only for entities with browser routes. */
+export const entities = {
   ...entityIdentity,
   ingredient: {
     ...entityIdentity.ingredient,
@@ -40,9 +41,6 @@ const entityDefinitions = {
     },
   },
 } satisfies Record<BrowserRoutedEntity, EntityDefinition>;
-
-/** Browser presentation exists only for entities with browser routes. */
-export const entities = entityDefinitions;
 
 /** Presentation metadata for an entity whose browser-route capability is known. */
 export const browserEntityDefinition = (

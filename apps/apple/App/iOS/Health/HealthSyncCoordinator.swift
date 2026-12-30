@@ -1,4 +1,5 @@
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import Foundation
@@ -87,7 +88,11 @@ final class HealthSyncCoordinator {
             // A refused login (401) ends the whole session, which stops Health with it.
             if token == attempt, session == model.sessionGeneration { await stop() }
         } catch {
+            guard token == attempt, session == model.sessionGeneration, !Task.isCancelled,
+                !error.isCancellation, model.client === client
+            else { return }
             // Preserve consent and anchors through offline launches. Retry on foreground.
+            Diagnostics.report(error, context: "health.restore")
         }
     }
 
@@ -268,7 +273,6 @@ extension HealthLiveSyncProgress {
                 backfillComplete: row.backfillComplete,
                 recentPassComplete: row.recentPassComplete,
                 earliestAuthorizedDate: row.earliestAuthorizedDate,
-                lastAttemptAt: row.lastAttemptAt,
                 lastSuccessAt: row.lastSuccessAt
             )
         }

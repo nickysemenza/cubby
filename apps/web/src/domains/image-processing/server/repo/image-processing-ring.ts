@@ -76,39 +76,19 @@ export async function ringDeviceWorkAt(
   });
 }
 
-/**
- * Whether parked device work is claimable now (due, or a lapsed lease), and
- * when the earliest later work or lease expiry falls due.
- */
-async function parkedDeviceWork(
-  db: Database,
-  now: Date,
-): Promise<{ due: boolean; next: Date | null }> {
-  const instant = sql`${now.toISOString()}::timestamp`;
-  const until = imageJobDueAt();
-  const [row] = await getDb(db)
-    .select({
-      due: sql<boolean | null>`bool_or(${until} <= ${instant})`,
-      // Epoch milliseconds: the driver would read a zoneless timestamp as local time.
-      next: sql<
-        number | null
-      >`(extract(epoch FROM min(${until}) FILTER (WHERE ${until} > ${instant})) * 1000)::float8`,
-    })
+/** Ring only when parked work is claimable. A doorbell failure throws, so delivery retries. */
+export async function ringDueDeviceWork(db: Database): Promise<void> {
+  const instant = sql`${new Date().toISOString()}::timestamp`;
+  const [due] = await getDb(db)
+    .select({ id: imageProcessingJob.id })
     .from(imageProcessingJob)
     .where(
       and(
         eq(imageProcessingJob.state, "pending"),
         eq(imageProcessingJob.lane, "device"),
+        sql`${imageJobDueAt()} <= ${instant}`,
       ),
-    );
-  return {
-    due: row?.due ?? false,
-    next: row?.next == null ? null : new Date(row.next),
-  };
-}
-
-/** Ring only when parked work is claimable. A doorbell failure throws, so delivery retries. */
-export async function ringDueDeviceWork(db: Database): Promise<void> {
-  const { due } = await parkedDeviceWork(db, new Date());
+    )
+    .limit(1);
   if (due) await ringImageProcessingCompanionsOrThrow();
 }

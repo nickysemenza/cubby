@@ -41,8 +41,10 @@ const answer = (kind: TriageStatementKind["kind"]): TriageStatementKind => ({
 function fakePorts(costMicros = 1_000) {
   const stored = new Map<string, unknown>();
   const calls: string[] = [];
+  const reads: Array<readonly string[]> = [];
   const ports: TriageFunnelPorts = {
     async readAnswers(hashes) {
+      reads.push(hashes);
       return new Map(
         hashes.flatMap((hash) =>
           stored.has(hash) ? [[hash, stored.get(hash)] as const] : [],
@@ -78,7 +80,7 @@ function fakePorts(costMicros = 1_000) {
       };
     },
   };
-  return { ports, stored, calls };
+  return { ports, stored, calls, reads };
 }
 
 const rows = [
@@ -272,7 +274,11 @@ describe("runAiTriageFunnel", () => {
       uncachedCount: 0,
       estimatedCostMicros: 0,
     });
-    expect(replay.items.every((item) => item.source === "cache")).toBe(true);
+    expect(replay.items.map((item) => item.source)).toEqual([
+      "cache",
+      "cache",
+      "cache",
+    ]);
     expect(calls).toHaveLength(2);
   });
 
@@ -622,15 +628,7 @@ describe("triageMemoKey", () => {
 
 describe("createBankTriageJudge", () => {
   it("serves preloaded answers from memory with no query and no call", async () => {
-    let reads = 0;
-    const { ports, calls } = fakePorts();
-    const counting: TriageFunnelPorts = {
-      ...ports,
-      async readAnswers(hashes) {
-        reads += 1;
-        return ports.readAnswers(hashes);
-      },
-    };
+    const { ports, calls, reads } = fakePorts();
     const feature = TRIAGE_STATEMENT_KIND_FEATURE;
     const preloaded = new Map<string, unknown>([
       [
@@ -638,31 +636,23 @@ describe("createBankTriageJudge", () => {
         answer("fee"),
       ],
     ]);
-    const judge = createBankTriageJudge(db, { ports: counting, preloaded });
+    const judge = createBankTriageJudge(db, { ports, preloaded });
     const budget = { maxCostMicros: 0, spentCostMicros: { value: 0 } };
     expect((await judge.statementKind("kind-subject", budget))?.kind).toBe(
       "fee",
     );
-    expect(reads).toBe(0);
+    expect(reads).toHaveLength(0);
     expect(calls).toEqual([]);
     expect(budget.spentCostMicros.value).toBe(0);
   });
 
   it("remembers its own answers for the rest of the page", async () => {
-    let reads = 0;
-    const { ports, calls } = fakePorts();
-    const counting: TriageFunnelPorts = {
-      ...ports,
-      async readAnswers(hashes) {
-        reads += 1;
-        return ports.readAnswers(hashes);
-      },
-    };
-    const judge = createBankTriageJudge(db, { ports: counting });
+    const { ports, calls, reads } = fakePorts();
+    const judge = createBankTriageJudge(db, { ports });
     const budget = { spentCostMicros: { value: 0 } };
     await judge.statementKind("kind-subject", budget);
     await judge.statementKind("kind-subject", budget);
-    expect(reads).toBe(1);
+    expect(reads).toHaveLength(1);
     expect(calls).toHaveLength(1);
   });
 
@@ -782,15 +772,23 @@ describe("resolveBankTriagePrompts", () => {
   });
 
   it("rethrows a funding stop after in-flight answers are stored", async () => {
-    const { ports, stored } = slowPorts((subject) =>
-      subject === "p2p-subject"
-        ? new WorkDeferredError(
+    const { ports: fake, stored } = fakePorts();
+    const launched = Promise.withResolvers<void>();
+    const ports: TriageFunnelPorts = {
+      ...fake,
+      async call(feature, subject) {
+        if (subject === "p2p-subject") {
+          await launched.promise;
+          throw new WorkDeferredError(
             "Synthetic funding stop.",
             new Date(0),
             "provider_capacity",
-          )
-        : null,
-    );
+          );
+        }
+        launched.resolve();
+        return fake.call(feature, subject);
+      },
+    };
     await expect(
       resolveBankTriagePrompts(
         db,

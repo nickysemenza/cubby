@@ -3,11 +3,9 @@ import { type SearchIndexRepairEvent } from "@cubby/schemas/maintenance";
 import { abortError } from "~/lib/concurrency-limiter";
 import { sleep } from "~/lib/retry";
 import type { Database } from "~/server/db";
+import { readSnapshotState } from "~/server/generic/derived/repo/snapshot-state";
 
-import {
-  scheduleSearchRepair,
-  readSearchRepairProgress,
-} from "../repo/search-index-repair";
+import { scheduleSearchRepair } from "../repo/search-index-repair";
 
 /** Explicit repair requests the hourly pass; disconnecting the stream leaves its cursor intact. */
 export async function* repairSearchIndex(
@@ -17,7 +15,7 @@ export async function* repairSearchIndex(
   await scheduleSearchRepair(db);
   while (true) {
     if (signal?.aborted) throw abortError();
-    const pass = await readSearchRepairProgress(db);
+    const pass = await readSnapshotState(db);
     if (pass.error) throw new Error(pass.error);
     const result = {
       processedRecords: pass.processedRecords,

@@ -330,7 +330,7 @@ export async function loadFinanceSuggestionContexts(
     db,
     rootRows.map(({ id }) => id),
     sql`
-    SELECT e.shortcode, e.name, (e."costMinor"::float8 / 100) AS cost, e."productQuantity", e.date, e.notes, e."lineKind", e."lineBasis", e."economicRole", e."costType", e.trade,
+    SELECT e.shortcode, e.name, ${minorToDollarsSql(sql`e."costMinor"`, "float8")} AS cost, e."productQuantity", e.date, e.notes, e."lineKind", e."lineBasis", e."economicRole", e."costType", e.trade,
       p.shortcode AS purchase, g.shortcode AS product, g.name AS "productName", (SELECT b.name FROM "Vendor" b WHERE b.id=g."brandId" AND ${notDeleted("b")}) AS "brandName", g.model, g.notes AS "productNotes",
       pc.shortcode AS "productCategoryId", pc.name AS "productCategory",
       e."spendingCategoryId" AS "storedSpendingCategoryId", c.shortcode AS "spendingCategoryId", c.name AS "spendingCategory",
@@ -457,15 +457,13 @@ function financeSuggestionContext(
     },
   );
   const truncated =
-    purchases.length > 100 ||
-    lines.length + siblings.length > 200 ||
-    allocations.length > 100;
+    lines.length + siblings.length > 200 || allocations.length > 100;
   const evidence = {
     ...(matches?.length ? { matchingOverrides: matches } : {}),
     ...(siblings.length ? { otherItems: siblings } : {}),
     savedRecord: root,
     categoryAllocations,
-    purchases: purchases.slice(0, 100),
+    purchases,
     allocations: allocations.slice(0, 100),
     lines: lines.slice(0, 200),
     truncated,

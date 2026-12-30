@@ -41,6 +41,11 @@ interface ScopedHotkeyOptions {
   ignoreInteractive?: boolean | ((event: KeyboardEvent) => boolean);
   /** Pass ⌘ and Ctrl through to the handler. Alt is never passed. */
   allowModifiers?: boolean;
+  /**
+   * Listen during capture so keys a host dialog stops in bubble phase (such as
+   * arrow keys inside Base UI DialogPopup) still reach the listener.
+   */
+  capture?: boolean;
 }
 
 /**
@@ -86,6 +91,7 @@ export function useScopedHotkeys(
   const latest = useRef({ handler, options });
   latest.current = { handler, options };
   const enabled = options.enabled ?? true;
+  const capture = options.capture ?? false;
   useEffect(() => {
     if (!enabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -93,7 +99,7 @@ export function useScopedHotkeys(
       if (!hotkeyApplies(event, current.options)) return;
       if (current.handler(event) === true) event.preventDefault();
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [enabled]);
+    document.addEventListener("keydown", onKeyDown, capture);
+    return () => document.removeEventListener("keydown", onKeyDown, capture);
+  }, [enabled, capture]);
 }

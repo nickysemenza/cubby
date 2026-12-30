@@ -162,12 +162,17 @@ describe("error-utils uncertain-ack classification", () => {
 
     // Node/Undici fetch TypeErrors with socket/network cause codes ARE network drops.
     for (const code of ["ECONNRESET", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT"]) {
-      const socketErr = new TypeError("fetch failed", {
+      const socketErr = new TypeError("Request interrupted", {
         cause: Object.assign(new Error(code), { code }),
       });
       expect(isFetchNetworkTypeError(socketErr)).toBe(true);
       expect(isUncertainOperationError(socketErr)).toBe(true);
     }
+
+    const unrelatedCause = new TypeError("Request interrupted", {
+      cause: Object.assign(new Error("Invalid argument"), { code: "EINVAL" }),
+    });
+    expect(isFetchNetworkTypeError(unrelatedCause)).toBe(false);
 
     const replayConflict = new OperationError({
       code: "CONFLICT",

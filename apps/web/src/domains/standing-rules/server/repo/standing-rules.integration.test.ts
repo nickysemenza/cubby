@@ -1,5 +1,8 @@
 import { spendingCategoryShortcode } from "@cubby/schemas/identifiers";
-import { standingRuleStatusSchema } from "@cubby/schemas/standing-rule";
+import {
+  standingRuleDomainSchema,
+  standingRuleStatusSchema,
+} from "@cubby/schemas/standing-rule";
 import { sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -10,6 +13,7 @@ import {
   approveStandingRule,
   createStandingRule,
   listStandingRules,
+  loadActiveStandingRules,
 } from "./standing-rules";
 
 describe("Standing Rule writes", () => {
@@ -39,6 +43,40 @@ describe("Standing Rule writes", () => {
       message: expect.stringContaining("SPC-ZZZZZ"),
     });
     expect(await listStandingRules(ctx.db, { domain: "purchase" })).toEqual([]);
+  });
+
+  it("ignores persisted rules whose match, outcome and row disagree on domain", async () => {
+    const valid = await createStandingRule(
+      ctx.db,
+      { ...draft, status: "active" },
+      ctx.actor,
+    );
+    const wrongOutcome = await createStandingRule(
+      ctx.db,
+      { ...draft, status: "active" },
+      ctx.actor,
+    );
+    const wrongRow = await createStandingRule(
+      ctx.db,
+      { ...draft, status: "active" },
+      ctx.actor,
+    );
+    const db = getDb(ctx.db);
+    await db.execute(sql`
+      UPDATE "StandingRule" SET outcome = ${JSON.stringify({ domain: "finance", kind: "purchase" })}::jsonb
+      WHERE shortcode = ${wrongOutcome.shortcode}
+    `);
+    await db.execute(sql`
+      UPDATE "StandingRule" SET domain = ${standingRuleDomainSchema.enum.finance}
+      WHERE shortcode = ${wrongRow.shortcode}
+    `);
+
+    const listed = await listStandingRules(ctx.db, {});
+    expect(listed.map((rule) => rule.shortcode)).toEqual([valid.shortcode]);
+    expect(await loadActiveStandingRules(ctx.db, "finance")).toEqual([]);
+    expect(await loadActiveStandingRules(ctx.db, "purchase")).toMatchObject([
+      { shortcode: valid.shortcode, status: "active" },
+    ]);
   });
 
   it("rolls back lifecycle changes that cannot write their Decision, then retries", async () => {

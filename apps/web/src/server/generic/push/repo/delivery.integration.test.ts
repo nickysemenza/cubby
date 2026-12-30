@@ -26,6 +26,7 @@ import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   deviceAlertDelivery,
+  shipmentItem,
   shipmentObservation,
   shipmentObservationCapture,
   shipmentSourceCapture,
@@ -278,25 +279,32 @@ async function household() {
 
   const credentials = await syntheticApnsCredentials();
   /** Makes every pending row due, dispatches once, and returns what each phone was sent. */
-  const dispatch = async (status = 200) => {
+  const dispatch = async (status = 200, third?: MemberPhone) => {
     await getDb(ctx.db)
       .update(deviceAlertDelivery)
       .set({ availableAt: new Date(0) });
     const sent: SentPush[] = [];
+    let unexpectedDestination = false;
+    const recipients = new Map<string, SentPush["to"]>([
+      [buyer.pushToken, "buyer"],
+      [other.pushToken, "other"],
+    ]);
+    if (third) recipients.set(third.pushToken, "third");
     const transport: ApnsTransport = async (request) => {
+      const to = recipients.get(request.pushToken);
+      if (!to) {
+        unexpectedDestination = true;
+        return { status: 400, reason: "Unexpected test destination" };
+      }
       sent.push({
-        to:
-          request.pushToken === buyer.pushToken
-            ? "buyer"
-            : request.pushToken === other.pushToken
-              ? "other"
-              : "third",
+        to,
         collapseId: request.headers["apns-collapse-id"]!,
         body: request.body,
       });
       return { status, reason: status === 200 ? null : "ServiceUnavailable" };
     };
     await dispatchBackgroundAlerts(ctx.db, { transport, credentials });
+    expect(unexpectedDestination).toBe(false);
     return {
       buyer: sent.filter((push) => push.to === "buyer"),
       other: sent.filter((push) => push.to === "other"),
@@ -398,24 +406,57 @@ it("tells the other member only that the buyer's package was delivered", async (
     name: "Synthetic carrier",
   });
   const bought = await order("Synthetic buyer order", buyer.party.id);
-  await createPurchaseEventRecord(ctx.db, "expense", {
-    purchaseId: bought.id,
-    name: ITEM,
-    date: "2026-12-01",
-    cost: moneyToMinor(42),
-    costType: "materials",
-    trade: "other",
-    economicRole: "vendor",
-    lineBasis: "item_line",
-    lineKind: "principal",
-  });
+  const item = await insertFieldsFixture(ctx.db, "product", { name: ITEM });
+  for (const name of [ITEM, "Synthetic item in another parcel"]) {
+    await createPurchaseEventRecord(ctx.db, "expense", {
+      purchaseId: bought.id,
+      name,
+      date: "2026-12-01",
+      cost: moneyToMinor(42),
+      costType: "materials",
+      trade: "other",
+      economicRole: "vendor",
+      lineBasis: "item_line",
+      lineKind: "principal",
+    });
+  }
   const parcel = await box("Synthetic box", bought.id, carrier.id);
+  await getDb(ctx.db).insert(shipmentItem).values({
+    shipmentId: parcel.id,
+    productId: item.id,
+    quantity: 1,
+  });
+  const observation = (await addShopEvidence(parcel.id, buyer, true))!;
+  await getDb(ctx.db)
+    .insert(shipmentObservation)
+    .values({
+      shipmentId: observation.shipmentId,
+      sourceCaptureId: observation.sourceCaptureId,
+      sourceKey: observation.sourceKey,
+      sourcePackageId: observation.sourcePackageId,
+      occurrenceKey: "synthetic-eta",
+      fingerprint: "synthetic-eta",
+      event: {
+        ...observation.event,
+        kind: "delivered",
+        time: { kind: "instant", value: "2026-12-02T02:00:00Z" },
+        timeBasis: "estimate",
+      },
+      firstSeenAt: STAMP,
+      lastSeenAt: STAMP,
+    });
 
-  for (const kind of ["out_for_delivery", "delayed"] as const) {
+  for (const [kind, requiredSnippets] of [
+    ["out_for_delivery", [ITEM]],
+    ["delayed", [ITEM, "Now expected 2026-12-01"]],
+  ] as const) {
     await queueMilestone(parcel.id, kind);
     const sent = await dispatch();
     expect(sent.buyer).toHaveLength(1);
-    expect(sent.buyer[0]!.body).toContain(ITEM);
+    for (const snippet of requiredSnippets) {
+      expect(sent.buyer[0]!.body).toContain(snippet);
+    }
+    expect(sent.buyer[0]!.body).not.toContain("+ 1 more");
     expect(sent.other).toEqual([]);
     expect(await unsettled()).toBe(0);
   }
@@ -682,7 +723,7 @@ it("handles shared evidence, unlinked milestones, run-fallback milestones, and u
       lastSeenAt: new Date("2026-12-01T13:00:00Z"),
     });
   await admit("shipment", [sharedBox.id]);
-  const sharedRes = await dispatch();
+  const sharedRes = await dispatch(200, third);
   expect([
     sharedRes.buyer.length,
     sharedRes.other.length,
@@ -690,7 +731,7 @@ it("handles shared evidence, unlinked milestones, run-fallback milestones, and u
   ]).toEqual([1, 1, 0]);
 
   await queueMilestone(sharedBox.id, "out_for_delivery", [buyer, other, third]);
-  const sharedOfd = await dispatch();
+  const sharedOfd = await dispatch(200, third);
   expect([
     sharedOfd.buyer.length,
     sharedOfd.other.length,
@@ -698,7 +739,7 @@ it("handles shared evidence, unlinked milestones, run-fallback milestones, and u
   ]).toEqual([1, 1, 0]);
 
   await queueMilestone(sharedBox.id, "delivered", [buyer, other, third]);
-  const sharedDel = await dispatch();
+  const sharedDel = await dispatch(200, third);
   expect([sharedDel.buyer.length, sharedDel.other.length]).toEqual([1, 1]);
   expectGenericDelivered(sharedDel.third, "Robin and Sam", [
     "Synthetic shared box",
@@ -712,11 +753,11 @@ it("handles shared evidence, unlinked milestones, run-fallback milestones, and u
   await addShopEvidence(stealthBox.id, buyer);
   for (const kind of ["out_for_delivery", "delayed"] as const) {
     await queueMilestone(stealthBox.id, kind);
-    const sent = await dispatch();
+    const sent = await dispatch(200, third);
     expect([sent.buyer.length, sent.other.length]).toEqual([1, 0]);
   }
   await queueMilestone(stealthBox.id, "delivered");
-  const stealthDel = await dispatch();
+  const stealthDel = await dispatch(200, third);
   expect(alertEntityId(stealthDel.buyer)).toBe(stealthBox.shortcode);
   expectGenericDelivered(stealthDel.other, "Robin", [
     "Synthetic stealth parcel",
@@ -728,11 +769,11 @@ it("handles shared evidence, unlinked milestones, run-fallback milestones, and u
   // Run-member fallback for milestones on an unlinked shop_sync shipment with no evidence rows.
   const runOnlyBox = await box("Synthetic run-fallback parcel");
   await admit("shipment", [runOnlyBox.id], await runOf("shop_sync", "manual"));
-  await dispatch();
+  await dispatch(200, third);
   await queueMilestone(runOnlyBox.id, "out_for_delivery");
-  expect((await dispatch()).other).toEqual([]);
+  expect((await dispatch(200, third)).other).toEqual([]);
   await queueMilestone(runOnlyBox.id, "delivered");
-  expectGenericDelivered((await dispatch()).other, "Robin", [
+  expectGenericDelivered((await dispatch(200, third)).other, "Robin", [
     "Synthetic run-fallback parcel",
     runOnlyBox.shortcode,
   ]);
@@ -740,9 +781,9 @@ it("handles shared evidence, unlinked milestones, run-fallback milestones, and u
   // Truly unknown maintenance shipment still alerts both members.
   const unknownBox = await box("Synthetic unknown shared parcel");
   await admit("shipment", [unknownBox.id]);
-  await dispatch();
+  await dispatch(200, third);
   await queueMilestone(unknownBox.id, "delivered");
-  const unknownDel = await dispatch();
+  const unknownDel = await dispatch(200, third);
   expect([
     alertEntityId(unknownDel.buyer),
     alertEntityId(unknownDel.other),
@@ -750,7 +791,7 @@ it("handles shared evidence, unlinked milestones, run-fallback milestones, and u
   expect(await unsettled()).toBe(0);
 });
 
-it("tells what a Run asked by day, and admits nothing in the quiet hours", async () => {
+it("deduplicates a Run notice and skips quiet-hour admission", async () => {
   const { buyer } = await household();
   const asked = { runId: randomUUID(), memberPartyId: buyer.party.id };
   const admitAt = (hour: number) => {

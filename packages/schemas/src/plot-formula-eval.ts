@@ -48,7 +48,6 @@ export interface PlotFormulaSourceSeries {
   readonly meta?: {
     readonly sampleCount?: number;
     readonly sampleCounts?: readonly number[];
-    readonly eligibleCounts?: readonly number[];
     readonly dayMasks?: readonly number[];
     readonly quality?: readonly PlotFormulaQuality[];
   };
@@ -553,17 +552,12 @@ function checkRatioStaticType(
 }
 
 function checkNodeStaticType(
-  node: PlotFormulaNode,
+  node: Exclude<PlotFormulaNode, { op: "ref" }>,
   nodeInfos: readonly NodeStaticInfo[],
   warnings: string[],
   granularity?: PlotGranularity,
 ): StaticCheckResult {
   switch (node.op) {
-    case "ref":
-      return mistyped(
-        "invalid_expression",
-        "Internal error: ref must be resolved prior to type checking.",
-      );
     case "const":
       return typed({
         ...UNTYPED_NODE,
@@ -688,7 +682,9 @@ export function validateFormulaRequest(
       warnings: [],
       displayFormula: "",
       depth: 0,
-      nodeCount: request.expression.nodes.length,
+      nodeCount: Array.isArray(request.expression?.nodes)
+        ? request.expression.nodes.length
+        : 0,
       ratioMode: null,
       dependencies: [],
     };
@@ -843,8 +839,10 @@ function evalRollingBuckets(
       skippedCoverage += 1;
       return "insufficient_window_coverage";
     }
+    const value = node.op === "rolling_mean" ? sum / count : sum;
+    if (!Number.isFinite(value)) return "non_finite_result";
     return {
-      value: node.op === "rolling_mean" ? sum / count : sum,
+      value,
       quality: count < node.window ? worstQuality(quality, "partial") : quality,
     };
   });
@@ -865,6 +863,7 @@ function evalCumulativeBuckets(
   let total = 0;
   // Null until a value starts the run.
   let quality: PlotFormulaQuality | null = null;
+  let observed = false;
   for (const bucket of input) {
     if (typeof bucket === "string") {
       if (node.resetOnGap) {
@@ -876,11 +875,14 @@ function evalCumulativeBuckets(
       buckets.push(bucket);
       continue;
     }
+    observed = true;
     total += bucket.value;
     quality = quality ? worstQuality(quality, bucket.quality) : bucket.quality;
-    buckets.push({ value: total, quality });
+    buckets.push(
+      Number.isFinite(total) ? { value: total, quality } : "non_finite_result",
+    );
   }
-  if (!quality && input.length > 0) {
+  if (!observed && input.length > 0) {
     warnings.push("Cumulative formula has no observed buckets in range.");
   }
   return buckets;
@@ -962,7 +964,7 @@ function evaluateNodeBuckets(
             input[b]!,
             input[b - node.offset]!,
             (curr, prev) => {
-              if (node.mode !== "percent") return curr - prev;
+              if (node.mode !== "percent") return finiteOrReason(curr - prev);
               return prev === 0
                 ? "division_by_zero"
                 : finiteOrReason(((curr - prev) / Math.abs(prev)) * 100);
@@ -1069,12 +1071,11 @@ function tryEvaluateLinearProviderTotal(
 }
 
 function collectReferencedSeries(
-  rootIndex: number,
-  expr: PlotFormulaExpression,
+  subtree: readonly number[],
   resolvedSeriesByNode: ReadonlyMap<number, PlotFormulaSourceSeries>,
 ): PlotFormulaSourceSeries[] {
   const refs = new Map<string, PlotFormulaSourceSeries>();
-  for (const index of subtreeIndexes(rootIndex, expr)) {
+  for (const index of subtree) {
     const src = resolvedSeriesByNode.get(index);
     if (src && !refs.has(src.id)) refs.set(src.id, src);
   }
@@ -1248,7 +1249,8 @@ function computeFormulaTotal(
       useCompare,
     );
 
-  const refs = collectReferencedSeries(rootIndex, expr, resolvedSeriesByNode);
+  const subtree = [...subtreeIndexes(rootIndex, expr)];
+  const refs = collectReferencedSeries(subtree, resolvedSeriesByNode);
   const misalignment = () =>
     providerTotalMisalignment(
       refs,
@@ -1257,7 +1259,6 @@ function computeFormulaTotal(
       useCompare,
       totalLabel,
     );
-  const subtree = [...subtreeIndexes(rootIndex, expr)];
 
   if (rootNode.op === "ratio") {
     const hasPercentile = subtree.some(
@@ -1404,22 +1405,7 @@ export function evaluatePlotFormula(
   rankOffset = 0,
 ): PlotFormulaSeriesOut {
   const rank = (ctx.baseRank ?? ctx.series.length) + rankOffset;
-  const parsed = plotFormulaExpressionSchema.safeParse(request.expression);
-  if (!parsed.success) {
-    const firstIssue = parsed.error.issues[0];
-    return makeUnavailableFormulaSeries({
-      request,
-      rank,
-      bucketCount: ctx.bucketCount,
-      reasonCode: "invalid_expression",
-      reason: firstIssue?.message ?? "Invalid formula expression.",
-      displayFormula: "",
-      warnings: [],
-      dependencies: [],
-    });
-  }
-
-  const expr = parsed.data;
+  const expr = plotFormulaExpressionSchema.parse(request.expression);
   const rootIndex = expr.root ?? expr.nodes.length - 1;
   const refRoles = collectRefRoles(expr);
   const warnings: string[] = [];
@@ -1538,7 +1524,11 @@ export function evaluatePlotFormula(
       totalWarnings,
     );
     const buckets = allNodes[rootIndex]!;
-    return { buckets, values: buckets.map(bucketValue), total };
+    return {
+      buckets,
+      values: buckets.map(bucketValue),
+      total: total !== null && Number.isFinite(total) ? total : null,
+    };
   };
 
   // 5. Evaluate primary bucket values.

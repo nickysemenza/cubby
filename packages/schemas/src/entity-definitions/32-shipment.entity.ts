@@ -85,6 +85,18 @@ const SHIPMENT_PURPOSE_PRESENTATION = {
   },
 } satisfies Record<ShipmentPurpose, { color: ColorToken; glyph: EnumIcon }>;
 
+const unlinkedIncomingShipment = {
+  deletedAt: null,
+  purchaseId: null,
+  purpose: "incoming",
+} as const;
+
+const shipmentPurposeOptions = shipmentPurpose.options.map((value) => ({
+  value,
+  label: capitalize(value),
+  ...SHIPMENT_PURPOSE_PRESENTATION[value],
+}));
+
 const { definition, readSchemas } = defineEntityModel({
   key: "shipment",
   edges: [
@@ -506,11 +518,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         control: {
           kind: "select",
-          options: shipmentPurpose.options.map((value) => ({
-            value,
-            label: capitalize(value),
-            ...SHIPMENT_PURPOSE_PRESENTATION[value],
-          })),
+          options: shipmentPurposeOptions,
         },
         validation: {
           read: shipmentPurpose,
@@ -778,11 +786,7 @@ const { definition, readSchemas } = defineEntityModel({
               "trackingNumber",
               "deletedAt",
             ],
-            targetWhere: {
-              deletedAt: null,
-              purchaseId: null,
-              purpose: "incoming",
-            },
+            targetWhere: unlinkedIncomingShipment,
             peers: true,
           },
           {
@@ -792,33 +796,21 @@ const { definition, readSchemas } = defineEntityModel({
             table: "Purchase",
             match: { id: "id" },
             columns: ["vendorId", "vendorAccountId", "deletedAt"],
-            targetWhere: {
-              deletedAt: null,
-              purchaseId: null,
-              purpose: "incoming",
-            },
+            targetWhere: unlinkedIncomingShipment,
             peers: true,
           },
           {
             table: "VendorAccount",
             match: { id: "id" },
             columns: ["ledgerPartyId", "deletedAt"],
-            targetWhere: {
-              deletedAt: null,
-              purchaseId: null,
-              purpose: "incoming",
-            },
+            targetWhere: unlinkedIncomingShipment,
             peers: true,
           },
           {
             table: "SourceOrderObservation",
             match: { id: "id" },
             columns: ["emailId", "purchaseId", "checksum", "ledgerPartyId"],
-            targetWhere: {
-              deletedAt: null,
-              purchaseId: null,
-              purpose: "incoming",
-            },
+            targetWhere: unlinkedIncomingShipment,
             peers: true,
           },
           {
@@ -828,11 +820,7 @@ const { definition, readSchemas } = defineEntityModel({
             table: "ShipmentObservation",
             match: { id: "id" },
             columns: ["shipmentId", "supersededById"],
-            targetWhere: {
-              deletedAt: null,
-              purchaseId: null,
-              purpose: "incoming",
-            },
+            targetWhere: unlinkedIncomingShipment,
             peers: true,
           },
           {
@@ -901,11 +889,7 @@ const { definition, readSchemas } = defineEntityModel({
               "sender",
               "deletedAt",
             ],
-            targetWhere: {
-              deletedAt: null,
-              purchaseId: null,
-              purpose: "incoming",
-            },
+            targetWhere: unlinkedIncomingShipment,
             peers: true,
           },
           {
@@ -929,22 +913,14 @@ const { definition, readSchemas } = defineEntityModel({
             table: "ShipmentSourceCapture",
             match: { id: "id" },
             columns: ["searchText", "source"],
-            targetWhere: {
-              deletedAt: null,
-              purchaseId: null,
-              purpose: "incoming",
-            },
+            targetWhere: unlinkedIncomingShipment,
             peers: true,
           },
           {
             table: "ShipmentObservationCapture",
             match: { id: "id" },
             columns: ["observationId", "captureId"],
-            targetWhere: {
-              deletedAt: null,
-              purchaseId: null,
-              purpose: "incoming",
-            },
+            targetWhere: unlinkedIncomingShipment,
             peers: true,
           },
           {
@@ -957,11 +933,7 @@ const { definition, readSchemas } = defineEntityModel({
               "name",
               "deletedAt",
             ],
-            targetWhere: {
-              deletedAt: null,
-              purchaseId: null,
-              purpose: "incoming",
-            },
+            targetWhere: unlinkedIncomingShipment,
           },
         ],
       },
@@ -1163,9 +1135,9 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "multiselect",
         deriveSchema: true,
         schemaFromRead: true,
-        options: shipmentPurpose.options.map((value) => ({
+        options: shipmentPurposeOptions.map(({ value, label }) => ({
           value,
-          label: capitalize(value),
+          label,
         })),
         placeholder: "Filter purpose...",
       },
@@ -1266,7 +1238,7 @@ const { definition, readSchemas } = defineEntityModel({
           exceptions: "forbidden",
           label: "Unknown shipment purpose",
           satisfiedLabel: "Shipment purpose known",
-          message: "Classify the shipment as incoming or outgoing.",
+          message: "Classify the shipment as incoming, outgoing, or a return.",
           placement: { field: "purpose" },
         },
         {

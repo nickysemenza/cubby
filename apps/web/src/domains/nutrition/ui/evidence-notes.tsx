@@ -16,11 +16,11 @@ export function EvidenceNotes({
         : "Only package label nutrients were used."}
       {differences.map(({ key, label, usda }) => {
         const { displayName, unit } = TIER1_NUTRIENTS[key];
+        const displayUnit = unit === "UG" ? "µg" : unit.toLowerCase();
         return (
           <span key={key} className="block">
-            {displayName} per 100 g · label {trimAmount(label)}{" "}
-            {unit === "UG" ? "µg" : unit.toLowerCase()} used · USDA{" "}
-            {trimAmount(usda)} {unit === "UG" ? "µg" : unit.toLowerCase()}
+            {displayName} per 100 g · label {trimAmount(label)} {displayUnit}{" "}
+            used · USDA {trimAmount(usda)} {displayUnit}
           </span>
         );
       })}

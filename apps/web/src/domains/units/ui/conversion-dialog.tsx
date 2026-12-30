@@ -159,9 +159,15 @@ function ConversionDialogContent({
   const watchedValue = watchedAmount?.value;
   const watchedUnit = watchedAmount?.unit;
   React.useEffect(() => {
-    // Only update if we have both a value and a unit
-    if (watchedValue && watchedUnit) {
+    if (
+      typeof watchedValue === "number" &&
+      Number.isFinite(watchedValue) &&
+      watchedUnit?.trim()
+    ) {
       performConversions({ value: watchedValue, unit: watchedUnit });
+    } else {
+      setConversions({});
+      setPaths({});
     }
   }, [watchedValue, watchedUnit, performConversions]);
 
@@ -199,7 +205,7 @@ function ConversionDialogContent({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <Stack gap="sm">
             <h4 className="text-sm font-medium">Available Unit Mappings</h4>
-            <UnitMappingsTable mappings={filteredMappings} />
+            <UnitMappingsTable mappings={filteredMappings} kinds={kinds} />
           </Stack>
           <div>
             <FormWrapper

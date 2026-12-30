@@ -110,9 +110,32 @@ function fakeDatabase(
       const rendered = new PgDialect().sqlToQuery(query);
       if (
         allocation &&
-        rendered.sql.includes('"FinancialTransactionAllocation"') &&
+        /^\s*UPDATE "FinancialTransactionAllocation" SET /u.test(
+          rendered.sql,
+        ) &&
         rendered.sql.includes('"transactionId"')
       ) {
+        if (options.loser?.id !== allocation.transactionId)
+          throw new Error("Allocation update loser mismatch");
+        if (
+          !rendered.sql.includes(
+            '"FinancialTransactionAllocation".id = changes.id',
+          )
+        )
+          throw new Error("Missing allocation id join predicate");
+        const batch = JSON.parse(String(rendered.params[0])) as Array<{
+          id?: unknown;
+          patch?: { transactionId?: unknown; updatedAt?: unknown };
+        }>;
+        if (
+          batch.length !== 1 ||
+          batch[0]?.id !== allocation.id ||
+          batch[0]?.patch?.transactionId !== current.id ||
+          typeof batch[0]?.patch?.updatedAt !== "string"
+        )
+          throw new Error(
+            `Unexpected allocation batch payload: ${String(rendered.params[0])}`,
+          );
         allocation = { ...allocation, transactionId: current.id };
       }
       return mode === "objects" ? [] : { rows: [] };
@@ -231,6 +254,7 @@ function fakeDatabase(
     settlementReads,
     fxPurchaseIds,
     keeper: () => current,
+    allocation: () => allocation,
   };
 }
 
@@ -396,13 +420,17 @@ describe("merging twin financial transactions", () => {
       amountMinor: booking.amount,
       purchaseId: "00000000-0000-4000-8000-000000000501",
     });
-    const { db, keeper, audits, settlementReads, fxPurchaseIds } = fakeDatabase(
-      booking,
-      {
-        loser: { ...twin, status: "posted", postedDate },
-        allocation,
-      },
-    );
+    const {
+      db,
+      keeper,
+      audits,
+      settlementReads,
+      fxPurchaseIds,
+      allocation: movedAllocation,
+    } = fakeDatabase(booking, {
+      loser: { ...twin, status: "posted", postedDate },
+      allocation,
+    });
     await expect(
       mergeTwinFinancialTransactions(db, booking.id, twin.id),
     ).resolves.toMatchObject({
@@ -415,6 +443,7 @@ describe("merging twin financial transactions", () => {
         changes: expect.objectContaining(promotion),
       }),
     );
+    expect(movedAllocation()?.transactionId).toBe(booking.id);
     expect(settlementReads).toEqual(["posted"]);
     expect(fxPurchaseIds).toContain(allocation.purchaseId);
   });

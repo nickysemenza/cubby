@@ -97,7 +97,7 @@ struct PhotoSemanticRerankerTests {
         let result = try await reranker.rerank(evidence: ambiguous, candidates: candidates)
 
         // Ambiguous evidence has no deterministic pick: the photo waits for the member.
-        #expect(result.decisions[0].candidateID == nil)
+        #expect(result.decisions.map(\.candidateID) == [nil])
         #expect(result.modelStatus == .unavailable(status))
     }
 
@@ -108,7 +108,7 @@ struct PhotoSemanticRerankerTests {
 
         let result = try await reranker.rerank(evidence: decided, candidates: candidates)
 
-        #expect(result.decisions[0].candidateID == "MEA-ABCD")
+        #expect(result.decisions.map(\.candidateID) == ["MEA-ABCD"])
         #expect(result.modelStatus == .notNeeded)
         #expect(seen.calls.withLock { $0.isEmpty })
     }
@@ -154,7 +154,7 @@ struct PhotoSemanticRerankerTests {
 
         let result = try await reranker.rerank(evidence: ambiguous, candidates: candidates)
 
-        #expect(result.decisions[0].candidateID == nil)
+        #expect(result.decisions.map(\.candidateID) == [nil])
         #expect(result.modelStatus == .used)
     }
 
@@ -166,7 +166,7 @@ struct PhotoSemanticRerankerTests {
 
         let result = try await reranker.rerank(evidence: ambiguous, candidates: candidates)
 
-        #expect(result.decisions[0].candidateID == nil)
+        #expect(result.decisions.map(\.candidateID) == [nil])
         #expect(result.modelStatus == .failed(.guardrail))
     }
 

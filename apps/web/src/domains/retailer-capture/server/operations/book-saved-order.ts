@@ -107,7 +107,7 @@ import {
 } from "./clip-handler";
 import { ledgerCorroborates } from "./clip-vendor";
 import { findProductMatch } from "./context-lookup";
-import { clipPurchaseOf, clipVendorOf, readOrderMemory } from "./known-order";
+import { clipPurchaseOf, readOrderMemory } from "./known-order";
 import { openLine, saveLink } from "./link-products";
 import { openBooking, type BookingAuthority } from "./open-booking";
 import {
@@ -372,7 +372,7 @@ export async function matchSavedOrder(
 
     const found = await resolveStoreVendor(tx, member, host);
     if (found.kind !== "resolved") return unrecorded(`vendor_${found.kind}`);
-    const vendor = clipVendorOf(found.vendor);
+    const vendor = found.vendor;
     const { vendorId, vendorIds } = vendor;
     const { order: orderForCapture, promotedSiblingDomain } =
       await orderWithSiblingMerchant(tx, {

@@ -16,7 +16,7 @@ public struct PendingImageUploader: Sendable {
     /// images, then attach the combined ids in one record mutation.
     public struct PartialFailure: Error, Sendable {
         public let completedIDs: [ImageCode]
-        public let completedCount: Int
+        public var completedCount: Int { completedIDs.count }
         public let underlying: Error
     }
 
@@ -52,7 +52,7 @@ public struct PendingImageUploader: Sendable {
                 // The id is kept after PUT so a failed save reuses the bytes.
                 ids.append(result.imageID)
             } catch {
-                throw PartialFailure(completedIDs: ids, completedCount: offset, underlying: error)
+                throw PartialFailure(completedIDs: ids, underlying: error)
             }
         }
         progress?(.done)
@@ -74,7 +74,7 @@ public struct PendingImageUploader: Sendable {
                         contentType: ImageEncoding.Format.jpeg.contentType))
             }
         } catch {
-            throw PartialFailure(completedIDs: [], completedCount: 0, underlying: error)
+            throw PartialFailure(completedIDs: [], underlying: error)
         }
         return try await upload(files, progress: progress)
     }

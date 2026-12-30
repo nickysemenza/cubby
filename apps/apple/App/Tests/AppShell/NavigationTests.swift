@@ -70,6 +70,7 @@ struct NavigationTests {
                     continue
                 }
                 #expect(destination.nativeDestination == nil)
+                #expect(destination.webTarget == .route(path: destination.route, query: destination.query))
             }
             if destination.nativeDestination == nil {
                 let url = WebHandoff(baseURL: server).url(destination.webTarget)
@@ -170,23 +171,6 @@ struct NavigationTests {
         #expect(SidebarManifest.destination(.explore).matchesSearch("Plot"))
         #expect(SidebarManifest.destination(.health).matchesSearch("Sleep"))
         #expect(SidebarManifest.destination(.garden).matchesSearch("Garden plan"))
-    }
-
-    /// A sidebar entity opens natively only when the app can browse and list it; any other entity
-    /// entry falls back to its web route.
-    @Test func sidebarEntityOpensNativelyOnlyWhenBrowsable() {
-        for destination in SidebarManifest.sections.flatMap(\.destinations) {
-            guard let entity = destination.entity else { continue }
-            let native =
-                EntityCatalog.browsable.contains { $0.key == entity }
-                && entity.nativeActions.contains(.list) && destination.query.isEmpty
-            if native {
-                #expect(destination.nativeDestination == .entity(entity))
-            } else {
-                #expect(destination.nativeDestination == nil)
-                #expect(destination.webTarget == .route(path: destination.route, query: destination.query))
-            }
-        }
     }
 
     @Test func sidebarEntitySelectionOwnsBrowseDestination() {

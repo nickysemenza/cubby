@@ -78,15 +78,6 @@ const definedEntries = (
     ),
   );
 
-/** Split `total` cents evenly over `count` months, extra cents first. */
-const spreadCents = (total: number, count: number): number[] => {
-  const base = Math.floor(total / count);
-  const extra = total - base * count;
-  return Array.from({ length: count }, (_, index) =>
-    index < extra ? base + 1 : base,
-  );
-};
-
 const scenarioMonths = (
   scenario: CashFlowScenario,
   first: string,
@@ -226,6 +217,66 @@ const COUNTED_STATUSES = new Set<ProjectStatus>([
   "planning",
 ]);
 
+function summarizeCommitted(
+  committedRows: Awaited<ReturnType<typeof loadCommitted>>,
+  commitmentMoves: CashFlowProjectionArgs["commitmentMoves"],
+  currentMonth: string,
+  lastMonth: string,
+) {
+  const moveById = new Map(
+    commitmentMoves?.map((move) => [move.id, move.date]),
+  );
+  const commitments = committedRows.map((row) => {
+    const id = expenseShortcode.parse(row.id);
+    const scenarioDate = row.cost === null ? null : (moveById.get(id) ?? null);
+    if (scenarioDate !== null) moveById.delete(id);
+    return {
+      id,
+      name: row.name,
+      date: row.date,
+      amount: nullableMinorToMoney(row.cost),
+      scenarioDate,
+    };
+  });
+  const committedByMonth = new Map<
+    string,
+    { total: number; overdue: number }
+  >();
+  const planCommittedByMonth = new Map<string, number>();
+  let committedBeyondCents = 0;
+  let committedInHorizonCents = 0;
+  for (const row of commitments) {
+    if (row.amount === null) continue;
+    const amount = cents(row.amount);
+    const planMonth = monthOf(row.date);
+    const planTarget = planMonth < currentMonth ? currentMonth : planMonth;
+    planCommittedByMonth.set(
+      planTarget,
+      (planCommittedByMonth.get(planTarget) ?? 0) + amount,
+    );
+
+    const month = monthOf(row.scenarioDate ?? row.date);
+    if (month > lastMonth) {
+      committedBeyondCents += amount;
+      continue;
+    }
+    const target = month < currentMonth ? currentMonth : month;
+    const entry = committedByMonth.get(target) ?? { total: 0, overdue: 0 };
+    entry.total += amount;
+    if (month < currentMonth) entry.overdue += amount;
+    committedByMonth.set(target, entry);
+    committedInHorizonCents += amount;
+  }
+  return {
+    commitments,
+    unavailableCommitmentMoves: [...moveById.keys()],
+    committedByMonth,
+    planCommittedByMonth,
+    committedBeyondCents,
+    committedInHorizonCents,
+  };
+}
+
 /**
  * Forward monthly cash flow, computed on read ("Cash flow" in
  * docs/household-finance-analytics.md). `today` exists for tests; the
@@ -237,7 +288,6 @@ export async function cashFlowProjection(
   today: string = householdLocalDate(),
 ): Promise<CashFlowProjectionOut> {
   const currentMonth = monthOf(today);
-  const firstMonth = currentMonth;
   const lastMonth = shiftMonth(currentMonth, input.horizonMonths - 1);
   const horizon = Array.from({ length: input.horizonMonths }, (_, index) =>
     shiftMonth(currentMonth, index),
@@ -289,18 +339,19 @@ export async function cashFlowProjection(
       hasRecordedAmounts: false,
       hasUnpricedExpenses: false,
     };
-    observation.cents += Number(share.cents);
+    const shareCents = share.cents === null ? null : Number(share.cents);
+    observation.cents += shareCents ?? 0;
     observation.hasRecordedAmounts ||= share.cents !== null;
     observation.hasUnpricedExpenses ||= share.hasUnpricedExpenses;
     observed.set(share.month, observation);
-    if (share.cents === null) continue;
+    if (shareCents === null) continue;
     const bucket: BaselineBucket = buckets.get(share.key) ?? {
       label: share.label,
       byMonth: new Map(),
     };
     bucket.byMonth.set(
       share.month,
-      (bucket.byMonth.get(share.month) ?? 0) + Number(share.cents),
+      (bucket.byMonth.get(share.month) ?? 0) + shareCents,
     );
     if (share.suggestedCents !== null)
       bucket.suggestedCents =
@@ -493,71 +544,41 @@ export async function cashFlowProjection(
       unscheduled.push(base);
       continue;
     }
-    const months = Array.from(
-      { length: monthIndex(monthOf(endDate)) - monthIndex(currentMonth) + 1 },
-      (_, index) => shiftMonth(currentMonth, index),
-    );
-    const parts = spreadCents(remainingCents, months.length);
+    // Spread cents across the full duration, with any extra cents first.
+    const monthCount =
+      monthIndex(monthOf(endDate)) - monthIndex(currentMonth) + 1;
+    const monthlyCents = Math.floor(remainingCents / monthCount);
+    const extraCents = remainingCents - monthlyCents * monthCount;
+    const scheduledMonths = Math.min(monthCount, horizon.length);
     const byMonth = new Map<string, number>();
-    let beyond = 0;
-    months.forEach((month, index) => {
-      const part = parts[index] ?? 0;
-      if (month <= lastMonth) byMonth.set(month, part);
-      else beyond += part;
-    });
+    for (let index = 0; index < scheduledMonths; index++) {
+      byMonth.set(horizon[index]!, monthlyCents + (index < extraCents ? 1 : 0));
+    }
+    const beyond =
+      remainingCents -
+      (monthlyCents * scheduledMonths + Math.min(scheduledMonths, extraCents));
     beyondHorizonCents += beyond;
     envelopeCents.set(row.shortcode, byMonth);
     envelopes.push({ ...base, beyondHorizon: dollars(beyond) });
   }
 
-  const moveById = new Map(
-    input.commitmentMoves?.map((move) => [move.id, move.date]),
+  const {
+    commitments,
+    unavailableCommitmentMoves,
+    committedByMonth,
+    planCommittedByMonth,
+    committedBeyondCents,
+    committedInHorizonCents,
+  } = summarizeCommitted(
+    committedRows,
+    input.commitmentMoves,
+    currentMonth,
+    lastMonth,
   );
-  const commitments = committedRows.map((row) => {
-    const id = expenseShortcode.parse(row.id);
-    const scenarioDate = row.cost === null ? null : (moveById.get(id) ?? null);
-    if (scenarioDate !== null) moveById.delete(id);
-    return {
-      id,
-      name: row.name,
-      date: row.date,
-      amount: nullableMinorToMoney(row.cost),
-      scenarioDate,
-    };
-  });
-  const committedByMonth = new Map<
-    string,
-    { total: number; overdue: number }
-  >();
-  const planCommittedByMonth = new Map<string, number>();
-  let committedBeyondCents = 0;
-  let committedInHorizonCents = 0;
-  for (const row of commitments) {
-    if (row.amount === null) continue;
-    const amount = cents(row.amount);
-    const planMonth = monthOf(row.date);
-    const planTarget = planMonth < currentMonth ? currentMonth : planMonth;
-    planCommittedByMonth.set(
-      planTarget,
-      (planCommittedByMonth.get(planTarget) ?? 0) + amount,
-    );
-
-    const month = monthOf(row.scenarioDate ?? row.date);
-    if (month > lastMonth) {
-      committedBeyondCents += amount;
-      continue;
-    }
-    const target = month < currentMonth ? currentMonth : month;
-    const entry = committedByMonth.get(target) ?? { total: 0, overdue: 0 };
-    entry.total += amount;
-    if (month < currentMonth) entry.overdue += amount;
-    committedByMonth.set(target, entry);
-    committedInHorizonCents += amount;
-  }
 
   const scenarioCents = new Map<string, { inflow: number; outflow: number }>();
   for (const scenario of input.scenarios) {
-    for (const month of scenarioMonths(scenario, firstMonth, lastMonth)) {
+    for (const month of scenarioMonths(scenario, currentMonth, lastMonth)) {
       const entry = scenarioCents.get(month) ?? { inflow: 0, outflow: 0 };
       entry[scenario.direction] += cents(scenario.amount);
       scenarioCents.set(month, entry);
@@ -629,7 +650,7 @@ export async function cashFlowProjection(
     irregular: input.irregular,
     history,
     commitments,
-    unavailableCommitmentMoves: [...moveById.keys()],
+    unavailableCommitmentMoves,
     estimateCoverage: {
       projectsCovered,
       projectsInScope: eligibleProjects.length,

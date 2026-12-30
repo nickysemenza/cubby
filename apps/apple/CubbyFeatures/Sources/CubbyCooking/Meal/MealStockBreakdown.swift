@@ -68,19 +68,23 @@ struct MealStockBreakdown: View {
             refresh += 1
         }
         .task(id: refresh) {
+            let generation = refresh
+            loading = true
+            defer {
+                if generation == refresh { loading = false }
+            }
             guard let input = ShoppingListInput.throughMealDay(day) else {
                 failure = "Check the meal date."
                 return
             }
-            loading = true
-            defer { loading = false }
             do {
                 let next = try await appModel.client.mealShoppingList(input)
                 try Task.checkCancellation()
+                guard generation == refresh else { return }
                 result = next
                 failure = nil
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, generation == refresh else { return }
                 failure = error.userMessage
             }
         }

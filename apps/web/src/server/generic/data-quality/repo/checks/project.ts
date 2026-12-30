@@ -3,6 +3,8 @@ import { qualityRecords } from "~/server/generic/data-quality/repo/builders";
 import { present } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
 
+import { qualityDateValue } from "./date-value";
+
 const loadProjectQualityRecords = qualityRecords("project", project, {
   kind: project.kind,
   status: project.status,
@@ -12,11 +14,6 @@ const loadProjectQualityRecords = qualityRecords("project", project, {
 
 /** Bump when the rules or their declared scoring metadata change. */
 const PROJECT_QUALITY_RULES_VERSION = 2;
-
-type ProjectDate = Date | string | null;
-
-const dateValue = (value: Exclude<ProjectDate, null>) =>
-  value instanceof Date ? value.getTime() : Date.parse(value);
 
 export const projectChecks = defineStoredEntityChecks({
   entity: "project",
@@ -37,7 +34,8 @@ export const projectChecks = defineStoredEntityChecks({
       pass: {
         custom: {
           label: "end date on or after start date",
-          test: (r) => dateValue(r.endDate!) >= dateValue(r.startDate!),
+          test: (r) =>
+            qualityDateValue(r.endDate!) >= qualityDateValue(r.startDate!),
         },
       },
     },

@@ -219,14 +219,10 @@ struct PhotoTileBadge: View {
             }
         case .suggested:
             capsule(fill: CubbyTokens.proposalBorder) { Image(.unknown) }
-        case .uploading(let progress):
+        case .uploading:
             capsule(fill: .black.opacity(0.55)) {
-                if let progress {
-                    ProgressView(value: progress).progressViewStyle(.circular)
-                } else {
-                    LoadingIndicator.spinner(label: "Uploading photo", controlSize: .regular)
-                        .progressViewStyle(.circular)
-                }
+                LoadingIndicator.spinner(label: "Uploading photo", controlSize: .regular)
+                    .progressViewStyle(.circular)
             }
             .controlSize(.mini)
             .tint(.white)

@@ -1,5 +1,6 @@
 import CubbyKitCore
 import Foundation
+import OSLog
 import Synchronization
 
 public enum PhotoImportDuplicateChoice: Codable, Sendable, Hashable {
@@ -30,11 +31,6 @@ public struct PhotoImportBatchItem: Sendable {
     /// What the suggestion engine ranked for this photo when the member confirmed it. Debugging
     /// evidence only, so it stays outside `analysis`, which the server compares by equality.
     public var suggestionSnapshot: ImageSuggestionSnapshot?
-    /// Convenience mirror of `analysis.library` — the commit item's `library` sibling of
-    /// `analysis` is built from this, not from `analysis` itself (`analysesMatch` in the server's
-    /// commit service compares `analysis` by JSON equality across every item resolving to one
-    /// image, and per-asset library data must not participate in that comparison).
-    public var library: LibraryAssetMetadata? { analysis.library }
 
     public init(
         clientID: String,
@@ -163,14 +159,6 @@ public enum PhotoImportCommitFailure: Error, LocalizedError, Sendable, Equatable
             "Cubby couldn't save its progress on this device, so nothing was sent. Try again."
         }
     }
-
-    /// Whether a later `reconcile()` can still settle this failure (versus a definite outcome).
-    public var needsReconciliation: Bool {
-        switch self {
-        case .commitOutcomeUncertain, .commitInvariant: true
-        default: false
-        }
-    }
 }
 
 /// The server's per-request photo-import cap: `stage` items, `commit` images/creates and
@@ -202,6 +190,9 @@ public struct PhotoStagedImage: Codable, Sendable, Hashable {
 /// exact hash match (perceptual matches are never conflated), and switching an item to
 /// `.keepBoth` drops a reused entry so the next stage uploads a fresh copy.
 public actor PhotoStagingSession {
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.nickysemenza.cubby", category: "PhotoImportStage")
+
     public struct Item: Sendable {
         public let clientID: String
         public let file: PhotoFile
@@ -285,16 +276,13 @@ public actor PhotoStagingSession {
         if !unstaged.isEmpty {
             progress?(.staging)
             for id in unstaged.map(\.clientID) { lastFailure.removeValue(forKey: id) }
-            let chunks = stride(from: 0, to: unstaged.count, by: PhotoImportLimits.maximumItemsPerRequest).map
-            {
-                Array(unstaged[$0..<min($0 + PhotoImportLimits.maximumItemsPerRequest, unstaged.count)])
-            }
+            let chunks = unstaged.chunked(into: PhotoImportLimits.maximumItemsPerRequest)
             let total = unstaged.count
             let completed = Mutex(0)
             let task = Task {
                 for chunk in chunks {
                     guard !Task.isCancelled else { break }
-                    await self.stageChunk(chunk) { _ in
+                    await self.stageChunk(chunk) {
                         let done = completed.withLock { value -> Int in
                             value += 1
                             return value
@@ -348,7 +336,7 @@ public actor PhotoStagingSession {
         }
     }
 
-    private func stageChunk(_ items: [Item], onUpload: @escaping @Sendable (String) -> Void) async {
+    private func stageChunk(_ items: [Item], onUpload: @escaping @Sendable () -> Void) async {
         let stageItems: [PhotoImportStageInputItemsItem] = items.compactMap { item in
             guard let contentType = PhotoImportStaging.contentType(for: item.file.contentType) else {
                 lastFailure[item.clientID] = .unsupportedContentType(item.file.contentType)
@@ -360,18 +348,10 @@ public actor PhotoStagingSession {
                 lastFailure[item.clientID] = .invalidStageResponse("analysis does not match file")
                 return nil
             }
-            return PhotoImportStageInputItemsItem(
-                clientId: item.clientID,
-                filename: item.file.filename,
-                contentType: contentType,
-                size: item.file.size,
-                width: item.file.width,
-                height: item.file.height,
-                sha256: item.analysis.sha256,
-                perceptualHash: item.analysis.perceptualHash?.hex,
-                sourceFingerprint: item.analysis.sourceFingerprint.map {
-                    .init(hash: $0.hash.hex, aspectRatio: $0.aspectRatio)
-                },
+            return PhotoImportStaging.stageItem(
+                clientID: item.clientID, file: item.file, contentType: contentType,
+                sha256: item.analysis.sha256, perceptualHash: item.analysis.perceptualHash,
+                sourceFingerprint: item.analysis.sourceFingerprint,
                 allowExactReuse: item.duplicateChoice != .keepBoth)
         }
         guard !stageItems.isEmpty else { return }
@@ -388,15 +368,20 @@ public actor PhotoStagingSession {
             }
             let results = await PresignedUpload.putFiles(
                 partitioned.uploads, maxConcurrency: maximumConcurrentUploads, put: put
-            ) { result in onUpload(result.id) }
+            ) { _ in onUpload() }
             for result in results {
                 if case .success = result.outcome {
                     staged[result.id] = PhotoStagedImage(imageID: result.imageID, reusedExisting: false)
                 }
             }
         } catch {
-            // Each missing id surfaces as `.stagingFailed` from `stageIfNeeded`; a later call retries.
-            return
+            // stageIfNeeded still reports all missing IDs together and preserves successful uploads.
+            if !error.isCancellation {
+                let reason = PhotoImportRunUploader.failureCode(error)
+                Self.logger.error(
+                    "Photo staging request failed: \(reason, privacy: .public); \(error.userMessage, privacy: .private)"
+                )
+            }
         }
     }
 }
@@ -620,11 +605,6 @@ public actor PhotoImportCommitTransaction {
             committedClientIDs.count == Set(payload.items.map(\.clientID)).count
         }
 
-        /// Client ids the server has not confirmed yet.
-        public var unconfirmedClientIDs: [String] {
-            payload.items.map(\.clientID).filter { !committedClientIDs.contains($0) }
-        }
-
         /// The same journal with expired staged images replaced by fresh ones. Confirmed items
         /// and created destinations are kept, so a retry only sends what never landed.
         public func replacingStaged(_ restaged: [String: PhotoStagedImage]) -> Self {
@@ -672,11 +652,9 @@ public actor PhotoImportCommitTransaction {
         chunkSize: Int = PhotoImportLimits.maximumItemsPerRequest,
         onJournal: (@Sendable (Journal) throws -> Void)? = nil
     ) {
-        self.payload = payload
-        self.journal = Journal(payload: payload)
-        self.client = client
-        self.chunkSize = max(1, min(chunkSize, PhotoImportLimits.maximumItemsPerRequest))
-        self.onJournal = onJournal
+        self.init(
+            journal: Journal(payload: payload), client: client, chunkSize: chunkSize,
+            onJournal: onJournal)
     }
 
     /// Resumes a journal recovered from disk; an ambiguous chunk stays ambiguous until reconciled.
@@ -1244,6 +1222,30 @@ enum PhotoImportStaging {
 
     static func contentType(for mimeType: String) -> PhotoImportStageInputItemsItemContentType? {
         PhotoImportStageInputItemsItemContentType.allCases.first { $0.rawValue == mimeType }
+    }
+
+    static func stageItem(
+        clientID: String,
+        file: PhotoFile,
+        contentType: PhotoImportStageInputItemsItemContentType,
+        sha256: String,
+        perceptualHash: PerceptualHash64?,
+        sourceFingerprint: SourceFingerprint?,
+        allowExactReuse: Bool?
+    ) -> PhotoImportStageInputItemsItem {
+        PhotoImportStageInputItemsItem(
+            clientId: clientID,
+            filename: file.filename,
+            contentType: contentType,
+            size: file.size,
+            width: file.width,
+            height: file.height,
+            sha256: sha256,
+            perceptualHash: perceptualHash?.hex,
+            sourceFingerprint: sourceFingerprint.map {
+                .init(hash: $0.hash.hex, aspectRatio: $0.aspectRatio)
+            },
+            allowExactReuse: allowExactReuse)
     }
 
     static func partition(

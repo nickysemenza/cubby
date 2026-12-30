@@ -62,10 +62,6 @@ struct HouseholdImageCursor {
         // The first one of all follows screens that loaded before anyone was listening.
         let gap = last == nil || (frame.type == "ring" && frame.previous != last)
         guard !gap, let changes = frame.changes else { return .unknown }
-        return Self.named(changes)
-    }
-
-    private static func named(_ changes: [String: [String]?]) -> ImageChanges? {
         let images = ImageChanges(changes: changes)
         return images.isEmpty ? nil : images
     }

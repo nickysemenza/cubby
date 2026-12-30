@@ -844,6 +844,7 @@ export function SpendingAttributionMatrix({
                 </Row>
               );
             }}
+            interactiveColumnHeaders={Boolean(onSoloParty)}
             renderColumnHeader={(col) =>
               onSoloParty ? (
                 <button

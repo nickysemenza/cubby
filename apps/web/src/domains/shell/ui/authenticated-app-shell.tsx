@@ -158,6 +158,7 @@ function MobileRouteBar({ pathname }: { pathname: string }) {
     () => false,
   );
   const descriptor = resolveMobileRoute(pathname);
+  const { parentTo } = descriptor;
   const leaf = navLeafForPath(pathname);
   const domain = leaf?.domain ?? domainForRoute(pathname);
   const RouteIcon = leaf?.icon;
@@ -170,12 +171,12 @@ function MobileRouteBar({ pathname }: { pathname: string }) {
         </div>
       ) : (
         <>
-          {descriptor.parentTo !== null && (
+          {parentTo !== null && (
             <Button
               aria-label="Back"
               onClick={() => {
                 if (canGoBack) router.history.back();
-                else void router.navigate({ to: descriptor.parentTo ?? "/" });
+                else void router.navigate({ to: parentTo });
               }}
               variant="ghost"
               size="icon"

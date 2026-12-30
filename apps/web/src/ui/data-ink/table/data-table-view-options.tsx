@@ -12,22 +12,8 @@ import {
   isLiveTableLayoutCustomized,
 } from "./column-layout";
 import { FieldPresentationMark } from "./column-presentation";
-import type {
-  CubbyColumn as Column,
-  CubbyTable as Table,
-} from "./table-features";
+import type { CubbyTable as Table } from "./table-features";
 import { mobileColumnLabel } from "./table-meta";
-
-const isStringHeader = (value: unknown): value is string =>
-  typeof value === "string";
-
-/** Shared column display label used across column menus and headers. */
-function columnLabel<TData extends RowData>(
-  column: Column<TData, unknown>,
-): string {
-  const header = column.columnDef.header;
-  return isStringHeader(header) ? header : mobileColumnLabel(column);
-}
 
 /** Simple checkbox toggle list for showing/hiding columns and restoring defaults. */
 export function ColumnVisibilityList<TData extends RowData>({
@@ -41,7 +27,7 @@ export function ColumnVisibilityList<TData extends RowData>({
     .getAllLeafColumns()
     .filter((column) => !isLockedColumn(column) && column.getCanHide());
   const visible = toggleable.filter((column) =>
-    needle ? columnLabel(column).toLowerCase().includes(needle) : true,
+    needle ? mobileColumnLabel(column).toLowerCase().includes(needle) : true,
   );
   const defaults = table.options.meta?.defaultLayout;
   const isCustomized = isLiveTableLayoutCustomized(table);
@@ -60,7 +46,7 @@ export function ColumnVisibilityList<TData extends RowData>({
       )}
       <div className="max-h-72 space-y-0.5 overflow-y-auto">
         {visible.map((column) => {
-          const label = columnLabel(column);
+          const label = mobileColumnLabel(column);
           const shown = column.getIsVisible();
           return (
             <label

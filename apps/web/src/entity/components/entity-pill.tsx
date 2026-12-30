@@ -23,6 +23,7 @@ export function EntityPill({
   name,
   displayImage,
   emoji,
+  record,
   fallback,
   parent,
   qualifier,
@@ -44,6 +45,7 @@ export function EntityPill({
   replaced?: string | null;
   displayImage?: ImageUrlSummary | null;
   emoji?: string | null;
+  record?: unknown;
   fallback?: ReactNode;
   /**
    * The mark's image hover preview. A pill inside a hover-card link passes
@@ -89,6 +91,7 @@ export function EntityPill({
           name={name}
           displayImage={displayImage ?? resolvedImage}
           emoji={emoji}
+          record={record}
           fallback={fallback}
           size="pill"
           preview={preview}

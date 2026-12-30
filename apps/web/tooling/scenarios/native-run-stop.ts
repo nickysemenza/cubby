@@ -22,9 +22,9 @@ export async function runNativeRunStopJourney(input: {
   const variables = { STOP_RUN_ID: run.publicId };
   await input.replay("run-stop-live.ad", variables);
   // The same transition a household cancel makes (`controlRun` "cancel").
-  const stopped = await input.pool.query<{ status: string }>(
+  const stopped = await input.pool.query(
     `UPDATE "Run" SET status = 'failed', "failureCode" = 'user_cancelled', "endedAt" = now(), "updatedAt" = now()
-     WHERE shortcode = $1 AND status = 'running' RETURNING status`,
+     WHERE shortcode = $1 AND status = 'running'`,
     [run.publicId],
   );
   if (stopped.rowCount !== 1)

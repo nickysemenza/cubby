@@ -28,17 +28,16 @@ export async function withDerivedRefresh<T>(
   controller.abort();
   clearTimeout(timer);
   wake?.();
-  const errors: unknown[] = outcome.kind === "failure" ? [outcome.error] : [];
   try {
     await pump;
   } catch (error) {
-    errors.push(error);
+    if (outcome.kind === "success") throw error;
+    throw new AggregateError(
+      [outcome.error, error],
+      "Journey or derived refresh failed",
+      { cause: error },
+    );
   }
-  if (errors.length === 1) throw errors[0];
-  if (errors.length > 1)
-    throw new AggregateError(errors, "Journey or derived refresh failed", {
-      cause: errors[0],
-    });
   if (outcome.kind === "failure") throw outcome.error;
   return outcome.value;
 }

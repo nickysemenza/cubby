@@ -25,22 +25,7 @@ import { recordFeatureUsage } from "~/server/ai/usage";
 import { getAiClient } from "~/server/clients/ai";
 import type { Database } from "~/server/db";
 
-type PersistFlowArtifactInput = {
-  feature: typeof RECIPE_FLOW_PRIMARY_FEATURE;
-  /** The model that produced the plan; the funding ladder may differ from the feature's. */
-  answeredModel: string;
-  fingerprint: string;
-  guidance: string | null;
-  plan: RecipeFlowArtifact["plan"];
-  warnings: RecipeFlowArtifact["warnings"];
-};
-
 export interface RecipeFlowPorts extends RecipeFlowReadPorts {
-  readonly persistArtifact: (
-    db: Database,
-    recipeId: RecipeId,
-    input: PersistFlowArtifactInput,
-  ) => Promise<RecipeFlowArtifact>;
   readonly recordFeatureUsage: typeof recordFeatureUsage;
   readonly generateRecipeFlow: ReturnType<
     typeof getAiClient
@@ -49,18 +34,6 @@ export interface RecipeFlowPorts extends RecipeFlowReadPorts {
 
 const productionRecipeFlowPorts: RecipeFlowPorts = {
   ...productionRecipeFlowReadPorts,
-  persistArtifact: async (_db, _recipeId, input) => {
-    const artifact = recipeFlowArtifactSchema.parse({
-      plan: input.plan,
-      guidance: input.guidance,
-      warnings: input.warnings,
-      contentFingerprint: input.fingerprint,
-      model: input.answeredModel,
-      promptVersion: input.feature.promptVersion,
-      generatedAt: new Date(),
-    });
-    return artifact;
-  },
   recordFeatureUsage,
   generateRecipeFlow: (...args) => getAiClient().generateRecipeFlow(...args),
 };
@@ -132,15 +105,6 @@ async function recordFlowCacheHit(
   );
 }
 
-async function persistFlowArtifact(
-  db: Database,
-  recipeId: RecipeId,
-  input: PersistFlowArtifactInput,
-  ports: RecipeFlowPorts,
-): Promise<RecipeFlowArtifact> {
-  return await ports.persistArtifact(db, recipeId, input);
-}
-
 export async function generateRecipeFlow(
   db: Database,
   input: RecipeFlowGenerateRequest,
@@ -169,6 +133,9 @@ export async function generateRecipeFlow(
   }
 
   let answeredModel: string = RECIPE_FLOW_PRIMARY_FEATURE.model;
+  let assessed:
+    | { candidate: RecipeFlowAiPlan; result: RecipeFlowCandidateSuggestion }
+    | undefined;
   const candidate = await ports.generateRecipeFlow(
     JSON.stringify(promptInput, null, 2),
     guidance,
@@ -187,39 +154,32 @@ export async function generateRecipeFlow(
         guidance,
         ...(input.force ? { regeneration: crypto.randomUUID() } : {}),
       },
-      // The runner's own repair pass now owns rejecting an invalid
-      // candidate (one retry, then throw) — this used to be a second call
-      // this service placed by hand. `assessRecipeFlowCandidate` below is
-      // no longer a second validation gate; it re-derives the normalized
-      // `plan`/`warnings` this service needs to persist, from a candidate
-      // the runner has already validated with this exact function.
-      validate: (plan) => assessRecipeFlowCandidate(recipe, plan),
+      validate: (plan) => {
+        const result = assessRecipeFlowCandidate(recipe, plan);
+        assessed = { candidate: plan, result };
+        return result;
+      },
       onAnswered: (model) => {
         answeredModel = model;
       },
     },
   );
-  const suggestion = assessRecipeFlowCandidate(recipe, candidate);
+  const suggestion =
+    assessed?.candidate === candidate
+      ? assessed.result
+      : assessRecipeFlowCandidate(recipe, candidate);
   if (!suggestion.ok) {
-    // Unreachable in practice — `validate` above is the same pure function
-    // applied to the same candidate, so the runner would already have
-    // thrown. Kept so a future change to this extraction can't silently
-    // persist something `assessRecipeFlowCandidate` disagrees with.
     throw new Error(
       `Generated recipe flow is invalid: ${suggestion.issues.join("; ")}`,
     );
   }
-  return await persistFlowArtifact(
-    db,
-    input.id,
-    {
-      feature: RECIPE_FLOW_PRIMARY_FEATURE,
-      answeredModel,
-      fingerprint,
-      guidance,
-      plan: suggestion.plan,
-      warnings: suggestion.warnings,
-    },
-    ports,
-  );
+  return recipeFlowArtifactSchema.parse({
+    plan: suggestion.plan,
+    guidance,
+    warnings: suggestion.warnings,
+    contentFingerprint: fingerprint,
+    model: answeredModel,
+    promptVersion: RECIPE_FLOW_PRIMARY_FEATURE.promptVersion,
+    generatedAt: new Date(),
+  });
 }

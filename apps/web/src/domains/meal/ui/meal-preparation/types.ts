@@ -9,7 +9,6 @@ import { formatCalendarDay } from "~/lib/date-format";
 
 type MealPreparationPortion = MealRecipePreparationPortionOut;
 export type MealPreparation = GetMealPreparationsOut["preparations"][number];
-export type MealPreparationsView = GetMealPreparationsOut;
 export type PreparationTargetOption = MealPreparationPortion["targetMeal"] & {
   mealKind: MealKind | null;
   /** The field-state words while `mealKind` has no value. */

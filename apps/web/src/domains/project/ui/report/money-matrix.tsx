@@ -15,11 +15,17 @@ import {
 import { Image } from "~/ui/domain/image";
 import { Picker } from "~/ui/forms/picker";
 
-import { bucketSums, comparedRange, type ReportBucket } from "./report-figures";
+import {
+  bucketSums,
+  comparedDifference,
+  comparedRange,
+  type ReportBucket,
+} from "./report-figures";
 import {
   heatCellClass,
   money,
   moneyRange,
+  REPORT_COST_COLUMNS,
   WorkedByLabel,
 } from "./report-parts";
 import { photosOf, type PhotoById } from "./report-photos";
@@ -111,18 +117,19 @@ function matrixColumns(
       id: string;
       header: string;
       value: (row: ProjectReportTrade) => number;
+      footer?: number;
     }[],
   ): StaticTableColumn<ProjectReportTrade>[] => {
     const max = Math.max(
       0,
       ...columns.flatMap(({ value }) => report.trades.map(value)),
     );
-    return columns.map(({ id, header, value }) => ({
+    return columns.map(({ id, header, value, footer }) => ({
       id,
       header,
       numeric: true,
       footer: money(
-        report.trades.reduce((total, row) => total + value(row), 0),
+        footer ?? report.trades.reduce((total, row) => total + value(row), 0),
       ),
       cellProps: (row) => ({
         className: heatCellClass(value(row), max),
@@ -144,15 +151,13 @@ function matrixColumns(
   };
   if (view === "costType")
     return [
-      ...heatColumns([
-        {
-          id: "materials",
-          header: "Materials",
-          value: (row) => row.materials,
-        },
-        { id: "services", header: "Services", value: (row) => row.services },
-        { id: "tools", header: "Tools", value: (row) => row.tools },
-      ]),
+      ...heatColumns(
+        REPORT_COST_COLUMNS.map(([id, header]) => ({
+          id,
+          header,
+          value: (row: ProjectReportTrade) => row[id],
+        })),
+      ),
       paid,
     ];
   const { comparison } = report;
@@ -173,13 +178,6 @@ function matrixColumns(
           );
         },
       }) satisfies StaticTableColumn<ProjectReportTrade>;
-    const gap = (row: ProjectReportTrade) => {
-      const compared = comparedRange(row, comparison);
-      return compared ? compared.likely - row.net : 0;
-    };
-    const [difference] = heatColumns([
-      { id: "difference", header: "Difference", value: gap },
-    ]);
     return [
       {
         ...paid,
@@ -195,7 +193,14 @@ function matrixColumns(
       range("low", "Low"),
       range("likely", "Likely"),
       range("high", "High"),
-      ...(difference ? [difference] : []),
+      ...heatColumns([
+        {
+          id: "difference",
+          header: "Difference",
+          value: (row) => comparedDifference(row, comparison) ?? 0,
+          footer: comparison.savedAfterTools.likely,
+        },
+      ]),
     ];
   }
   const sums = new Map(

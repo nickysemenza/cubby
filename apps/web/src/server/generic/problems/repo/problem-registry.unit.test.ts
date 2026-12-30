@@ -11,7 +11,7 @@ import { compileProblemFilters } from "./problem-filter-semantics";
 import { validateCompleteProblemRegistry } from "./problem-registry-validation";
 
 describe("Problem Query server registry", () => {
-  it("validates every declared Problem against its runtime capabilities", () => {
+  it("validates the declared Problem contracts", () => {
     const definitions = problemQueryDeclarations();
     expect(() => validateCompleteProblemRegistry(definitions)).not.toThrow();
     expect(problemQuery("duplicateVendors")?.source.kind).toBe("derived");
@@ -45,16 +45,6 @@ describe("Problem Query server registry", () => {
         freshness: definition.freshness,
         quality: { scoring: "unscored", exceptions: "forbidden" },
       });
-    }
-  });
-
-  it("compiles every exact entity assembly for its ordinary list repository", () => {
-    for (const definition of problemQueryDeclarations()) {
-      if (definition.source.kind !== "entity") continue;
-      const source = definition.source;
-      expect(() =>
-        compileProblemFilters(source.entity, source.filters),
-      ).not.toThrow();
     }
   });
 

@@ -76,7 +76,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .graph-canvas[data-animating="true"] .react-flow__node {
+  .graph-canvas[data-animating="true"] .react-flow__node:not(.dragging) {
     transition: none;
   }
 }

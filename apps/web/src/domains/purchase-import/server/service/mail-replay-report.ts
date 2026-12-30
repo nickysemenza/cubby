@@ -43,7 +43,9 @@ export function mailReplayDisagreement(
     if (!hasIdentity(baseline) || !hasIdentity(replay))
       return [...fields, "target_identity_unavailable"];
     const targets = (outcome: typeof baseline) =>
-      outcome.purchases.map((target) => JSON.stringify(target)).sort();
+      outcome.purchases
+        .map(({ orderId, vendor }) => JSON.stringify([orderId, vendor]))
+        .sort();
     return isEqual(targets(baseline), targets(replay))
       ? fields
       : [...fields, "purchases"];

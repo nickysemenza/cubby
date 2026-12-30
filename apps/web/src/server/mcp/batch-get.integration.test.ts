@@ -29,19 +29,13 @@ function extractToolError(response: {
 }
 /** Strip request-specific ids and timestamps from tool errors so single-vs-batch errors compare cleanly. */
 function normalizeToolError(error: unknown) {
-  const parsed = z
+  return z
     .object({
       code: z.string(),
       reason: z.string(),
       message: z.string(),
     })
-    .passthrough()
     .parse(error);
-  return {
-    code: parsed.code,
-    reason: parsed.reason,
-    message: parsed.message,
-  };
 }
 
 function measureQueries<T>(fn: () => Promise<T>) {
@@ -172,7 +166,7 @@ describe("MCP entity_read.get set-based batching", () => {
       .select({ deletedAt: product.deletedAt })
       .from(product)
       .where(eq(product.id, prodDeleted.id));
-    expect(deletedRow?.deletedAt).not.toBeNull();
+    expect(deletedRow?.deletedAt).toBeInstanceOf(Date);
 
     const missingProductCode = "PRD-9ZZZ";
     const mixedItems = [
@@ -471,6 +465,7 @@ describe("MCP entity_read.get set-based batching", () => {
     );
     expect(
       compact25Parsed.summary.succeeded +
+        (compact25Parsed.summary.omitted ?? 0) +
         (compact25Parsed.summary.notStarted ?? 0),
     ).toBe(25);
     expect(
@@ -481,7 +476,7 @@ describe("MCP entity_read.get set-based batching", () => {
     ).toBeLessThanOrEqual(100_000);
     expect(compact25.queryCount).toBe(compact5.queryCount);
 
-    // Full detail on 25 products (all with a location breadcrumb) -> constant queries!
+    // Full detail on 25 vendors -> constant queries!
     const rootLoc = await insertFieldsFixture(ctx.db, "location", {
       name: "Synthetic House",
       type: "room",
@@ -536,11 +531,13 @@ describe("MCP entity_read.get set-based batching", () => {
         expect(res.isError).not.toBe(true);
       }
     });
+    const fullVendorSummary = rawBatchOut.parse(
+      fullVendor25.value.structuredContent,
+    ).summary;
     expect(
-      rawBatchOut.parse(fullVendor25.value.structuredContent).summary
-        .succeeded +
-        (rawBatchOut.parse(fullVendor25.value.structuredContent).summary
-          .notStarted ?? 0),
+      fullVendorSummary.succeeded +
+        (fullVendorSummary.omitted ?? 0) +
+        (fullVendorSummary.notStarted ?? 0),
     ).toBe(25);
     expect(
       Buffer.byteLength(

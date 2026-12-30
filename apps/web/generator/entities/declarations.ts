@@ -10,7 +10,10 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { validatePredicateBaseline } from "./predicate-baseline.ts";
 import { EntityDeclarationError, SPEC_DIRECTORY } from "./source.ts";
-import { DERIVED_GALLERY_EDGE_NOTE } from "@cubby/schemas/entity-definitions/definition";
+import {
+  DERIVED_GALLERY_EDGE_NOTE,
+  publicReadFieldSchemas,
+} from "@cubby/schemas/entity-definitions/definition";
 import {
   declarationModules,
   declaredGalleryEntities,
@@ -19,12 +22,6 @@ import {
   type DeclarationObject,
 } from "./declaration-types.ts";
 export * from "./declaration-types.ts";
-
-export const compileLoadedEntityDeclarations = (
-  loaded: readonly DeclarationObject[],
-): CompiledEntity[] => {
-  return compileEntityDeclarations(loaded);
-};
 
 export const loadEntityDeclarationBundle = async (): Promise<{
   entities: CompiledEntity[];
@@ -50,33 +47,6 @@ export const loadEntityDeclarationBundle = async (): Promise<{
         throw new EntityDeclarationError(
           `${entry.name} exports filterSchemas; declare filters as descriptors with deriveSchema instead.`,
         );
-      const publicReadSchemas: Record<string, z.ZodType> = {};
-      if (
-        typeof raw.model === "object" &&
-        raw.model !== null &&
-        "fields" in raw.model &&
-        Array.isArray(raw.model.fields)
-      ) {
-        for (const field of raw.model.fields) {
-          if (
-            typeof field === "object" &&
-            field !== null &&
-            "key" in field &&
-            typeof field.key === "string" &&
-            "validation" in field &&
-            typeof field.validation === "object" &&
-            field.validation !== null &&
-            "publicRead" in field.validation &&
-            field.validation.publicRead instanceof z.ZodType
-          ) {
-            const readKey =
-              "readKey" in field && typeof field.readKey === "string"
-                ? field.readKey
-                : field.key;
-            publicReadSchemas[readKey] = field.validation.publicRead;
-          }
-        }
-      }
       declarationModules.set(String(raw.key), {
         path: `../entity-definitions/${entry.name.replace(/\.ts$/, "")}`,
         readSchemas: z
@@ -86,7 +56,7 @@ export const loadEntityDeclarationBundle = async (): Promise<{
             detail: z.instanceof(z.ZodObject),
           })
           .parse(raw.readSchemas),
-        publicReadSchemas,
+        publicReadSchemas: {},
         enumExports: Object.keys(module).filter((key) =>
           key.startsWith("generated"),
         ),
@@ -105,21 +75,19 @@ export const loadEntityDeclarationBundle = async (): Promise<{
       return raw;
     }),
   );
-  const entities = compileLoadedEntityDeclarations(loaded);
+  const entities = compileEntityDeclarations(loaded);
   const customReadModuleCache = new Map<string, Record<string, unknown>>();
   const loadContractReadSchema = async (
     entityKey: string,
     ref: { readonly module: string; readonly export: string },
-    fallback: z.ZodObject,
+    readSchemas: NonNullable<
+      ReturnType<typeof declarationModules.get>
+    >["readSchemas"],
   ): Promise<z.ZodObject> => {
     if (ref.module === `@cubby/schemas/entity-contracts/${entityKey}`) {
-      const mod = declarationModules.get(entityKey);
-      if (mod) {
-        if (ref.export.endsWith("RawListItemOut")) return mod.readSchemas.list;
-        if (ref.export.endsWith("RawDetailOut")) return mod.readSchemas.detail;
-        return mod.readSchemas.output;
-      }
-      return fallback;
+      if (ref.export.endsWith("RawListItemOut")) return readSchemas.list;
+      if (ref.export.endsWith("RawDetailOut")) return readSchemas.detail;
+      return readSchemas.output;
     }
     let loadedMod = customReadModuleCache.get(ref.module);
     if (!loadedMod) {
@@ -142,20 +110,12 @@ export const loadEntityDeclarationBundle = async (): Promise<{
       const c = entity.contract;
       const [output, list, detail, mcpOutput, mcpList, mcpDetail] =
         await Promise.all([
-          loadContractReadSchema(entity.key, c.output, mod.readSchemas.output),
-          loadContractReadSchema(entity.key, c.list, mod.readSchemas.list),
-          loadContractReadSchema(entity.key, c.detail, mod.readSchemas.detail),
-          loadContractReadSchema(
-            entity.key,
-            c.mcpOutput,
-            mod.readSchemas.output,
-          ),
-          loadContractReadSchema(entity.key, c.mcpList, mod.readSchemas.list),
-          loadContractReadSchema(
-            entity.key,
-            c.mcpDetail,
-            mod.readSchemas.detail,
-          ),
+          loadContractReadSchema(entity.key, c.output, mod.readSchemas),
+          loadContractReadSchema(entity.key, c.list, mod.readSchemas),
+          loadContractReadSchema(entity.key, c.detail, mod.readSchemas),
+          loadContractReadSchema(entity.key, c.mcpOutput, mod.readSchemas),
+          loadContractReadSchema(entity.key, c.mcpList, mod.readSchemas),
+          loadContractReadSchema(entity.key, c.mcpDetail, mod.readSchemas),
         ]);
       mod.contractReadSchemas = {
         output,
@@ -169,10 +129,20 @@ export const loadEntityDeclarationBundle = async (): Promise<{
   );
   validateEntityIdentitiesParity(entities);
   validatePredicateBaseline(entities);
+  const edges = loaded.flatMap((raw, index) => {
+    const parsed = parsedEntity(raw, index);
+    const mod = declarationModules.get(parsed.key);
+    if (mod && parsed.model) {
+      mod.publicReadSchemas = publicReadFieldSchemas({
+        model: parsed.model,
+      }) as Record<string, z.ZodType>;
+    }
+    return parsed.edges;
+  });
   return {
     entities,
     declarations: loaded,
-    edges: loaded.flatMap((raw, index) => parsedEntity(raw, index).edges),
+    edges,
   };
 };
 
@@ -189,17 +159,9 @@ const validateEntityIdentitiesParity = (
       `ENTITY_IDENTITIES/ENTITY_KEYS in packages/schemas/src/values/entity-identities.ts drifted from *.entity.ts declarations.\nExpected: ${expectedKeys.join(", ")}\nActual:   ${actualKeys.join(", ")}`,
     );
   }
-  const byKey = new Map<string, (typeof ENTITY_IDENTITIES)[number]>(
-    ENTITY_IDENTITIES.map((entry) => [entry.key, entry]),
-  );
-  for (const entity of entities) {
-    const identity = byKey.get(entity.key);
-    if (!identity) {
-      throw new EntityDeclarationError(
-        `Missing ${entity.key} in packages/schemas/src/values/entity-identities.ts`,
-      );
-    }
-    const actualShortcode = entity.shortcode ?? null;
+  for (const [index, entity] of entities.entries()) {
+    const identity = ENTITY_IDENTITIES[index]!;
+    const actualShortcode = entity.shortcode;
     if (identity.shortcode !== actualShortcode) {
       throw new EntityDeclarationError(
         `${entity.key} shortcode mismatch: entity-identities.ts has ${String(identity.shortcode)}, declaration has ${String(actualShortcode)}`,

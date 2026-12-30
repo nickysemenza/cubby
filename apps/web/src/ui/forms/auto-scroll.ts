@@ -3,18 +3,10 @@ interface DndPoint {
   y: number;
 }
 
-type DndAutoScrollAxis = "horizontal" | "vertical" | "both";
-
 export interface DndAutoScrollOptions {
-  axis?: DndAutoScrollAxis;
   edgeSize?: number;
   maxSpeed?: number;
   onScroll?: (container: HTMLElement) => void;
-}
-
-interface DndScrollVelocity {
-  x: number;
-  y: number;
 }
 
 function edgeVelocity(
@@ -36,21 +28,11 @@ function edgeVelocity(
 function computeDndScrollVelocity(
   rect: Pick<DOMRect, "left" | "right" | "top" | "bottom">,
   point: DndPoint,
-  {
-    axis = "both",
-    edgeSize = 32,
-    maxSpeed = 18,
-  }: Omit<DndAutoScrollOptions, "onScroll"> = {},
-): DndScrollVelocity {
+  { edgeSize = 32, maxSpeed = 18 }: Omit<DndAutoScrollOptions, "onScroll"> = {},
+): DndPoint {
   return {
-    x:
-      axis === "vertical"
-        ? 0
-        : edgeVelocity(point.x, rect.left, rect.right, edgeSize, maxSpeed),
-    y:
-      axis === "horizontal"
-        ? 0
-        : edgeVelocity(point.y, rect.top, rect.bottom, edgeSize, maxSpeed),
+    x: edgeVelocity(point.x, rect.left, rect.right, edgeSize, maxSpeed),
+    y: edgeVelocity(point.y, rect.top, rect.bottom, edgeSize, maxSpeed),
   };
 }
 
@@ -66,12 +48,11 @@ function containsPoint(element: HTMLElement, point: DndPoint): boolean {
 
 /** Prefer the deepest registered scroll region under the pointer. */
 function findDndScrollContainer(
-  containers: Iterable<HTMLElement | null>,
+  containers: readonly HTMLElement[],
   point: DndPoint,
 ): HTMLElement | null {
-  const candidates = [...containers].filter(
-    (element): element is HTMLElement =>
-      !!element && containsPoint(element, point),
+  const candidates = containers.filter((element) =>
+    containsPoint(element, point),
   );
   for (let index = candidates.length - 1; index >= 0; index -= 1) {
     const candidate = candidates[index];

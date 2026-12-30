@@ -32,14 +32,12 @@ const toggleVariants = cva(
 const ToggleGroupContext = React.createContext<
   VariantProps<typeof toggleVariants> & {
     spacing?: number;
-    orientation?: "horizontal" | "vertical";
     hasIndicator?: boolean;
   }
 >({
   size: "default",
   variant: "default",
   spacing: 0,
-  orientation: "horizontal",
   hasIndicator: false,
 });
 
@@ -50,6 +48,7 @@ function ToggleGroup({
   spacing = 0,
   orientation = "horizontal",
   children,
+  style,
   ...props
 }: ToggleGroupPrimitive.Props &
   VariantProps<typeof toggleVariants> & {
@@ -103,10 +102,29 @@ function ToggleGroup({
       );
     };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(root);
-    return () => observer.disconnect();
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    const observeItems = () => {
+      if (!resize) return;
+      resize.disconnect();
+      resize.observe(root);
+      for (const item of root.querySelectorAll('[data-slot="toggle-group-item"]'))
+        resize.observe(item);
+    };
+    observeItems();
+    const mutations = new MutationObserver((records) => {
+      if (records.some((record) => record.type === "childList")) observeItems();
+      measure();
+    });
+    mutations.observe(root, {
+      attributes: true,
+      attributeFilter: ["aria-pressed", "data-pressed"],
+      childList: true,
+      subtree: true,
+    });
+    return () => {
+      resize?.disconnect();
+      mutations.disconnect();
+    };
   }, [pillHorizontal, valueKey, children]);
 
   const contextValue = React.useMemo(
@@ -114,10 +132,9 @@ function ToggleGroup({
       variant,
       size,
       spacing,
-      orientation,
       hasIndicator: pillHorizontal && indicator !== null,
     }),
-    [variant, size, spacing, orientation, pillHorizontal, indicator],
+    [variant, size, spacing, pillHorizontal, indicator],
   );
 
   return (
@@ -127,8 +144,13 @@ function ToggleGroup({
       data-variant={variant}
       data-size={size}
       data-spacing={spacing}
+      orientation={orientation}
       data-orientation={orientation}
-      style={{ "--gap": spacing } as React.CSSProperties}
+      style={
+        typeof style === "function"
+          ? (state) => ({ "--gap": spacing, ...style(state) })
+          : ({ "--gap": spacing, ...style } as React.CSSProperties)
+      }
       className={cn(
         "group/toggle-group relative flex w-fit max-w-full flex-row items-center gap-[--spacing(var(--gap))] overflow-x-auto [scrollbar-width:none] data-[spacing=0]:rounded-control data-[spacing=0]:data-[variant=outline]:border data-[spacing=0]:data-[variant=outline]:border-border data-[variant=pill]:gap-0.5 data-[variant=pill]:rounded-full data-[variant=pill]:bg-fill-2 data-[variant=pill]:p-0.5 data-vertical:flex-col data-vertical:items-stretch",
         className,

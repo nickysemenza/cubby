@@ -24,6 +24,7 @@ import { OWNER_FILTER_HOUSEHOLD } from "@cubby/schemas/values/filter";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, inArray, lte, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { groupBy } from "es-toolkit";
 
 import { soleCardAccessSql } from "~/domains/financial-account/server/repo/purchaser";
 import { settlementTransactionSql } from "~/domains/financial-transaction/server/repo/settlement-conflicts";
@@ -115,8 +116,6 @@ const isIndividual = <Party extends { kind: string }>(
 ): party is Party & { kind: "member" | "guest" } =>
   party?.kind === "member" || party?.kind === "guest";
 
-const today = (): string => householdLocalDate();
-
 const acquisitionStep = (
   acquisitions: Acquisition[],
 ): InventoryOwnershipStep => ({
@@ -182,7 +181,7 @@ const loadAcquisitionExpenseRows = async (
         inArray(expense.productId, productIds),
         notDeleted(expense),
         actualExpense(),
-        lte(expense.date, today()),
+        lte(expense.date, householdLocalDate()),
         sql.raw(expenseAcquisitionSql(quotedTable(expense))),
       ),
     );
@@ -208,7 +207,7 @@ const loadSparsePurchaseRows = async (
       and(
         eq(entityLink.fromEntityId, purchase.id),
         notDeleted(purchase),
-        lte(purchase.date, today()),
+        lte(purchase.date, householdLocalDate()),
       ),
     )
     .where(
@@ -267,7 +266,7 @@ const loadPurchaseExpenseRows = async (
         inArray(expense.purchaseId, purchaseIds),
         notDeleted(expense),
         actualExpense(),
-        lte(expense.date, today()),
+        lte(expense.date, householdLocalDate()),
       ),
     );
 };
@@ -287,16 +286,26 @@ export function applicablePurchaseProductLines<
 
 type SingleAcquisition = { productId: ProductId; acquisition: Acquisition };
 
-const groupPurchaseExpenses = (rows: PurchaseExpenseRow[]) => {
-  const grouped = new Map<PurchaseId, PurchaseExpenseRow[]>();
+const groupByKey = <T, K>(
+  rows: readonly T[],
+  keyOf: (row: T) => K | null | undefined,
+): Map<K, T[]> => {
+  const grouped = new Map<K, T[]>();
   for (const row of rows) {
-    if (!row.purchaseId) continue;
-    const purchaseRows = grouped.get(row.purchaseId) ?? [];
-    purchaseRows.push(row);
-    grouped.set(row.purchaseId, purchaseRows);
+    const key = keyOf(row);
+    if (key == null) continue;
+    let bucket = grouped.get(key);
+    if (!bucket) {
+      bucket = [];
+      grouped.set(key, bucket);
+    }
+    bucket.push(row);
   }
   return grouped;
 };
+
+const groupPurchaseExpenses = (rows: PurchaseExpenseRow[]) =>
+  groupByKey(rows, (row) => row.purchaseId);
 
 const addAcquisition = (
   acquisitionsByProduct: Map<ProductId, Map<string, Acquisition>>,
@@ -335,7 +344,11 @@ const collectAcquisitions = (args: {
     const purchaseRow = row.purchaseId
       ? args.purchaseById.get(row.purchaseId)
       : undefined;
-    if (purchaseRow && purchaseRow.date !== null && purchaseRow.date > today())
+    if (
+      purchaseRow &&
+      purchaseRow.date !== null &&
+      purchaseRow.date > householdLocalDate()
+    )
       continue;
     addAcquisition(acquisitionsByProduct, row.productId, {
       // A removed Purchase no longer supplies a live Product-Purchase
@@ -355,26 +368,18 @@ const collectAcquisitions = (args: {
       lines,
       row.productId,
     );
+    const eligibleLines = applicableLines.filter((line) => line.isAcquisition);
     // Unrelated product lines never become evidence for this product. A sparse
     // link with no applicable lines remains valid lump-sum provenance.
-    if (
-      applicableLines.length > 0 &&
-      applicableLines.every((line) => !line.isAcquisition)
-    ) {
+    if (applicableLines.length > 0 && eligibleLines.length === 0) {
       continue;
     }
     addAcquisition(acquisitionsByProduct, row.productId, {
       key: `purchase:${row.purchaseId}`,
       purchaseId: row.purchaseId,
       purchaseShortcode: row.purchaseShortcode,
-      expenseIds: applicableLines
-        .filter((line) => line.isAcquisition)
-        .map((line) => line.shortcode)
-        .sort(),
-      expenseInternalIds: applicableLines
-        .filter((line) => line.isAcquisition)
-        .map((line) => line.id)
-        .sort(),
+      expenseIds: eligibleLines.map((line) => line.shortcode).sort(),
+      expenseInternalIds: eligibleLines.map((line) => line.id).sort(),
       vendorAccountId: row.vendorAccountId,
     });
   }
@@ -519,25 +524,11 @@ const loadIndividualParties = async (
     .where(and(inArray(ledgerParty.id, ids), notDeleted(ledgerParty)));
 };
 
-const indexBeneficiaries = (rows: BeneficiaryRow[]) => {
-  const grouped = new Map<string, BeneficiaryRow[]>();
-  for (const row of rows) {
-    const values = grouped.get(row.expenseShortcode) ?? [];
-    values.push(row);
-    grouped.set(row.expenseShortcode, values);
-  }
-  return grouped;
-};
+const indexBeneficiaries = (rows: BeneficiaryRow[]) =>
+  groupByKey(rows, (row) => row.expenseShortcode);
 
-const indexPayments = (rows: PaymentDefault[]) => {
-  const grouped = new Map<PurchaseId, PaymentDefault[]>();
-  for (const row of rows) {
-    const values = grouped.get(row.purchaseId) ?? [];
-    values.push(row);
-    grouped.set(row.purchaseId, values);
-  }
-  return grouped;
-};
+const indexPayments = (rows: PaymentDefault[]) =>
+  groupByKey(rows, (row) => row.purchaseId);
 
 const resolveInheritedCandidate = (args: {
   acquisition: Acquisition;
@@ -772,9 +763,7 @@ async function loadInheritedCandidates(
   db: Database | DrizzleTransaction,
   productIds: ProductId[],
 ): Promise<Map<ProductId, InheritedCandidate>> {
-  const unresolved = new Map(
-    productIds.map((id) => [id, unresolvedCandidate()] as const),
-  );
+  const unresolved = new Map<ProductId, InheritedCandidate>();
   if (productIds.length === 0) return unresolved;
   const client = unwrapDb(db);
   const { acquisitionsByProduct, purchaseIds } = await loadProductAcquisitions(
@@ -937,13 +926,6 @@ const INHERITED_SOURCE_PHRASES = {
   inherited_payment_account: "Payment account",
 } satisfies Record<InventoryOwnershipStep["source"], string>;
 
-const OWNERSHIP_SOURCE_ENTITY = {
-  purchase: "purchase",
-  expense: "expense",
-  vendorAccount: "vendorAccount",
-  financialAccount: "financialAccount",
-} as const;
-
 /**
  * The shared field resolution for an entry's Owner (`ownerLedgerPartyId`),
  * the same contract Project/Task assignees carry: explicit owner wins, an
@@ -980,14 +962,12 @@ export const inventoryOwnerResolution = (
     sourceEntity:
       mode === "inherit" && winner?.ref
         ? {
-            entityKind: OWNERSHIP_SOURCE_ENTITY[winner.ref.entityKind],
+            entityKind: winner.ref.entityKind,
             entityId: winner.ref.entityId,
             name: null,
           }
         : null,
-    matchesFallback:
-      ownership.inheritedOwner !== null &&
-      ownership.explicitOwner?.id === ownership.inheritedOwner.id,
+    matchesFallback: ownership.matchesInheritedOwner,
     canReset: mode !== "inherit",
   };
 };
@@ -1039,7 +1019,7 @@ export async function loadInventoryOwnershipTraces(
   entries: OwnershipEntry[],
 ): Promise<Map<InventoryId, InventoryOwnershipTrace>> {
   const productIds = [...new Set(entries.map((entry) => entry.productId))];
-  // The explicit owners need no candidate, so the two reads run together.
+  // Inherited evidence is also used to explain and reset explicit ownership.
   const [inheritedByProduct, explicitById] = await Promise.all([
     loadInheritedCandidates(db, productIds),
     loadExplicitOwners(db, entries),
@@ -1169,21 +1149,22 @@ export async function inventoryAcquisitionPurchaseResetResolution(
   id: InventoryId,
 ): Promise<FieldResolution> {
   const [row] = await unwrapDb(db)
-    .select({
-      id: inventoryEntry.id,
-      productId: inventoryEntry.productId,
-      ownershipMode: inventoryEntry.ownershipMode,
-      ownerLedgerPartyId: inventoryEntry.ownerLedgerPartyId,
-    })
+    .select({ productId: inventoryEntry.productId })
     .from(inventoryEntry)
     .where(and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)))
     .limit(1);
   if (!row) throw new Error("Reset preview record was not found");
-  const trace = (await loadInventoryOwnershipTraces(db, [row])).get(id);
-  if (!trace) throw new Error("Inventory ownership trace was not found");
+  const { acquisitionsByProduct } = await loadProductAcquisitions(db, [
+    row.productId,
+  ]);
+  const acquisitions = [
+    ...(acquisitionsByProduct.get(row.productId)?.values() ?? []),
+  ];
+  const sole = acquisitions.length === 1 ? acquisitions[0]! : null;
   return inventoryAcquisitionPurchaseResolution({
     explicitPurchaseShortcode: null,
-    inferredPurchaseShortcode: trace.ownership.evidence?.purchaseId ?? null,
+    inferredPurchaseShortcode:
+      publicAcquisitionEvidence(sole)?.purchaseId ?? null,
   });
 }
 
@@ -1283,9 +1264,10 @@ export async function computeProductOwners(
     liveEntries,
     new Map([...traces].map(([id, trace]) => [id, trace.ownership] as const)),
   );
+  const entriesByProduct = groupBy(states, (entry) => entry.productId);
   const result = new Map<ProductId, ResolvedListItem[]>();
   for (const id of productIds) {
-    const entries = states.filter((entry) => entry.productId === id);
+    const entries = entriesByProduct[id] ?? [];
     if (entries.length === 0) {
       const owner = candidates.get(id)?.owner;
       result.set(
@@ -1398,45 +1380,30 @@ export const inventoryOwnerFilterSql = () => sql`CASE
   ELSE (SELECT value->>'inheritedFilter' FROM (${declaredStoredSourceSql("inventory", "ownership", sql`${inventoryEntry.id}`)}) projected WHERE "decidedBy"#>>'{outcome,kind}' = 'value'
     AND "decidedBy"#>>'{provenance,kind}' <> ${fieldProvenance.options[0].shape.kind.value}) END`;
 
-const explicitLivePurchaseIdSql = () =>
-  sql<
-    string | null
-  >`(SELECT pu."id" FROM "Purchase" pu WHERE pu."id" = ${inventoryEntry.sourcePurchaseId} AND ${notDeleted("pu")})`;
-
-const explicitLivePurchaseShortcodeSql = () =>
-  sql<
-    string | null
-  >`(SELECT pu."shortcode" FROM "Purchase" pu WHERE pu."id" = ${inventoryEntry.sourcePurchaseId} AND ${notDeleted("pu")})`;
+const inventoryAcquisitionPurchaseColumnSql = (column: "id" | "shortcode") => {
+  const col = sql.identifier(column);
+  return sql<string | null>`COALESCE(
+  (SELECT pu.${col} FROM "Purchase" pu WHERE pu."id" = ${inventoryEntry.sourcePurchaseId} AND ${notDeleted("pu")}),
+  (SELECT pu.${col}
+     FROM (${declaredStoredSourceSql("inventory", "ownership", sql`${inventoryEntry.id}`)}) projected
+     INNER JOIN "Purchase" pu
+       ON pu."shortcode" = projected.value#>>'{ownership,evidence,purchaseId}'
+      AND ${notDeleted("pu")}
+    WHERE projected."decidedBy"#>>'{outcome,kind}' = 'value')
+)`;
+};
 
 /**
  * Effective acquisition Purchase UUID: an explicit live `InventoryEntry.sourcePurchaseId`
  * wins immediately; otherwise falls back to the live Purchase named in the published
  * `ownership` snapshot (`ownership.evidence.purchaseId`).
  */
-export const inventoryAcquisitionPurchaseIdSql = () => sql<
-  string | null
->`COALESCE(
-  ${explicitLivePurchaseIdSql()},
-  (SELECT pu."id"
-     FROM (${declaredStoredSourceSql("inventory", "ownership", sql`${inventoryEntry.id}`)}) projected
-     INNER JOIN "Purchase" pu
-       ON pu."shortcode" = projected.value#>>'{ownership,evidence,purchaseId}'
-      AND ${notDeleted("pu")}
-    WHERE projected."decidedBy"#>>'{outcome,kind}' = 'value')
-)`;
+export const inventoryAcquisitionPurchaseIdSql = () =>
+  inventoryAcquisitionPurchaseColumnSql("id");
 
 /** Effective acquisition Purchase shortcode, matching {@link inventoryAcquisitionPurchaseIdSql}. */
-export const inventoryAcquisitionPurchaseShortcodeSql = () => sql<
-  string | null
->`COALESCE(
-  ${explicitLivePurchaseShortcodeSql()},
-  (SELECT pu."shortcode"
-     FROM (${declaredStoredSourceSql("inventory", "ownership", sql`${inventoryEntry.id}`)}) projected
-     INNER JOIN "Purchase" pu
-       ON pu."shortcode" = projected.value#>>'{ownership,evidence,purchaseId}'
-      AND ${notDeleted("pu")}
-    WHERE projected."decidedBy"#>>'{outcome,kind}' = 'value')
-)`;
+export const inventoryAcquisitionPurchaseShortcodeSql = () =>
+  inventoryAcquisitionPurchaseColumnSql("shortcode");
 
 /** NULL means membership awaits a publication; false is a known nonmatch. */
 export const productOwnerFilterSql = (

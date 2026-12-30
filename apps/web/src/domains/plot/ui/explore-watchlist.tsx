@@ -41,9 +41,10 @@ import {
 } from "./explore-state";
 import { formatPlotDelta, formatPlotValue } from "./plot-format";
 import { PLOT_METRIC_ICONS } from "./plot-icons";
+import { resolveEffectiveLayout, splitRollupSeries } from "./plot-layout";
 import { isBarSeriesForPlot } from "./plot-options";
 import { isModeledTrendMetric, isGapBridgeEligible } from "./plot-scale";
-import type { SeriesDisplay } from "./series-display";
+import { seriesHasCompareBaseline, type SeriesDisplay } from "./series-display";
 import { SeriesDisplayControls } from "./series-display-controls";
 
 export interface ExploreWatchlistProps {
@@ -72,13 +73,6 @@ export interface ExploreWatchlistProps {
   onOpenAllStarters: () => void;
 }
 
-/**
- * Compact Market-desk left watchlist on Orchard Sheet surface.
- *
- * Shows the active panel's measures with units, aggregation, live totals, and
- * ordered breakdown dimensions (up to 3), plus linked-panel selection and
- * domain quick starters. Collapses cleanly into a compact disclosure on mobile.
- */
 export function ExploreWatchlist({
   panels,
   activePanelId,
@@ -102,34 +96,32 @@ export function ExploreWatchlist({
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const activePanel = panels.find((p) => p.id === activePanelId) ?? panels[0]!;
+  const plotted = activePanelData
+    ? splitRollupSeries(activePanelData.series).plotted
+    : null;
+  const effectiveLayout = plotted
+    ? resolveEffectiveLayout(activePanel.layout, plotted)
+    : activePanel.layout;
+  const sharedOverlayAxis =
+    effectiveLayout === "overlay" &&
+    (plotted ? plotted.length > 1 : activePanel.series.length > 1);
 
-  // Resolve primary swatch & summary figure per metric from active query data.
   const summaryByRequest = new Map<
     string,
     { swatch: string; total: number | null; compareTotal: number | null }
   >();
   for (const s of activePanelData?.series ?? []) {
-    if (s.role === "rollup") {
-      if (s.path?.length) continue;
-      summaryByRequest.set(s.requestId, {
-        swatch: resolvePlotSeriesStyle(s, tokens).color,
-        total: s.total,
-        compareTotal: s.compareTotal,
-      });
-      continue;
-    }
-    if (!summaryByRequest.has(s.requestId)) {
-      summaryByRequest.set(s.requestId, {
-        swatch: resolvePlotSeriesStyle(s, tokens).color,
-        total: s.total,
-        compareTotal: s.compareTotal,
-      });
-    }
+    if (s.role === "rollup" && s.path?.length) continue;
+    if (s.role !== "rollup" && summaryByRequest.has(s.requestId)) continue;
+    summaryByRequest.set(s.requestId, {
+      swatch: resolvePlotSeriesStyle(s, tokens).color,
+      total: s.total,
+      compareTotal: s.compareTotal,
+    });
   }
 
   const content = (
     <div className="divide-y divide-border">
-      {/* Watchlist measures */}
       <section aria-label="Watchlist measures" className="p-3">
         <Row justify="between" align="center" className="mb-2">
           <h2 className="text-xs font-semibold text-foreground-strong">
@@ -146,10 +138,16 @@ export function ExploreWatchlist({
             const MetricIcon = PLOT_METRIC_ICONS[req.metric];
             const requestId = req.seriesKey ?? "s" + idx;
             const summary = summaryByRequest.get(requestId);
-            const source = activePanelData?.series.find(
-              (s) => s.requestId === requestId,
-            );
-            const bar = isBarSeriesForPlot(req);
+            const source =
+              plotted?.find((s) => s.requestId === requestId) ??
+              activePanelData?.series.find((s) => s.requestId === requestId);
+            const bar =
+              effectiveLayout === "overlay"
+                ? (plotted
+                    ? plotted.length === 1
+                    : activePanel.series.length === 1) &&
+                  isBarSeriesForPlot(source ?? req)
+                : isBarSeriesForPlot(source ?? req);
             const swatch =
               summary?.swatch ??
               tokens.palette[idx % tokens.palette.length] ??
@@ -233,18 +231,12 @@ export function ExploreWatchlist({
                     display={activePanel.seriesDisplay}
                     seriesLabel={desc?.shortLabel}
                     onChange={onDisplayChange}
-                    layout={activePanel.layout}
-                    sharedOverlayAxis={
-                      activePanel.layout === "overlay" &&
-                      activePanel.series.length > 1
+                    layout={effectiveLayout}
+                    sharedOverlayAxis={sharedOverlayAxis}
+                    compareAvailable={
+                      source ? seriesHasCompareBaseline(source) : false
                     }
-                    compareAvailable={source?.compareValues != null}
-                    panelDefaults={{
-                      trendline: activePanel.trendline,
-                      scaleMode: activePanel.scaleMode,
-                      gapMode: activePanel.gapMode,
-                      compareMode: activePanelData?.compare,
-                    }}
+                    compareMode={activePanelData?.compare}
                     isBarSeries={bar}
                     isModeledTrend={isModeledTrendMetric(req.metric)}
                     gapBridgeEligible={
@@ -263,7 +255,6 @@ export function ExploreWatchlist({
                     />
                   </div>
                 ) : null}
-                {/* Ordered breakdown dimensions (up to 3) */}
                 {supportedGroups.length > 0 ? (
                   <div className="mt-2 flex flex-wrap items-center gap-1">
                     {dims.map((dim, dimIdx) => (
@@ -348,7 +339,6 @@ export function ExploreWatchlist({
         </Stack>
       </section>
 
-      {/* Linked panels list (multi-panel layouts) */}
       {panels.length > 1 ? (
         <section aria-label="Linked panels" className="p-3">
           <h2 className="mb-2 text-xs font-semibold text-foreground-strong">
@@ -407,7 +397,6 @@ export function ExploreWatchlist({
         </section>
       ) : null}
 
-      {/* Domain quick starters */}
       {domainStarters.length > 0 ? (
         <section aria-label="Related starters" className="p-3">
           <Row justify="between" align="center" className="mb-2">
@@ -457,7 +446,6 @@ export function ExploreWatchlist({
       aria-label="Explore watchlist"
       className="w-full shrink-0 rounded-sheet border border-border bg-sheet lg:w-64"
     >
-      {/* Mobile compact toggle */}
       <div className="flex items-center justify-between px-3 py-2 lg:hidden">
         <div className="flex min-w-0 items-center gap-2">
           <span className="text-xs font-semibold text-foreground-strong">

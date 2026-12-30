@@ -2,11 +2,11 @@ import * as Sentry from "@sentry/tanstackstart-react";
 import { getRouteApi, Outlet, useRouterState } from "@tanstack/react-router";
 import { createClientOnlyFn } from "@tanstack/react-start";
 import * as React from "react";
+import { toast } from "sonner";
 
 import {
   loadCommandMenu,
   markCommandMenuOpen,
-  preloadCommandMenu,
 } from "~/domains/command-menu/ui/command-menu-loader";
 import { AppFooter } from "~/domains/shell/ui/app-footer";
 import { AuthenticatedAppShell } from "~/domains/shell/ui/authenticated-app-shell";
@@ -18,6 +18,7 @@ import { evictShellBadgeQueries } from "~/integrations/tanstack-query/operation-
 import { Provider } from "~/integrations/tanstack-query/root-provider";
 import { useDatabaseChanges } from "~/integrations/tanstack-query/use-database-changes";
 import { authClient } from "~/lib/auth-client";
+import { recoverFromStaleAsset } from "~/lib/deploy-recovery";
 import { useAppearanceSync } from "~/lib/hooks/use-appearance";
 import { useDebug } from "~/lib/hooks/use-debug";
 import { useAppViewportBounds } from "~/lib/hooks/use-virtual-keyboard";
@@ -60,9 +61,6 @@ function parseSeededUserId(sessionSeed: SessionSeed | null): string | null {
   return null;
 }
 
-// Lazy: the command menu pulls in cmdk + react-markdown + the agent stream,
-// none of which is needed for first paint. Loaded on first ⌘K / search click.
-const GlobalCommandMenu = React.lazy(loadCommandMenu);
 // Keep production devtools out of the initial client path. The `devtools`
 // flag still controls whether this lazy chunk is requested and mounted.
 const loadTanStackDevtools = createClientOnlyFn(
@@ -225,19 +223,57 @@ function DatabaseChanges() {
 }
 
 type CommandMenuHandle = { open: () => void };
+type CommandMenuComponent = Awaited<
+  ReturnType<typeof loadCommandMenu>
+>["default"];
 
-function CommandMenuHost({ ref }: { ref: React.Ref<CommandMenuHandle> }) {
+export function CommandMenuHost({
+  ref,
+  load = loadCommandMenu,
+}: {
+  ref: React.Ref<CommandMenuHandle>;
+  load?: typeof loadCommandMenu;
+}) {
   const [commandMenuOpen, setCommandMenuOpen] = React.useState(false);
-  // Only mount (and thus fetch the chunk for) the command menu once it's first
-  // requested. `mounted` latches true so it stays mounted after the first open.
-  const [commandMenuMounted, setCommandMenuMounted] = React.useState(false);
+  // Only fetch and mount the command menu chunk once it's first requested.
+  // A failed chunk load leaves `Menu` null so a later open retries cleanly.
+  const [Menu, setMenu] = React.useState<CommandMenuComponent | null>(null);
+  const loadingRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const ensureLoaded = React.useCallback(() => {
+    if (Menu || loadingRef.current) return;
+    loadingRef.current = true;
+    void load().then(
+      ({ default: Loaded }) => {
+        loadingRef.current = false;
+        if (mountedRef.current) setMenu(() => Loaded);
+      },
+      (error: unknown) => {
+        loadingRef.current = false;
+        if (!mountedRef.current) return;
+        setCommandMenuOpen(false);
+        const decision = recoverFromStaleAsset(error);
+        if (decision !== "scheduled" && decision !== "pending") {
+          Sentry.captureException(error);
+          toast.error("Could not load command menu. Try opening it again.");
+        }
+      },
+    );
+  }, [Menu, load]);
 
   const openCommandMenu = React.useCallback(() => {
     markCommandMenuOpen();
-    preloadCommandMenu();
-    setCommandMenuMounted(true);
+    ensureLoaded();
     setCommandMenuOpen(true);
-  }, []);
+  }, [ensureLoaded]);
 
   // Shell-owned ⌘K (toggles) and `/` (opens when not typing in an input)
   // hotkeys so shortcuts work before the lazily loaded menu has mounted.
@@ -246,8 +282,7 @@ function CommandMenuHost({ ref }: { ref: React.Ref<CommandMenuHandle> }) {
       if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         if (!commandMenuOpen) markCommandMenuOpen();
-        preloadCommandMenu();
-        setCommandMenuMounted(true);
+        ensureLoaded();
         setCommandMenuOpen((prev) => !prev);
         return;
       }
@@ -273,18 +308,13 @@ function CommandMenuHost({ ref }: { ref: React.Ref<CommandMenuHandle> }) {
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [commandMenuOpen, openCommandMenu]);
+  }, [commandMenuOpen, ensureLoaded, openCommandMenu]);
 
   React.useImperativeHandle(ref, () => ({ open: openCommandMenu }), [
     openCommandMenu,
   ]);
-  return commandMenuMounted ? (
-    <React.Suspense fallback={null}>
-      <GlobalCommandMenu
-        open={commandMenuOpen}
-        onOpenChange={setCommandMenuOpen}
-      />
-    </React.Suspense>
+  return Menu ? (
+    <Menu open={commandMenuOpen} onOpenChange={setCommandMenuOpen} />
   ) : null;
 }
 

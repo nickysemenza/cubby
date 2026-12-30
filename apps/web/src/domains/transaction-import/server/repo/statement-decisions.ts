@@ -52,22 +52,14 @@ import {
   transactionImport,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
-import {
-  resolveEntityIdentity,
-  resolveEntityIdentityById,
-} from "~/server/entity-kernel/repo/entity-identity";
+import { resolveEntityIdentity } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { removeDeclaredChildren } from "~/server/generic/removal/repo/dispositions";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-
-async function resolveLiveRecord(db: Database, codeOrId: string) {
-  const resolved = UUID_RE.test(codeOrId)
-    ? await resolveEntityIdentityById(db, codeOrId)
-    : await resolveEntityIdentity(db, codeOrId);
+async function resolveLiveRecord(db: Database, code: string) {
+  const resolved = await resolveEntityIdentity(db, code);
   if (resolved.state === "live") {
     return { entity: resolved.kind, id: resolved.id };
   }
@@ -219,16 +211,13 @@ export function purchaseOutcomeGaps(
 }
 
 /** The bank acceptance slot grants first creation. Bulk authority is pinned to the reviewed head and account. */
-function statementAcceptance(
-  occurrenceId: string,
-  value: typeof decision.$inferInsert.value = true,
-): DirectDecision {
+function statementAcceptance(occurrenceId: string): DirectDecision {
   return {
     channel: "assignment",
     kind: "set",
     subject: `bank:${occurrenceId}`,
     field: "accept",
-    value,
+    value: true,
   };
 }
 
@@ -800,8 +789,7 @@ export async function decideStatement(
     const targetId = targetTxId ?? id;
     assertCandidateAccepted(id);
 
-    const fields =
-      attaching || attachedExisting ? input.application.fields : [];
+    const fields = attaching ? input.application.fields : [];
     const [source] = fields.length
       ? await q
           .select()
@@ -938,55 +926,38 @@ export async function decideStatement(
       .where(eq(sourceTransactionRecord.id, occurrence.id));
 
     const booking: DirectDecision[] = [];
+    const addBookingAssignment = (
+      field: string,
+      value: typeof decision.$inferInsert.value,
+      kind: "set" | "none" = "set",
+    ) =>
+      booking.push({
+        channel: "assignment",
+        kind,
+        subject: `purchaseEvent:${id}`,
+        field,
+        value,
+      });
     if (bookingInput) {
       if (resolvedBookingPurchaseId !== undefined)
-        booking.push({
-          channel: "assignment",
-          kind: resolvedBookingPurchaseId === null ? "none" : "set",
-          subject: `purchaseEvent:${id}`,
-          field: "purchaseId",
-          value: resolvedBookingPurchaseId,
-        });
+        addBookingAssignment(
+          "purchaseId",
+          resolvedBookingPurchaseId,
+          resolvedBookingPurchaseId === null ? "none" : "set",
+        );
       if (resolvedBookingVendorId !== undefined)
-        booking.push({
-          channel: "assignment",
-          kind: "set",
-          subject: `purchaseEvent:${id}`,
-          field: "vendorId",
-          value: resolvedBookingVendorId,
-        });
+        addBookingAssignment("vendorId", resolvedBookingVendorId);
       if (bookingInput.reviewedVendorName !== undefined)
-        booking.push({
-          channel: "assignment",
-          kind: "set",
-          subject: `purchaseEvent:${id}`,
-          field: "vendorName",
-          value: bookingInput.reviewedVendorName,
-        });
+        addBookingAssignment("vendorName", bookingInput.reviewedVendorName);
       if (resolvedBookingCategoryId !== undefined)
-        booking.push({
-          channel: "assignment",
-          kind: "set",
-          subject: `purchaseEvent:${id}`,
-          field: "spendingCategoryId",
-          value: resolvedBookingCategoryId,
-        });
+        addBookingAssignment("spendingCategoryId", resolvedBookingCategoryId);
       if (bookingInput.costType !== undefined)
-        booking.push({
-          channel: "assignment",
-          kind: "set",
-          subject: `purchaseEvent:${id}`,
-          field: "costType",
-          value: bookingInput.costType,
-        });
+        addBookingAssignment("costType", bookingInput.costType);
       if (resolvedBookingBeneficiaries !== undefined)
-        booking.push({
-          channel: "assignment",
-          kind: "set",
-          subject: `purchaseEvent:${id}`,
-          field: "beneficiaries",
-          value: jsonSnapshot.parse(resolvedBookingBeneficiaries),
-        });
+        addBookingAssignment(
+          "beneficiaries",
+          jsonSnapshot.parse(resolvedBookingBeneficiaries),
+        );
       for (const rejectedId of resolvedRejectedPurchaseIds) {
         booking.push({
           channel: "identity",
@@ -996,14 +967,7 @@ export async function decideStatement(
         });
       }
     }
-    if (action === "book")
-      booking.push({
-        channel: "assignment",
-        kind: "set",
-        subject: `purchaseEvent:${id}`,
-        field: "book",
-        value: true,
-      });
+    if (action === "book") addBookingAssignment("book", true);
 
     await recordRejectedCandidates(id);
 
@@ -1062,18 +1026,21 @@ export async function decideStatement(
         explicitReviewedVendorName:
           bookingInput?.reviewedVendorName !== undefined,
       };
+      const reconcileBooking = async (db: Database) => {
+        await insertDecisions(db, actor, booking);
+        const purchaseOutcome = await reconcilePurchaseOrder(
+          db,
+          { kind: "transaction", transactionId: id },
+          { actor },
+        );
+        return purchaseOutcomeGaps(purchaseOutcome, gapOptions);
+      };
       if (bookingInput) {
         // Roll back unapplied booking intent decisions when reconcile refuses or
         // waits so a refused rebind/assignment never stays persisted and fires later.
         try {
           await repositoryTransactionDatabase(tx, async (spTx) => {
-            await insertDecisions(spTx, actor, booking);
-            const purchaseOutcome = await reconcilePurchaseOrder(
-              spTx,
-              { kind: "transaction", transactionId: id },
-              { actor },
-            );
-            const nextGaps = purchaseOutcomeGaps(purchaseOutcome, gapOptions);
+            const nextGaps = await reconcileBooking(spTx);
             if (nextGaps.length > 0) {
               throw new BookingIntentWaiting(nextGaps);
             }
@@ -1086,13 +1053,7 @@ export async function decideStatement(
           }
         }
       } else {
-        await insertDecisions(tx, actor, booking);
-        const purchaseOutcome = await reconcilePurchaseOrder(
-          tx,
-          { kind: "transaction", transactionId: id },
-          { actor },
-        );
-        gaps = purchaseOutcomeGaps(purchaseOutcome, gapOptions);
+        gaps = await reconcileBooking(tx);
       }
     } else if (resolvedBookingPurchaseId) {
       throw createAppError(

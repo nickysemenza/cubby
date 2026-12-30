@@ -7,7 +7,10 @@ extension PhotoLocalAnalysis {
     /// (`image.analysis`), so the R2 image detail's "server (at import)" Diagnostics column can be
     /// built by the same `PhotoDiagnostics.report` the device's own fresh run uses — one report
     /// shape either side of the wire, not a bespoke comparison renderer.
-    public init(payload: ImageAnalysisOutputValue) {
+    public init?(payload: ImageAnalysisOutputValue) {
+        guard let data = Data(base64Encoded: payload.featurePrint.data),
+            let source = PhotoAnalysisProvenance.Source(rawValue: payload.provenance.source.rawValue)
+        else { return nil }
         self.init(
             id: payload.sha256,
             analysisVersion: payload.analysisVersion,
@@ -25,10 +28,9 @@ extension PhotoLocalAnalysis {
             },
             featurePrint: PhotoFeaturePrint(
                 revision: payload.featurePrint.revision,
-                data: Data(base64Encoded: payload.featurePrint.data) ?? Data()),
+                data: data),
             provenance: PhotoAnalysisProvenance(
-                source: PhotoAnalysisProvenance.Source(rawValue: payload.provenance.source.rawValue)
-                    ?? .files,
+                source: source,
                 localIdentifier: payload.provenance.localIdentifier,
                 filename: payload.provenance.filename))
     }

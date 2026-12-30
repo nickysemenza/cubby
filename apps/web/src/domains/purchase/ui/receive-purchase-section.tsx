@@ -1,4 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useState, type FC } from "react";
 
@@ -34,10 +35,11 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
     filters: { purchaseId: purchase.id, productPresenceFilter: "has" },
     pagination: { pageIndex: 0, pageSize: PAGE_SIZE },
   });
-  const [receiving, setReceiving] = useState<ExpenseOut | null>(null);
-  const receivable = lines.records.filter((line) =>
-    fieldValueOf(line.fields.productId),
-  );
+  const [receiving, setReceiving] = useState<ReceivableLine | null>(null);
+  const receivable = lines.records.flatMap((line) => {
+    const productId = fieldValueOf(line.fields.productId);
+    return productId ? [{ line, productId }] : [];
+  });
   useReportSectionLoad(
     place,
     lines.isLoading
@@ -62,9 +64,6 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
         No line on this purchase names a product to receive.
       </EmptyState>
     );
-  const receivingProductId = receiving
-    ? fieldValueOf(receiving.fields.productId)
-    : null;
   return (
     <Stack gap="sm">
       <Description size="xs">
@@ -72,20 +71,24 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
         that actually arrived.
       </Description>
       <div className="divide-y divide-border">
-        {receivable.map((line) => (
-          <ReceiveLine key={line.id} line={line} onReceive={setReceiving} />
+        {receivable.map((entry) => (
+          <ReceiveLine
+            key={entry.line.id}
+            entry={entry}
+            onReceive={setReceiving}
+          />
         ))}
       </div>
-      {receiving && receivingProductId ? (
+      {receiving ? (
         <ReceiveExpenseDialog
           open
           onOpenChange={(next) => {
             if (!next) setReceiving(null);
           }}
-          productId={receivingProductId}
-          productName={receiving.productName ?? receivingProductId}
-          expenseName={receiving.name}
-          expenseId={receiving.id}
+          productId={receiving.productId}
+          productName={receiving.line.productName ?? receiving.productId}
+          expenseName={receiving.line.name}
+          expenseId={receiving.line.id}
         />
       ) : null}
     </Stack>
@@ -93,27 +96,24 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
 };
 
 const ReceiveLine: FC<{
-  line: ExpenseOut;
-  onReceive: (line: ExpenseOut) => void;
-}> = ({ line, onReceive }) => {
-  const productId = fieldValueOf(line.fields.productId);
+  entry: ReceivableLine;
+  onReceive: (entry: ReceivableLine) => void;
+}> = ({ entry, onReceive }) => {
+  const { line, productId } = entry;
   return (
     <Row align="center" justify="between" gap="sm" wrap className="py-1.5">
       <span className="flex min-w-0 grow basis-48 flex-wrap items-center gap-1.5 text-sm wrap-anywhere">
         {line.name !== line.productName ? line.name : null}
-        {productId ? (
-          <EntityRefLink
-            entity="product"
-            id={productId}
-            name={line.productName}
-          />
-        ) : (
-          line.productName
-        )}
+        <EntityRefLink
+          entity="product"
+          id={productId}
+          name={line.productName}
+        />
       </span>
-      <VerbButton verb="receive" onClick={() => onReceive(line)} />
+      <VerbButton verb="receive" onClick={() => onReceive(entry)} />
     </Row>
   );
 };
 
 type ExpenseOut = ListRowOf<"expense">;
+type ReceivableLine = { line: ExpenseOut; productId: ProductShortcode };

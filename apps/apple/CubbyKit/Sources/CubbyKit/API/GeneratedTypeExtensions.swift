@@ -164,11 +164,6 @@ extension MeasureEstimate {
     }
 }
 
-extension MacroSummary {
-    /// The server's `partial`: at least one of the four macros is a partial estimate.
-    public var containsPartialEstimate: Bool { partial }
-}
-
 // MARK: - Dashboard and Today
 
 extension CubbyClient {

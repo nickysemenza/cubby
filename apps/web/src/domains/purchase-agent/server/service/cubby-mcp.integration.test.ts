@@ -83,7 +83,6 @@ describe("purchase agent Cubby MCP client", () => {
       );
     };
 
-    // A mounted read answers.
     const read = await call("entity_read", {
       action: "resolve",
       input: {
@@ -105,7 +104,17 @@ describe("purchase agent Cubby MCP client", () => {
     // Every exchange is modern-era: no `initialize` handshake, and each
     // request names the negotiated revision.
     const bodies = await Promise.all(requests.map((request) => request.text()));
-    expect(bodies.some((body) => body.includes('"initialize"'))).toBe(false);
+    expect(bodies.map((body) => JSON.parse(body))).toEqual([
+      expect.objectContaining({ method: "server/discover" }),
+      expect.objectContaining({
+        method: "tools/call",
+        params: expect.objectContaining({ name: "entity_read" }),
+      }),
+      expect.objectContaining({
+        method: "tools/call",
+        params: expect.objectContaining({ name: "ai_funding" }),
+      }),
+    ]);
     expect(
       requests.map((request) => request.headers.get("mcp-protocol-version")),
     ).toEqual(requests.map(() => "2026-07-28"));

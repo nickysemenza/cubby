@@ -8,11 +8,11 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { and, eq } from "drizzle-orm";
 
+import { findingHasExpired } from "~/domains/run/server/repo/import-review-expiry";
 import { answerImportReview } from "~/domains/run/server/repo/import-review-gaps";
-import { importReviewHistory as runFinding } from "~/domains/run/server/repo/import-review-read";
 import {
-  findingHasExpired,
   importReviewColumns,
+  importReviewHistory as runFinding,
   importReviewStatus,
 } from "~/domains/run/server/repo/import-review-read";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -84,9 +84,9 @@ export async function reviewImportEvidence(
       .limit(1);
     if (!finding) throw new Error("Import finding not found for this member.");
     await assertFindingOwner(tx, actor, finding.ledgerPartyId);
-    const historical = storedImportFix.parse(finding.proposedFix);
-    if (input.action === "dismiss" && historical?.retainedPreparation) {
-      const basis = historical.retainedPreparation.evidenceFingerprint;
+    const fix = storedImportFix.parse(finding.proposedFix);
+    if (input.action === "dismiss" && fix?.retainedPreparation) {
+      const basis = fix.retainedPreparation.evidenceFingerprint;
       if (basis !== input.reviewedFingerprint)
         throw createAppError(
           "PURCHASE_IMPORT_REVIEW_STALE",
@@ -99,7 +99,7 @@ export async function reviewImportEvidence(
         });
       const state = await loadSourceReconciliationState(
         tx,
-        historical,
+        fix,
         parseEntityId("ledgerParty", finding.ledgerPartyId),
         undefined,
         undefined,
@@ -112,7 +112,6 @@ export async function reviewImportEvidence(
         );
     }
     if (finding.status !== importReviewStatus.enum.open) {
-      const fix = storedImportFix.parse(finding.proposedFix);
       if (
         finding.status === importReviewStatus.enum.applied &&
         input.action === "apply" &&
@@ -135,7 +134,6 @@ export async function reviewImportEvidence(
           "PURCHASE_IMPORT_REVIEW_STALE",
           "This import finding has expired. Review fresh source evidence before applying a fix.",
         );
-      const fix = storedImportFix.parse(finding.proposedFix);
       if (!fix) throw new Error("This import finding has no applicable fix.");
       if (
         finding.entityKind !== "purchase" ||
@@ -164,7 +162,7 @@ export async function reviewImportEvidence(
       ...(actor.runId && { authority: "automatic" as const }),
       status: applied ? "applied" : "rejected",
     });
-    if (historical?.retainedPreparation) {
+    if (fix?.retainedPreparation) {
       await refreshPurchaseReviews(
         tx,
         finding.ledgerPartyId,

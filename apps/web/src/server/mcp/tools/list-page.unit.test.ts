@@ -1,7 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { pagedRead } from "./list-page";
+import { oneOrManyLists, pagedRead } from "./list-page";
 
 it("resumes an implicit known-ID list at the byte limit without repeating rows", async () => {
   const rows = Array.from({ length: 12 }, (_, index) => ({
@@ -117,4 +117,50 @@ it("treats includeTotals as unpinned across cursors and only asks on chunk 0", a
   expect(secondRaw.meta?.sums).toBeUndefined();
   expect(seenTotalsFlags[0]).toBe(true);
   expect(seenTotalsFlags.slice(1).every((flag) => flag !== true)).toBe(true);
+});
+
+it("stops an offset read when a full page explicitly ends", async () => {
+  const input = z.object({
+    offset: z.number().optional(),
+    limit: z.number().max(2),
+  });
+  const output = z.object({
+    items: z.array(z.object({ id: z.string() })),
+    nextOffset: z.number().nullable(),
+  });
+  const read = pagedRead("test.offset", input, output, { fullRows: true });
+  if (!read) throw new Error("Expected offset paging");
+  const args = { pageSize: 2 };
+  const parsed = z.looseObject({}).parse(read.input.parse(args));
+  const result = await read.read(parsed, args, async () => ({
+    items: [{ id: "first" }, { id: "last" }],
+    nextOffset: null,
+  }));
+  expect(result).toMatchObject({ pageSize: 2, nextCursor: null });
+});
+
+it("normalizes union scalar-vs-array keys against the matching branch", () => {
+  const input = z.union([
+    z.object({
+      mode: z.literal("many"),
+      tag: z.array(z.string()),
+    }),
+    z.object({
+      mode: z.literal("one"),
+      tag: z.string(),
+    }),
+  ]);
+  const lists = oneOrManyLists("query", input);
+  expect(lists.normalize({ mode: "one", tag: "single" })).toEqual({
+    mode: "one",
+    tag: "single",
+  });
+  expect(lists.normalize({ mode: "many", tag: "single" })).toEqual({
+    mode: "many",
+    tag: ["single"],
+  });
+  expect(lists.normalize({ mode: "many", tag: ["a", "b"] })).toEqual({
+    mode: "many",
+    tag: ["a", "b"],
+  });
 });

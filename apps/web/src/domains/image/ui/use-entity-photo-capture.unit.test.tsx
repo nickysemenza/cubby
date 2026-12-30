@@ -196,7 +196,11 @@ describe("useEntityPhotoCapture", () => {
     expect(commands).toHaveLength(1);
   });
 
-  it("discardCapture detaches exactly the requested image", async () => {
+  it("surfaces a rejected presigned PUT without issuing an attach update", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(null, { status: 500 })),
+    );
     const commands: EntityBrowserMutationInput[] = [];
     const transport: EntityMutationTransport = {
       execute: async (command) => {
@@ -212,21 +216,20 @@ describe("useEntityPhotoCapture", () => {
     };
 
     const { result } = renderHook(
-      () => useEntityPhotoCapture("location", { transport }),
+      () =>
+        useEntityPhotoCapture("location", {
+          transport,
+          uploadImageOperation: fakeUploadImage(),
+        }),
       { wrapper: harness.wrapper },
     );
 
-    await act(async () => {
-      await result.current.discardCapture(locationId, newImage.id);
-    });
-
-    expect(commands).toEqual([
-      {
-        action: "update",
-        entity: "location",
-        id: locationId,
-        data: { removeImageIds: [newImage.id] },
-      },
-    ]);
+    const file = new File(["data"], "after.jpg", { type: "image/jpeg" });
+    await expect(
+      act(async () => {
+        await result.current.capture(locationId, file, { asCover: false });
+      }),
+    ).rejects.toThrow("Image upload failed (500)");
+    expect(commands).toEqual([]);
   });
 });

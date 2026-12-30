@@ -1,24 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-
-/**
- * Minimal Screen Wake Lock API surface (iOS Safari 16.4+ / most modern
- * browsers). The DOM library supplies the sentinel and manager contracts;
- * this predicate keeps the runtime feature detection at the browser seam.
- */
-function hasWakeLock(
-  value: Navigator | undefined,
-): value is Navigator & { wakeLock: Navigator["wakeLock"] } {
-  return (
-    value !== undefined &&
-    value.wakeLock !== undefined &&
-    typeof value.wakeLock.request === "function"
-  );
-}
+import { useCallback, useEffect, useState } from "react";
 
 const getWakeLock = (): Navigator["wakeLock"] | undefined => {
-  const navigatorValue = globalThis.navigator;
-  if (!navigatorValue || !hasWakeLock(navigatorValue)) return undefined;
-  return navigatorValue.wakeLock;
+  const wakeLock = globalThis.navigator?.wakeLock;
+  return typeof wakeLock?.request === "function" ? wakeLock : undefined;
 };
 
 const wakeLockSupported = (): boolean => getWakeLock() !== undefined;
@@ -48,64 +32,68 @@ export function useWakeLock(): WakeLockState {
   const [enabled, setEnabled] = useState(false);
   const [active, setActive] = useState(false);
   const [supported, setSupported] = useState(false);
-  const sentinelRef = useRef<WakeLockSentinel | null>(null);
-
-  // Feature-detect after mount (navigator isn't available during SSR).
+  // Feature-detect after mount to keep SSR and hydration consistent.
   useEffect(() => {
     setSupported(wakeLockSupported());
   }, []);
 
-  const release = useCallback(async () => {
-    const sentinel = sentinelRef.current;
-    sentinelRef.current = null;
-    setActive(false);
-    if (sentinel && !sentinel.released) {
-      try {
-        await sentinel.release();
-      } catch {
-        // SILENT: a release can reject if the lock was already dropped by the
-        // browser (e.g. on backgrounding). `sentinelRef` and `active` are
-        // already cleared above, so there's nothing left to reconcile.
-      }
-    }
-  }, []);
-
-  const acquire = useCallback(async () => {
-    if (!wakeLockSupported() || sentinelRef.current) return;
-    try {
-      const wakeLock = getWakeLock();
-      if (!wakeLock) return;
-      const sentinel = await wakeLock.request("screen");
-      sentinelRef.current = sentinel;
-      setActive(true);
-    } catch {
-      // SILENT: request() rejects when the document isn't visible/active; the
-      // visibilitychange handler retries once we're foregrounded again.
-      setActive(false);
-    }
-  }, []);
-
   useEffect(() => {
-    if (!enabled || !supported) {
-      void release();
-      return;
-    }
+    if (!enabled || !supported) return;
+    const wakeLock = getWakeLock();
+    if (!wakeLock) return;
 
-    void acquire();
-
-    // iOS drops the lock when the tab backgrounds; re-acquire on return.
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        void acquire();
+    let sentinel: WakeLockSentinel | null = null;
+    let requesting = false;
+    let disposed = false;
+    const release = async (lock: WakeLockSentinel) => {
+      if (lock.released) return;
+      try {
+        await lock.release();
+      } catch {
+        // SILENT: the browser may already have dropped the lock while backgrounding.
       }
+    };
+    const acquire = async () => {
+      if (disposed || requesting || (sentinel && !sentinel.released)) return;
+      requesting = true;
+      try {
+        const lock = await wakeLock.request("screen");
+        if (disposed) {
+          await release(lock);
+          return;
+        }
+        if (lock.released) return;
+        sentinel = lock;
+        lock.addEventListener(
+          "release",
+          () => {
+            if (disposed || sentinel !== lock) return;
+            sentinel = null;
+            setActive(false);
+          },
+          { once: true },
+        );
+        setActive(true);
+      } catch {
+        // SILENT: requests can reject while hidden; retry on return to the foreground.
+        if (!disposed) setActive(false);
+      } finally {
+        requesting = false;
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void acquire();
     };
     document.addEventListener("visibilitychange", onVisibility);
-
+    void acquire();
     return () => {
+      disposed = true;
       document.removeEventListener("visibilitychange", onVisibility);
-      void release();
+      if (sentinel) void release(sentinel);
+      setActive(false);
     };
-  }, [enabled, supported, acquire, release]);
+  }, [enabled, supported]);
 
   const toggle = useCallback(() => setEnabled((on) => !on), []);
 

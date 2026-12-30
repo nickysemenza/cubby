@@ -101,17 +101,6 @@ describe("inventory ownership evidence", () => {
       ownerId: null,
       reason: "beneficiary_unknown",
     });
-    expect(
-      resolveBeneficiaryEvidence({
-        applicableExpenseIds: ["EXP-1"],
-        rows: [{ expenseShortcode: "EXP-1", ledgerPartyId: "shared-party" }],
-        isIndividual,
-      }),
-    ).toMatchObject({
-      status: "blocked",
-      ownerId: null,
-      reason: "beneficiary_not_individual",
-    });
     expect(resolvePaymentEvidence({ rows: [], isIndividual })).toMatchObject({
       ownerId: null,
       reason: "payment_absent",

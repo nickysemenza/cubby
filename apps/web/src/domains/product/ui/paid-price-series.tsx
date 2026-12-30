@@ -307,11 +307,11 @@ function CompareLoadedProducts() {
     };
   });
   const anchor = compare.find((item) => item.row.id === reference.id);
+  const needle = term.trim().toLowerCase();
   const matches = compare
     .filter(
       ({ row }) =>
-        row.id !== reference.id &&
-        row.name.toLowerCase().includes(term.trim().toLowerCase()),
+        row.id !== reference.id && row.name.toLowerCase().includes(needle),
     )
     .sort(
       (a, b) =>

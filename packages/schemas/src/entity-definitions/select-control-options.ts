@@ -247,6 +247,17 @@ const mealKindGlyphs = {
   other: "other",
 } satisfies Record<(typeof mealKindValues)[number], Glyph>;
 
+const projectKindColors = {
+  furniture: "category-2",
+  workshop: "category-7",
+  household: "domain-house",
+  residence: "category-6",
+  renovation: "category-5",
+  garden: "domain-garden",
+  trip: "category-1",
+  software: "category-3",
+} as const;
+
 const projectKindGlyphs = {
   furniture: "furniture",
   workshop: "tools",
@@ -303,7 +314,6 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-house",
-        glyph: "shapes",
       },
       location_typeDescriptions,
     ),
@@ -322,7 +332,6 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-cook",
-        glyph: "food",
       },
       meal_typeDescriptions,
     ),
@@ -335,7 +344,6 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-cook",
-        glyph: "food",
       },
       meal_kindDescriptions,
     ),
@@ -345,7 +353,6 @@ export const selectControlOptions = {
     labeled(ledgerPartyKindValues, LEDGER_PARTY_KIND_LABELS, {
       role: "category",
       color: "domain-finance",
-      glyph: "people",
     }),
     ledgerPartyKindGlyphs,
   ),
@@ -373,24 +380,14 @@ export const selectControlOptions = {
         trip: "Trip",
         software: "Software",
       },
-      { role: "category", color: "domain-house", glyph: "project" },
+      { role: "category", color: "domain-house" },
       project_kindDescriptions,
     ),
     projectKindGlyphs,
   ).map((option) => {
-    const colorByKind = {
-      furniture: "category-2",
-      workshop: "category-7",
-      household: "domain-house",
-      residence: "category-6",
-      renovation: "category-5",
-      garden: "domain-garden",
-      trip: "category-1",
-      software: "category-3",
-    } as const;
     return {
       ...option,
-      color: colorByKind[option.value],
+      color: projectKindColors[option.value],
     };
   }),
   taskStatus: labeled(taskStatusValues, TASK_STATUS_LABELS, {
@@ -412,7 +409,6 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-house",
-        glyph: "shapes",
       },
       tradeDescriptions,
     ),
@@ -428,7 +424,6 @@ export const selectControlOptions = {
     labeled(productKindValues, PRODUCT_KIND_LABELS, {
       role: "category",
       color: "domain-pantry",
-      glyph: "item",
     }),
     productKindGlyphs,
   ),
@@ -448,7 +443,6 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-finance",
-        glyph: "receipt",
       },
       expenseLineKindDescriptions,
     ),
@@ -458,7 +452,6 @@ export const selectControlOptions = {
     labeled(expenseLineBasisValues, EXPENSE_LINE_BASIS_LABELS, {
       role: "category",
       color: "domain-finance",
-      glyph: "list",
     }),
     expenseLineBasisGlyphs,
   ),
@@ -469,7 +462,6 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-house",
-        glyph: "tools",
       },
       cost_typeDescriptions,
     ),

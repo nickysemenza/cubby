@@ -1,9 +1,9 @@
 import { EXTRACTION_MODEL } from "@cubby/schemas/values/ai/models";
 import { expect, it } from "vite-plus/test";
 
-it("does not adopt model-invented zero nutrients or foreign image attribution", async () => {
-  const { normalizeImageDescriptionResult } =
-    await import("./image-description.service");
+import { normalizeImageDescriptionResult } from "./image-description.service";
+
+it("does not adopt model-invented zero nutrients or foreign image attribution", () => {
   const result = normalizeImageDescriptionResult(
     {
       description: "A package nutrition panel",
@@ -40,9 +40,7 @@ it.each([
   },
 ])(
   "retains named inferred zeros from the quoted footnote $footnote",
-  async ({ footnote, named }) => {
-    const { normalizeImageDescriptionResult } =
-      await import("./image-description.service");
+  ({ footnote, named }) => {
     const result = normalizeImageDescriptionResult(
       {
         description: "A package nutrition panel",
@@ -64,9 +62,7 @@ it.each([
   },
 );
 
-it("keeps nutrients outside the significant-source footnote unknown", async () => {
-  const { normalizeImageDescriptionResult } =
-    await import("./image-description.service");
+it("keeps nutrients outside the significant-source footnote unknown", () => {
   const evidence =
     "Not a significant source of calcium. Total fat amount unreadable.";
   const result = normalizeImageDescriptionResult(
@@ -90,9 +86,7 @@ it("keeps nutrients outside the significant-source footnote unknown", async () =
   });
 });
 
-it("merges Clairic-extracted nutritionFacts and records its verbatim footnote as a label claim", async () => {
-  const { normalizeImageDescriptionResult } =
-    await import("./image-description.service");
+it("merges Clairic-extracted nutritionFacts and records its verbatim footnote as a label claim", () => {
   const footnote = "Not a significant source of total fat, calcium, and iron.";
   const result = normalizeImageDescriptionResult(
     {

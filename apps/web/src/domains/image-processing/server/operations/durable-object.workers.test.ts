@@ -114,7 +114,6 @@ describe("image-processing doorbell idle state", () => {
       deviceInstallId,
       fingerprint: pull.fingerprint,
       remotePaused: false,
-      automaticWork: true,
       deviceGeneration: 0,
       nowMs: now,
     };

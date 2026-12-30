@@ -138,24 +138,30 @@ function buildModel(
   outcomes: readonly BradleyTerryOutcome[],
   defaultAlpha: number,
 ): Model {
-  const ids = items.map((item) => item.id).toSorted();
+  const sorted = items.toSorted((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
+  const ids: string[] = [];
   const index = new Map<string, number>();
-  for (const [i, id] of ids.entries()) {
+  const p: number[] = [];
+  const alpha: number[] = [];
+  for (const [i, item] of sorted.entries()) {
+    const { id } = item;
     if (index.has(id)) {
       throw new Error(`duplicate item id: ${id}`);
     }
     index.set(id, i);
-  }
-
-  const byId = new Map(items.map((item) => [item.id, item]));
-  const p: number[] = [];
-  const alpha: number[] = [];
-  for (const id of ids) {
-    const item = byId.get(id);
-    if (item === undefined) throw new Error(`missing item: ${id}`);
+    ids.push(id);
     const itemAlpha = item.alpha ?? defaultAlpha;
     assertAlpha(itemAlpha, id);
-    p.push(Math.exp(item.seedTheta));
+    const strength = Math.exp(item.seedTheta);
+    if (
+      !(strength > 0) ||
+      !Number.isFinite(strength * 2) ||
+      !Number.isFinite(1 / strength)
+    )
+      throw new Error(`seedTheta must give a representable prior for ${id}`);
+    p.push(strength);
     alpha.push(itemAlpha);
   }
 
@@ -175,7 +181,10 @@ function buildModel(
     return i;
   };
 
-  for (const outcome of outcomes) {
+  // Accumulate each pair and each item's wins in ascending weight order.
+  for (const outcome of outcomes.toSorted(
+    (a, b) => (a.weight ?? 1) - (b.weight ?? 1),
+  )) {
     const a = resolve(outcome.winnerId, outcome);
     const b = resolve(outcome.loserId, outcome);
     if (a === b) {
@@ -295,6 +304,10 @@ export function fitBradleyTerry(
     let maxRatioShift = 0;
     for (let i = 0; i < n; i++) {
       const value = (at(model.wins, i) + at(model.alpha, i) / 2) / at(den, i);
+      if (!(value > 0) || !Number.isFinite(value))
+        throw new Error(
+          `ranking fit has an unrepresentable strength for ${model.ids[i]}`,
+        );
       next[i] = value;
       // Ratio test rather than |log|: equivalent to first order near the
       // optimum, and it keeps the hot loop to + * /, which is bit-stable
@@ -373,11 +386,6 @@ export function logPosteriorAt(
     return Math.exp(theta);
   });
   return logPosterior(model, pi);
-}
-
-/** Probability that `a` beats `b`, given fitted strengths. */
-export function winProbability(thetaA: number, thetaB: number): number {
-  return 1 / (1 + Math.exp(thetaB - thetaA));
 }
 
 /**

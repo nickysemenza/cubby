@@ -57,8 +57,9 @@ export const displayableImageWhere = displayableImagePredicate(
 );
 
 /**
- * Whether a Product has a photo the thumbnail cell would render: a live
- * attachment to a live, displayable Image, excluding `label` attachments.
+ * Whether a Product has an eligible direct image attachment: the attachment
+ * and image are live, the image is displayable, and the attachment is not a label.
+ * Resolved covers also apply cover settings and inherited image sources.
  */
 export const productHasDisplayableImageSql = (
   productId: SQLWrapper,

@@ -15,13 +15,8 @@ const TIMEOUT_MS = 5000;
 export interface UPCitemdbRuntime {
   fetch: typeof fetch;
   timeoutSignal: (milliseconds: number) => AbortSignal;
-  decideOfferComparability?: Parameters<typeof extractBestPrice>[2];
+  decideOfferComparability: Parameters<typeof extractBestPrice>[2];
 }
-
-const productionUPCitemdbRuntime: UPCitemdbRuntime = {
-  fetch,
-  timeoutSignal: AbortSignal.timeout,
-};
 
 /**
  * Look up product data from UPCitemdb.
@@ -33,7 +28,7 @@ const productionUPCitemdbRuntime: UPCitemdbRuntime = {
  */
 export async function lookupUPCitemdb(
   upc: string,
-  runtime: UPCitemdbRuntime = productionUPCitemdbRuntime,
+  runtime: UPCitemdbRuntime,
 ): Promise<ExternalLookupResult> {
   try {
     const response = await runtime.fetch(`${UPCITEMDB_API_URL}?upc=${upc}`, {
@@ -44,7 +39,6 @@ export async function lookupUPCitemdb(
     });
 
     if (!response.ok) {
-      // 404 = definitively absent; anything else (429/5xx) = transient.
       if (response.status === 404) return { status: "not_found" };
       const error = new ExternalFetchError(
         `UPCitemdb request failed (HTTP ${response.status}): ${await response.text()}`,
@@ -73,8 +67,6 @@ export async function lookupUPCitemdb(
     // Extract best price from offers (API returns dollars)
     let priceDollars: number | null = null;
     if (item.offers && item.offers.length > 0) {
-      if (!runtime.decideOfferComparability)
-        throw new Error("UPC offer comparison decision is unavailable");
       priceDollars = await extractBestPrice(
         item.offers,
         item.title,

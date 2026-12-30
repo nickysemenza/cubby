@@ -84,144 +84,119 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       .optional(),
   };
 
-  const entityFieldControlMetadataSchema = z
-    .strictObject({
-      kind: z.enum(entityFieldControlKinds),
-      renderer: orNull(nonEmptyString()),
-      options: orNull(
-        z.array(
-          z.strictObject({
-            value: nonEmptyString(),
-            label: nonEmptyString(),
-            /** What choosing this option means, shown where it is displayed. */
-            description: nonEmptyString().optional(),
-            /** Named design token; compilation emits the client color. */
-            color: colorTokenSchema.optional(),
-            /** Contextual glyph, or the explicitly selected status tone's default. */
-            glyph: enumIconSchema.optional(),
-            /** Explicit option role, otherwise the declared roster role. */
-            role: z.enum(enumRoles).optional(),
-            /** The expected value native rows leave unsaid; one per roster. */
-            quiet: z.literal(true).optional(),
-            /** A terminal value (a task's Done): the record's work is over, so a passed
-             * deadline no longer reads as overdue. */
-            closed: z.literal(true).optional(),
-            ...enumOptionStateFields,
-          }),
-        ),
-      ),
-      /** A short field the generic editor pairs with the next consecutive
-       * `"half"` field on one row (`SideBySideFields`), instead of the
-       * default full-width control. */
-      width: orNull(z.literal("half")),
-      /** Editor placeholder text, generic-editor only. */
-      placeholder: orNull(nonEmptyString()),
-      /**
-       * A create-only initial value the generic editor uses at draft time
-       * instead of the field's record/schema default: `"today"` (the
-       * household's local calendar date) or a literal `{ value }`.
-       */
-      initial: orNull(
-        z.union([
-          z.literal("today"),
-          z.strictObject({
-            value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
-          }),
-        ]),
-      ),
-      /**
-       * Whether the editor refuses a blank value. `null` derives it from the
-       * create schema (required there means required here); `true` requires
-       * a value the schema merely allows (a brandName); `false` exempts a
-       * value the schema requires but a more specific validator reports.
-       */
-      required: orNull(bool()),
-      /**
-       * A field whose value the decision tier infers from the named
-       * sibling fields (`basis`, model field keys of the same entity).
-       * Defaults to `apply: "review"`; only an explicit `apply: "auto"`
-       * auto-fills it while untouched in create mode or writes it in the
-       * background, and any proposal can be applied explicitly.
-       *
-       * `mode: "fill"` (default) proposes a value for an enum, singular
-       * reference, or nullable text target. `mode: "prune"` targets a
-       * text-array and proposes *removals* — entries that restate sibling
-       * fields; the target itself is then an implicit basis (its current
-       * entries are the thing being judged), which the compiler allows only
-       * for prune.
-       */
-      suggest: orNull(
+  const entityFieldControlMetadataSchema = z.strictObject({
+    kind: z.enum(entityFieldControlKinds),
+    renderer: orNull(nonEmptyString()),
+    options: orNull(
+      z.array(
         z.strictObject({
-          basis: z.array(nonEmptyString()).min(1),
-          backedBy: z
-            .array(
-              z.union([
-                z.strictObject({ column: nonEmptyString() }),
-                z.strictObject({
-                  entity: nonEmptyString(),
-                  column: nonEmptyString(),
-                  via: nonEmptyString(),
-                }),
-              ]),
-            )
-            .optional(),
-          rules: z.array(nonEmptyString()).optional(),
-          allowNone: flag(false),
-          mode: z.enum(["fill", "prune"]).optional().default("fill"),
-          /**
-           * Who decides once Cubby is confident. `review` (default): it waits
-           * in the queue for a member. `offer`: it waits as the picker's guess
-           * and is never written automatically. `auto`: Cubby saves it.
-           */
-          apply: z
-            .enum(["auto", "review", "offer"])
-            .optional()
-            .default("review"),
-          /**
-           * Other records inherit this value, so Cubby fills it when empty
-           * but never replaces its own earlier value: one flip would move
-           * every inheriting record at once.
-           */
-          fillOnly: flag(false),
-          /**
-           * A stored value that records no decision, such as a required
-           * enum's placeholder default. Cubby treats it as empty when it
-           * decides whether the field is open to automatic fill.
-           */
-          undecided: nonEmptyString().optional(),
-          /**
-           * Saved-record spending review: the proposal carries an evidence
-           * fingerprint and applies through the fenced finance writer.
-           * `finance` reviews a Purchase/Expense category from its lines;
-           * `vendor` reviews a Vendor's defaults from its purchases.
-           */
-          financeReview: z
-            .strictObject({ context: z.enum(["finance", "vendor"]) })
-            .optional(),
+          value: nonEmptyString(),
+          label: nonEmptyString(),
+          /** What choosing this option means, shown where it is displayed. */
+          description: nonEmptyString().optional(),
+          /** Named design token; compilation emits the client color. */
+          color: colorTokenSchema.optional(),
+          /** Contextual glyph, or the explicitly selected status tone's default. */
+          glyph: enumIconSchema.optional(),
+          /** Explicit option role, otherwise the declared roster role. */
+          role: z.enum(enumRoles).optional(),
+          /** The expected value native rows leave unsaid; one per roster. */
+          quiet: z.literal(true).optional(),
+          /** A terminal value (a task's Done): the record's work is over, so a passed
+           * deadline no longer reads as overdue. */
+          closed: z.literal(true).optional(),
+          ...enumOptionStateFields,
         }),
       ),
-    })
-    .transform(
-      ({
-        kind,
-        renderer,
-        options,
-        width,
-        placeholder,
-        initial,
-        required,
-        suggest,
-      }) => ({
-        kind,
-        renderer,
-        options,
-        width,
-        placeholder,
-        initial,
-        required,
-        suggest,
+    ),
+    /** A short field the generic editor pairs with the next consecutive
+     * `"half"` field on one row (`SideBySideFields`), instead of the
+     * default full-width control. */
+    width: orNull(z.literal("half")),
+    /** Editor placeholder text, generic-editor only. */
+    placeholder: orNull(nonEmptyString()),
+    /**
+     * A create-only initial value the generic editor uses at draft time
+     * instead of the field's record/schema default: `"today"` (the
+     * household's local calendar date) or a literal `{ value }`.
+     */
+    initial: orNull(
+      z.union([
+        z.literal("today"),
+        z.strictObject({
+          value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
+        }),
+      ]),
+    ),
+    /**
+     * Whether the editor refuses a blank value. `null` derives it from the
+     * create schema (required there means required here); `true` requires
+     * a value the schema merely allows (a brandName); `false` exempts a
+     * value the schema requires but a more specific validator reports.
+     */
+    required: orNull(bool()),
+    /**
+     * A field whose value the decision tier infers from the named
+     * sibling fields (`basis`, model field keys of the same entity).
+     * Defaults to `apply: "review"`; only an explicit `apply: "auto"`
+     * auto-fills it while untouched in create mode or writes it in the
+     * background, and any proposal can be applied explicitly.
+     *
+     * `mode: "fill"` (default) proposes a value for an enum, singular
+     * reference, or nullable text target. `mode: "prune"` targets a
+     * text-array and proposes *removals* — entries that restate sibling
+     * fields; the target itself is then an implicit basis (its current
+     * entries are the thing being judged), which the compiler allows only
+     * for prune.
+     */
+    suggest: orNull(
+      z.strictObject({
+        basis: z.array(nonEmptyString()).min(1),
+        backedBy: z
+          .array(
+            z.union([
+              z.strictObject({ column: nonEmptyString() }),
+              z.strictObject({
+                entity: nonEmptyString(),
+                column: nonEmptyString(),
+                via: nonEmptyString(),
+              }),
+            ]),
+          )
+          .optional(),
+        rules: z.array(nonEmptyString()).optional(),
+        allowNone: flag(false),
+        mode: z.enum(["fill", "prune"]).optional().default("fill"),
+        /**
+         * Who decides once Cubby is confident. `review` (default): it waits
+         * in the queue for a member. `offer`: it waits as the picker's guess
+         * and is never written automatically. `auto`: Cubby saves it.
+         */
+        apply: z.enum(["auto", "review", "offer"]).optional().default("review"),
+        /**
+         * Other records inherit this value, so Cubby fills it when empty
+         * but never replaces its own earlier value: one flip would move
+         * every inheriting record at once.
+         */
+        fillOnly: flag(false),
+        /**
+         * A stored value that records no decision, such as a required
+         * enum's placeholder default. Cubby treats it as empty when it
+         * decides whether the field is open to automatic fill.
+         */
+        undecided: nonEmptyString().optional(),
+        /**
+         * Saved-record spending review: the proposal carries an evidence
+         * fingerprint and applies through the fenced finance writer.
+         * `finance` reviews a Purchase/Expense category from its lines;
+         * `vendor` reviews a Vendor's defaults from its purchases.
+         */
+        financeReview: z
+          .strictObject({ context: z.enum(["finance", "vendor"]) })
+          .optional(),
       }),
-    );
+    ),
+  });
 
   const entityFieldDisplayMetadataSchema = z
     .strictObject({

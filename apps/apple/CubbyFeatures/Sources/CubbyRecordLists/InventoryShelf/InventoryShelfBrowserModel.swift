@@ -158,6 +158,7 @@ final class InventoryShelfBrowserModel {
     private(set) var summary: InventoryShelfOut?
     private(set) var items: [InventoryShelfItem] = []
     private(set) var nextOffset: Int?
+    private(set) var browsingDepth = 0
     private(set) var isLoading = false
     private(set) var isPaging = false
     private(set) var loadError: String?
@@ -165,14 +166,11 @@ final class InventoryShelfBrowserModel {
     private(set) var pageError: String?
 
     private var requestSequence = 0
-    private var loadedThrough = 0
-
-    var browsingDepth: Int { loadedThrough }
 
     func load(_ query: InventoryShelfQuery, client: CubbyClient, minimumDepth: Int? = nil) async {
         requestSequence += 1
         let sequence = requestSequence
-        let depth = max(minimumDepth ?? (loadedQuery == query ? loadedThrough : 0), Self.pageSize)
+        let depth = max(minimumDepth ?? (loadedQuery == query ? browsingDepth : 0), Self.pageSize)
         isLoading = true
         isPaging = false
         loadError = nil
@@ -199,7 +197,7 @@ final class InventoryShelfBrowserModel {
             summary = first
             items = Self.unique(loaded)
             nextOffset = offset
-            loadedThrough = offset ?? loaded.count
+            browsingDepth = offset ?? loaded.count
         } catch {
             guard requestSequence == sequence, !Task.isCancelled else { return }
             loadError = error.userMessage
@@ -221,7 +219,7 @@ final class InventoryShelfBrowserModel {
             guard requestSequence == sequence else { return }
             items = Self.unique(items + page.items)
             nextOffset = page.nextOffset.flatMap { $0 > offset ? $0 : nil }
-            loadedThrough = nextOffset ?? offset + page.items.count
+            browsingDepth = nextOffset ?? offset + page.items.count
         } catch {
             guard requestSequence == sequence, !Task.isCancelled else { return }
             pageError = error.userMessage

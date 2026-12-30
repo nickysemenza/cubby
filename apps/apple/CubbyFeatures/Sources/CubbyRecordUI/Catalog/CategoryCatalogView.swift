@@ -138,7 +138,7 @@ package struct CategoryCatalogView: View {
                         }
                         if canHaveSubcategories, let subError = subcategoriesLoad.failure {
                             InlineLoadFailure(message: subError) {
-                                await loadSubcategoriesIfNeeded(force: true)
+                                await loadSubcategoriesIfNeeded()
                             }
                         }
                         if !subcategories.isEmpty {
@@ -172,7 +172,7 @@ package struct CategoryCatalogView: View {
                 } else if !subcategories.isEmpty {
                     if let subError = subcategoriesLoad.failure {
                         InlineLoadFailure(message: subError) {
-                            await loadSubcategoriesIfNeeded(force: true)
+                            await loadSubcategoriesIfNeeded()
                         }
                     }
                     CatalogCategoryTilesGrid(categories: subcategories) { child in
@@ -180,7 +180,7 @@ package struct CategoryCatalogView: View {
                     }
                 } else if canHaveSubcategories, let subError = subcategoriesLoad.failure {
                     LoadFailureView(title: "Couldn't load subcategories", message: subError) {
-                        await loadSubcategoriesIfNeeded(force: true)
+                        await loadSubcategoriesIfNeeded()
                     }
                 } else if canHaveSubcategories, subcategoriesLoad.value == nil {
                     LoadingIndicator(label: "Loading subcategories")
@@ -253,12 +253,11 @@ package struct CategoryCatalogView: View {
                     catalogLoad.value.map { .ready(count: $0.productCount) },
                     failed: catalogLoad.failure != nil))
         }
-        await loadSubcategoriesIfNeeded(force: true)
+        await loadSubcategoriesIfNeeded()
     }
 
-    private func loadSubcategoriesIfNeeded(force: Bool) async {
+    private func loadSubcategoriesIfNeeded() async {
         guard canHaveSubcategories else { return }
-        if !force, subcategoriesLoad.value != nil { return }
         let client = appModel.client
         let targetID = categoryId
         await subcategoriesLoad.refresh {

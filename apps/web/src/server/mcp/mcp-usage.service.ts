@@ -69,7 +69,6 @@ function buildToolUsageRows(
   catalog: McpToolCatalog,
   usage: McpUsageAggregate,
 ): McpUsageDashboardOut["tools"] {
-  const registeredNames = new Set(catalog.tools.map((tool) => tool.name));
   const catalogByTool = new Map(catalog.tools.map((tool) => [tool.name, tool]));
   const lifetimeByTool = new Map(
     usage.lifetimeTools.map((row) => [row.toolName, row]),
@@ -80,12 +79,12 @@ function buildToolUsageRows(
   const usersByTool = groupBy(usage.toolUsers, (row) => row.toolName);
   const clientsByTool = groupBy(usage.toolClients, (row) => row.toolName);
   const dailyByTool = groupBy(usage.daily, (row) => row.toolName);
-  const allNames = new Set([...registeredNames, ...lifetimeByTool.keys()]);
+  const allNames = new Set([...catalogByTool.keys(), ...lifetimeByTool.keys()]);
 
   return [...allNames]
     .map((toolName) => {
-      const registered = registeredNames.has(toolName);
       const definition = catalogByTool.get(toolName);
+      const registered = definition !== undefined;
       const lifetime = lifetimeByTool.get(toolName);
       const period = periodByTool.get(toolName);
       const metrics = usageFields(lifetime, period);

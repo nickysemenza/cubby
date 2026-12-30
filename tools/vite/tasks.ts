@@ -1,3 +1,4 @@
+import { wasmOutputs } from "../wasm.ts";
 import type { UserConfig } from "vite-plus";
 
 // Vite hashes ignored files too, including generated modules and WASM, so
@@ -88,10 +89,9 @@ const lintOtherCache = {
 };
 /** Local lint depends on what main holds, which no cache key here sees. */
 const lintCache = <T>(cache: T) => (process.env.CI ? cache : false);
-const typecheckSchemasCache = {
+const packageTypecheckCache = (inputs: string[]) => ({
   input: [
-    "packages/schemas/**",
-    "packages/design-tokens/**",
+    ...inputs,
     "tools/tsconfig.package.json",
     "tools/{tsc,lib/machine-queue,lib/run}.ts",
     "{package,tsconfig}.json",
@@ -101,22 +101,16 @@ const typecheckSchemasCache = {
   ],
   env: runtime,
   output: [],
-};
-const typecheckChromeCache = {
-  input: [
-    "apps/chrome/{src,scripts,tests}/**",
-    "apps/chrome/*.{json,ts}",
-    "packages/**",
-    "tools/tsconfig.package.json",
-    "tools/{tsc,lib/machine-queue,lib/run}.ts",
-    "{package,tsconfig}.json",
-    "pnpm-{lock,workspace}.yaml",
-    ".{gitignore,nvmrc}",
-    ...noise,
-  ],
-  env: runtime,
-  output: [],
-};
+});
+const typecheckSchemasCache = packageTypecheckCache([
+  "packages/schemas/**",
+  "packages/design-tokens/**",
+]);
+const typecheckChromeCache = packageTypecheckCache([
+  "apps/chrome/{src,scripts,tests}/**",
+  "apps/chrome/*.{json,ts}",
+  "packages/**",
+]);
 const typecheckRootCache = {
   input: [
     "tools/**",
@@ -235,9 +229,9 @@ export const run: NonNullable<UserConfig["run"]> = {
       cache: false,
     },
     "capture-web-build": {
-      command: "node tools/ensure.ts capture-web --build",
+      command: "CUBBY_TASK=1 node tools/ensure.ts capture-web --build",
       dependsOn: ["wasm-keys"],
-      cache: wasm("capture-web", ["capture-web"]),
+      cache: wasm("capture-web", wasmOutputs("capture-web")),
     },
     // The Chrome release ships this module, so check what the cache restored.
     "capture-web": {
@@ -246,15 +240,9 @@ export const run: NonNullable<UserConfig["run"]> = {
       cache: false,
     },
     "web-wasm": {
-      command: "node tools/ensure.ts wasm --build",
+      command: "CUBBY_TASK=1 node tools/ensure.ts wasm --build",
       dependsOn: ["wasm-keys"],
-      cache: wasm("wasm", [
-        "capture",
-        "recipebridge",
-        "media",
-        "html",
-        "cookbook",
-      ]),
+      cache: wasm("wasm", wasmOutputs("wasm")),
     },
     modules: {
       command: "node tools/ensure.ts wasm --validate",
@@ -381,6 +369,7 @@ export const run: NonNullable<UserConfig["run"]> = {
     // Repository invariant tests in `scripts` can read any source, doc, or agent file.
     "vitest-node": test("test:node", undefined, false, [
       ...source,
+      "Cargo.lock",
       "AGENTS.md",
       "apps/*/AGENTS.md",
       "docs/**",

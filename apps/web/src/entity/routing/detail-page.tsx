@@ -27,7 +27,7 @@ import { EmptyState } from "~/ui/primitives/empty-state";
  * const VendorDetailPage = detailPage({ … });
  * const VendorNotFound = notFoundPage("vendor");
  * export const Route = createFileRoute("/_authenticated/vendors/$shortcode")({
- *   loader: …,                         // split separately — it prefetches
+ *   loader: …,                         // grouped with component in one lazy chunk
  *   notFoundComponent: VendorNotFound, // split
  *   component: VendorDetailPage,       // split
  * });
@@ -167,15 +167,13 @@ export function notFoundPage(entity: BrowserRoutedEntity) {
           size="page"
           description={description}
           action={
-            <>
-              <Button
-                variant="outline"
-                render={<Link to={entities[entity].routes.list} />}
-                nativeButton={false}
-              >
-                Browse {entities[entity].pluralLabel.toLocaleLowerCase()}
-              </Button>
-            </>
+            <Button
+              variant="outline"
+              render={<Link to={entities[entity].routes.list} />}
+              nativeButton={false}
+            >
+              Browse {entities[entity].pluralLabel.toLocaleLowerCase()}
+            </Button>
           }
         >
           {title}

@@ -8,6 +8,23 @@ import { entities } from "~/entity/entities";
 import { useEntityMetadata } from "~/entity/metadata";
 import { Facts, FactsDensityProvider } from "~/ui/domain/facts";
 
+function useSearchFacts(
+  item: SearchDestination,
+  excludeNegativeBoolean = false,
+) {
+  const queryClient = useQueryClient();
+  useEntityMetadata(item.entityKind);
+  return entitySearchFacts(
+    queryClient,
+    item.entityKind,
+    item.fieldFacts ?? {},
+  ).filter(
+    (fact) =>
+      fact.value !== null &&
+      (!excludeNegativeBoolean || !fact.isNegativeBoolean),
+  );
+}
+
 function LoadedRowFacts({
   item,
   compact = false,
@@ -15,16 +32,7 @@ function LoadedRowFacts({
   item: SearchDestination;
   compact?: boolean;
 }) {
-  const queryClient = useQueryClient();
-  useEntityMetadata(item.entityKind);
-  const facts = entitySearchFacts(
-    queryClient,
-    item.entityKind,
-    item.fieldFacts ?? {},
-  ).filter(
-    (fact) => fact.value !== null && (!compact || !fact.isNegativeBoolean),
-  );
-  if (facts.length === 0) return null;
+  const facts = useSearchFacts(item, compact);
 
   if (compact) {
     // Show at most one crisp trailing metric on compact command palette rows;
@@ -38,6 +46,7 @@ function LoadedRowFacts({
       </span>
     );
   }
+  if (facts.length === 0) return null;
 
   return (
     <div className="flex shrink-0 flex-wrap items-baseline justify-end gap-x-3 gap-y-0.5 text-xs tabular-nums">
@@ -84,13 +93,7 @@ export function SearchFacts({
 }
 
 function LoadedPreviewFacts({ item }: { item: SearchDestination }) {
-  const queryClient = useQueryClient();
-  useEntityMetadata(item.entityKind);
-  const facts = entitySearchFacts(
-    queryClient,
-    item.entityKind,
-    item.fieldFacts ?? {},
-  ).filter((fact) => fact.value !== null);
+  const facts = useSearchFacts(item);
   if (facts.length === 0) return null;
 
   return (

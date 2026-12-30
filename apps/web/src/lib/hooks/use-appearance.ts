@@ -62,7 +62,7 @@ function resolveColorScheme(): ColorScheme {
 function subscribe(callback: () => void) {
   const query = window.matchMedia(darkQuery);
   const onStorage = (event: StorageEvent) => {
-    if (event.key === appearanceKey) callback();
+    if (event.key === appearanceKey || event.key === null) callback();
   };
   query.addEventListener("change", callback);
   window.addEventListener("storage", onStorage);

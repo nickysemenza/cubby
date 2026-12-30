@@ -81,7 +81,7 @@ enum FoodIdentityPresentation {
         let usda = display?["usda"]
         let food = raw.recordValue("food")
         let resolved = food.map(usdaBasis)
-        let servingWeight = packageServingWeight(raw)
+        let servingWeight = ServingResolution.productGrams(raw)
         let labelNutrients = raw.recordValue("labelNutrition")?["nutrients"]
         let facts = [
             servingWeight.map { "1 serving = \(ValueFormat.amount(unit: "g", value: $0))" },
@@ -142,10 +142,6 @@ enum FoodIdentityPresentation {
             else { return }
             result[unit] = first
         }
-    }
-
-    static func packageServingWeight(_ raw: JSONValue) -> Double? {
-        ServingResolution.productGrams(raw)
     }
 
     static func day(_ value: String) -> String {
@@ -266,16 +262,19 @@ struct CatalogFoodNutrition {
 
     func preview(quantity: Double, unit: String, estimated: Bool) -> MacroRollup? {
         guard quantity.isFinite, quantity > 0 else { return nil }
+        let amount = amountOnBasis(DiaryAmount(value: quantity, unit: unit))
+        return previewOnBasis(quantity: amount.value, unit: amount.unit, estimated: estimated)
+    }
+
+    func amountOnBasis(_ amount: DiaryAmount) -> DiaryAmount {
         let context = portionContext
-        let amount = DiaryAmount(value: quantity, unit: unit)
         let equivalent =
-            context.mappedUnits[unit].map {
+            context.mappedUnits[amount.unit].map {
                 DiaryAmount(
-                    value: RecipeScaling.servingAmount($0.value, unit: $0.unit, count: quantity),
+                    value: RecipeScaling.servingAmount($0.value, unit: $0.unit, count: amount.value),
                     unit: $0.unit)
             } ?? amount
-        let converted = equivalent.converted(to: context.basisUnit) ?? equivalent
-        return previewOnBasis(quantity: converted.value, unit: converted.unit, estimated: estimated)
+        return equivalent.converted(to: context.basisUnit) ?? equivalent
     }
 
     private func previewOnBasis(quantity: Double, unit: String, estimated: Bool) -> MacroRollup? {

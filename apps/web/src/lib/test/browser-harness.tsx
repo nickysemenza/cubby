@@ -129,8 +129,6 @@ export function createBrowserTestHarness(options?: BrowserTestHarnessOptions) {
     );
   }
 
-  const BrowserRouterTestProviders = BrowserTestProviders;
-
   return {
     queryClient,
     router,
@@ -144,7 +142,6 @@ export function createBrowserTestHarness(options?: BrowserTestHarnessOptions) {
       : undefined,
     loadRouter: () => router.load(),
     wrapper: BrowserTestProviders,
-    routerWrapper: BrowserRouterTestProviders,
     dispose: () => {
       // Unmount before tearing anything down. Test files dispose in their own
       // afterEach, which runs before the setup file's `cleanup()`; clearing the

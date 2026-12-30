@@ -18,9 +18,6 @@ export type ImageSightingSourceType = z.infer<typeof imageSightingSourceType>;
 export const imageSightingMatchKind = z.enum(["import", "libraryMatch"]);
 export type ImageSightingMatchKind = z.infer<typeof imageSightingMatchKind>;
 
-export const imageSightingLocation = imageCaptureLocation;
-export type ImageSightingLocation = z.infer<typeof imageSightingLocation>;
-
 export const imageSightingCamera = z.object({
   make: z.string().optional(),
   model: z.string().optional(),
@@ -46,7 +43,7 @@ export const imageSightingOut = withNativeMeta(
     capturedAt: dateTime.nullable(),
     capturedAtOffsetMinutes: z.number().int().nullable(),
     addedAt: dateTime.nullable(),
-    location: imageSightingLocation.nullable(),
+    location: imageCaptureLocation.nullable(),
     placeName: z.string().nullable(),
     camera: imageSightingCamera.nullable(),
     matchKind: imageSightingMatchKind,

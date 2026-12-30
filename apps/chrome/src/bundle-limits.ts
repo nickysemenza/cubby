@@ -31,7 +31,7 @@ export function bundleLimits(
     return {
       ...base,
       mode,
-      text: mode === "probe" ? 4_000 : 600,
+      text: mode === "probe" ? 0 : 600,
       recipeHtml: 0,
     };
   const domain = requestedPage && orderLinkDomain(requestedPage);

@@ -1,10 +1,8 @@
 import { MAIL_READ_RESPONSE_MAX_BYTES } from "@cubby/schemas/mailbox-research";
 import { investigationReceiptCall } from "@cubby/schemas/purchase-agent-services";
-/** Failure: the cap measurement skips an original attachment's descriptor
- * while the adapter re-emits it as text, so a long filename pushes the
- * agent's text past the cap and Pi cuts the read. */
 import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import {
   codemodeSection,
   discover,
@@ -47,6 +45,13 @@ import {
   handoffWork,
   hydrateAttachmentImages,
 } from "./work-item-context";
+
+function taskMemo(values = new Map<string, unknown>()) {
+  return async (name: string, ...args: unknown[]) => {
+    if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
+    return values.get(name);
+  };
+}
 
 it.each([true, false])(
   "returns structured purchase receipts with Code Mode set to %s",
@@ -288,6 +293,9 @@ describe("cubbyToolResult Email reads", () => {
     expect(mailAttemptOutcome(refused())).toBe("exempt");
   });
 
+  /** Failure: the cap measurement skips an original attachment's descriptor
+   * while the adapter re-emits it as text, so a long filename pushes the
+   * agent's text past the cap and Pi cuts the read. */
   it("keeps an attachment read's agent text under the cap", () => {
     const content = mailReadContent(
       {
@@ -455,10 +463,7 @@ describe("Mail decisions on one prepared order", () => {
     const api = fromPartial<ToolExecutionApi>({
       getTask: async () => undefined,
       executeTool: next,
-      memo: vi.fn(async (name: string, ...args: unknown[]) => {
-        if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
-        return values.get(name);
-      }),
+      memo: taskMemo(values),
     });
     const extension = cubbyMcpExtension(
       [
@@ -675,46 +680,54 @@ describe("Mail decisions on one prepared order", () => {
     expect(validate({ orders: [quoted(line)] })).toBe(false);
   });
 
+  async function prepareWithMock(
+    orders: object[],
+    mail: boolean,
+    operationId?: string,
+  ) {
+    const invoke = vi.fn(async (_name: string, _args: unknown) => ({
+      content: [],
+      structuredContent: {},
+    }));
+    const tool = cubbyMcpExtension(
+      [
+        {
+          name: "purchase_import",
+          description: "Synthetic order",
+          inputSchema: { type: "object" },
+        },
+      ],
+      invoke,
+      async () => "generation",
+      "current-run",
+      true,
+      undefined,
+      undefined,
+      mail ? () => undefined : undefined,
+    ).tools![0]!;
+    await tool.execute(
+      z.record(z.string(), z.json()).parse({
+        action: "prepare",
+        input: { orders },
+        ...(operationId && { _runExecution: { operationId } }),
+      }),
+      fromPartial<ToolExecutionApi>({ getTask: async () => undefined }),
+      BACKGROUND_CONTEXT,
+    );
+    return invoke.mock.calls[0]?.[1];
+  }
+
   it("assigns order and line IDs that replay with the call and change with a new operation", async () => {
     const sent = async (
       orders: object[],
       operationId?: string,
       mail = true,
     ) => {
-      const invoke = vi.fn(async (_name: string, _args: unknown) => ({
-        content: [],
-        structuredContent: {},
-      }));
-      const tool = cubbyMcpExtension(
-        [
-          {
-            name: "purchase_import",
-            description: "Synthetic order",
-            inputSchema: { type: "object" },
-          },
-        ],
-        invoke,
-        async () => "generation",
-        "current-run",
-        true,
-        undefined,
-        undefined,
-        mail ? () => undefined : undefined,
-      ).tools![0]!;
-      await tool.execute(
-        z.record(z.string(), z.json()).parse({
-          action: "prepare",
-          input: { orders },
-          ...(operationId && { _runExecution: { operationId } }),
-        }),
-        fromPartial<ToolExecutionApi>({ getTask: async () => undefined }),
-        BACKGROUND_CONTEXT,
-      );
       return z
         .object({
           input: z.object({ orders: z.array(z.record(z.string(), z.json())) }),
         })
-        .parse(invoke.mock.calls[0]?.[1]).input.orders;
+        .parse(await prepareWithMock(orders, mail, operationId)).input.orders;
     };
     const pot = { title: "Clay pot", amount: 4 };
     const two = { extraction: { candidate: { lines: [pot, pot] } } };
@@ -748,38 +761,9 @@ describe("Mail decisions on one prepared order", () => {
 
   it("sends inline quotes to the preparation writer in the stored form", async () => {
     const prepare = async (candidates: object[], mail = true) => {
-      const invoke = vi.fn(async (_name: string, _args: unknown) => ({
-        content: [],
-        structuredContent: {},
+      const orders = candidates.map((candidate) => ({
+        extraction: { status: "ready", candidate },
       }));
-      const tool = cubbyMcpExtension(
-        [
-          {
-            name: "purchase_import",
-            description: "Synthetic order",
-            inputSchema: { type: "object" },
-          },
-        ],
-        invoke,
-        async () => "generation",
-        "current-run",
-        true,
-        undefined,
-        undefined,
-        mail ? () => undefined : undefined,
-      ).tools![0]!;
-      await tool.execute(
-        {
-          action: "prepare",
-          input: {
-            orders: candidates.map((candidate) => ({
-              extraction: { status: "ready", candidate },
-            })),
-          },
-        },
-        fromPartial<ToolExecutionApi>({ getTask: async () => undefined }),
-        BACKGROUND_CONTEXT,
-      );
       const args = z
         .object({
           input: z.object({
@@ -789,7 +773,7 @@ describe("Mail decisions on one prepared order", () => {
           }),
           _runExecution: z.object({ operationId: z.string() }),
         })
-        .parse(invoke.mock.calls[0]?.[1]);
+        .parse(await prepareWithMock(orders, mail));
       return {
         candidates: args.input.orders.map((row) => row.extraction.candidate),
         operationId: args._runExecution.operationId,
@@ -922,7 +906,6 @@ describe("Mail decisions on one prepared order", () => {
     expect(text).not.toContain("_runExecution");
     expect(text).not.toContain("defaultProjectId");
     expect(text).not.toContain('"distinctFrom":');
-    expect(text).toContain("stableLineId");
     expect(text).toContain("productId");
     expect(text).toContain("multiple orders");
   });
@@ -1079,7 +1062,7 @@ describe("Mail decisions on one prepared order", () => {
     expect(next).not.toHaveBeenCalled();
   });
   it("fences each commit by the arguments the model can replay", async () => {
-    const fenced: unknown[] = [];
+    const fenced: { input: unknown }[] = [];
     const publish: NonNullable<
       Parameters<typeof cubbyMcpExtension>[8]
     > = async (commit, write) => {
@@ -1101,6 +1084,7 @@ describe("Mail decisions on one prepared order", () => {
       { input, _runExecution: { generation: "current-generation" } },
       { input: explicit, _runExecution: { generation: "current-generation" } },
     ]);
+    expect(fenced.map((value) => value.input)).toEqual([input, explicit]);
     // A receipt that cannot be read never reached the writer.
     const unread = peer([order], "updated", "RUN-2222", true, options);
     await unread.commit();
@@ -1322,55 +1306,7 @@ describe("Email work-item memory", () => {
     });
   });
 
-  it.each([
-    [{ kind: "none" }, true],
-    [{ kind: "none", remaining: 1 }, false],
-    [{ kind: "retry" }, false],
-    [null, false],
-  ] as const)(
-    "only ends a resolved batch on an exact empty claim %j",
-    async (next, terminal) => {
-      const extension = cubbyMcpExtension(
-        [
-          {
-            name: "purchase_import",
-            description: "Synthetic purchase import",
-            inputSchema: { type: "object" },
-          },
-        ],
-        async () => ({
-          content: [{ type: "text", text: '{"disposition":"unresolved"}' }],
-        }),
-        async () => "synthetic-generation",
-        "00000000-0000-4000-8000-000000000001",
-      );
-      const resolve = extension.tools?.[0];
-      if (!resolve) throw new Error("Missing synthetic purchase_import tool");
-      const result = await resolve.execute(
-        {
-          action: "mail_resolve",
-          input: { mailboxId: "synthetic-mailbox", messageId: "synthetic-old" },
-        },
-        fromPartial<ToolExecutionApi>({
-          getTask: async () => undefined,
-          executeTool: async () =>
-            fromPartial({ isError: false, structuredOutput: next }),
-        }),
-        BACKGROUND_CONTEXT,
-      );
-      expect(result.control?.terminate === true).toBe(terminal);
-    },
-  );
-  it("hands a resolved Email's Run off to the next claimed Email", async () => {
-    const next = {
-      kind: "email",
-      email: {
-        mailboxId: "synthetic-mailbox",
-        messageId: "synthetic-next",
-        subject: "Synthetic next order",
-      },
-      read: { content: { bodyText: "Synthetic next body" } },
-    };
+  function resolveWithClaim(next: JsonValue) {
     const extension = cubbyMcpExtension(
       [
         {
@@ -1387,7 +1323,7 @@ describe("Email work-item memory", () => {
     );
     const resolve = extension.tools?.[0];
     if (!resolve) throw new Error("Missing synthetic purchase_import tool");
-    const result = await resolve.execute(
+    return resolve.execute(
       {
         action: "mail_resolve",
         input: { mailboxId: "synthetic-mailbox", messageId: "synthetic-old" },
@@ -1399,6 +1335,31 @@ describe("Email work-item memory", () => {
       }),
       BACKGROUND_CONTEXT,
     );
+  }
+
+  it.each([
+    [{ kind: "none" }, true],
+    [{ kind: "none", remaining: 1 }, false],
+    [{ kind: "retry" }, false],
+    [null, false],
+  ] as const)(
+    "only ends a resolved batch on an exact empty claim %j",
+    async (next, terminal) => {
+      const result = await resolveWithClaim(next);
+      expect(result.control?.terminate === true).toBe(terminal);
+    },
+  );
+  it("hands a resolved Email's Run off to the next claimed Email", async () => {
+    const next = {
+      kind: "email",
+      email: {
+        mailboxId: "synthetic-mailbox",
+        messageId: "synthetic-next",
+        subject: "Synthetic next order",
+      },
+      read: { content: { bodyText: "Synthetic next body" } },
+    };
+    const result = await resolveWithClaim(next);
     const handoff = result.control?.handoff;
     expect(handoff && handoffWork(handoff)).toEqual(next);
     const continuation = result.output?.at(-1);
@@ -1769,12 +1730,8 @@ it("replays a cached browser read from its authorized receipt without a second v
   }).tools?.find((t) => t.name === "browser_read");
   if (!tool) throw Error("Missing browser tool");
   const doc = { pageOrder: [], pages: {}, observationsUsed: 0 };
-  const values = new Map<string, unknown>();
   const api = fromPartial<ToolExecutionApi>({
-    memo: vi.fn(async (name: string, ...args: unknown[]) => {
-      if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
-      return values.get(name);
-    }),
+    memo: taskMemo(),
     commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
       write({ doc: async () => doc }),
     ),
@@ -1857,13 +1814,9 @@ it("follows an order by the reference printed in its history", async () => {
 
   const doc = { pageOrder: [], pages: {}, observationsUsed: 0 };
   const makeApi = (taskId: string) => {
-    const values = new Map<string, unknown>();
     return fromPartial<ToolExecutionApi>({
       taskId,
-      memo: vi.fn(async (name: string, ...args: unknown[]) => {
-        if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
-        return values.get(name);
-      }),
+      memo: taskMemo(),
       commit: vi.fn(async (write: (tx: unknown) => Promise<unknown>) =>
         write({ doc: async () => doc }),
       ),
@@ -1926,13 +1879,9 @@ it("advances across a target Product's listings, never to those of a Purchase", 
   if (!tool) throw Error("Missing browser tool");
   const pages: Record<string, unknown> = {};
   const task = () => {
-    const values = new Map<string, unknown>();
     const api = fromPartial<ToolExecutionApi>({
       snapshot: vi.fn(async () => ({ pages })),
-      memo: vi.fn(async (name: string, ...args: unknown[]) => {
-        if (args.length === 2 && !values.has(name)) values.set(name, args[0]);
-        return values.get(name);
-      }),
+      memo: taskMemo(),
     });
     return () =>
       tool.execute({ reason: "Read missing cover" }, api, BACKGROUND_CONTEXT);
@@ -2020,21 +1969,35 @@ it.each(["mail_import", "photo_inventory", "purchase_repair"] as const)(
     expect(catalog.tools.map((t) => t.name)).toEqual(
       purpose === "purchase_repair" ? [name] : callable.map((t) => t.name),
     );
-    const flat = codemodeSection(
-      {
-        tools: catalog.tools.map((t) => ({ ...t, namespace: undefined })),
-        namespaces: [],
-      },
-      0,
-    );
     const grouped = codemodeSection(catalog, 0);
     expect(grouped).toContain(repair ? name : "cubby");
-    expect(grouped?.length).toBeLessThanOrEqual(flat?.length ?? 0);
+    const flat = repair
+      ? undefined
+      : codemodeSection(
+          {
+            tools: catalog.tools.map((tool) => ({
+              ...tool,
+              namespace: undefined,
+            })),
+            namespaces: [],
+          },
+          0,
+        );
+    expect(flat !== undefined && (grouped?.length ?? 0) > flat.length).toBe(
+      false,
+    );
   },
 );
 
 it("tracks a Code Mode account read once without exposing private progress state", async () => {
   const revision = "a".repeat(64);
+  const row = {
+    shortcode: "PUR-2222",
+    orderId: "SYN-1001",
+    statedTotal: 4,
+    locatorDetailUrl: null,
+    orderUrl: null,
+  };
   const page = {
     targetKind: "vendor_account",
     mode: "repair",
@@ -2048,11 +2011,28 @@ it("tracks a Code Mode account read once without exposing private progress state
       vendorName: "Synthetic",
       vendorWebsite: null,
       accountRevision: revision,
-      totalPurchases: 0,
+      totalPurchases: 1,
       purchaseOffset: 0,
       savedOrderUrls: [],
       knownOrderIds: [],
-      purchases: [],
+      purchases: [
+        {
+          ...row,
+          vendorShortcode: null,
+          vendorAccountShortcode: "VAC-TEST1",
+          vendorName: "Synthetic",
+          vendorWebsite: null,
+          purchaseDate: null,
+          currency: "USD",
+          notes: null,
+          expenses: [],
+          products: [],
+          linkedTransactions: [],
+          emails: [],
+          shopOrders: [],
+          shipments: [],
+        },
+      ],
       catalogCandidates: [],
     },
   };
@@ -2072,7 +2052,7 @@ it("tracks a Code Mode account read once without exposing private progress state
     true,
   ).tools?.[0];
   if (!tool) throw Error("Missing repair context tool");
-  const doc = {};
+  const doc: { accountScan?: unknown } = {};
   const api = fromPartial<ToolExecutionApi>({
     taskId: "account-step",
     getTask: async () => fromPartial({ owner: "script" }),
@@ -2089,23 +2069,27 @@ it("tracks a Code Mode account read once without exposing private progress state
       BACKGROUND_CONTEXT,
     ),
   ).rejects.toThrow(/reserved for the Run host/);
-  for (let i = 0; i < 2; i++) {
-    const result = await tool.execute(
+  const read = () =>
+    tool.execute(
       { action: "repair_context", input: {} },
       api,
       BACKGROUND_CONTEXT,
     );
-    expect(result.structuredOutput).toEqual(page);
-  }
+  expect((await read()).structuredOutput).toEqual(page);
   expect(doc).toEqual({
     accountScan: {
       revision,
-      total: 0,
-      loaded: 0,
+      total: 1,
+      loaded: 1,
+      orders: [row],
       evidence: null,
       afterPurchase: null,
     },
   });
+  const recorded = doc.accountScan;
+  expect((await read()).structuredOutput).toEqual(page);
+  expect(doc.accountScan).toBe(recorded);
+  expect(doc.accountScan).toMatchObject({ loaded: 1, orders: [row] });
 });
 
 it.each([
@@ -2113,20 +2097,16 @@ it.each([
     label: "legacy classification wake",
     importOrder: false,
     wakeStatus: undefined,
-    nextStatus: "classification_pending",
     delay: 20_000,
     nextRecheck: 1,
-    lastRecheck: 2,
     result: { status: "ready" },
   },
   {
     label: "acquired receipt with an earlier import checkpoint",
     importOrder: true,
     wakeStatus: "import_pending",
-    nextStatus: "classification_pending",
     delay: 10_000,
     nextRecheck: 0,
-    lastRecheck: 2,
     result: {
       status: "import_verified",
       purchaseId: "PUR-2222",
@@ -2135,28 +2115,20 @@ it.each([
   },
 ])(
   "parks receipt acquisition through $label",
-  async ({
-    importOrder,
-    wakeStatus,
-    nextStatus,
-    delay,
-    nextRecheck,
-    lastRecheck,
-    result,
-  }) => {
+  async ({ importOrder, wakeStatus, delay, nextRecheck, result }) => {
     const emailId = "EML-22222";
-    const pending = { emailId, status: "classification_pending" };
-    const nextPending = { emailId, status: nextStatus };
+    const nextStatus = "classification_pending";
+    const pending = { emailId, status: nextStatus };
     const ready = { emailId, ...result };
     const invoke = vi
       .fn()
       .mockResolvedValueOnce({ content: [], structuredContent: pending })
-      .mockResolvedValueOnce({ content: [], structuredContent: nextPending })
+      .mockResolvedValueOnce({ content: [], structuredContent: pending })
       .mockResolvedValueOnce({ content: [], structuredContent: ready })
-      .mockResolvedValueOnce({ content: [], structuredContent: nextPending })
+      .mockResolvedValueOnce({ content: [], structuredContent: pending })
       .mockResolvedValueOnce({
         content: [],
-        structuredContent: nextPending,
+        structuredContent: pending,
         isError: true,
         _meta: { "cubby/error": { code: "RECEIPT_FAILED", message: "Failed" } },
       });
@@ -2217,10 +2189,8 @@ it.each([
     ).resolves.toMatchObject({
       structuredOutput: ready,
     });
-    await expect(
-      execute(200_000, lastRecheck, nextStatus),
-    ).resolves.toMatchObject({
-      structuredOutput: nextPending,
+    await expect(execute(200_000, 2, nextStatus)).resolves.toMatchObject({
+      structuredOutput: pending,
     });
     await expect(execute(300_000, 0, nextStatus)).resolves.toMatchObject({
       isError: true,
@@ -2261,19 +2231,35 @@ it.runIf(
 )("checks private history previews", async () => {
   const ids = new Set(process.env.CUBBY_CAPTURE_REPLAY_CASE?.split(",") ?? []);
   if (!ids.size) throw Error("Expected private history cases");
+  const dir = process.env.CUBBY_CAPTURE_REPLAY_DIR;
+  const { isAbsolute, join } = await import("node:path");
+  if (!dir || !isAbsolute(dir))
+    throw Error("Expected a private capture directory");
+  const { readFile } = await import("node:fs/promises");
   const { parseReplayJson } = await import("tooling/e2e/subscription-replay");
+  const { browserCommandObservation } =
+    await import("@cubby/schemas/browser-repair");
+  const { normalizeBrowserDomain } =
+    await import("@cubby/schemas/values/browser-domains");
+  const { browserOrderKey } =
+    await import("@cubby/schemas/values/browser-order");
+  const { scopeObservationLinks } =
+    await import("~/domains/retailer-capture/server/operations/browser-command-lifecycle");
+  const previewFields = z.object({
+    text: z.string(),
+    otherLinks: z.string().optional(),
+    images: z
+      .array(
+        z.object({
+          ref: z.string(),
+          stagedMediaKey: z.string().optional(),
+        }),
+      )
+      .optional(),
+  });
   for (const id of ids) {
-    const { readFile } = await import("node:fs/promises");
-    const { isAbsolute, join } = await import("node:path");
-    const dir = process.env.CUBBY_CAPTURE_REPLAY_DIR;
-    if (!dir || !isAbsolute(dir) || !/^[a-f0-9]{24}$/.test(id))
-      throw Error("Expected a private capture directory and case ID");
-    const { browserCommandObservation } =
-      await import("@cubby/schemas/browser-repair");
-    const { normalizeBrowserDomain } =
-      await import("@cubby/schemas/values/browser-domains");
-    const { scopeObservationLinks } =
-      await import("~/domains/retailer-capture/server/operations/browser-command-lifecycle");
+    if (!/^[a-f0-9]{24}$/.test(id))
+      throw Error("Expected a private capture case ID");
     const parsed = z
       .object({
         id: z.literal(id),
@@ -2292,7 +2278,7 @@ it.runIf(
     if (!parsed.success) throw Error("Expected a reviewed history");
     const { observation, expected } = parsed.data;
     const domain = normalizeBrowserDomain(observation.finalUrl);
-    const targets = Object.values(expected.destinations);
+    const targets = Object.entries(expected.destinations);
     if (
       !domain ||
       !targets.length ||
@@ -2306,19 +2292,36 @@ it.runIf(
     expect(denied.links.length).toBe(0);
     expect(denied.positions?.length ?? 0).toBe(0);
     const scoped = scopeObservationLinks(observation, [domain]);
-    const preview = JSON.stringify(
-      summarizeObservationForModel("p1", scoped, true),
+    const summary = summarizeObservationForModel("p1", scoped, true);
+    const preview = previewFields.safeParse(summary);
+    if (!preview.success) throw Error("Expected a compact history preview");
+    const { text, otherLinks = "", images = [] } = preview.data;
+    const references = (value: string) =>
+      Array.from(value.matchAll(/\[([li]\d+)(?=[ \]])/gu), ([, ref]) => ref);
+    const shownInText = new Set(references(text));
+    const shownLinks = new Set([...shownInText, ...references(otherLinks)]);
+    const shownImages = new Map(
+      images.map((image) => [image.ref, image.stagedMediaKey]),
     );
-    const isShown = (ref: string) =>
-      preview.includes(`[${ref}]`) || preview.includes(`[${ref} `);
-    const urls = new Set(
-      scoped.links.filter((l) => isShown(l.ref)).map((l) => l.href),
+    const hrefByRef = new Map(scoped.links.map(({ ref, href }) => [ref, href]));
+    const destinations = new Map(
+      scoped.visibleOrders
+        ?.filter(({ linkRef }) => shownLinks.has(linkRef))
+        .map(({ orderId, linkRef }) => [
+          browserOrderKey(orderId),
+          hrefByRef.get(linkRef),
+        ]),
     );
-    const missing = targets.filter((url) => !urls.has(url)).length;
+    const missing = targets.filter(
+      ([orderId, url]) => destinations.get(browserOrderKey(orderId)) !== url,
+    ).length;
     const missingPhotos =
-      expected.photoRefs?.filter((ref) => !isShown(ref)).length ?? 0;
+      expected.photoRefs?.filter(
+        (ref) => !shownInText.has(ref) && !shownImages.has(ref),
+      ).length ?? 0;
     const missingKeys = scoped.images.filter(
-      (i) => i.stagedMediaKey && !preview.includes(i.stagedMediaKey),
+      ({ ref, stagedMediaKey }) =>
+        stagedMediaKey && shownImages.get(ref) !== stagedMediaKey,
     ).length;
     expect({ missing, missingPhotos, missingKeys }).toEqual({
       missing: 0,

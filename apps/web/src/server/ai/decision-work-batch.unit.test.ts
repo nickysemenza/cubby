@@ -12,11 +12,10 @@ describe("finite decision work", () => {
       [0, 1],
       async (item, ask) => {
         if (item === 0) {
-          const siblings = await Promise.all([
-            Promise.reject(new Error("synthetic failed target")),
-            gate.promise.then(() => ask(99)),
-          ]);
-          return siblings[1];
+          const lateSibling = gate.promise.then(() => ask(99));
+          lateSibling.catch(() => undefined);
+          await Promise.reject(new Error("synthetic failed target"));
+          return lateSibling;
         }
         const first = await ask(1);
         gate.resolve();
@@ -36,16 +35,23 @@ describe("finite decision work", () => {
     expect(sent).toEqual([1, 2, 3]);
   });
   it("resumes simultaneous asks once per owner without stranding later waves", async () => {
+    const batches: number[][] = [];
     const results = await settleDecisionWork<number, number, number, number>(
       [1, 2, 3, 4, 5, 6],
       async (value, ask) => {
         const pair = await Promise.all([ask(value), ask(value + 10)]);
         return ask(pair[0] + pair[1]);
       },
-      async (questions) =>
-        questions.map((value) => ({ status: "fulfilled", value })),
+      async (questions) => {
+        batches.push([...questions]);
+        return questions.map((value) => ({ status: "fulfilled", value }));
+      },
       2,
     );
+    expect(batches).toEqual([
+      [1, 11, 2, 12, 3, 13, 4, 14, 5, 15, 6, 16],
+      [12, 14, 16, 18, 20, 22],
+    ]);
     expect(results).toEqual(
       [1, 2, 3, 4, 5, 6].map((value) => ({
         status: "fulfilled",

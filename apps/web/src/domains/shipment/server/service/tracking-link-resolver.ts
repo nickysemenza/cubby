@@ -66,10 +66,10 @@ export type TrackingLinkResolverPorts = {
 };
 
 /** Whether an anchor's wording is a tracking cue Cubby may follow. */
-function hasTrackingCue(candidate: TrackingLinkCandidate): boolean {
+function hasTrackingCue(candidate: TrackingLinkCandidate, url: URL): boolean {
   return (
     TRACKING_ANCHOR_CUE.test(candidate.text) &&
-    !isUnsafeTrackingTarget(candidate.href) &&
+    !isUnsafeTrackingTarget(url) &&
     !/un-?subscribe|cancel|review|survey|log-?in|sign-?in|edit/iu.test(
       candidate.text,
     )
@@ -124,7 +124,7 @@ export async function resolveTrackingLink(
       getErrorMessage(error),
     );
   }
-  if (!hasTrackingCue(candidate))
+  if (!hasTrackingCue(candidate, current))
     return finish(
       candidate,
       false,
@@ -133,7 +133,7 @@ export async function resolveTrackingLink(
       "refused",
       "The link is not a tracking link, or names an action Cubby never opens.",
     );
-  if (!isClickWrapper(candidate.href))
+  if (!isClickWrapper(current))
     return finish(candidate, false, [current], current, "resolved", null);
 
   // Branded wrappers are often printed as HTTP. Never send their secret over plaintext.
@@ -148,12 +148,12 @@ export async function resolveTrackingLink(
       maxHops: MAX_HOPS,
       timeoutMs: ports.timeoutMs ?? HOP_TIMEOUT_MS,
       step: (next) =>
-        isUnsafeTrackingTarget(next.toString())
+        isUnsafeTrackingTarget(next)
           ? {
               kind: "refuse",
               detail: `The wrapper leads to an action link (${redactTrackingUrl(next.toString())}).`,
             }
-          : isClickWrapper(next.toString())
+          : isClickWrapper(next)
             ? { kind: "follow" }
             : { kind: "stop" },
     },

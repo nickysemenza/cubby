@@ -1,3 +1,4 @@
+import type { PurchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-debug";
 import { z } from "zod";
 
 import {
@@ -7,7 +8,6 @@ import {
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
   PURCHASE_AGENT_OAUTH_COOKIE,
   purchaseAgentConnectionRedirect,
-  type PurchaseAgentConnectionStatus,
   readCookie,
   verifyPurchaseAgentOAuthState,
 } from "~/domains/run/server/repo/agent-auth";

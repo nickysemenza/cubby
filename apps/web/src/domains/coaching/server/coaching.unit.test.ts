@@ -4,9 +4,11 @@ import {
   coachingOverviewOutSchema,
   readCoachingSummaryOutSchema,
   upsertCoachingHistoryBatchInputSchema,
+  type CoachingDailyStateOut,
   type CoachingHistoryBatchCounts,
   type CoachingHistoryRecordKind,
   type CoachingHistorySummaryOut,
+  type SaveCoachingProgramInput,
 } from "@cubby/schemas/coaching";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import {
@@ -21,7 +23,7 @@ import {
   type MeasureEstimate,
   withMacros,
 } from "@cubby/schemas/nutrition";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type {
   CoachingCheckInRow,
@@ -39,6 +41,7 @@ import {
   type MealNutritionRangeOut,
 } from "~/domains/coaching/server/service/coaching.service";
 import { enumeratePlainDates } from "~/lib/coaching-algorithm";
+import { shiftPlainDate } from "~/lib/household-date";
 import { aggregateTotals } from "~/lib/nutrition-estimates";
 import { AppError, createAppError } from "~/server/errors/app-error";
 
@@ -55,6 +58,18 @@ const MEMBER_B_ID = parseEntityId(
 );
 const MEMBER_B_CODE = parseShortcodeFor("ledgerParty", "LPY-BBBB");
 const USER_B_ID = "user-beta" as UserId;
+
+const MAINTAIN_PROGRAM = {
+  goalKind: "maintain",
+  weeklyRatePct: 0,
+  calorieFloorKcal: 1200,
+  proteinTargetMode: "g_per_kg",
+  proteinTargetValue: 1.6,
+  fatSharePct: 28,
+  dayDistribution: { mode: "even" },
+  checkInWeekday: 1,
+  coachingMode: "adaptive",
+} satisfies SaveCoachingProgramInput;
 
 function makeInMemoryCoachingRepo() {
   const members: Array<{
@@ -149,12 +164,20 @@ function makeInMemoryCoachingRepo() {
         Object.assign(existing, input, { updatedAt: now });
         return existing;
       }
+      const next = programs
+        .filter(
+          (p) =>
+            p.memberId === input.memberId &&
+            p.deletedAt == null &&
+            p.effectiveFrom > input.effectiveFrom,
+        )
+        .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0];
       if (previousProgramCloseDate != null) {
         for (const p of programs) {
           if (
             p.memberId === input.memberId &&
             p.deletedAt == null &&
-            p.effectiveTo == null &&
+            (p.effectiveTo == null || p.effectiveTo >= input.effectiveFrom) &&
             p.effectiveFrom <= previousProgramCloseDate
           ) {
             p.effectiveTo = previousProgramCloseDate;
@@ -165,7 +188,7 @@ function makeInMemoryCoachingRepo() {
       const created: CoachingProgramRow = {
         id: nextId(),
         ...input,
-        effectiveTo: null,
+        effectiveTo: next ? shiftPlainDate(next.effectiveFrom, -1) : null,
         createdAt: now,
         updatedAt: now,
         deletedAt: null,
@@ -249,6 +272,7 @@ function makeInMemoryCoachingRepo() {
           c.checkInDate === input.checkInDate &&
           c.deletedAt == null,
       );
+      if (existing && existing.status !== "proposed") return existing;
       if (existing) {
         Object.assign(existing, input, { updatedAt: now });
         return existing;
@@ -626,22 +650,25 @@ describe("coaching service, check-ins, access control, and historical MCP replay
   it("enforces owner-only writes, shared household reads, and unconditional member MCP health access", async () => {
     const store = makeInMemoryCoachingRepo();
 
+    const requireHealthAccess = vi.fn<
+      Parameters<typeof createCoachingService>[0]["requireHealthAccess"]
+    >(async (actor, memberId, scope) => {
+      if (scope === "history") {
+        const ownerUser = memberId === MEMBER_A_ID ? USER_A_ID : USER_B_ID;
+        if (actor.userId !== ownerUser) {
+          throw createAppError(
+            "HOUSEHOLD_MEMBER_REQUIRED",
+            "Only the owner can modify this coaching profile.",
+          );
+        }
+      }
+    });
     const service = createCoachingService({
       repo: store.repo,
       isHealthConnected: async () => true,
       getHealthWeights: async () => new Map([["2026-01-20", 80.0]]),
       getNutritionRange: async () => new Map(),
-      requireHealthAccess: async (actor, memberId, scope) => {
-        if (scope === "history") {
-          const ownerUser = memberId === MEMBER_A_ID ? USER_A_ID : USER_B_ID;
-          if (actor.userId !== ownerUser) {
-            throw createAppError(
-              "HOUSEHOLD_MEMBER_REQUIRED",
-              "Only the owner can modify this coaching profile.",
-            );
-          }
-        }
-      },
+      requireHealthAccess,
       now: () => new Date("2026-01-26T18:00:00Z"),
     });
 
@@ -700,15 +727,7 @@ describe("coaching service, check-ins, access control, and historical MCP replay
     await expect(
       service.saveProgram(partnerB, {
         memberId: MEMBER_A_CODE,
-        goalKind: "maintain",
-        weeklyRatePct: 0,
-        calorieFloorKcal: 1200,
-        proteinTargetMode: "g_per_kg",
-        proteinTargetValue: 1.6,
-        fatSharePct: 28,
-        dayDistribution: { mode: "even" },
-        checkInWeekday: 1,
-        coachingMode: "adaptive",
+        ...MAINTAIN_PROGRAM,
       }),
     ).rejects.toBeInstanceOf(AppError);
 
@@ -721,7 +740,7 @@ describe("coaching service, check-ins, access control, and historical MCP replay
     ).rejects.toBeInstanceOf(AppError);
 
     // Any member MCP client can read summaries across the household
-    const summary = await service.readSummary(mcpOwnerA, {
+    const summary = await service.readSummary(mcpPartnerB, {
       memberId: MEMBER_A_CODE,
       includeBenchmarks: true,
     });
@@ -752,19 +771,17 @@ describe("coaching service, check-ins, access control, and historical MCP replay
       }),
     ).rejects.toBeInstanceOf(AppError);
 
+    expect(requireHealthAccess).toHaveBeenCalledWith(
+      mcpPartnerB,
+      MEMBER_A_ID,
+      "history",
+    );
+
     // MCP client CANNOT call interactive UI program mutation
     await expect(
       service.saveProgram(mcpOwnerA, {
         memberId: MEMBER_A_CODE,
-        goalKind: "maintain",
-        weeklyRatePct: 0,
-        calorieFloorKcal: 1200,
-        proteinTargetMode: "g_per_kg",
-        proteinTargetValue: 1.6,
-        fatSharePct: 28,
-        dayDistribution: { mode: "even" },
-        checkInWeekday: 1,
-        coachingMode: "adaptive",
+        ...MAINTAIN_PROGRAM,
       }),
     ).rejects.toBeInstanceOf(AppError);
   });
@@ -900,7 +917,7 @@ describe("coaching service, check-ins, access control, and historical MCP replay
 
   it("supports historical MCP batch dryRun, idempotent replay, conflict detection, corrections, tombstones, and rejects dietary mirrors", async () => {
     // Reject Apple Health dietary mirror sources at schema boundary
-    const mirrorCheck = upsertCoachingHistoryBatchInputSchema.safeParse({
+    const mirror = {
       memberId: MEMBER_A_CODE,
       batchKey: "mirror-1",
       source: "apple_health_dietary",
@@ -916,8 +933,17 @@ describe("coaching service, check-ins, access control, and historical MCP replay
           },
         },
       ],
-    });
-    expect(mirrorCheck.success).toBe(false);
+    };
+    const mirrorCheck = upsertCoachingHistoryBatchInputSchema.safeParse(mirror);
+    expect(mirrorCheck.error?.issues.map((issue) => issue.path)).toEqual([
+      ["source"],
+    ]);
+    expect(
+      upsertCoachingHistoryBatchInputSchema.safeParse({
+        ...mirror,
+        source: "prior_quick",
+      }).success,
+    ).toBe(true);
 
     const store = makeInMemoryCoachingRepo();
     const service = createCoachingService({
@@ -993,6 +1019,7 @@ describe("coaching service, check-ins, access control, and historical MCP replay
     expect(serializedReceipt).not.toContain("79.4");
 
     // 2. Commit writes records and recomputes daily states
+    const commit = vi.spyOn(store.repo, "commitHistoryUpsertBatch");
     const commitReceipt = await service.upsertHistoryBatch(mcpOwnerA, {
       ...batchInput,
       dryRun: false,
@@ -1010,6 +1037,7 @@ describe("coaching service, check-ins, access control, and historical MCP replay
     });
     expect(replayReceipt.replayed).toBe(true);
     expect(replayReceipt.counts.created).toBe(3);
+    expect(commit).toHaveBeenCalledTimes(1);
     expect(store.historyRecords.size).toBe(3);
 
     // 4. Same batchKey with DIFFERENT payload is rejected as replay conflict
@@ -1098,7 +1126,9 @@ describe("coaching service, check-ins, access control, and historical MCP replay
       includeDeleted: false,
       limit: 1,
     });
-    expect(pageLive.items).toHaveLength(1);
+    expect(pageLive.items.map((item) => item.externalKey)).toEqual([
+      "weight-2026-01-10",
+    ]);
     expect(pageLive.nextCursor).not.toBeNull();
     const page2 = await service.readHistory(mcpOwnerA, {
       memberId: MEMBER_A_CODE,
@@ -1106,7 +1136,9 @@ describe("coaching service, check-ins, access control, and historical MCP replay
       limit: 10,
       cursor: pageLive.nextCursor!,
     });
-    expect(page2.items).toHaveLength(1);
+    expect(page2.items.map((item) => item.externalKey)).toEqual([
+      "trend-2026-01-10",
+    ]);
     expect(page2.nextCursor).toBeNull();
 
     const withTombstones = await service.readHistory(mcpOwnerA, {
@@ -1306,25 +1338,14 @@ describe("coaching incremental replay", () => {
     const week = await read(7);
     expect(week.expenditureStatus).toBe("none");
     expect(week.resumeCriteria.length).toBeGreaterThan(0);
-    const { latestState: weekState, ...weekRest } = week;
-    const { latestState: yearState, ...yearRest } = await read(365);
-    expect(yearRest).toEqual(weekRest);
-    expect(yearState).toEqual(weekState);
+    expect(await read(365)).toEqual(week);
   });
 
   it("leaves a stored v2 check-in untouched after a v3 recompute", async () => {
     const fx = makeReplayFixture({ from: "2026-04-01", to: "2026-06-01" });
     await fx.service.saveProgram(fx.owner, {
       effectiveFrom: "2026-04-01",
-      goalKind: "maintain",
-      weeklyRatePct: 0,
-      calorieFloorKcal: 1200,
-      proteinTargetMode: "g_per_kg",
-      proteinTargetValue: 1.6,
-      fatSharePct: 28,
-      dayDistribution: { mode: "even" },
-      checkInWeekday: 1,
-      coachingMode: "adaptive",
+      ...MAINTAIN_PROGRAM,
     });
     await fx.service.decideCheckIn(fx.owner, {
       checkInDate: "2026-05-25",
@@ -1377,7 +1398,7 @@ describe("coaching incremental replay", () => {
   it("returns the same state for a day whatever chart range asked for it", async () => {
     const fx = makeReplayFixture({ from: "2026-01-01", to: "2026-05-31" });
     const asOfDate = "2026-05-31";
-    const byRange = new Map<number, Map<string, unknown>>();
+    const byRange = new Map<number, Map<string, CoachingDailyStateOut>>();
     for (const rangeDays of [7, 30, 90, 365]) {
       const overview = await fx.service.getOverview(fx.owner, {
         asOfDate,
@@ -1396,9 +1417,11 @@ describe("coaching incremental replay", () => {
       from: "2026-05-25",
       to: "2026-05-31",
     });
+    expect(reviews.days.map((day) => day.date).sort()).toEqual(
+      enumeratePlainDates("2026-05-25", "2026-05-31"),
+    );
     for (const day of reviews.days) {
-      const state = week.get(day.date) as { intakeKcal: number | null };
-      expect(day.intakeKcal).toBe(state.intakeKcal);
+      expect(day.intakeKcal).toBe(week.get(day.date)!.intakeKcal);
     }
   });
 
@@ -1418,7 +1441,7 @@ describe("coaching incremental replay", () => {
     expect(fx.store.diaryCache.size).toBe(coldDays);
 
     fx.hydrations.length = 0;
-    const warm = await read();
+    await read();
     expect(fx.hydrations).toEqual([]);
 
     // Edit one day: only that day is read again.
@@ -1445,7 +1468,7 @@ describe("coaching incremental replay", () => {
     fx.versions.delete("2026-02-01");
     fx.kcalByDate.delete("2026-02-01");
     fx.weights.delete("2026-02-01");
-    await read();
+    const beforeReweigh = await read();
     expect(fx.store.diaryCache.has(`${MEMBER_A_ID}|2026-02-01`)).toBe(false);
 
     // Health changes need no Diary work but still move later estimates.
@@ -1453,7 +1476,7 @@ describe("coaching incremental replay", () => {
     fx.weights.set("2026-05-28", 70);
     const reweighed = await read();
     expect(fx.hydrations).toEqual([]);
-    const before = warm.series.find((s) => s.date === "2026-05-29")!;
+    const before = beforeReweigh.series.find((s) => s.date === "2026-05-29")!;
     const after = reweighed.series.find((s) => s.date === "2026-05-29")!;
     expect(after.trendWeightKg).not.toBe(before.trendWeightKg);
   });
@@ -1518,15 +1541,7 @@ describe("coaching incremental replay", () => {
     const fx = makeReplayFixture({ from: "2026-04-01", to: "2026-05-31" });
     await fx.service.saveProgram(fx.owner, {
       effectiveFrom: "2026-04-01",
-      goalKind: "maintain",
-      weeklyRatePct: 0,
-      calorieFloorKcal: 1200,
-      proteinTargetMode: "g_per_kg",
-      proteinTargetValue: 1.6,
-      fatSharePct: 28,
-      dayDistribution: { mode: "even" },
-      checkInWeekday: 1,
-      coachingMode: "adaptive",
+      ...MAINTAIN_PROGRAM,
     });
     const firstWrites = fx.store.dailyStateWrites.length;
     expect(firstWrites).toBeGreaterThan(0);

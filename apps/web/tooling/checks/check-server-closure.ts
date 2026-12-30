@@ -128,7 +128,11 @@ function measureServerClosure(sources: ReadonlyMap<string, string>) {
     const queue = [root];
     for (const file of queue) {
       for (const target of importsFor(file)) {
-        if (parent.has(target) || !sources.has(target)) continue;
+        if (parent.has(target)) continue;
+        if (!sources.has(target))
+          throw new Error(
+            `Worker chunk ${file} references missing local chunk ${target}`,
+          );
         parent.set(target, file);
         queue.push(target);
       }
@@ -151,11 +155,12 @@ function measureServerClosure(sources: ReadonlyMap<string, string>) {
   };
   const graphs = { entry, browserDispatch, firstRequest: parent, ...rooted };
 
+  const chunkBytes = (file: string) => Buffer.byteLength(sources.get(file)!);
   const closure = (files: Iterable<string>): Closure => {
     const list = [...files];
     return {
       files: list,
-      bytes: list.reduce((sum, file) => sum + sources.get(file)!.length, 0),
+      bytes: list.reduce((sum, file) => sum + chunkBytes(file), 0),
     };
   };
   return {
@@ -175,7 +180,7 @@ function measureServerClosure(sources: ReadonlyMap<string, string>) {
     },
     largest(count: number, scope: ClosureScope = "firstRequest") {
       return [...graphs[scope].keys()]
-        .map((file) => ({ file, bytes: sources.get(file)!.length }))
+        .map((file) => ({ file, bytes: chunkBytes(file) }))
         .sort((a, b) => b.bytes - a.bytes)
         .slice(0, count);
     },
@@ -205,16 +210,22 @@ type ClosureBan = {
   test: RegExp;
 };
 
+const DRIZZLE_SCHEMA_BAN = {
+  label: "Drizzle Postgres table or relational schema",
+  test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|generated\/entity-table-definitions\.gen)\.ts$/,
+} as const;
+
+const GENERATED_ENTITY_METADATA_BAN = {
+  label: "generated entity metadata",
+  test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-kernel-facts|entity-list-fields)\.gen\.ts$/,
+} as const;
+
 /**
  * Modules that must stay out of each Worker closure. Checked against chunk
  * source maps so Rolldown chunk renaming or merging cannot bypass a ban.
  */
 const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
-  {
-    scope: "entry",
-    label: "Drizzle Postgres table or relational schema",
-    test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|generated\/entity-table-definitions\.gen)\.ts$/,
-  },
+  { scope: "entry", ...DRIZZLE_SCHEMA_BAN },
   {
     scope: "entry",
     label: "better-auth or jose runtime",
@@ -230,26 +241,10 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
     label: "generated entity roster or metadata",
     test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-roster|entity-kernel-facts|entity-list-fields)\.gen\.ts$/,
   },
-  {
-    scope: "browserDispatch",
-    label: "Drizzle Postgres table or relational schema",
-    test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|generated\/entity-table-definitions\.gen)\.ts$/,
-  },
-  {
-    scope: "browserDispatch",
-    label: "generated entity metadata",
-    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-kernel-facts|entity-list-fields)\.gen\.ts$/,
-  },
-  {
-    scope: "firstRequest",
-    label: "Drizzle Postgres table or relational schema",
-    test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|generated\/entity-table-definitions\.gen)\.ts$/,
-  },
-  {
-    scope: "firstRequest",
-    label: "generated entity metadata",
-    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-kernel-facts|entity-list-fields)\.gen\.ts$/,
-  },
+  { scope: "browserDispatch", ...DRIZZLE_SCHEMA_BAN },
+  { scope: "browserDispatch", ...GENERATED_ENTITY_METADATA_BAN },
+  { scope: "firstRequest", ...DRIZZLE_SCHEMA_BAN },
+  { scope: "firstRequest", ...GENERATED_ENTITY_METADATA_BAN },
   // #5075: the coordinator lists tools from its catalog snapshot and loads the
   // MCP ingress on its first delegated call.
   {
@@ -318,14 +313,17 @@ function readMapSources(root: string, file: string): string[] {
     typeof parsed !== "object" ||
     parsed === null ||
     !("sources" in parsed) ||
-    !Array.isArray(parsed.sources)
+    !Array.isArray(parsed.sources) ||
+    !parsed.sources.every(
+      (source) => source === null || typeof source === "string",
+    )
   )
     throw new Error(
-      `Malformed source map for measured Worker chunk ${file} (${mapPath}); expected a sources array.`,
+      `Malformed source map for measured Worker chunk ${file} (${mapPath}); expected a sources array of paths or null entries.`,
     );
-  return parsed.sources
-    .filter((source): source is string => typeof source === "string")
-    .map((source) => source.replaceAll("\\", "/"));
+  return parsed.sources.flatMap((source) =>
+    source === null ? [] : [source.replaceAll("\\", "/")],
+  );
 }
 
 function findClosureViolations(
@@ -376,7 +374,11 @@ function verifyServerChunks(
       `Sentry build-time instrumentation reached the Worker bundle (${orchestrion.join(", ")}). Keep buildTimeInstrumentation: false in vite.config.ts; it adds ~1.1 MB of CommonJS Sentry code to the first request.`,
     );
   const report = measureServerClosure(chunks);
-  if (report.browserDispatch.files.length === report.entry.files.length)
+  if (
+    !report.browserDispatch.files.some((file) =>
+      BROWSER_DISPATCH_CHUNK.test(file),
+    )
+  )
     throw new Error(
       "Browser dispatch chunk was not reached from the Worker entry. Update BROWSER_DISPATCH_CHUNK to match the emitted adapter before measuring its closure.",
     );

@@ -35,6 +35,7 @@ import {
   weekdayLabelFromIndex,
 } from "~/lib/coaching-format";
 import { formatCalendarDay } from "~/lib/date-format";
+import { shiftPlainDate } from "~/lib/household-date";
 import { formatCount } from "~/lib/number-format";
 import {
   StaticTable,
@@ -475,9 +476,11 @@ function OverviewSummaryNumbers({
 
 function CoachingMemberContent({
   overview,
+  coverageFrom,
   onRefresh,
 }: {
   overview: CoachingOverviewOut;
+  coverageFrom: string;
   onRefresh: () => void;
 }) {
   const [editorOpen, setEditorOpen] = useState(false);
@@ -645,6 +648,7 @@ function CoachingMemberContent({
       <LoggingCoverageCalendar
         series={overview.series}
         asOfDate={overview.asOfDate}
+        dateFrom={coverageFrom}
       />
 
       <div id={reviewSectionId} className="grid gap-6 xl:grid-cols-2">
@@ -838,6 +842,10 @@ export function NutritionTrend({
               ? trimOverviewForAllTime(overviewQuery.data)
               : overviewQuery.data
           }
+          coverageFrom={shiftPlainDate(
+            overviewQuery.data.asOfDate,
+            1 - rangeDays,
+          )}
           onRefresh={() => void overviewQuery.refetch()}
         />
       )}

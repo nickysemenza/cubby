@@ -10,7 +10,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { getImageByIdSchema } from "@cubby/schemas/image";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
-import { photoRunImageState } from "@cubby/schemas/photo-import-run";
+import { runTargetState } from "@cubby/schemas/purchase-import";
 import { testShortcode } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { asc, eq, inArray, sql } from "drizzle-orm";
@@ -137,7 +137,7 @@ const mkRunTargetRow = (
     imageId: parseEntityId("image", values.imageId),
     position: values.position,
     createdAt: values.createdAt,
-    state: photoRunImageState.parse(values.state ?? "pending"),
+    state: runTargetState.parse(values.state ?? "pending"),
     targetFingerprint: uniqRunLabel("target-fingerprint"),
   });
 
@@ -962,27 +962,6 @@ describe("image repository", () => {
       deletedIds: [pending.id],
     });
   });
-
-  // findCullablePendingImages enumerates four join tables (product/location/
-  // recipe/project image) PLUS cookbook.coverImageId, which is a direct FK, not
-  // a join row. Missing it meant a cookbook cover with no other association was
-  // exactly what the cull selected — and the cull is a HARD delete, so the R2
-  // object would go too.
-  //
-  // upsertCookbook flips a cover to UPLOADED in the same transaction that writes
-  // coverImageId, so a live cookbook can never normally point its coverImageId at
-  // a still-PENDING image — this combination is currently unreachable through the
-  // normal write path. We write it directly via the db to pin the guard against
-  // that invariant ever slipping (a future write path that sets coverImageId
-  // without flipping status would otherwise silently reintroduce the bug this
-  // regression covers).
-
-  // The non-obvious half of the guard above: deleteCookbook tombstones the
-  // Cookbook row (deletedAt set) WITHOUT nulling coverImageId, so a soft-deleted
-  // cookbook still holds a live FK to the image. findCullablePendingImages is
-  // deliberately NOT filtered by notDeleted(cookbook) — filtering it would cull
-  // exactly the images that then blow up the hard-delete on
-  // Cookbook_coverImageId_fkey.
 });
 
 describe("image repository — import-run targets", () => {
@@ -1070,17 +1049,7 @@ describe("image repository — import-run targets", () => {
   });
 });
 
-// `PurchaseImage` is a charge's documents — the emailed PDF invoice or a photo
-// of the paper slip (see purchase.ts / the `Vendor -> Purchase -> Expense`
-// split). It was added as a new incoming FK edge on `image`, but three of its
-// consumers in image.ts were never updated to know about it: `deleteImages`
-// (missing the join-row delete -> a raw `PurchaseImage_imageId_fkey`
-// violation, a 500 on `/images`), `imageEntityRelations`/
-// `imageAssociations` (missing the relation/branch -> a charge document
-// reads as unattached), and `findCullablePendingImages` (missing the
-// association check -> reachable only in theory today, but the same shape of
-// bug). This block pins all three against regressing.
-describe("image repository — purchase (charge) documents", () => {
+describe("image repository — attachment lifecycle and evidence", () => {
   const ctx = withTestDb();
 
   const makePendingImage = async () =>
@@ -1090,15 +1059,6 @@ describe("image repository — purchase (charge) documents", () => {
       contentType: "image/jpeg",
       size: 1024,
     });
-
-  // The live bug: on `main`, `deleteImages` never deletes `PurchaseImage`
-  // rows before hard-deleting the image, so the DB rejects the delete with a
-  // `PurchaseImage_imageId_fkey` violation instead of succeeding.
-
-  // Mirrors the cookbook-cover cases above: reconstruct PENDING + a live
-  // `PurchaseImage` row directly (the normal attach path always flips PENDING
-  // -> UPLOADED in the same statement), to pin the guard against a future
-  // write path reintroducing this combination.
 
   it("rechecks ownership after a concurrent attachment releases the image lock", async () => {
     const project = await createRepoEntity(ctx, "project", {
@@ -1537,17 +1497,10 @@ describe("image repository — purchase (charge) documents", () => {
     });
 
     /**
-     * The `includes-deleted` decision, pinned. `deleteCookbook` tombstones the
-     * row WITHOUT nulling `coverImageId`, so a soft-deleted cookbook still holds
-     * a live FK — adding a `notDeleted(cookbook)` filter to the reference probe
-     * would start destroying covers the row still points at.
-     */
-
-    /**
-     * The opposite call for join rows: a tombstoned one is NOT a reference. Its
-     * owning entity is gone (entity deletes cascade a soft delete onto it) and
-     * nothing renders it, so the file goes — and the tombstone goes with it,
-     * which is what keeps the FK from stranding.
+     * A tombstoned join row is NOT a reference: its owning entity is gone
+     * (entity deletes cascade a soft delete onto it) and nothing renders it, so
+     * the file goes — and the tombstone goes with it, which keeps the FK from
+     * stranding.
      */
     it("reaps a file whose only other join row is soft-deleted, tombstone and all", async () => {
       const projectA = await makeProject("Detach Tombstone A");
@@ -1575,22 +1528,6 @@ describe("image repository — purchase (charge) documents", () => {
       ).toHaveLength(0);
     });
   });
-
-  /**
-   * The delete half of the same invariant. `removeEntity` cascades a SOFT delete
-   * onto the join rows, so the association looks gone either way — only the
-   * `Image` row itself, read UNFILTERED, tells a reaped file from an orphaned
-   * one. These assert on the RETURNED keys rather than a mocked
-   * `deleteS3Object`, because the keys are the contract: a caller that never
-   * receives them cannot drop the object, and reaping the row without them makes
-   * the key unrecoverable.
-   */
-
-  /**
-   * The idempotency lookup names a candidate; the attachment still has to exist.
-   * Constructed by hand rather than via a detach, so it keeps testing the gate
-   * even though `detachImagesFromEntity` now deletes the row it detaches.
-   */
 
   describe("imageScaffold.read reference-presence filter", () => {
     it("reports an unattached UPLOADED row and skips everything still spoken for", async () => {

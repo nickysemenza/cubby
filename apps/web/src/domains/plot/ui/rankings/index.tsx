@@ -31,7 +31,7 @@ export interface RankingReportDescriptor {
   subtitle: string;
 }
 
-export const RANKING_REPORTS: readonly RankingReportDescriptor[] = [
+export const RANKING_REPORTS = [
   {
     id: "ranking-evolution",
     title: "Ranking evolution",
@@ -56,7 +56,7 @@ export const RANKING_REPORTS: readonly RankingReportDescriptor[] = [
     subtitle:
       "Direct ratings, personal pairwise preference, and equal-weight household consensus side by side",
   },
-] as const;
+] as const satisfies readonly RankingReportDescriptor[];
 
 type RankingReportId = (typeof RANKING_REPORTS)[number]["id"];
 
@@ -78,13 +78,6 @@ const RECIPE_ONLY_REPORTS = new Set<RankingReportId>([
   "forgotten-favorites",
 ]);
 
-/**
- * Curated ranking and food preference reports for Plot:
- * - Ranking evolution (Report 7)
- * - Food favorites (Report 8)
- * - Forgotten favorites (Cross-domain)
- * - Fitted vs direct & household consensus comparison
- */
 export function RankingReport({
   highlightedRowKeys,
   data,
@@ -97,7 +90,7 @@ export function RankingReport({
   onChangeCriteria,
 }: RankingReportProps) {
   const activeReport =
-    RANKING_REPORTS.find((entry) => entry.id === report) ?? RANKING_REPORTS[0]!;
+    RANKING_REPORTS.find((entry) => entry.id === report) ?? RANKING_REPORTS[0];
   const isRecipeOnlyReport = RECIPE_ONLY_REPORTS.has(activeReport.id);
 
   return (

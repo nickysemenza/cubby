@@ -6,7 +6,6 @@ import {
 } from "@cubby/schemas/values/calendar-layout/days";
 import {
   CALENDAR_PERIOD_MONTHS,
-  CALENDAR_PERIOD_WEEKS,
   type CalendarViewPeriod,
   calendarPeriodRange,
   shiftCalendarPeriodAnchor,
@@ -22,7 +21,14 @@ import { parsePlainDate } from "~/lib/plain-date";
 export type { CalendarViewPeriod };
 
 /** Quarter, 6 months and Year: the periods that look back. */
-export function isLongCalendarPeriod(period: CalendarViewPeriod) {
+export type CalendarLongPeriodKind = Extract<
+  CalendarViewPeriod,
+  "quarter" | "half-year" | "year"
+>;
+
+export function isLongCalendarPeriod(
+  period: CalendarViewPeriod,
+): period is CalendarLongPeriodKind {
   return CALENDAR_PERIOD_MONTHS[period] !== undefined;
 }
 
@@ -56,19 +62,9 @@ export function resolveCalendarPeriod(
   requested: CalendarViewPeriod | undefined,
   isMobile: boolean,
 ): CalendarViewPeriod {
-  if (!isMobile) return requested ?? DEFAULT_CALENDAR_PERIOD;
-  if (requested === undefined) return DEFAULT_PHONE_CALENDAR_PERIOD;
-  return isLongCalendarPeriod(requested) ? "month" : requested;
+  if (requested === undefined) return defaultCalendarPeriod(isMobile);
+  return isMobile && isLongCalendarPeriod(requested) ? "month" : requested;
 }
-
-/** Weeks a period covers when it is week-aligned; month and schedule are not. */
-export const WEEK_ALIGNED_SPAN: ReadonlyMap<CalendarViewPeriod, number> =
-  new Map(
-    (["week", "fortnight", "4-weeks"] as const).flatMap((period) => {
-      const weeks = CALENDAR_PERIOD_WEEKS[period];
-      return weeks === undefined ? [] : [[period, weeks] as const];
-    }),
-  );
 
 // The period maths is `@cubby/schemas/values/calendar-layout/period`, shared with the
 // Apple client. This module only converts between its day integers and the
@@ -85,6 +81,7 @@ function getCalendarPeriodRange(
   anchor: Date,
   period: CalendarViewPeriod,
   zoom: ScheduleZoom = "day",
+  timeZone = HOUSEHOLD_TIMEZONE,
 ) {
   const range = calendarPeriodRange(epochDayOfDate(anchor), period);
   if (period === "schedule" && zoom !== "day") {
@@ -98,20 +95,19 @@ function getCalendarPeriodRange(
       scheduleMonths[zoom],
     );
   }
-  const dates = new Map<EpochDay, TZDate>();
   const dateOf = (day: EpochDay) => {
-    const known = dates.get(day);
-    if (known) return known;
     const { year, month, day: dayOfMonth } = civilOfEpochDay(day);
-    const date = new TZDate(year, month - 1, dayOfMonth, HOUSEHOLD_TIMEZONE);
-    dates.set(day, date);
-    return date;
+    return new TZDate(year, month - 1, dayOfMonth, timeZone);
   };
+  // Week draws the following week compactly while its actions and totals
+  // stay in the active week.
+  const visibleEnd =
+    period === "week" ? range.visibleEnd + 7 : range.visibleEnd;
   return {
     activeStart: dateOf(range.activeStart),
     activeEnd: dateOf(range.activeEnd),
     visibleStart: dateOf(range.visibleStart),
-    visibleEnd: dateOf(range.visibleEnd),
+    visibleEnd: dateOf(visibleEnd),
   };
 }
 
@@ -141,12 +137,12 @@ function formatCalendarPeriodTitle(
   activeEnd: Date,
 ) {
   if (period === "year") return formatCalendarDay(anchor, "year");
+  const end = addDays(activeEnd, -1);
   if (
     period === "quarter" ||
     period === "half-year" ||
-    (period === "schedule" && !isSameMonth(anchor, addDays(activeEnd, -1)))
+    (period === "schedule" && !isSameMonth(anchor, end))
   ) {
-    const end = addDays(activeEnd, -1);
     return isSameYear(anchor, end)
       ? `${formatCalendarDay(anchor, "monthShort")}–${formatCalendarDay(end, "monthYear")}`
       : `${formatCalendarDay(anchor, "monthYear")}–${formatCalendarDay(end, "monthYear")}`;
@@ -155,7 +151,6 @@ function formatCalendarPeriodTitle(
     return formatCalendarDay(anchor, "monthYearLong");
   // Week, fortnight, and 4 weeks share the compact range label; `anchor` is
   // the period's first day for all three.
-  const end = addDays(activeEnd, -1);
   if (isSameMonth(anchor, end)) {
     return `${formatCalendarDay(anchor, "monthDay")}–${formatCalendarDay(end, "dayYear")}`;
   }

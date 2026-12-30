@@ -10,7 +10,7 @@ import type {
   PlotShipmentRowsInput,
   PlotShipmentRowsOutput,
 } from "@cubby/schemas/plot";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { coaching } from "~/integrations/tanstack-query/generated/domains/coaching.gen";
@@ -24,7 +24,7 @@ import {
 } from "./plot-evidence-inspector";
 import {
   EVIDENCE_PAGE_SIZE,
-  resolvePlotEvidencePlan,
+  SLEEP_EVIDENCE_FETCH_LIMIT,
   SLEEP_EVIDENCE_MAX_PAGES,
 } from "./plot-evidence-inspector-model";
 import { MARCH_BUCKET, series } from "./plot-readout.fixtures";
@@ -49,11 +49,10 @@ function makeSeries(overrides: Partial<PlotSeriesOut>): PlotSeriesOut {
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
 
-function seedExpenseRows(
-  input: PlotExpenseRowsInput,
-  output: PlotExpenseRowsOutput,
+function seedQuery<TData>(
+  opts: { queryKey: readonly unknown[] },
+  output: TData,
 ) {
-  const opts = plot.expenseRows.queryOptions(input);
   harness.queryClient.setQueryDefaults(opts.queryKey, {
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnMount: false,
@@ -61,16 +60,18 @@ function seedExpenseRows(
   harness.queryClient.setQueryData(opts.queryKey, output);
 }
 
+function seedExpenseRows(
+  input: PlotExpenseRowsInput,
+  output: PlotExpenseRowsOutput,
+) {
+  seedQuery(plot.expenseRows.queryOptions(input), output);
+}
+
 function seedShipmentRows(
   input: PlotShipmentRowsInput,
   output: PlotShipmentRowsOutput,
 ) {
-  const opts = plot.shipmentRows.queryOptions(input);
-  harness.queryClient.setQueryDefaults(opts.queryKey, {
-    staleTime: Number.POSITIVE_INFINITY,
-    refetchOnMount: false,
-  });
-  harness.queryClient.setQueryData(opts.queryKey, output);
+  seedQuery(plot.shipmentRows.queryOptions(input), output);
 }
 
 beforeEach(() => {
@@ -317,6 +318,9 @@ describe("PlotEvidenceInspector", () => {
     expect(
       screen.getByText(/plain Expense list filter cannot express/i),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText("No expense contributions match this slice."),
+    ).toBeInTheDocument();
   });
 
   it("renders shipment timing rows, delivery-date time basis, and interactive server exclusion filters", () => {
@@ -498,7 +502,7 @@ describe("PlotEvidenceInspector", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("renders synced health sleep intervals and coaching daily observations via authorized reads", () => {
+  it("renders synced health sleep intervals and coaching daily observations from scoped cache queries", () => {
     const memberA = "LPY-2222" as LedgerPartyShortcode;
     const sleepRange = { start: "2030-03-10", end: "2030-03-10" };
     const sleepSeries = makeSeries({
@@ -518,35 +522,37 @@ describe("PlotEvidenceInspector", () => {
       drill: null,
     });
 
-    const sleepPlan = resolvePlotEvidencePlan({
-      series: sleepSeries,
-      bucket: null,
-      range: sleepRange,
-      requestFilters: { member: memberA },
-    });
-    expect(sleepPlan.kind).toBe("health_readings");
-    if (sleepPlan.kind !== "health_readings") return;
-
-    const healthOpts = health.browse.queryOptions(sleepPlan.input);
-    harness.queryClient.setQueryDefaults(healthOpts.queryKey, {
-      staleTime: Number.POSITIVE_INFINITY,
-      refetchOnMount: false,
-    });
-    harness.queryClient.setQueryData(healthOpts.queryKey, {
-      samples: [
-        {
-          uuid: "11111111-1111-4111-8111-111111111111",
-          start: "2030-03-10T06:30:00.000Z",
-          end: "2030-03-10T08:00:00.000Z",
-          source: "Test Watch",
-          unit: null,
-          value: null,
-          parts: 0,
-          label: "asleepCore",
-        },
-      ],
-      nextCursor: null,
-    });
+    // Wake date 2030-03-10 (spring forward): 2030-03-09 18:00 PST -> 2030-03-10 18:00 PDT
+    seedQuery(
+      health.browse.queryOptions({
+        member: memberA,
+        type: "HKCategoryTypeIdentifierSleepAnalysis",
+        from: "2030-03-10T02:00:00.000Z",
+        before: "2030-03-11T01:00:00.000Z",
+        overlapLabels: [
+          "asleepREM",
+          "asleepDeep",
+          "asleepCore",
+          "asleepUnspecified",
+        ],
+        limit: SLEEP_EVIDENCE_FETCH_LIMIT,
+      }),
+      {
+        samples: [
+          {
+            uuid: "11111111-1111-4111-8111-111111111111",
+            start: "2030-03-10T06:30:00.000Z",
+            end: "2030-03-10T08:00:00.000Z",
+            source: "Test Watch",
+            unit: null,
+            value: null,
+            parts: 0,
+            label: "asleepCore",
+          },
+        ],
+        nextCursor: null,
+      },
+    );
 
     const { rerender } = render(
       <PlotEvidenceInspector
@@ -587,43 +593,41 @@ describe("PlotEvidenceInspector", () => {
       total: 165,
       drill: null,
     });
-    const weightOpts = coaching.getOverview.queryOptions({
-      memberId: memberA,
-      asOfDate: "2030-03-10",
-      rangeDays: 7,
-    });
-    harness.queryClient.setQueryDefaults(weightOpts.queryKey, {
-      staleTime: Number.POSITIVE_INFINITY,
-      refetchOnMount: false,
-    });
-    harness.queryClient.setQueryData(weightOpts.queryKey, {
-      series: [
-        {
-          date: "2030-03-10",
-          algorithmVersion: "v1",
-          scaleWeightKg: 74.8427,
-          weightSource: "health_kit",
-          trendWeightKg: 75.0,
-          weightVelocityKgPerWeek: -0.2,
-          intakeKcal: 2100,
-          intakeProteinG: 150,
-          intakeCarbsG: 200,
-          intakeFatG: 70,
-          intakeFiberG: 30,
-          intakeSource: "diary",
-          dayCompleteness: "complete",
-          completenessSource: "inferred",
-          hasEstimates: false,
-          expenditureKcal: 2450,
-          expenditureUncertaintyKcal: 80,
-          isHeld: false,
-          holdReason: null,
-          confidence: "high",
-          expenditureStatus: "calibrated",
-          benchmarks: null,
-        },
-      ],
-    });
+    seedQuery(
+      coaching.getOverview.queryOptions({
+        memberId: memberA,
+        asOfDate: "2030-03-10",
+        rangeDays: 7,
+      }),
+      {
+        series: [
+          {
+            date: "2030-03-10",
+            algorithmVersion: "v1",
+            scaleWeightKg: 74.8427,
+            weightSource: "health_kit",
+            trendWeightKg: 75.0,
+            weightVelocityKgPerWeek: -0.2,
+            intakeKcal: 2100,
+            intakeProteinG: 150,
+            intakeCarbsG: 200,
+            intakeFatG: 70,
+            intakeFiberG: 30,
+            intakeSource: "diary",
+            dayCompleteness: "complete",
+            completenessSource: "inferred",
+            hasEstimates: false,
+            expenditureKcal: 2450,
+            expenditureUncertaintyKcal: 80,
+            isHeld: false,
+            holdReason: null,
+            confidence: "high",
+            expenditureStatus: "calibrated",
+            benchmarks: null,
+          },
+        ],
+      },
+    );
 
     rerender(
       <PlotEvidenceInspector
@@ -667,21 +671,20 @@ describe("PlotEvidenceInspector", () => {
       drill: null,
     });
 
-    const durationPlan = resolvePlotEvidencePlan({
-      series: sleepDurationSeries,
-      bucket: null,
-      range: sleepRange,
-      requestFilters: { member: memberA },
-    });
-    expect(durationPlan.kind).toBe("health_readings");
-    if (durationPlan.kind !== "health_readings") return;
-
-    const healthOpts = health.browse.queryOptions(durationPlan.input);
-    harness.queryClient.setQueryDefaults(healthOpts.queryKey, {
-      staleTime: Number.POSITIVE_INFINITY,
-      refetchOnMount: false,
-    });
-    harness.queryClient.setQueryData(healthOpts.queryKey, {
+    const expectedDurationInput = {
+      member: memberA,
+      type: "HKCategoryTypeIdentifierSleepAnalysis",
+      from: "2030-03-15T01:00:00.000Z",
+      before: "2030-03-16T01:00:00.000Z",
+      overlapLabels: [
+        "asleepREM",
+        "asleepDeep",
+        "asleepCore",
+        "asleepUnspecified",
+      ],
+      limit: SLEEP_EVIDENCE_FETCH_LIMIT,
+    };
+    const sleepSamplesPage = {
       samples: [
         // 17:45 -> 18:15 PDT straddling wake-window start: contributes 15 min
         {
@@ -740,7 +743,11 @@ describe("PlotEvidenceInspector", () => {
         },
       ],
       nextCursor: null,
-    });
+    };
+    seedQuery(
+      health.browse.queryOptions(expectedDurationInput),
+      sleepSamplesPage,
+    );
 
     const { rerender } = render(
       <PlotEvidenceInspector
@@ -785,17 +792,12 @@ describe("PlotEvidenceInspector", () => {
       drill: null,
     });
 
-    const remQuery = health.browse.queryOptions({
-      ...durationPlan.input,
-      overlapLabels: ["asleepREM"],
-    });
-    harness.queryClient.setQueryDefaults(remQuery.queryKey, {
-      staleTime: Infinity,
-      refetchOnMount: false,
-    });
-    harness.queryClient.setQueryData(
-      remQuery.queryKey,
-      harness.queryClient.getQueryData(healthOpts.queryKey),
+    seedQuery(
+      health.browse.queryOptions({
+        ...expectedDurationInput,
+        overlapLabels: ["asleepREM"],
+      }),
+      sleepSamplesPage,
     );
     rerender(
       <PlotEvidenceInspector
@@ -841,34 +843,18 @@ describe("PlotEvidenceInspector", () => {
       total: 0.5,
       drill: null,
     });
-    const corePlan = resolvePlotEvidencePlan({
-      series: coreSeries,
-      bucket: null,
-      range: sleepRange,
-      requestFilters: { member: memberA },
-    });
-    expect(corePlan.kind).toBe("health_readings");
-    if (corePlan.kind !== "health_readings") return;
-    expect(corePlan.input.overlapLabels).toEqual([
-      "asleepREM",
-      "asleepDeep",
-      "asleepCore",
-    ]);
+    const coreBrowseInput = {
+      member: memberA,
+      type: "HKCategoryTypeIdentifierSleepAnalysis",
+      from: "2030-03-15T01:00:00.000Z",
+      before: "2030-03-16T01:00:00.000Z",
+      overlapLabels: ["asleepREM", "asleepDeep", "asleepCore"],
+      limit: SLEEP_EVIDENCE_FETCH_LIMIT,
+    };
 
     const cursor1 =
       "2030-03-15T05:30:00.000Z/60000000-0000-4000-8000-000000000001";
-    const corePage0 = health.browse.queryOptions(corePlan.input);
-    const corePage1 = health.browse.queryOptions({
-      ...corePlan.input,
-      cursor: cursor1,
-    });
-    for (const opts of [corePage0, corePage1]) {
-      harness.queryClient.setQueryDefaults(opts.queryKey, {
-        staleTime: Number.POSITIVE_INFINITY,
-        refetchOnMount: false,
-      });
-    }
-    harness.queryClient.setQueryData(corePage0.queryKey, {
+    seedQuery(health.browse.queryOptions(coreBrowseInput), {
       samples: [
         {
           uuid: "60000000-0000-4000-8000-000000000001",
@@ -883,21 +869,27 @@ describe("PlotEvidenceInspector", () => {
       ],
       nextCursor: cursor1,
     });
-    harness.queryClient.setQueryData(corePage1.queryKey, {
-      samples: [
-        {
-          uuid: "60000000-0000-4000-8000-000000000002",
-          start: "2030-03-15T05:00:00.000Z",
-          end: "2030-03-15T06:00:00.000Z",
-          source: "Test Watch",
-          unit: null,
-          value: null,
-          parts: 0,
-          label: "asleepCore",
-        },
-      ],
-      nextCursor: null,
-    });
+    seedQuery(
+      health.browse.queryOptions({
+        ...coreBrowseInput,
+        cursor: cursor1,
+      }),
+      {
+        samples: [
+          {
+            uuid: "60000000-0000-4000-8000-000000000002",
+            start: "2030-03-15T05:00:00.000Z",
+            end: "2030-03-15T06:00:00.000Z",
+            source: "Test Watch",
+            unit: null,
+            value: null,
+            parts: 0,
+            label: "asleepCore",
+          },
+        ],
+        nextCursor: null,
+      },
+    );
 
     const { rerender } = render(
       <PlotEvidenceInspector
@@ -936,28 +928,19 @@ describe("PlotEvidenceInspector", () => {
       total: 1.5,
       drill: null,
     });
-    const durationPlan = resolvePlotEvidencePlan({
-      series: durationSeries,
-      bucket: null,
-      range: sleepRange,
-      requestFilters: { member: memberA },
-    });
-    if (durationPlan.kind !== "health_readings") return;
+    const durationBrowseInput = {
+      ...coreBrowseInput,
+      overlapLabels: [
+        "asleepREM",
+        "asleepDeep",
+        "asleepCore",
+        "asleepUnspecified",
+      ],
+    };
 
     const dupCursor =
       "2030-03-15T08:30:00.000Z/70000000-0000-4000-8000-000000000001";
-    const durPage0 = health.browse.queryOptions(durationPlan.input);
-    const durPage1 = health.browse.queryOptions({
-      ...durationPlan.input,
-      cursor: dupCursor,
-    });
-    for (const opts of [durPage0, durPage1]) {
-      harness.queryClient.setQueryDefaults(opts.queryKey, {
-        staleTime: Number.POSITIVE_INFINITY,
-        refetchOnMount: false,
-      });
-    }
-    harness.queryClient.setQueryData(durPage0.queryKey, {
+    seedQuery(health.browse.queryOptions(durationBrowseInput), {
       samples: [
         {
           uuid: "70000000-0000-4000-8000-000000000001",
@@ -972,21 +955,27 @@ describe("PlotEvidenceInspector", () => {
       ],
       nextCursor: dupCursor,
     });
-    harness.queryClient.setQueryData(durPage1.queryKey, {
-      samples: [
-        {
-          uuid: "70000000-0000-4000-8000-000000000002",
-          start: "2030-03-15T08:00:00.000Z",
-          end: "2030-03-15T09:00:00.000Z",
-          source: "Test Watch",
-          unit: null,
-          value: null,
-          parts: 0,
-          label: "asleepCore",
-        },
-      ],
-      nextCursor: null,
-    });
+    seedQuery(
+      health.browse.queryOptions({
+        ...durationBrowseInput,
+        cursor: dupCursor,
+      }),
+      {
+        samples: [
+          {
+            uuid: "70000000-0000-4000-8000-000000000002",
+            start: "2030-03-15T08:00:00.000Z",
+            end: "2030-03-15T09:00:00.000Z",
+            source: "Test Watch",
+            unit: null,
+            value: null,
+            parts: 0,
+            label: "asleepCore",
+          },
+        ],
+        nextCursor: null,
+      },
+    );
 
     rerender(
       <PlotEvidenceInspector
@@ -1008,29 +997,30 @@ describe("PlotEvidenceInspector", () => {
     ).toBeInTheDocument();
     expect(screen.getAllByText("1h 30m").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("Test Watch, Test Phone")).toBeInTheDocument();
+    expect(screen.queryByText(/Enter open/)).not.toBeInTheDocument();
 
     // 3. Truncated sleep pages refuse silent partial reconciliation
     const truncatedRange = { start: "2030-04-01", end: "2030-04-01" };
-    const truncatedPlan = resolvePlotEvidencePlan({
-      series: durationSeries,
-      bucket: null,
-      range: truncatedRange,
-      requestFilters: { member: memberA },
-    });
-    if (truncatedPlan.kind !== "health_readings") return;
+    const truncatedBrowseInput = {
+      ...durationBrowseInput,
+      from: "2030-04-01T01:00:00.000Z",
+      before: "2030-04-02T01:00:00.000Z",
+    };
 
     let cursor: string | undefined;
+    let firstCursor: string | undefined;
+    let finalPageKey:
+      | ReturnType<typeof health.browse.queryOptions>["queryKey"]
+      | undefined;
     for (let i = 0; i < SLEEP_EVIDENCE_MAX_PAGES; i++) {
       const next = `2030-04-01T0${Math.floor(i / 10)}:${String(i % 60).padStart(2, "0")}:00.000Z/80000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`;
       const opts = health.browse.queryOptions({
-        ...truncatedPlan.input,
+        ...truncatedBrowseInput,
         ...(cursor ? { cursor } : {}),
       });
-      harness.queryClient.setQueryDefaults(opts.queryKey, {
-        staleTime: Number.POSITIVE_INFINITY,
-        refetchOnMount: false,
-      });
-      harness.queryClient.setQueryData(opts.queryKey, {
+      firstCursor ??= next;
+      finalPageKey = opts.queryKey;
+      seedQuery(opts, {
         samples: [
           {
             uuid: `80000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
@@ -1067,5 +1057,17 @@ describe("PlotEvidenceInspector", () => {
       await screen.findByText(/overlapping sleep stages cannot be reconciled/i),
     ).toBeInTheDocument();
     expect(screen.queryByText("Truncated Watch")).not.toBeInTheDocument();
+    expect(finalPageKey).toBeDefined();
+    expect(firstCursor).toBeDefined();
+    act(() => {
+      harness.queryClient.setQueryData(finalPageKey!, {
+        samples: [],
+        nextCursor: firstCursor!,
+      });
+    });
+    expect(await screen.findByText(/repeated a page cursor/)).toBeVisible();
+    expect(
+      screen.queryByText(/exceeds the .*interval evidence limit/),
+    ).not.toBeInTheDocument();
   });
 });

@@ -81,7 +81,6 @@ const columnsFor = (families: readonly string[]) =>
         id: "without",
         header: "Without override",
         size: 260,
-        meta: attachCubbyColumnMeta<OverrideRow>({}),
       }),
     );
     add(

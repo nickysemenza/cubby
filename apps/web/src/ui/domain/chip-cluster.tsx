@@ -88,14 +88,18 @@ export function ChipCluster({
   className?: string;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
-  const [width, setWidth] = useState(0);
+  const [dimensions, setDimensions] = useState("");
+  const hasLeading = Boolean(leading);
+  const hasTrailing = Boolean(trailing);
   const all = Math.min(items.length, limit ?? items.length);
   const needsFit = all > 1;
   // Anything that changes a chip's or the "+N" badge's width starts over from
   // every chip: a renamed label under the same key, or a new `more` count.
   const layoutKey = needsFit
     ? [
-        width,
+        dimensions,
+        hasLeading,
+        hasTrailing,
         lines,
         all,
         more,
@@ -109,12 +113,23 @@ export function ChipCluster({
   useLayoutEffect(() => {
     const element = ref.current;
     if (!needsFit || !element) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setWidth(Math.round(entry.contentRect.width));
-    });
+    const controls = [
+      ...element.querySelectorAll<HTMLElement>(":scope > [data-chip-control]"),
+    ];
+    const measure = () => {
+      setDimensions(
+        [
+          element.clientWidth,
+          ...controls.flatMap((node) => [node.offsetWidth, node.offsetHeight]),
+        ].join(":"),
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(element);
+    for (const control of controls) observer.observe(control);
     return () => observer.disconnect();
-  }, [needsFit]);
+  }, [needsFit, hasLeading, hasTrailing]);
 
   useLayoutEffect(() => {
     const element = ref.current;
@@ -210,7 +225,10 @@ export function ChipCluster({
       )}
     >
       {leading && (
-        <span className="shrink-0 text-xs text-muted-foreground">
+        <span
+          data-chip-control=""
+          className="shrink-0 text-xs text-muted-foreground"
+        >
           {leading}
         </span>
       )}
@@ -235,7 +253,11 @@ export function ChipCluster({
         ) : (
           <OverflowCount hidden={hidden} count={count} />
         ))}
-      {trailing && <span className="shrink-0 text-xs">{trailing}</span>}
+      {trailing && (
+        <span data-chip-control="" className="shrink-0 text-xs">
+          {trailing}
+        </span>
+      )}
     </span>
   );
 }

@@ -487,6 +487,7 @@ export function FormulaEditor({
                       token.op === "lag" ||
                       token.op === "change"));
                 const isSelected = selectedTokenId === token.id;
+                const tokenLabel = formatFormulaTokenLabel(token);
                 const badgeVariant =
                   token.kind === "ref"
                     ? "info"
@@ -502,25 +503,29 @@ export function FormulaEditor({
                       variant={badgeVariant}
                       className={cn(
                         "gap-1 pr-1 font-mono text-xs tabular-nums",
-                        isConfigurable && "cursor-pointer",
                         isSelected && "ring-2 ring-ring",
                       )}
-                      onClick={
-                        isConfigurable
-                          ? () =>
-                              setSelectedTokenId(isSelected ? null : token.id)
-                          : undefined
-                      }
                     >
-                      <span>{formatFormulaTokenLabel(token)}</span>
+                      {isConfigurable ? (
+                        <button
+                          type="button"
+                          aria-label={`Configure ${tokenLabel}`}
+                          aria-pressed={isSelected}
+                          onClick={() =>
+                            setSelectedTokenId(isSelected ? null : token.id)
+                          }
+                          className="rounded-chip focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        >
+                          {tokenLabel}
+                        </button>
+                      ) : (
+                        <span>{tokenLabel}</span>
+                      )}
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRemoveToken(token.id);
-                        }}
+                        onClick={() => handleRemoveToken(token.id)}
                         className="inline-flex size-4 items-center justify-center rounded-chip text-foreground-secondary hover:bg-fill-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        aria-label={`Remove ${formatFormulaTokenLabel(token)}`}
+                        aria-label={`Remove ${tokenLabel}`}
                       >
                         <CloseIcon className="size-2.5" />
                       </button>

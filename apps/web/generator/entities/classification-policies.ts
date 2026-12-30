@@ -7,21 +7,21 @@ import {
 
 type DeclaredPolicy = CompiledEntity["classificationPolicies"][number];
 
-const classifierValues = (
+const resolveClassifier = (
   owner: CompiledEntity,
   policy: DeclaredPolicy,
   context: string,
-): readonly string[] => {
+) => {
   const field = owner.fieldModel.fields.find(
     (candidate) => candidate.key === policy.classifier,
   );
   const options =
     field?.control?.options ?? field?.display.valueOptions ?? null;
-  if (options === null || options.length === 0)
+  if (!field || options === null || options.length === 0)
     throw new EntityDeclarationError(
       `${context}.classifier ${policy.classifier} must be an enum field of ${owner.key} with select options.`,
     );
-  return options.map((option) => option.value);
+  return { field, values: options.map((option) => option.value) };
 };
 
 const assertPolicySubject = (
@@ -88,9 +88,15 @@ export const validateClassificationPolicies = (
   const byKey = new Map(entities.map((entity) => [entity.key, entity]));
   for (const owner of entities) {
     const seenGaps = new Set<string>();
+    const classifiers = new Set<string>();
     for (const [index, policy] of owner.classificationPolicies.entries()) {
       const context = `${owner.key}.capabilities.classificationPolicies[${index}]`;
-      const values = classifierValues(owner, policy, context);
+      if (classifiers.has(policy.classifier))
+        throw new EntityDeclarationError(
+          `${context}.classifier ${policy.classifier} is duplicated for ${owner.key}.`,
+        );
+      classifiers.add(policy.classifier);
+      const { values } = resolveClassifier(owner, policy, context);
       const targetEntity = policy.target?.entity ?? owner.key;
       const target = byKey.get(targetEntity);
       if (target === undefined)
@@ -153,7 +159,7 @@ export const renderClassificationPolicyArtifacts = (
   const entries = Object.fromEntries(
     entities.flatMap((owner) =>
       owner.classificationPolicies.map((policy, index) => {
-        const values = classifierValues(
+        const { field, values } = resolveClassifier(
           owner,
           policy,
           `${owner.key}.capabilities.classificationPolicies[${index}]`,
@@ -163,10 +169,7 @@ export const renderClassificationPolicyArtifacts = (
           {
             owner: owner.key,
             classifier: policy.classifier,
-            readPath:
-              owner.fieldModel.fields.find(
-                (field) => field.key === policy.classifier,
-              )?.display.readPath ?? policy.classifier,
+            readPath: field.display.readPath ?? policy.classifier,
             column:
               owner.fieldModel.storage.find(
                 (field) => field.key === policy.classifier,

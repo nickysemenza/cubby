@@ -214,9 +214,6 @@ package struct OperationHTTPClient: Sendable {
     }
 
     private func encodedID(_ operationID: String) throws -> String {
-        guard isDeclared(operationID) else {
-            throw NativeRequestError.unknownOperation(operationID)
-        }
         guard let encoded = operationID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
         else { throw URLError(.badURL) }
         return encoded

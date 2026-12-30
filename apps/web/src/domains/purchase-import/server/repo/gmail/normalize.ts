@@ -12,13 +12,8 @@ import type {
 } from "./types";
 
 const byteLength = (data: string): number => {
-  const normalized = data.replace(/-/gu, "+").replace(/_/gu, "/");
-  const padding = normalized.endsWith("==")
-    ? 2
-    : normalized.endsWith("=")
-      ? 1
-      : 0;
-  return Math.max(0, Math.floor((normalized.length * 3) / 4) - padding);
+  const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((data.length * 3) / 4) - padding);
 };
 
 const headerRecord = (
@@ -42,6 +37,20 @@ const isoInternalDate = (internalDate: string | undefined): string | null => {
 
 type BodyState = { text: string | null; html: string | null };
 
+function classifyPart(part: GmailMessagePart) {
+  const mimeType = (part.mimeType ?? "").toLowerCase();
+  const data = part.body?.data;
+  const contentId = headerRecord(part.headers)["content-id"]?.match(
+    /^<([^<>\s]+)>$/u,
+  )?.[1];
+  const isAttachment = Boolean(
+    part.filename ||
+    part.body?.attachmentId ||
+    (contentId && mimeType.startsWith("image/") && data),
+  );
+  return { mimeType, data, contentId, isAttachment };
+}
+
 // The branches deliberately mirror MIME's recursive body/attachment variants.
 const walkParts = (
   part: GmailMessagePart,
@@ -62,16 +71,7 @@ const walkParts = (
     );
   }
 
-  const mimeType = (part.mimeType ?? "").toLowerCase();
-  const data = part.body?.data;
-  const contentId = headerRecord(part.headers)["content-id"]?.match(
-    /^<([^<>\s]+)>$/u,
-  )?.[1];
-  const isAttachment = Boolean(
-    part.filename ||
-    part.body?.attachmentId ||
-    (contentId && mimeType.startsWith("image/") && data),
-  );
+  const { mimeType, data, contentId, isAttachment } = classifyPart(part);
 
   if (
     !isAttachment &&
@@ -115,17 +115,8 @@ export const droppedBodyParts = (payload: GmailMessagePart): boolean => {
   let dropped = false;
   const visit = (part: GmailMessagePart) => {
     for (const child of part.parts ?? []) visit(child);
-    const mimeType = (part.mimeType ?? "").toLowerCase();
-    const contentId = headerRecord(part.headers)["content-id"]?.match(
-      /^<([^<>\s]+)>$/u,
-    )?.[1];
-    const isAttachment = Boolean(
-      part.filename ||
-      part.body?.attachmentId ||
-      (contentId && mimeType.startsWith("image/") && part.body?.data),
-    );
-    if (isAttachment || !part.body?.data || mimeType.startsWith("multipart/"))
-      return;
+    const { mimeType, data, isAttachment } = classifyPart(part);
+    if (isAttachment || !data || mimeType.startsWith("multipart/")) return;
     if (
       seen.has(mimeType) ||
       (mimeType !== "text/plain" && mimeType !== "text/html")

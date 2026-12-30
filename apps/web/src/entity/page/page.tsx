@@ -8,8 +8,8 @@ import {
   Suspense,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
+  useLayoutEffect,
   useState,
 } from "react";
 
@@ -33,30 +33,18 @@ const PageCountContext = createContext<
 >(null);
 
 /**
- * Page identity handed DOWN to a page-level table so its toolbar can carry the
- * page's name, count and actions from a stable workbench above it.
- *
- * Provided at render time rather than registered by the table in an effect: a
- * table that claimed the header after paint would make the H1 appear and then
- * vanish on every navigation. `listChrome` is therefore the route's explicit
- * statement, and pages without an operating surface keep their hero.
+ * Whether a page-level table sits inside a workbench `<Page>` whose header owns
+ * the page's name, count, and primary actions. Provided at render time so the
+ * table toolbar never flashes before the workbench slot mounts.
  */
-export interface PageIdentity {
-  title: ReactNode;
-  eyebrow?: ReactNode;
-  entity?: Entity;
-  count?: number;
-  actions?: ReactNode;
-}
-
-const PageIdentityContext = createContext<PageIdentity | null>(null);
+const PageWorkbenchContext = createContext(false);
 
 const isTextTitle = (value: ReactNode): value is string =>
   typeof value === "string";
 
 /** Stable slots for table-owned query tools, actions, and suggestion status. */
 export function usePageWorkbenchTarget(
-  slot: "utilities" | "actions" | "status" | "tabs" = "utilities",
+  slot: "utilities" | "actions" | "tabs" = "utilities",
   enabled = true,
 ): HTMLDivElement | null {
   const [target, setTarget] = useState<HTMLDivElement | null>(null);
@@ -73,12 +61,11 @@ export function usePageWorkbenchTarget(
 }
 
 /**
- * Read the page's identity from a page-level table's toolbar. `null` on an
- * embedded table, on a page whose route did not opt in, and outside `<Page>` —
- * every consumer must treat that as "render no identity".
+ * Whether the enclosing `<Page>` renders a workbench header. `false` on an
+ * embedded table, on a page whose route did not opt in, and outside `<Page>`.
  */
-export function usePageIdentity(): PageIdentity | null {
-  return useContext(PageIdentityContext);
+export function usePageWorkbench(): boolean {
+  return useContext(PageWorkbenchContext);
 }
 
 /**
@@ -227,13 +214,6 @@ function ListPageShell(props: PageListProps) {
     ? `Loading ${title.toLocaleLowerCase()} records…`
     : "Loading records…";
   const actions = props.actions;
-  const identity = useMemo<PageIdentity | null>(
-    () =>
-      listChrome === "workbench"
-        ? { title, eyebrow, entity, count, actions }
-        : null,
-    [listChrome, title, eyebrow, entity, count, actions],
-  );
   const page = (
     <div className="scroll-pt-[calc(var(--app-chrome-top)+3rem)]">
       <ListPageHeader
@@ -251,7 +231,7 @@ function ListPageShell(props: PageListProps) {
         layout={layout}
         className={layout === "full" ? undefined : "md:pt-0"}
       >
-        <PageIdentityContext.Provider value={identity}>
+        <PageWorkbenchContext.Provider value={listChrome === "workbench"}>
           <ListPageBody
             bodyGutter={bodyGutter}
             workbench={listChrome === "workbench"}
@@ -268,7 +248,7 @@ function ListPageShell(props: PageListProps) {
               children
             )}
           </ListPageBody>
-        </PageIdentityContext.Provider>
+        </PageWorkbenchContext.Provider>
       </PageWrapper>
     </div>
   );
@@ -325,8 +305,6 @@ function ListPageBody({
     </PageDetailContext.Provider>
   );
 }
-
-const ignoreCount = () => undefined;
 
 function DetailPageShell(props: PageDetailProps) {
   const loadingLabel = isTextTitle(props.title)
@@ -389,15 +367,15 @@ function DetailPageShell(props: PageDetailProps) {
         )}
       >
         {props.workspace ? null : <DetailPageHeader {...header} />}
-        <PageIdentityContext.Provider value={null}>
+        <PageWorkbenchContext.Provider value={false}>
           <PageDetailContext.Provider value={detail}>
-            <PageCountContext.Provider value={ignoreCount}>
+            <PageCountContext.Provider value={null}>
               <Suspense fallback={<ListLoadingSkeleton label={loadingLabel} />}>
                 {props.children}
               </Suspense>
             </PageCountContext.Provider>
           </PageDetailContext.Provider>
-        </PageIdentityContext.Provider>
+        </PageWorkbenchContext.Provider>
       </div>
     </PageWrapper>
   );

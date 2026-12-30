@@ -68,22 +68,7 @@ class RemoteCalendarFeedState
   }
 }
 
-export async function calendarFeedStateFor(
-  origin: string,
-): Promise<CalendarFeedState & CalendarCredentialState> {
-  const namespace = getCalendarFeedNamespace();
-  if (!namespace)
-    throw new Error("Calendar requires the Cloudflare Worker runtime");
-  return new RemoteCalendarFeedState(
-    origin,
-    namespace.getByName(new URL(origin).hostname),
-  );
-}
-
-/** External subscriptions never fall back to a database-backed local projection. */
-export async function externalCalendarFeedStateFor(
-  origin: string,
-): Promise<CalendarFeedState | null> {
+function remoteCalendarFeedState(origin: string) {
   const namespace = getCalendarFeedNamespace();
   return namespace
     ? new RemoteCalendarFeedState(
@@ -91,6 +76,22 @@ export async function externalCalendarFeedStateFor(
         namespace.getByName(new URL(origin).hostname),
       )
     : null;
+}
+
+export async function calendarFeedStateFor(
+  origin: string,
+): Promise<CalendarFeedState & CalendarCredentialState> {
+  const remote = remoteCalendarFeedState(origin);
+  if (!remote)
+    throw new Error("Calendar requires the Cloudflare Worker runtime");
+  return remote;
+}
+
+/** External subscriptions never fall back to a database-backed local projection. */
+export async function externalCalendarFeedStateFor(
+  origin: string,
+): Promise<CalendarFeedState | null> {
+  return remoteCalendarFeedState(origin);
 }
 
 export async function handleCalDavRequest(request: Request): Promise<Response> {

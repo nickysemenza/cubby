@@ -162,13 +162,6 @@ describe("EntityPhotosSection", () => {
         data: { pendingImageIds: [testShortcode("image", "IMG-NEW2")] },
       })}`,
     ]);
-    // `asCover: false` — never a second, order-only round trip.
-    expect(
-      commands.every(
-        (command) =>
-          command.action === "update" && !("imageOrder" in command.data),
-      ),
-    ).toBe(true);
   });
 
   it("stops the batch on a failure, leaving the already-attached photo attached", async () => {

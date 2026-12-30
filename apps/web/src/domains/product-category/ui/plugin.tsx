@@ -19,7 +19,6 @@ export const plugin = defineEntityWebPlugin("productCategory")({
   detailSlots: {
     catalog: implemented({
       component: lazy(() => named(catalog(), "ProductCategoryCatalogSlot")),
-      // A product already filed in this category.
       create: ({ id }) => captureRequest("product", { categoryId: id }),
     }),
     "spending-classification": detailSlot<"productCategory">(

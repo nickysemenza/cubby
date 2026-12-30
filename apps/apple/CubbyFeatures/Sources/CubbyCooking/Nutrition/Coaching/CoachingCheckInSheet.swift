@@ -33,7 +33,7 @@ package struct CoachingCheckInSheet: View {
     @State private var expandedNoteDates: Set<String> = []
 
     @State private var decision: DecideCoachingCheckInInputDecision = .accept
-    @State private var editedKcalText = ""
+    @State private var editedCalories = EditedCalories()
     @State private var useCustomProtein = false
     @State private var editedProteinGrams = 140
     @State private var useCustomFatShare = false
@@ -44,6 +44,13 @@ package struct CoachingCheckInSheet: View {
     @State private var decisionError: String?
     @State private var decisionNeedsReview = false
     @State private var didSeedDecisionFields = false
+
+    private struct EditedCalories {
+        var text = "" {
+            didSet { value = Int(text.trimmingCharacters(in: .whitespaces)) }
+        }
+        private(set) var value: Int?
+    }
 
     private var canMutate: Bool {
         isOwner && preview != nil && loadError == nil && !isLoading && savingDayDate == nil && !isDeciding
@@ -580,7 +587,8 @@ package struct CoachingCheckInSheet: View {
     private func ownerDecisionSection(
         _ proposal: CheckInProposalSnapshot, previewFingerprint: String?
     ) -> some View {
-        let canSubmit = canMutate && previewFingerprint != nil && decisionValidationError == nil
+        let validationError = decisionValidationError
+        let canSubmit = canMutate && previewFingerprint != nil && validationError == nil
         return Section {
             if let decisionError {
                 ActionFailureNotice(
@@ -607,7 +615,7 @@ package struct CoachingCheckInSheet: View {
 
             if decision == .edit {
                 LabeledContent("Custom calorie target") {
-                    TextField("kcal", text: $editedKcalText)
+                    TextField("kcal", text: $editedCalories.text)
                         .multilineTextAlignment(.trailing)
                         .monospacedDigit()
                         #if os(iOS)
@@ -646,7 +654,7 @@ package struct CoachingCheckInSheet: View {
                 .lineLimit(2...4)
             }
 
-            if let errorText = decisionValidationError {
+            if let errorText = validationError {
                 Label(errorText, icon: .warning)
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.warning)
@@ -716,8 +724,7 @@ package struct CoachingCheckInSheet: View {
 
     private var decisionValidationError: String? {
         guard decision == .edit else { return nil }
-        let trimmed = editedKcalText.trimmingCharacters(in: .whitespaces)
-        guard let kcal = Int(trimmed) else {
+        guard let kcal = editedCalories.value else {
             return "Enter a whole calorie target to save an edited decision."
         }
         if kcal < calorieFloorKcal {
@@ -785,7 +792,7 @@ package struct CoachingCheckInSheet: View {
             ?? result.liveProposal.previousTargetKcal
             ?? result.existingDecision?.acceptedTargetKcal
             ?? 2000
-        editedKcalText = "\(max(baseKcal, calorieFloorKcal))"
+        editedCalories.text = "\(max(baseKcal, calorieFloorKcal))"
         if let protein = result.liveProposal.proposedMacroTargets?.average.proteinG {
             editedProteinGrams = min(max(protein, 40), 400)
         }
@@ -798,11 +805,6 @@ package struct CoachingCheckInSheet: View {
     private func saveDayReview(
         date: PlainDate, completeness: DayCompletenessReview, editedNote: String? = nil
     ) async {
-        guard canReviewDays, windowDays.contains(where: { $0.date == date }) else { return }
-        let key = date.rawValue
-        savingDayDate = key
-        dayReviewError = nil
-        defer { savingDayDate = nil }
         let trimmedEdit = editedNote?.trimmingCharacters(in: .whitespacesAndNewlines)
         let note: NativeField<String?> =
             if let trimmedEdit {
@@ -810,7 +812,7 @@ package struct CoachingCheckInSheet: View {
             } else {
                 .absent
             }
-        do {
+        await mutateDayReview(for: date, clearDraftNote: editedNote != nil) {
             _ = try await appModel.client.saveCoachingDayReview(
                 SaveCoachingDayReviewInput(
                     memberId: memberId,
@@ -819,28 +821,28 @@ package struct CoachingCheckInSheet: View {
                     note: note
                 )
             )
-            if editedNote != nil { dayNotes[key] = nil }
-            await loadPreview()
-            await onChanged()
-        } catch {
-            if !Task.isCancelled {
-                dayReviewError = error.userMessage
-                await loadPreview()
-            }
         }
     }
 
     private func clearDayReview(date: PlainDate) async {
+        await mutateDayReview(for: date, clearDraftNote: true) {
+            _ = try await appModel.client.clearCoachingDayReview(
+                ClearCoachingDayReviewInput(memberId: memberId, date: date)
+            )
+        }
+    }
+
+    private func mutateDayReview(
+        for date: PlainDate, clearDraftNote: Bool, operation: () async throws -> Void
+    ) async {
         guard canReviewDays, windowDays.contains(where: { $0.date == date }) else { return }
         let key = date.rawValue
         savingDayDate = key
         dayReviewError = nil
         defer { savingDayDate = nil }
         do {
-            _ = try await appModel.client.clearCoachingDayReview(
-                ClearCoachingDayReviewInput(memberId: memberId, date: date)
-            )
-            dayNotes[key] = nil
+            try await operation()
+            if clearDraftNote { dayNotes[key] = nil }
             await loadPreview()
             await onChanged()
         } catch {
@@ -862,15 +864,12 @@ package struct CoachingCheckInSheet: View {
         defer { isDeciding = false }
 
         let trimmedReason = decisionReason.trimmingCharacters(in: .whitespacesAndNewlines)
-        let editedKcal =
-            decision == .edit ? Int(editedKcalText.trimmingCharacters(in: .whitespaces)) : nil
-
         let input = DecideCoachingCheckInInput(
             memberId: memberId,
             checkInDate: proposal.checkInDate,
             expectedPreviewFingerprint: previewFingerprint,
             decision: decision,
-            editedTargetKcal: editedKcal,
+            editedTargetKcal: decision == .edit ? editedCalories.value : nil,
             editedProteinG: decision == .edit && useCustomProtein ? editedProteinGrams : nil,
             editedFatSharePct: decision == .edit && useCustomFatShare ? Double(editedFatSharePct) : nil,
             reason: .value(trimmedReason.isEmpty ? nil : trimmedReason)

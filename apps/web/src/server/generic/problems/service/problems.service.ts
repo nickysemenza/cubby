@@ -1,5 +1,4 @@
 /** Problems service composes detector repos and cross-entity services without direct database access. */
-import { problemQuery } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import {
   parseEntityId,
   type ProductId,
@@ -46,7 +45,6 @@ import {
   findStaleIngredientParses,
   parsedV2ValuesFromIngredient,
   type ReparsedStaleLineWrite,
-  type ReparseLinesFn,
 } from "~/server/generic/problems/repo/reparse";
 import { type UpcLookupBatchPort } from "~/server/generic/problems/service/problem-diagnostics.service";
 import { executeProblem } from "~/server/generic/problems/service/problem-execution.service";
@@ -210,7 +208,6 @@ export async function prepareProductConversionCoverage(
 export const reparseStaleIngredientParsesBatch = async (
   db: Database,
   stale: Awaited<ReturnType<typeof findStaleIngredientParses>>,
-  options: { parseLines?: ReparseLinesFn } = {},
 ): Promise<{ updated: number; recipesAffected: RecipeId[] }> => {
   const driftNames = uniq(
     stale
@@ -239,7 +236,7 @@ export const reparseStaleIngredientParsesBatch = async (
       values.ingredientId = idByName.get(row.parsedName.toLowerCase());
     return { recipeSectionIngredientId: row.recipeSectionIngredientId, values };
   });
-  await applyReparsedStaleLines(db, writes, options);
+  await applyReparsedStaleLines(db, writes);
   return {
     updated: stale.length,
     recipesAffected: uniq(stale.map((s) => s.recipeEntityId)),
@@ -402,7 +399,7 @@ const presentCoverageExactRows = async (
     // examples; the persisted island count remains authoritative.
     const effective = synthesizeEffectiveMappings({
       ...product,
-      id: parseShortcodeFor("product", product.shortcode),
+      id: card.id,
     });
     return productWithIslandedMappingsSchema.parse({
       ...card,
@@ -418,7 +415,7 @@ const presentCoverageExactRows = async (
 };
 
 /** Execute only one registry entry for focused MCP/problem consumers. */
-const findEntityProblemByType = async (
+export const findProblemByType = async (
   db: Database,
   key: ProblemKey,
   upcLookupClient: UpcLookupBatchPort,
@@ -448,28 +445,4 @@ const findEntityProblemByType = async (
     items: [...result.items],
     total: result.count,
   };
-};
-
-/** Focused derived reads skip attention projection unless required. */
-export const findProblemByType = async (
-  db: Database,
-  key: ProblemKey,
-  upcLookupClient: UpcLookupBatchPort,
-  usdaClient: UsdaFoodBatchPort,
-  page?: { pageIndex: number; pageSize: number },
-): Promise<{
-  type: ProblemKey;
-  items: unknown[];
-  total: number;
-}> => {
-  const definition = problemQuery(key);
-  if (!definition) throw new Error(`No registered Problem declares "${key}"`);
-  if (definition.source.kind === "derived") {
-    const result = await executeProblem(db, key, {
-      diagnostic: { upcLookupClient },
-      ...(page ? { pageIndex: page.pageIndex, sampleSize: page.pageSize } : {}),
-    });
-    return { type: key, items: [...result.items], total: result.count };
-  }
-  return findEntityProblemByType(db, key, upcLookupClient, usdaClient, page);
 };

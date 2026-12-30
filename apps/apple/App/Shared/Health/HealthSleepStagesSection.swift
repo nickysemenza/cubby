@@ -15,6 +15,7 @@ final class HealthSleepStagesModel {
     var selection = MarkSelection()
     private(set) var frame: PlotFrame?
     private(set) var failure: String?
+    private(set) var hasObservedNights = false
     private var generation = 0
 
     /// Time awake draws under the zero line, as on web, and never joins the night's total.
@@ -36,12 +37,6 @@ final class HealthSleepStagesModel {
         frame.parts.contains { lane in lane.points.contains { ($0.value ?? 0) > 0 } }
     }
 
-    /// What a failed load says: nothing for a refusal (the member's Health is no longer readable,
-    /// so the section hides as a revoked catalog does), else a retryable message.
-    static func failureMessage(for error: any Error) -> String? {
-        (error as? CubbyAPIError)?.status == 403 ? nil : error.userMessage
-    }
-
     /// `member` nil reads the signed-in member, as `health.status` does.
     func load(
         member: LedgerPartyShortcode?, client: CubbyClient, forceRefreshCatalog: Bool = false,
@@ -60,20 +55,27 @@ final class HealthSleepStagesModel {
             else {
                 frame = nil
                 failure = nil
+                hasObservedNights = false
                 selection.release()
                 return
             }
             let output = try await client.plotQuery(request)
             try Task.checkCancellation()
             guard current == generation else { return }
-            frame = PlotAdapter.frame(output, negativeKeys: Self.belowZeroStages)
+            let loaded = PlotAdapter.frame(output, negativeKeys: Self.belowZeroStages)
+            frame = loaded
+            if Self.hasNights(loaded) { hasObservedNights = true }
             failure = nil
         } catch {
             guard !error.isCancellation, current == generation else { return }
             frame = nil
             selection.release()
-            failure = Self.failureMessage(for: error)
-            if failure != nil { Diagnostics.report(error, context: "health.sleep-stages") }
+            failure = HealthPresentation.chartFailureMessage(for: error)
+            if failure != nil {
+                Diagnostics.report(error, context: "health.sleep-stages")
+            } else {
+                hasObservedNights = false
+            }
         }
     }
 
@@ -82,6 +84,7 @@ final class HealthSleepStagesModel {
         generation += 1
         frame = nil
         failure = nil
+        hasObservedNights = false
         selection.release()
     }
 }
@@ -97,7 +100,7 @@ struct HealthSleepStagesSection: View {
     var body: some View {
         let frame = model.frame.flatMap { HealthSleepStagesModel.hasNights($0) ? $0 : nil }
         // A failed load keeps the range and a retry on screen, never the last nights.
-        if frame != nil || model.failure != nil {
+        if frame != nil || model.hasObservedNights || model.failure != nil {
             Section {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     ChoiceStrip(
@@ -110,6 +113,10 @@ struct HealthSleepStagesSection: View {
                         PlotLegend(frame: frame, mode: .stackedBar, selection: $model.selection) { _, _ in
                             EmptyView()
                         }
+                    } else if model.frame != nil {
+                        Text("No sleep stage readings in this window.")
+                            .font(.callout)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                 }
                 .sunroomRowOnPhone()

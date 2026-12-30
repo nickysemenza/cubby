@@ -11,7 +11,10 @@ import { CalendarConnectDialog } from "~/domains/calendar/ui/calendar-connect-di
 import { CalendarFilterBar } from "~/domains/calendar/ui/calendar-filter-bar";
 import { useCalendarMetadata } from "~/domains/calendar/ui/calendar-filter-specs";
 import { buildCalendarFilters } from "~/domains/calendar/ui/calendar-filters";
-import { defaultCalendarPeriod } from "~/domains/calendar/ui/calendar-period";
+import {
+  defaultCalendarPeriod,
+  resolveCalendarPeriod,
+} from "~/domains/calendar/ui/calendar-period";
 import {
   formatCalendarRecord,
   parseCalendarRecord,
@@ -76,11 +79,12 @@ function ReadyCalendarBody() {
       kinds
         ?.filter((kind) => kind === "task" || kind === "planting")
         .join(",") || undefined;
+    const kinds = scheduleKinds(filters.kinds);
     return {
       ...search,
-      kinds: scheduleKinds(filters.kinds),
+      kinds,
       kindsExclude:
-        filters.kinds && !scheduleKinds(filters.kinds)
+        filters.kinds && !kinds
           ? "task,planting"
           : scheduleKinds(filters.kindsExclude),
     };
@@ -216,7 +220,8 @@ function ReadyCalendarBody() {
           onTimedChange: (timed) =>
             onSearchChange({
               timed:
-                timed === (search.period !== "year")
+                timed ===
+                (resolveCalendarPeriod(search.period, isMobile) !== "year")
                   ? undefined
                   : timed
                     ? "1"
@@ -227,14 +232,7 @@ function ReadyCalendarBody() {
           onManage: () => setConnectOpen(true),
         }}
         onShadeChange={(shade) =>
-          void navigate({
-            search: (previous) => ({
-              ...previous,
-              shade: shade === "events" ? undefined : shade,
-            }),
-            replace: true,
-            resetScroll: false,
-          })
+          onSearchChange({ shade: shade === "events" ? undefined : shade })
         }
         onPeriodDateChange={(period, date) =>
           void navigate({
@@ -278,13 +276,7 @@ function ReadyCalendarBody() {
             resetScroll: false,
           })
         }
-        onDateChange={(date) =>
-          void navigate({
-            search: (previous) => ({ ...previous, date }),
-            replace: true,
-            resetScroll: false,
-          })
-        }
+        onDateChange={(date) => onSearchChange({ date })}
       />
       <CalendarConnectDialog open={connectOpen} onOpenChange={setConnectOpen} />
     </>

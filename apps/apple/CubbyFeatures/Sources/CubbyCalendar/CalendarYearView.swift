@@ -57,9 +57,9 @@ struct CalendarHeat {
             max(1, Int((Double(CubbyTokens.heatStepCount) * (value / peak).squareRoot()).rounded(.up))))
     }
 
-    func fill(_ day: CalendarDay, colorScheme: ColorScheme) -> Color {
+    func fill(_ day: CalendarDay, colorScheme: ColorScheme, empty: Color = .clear) -> Color {
         let step = step(day)
-        guard step > 0 else { return .clear }
+        guard step > 0 else { return empty }
         return shade.color.opacity(CubbyTokens.heatFraction(step: step, colorScheme: colorScheme))
     }
 }
@@ -371,9 +371,9 @@ struct CalendarMiniYear: View {
     }
 
     private func miniMonth(_ month: EpochDay, heat: CalendarHeat) -> some View {
-        let placement = CalendarLayout.placeWeeks(
-            DayRange(start: month, end: CalendarDays.addMonths(month, 1)), weeksPerRow: 1)
-        let isCurrent = DayRange(start: month, end: CalendarDays.addMonths(month, 1)).contains(model.today)
+        let range = DayRange(start: month, end: CalendarDays.addMonths(month, 1))
+        let placement = CalendarLayout.placeWeeks(range, weeksPerRow: 1)
+        let isCurrent = range.contains(model.today)
         return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(CalendarStyle.monthName(month, wide: false))
                 .font(.subheadline.weight(.semibold))
@@ -400,7 +400,7 @@ struct CalendarMiniYear: View {
             fill = .clear
         } else {
             let summary = window.day(place.day ?? 0)
-            fill = heat.step(summary) == 0 ? CubbyTokens.well : heat.fill(summary, colorScheme: colorScheme)
+            fill = heat.fill(summary, colorScheme: colorScheme, empty: CubbyTokens.well)
         }
         let isToday = !place.out && place.day == model.today
         let event =

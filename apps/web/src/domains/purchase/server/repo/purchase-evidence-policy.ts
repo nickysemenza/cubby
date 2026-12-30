@@ -230,14 +230,20 @@ const purchaseHasAllocationSql = (alias: string): SQL => sql`EXISTS (
     AND ep_allocation_line."lineBasis" = ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.allocation)}
 )`;
 
+const purchaseHasLinkedGoodsSql = (purchaseId: SQL): SQL => sql`EXISTS (
+  SELECT 1 FROM "EntityLink" ep_linked_goods
+  JOIN "Product" ep_linked_product
+    ON ep_linked_product.id = ep_linked_goods."toEntityId" AND ${notDeleted("ep_linked_product")}
+  WHERE ep_linked_goods."fromEntityId" = ${purchaseId}
+    AND ${notDeleted("ep_linked_goods")}
+    AND ep_linked_goods.kind = 'purchaseProduct'
+)`;
+
 /** Allocation slices carry their goods through Purchase–Product links.
  * Otherwise the Purchase's own incurred principal item lines list its goods. */
 const purchaseHasBookedItemsSql = (alias: string): SQL => sql`(CASE
   WHEN ${purchaseHasAllocationSql(alias)}
-  THEN EXISTS (SELECT 1 FROM "EntityLink" ep_linked_goods
-    JOIN "Product" ep_linked_product ON ep_linked_product.id = ep_linked_goods."toEntityId" AND ${notDeleted("ep_linked_product")}
-    WHERE ep_linked_goods."fromEntityId" = ${column(alias, "id")} AND ${notDeleted("ep_linked_goods")}
-      AND ep_linked_goods.kind = 'purchaseProduct')
+  THEN ${purchaseHasLinkedGoodsSql(column(alias, "id"))}
   ELSE EXISTS (SELECT 1 FROM "Expense" ep_line
     WHERE ${incurredVendorLine("ep_line", column(alias, "id"))} AND ${notDeleted("ep_line")}
       AND ep_line."lineKind" = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.principal)}
@@ -352,21 +358,13 @@ export const purchaseListsItemsSql = (
   ${purchaseHasBookedItemsSql(alias)} OR ${purchaseHasReceiptItemsSql(alias, false, accepted)}
 )`;
 
-/** Each itemization fact reads the same Purchase-scoped Expense rows. */
-const itemizationLineFacts = {
-  hasUnclassified: (line: string): SQL =>
-    sql`${column(line, "lineKind")} = ${expenseLineKindSchema.enum.unclassified}`,
-  hasUnlinkedRequired: (line: string): SQL => unlinkedRequiredLineSql(line),
-} as const;
-type ItemizationLineFact = keyof typeof itemizationLineFacts;
-
 /** Complete receipt bindings establish itemization independently of Product
  * links and USD valuation. Bookings without that evidence use the existing
  * line policy. Totals belong to reconciliation. */
 export const purchaseHasItemizationSql = (alias: string): SQL => {
-  const fact = (name: ItemizationLineFact) =>
+  const fact = (condition: SQL) =>
     sql`EXISTS (SELECT 1 FROM ep_itemization_lines ep_fact_line
-      WHERE ${itemizationLineFacts[name]("ep_fact_line")})`;
+      WHERE ${condition})`;
 
   // Restrict rows before policy filters: a global null-Product bitmap was
   // rebuilt for every Purchase. Each fact still decides future/line eligibility.
@@ -380,9 +378,9 @@ export const purchaseHasItemizationSql = (alias: string): SQL => {
         AND ${notDeleted("ep_itemization_input")}
     )
     SELECT (
-      NOT ${fact("hasUnclassified")} AND (${purchaseHasReceiptItemsSql(alias, true)}
+      NOT ${fact(sql`${column("ep_fact_line", "lineKind")} = ${expenseLineKindSchema.enum.unclassified}`)} AND (${purchaseHasReceiptItemsSql(alias, true)}
         OR (${purchaseHasBookedItemsSql(alias)}
-          AND NOT ${fact("hasUnlinkedRequired")}))
+          AND NOT ${fact(unlinkedRequiredLineSql("ep_fact_line"))}))
     )
   )`;
 };
@@ -587,15 +585,7 @@ export const purchaseCoverageSql = (
               (COALESCE(agg.has_principal_item, false) AND NOT COALESCE(agg.has_allocation, false))
               OR (
                 COALESCE(agg.has_allocation, false)
-                AND EXISTS (
-                  SELECT 1 FROM "EntityLink" ep_linked_goods
-                  JOIN "Product" ep_linked_product
-                    ON ep_linked_product.id = ep_linked_goods."toEntityId"
-                    AND ${notDeleted("ep_linked_product")}
-                  WHERE ep_linked_goods."fromEntityId" = ${column(alias, "id")}
-                    AND ${notDeleted("ep_linked_goods")}
-                    AND ep_linked_goods.kind = 'purchaseProduct'
-                )
+                AND ${purchaseHasLinkedGoodsSql(column(alias, "id"))}
               )
             )
             AND NOT COALESCE(agg.has_unlinked_required, false)
@@ -669,17 +659,33 @@ export const linkedPurchaseItemizationExpectationSql = (
    CROSS JOIN LATERAL (SELECT ${purchaseItemizationExpectationSql("ep_linked")} AS expectation OFFSET 0) ep_linked_policy
    WHERE ep_allocation."transactionId" = ${column(alias, "id")} AND ${notDeleted("ep_allocation")})`;
 
-const financialTransactionPolicyExpectationSql = (alias: string): SQL =>
-  sql`COALESCE(${linkedPurchaseItemizationExpectationSql(alias)},${categoryPolicy(column(alias, "spendingCategoryId"), "itemizationExpectation")},${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.unknown)})`;
+const transactionPolicyExpectation = (linked: SQL, category: SQL): SQL =>
+  sql`COALESCE(${linked},${category},${unknownExpectation})`;
 
-// Not `COALESCE(override, fallback)`: the fallback would re-test reimbursement
-// that this CASE already excluded, and this expectation is inlined many times
-// per data-quality score.
+const transactionEvidenceExpectation = (reimbursed: SQL, other: SQL): SQL =>
+  sql`CASE WHEN ${reimbursed} THEN ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.not_expected)}
+    ELSE ${other} END`;
+
+const financialTransactionPolicyExpectationSql = (alias: string): SQL =>
+  transactionPolicyExpectation(
+    linkedPurchaseItemizationExpectationSql(alias),
+    categoryPolicy(
+      column(alias, "spendingCategoryId"),
+      "itemizationExpectation",
+    ),
+  );
+
+const financialTransactionStoredExpectationSql = (alias: string) =>
+  sql`COALESCE(${column(alias, "itemizationExpectation")},${financialTransactionPolicyExpectationSql(alias)})`;
+
+/** The reimbursement branch remains lazy and takes precedence over all other policy. */
 export const financialTransactionItemizationExpectationSql = (
   alias: string,
-): SQL => sql`CASE
-  WHEN ${financialTransactionIsReimbursementSql(alias)} THEN ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.not_expected)}
-  ELSE COALESCE(${column(alias, "itemizationExpectation")},${financialTransactionPolicyExpectationSql(alias)}) END`;
+): SQL =>
+  transactionEvidenceExpectation(
+    financialTransactionIsReimbursementSql(alias),
+    financialTransactionStoredExpectationSql(alias),
+  );
 
 /** Aggregate policy names a source only for exactly one live linked Purchase.
  * This counts the full set, independently of any contributor disclosure limit. */
@@ -712,18 +718,20 @@ export const financialTransactionEvidenceFieldResolutionsSql = (
   purchaseOverride?: SQL,
 ): SQL<FieldResolutions> => {
   const stored = column(alias, "itemizationExpectation");
-  const notExpected = sqlEnumConstant(
-    financialTransactionCoverage.shape.products,
-    financialTransactionCoverage.shape.products.enum.not_expected,
+  const reimbursed = sql`ep_ft_policy.reimbursed`;
+  const policy = transactionPolicyExpectation(
+    sql`ep_ft_policy.linked`,
+    sql`ep_ft_policy.category`,
   );
-  // `financialTransactionPolicyExpectationSql` over the fenced inputs.
-  const policy = sql`COALESCE(ep_ft_policy.linked,ep_ft_policy.category,${unknownExpectation})`;
 
   return evidenceFieldResolutionsSql({
     facts: financialTransactionPolicyFactsSql(alias, purchaseOverride),
     stored,
-    value: sql`CASE WHEN ep_ft_policy.reimbursed THEN ${notExpected} ELSE COALESCE(${stored},${policy}) END`,
-    fallback: sql`CASE WHEN ep_ft_policy.reimbursed THEN ${notExpected} ELSE ${policy} END`,
+    value: transactionEvidenceExpectation(
+      reimbursed,
+      sql`COALESCE(${stored},${policy})`,
+    ),
+    fallback: transactionEvidenceExpectation(reimbursed, policy),
     allocated: sql`ep_ft_policy.reimbursed`,
     source: sql`CASE WHEN ep_ft_policy.reimbursed THEN 'reviewed reimbursement'
       WHEN ${stored} IS NOT NULL THEN 'transaction override'
@@ -837,9 +845,8 @@ export const financialTransactionCoverageSql = (
   'itemization', ${financialTransactionCoverageAxisSql(alias, "itemization", facts, accepted)},
   'products', ${financialTransactionCoverageAxisSql(alias, "products", facts)}
 ) FROM (
-  SELECT ep_ft_reimbursed.reimbursed, CASE
-    WHEN ep_ft_reimbursed.reimbursed THEN ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.not_expected)}
-    ELSE COALESCE(${column(alias, "itemizationExpectation")},${financialTransactionPolicyExpectationSql(alias)}) END AS expectation
+  SELECT ep_ft_reimbursed.reimbursed,
+    ${transactionEvidenceExpectation(sql`ep_ft_reimbursed.reimbursed`, financialTransactionStoredExpectationSql(alias))} AS expectation
   FROM (SELECT ${financialTransactionIsReimbursementSql(alias)} AS reimbursed OFFSET 0) ep_ft_reimbursed
   OFFSET 0
 ) ep_ft_coverage)`;
@@ -853,8 +860,6 @@ const draftEvidenceRow = z.object({
   itemizationExpectation: itemizationExpectation.nullable(),
 });
 
-/** Draft policy uses the same SQL resolver as persisted reads. It never
- * mutates the source record or turns inherited policy into an override. */
 async function draftPurchaseId(
   db: Database,
   id: string | null,
@@ -873,6 +878,8 @@ async function draftPurchaseId(
     : null;
 }
 
+/** Draft policy uses the same SQL resolver as persisted reads. It never
+ * mutates the source record or turns inherited policy into an override. */
 export async function resolveDraftEvidenceFields(
   db: Database,
   input: {

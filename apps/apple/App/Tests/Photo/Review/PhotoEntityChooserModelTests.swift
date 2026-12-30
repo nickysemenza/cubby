@@ -12,13 +12,11 @@ import Testing
 struct PhotoEntityChooserModelTests {
     @Test func recentPagesAdvancePastSameDayRowsAndDateMatchesStayIndependent() async throws {
         let captureDate = Self.day("2026-09-10")
-        let today = Self.day("2026-09-17")
         let descriptor = EntityCatalog[.meal]
         let model = PhotoEntityChooserModel(
             descriptor: descriptor, client: try makeClient(),
             captureDates: [captureDate, nil],
             calendar: Self.utcCalendar,
-            now: today,
             loader: { filters, _, page, _ in
                 if filters["from"] != nil {
                     return Self.page([Self.row("MEA-match", date: "2026-09-10")], page: page, total: 1)
@@ -44,7 +42,6 @@ struct PhotoEntityChooserModelTests {
             descriptor: EntityCatalog[.meal], client: try makeClient(),
             captureDates: [Self.day("2026-09-10")],
             calendar: Self.utcCalendar,
-            now: Self.day("2026-09-17"),
             loader: { filters, _, page, _ in
                 if filters["from"] != nil {
                     return Self.page(
@@ -84,7 +81,6 @@ struct PhotoEntityChooserModelTests {
             descriptor: EntityCatalog[.meal], client: try makeClient(),
             captureDates: [Self.day("2026-09-10")],
             calendar: Self.utcCalendar,
-            now: Self.day("2026-09-17"),
             searchDebounceNanoseconds: 1_000,
             loader: { filters, query, page, _ in
                 if let query {
@@ -161,7 +157,6 @@ struct PhotoEntityChooserModelTests {
             descriptor: EntityCatalog[.meal], client: try makeClient(),
             captureDates: [Self.day("2026-09-10")],
             calendar: Self.utcCalendar,
-            now: Self.day("2026-09-17"),
             loader: { filters, _, page, _ in
                 if let day = filters["from"]?.first {
                     return Self.page([Self.row("MEA-\(day)", date: day)], page: page, total: 1)
@@ -200,7 +195,6 @@ struct PhotoEntityChooserModelTests {
             descriptor: EntityCatalog[.meal], client: try makeClient(),
             captureDates: [Self.day("2026-09-10")],
             calendar: Self.utcCalendar,
-            now: Self.day("2026-09-17"),
             loader: { filters, _, page, _ in
                 if let day = filters["from"]?.first {
                     return Self.page([Self.row("MEA-\(day)", date: day)], page: page, total: 1)
@@ -289,7 +283,6 @@ struct PhotoEntityChooserModelTests {
             descriptor: EntityCatalog[.meal], client: try makeClient(),
             captureDates: [Self.day("2026-09-10")],
             calendar: Self.utcCalendar,
-            now: Self.day("2026-09-17"),
             loader: { filters, _, page, _ in
                 if filters["from"] != nil { return Self.page([], page: page, total: 0) }
                 calls.withLock { $0.append(page) }
@@ -450,7 +443,6 @@ struct PhotoEntityChooserModelTests {
         let model = PhotoEntityChooserModel(
             descriptor: descriptor, client: try makeClient(),
             captureDates: [nil],
-            now: Self.day("2026-09-17"),
             loader: { filters, _, _, _ in
                 #expect(filters.isEmpty)
                 return Self.page([Self.row("PRD-recent", date: nil)], page: 1, total: 1)
@@ -468,9 +460,8 @@ struct PhotoEntityChooserModelTests {
         let model = PhotoEntityChooserModel(
             descriptor: descriptor, client: try makeClient(),
             captureDates: [nil],
-            now: Self.day("2026-09-17"),
-            loader: { filters, query, page, sort in
-                recorder.append(filters: filters, query: query, page: page, sort: sort)
+            loader: { filters, query, page, _ in
+                recorder.append(filters: filters, query: query)
                 return Self.page([Self.row("LED-recent", date: nil)], page: page, total: 1)
             })
 
@@ -478,7 +469,8 @@ struct PhotoEntityChooserModelTests {
         model.setSearchQuery("LED-1")
         #expect(model.isSearching == false)
         await model.loadInitial()
-        #expect(recorder.snapshot().contains { $0.query == nil })
+        await Task.yield()
+        #expect(recorder.snapshot().map(\.query) == [nil])
     }
 
     @Test(arguments: ["purchase", "gardenEntry", "meal", "inventory"])
@@ -496,9 +488,8 @@ struct PhotoEntityChooserModelTests {
         let model = PhotoEntityChooserModel(
             descriptor: EntityCatalog[key], client: try makeClient(),
             captureDates: [captureDate],
-            now: Self.day("2026-09-17"),
-            loader: { filters, query, page, sort in
-                recorder.append(filters: filters, query: query, page: page, sort: sort)
+            loader: { filters, query, page, _ in
+                recorder.append(filters: filters, query: query)
                 return Self.page([Self.row("match-\(key.rawValue)", date: nil)], page: page, total: 1)
             })
 
@@ -535,7 +526,6 @@ struct PhotoEntityChooserModelTests {
         let model = PhotoEntityChooserModel(
             descriptor: descriptor, client: try makeClient(),
             captureDates: [Self.day("2026-09-10")],
-            now: Self.day("2026-09-17"),
             loader: { filters, _, page, _ in
                 if filters["from"] != nil { throw LaneFailure.date }
                 return Self.page([Self.row("MEA-recent", date: "2026-09-01")], page: page, total: 1)
@@ -548,20 +538,6 @@ struct PhotoEntityChooserModelTests {
         #expect(model.recentRows.map(\.id) == ["MEA-recent"])
     }
 
-    @Test func currentGregorianDayHonorsInjectedTimezone() async throws {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: -8 * 60 * 60)!
-        let now = Self.day("2026-09-17").addingTimeInterval(6 * 60 * 60)
-        let model = PhotoEntityChooserModel(
-            descriptor: EntityCatalog[.product], client: try makeClient(), captureDates: [nil],
-            calendar: calendar, now: now,
-            loader: { _, _, _, _ in
-                Self.page([Self.row("PRD-recent", date: nil)], page: 1, total: 1)
-            })
-
-        #expect(model.currentGregorianDay == calendar.startOfDay(for: now))
-    }
-
     @Test func semanticDateMatchingUsesThePhotoDevicesLocalDay() async throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: -7 * 60 * 60)!
@@ -569,7 +545,6 @@ struct PhotoEntityChooserModelTests {
         let model = PhotoEntityChooserModel(
             descriptor: EntityCatalog[.meal], client: try makeClient(), captureDates: [captureDate],
             calendar: calendar,
-            now: captureDate,
             loader: { filters, _, _, _ in
                 if filters["from"] != nil {
                     return Self.page([], page: 1, total: 0)
@@ -630,9 +605,8 @@ struct PhotoEntityChooserModelTests {
             client: try makeClient(),
             captureDates: [captureDate],
             calendar: Self.utcCalendar,
-            now: Self.day("2026-09-17"),
-            loader: { filters, query, page, sort in
-                recorder.append(filters: filters, query: query, page: page, sort: sort)
+            loader: { filters, query, page, _ in
+                recorder.append(filters: filters, query: query)
                 if !filters.isEmpty {
                     return Self.page([untouchedActive, editedSameDay], page: page, total: 2)
                 }
@@ -644,8 +618,10 @@ struct PhotoEntityChooserModelTests {
         #expect(model.hasDateMatches)
         #expect(model.dateMatches.map(\.id) == ["PLT-touched", "PLT-active"])
         #expect(model.recentRows.map(\.id) == ["PLT-older"])
-        let dateCall = recorder.snapshot().first { !$0.filters.isEmpty }
-        #expect(dateCall?.filters.names.isEmpty == false)
+        let dateCall = try #require(recorder.snapshot().first { !$0.filters.isEmpty })
+        #expect(dateCall.filters.names == ["activeFrom", "activeTo"])
+        #expect(dateCall.filters["activeFrom"] == ["2026-09-10"])
+        #expect(dateCall.filters["activeTo"] == ["2026-09-10"])
     }
 
     private nonisolated static func day(_ value: String) -> Date {
@@ -686,16 +662,14 @@ private nonisolated final class FilterRecorder: @unchecked Sendable {
     struct Call: Sendable {
         let filters: EntityFilterState
         let query: String?
-        let page: Int
-        let sort: String?
     }
 
     private let lock = NSLock()
     private var calls: [Call] = []
 
-    nonisolated func append(filters: EntityFilterState, query: String?, page: Int, sort: String?) {
+    nonisolated func append(filters: EntityFilterState, query: String?) {
         lock.lock()
-        calls.append(Call(filters: filters, query: query, page: page, sort: sort))
+        calls.append(Call(filters: filters, query: query))
         lock.unlock()
     }
 

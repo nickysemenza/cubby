@@ -24,7 +24,7 @@ import { run, vendor, vendorAccount } from "~/server/db/schema";
 import type { CaptureMember } from "./grants";
 
 /** The store that `alias` represents covers this host. */
-const atStore = (host: SQL, alias = "store") => {
+const atStore = (host: SQL, alias: string) => {
   const storeRef = sql.identifier(alias);
   return sql`EXISTS (
   SELECT 1 FROM unnest(${storeRef}."browserDomains" ||
@@ -92,6 +92,11 @@ export const stoppedAccounts = (
   const scopePartyAsked = scope?.ledgerPartyId
     ? sql` AND asked."ledgerPartyId" = ${scope.ledgerPartyId}`
     : sql``;
+  const fallbackStopAt = sql`greatest((asked.input->>'challengedAt')::timestamptz,
+    (asked.input->>'otherLoginAt')::timestamptz) AT TIME ZONE 'UTC',
+    asked."endedAt", asked."updatedAt"`;
+  const stopOtherLogin = sql`asked.input->>'otherLoginAt' IS NOT NULL
+    OR coalesce(asked.input->'result'->>'reason' = ${identity}, false)`;
   return sql`(
   WITH candidate_accounts AS MATERIALIZED (
     SELECT account.id, account.shortcode, account."vendorId", account."ledgerPartyId",
@@ -107,14 +112,10 @@ export const stoppedAccounts = (
     SELECT
       account.id, account.shortcode, account."vendorId", account."ledgerPartyId",
       account."browserDomains", account.website, asked.id AS "runId", false AS product,
-      coalesce(refused."completedAt",
-        greatest((asked.input->>'challengedAt')::timestamptz,
-          (asked.input->>'otherLoginAt')::timestamptz) AT TIME ZONE 'UTC',
-        asked."endedAt", asked."updatedAt") AS at,
+      coalesce(refused."completedAt", ${fallbackStopAt}) AS at,
       coalesce(refused."targetGrantId"::text, asked.input->>'targetGrantId',
         asked.input->>'grantId') AS browser,
-      asked.input->>'otherLoginAt' IS NOT NULL
-        OR coalesce(asked.input->'result'->>'reason' = ${identity}, false) AS other_login
+      ${stopOtherLogin} AS other_login
     FROM candidate_accounts account
     JOIN ${browserAgentCommand} refused
       ON refused."ledgerPartyId" = account."ledgerPartyId"${scopePartyRefused}
@@ -136,13 +137,9 @@ export const stoppedAccounts = (
     SELECT
       account.id, account.shortcode, account."vendorId", account."ledgerPartyId",
       account."browserDomains", account.website, asked.id AS "runId", false AS product,
-      coalesce(
-        greatest((asked.input->>'challengedAt')::timestamptz,
-          (asked.input->>'otherLoginAt')::timestamptz) AT TIME ZONE 'UTC',
-        asked."endedAt", asked."updatedAt") AS at,
+      coalesce(${fallbackStopAt}) AS at,
       coalesce(asked.input->>'targetGrantId', asked.input->>'grantId') AS browser,
-      asked.input->>'otherLoginAt' IS NOT NULL
-        OR coalesce(asked.input->'result'->>'reason' = ${identity}, false) AS other_login
+      ${stopOtherLogin} AS other_login
     FROM candidate_accounts account
     JOIN ${run} asked
       ON asked."ledgerPartyId" = account."ledgerPartyId"${scopePartyAsked}

@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { placeShortcode } from "../identifier-fields.js";
-import { PLACE_KIND_LABELS, placeKindSchema } from "../outing-fields.js";
+import {
+  MAX_PLACE_TREE_DEPTH,
+  PLACE_KIND_LABELS,
+  placeKindSchema,
+} from "../outing-fields.js";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { fkEdge } from "./edges";
 import {
@@ -517,6 +521,21 @@ const { definition, readSchemas } = defineEntityModel({
     dataQuality: {
       listHidden: true,
       displayImage: false,
+      inputs: [
+        {
+          table: "Place",
+          match: { id: "id" },
+          columns: ["parentPlaceId", "city", "region", "country", "deletedAt"],
+          path: [
+            {
+              table: "Place",
+              from: "parentPlaceId",
+              to: "id",
+              recursive: { maxDepth: MAX_PLACE_TREE_DEPTH },
+            },
+          ],
+        },
+      ],
       checks: [
         {
           id: "place_locality",

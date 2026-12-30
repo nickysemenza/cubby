@@ -64,9 +64,9 @@ describe("formatSourceMoney", () => {
   });
 
   it("leads negative amounts with a minus sign", () => {
-    expect(formatSourceMoney(-420, "GBP")).toBe("-£4.20");
-    expect(formatSourceMoney(-1500, "JPY")).toBe("-¥1,500");
-    expect(formatSourceMoney(-1, "KWD")).toBe("-0.001 KWD");
+    expect(formatSourceMoney(-420, "GBP")).toBe("−£4.20");
+    expect(formatSourceMoney(-1500, "JPY")).toBe("−¥1,500");
+    expect(formatSourceMoney(-1, "KWD")).toBe("−0.001 KWD");
   });
 });
 
@@ -94,7 +94,7 @@ describe("formatFxRate", () => {
 describe("allocateProportionalMinor", () => {
   it("pro-rates a EUR order's USD settlement by largest remainder", () => {
     // €436.90 / €26.70 / €99.90 settled as $655.18. Exact shares are
-    // 50797.84 / 3104.40 / 11615.35 cents; the one leftover cent goes to the
+    // 50798.25 / 3104.40 / 11615.35 cents; the one leftover cent goes to the
     // largest remainder (the second line).
     const result = allocateProportionalMinor(65518n, [43690n, 2670n, 9990n]);
     expect(result).toEqual([50798n, 3105n, 11615n]);

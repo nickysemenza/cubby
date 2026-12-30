@@ -1,7 +1,11 @@
 import type { PlotGranularity } from "@cubby/schemas/plot";
 import { useState } from "react";
 
-import { householdDaysAgo, householdLocalDate } from "~/lib/household-date";
+import {
+  householdLocalDate,
+  plainDateDaysBetween,
+  shiftPlainDate,
+} from "~/lib/household-date";
 
 import { ALL_TIME_LOOKBACK_DAYS, ALL_TIME_SEARCH_VALUE } from "./plot-format";
 
@@ -39,11 +43,7 @@ function startOfYear(today: string): string {
 }
 
 function daysBetweenInclusive(from: string, to: string): number {
-  const [fy, fm, fd] = from.split("-").map(Number);
-  const [ty, tm, td] = to.split("-").map(Number);
-  const diff =
-    (Date.UTC(ty!, tm! - 1, td) - Date.UTC(fy!, fm! - 1, fd)) / 86_400_000;
-  return Math.max(1, Math.round(diff) + 1);
+  return Math.max(1, plainDateDaysBetween(from, to) + 1);
 }
 
 /** The stored `from` value a preset writes (`"all"` for All time). */
@@ -54,7 +54,7 @@ function analyticsRangeFrom(
   const preset = ANALYTICS_RANGE_PRESETS.find((r) => r.id === range);
   if (!preset || preset.id === "all") return ALL_TIME_SEARCH_VALUE;
   if (preset.id === "ytd") return startOfYear(today);
-  return householdDaysAgo(preset.days - 1);
+  return shiftPlainDate(today, 1 - preset.days);
 }
 
 /** Which preset (if any) a stored window matches; custom spans return `""`. */
@@ -87,11 +87,11 @@ export function resolveAnalyticsWindow(
     value.from ??
     (typeof fallback === "string"
       ? analyticsRangeFrom(fallback, today)
-      : householdDaysAgo(fallback.days - 1));
+      : shiftPlainDate(today, 1 - fallback.days));
   const isAllTime = storedFrom === ALL_TIME_SEARCH_VALUE;
   const dateTo = value.to ?? today;
   const dateFrom = isAllTime
-    ? householdDaysAgo(ALL_TIME_LOOKBACK_DAYS)
+    ? shiftPlainDate(today, -ALL_TIME_LOOKBACK_DAYS)
     : storedFrom;
   return {
     today,
@@ -156,8 +156,7 @@ export function useAnalyticsWindow({
     : resolved.dateFrom;
 
   const commit = (next: AnalyticsWindowValue) => {
-    const range = matchAnalyticsRange(next, today);
-    if (onChange) onChange(next, range);
+    if (onChange) onChange(next, matchAnalyticsRange(next, today));
     else setLocalValue(next);
   };
 

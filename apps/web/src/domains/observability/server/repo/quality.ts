@@ -14,6 +14,8 @@ import { z } from "zod";
 
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { requestedRows } from "~/server/db/helpers/requested";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
 import { readCohorts } from "./cohorts";
 import { readIdentity } from "./identity";
@@ -74,10 +76,24 @@ function readProvenance(db: Database) {
   );
 }
 function readLeverage(db: Database) {
+  const specs = requestedRows(
+    [
+      entitySchema.enum.ingredient,
+      entitySchema.enum.product,
+      entitySchema.enum.vendor,
+      entitySchema.enum.productCategory,
+    ].map((kind) => ({
+      kind,
+      version: storedEntryFor(kind).rulesVersion,
+    })),
+    { kind: "text", version: "int" },
+    "specs",
+  );
   return reportRows(
     db,
     shape.leverageRanking.element,
-    sql`WITH ingredient_recipes AS MATERIALIZED (
+    sql`WITH specs AS (SELECT ${specs.col("kind")} AS kind, ${specs.col("version")} AS version FROM ${specs.from}),
+ ingredient_recipes AS MATERIALIZED (
  SELECT l."ingredientId" AS id,count(DISTINCT s."recipeId")::int AS cnt
  FROM "RecipeSectionIngredient" l
  JOIN "RecipeSection" s ON s.id=l."recipeSectionId" AND ${notDeleted("s")}
@@ -86,7 +102,6 @@ function readLeverage(db: Database) {
  GROUP BY l."ingredientId"
  ),
  owner_counts AS MATERIALIZED (
- SELECT kind,owner,cnt FROM (
  SELECT ${entitySchema.enum.ingredient}::text AS kind,ir.id AS owner,ir.cnt FROM ingredient_recipes ir
  UNION ALL
  SELECT ${entitySchema.enum.product}::text,p.id,ir.cnt FROM "Product" p JOIN ingredient_recipes ir ON ir.id=p."ingredientId" WHERE ${notDeleted("p")}
@@ -94,17 +109,12 @@ function readLeverage(db: Database) {
  SELECT ${entitySchema.enum.vendor}::text,p."vendorId",count(*)::int FROM "Purchase" p WHERE ${notDeleted("p")} AND p."vendorId" IS NOT NULL GROUP BY p."vendorId"
  UNION ALL
  SELECT ${entitySchema.enum.productCategory}::text,p."categoryId",count(*)::int FROM "Product" p WHERE ${notDeleted("p")} AND p."categoryId" IS NOT NULL GROUP BY p."categoryId"
- ) all_owners
- ORDER BY cnt DESC
  ),
  top_gaps AS (
  SELECT q."entityId",e.shortcode,e.kind,c.key,oc.cnt
  FROM owner_counts oc
- JOIN LATERAL (
- SELECT q."entityId",q.kind,q.checks
- FROM "QualitySnapshot" q
- WHERE q."entityId"=oc.owner AND q.kind=oc.kind
- ) q ON true
+ JOIN specs s ON s.kind=oc.kind
+ JOIN "QualitySnapshot" q ON q."entityId"=oc.owner AND q.kind=oc.kind AND q."rulesVersion"=s.version
  JOIN "Entity" e ON e.id=q."entityId" AND ${notDeleted("e")}
  CROSS JOIN LATERAL jsonb_each_text(q.checks) c
  WHERE c.value=${entityQualityCheckState.enum.gap}

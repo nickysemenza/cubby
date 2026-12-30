@@ -37,25 +37,12 @@ import { syntheticMailImportRun } from "../service/gmail/execution.fixtures";
 import { readEmailMailKeys } from "./mail-rule-evidence";
 import { countProofRetryEligible } from "./mail-tracking-recovery";
 
-const MONTHS = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December",
-];
+const longDate = new Intl.DateTimeFormat("en-US", {
+  dateStyle: "long",
+  timeZone: "UTC",
+});
 
-const printed = (day: string) => {
-  const [year, month, date] = day.split("-").map(Number);
-  return `${MONTHS[month! - 1]} ${date}, ${year}`;
-};
+const printed = (day: string) => longDate.format(new Date(`${day}T00:00:00Z`));
 
 describe("carrier-feed recovery", () => {
   const ctx = withTestDb();
@@ -214,7 +201,6 @@ describe("proof-retry eligibility count", () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const mailboxId = "synthetic-mailbox";
     const activeRunId = await syntheticMailImportRun(ctx.db, ctx.actor, {
-      ledgerPartyId: party.id,
       mailboxId,
     });
     const original = (messageId: string) =>

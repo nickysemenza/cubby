@@ -88,11 +88,6 @@ const operationsFor = (out: EntityTimelineOut) => ({
   timeline: entityTimeline.timeline.withTransport(async () => out),
 });
 
-/**
- * The renderer's branches are data-driven: the mode switch exists only when
- * the capability supplies rows, amounts keep the ledger sign, and an
- * unconfident interval is drawn differently from a proven one.
- */
 describe("EntityTimeline", () => {
   it("keeps unknown-date events after dated history in both views", async () => {
     const out: EntityTimelineOut = {
@@ -123,6 +118,7 @@ describe("EntityTimeline", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Lifecycles" }));
+    expect(await screen.findByText("Record")).toBeInTheDocument();
     expect(
       within(screen.getByRole("region", { name: "Date unknown" })).getByText(
         "Discarded free tool",
@@ -162,9 +158,7 @@ describe("EntityTimeline", () => {
     expect(await screen.findByText("Toolco · Order 42")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Lifecycles" }));
     expect(await screen.findByText("Record")).toBeInTheDocument();
-    expect(
-      screen.getAllByTitle("Uncertain after Feb 1, 2026").length,
-    ).toBeGreaterThan(0);
+    expect(screen.getByTitle("Uncertain after Feb 1, 2026")).toBeVisible();
     expect(screen.getByTitle(/^Jan 10 – Feb 1, 2026 · /)).toBeInTheDocument();
     expect(screen.getByText("Inferred")).toBeVisible();
     expect(

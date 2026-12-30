@@ -13,7 +13,6 @@ export type CaptureDecisionInput = {
   subject: string;
   field: string;
   value: typeof decision.$inferInsert.value;
-  scopes: Array<{ kind: string; key: string }>;
 };
 
 /**
@@ -65,7 +64,6 @@ export async function releaseHeldCaptureDecisions(
                 field === "purchaseId" ? event : `purchaseEvent:${event}`,
               field,
               value: row.value,
-              scopes: [],
             },
           ]
         : [],

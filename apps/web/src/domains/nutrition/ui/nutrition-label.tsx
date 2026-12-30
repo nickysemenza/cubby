@@ -47,13 +47,6 @@ const SUB_NUTRIENTS: ReadonlySet<NutrientKey> = new Set([
   "fiber",
 ]);
 
-// Trim trailing-zero decimals: 18.0 -> "18", 1.7 -> "1.7" — matches
-// NutrientsSummary's amount formatting so figures read consistently app-wide.
-const formatAmount = (
-  estimate: NutritionEstimate[NutrientKey],
-  unit: string,
-): string => formatEstimate(estimate, "macro", unit);
-
 const formatDailyValue = (
   nutrientKey: NutrientKey,
   estimate: NutritionEstimate[NutrientKey],
@@ -119,8 +112,9 @@ function NutrientRow({
 }) {
   const info = TIER1_NUTRIENTS[nutrientKey];
   const indented = SUB_NUTRIENTS.has(nutrientKey);
-  const amount = formatAmount(
+  const amount = formatEstimate(
     estimate,
+    "macro",
     info.unit === "UG" ? "µg" : info.unit.toLowerCase(),
   );
   const status = estimateStatusText(estimate);

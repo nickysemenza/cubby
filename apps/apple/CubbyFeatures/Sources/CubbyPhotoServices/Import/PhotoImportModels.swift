@@ -90,17 +90,6 @@ package struct PhotoDestinationOption: Identifiable, Sendable {
             "New \(descriptor.singular)"
         }
     }
-
-    package func menuTitle(for source: EntityRow) -> String {
-        switch route.kind {
-        case .createRelated:
-            "Create \(descriptor.singular) for \(source.id)"
-        case .existingRelated:
-            "Choose existing \(descriptor.singular) for \(source.id)"
-        case .`self`, .createSelf:
-            menuTitle
-        }
-    }
 }
 
 package struct PhotoSourceTypeOption: Identifiable, Sendable {
@@ -108,6 +97,23 @@ package struct PhotoSourceTypeOption: Identifiable, Sendable {
     package let options: [PhotoDestinationOption]
     package var id: String { source.rawValue }
     package var title: String { EntityCatalog[source].plural }
+    package var defaultOption: PhotoDestinationOption? {
+        options.first(where: { $0.route.choice == .primary })
+            ?? options.sorted(by: { $0.id < $1.id }).first
+    }
+
+    package func primaryOption(for row: EntityRow, fallbackToFirst: Bool) -> PhotoDestinationOption? {
+        if let conditional = options.first(where: { option in
+            guard let predicate = option.route.primaryWhen,
+                let value = row.raw.recordValue(predicate.field)?.stringValue
+            else { return false }
+            return predicate.values.contains(value)
+        }) {
+            return conditional
+        }
+        return fallbackToFirst ? defaultOption : options.first(where: { $0.route.choice == .primary })
+    }
+
     package var outcomeDescription: String {
         let hasRelatedChoices =
             options.contains { $0.route.kind == .existingRelated }
@@ -115,10 +121,7 @@ package struct PhotoSourceTypeOption: Identifiable, Sendable {
         if hasRelatedChoices, let related = options.first(where: { $0.route.kind == .createRelated }) {
             return "Choose an existing or new \(related.descriptor.singular)"
         }
-        guard
-            let primary = options.first(where: { $0.route.choice == .primary })
-                ?? options.sorted(by: { $0.id < $1.id }).first
-        else { return "Choose an existing record" }
+        guard let primary = defaultOption else { return "Choose an existing record" }
         switch primary.route.kind {
         case .createRelated:
             return "Creates a new \(primary.descriptor.singular)"
@@ -184,7 +187,6 @@ package struct PhotoDestinationAssignment: Identifiable {
     package let sourceRow: EntityRow?
     package let recordID: String?
     package let title: String
-    package let shortcode: String
     package let replaceConfirmed: Bool
     package let evidence: String
     package let createDraft: PhotoCreateDraft?
@@ -203,7 +205,6 @@ package struct PhotoDestinationAssignment: Identifiable {
         sourceRow: EntityRow?,
         recordID: String?,
         title: String,
-        shortcode: String,
         replaceConfirmed: Bool,
         evidence: String,
         createDraft: PhotoCreateDraft? = nil,
@@ -215,7 +216,6 @@ package struct PhotoDestinationAssignment: Identifiable {
         self.sourceRow = sourceRow
         self.recordID = recordID
         self.title = title
-        self.shortcode = shortcode
         self.replaceConfirmed = replaceConfirmed
         self.evidence = evidence
         self.createDraft = createDraft

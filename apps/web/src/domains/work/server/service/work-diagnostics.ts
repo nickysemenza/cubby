@@ -2,8 +2,10 @@ import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/prob
 import { PROBLEM_DECISION, type ProblemKey } from "@cubby/schemas/problems";
 import { problemDetectors } from "@cubby/schemas/problems-raw-read";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import type { ParsedShortcode } from "@cubby/schemas/values/shortcode";
-import type { IncompleteWorkDiagnosticSource } from "@cubby/schemas/work-diagnostic-facts";
+import type {
+  IncompleteWorkDiagnosticSource,
+  WorkDiagnosticFacts,
+} from "@cubby/schemas/work-diagnostic-facts";
 import { decisionExecutor } from "@cubby/schemas/work-queue";
 
 import {
@@ -26,12 +28,15 @@ const privateDiagnosticKeys = new Set([
   "conflictingOrderLineDecisions",
 ]);
 
+type PrivateReference =
+  WorkDiagnosticFacts["privateEntries"][string][number]["refs"][number];
+
 const privateProblemEntry = (
   key: ProblemKey,
   item: unknown,
 ): {
   reason: string;
-  refs: ParsedShortcode[];
+  refs: PrivateReference[];
   fingerprintPayload: string;
 } => {
   switch (key) {
@@ -57,10 +62,7 @@ const privateProblemEntry = (
     case "invalidFinancialJson": {
       const parsed = problemDetectors.invalidFinancialJson.item.parse(item);
       return {
-        refs:
-          parsed.entity === "financialAccount"
-            ? [{ type: parsed.entity, shortcode: parsed.id }]
-            : [{ type: parsed.entity, shortcode: parsed.id }],
+        refs: [{ type: parsed.entity, shortcode: parsed.id }],
         fingerprintPayload: JSON.stringify(parsed),
         reason: `${parsed.field}: ${parsed.message}`,
       };
@@ -93,73 +95,36 @@ export const diagnosticWorkSources = () => {
       actions: workProblemActions(definition.key),
       candidates: async (db, scope) => {
         if (scope.record) return null;
-        if (privateDiagnosticKeys.has(definition.key)) {
-          const run = await runBoundedDiagnosticRead(
-            db,
-            LIVE_DIAGNOSTIC_BUDGET_MS,
-            (tx) =>
-              runDiagnostic(
-                tx,
-                definition.source.diagnostic,
-                {},
-                { kind: "sample", limit: Number.POSITIVE_INFINITY },
-              ),
-          );
-          if (run.timedOut || run.value.status.state !== "healthy") {
-            incomplete.set(definition.key, {
-              key: definition.key,
-              state:
-                !run.timedOut && run.value.status.state === "stale"
-                  ? "stale"
-                  : "unavailable",
-              pending: false,
-              error: run.timedOut ? "Diagnostic query timed out" : null,
-              computedAt: null,
-            });
-            return null;
-          }
-          if (run.value.items.length === 0) return null;
-          const entries = await Promise.all(
-            run.value.items.map(async (item) => {
-              const entry = privateProblemEntry(definition.key, item);
-              return {
-                key: `problem:${definition.key}:${await sha256Hex(entry.fingerprintPayload)}`,
-                name: `${definition.title} · ${entry.refs.map((ref) => ref.shortcode).join(", ")}`,
-                reason: entry.reason,
-                refs: entry.refs.map((ref) => {
-                  switch (ref.type) {
-                    case "financialAccount":
-                    case "financialTransaction":
-                    case "expense":
-                    case "purchase":
-                      return ref;
-                    default:
-                      throw new Error(
-                        `Unsupported private diagnostic reference: ${ref.type}`,
-                      );
-                  }
-                }),
-              };
-            }),
-          );
-          return livePrivateDiagnosticCandidates(db, source, entries);
-        }
+        const isPrivate = privateDiagnosticKeys.has(definition.key);
         const run = await runBoundedDiagnosticRead(
           db,
           LIVE_DIAGNOSTIC_BUDGET_MS,
-          (tx) =>
-            runDiagnostic(
-              tx,
-              definition.source.diagnostic,
-              {},
-              { kind: "count" },
-            ),
+          async (tx) =>
+            isPrivate
+              ? {
+                  kind: "sample" as const,
+                  result: await runDiagnostic(
+                    tx,
+                    definition.source.diagnostic,
+                    {},
+                    { kind: "sample", limit: Number.POSITIVE_INFINITY },
+                  ),
+                }
+              : {
+                  kind: "count" as const,
+                  result: await runDiagnostic(
+                    tx,
+                    definition.source.diagnostic,
+                    {},
+                    { kind: "count" },
+                  ),
+                },
         );
-        if (run.timedOut || run.value.status.state !== "healthy") {
+        if (run.timedOut || run.value.result.status.state !== "healthy") {
           incomplete.set(definition.key, {
             key: definition.key,
             state:
-              !run.timedOut && run.value.status.state === "stale"
+              !run.timedOut && run.value.result.status.state === "stale"
                 ? "stale"
                 : "unavailable",
             pending: false,
@@ -168,11 +133,26 @@ export const diagnosticWorkSources = () => {
           });
           return null;
         }
-        if (run.value.count === 0) return null;
+        if (run.value.kind === "sample") {
+          if (run.value.result.items.length === 0) return null;
+          const entries = await Promise.all(
+            run.value.result.items.map(async (item) => {
+              const entry = privateProblemEntry(definition.key, item);
+              return {
+                key: `problem:${definition.key}:${await sha256Hex(entry.fingerprintPayload)}`,
+                name: `${definition.title} · ${entry.refs.map((ref) => ref.shortcode).join(", ")}`,
+                reason: entry.reason,
+                refs: entry.refs,
+              };
+            }),
+          );
+          return livePrivateDiagnosticCandidates(db, source, entries);
+        }
+        if (run.value.result.count === 0) return null;
         return diagnosticWorkCandidates(db, source, {
           key: `problem:${definition.key}`,
           name: definition.title,
-          reason: `${run.value.count} work items. ${definition.description}`,
+          reason: `${run.value.result.count} work items. ${definition.description}`,
         });
       },
     };

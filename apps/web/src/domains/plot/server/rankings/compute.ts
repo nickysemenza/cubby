@@ -20,6 +20,7 @@ import type {
 } from "@cubby/schemas/plot";
 import type { RecipeYield } from "@cubby/schemas/recipe-shared";
 
+import { classifyForgottenFavorite } from "~/domains/plot/forgotten-favorites-model";
 import {
   fitBradleyTerry,
   outcomesFromComparisons,
@@ -48,7 +49,7 @@ import {
   roundStars,
   starsFromTheta,
 } from "~/domains/ranking/lib/scale";
-import { householdLocalDate } from "~/lib/household-date";
+import { householdLocalDate, plainDateDaysBetween } from "~/lib/household-date";
 
 /** Plots draw shows and recipes, never Products. */
 export type PlotRankingTarget = RankingTarget<"outing" | "recipe">;
@@ -63,14 +64,6 @@ const MAX_MATRIX_ITEMS = 12;
 
 const RETROSPECTIVE_HISTORY_DISCLOSURE =
   "Retrospective replay: each session refits Bradley-Terry strengths using only active, non-skip comparisons recorded up to that session's close and targets eligible by that date. It reconstructs what the model would have shown then, not a stored historical snapshot.";
-
-function calendarDaysBetween(from: string, to: string): number {
-  const [fy, fm, fd] = from.split("-").map(Number);
-  const [ty, tm, td] = to.split("-").map(Number);
-  return Math.round(
-    (Date.UTC(ty!, tm! - 1, td) - Date.UTC(fy!, fm! - 1, fd)) / 86_400_000,
-  );
-}
 
 function round3(value: number): number {
   return Math.round(value * 1000) / 1000;
@@ -189,24 +182,19 @@ function buildSessionReplays(params: {
     endMs: session[session.length - 1]!.timestamp,
   }));
 
-  const sessionSkipCounts = Array.from({ length: rawSessions.length }, () => 0);
-  const sessionVoidCounts = Array.from({ length: rawSessions.length }, () => 0);
-  for (const row of skipRows) {
-    const idx = findSessionIndexForInstant(
-      row.createdAt.getTime(),
-      sessionRanges,
-    );
-    if (idx !== null)
-      sessionSkipCounts[idx] = (sessionSkipCounts[idx] ?? 0) + 1;
-  }
-  for (const row of voidRows) {
-    const idx = findSessionIndexForInstant(
-      row.createdAt.getTime(),
-      sessionRanges,
-    );
-    if (idx !== null)
-      sessionVoidCounts[idx] = (sessionVoidCounts[idx] ?? 0) + 1;
-  }
+  const countBySession = (rows: readonly StoredComparison[]): number[] => {
+    const counts = Array.from({ length: rawSessions.length }, () => 0);
+    for (const row of rows) {
+      const idx = findSessionIndexForInstant(
+        row.createdAt.getTime(),
+        sessionRanges,
+      );
+      if (idx !== null) counts[idx] = (counts[idx] ?? 0) + 1;
+    }
+    return counts;
+  };
+  const sessionSkipCounts = countBySession(skipRows);
+  const sessionVoidCounts = countBySession(voidRows);
 
   const sessions: PlotRankingSession[] = [];
   const sessionFits: SessionFitSnapshot[] = [];
@@ -303,7 +291,7 @@ function buildSessionReplays(params: {
       rechecks,
       cumulativeComparisons: cumulativeJudged.length,
       eligiblePoolSize,
-      poolDelta: i === 0 ? eligiblePoolSize : eligiblePoolSize - prevPoolSize,
+      poolDelta: eligiblePoolSize - prevPoolSize,
       newlyEnteredIds,
     });
 
@@ -537,11 +525,10 @@ export function buildRankingEvolution(input: BuildRankingEvolutionInput): {
   } else if (sessionFits.length >= 2) {
     baselineIdx = sessionFits.length - 2;
     endIdx = sessionFits.length - 1;
-    moverBasis = "latest_session";
   }
 
   const movers: PlotRankingMover[] = [];
-  if (baselineIdx !== null && endIdx !== null && baselineIdx !== endIdx) {
+  if (baselineIdx !== null && endIdx !== null) {
     const before = sessionFits[baselineIdx]!;
     const after = sessionFits[endIdx]!;
     for (const target of orderedRanked) {
@@ -921,7 +908,7 @@ export function buildFoodFavorites(
 
     const daysSinceLastEaten =
       lastEatenDate !== null
-        ? Math.max(0, calendarDaysBetween(lastEatenDate, clock.today))
+        ? Math.max(0, plainDateDaysBetween(lastEatenDate, clock.today))
         : null;
 
     const { costPerServingCents, costStatus, servings } =
@@ -976,47 +963,45 @@ export function buildForgottenFavorites(
     minComparisons?: number;
   },
 ): PlotForgottenFavorites {
-  const minComparisons = criteria.minComparisons ?? 1;
-  const topPool = foodItems.filter((item) => item.rank <= criteria.maxRank);
+  const thresholds = {
+    ...criteria,
+    minComparisons: criteria.minComparisons ?? 1,
+  };
+  const counts = {
+    forgotten: 0,
+    recent: 0,
+    never_tried: 0,
+    unknown_history: 0,
+  };
 
-  let matchingCount = 0;
-  let recentlyEatenCount = 0;
-  let neverTriedCount = 0;
-  let unknownHistoryCount = 0;
-
-  const candidates: PlotForgottenFavoriteCandidate[] = topPool.map((item) => {
-    let bucket: PlotForgottenFavoriteCandidate["bucket"];
-    if (item.mealHistoryStatus === "never_tried") {
-      bucket = "never_tried";
-      neverTriedCount++;
-    } else if (item.mealHistoryStatus === "unknown_history") {
-      bucket = "unknown_history";
-      unknownHistoryCount++;
-    } else if (
-      item.daysSinceLastEaten !== null &&
-      item.daysSinceLastEaten >= criteria.minDaysSinceEaten &&
-      item.comparisons >= minComparisons
-    ) {
-      bucket = "forgotten";
-      matchingCount++;
-    } else {
-      bucket = "recent";
-      recentlyEatenCount++;
-    }
-
-    return {
-      rank: item.rank,
-      target: item.target,
-      theta: item.theta,
-      comparisons: item.comparisons,
-      totalMealCount: item.totalMealCount,
-      lastEatenDate: item.lastEatenDate,
-      daysSinceLastEaten: item.daysSinceLastEaten,
-      costPerServingCents: item.costPerServingCents,
-      mealHistoryStatus: item.mealHistoryStatus,
-      bucket,
-    };
-  });
+  const candidates: PlotForgottenFavoriteCandidate[] = foodItems.flatMap(
+    (item) => {
+      const bucket = classifyForgottenFavorite(item, thresholds);
+      // The report's wire buckets cover recipes eligible for the corresponding
+      // readout. Low-evidence overdue recipes remain in foodFavorites.items.
+      if (
+        bucket === "outside_rank_cutoff" ||
+        bucket === "below_min_comparisons"
+      ) {
+        return [];
+      }
+      counts[bucket] += 1;
+      return [
+        {
+          rank: item.rank,
+          target: item.target,
+          theta: item.theta,
+          comparisons: item.comparisons,
+          totalMealCount: item.totalMealCount,
+          lastEatenDate: item.lastEatenDate,
+          daysSinceLastEaten: item.daysSinceLastEaten,
+          costPerServingCents: item.costPerServingCents,
+          mealHistoryStatus: item.mealHistoryStatus,
+          bucket,
+        },
+      ];
+    },
+  );
 
   const bucketOrder: Record<PlotForgottenFavoriteCandidate["bucket"], number> =
     {
@@ -1039,16 +1024,12 @@ export function buildForgottenFavorites(
   });
 
   return {
-    criteria: {
-      maxRank: criteria.maxRank,
-      minDaysSinceEaten: criteria.minDaysSinceEaten,
-      minComparisons,
-    },
+    criteria: thresholds,
     counts: {
-      matchingCount,
-      recentlyEatenCount,
-      neverTriedCount,
-      unknownHistoryCount,
+      matchingCount: counts.forgotten,
+      recentlyEatenCount: counts.recent,
+      neverTriedCount: counts.never_tried,
+      unknownHistoryCount: counts.unknown_history,
     },
     candidates,
   };

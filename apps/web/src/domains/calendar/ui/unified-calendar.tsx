@@ -11,7 +11,6 @@ import {
   type CalendarSourceKind,
 } from "@cubby/schemas/calendar";
 import { CALENDAR_KIND_SPECS } from "@cubby/schemas/calendar-kind-spec";
-import type { EntityRef } from "@cubby/schemas/entity";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { cents, dollars } from "@cubby/schemas/values/money";
 import {
@@ -20,7 +19,6 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { cn } from "cn";
-import { addDays } from "date-fns";
 import type { ComponentProps } from "react";
 import {
   type ReactNode,
@@ -61,10 +59,11 @@ import { useIsMobile } from "~/lib/hooks/use-mobile";
 import {
   HOUSEHOLD_TIMEZONE,
   householdLocalDate,
+  plainDateDaysBetween,
   shiftPlainDate,
 } from "~/lib/household-date";
 import { formatCurrency } from "~/lib/number-format";
-import { formatPlainDate, parsePlainDate } from "~/lib/plain-date";
+import { formatPlainDate } from "~/lib/plain-date";
 import { useHouseholdToday } from "~/lib/use-household-today";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
@@ -100,11 +99,7 @@ import {
   type CalendarDayRange,
   CalendarDayInteractionProvider,
 } from "./calendar-day-interaction";
-import {
-  type CalendarCreatableKind,
-  CalendarDayPeekBody,
-  LateOverflowNotice,
-} from "./calendar-day-panel";
+import { CalendarDayPeekBody, LateOverflowNotice } from "./calendar-day-panel";
 import {
   calendarEventClass,
   calendarEventLabel,
@@ -133,11 +128,11 @@ import {
 import { CalendarItemPresentation } from "./calendar-item-row";
 import {
   calendarItemCreateRequest,
-  calendarItemPresentation,
+  calendarItemEventStyle,
+  type CalendarCreatableKind,
 } from "./calendar-kind-registry";
 import {
   CalendarLongPeriod,
-  type CalendarLongPeriodKind,
   CalendarLongPeriodPlaceholder,
   CalendarShadeControl,
 } from "./calendar-long-period";
@@ -149,9 +144,14 @@ import {
   resolveCalendarPeriod,
   shiftCalendarPeriod,
   type CalendarViewPeriod,
+  type CalendarLongPeriodKind,
   scheduleMonths,
 } from "./calendar-period";
-import { CalendarRangeBar, calendarRangeDays } from "./calendar-range-bar";
+import {
+  CalendarRangeBar,
+  calendarDaysBetween,
+  calendarRangeDays,
+} from "./calendar-range-bar";
 import {
   calendarRead,
   calendarReadKey,
@@ -272,10 +272,7 @@ interface UnifiedCalendarProps {
   googleOptions?: Omit<CalendarGoogleOptions, "timed" | "eventsVisible">;
   onPeriodChange: (period: CalendarViewPeriod) => void;
   onDateChange: (date?: string) => void;
-  /**
-   * Period and anchor in one step, for a host whose two changes would race
-   * (two navigations). Absent, the two callbacks above run in turn.
-   */
+  /** Navigate atomically when opening a long-period range as weeks. */
   onPeriodDateChange?: (period: CalendarViewPeriod, date: string) => void;
   /** The ⋯ menu's surface-specific actions for the period being shown. */
   menuItems?: (range: {
@@ -356,7 +353,7 @@ const toEvent = (
   const { color, priority, dashed } =
     item.kind === "event"
       ? { color: eventColor(item), priority: 0, dashed: false }
-      : calendarItemPresentation(item, today).event;
+      : calendarItemEventStyle(item, today);
   const key = calendarItemKey(item);
   const onRolledDay = rolled.keys.has(key);
   return {
@@ -365,6 +362,7 @@ const toEvent = (
     className: dashed && spansDays(item) ? DASHED_BAR : undefined,
     id: key,
     title: item.kind === "event" ? calendarEventTitle(item) : item.title,
+    label: item.kind === "event" ? calendarEventLabel(item) : undefined,
     start: householdCalendarDate(onRolledDay ? rolled.date : item.startDate),
     end: householdCalendarDate(
       onRolledDay ? shiftPlainDate(rolled.date, 1) : item.endDateExclusive,
@@ -395,7 +393,7 @@ const spansDays = (item: { startDate: string; endDateExclusive: string }) =>
   item.endDateExclusive !== shiftPlainDate(item.startDate, 1);
 
 const lastDayOf = (item: { endDateExclusive: string }) =>
-  formatPlainDate(addDays(parsePlainDate(item.endDateExclusive), -1));
+  shiftPlainDate(item.endDateExclusive, -1);
 
 /** Where a bar's record ends, said at the end of a row it runs past. */
 function barEndHint(datum: CalendarGridDatum) {
@@ -502,17 +500,8 @@ function calendarSurface(
   isMobile: boolean,
 ): CalendarSurface {
   if (period === "schedule") return { kind: "schedule" };
-  if (period === "quarter" || period === "half-year" || period === "year")
-    return { kind: "long", period };
+  if (isLongCalendarPeriod(period)) return { kind: "long", period };
   return isMobile ? { kind: "agenda", period } : { kind: "grid", period };
-}
-
-/** Every plain date from `start` up to (not including) `endExclusive`. */
-function daysBetween(start: string, endExclusive: string): string[] {
-  const days: string[] = [];
-  for (let day = start; day < endExclusive; day = shiftPlainDate(day, 1))
-    days.push(day);
-  return days;
 }
 
 /**
@@ -533,7 +522,7 @@ function periodKindCounts(
   const counts: CalendarKindCounts = Object.fromEntries(
     shownKinds.map((kind) => [kind, 0]),
   );
-  for (const day of daysBetween(
+  for (const day of calendarDaysBetween(
     activePeriod.startDate,
     activePeriod.endDateExclusive,
   )) {
@@ -691,18 +680,12 @@ export function UnifiedCalendar({
 
   // Every surface with days opens them in the inspector; Schedule has none.
   const daysInPanel = surface.kind !== "schedule";
-  const [ownShade, setOwnShade] = useState<CalendarShade>("events");
-  const shade = onShadeChange ? (hostShade ?? "events") : ownShade;
-  const changeShade = onShadeChange ?? setOwnShade;
+  const shade = hostShade ?? "events";
   /** The range's own weeks, with its card left open over them. */
   const showRangeAsWeeks = (range: CalendarDayRange) => {
     const length = calendarRangeDays(range).length;
     const weeks = length <= 7 ? "week" : length <= 14 ? "fortnight" : "4-weeks";
-    if (onPeriodDateChange) onPeriodDateChange(weeks, range.start);
-    else {
-      onPeriodChange(weeks);
-      onDateChange(range.start);
-    }
+    onPeriodDateChange?.(weeks, range.start);
   };
   // Keep selection in the URL while hidden, without reading the detail it names.
   const inspectorRoot: CalendarInspectorRoot | null =
@@ -760,7 +743,7 @@ export function UnifiedCalendar({
         onInspect={inspectInPanel}
         onClose={closeInspector}
         onShowAsWeeks={
-          surface.kind === "long"
+          surface.kind === "long" && onPeriodDateChange
             ? () => showRangeAsWeeks(inspectorRoot.range)
             : undefined
         }
@@ -811,7 +794,6 @@ export function UnifiedCalendar({
         <CalendarToolbar
           period={period}
           anchor={anchor}
-          anchorDate={anchorDate}
           activePeriod={activePeriod}
           zoom={zoom}
           today={today}
@@ -822,7 +804,7 @@ export function UnifiedCalendar({
           isMobile={isMobile}
           surface={surface}
           shade={shade}
-          changeShade={changeShade}
+          changeShade={onShadeChange}
           yearLayout={yearLayout}
           filters={filters}
           lockedKinds={lockedKinds}
@@ -1018,7 +1000,6 @@ function useCalendarSummary(
 function CalendarToolbar({
   period,
   anchor,
-  anchorDate,
   activePeriod,
   zoom,
   today,
@@ -1054,7 +1035,6 @@ function CalendarToolbar({
 > & {
   period: CalendarViewPeriod;
   anchor: Date;
-  anchorDate: string;
   activePeriod: ActivePeriod;
   zoom: ScheduleControls["zoom"];
   today: string;
@@ -1065,7 +1045,7 @@ function CalendarToolbar({
   isMobile: boolean;
   surface: CalendarSurface;
   shade: CalendarShade;
-  changeShade: (value: CalendarShade) => void;
+  changeShade?: (value: CalendarShade) => void;
   yearLayout: CalendarYearLayout;
 }) {
   const queryClient = useQueryClient();
@@ -1075,9 +1055,7 @@ function CalendarToolbar({
     activePeriod.end,
   );
   const shiftedDate = (direction: -1 | 1) =>
-    formatPlainDate(
-      shiftCalendarPeriod(parsePlainDate(anchorDate), period, direction, zoom),
-    );
+    formatPlainDate(shiftCalendarPeriod(anchor, period, direction, zoom));
   const shiftAnchor = (direction: -1 | 1) =>
     onDateChange(shiftedDate(direction));
   const warm = (direction: -1 | 1) => {
@@ -1215,7 +1193,12 @@ function CalendarToolbar({
                   }}
                 />
               )}
-              <CalendarShadeControl shade={shade} onShadeChange={changeShade} />
+              {changeShade && (
+                <CalendarShadeControl
+                  shade={shade}
+                  onShadeChange={changeShade}
+                />
+              )}
             </div>
           )}
         </Row>
@@ -1332,13 +1315,12 @@ function PeriodTotals({
   days,
   activePeriod,
 }: {
-  days?: Record<
+  days: Record<
     string,
     Pick<CalendarDaySummary, "actualSpend" | "plannedSpend">
   >;
   activePeriod: ActivePeriod;
 }) {
-  if (!days) return null;
   const spend = periodSpendOf(activePeriod, days);
   if (!spend.actual && !spend.planned) return null;
   return (
@@ -1391,9 +1373,7 @@ function CalendarScheduleRead({
         data={data}
         window={{
           startDate: input.startDate,
-          endDate: formatPlainDate(
-            addDays(parsePlainDate(input.endDateExclusive), -1),
-          ),
+          endDate: lastDayOf(input),
         }}
       />
     </>
@@ -1440,6 +1420,16 @@ type RangeProps = {
   /** The kind an empty agenda's "Add something" creates. */
   defaultCreate: CalendarCreatableKind;
 };
+function useCalendarRollForward(rollForward: CalendarRangeOut["rollForward"]) {
+  return useMemo(
+    () => ({
+      date: rollForward?.date ?? "",
+      keys: rollForward ? new Set(rollForward.itemIds) : NO_KEYS,
+    }),
+    [rollForward],
+  );
+}
+
 function OverviewRead({
   input,
   period,
@@ -1460,13 +1450,7 @@ function OverviewRead({
     calendar.overview.queryOptions(input),
   );
   const { items, days: summaries, plantingSeasons, rollForward } = data;
-  const rolled = useMemo(
-    () => ({
-      date: rollForward?.date ?? "",
-      keys: rollForward ? new Set(rollForward.itemIds) : NO_KEYS,
-    }),
-    [rollForward],
-  );
+  const rolled = useCalendarRollForward(rollForward);
   return (
     <>
       <CalendarStatus refreshing={isFetching} />
@@ -1543,55 +1527,36 @@ function DetailedRead({
 
   const { days: summaries, rollForward, plantingSeasons } = data;
   const items = data.items;
-  const entityItems = useMemo(
-    () => items.filter(isEntityCalendarItem),
-    [items],
-  );
-  const imageRefs = useMemo<EntityRef[]>(
-    () => [
-      ...entityItems.map((item) => ({
-        entityKind: item.kind,
-        entityId: item.id,
-      })),
-      ...items.flatMap((item) =>
-        item.kind === "shipment" && item.carrierId
-          ? [{ entityKind: "vendor" as const, entityId: item.carrierId }]
-          : [],
+  const { imageRefs, seededImages } = useMemo(() => {
+    const entityPairs = items
+      .filter(isEntityCalendarItem)
+      .map(
+        (item) =>
+          [
+            { entityKind: item.kind, entityId: item.id },
+            fieldValueOf(item.source.fields.displayImages)?.[0] ?? null,
+          ] as const,
+      );
+    const carrierPairs = items.flatMap((item) =>
+      item.kind === "shipment" && item.carrierId
+        ? [
+            [
+              { entityKind: "vendor" as const, entityId: item.carrierId },
+              item.carrierImage,
+            ] as const,
+          ]
+        : [],
+    );
+    const pairs = [...entityPairs, ...carrierPairs];
+    return {
+      imageRefs: pairs.map(([ref]) => ref),
+      seededImages: Object.fromEntries(
+        pairs.map(([ref, image]) => [entityDisplayImageKey(ref), image]),
       ),
-    ],
-    [items, entityItems],
-  );
-  const seededImages = useMemo(
-    () =>
-      Object.fromEntries([
-        ...entityItems.map((item) => [
-          entityDisplayImageKey({ entityKind: item.kind, entityId: item.id }),
-          fieldValueOf(item.source.fields.displayImages)?.[0] ?? null,
-        ]),
-        ...items.flatMap((item) =>
-          item.kind === "shipment" && item.carrierId
-            ? [
-                [
-                  entityDisplayImageKey({
-                    entityKind: "vendor",
-                    entityId: item.carrierId,
-                  }),
-                  item.carrierImage,
-                ] as const,
-              ]
-            : [],
-        ),
-      ]),
-    [items, entityItems],
-  );
+    };
+  }, [items]);
 
-  const rolled = useMemo(
-    () => ({
-      date: rollForward?.date ?? "",
-      keys: rollForward ? new Set(rollForward.itemIds) : NO_KEYS,
-    }),
-    [rollForward],
-  );
+  const rolled = useCalendarRollForward(rollForward);
   const sourceEvents = useMemo(
     () => [
       ...items.map((item) => toEvent(item, today, rolled)),
@@ -1635,10 +1600,10 @@ function DetailedRead({
           }),
         };
       if (item.kind === "task") {
-        const length = daysBetween(
+        const length = plainDateDaysBetween(
           item.startDate,
           item.endDateExclusive,
-        ).length;
+        );
         return {
           label: "Task",
           request: taskCommands.submit({
@@ -1648,7 +1613,7 @@ function DetailedRead({
             data: {
               due: {
                 start,
-                end: spansDays(item) ? shiftPlainDate(start, length - 1) : null,
+                end: length > 1 ? shiftPlainDate(start, length - 1) : null,
               },
             },
           }),
@@ -1775,7 +1740,7 @@ function DetailedRead({
 
   // The grid's days, for keys, peek and range drag.
   const gridDays = useMemo(
-    () => daysBetween(input.startDate, input.endDateExclusive),
+    () => calendarDaysBetween(input.startDate, input.endDateExclusive),
     [input.endDateExclusive, input.startDate],
   );
   const [range, setRange] = useState<CalendarDayRange | null>(null);
@@ -1849,48 +1814,33 @@ function DetailedRead({
           onInspect={onInspect}
           emptyMessage={
             <Description>
-              {input.orders === "mine" ? (
+              {input.orders === "mine"
+                ? `Nothing shown this ${PERIOD_NOUNS[surface.period]} with orders set to Mine. `
+                : `Nothing planned this ${PERIOD_NOUNS[surface.period]}. `}
+              {input.orders === "mine" && onShowAllOrders && (
                 <>
-                  Nothing shown this {PERIOD_NOUNS[surface.period]} with orders
-                  set to Mine.{" "}
-                  {onShowAllOrders ? (
-                    <>
-                      <button
-                        type="button"
-                        className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
-                        onClick={onShowAllOrders}
-                      >
-                        Show everyone’s orders
-                      </button>
-                      {" or "}
-                    </>
-                  ) : null}
                   <button
                     type="button"
                     className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
-                    onClick={() =>
-                      onCreate(calendarItemCreateRequest(defaultCreate))
-                    }
+                    onClick={onShowAllOrders}
                   >
-                    {onShowAllOrders ? "add something" : "Add something"}
+                    Show everyone’s orders
                   </button>
-                  .
-                </>
-              ) : (
-                <>
-                  Nothing planned this {PERIOD_NOUNS[surface.period]}.{" "}
-                  <button
-                    type="button"
-                    className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
-                    onClick={() =>
-                      onCreate(calendarItemCreateRequest(defaultCreate))
-                    }
-                  >
-                    Add something
-                  </button>
-                  .
+                  {" or "}
                 </>
               )}
+              <button
+                type="button"
+                className="inline-flex min-h-11 items-center underline hover:text-primary md:min-h-0"
+                onClick={() =>
+                  onCreate(calendarItemCreateRequest(defaultCreate))
+                }
+              >
+                {input.orders === "mine" && onShowAllOrders
+                  ? "add something"
+                  : "Add something"}
+              </button>
+              .
             </Description>
           }
         />
@@ -1990,7 +1940,10 @@ const periodSpendOf = (
 ) => {
   let actual = 0,
     planned = 0;
-  for (const day of daysBetween(period.startDate, period.endDateExclusive)) {
+  for (const day of calendarDaysBetween(
+    period.startDate,
+    period.endDateExclusive,
+  )) {
     actual += cents(summaries[day]?.actualSpend ?? 0);
     planned += cents(summaries[day]?.plannedSpend ?? 0);
   }

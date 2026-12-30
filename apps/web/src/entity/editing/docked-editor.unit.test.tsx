@@ -44,6 +44,7 @@ const vendorRecord = mock(vendorOut, {
     id: "VEN-4K7M",
     name: "Example supplier",
     notes: "Original note",
+    orderEmailSenders: [],
   },
 });
 
@@ -55,6 +56,7 @@ const expenseRecord = mock(expenseOut, {
     cost: 42.5,
     date: "2026-08-20",
     notes: "Shelf brackets",
+    sourceClaims: [],
   },
 });
 
@@ -141,10 +143,6 @@ function DockedVendorHarness({
   return (
     <DockedEditorHostProvider value={host}>
       <div>
-        <ul aria-label="Record list">
-          <li>Example supplier</li>
-          <li>Second supplier</li>
-        </ul>
         {insideSheetDialog ? (
           <dialog open aria-label="Inspector sheet">
             {panel}
@@ -163,7 +161,7 @@ function DockedVendorHarness({
 }
 
 describe("docked responsive record editor", { timeout: 15_000 }, () => {
-  it("preserves list context without a modal dialog and requires explicit review for multi-field edits", async () => {
+  it("opens without a modal dialog and requires explicit review for multi-field edits", async () => {
     const { mutationPort, transport } = createPort("vendor", {
       id: vendorRecord.id,
       name: vendorRecord.name,
@@ -186,10 +184,7 @@ describe("docked responsive record editor", { timeout: 15_000 }, () => {
     );
     const notes = screen.getByRole("textbox", { name: "Notes" });
 
-    // Docked inside the inspector: no modal dialog covers the list.
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getByRole("list", { name: "Record list" })).toBeVisible();
-    expect(screen.getByText("Second supplier")).toBeVisible();
 
     // Multi-field changes surface explicit review before saving.
     fireEvent.change(name, { target: { value: "Renamed supplier" } });
@@ -411,10 +406,9 @@ describe("docked responsive record editor", { timeout: 15_000 }, () => {
 
   it("offers Cancel while a docked editor baseline is loading or errors", async () => {
     const onOpenChange = vi.fn();
-    const restoreDispatch = overrideOperationDispatch(async (operation) => {
-      if (operation === "entity.detail") {
-        throw new Error("Baseline read failed");
-      }
+    const baseline = Promise.withResolvers<never>();
+    const restoreDispatch = overrideOperationDispatch((operation) => {
+      if (operation === "entity.detail") return baseline.promise;
       throw new Error(`Unexpected operation ${operation}`);
     });
     // Ensure no cached detail baseline exists so EntityEditDialogBaseline fetches.
@@ -440,8 +434,11 @@ describe("docked responsive record editor", { timeout: 15_000 }, () => {
         );
       });
 
-      const cancel = await screen.findByRole("button", { name: "Cancel" });
-      fireEvent.click(cancel);
+      expect(await screen.findByText("Loading current values…")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+      await act(async () => baseline.reject(new Error("Baseline read failed")));
+      expect(await screen.findByText("Baseline read failed")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(onOpenChange).toHaveBeenCalledWith(false);
     } finally {
       restoreDispatch();

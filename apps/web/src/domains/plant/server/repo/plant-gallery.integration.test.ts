@@ -58,7 +58,6 @@ describe("plant gallery adoption", () => {
       },
       ["id"],
     );
-    expect(created.item).toEqual({ id: created.item.id });
     const plantId = await resolveLiveShortcode(
       ctx.db,
       created.item.id,

@@ -39,6 +39,31 @@ function accountAvailable(
   );
 }
 
+async function lockLiveAccounts(
+  tx: ReturnType<typeof getDb>,
+  accountIds: readonly (typeof financialAccount.$inferSelect.id)[],
+) {
+  if (!accountIds.length) return [];
+  return tx
+    .select({ account: financialAccount, party: ledgerParty })
+    .from(financialAccount)
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, financialAccount.ledgerPartyId),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .where(
+      and(
+        inArray(financialAccount.id, [...accountIds]),
+        notDeleted(financialAccount),
+      ),
+    )
+    .orderBy(financialAccount.id)
+    .for("update", { of: financialAccount });
+}
+
 function sameReviewSet(
   existing: readonly { transactionId: FinancialTransactionDollars["id"] }[],
   ids: FinancialTransactionDollars["id"][],
@@ -229,27 +254,10 @@ async function recordMailFinancialReview(
       "MAIL_REQUEST_REFUSED",
       "Every refund reference must name a live posted refund.",
     );
-  const accounts = await tx
-    .select({ account: financialAccount, party: ledgerParty })
-    .from(financialAccount)
-    .innerJoin(
-      ledgerParty,
-      and(
-        eq(ledgerParty.id, financialAccount.ledgerPartyId),
-        notDeleted(ledgerParty),
-      ),
-    )
-    .where(
-      and(
-        inArray(
-          financialAccount.id,
-          selected.map((row) => row.accountId),
-        ),
-        notDeleted(financialAccount),
-      ),
-    )
-    .orderBy(financialAccount.id)
-    .for("update", { of: financialAccount });
+  const accounts = await lockLiveAccounts(
+    tx,
+    selected.map((row) => row.accountId),
+  );
   for (const row of selected) {
     const account = accounts.find(
       (candidate) => candidate.account.id === row.accountId,
@@ -336,9 +344,10 @@ const FINANCIAL_ONLY_MATCHES = {
  * Financial-only Email evidence: the Email documents one existing Financial
  * Transaction (a transfer, incoming payment, reimbursement, card repayment or
  * refund) without a Purchase. It writes provenance only, never spending.
- * A member's review is the authority for their own choice; a Mail import Run
- * reuses only an exact accepted Email/checksum/transaction/account mapping
- * with matching event meaning and money. An unqualified identifier cannot
+ * A member can attest to any supported transaction kind, including card
+ * repayment. A Mail import Run can reuse an accepted transfer, incoming
+ * payment, reimbursement or refund only with an exact Email, checksum,
+ * transaction and account mapping and matching event meaning and money. An unqualified identifier cannot
  * establish a financial provider namespace.
  */
 export async function recordMailFinancialEvidence(
@@ -378,30 +387,12 @@ export async function recordMailFinancialEvidence(
       "MAIL_REQUEST_REFUSED",
       "Financial Email evidence must name a live posted transaction.",
     );
-  const [account] = await tx
-    .select({ account: financialAccount, party: ledgerParty })
-    .from(financialAccount)
-    .innerJoin(
-      ledgerParty,
-      and(
-        eq(ledgerParty.id, financialAccount.ledgerPartyId),
-        notDeleted(ledgerParty),
-      ),
-    )
-    .where(
-      and(
-        eq(financialAccount.id, transaction.accountId),
-        notDeleted(financialAccount),
-      ),
-    )
-    .for("update", { of: financialAccount });
+  const [account] = await lockLiveAccounts(tx, [transaction.accountId]);
   if (!account || !accountAvailable(account.party, actor))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "The transaction's account is not available to this member.",
     );
-  let sourceAccountLabel: string;
-  let reviewReason: string;
   const recorded = emailFinancialAssociationsReadForEmail(
     sql`${input.emailId}::uuid`,
   );
@@ -455,28 +446,25 @@ export async function recordMailFinancialEvidence(
         "MAIL_REQUEST_REFUSED",
         "Cannot verify a cross-provider financial association without current member-accepted Email, checksum, transaction and account evidence.",
       );
-    sourceAccountLabel = accepted.sourceAccountLabel;
-    reviewReason = accepted.reviewReason;
-  } else {
-    if (refund) requireAuthenticatedRefundReviewer(actor);
-    if (!input.review)
-      throw createAppError(
-        "MAIL_REQUEST_REFUSED",
-        "Name the reviewed account and its label as the Email shows it.",
-      );
-    const reviewedAccountId = await resolveOrThrow(
-      db,
-      "financialAccount",
-      input.review.reviewedAccountId,
-    );
-    if (reviewedAccountId !== transaction.accountId)
-      throw createAppError(
-        "MAIL_REQUEST_REFUSED",
-        "The transaction's current account differs from the reviewed account.",
-      );
-    sourceAccountLabel = input.review.sourceAccountLabel;
-    reviewReason = input.reason;
+    return;
   }
+  if (refund) requireAuthenticatedRefundReviewer(actor);
+  if (!input.review)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "Name the reviewed account and its label as the Email shows it.",
+    );
+  const reviewedAccountId = await resolveOrThrow(
+    db,
+    "financialAccount",
+    input.review.reviewedAccountId,
+  );
+  if (reviewedAccountId !== transaction.accountId)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "The transaction's current account differs from the reviewed account.",
+    );
+  const { sourceAccountLabel } = input.review;
   if (!sameReviewSet(reviews, [transaction.id]))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
@@ -500,6 +488,6 @@ export async function recordMailFinancialEvidence(
     transactionId: transaction.id,
     reviewedAccountId: transaction.accountId,
     sourceAccountLabel,
-    reviewReason,
+    reviewReason: input.reason,
   });
 }

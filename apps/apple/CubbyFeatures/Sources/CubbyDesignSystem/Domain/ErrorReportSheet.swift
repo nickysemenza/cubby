@@ -70,11 +70,11 @@ package struct ErrorReportSheet: View {
         if let onDismiss { onDismiss() } else { dismiss() }
     }
 
-    private var symbol: CubbyIcon {
+    private var headerIcon: (symbol: CubbyIcon, tint: Color) {
         switch diagnostic.title {
-        case "Offline": .offline
-        case "Request timed out": .overdue
-        default: diagnostic.httpStatus == 426 ? .update : .error
+        case "Offline": (.offline, CubbyTokens.warning)
+        case "Request timed out": (.overdue, CubbyTokens.warning)
+        default: (diagnostic.httpStatus == 426 ? .update : .error, CubbyTokens.destructive)
         }
     }
 
@@ -83,10 +83,8 @@ package struct ErrorReportSheet: View {
             Label {
                 Text(diagnostic.title).font(.headline)
             } icon: {
-                Image(symbol)
-                    .foregroundStyle(
-                        diagnostic.title == "Offline" || diagnostic.title == "Request timed out"
-                            ? CubbyTokens.warning : CubbyTokens.destructive)
+                let icon = headerIcon
+                Image(icon.symbol).foregroundStyle(icon.tint)
             }
             let pills = [diagnostic.httpStatus.map { "HTTP \($0)" }, diagnostic.code, diagnostic.reason]
                 .compactMap { $0 }

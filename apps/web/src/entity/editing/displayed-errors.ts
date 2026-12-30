@@ -24,7 +24,6 @@ export function useDisplaysFieldError<T extends FieldValues>(
   }, [control, path]);
 }
 
-/** Whether a mounted editor declared that it shows the error at `path`. */
 export function displaysFieldError<T extends FieldValues>(
   control: Control<T>,
   path: string,

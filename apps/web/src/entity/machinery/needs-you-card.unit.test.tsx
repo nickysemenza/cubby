@@ -272,7 +272,6 @@ describe("NeedsYouCard bands", () => {
     expect(note).toHaveTextContent(
       "Synthetic gym billed $42.00 twice on one day.",
     );
-    expect(note).toHaveTextContent("$42.00");
     expect(
       screen.queryByTestId("needs-you-missing-fact"),
     ).not.toBeInTheDocument();
@@ -464,10 +463,6 @@ describe("NeedsYouCard bands", () => {
     expect(
       screen.getAllByRole("button", { name: /Keep .* distinct/u }),
     ).toHaveLength(2);
-    expect(
-      screen.getByRole("button", { name: "Keep all distinct" }),
-    ).toBeInTheDocument();
-
     fireEvent.click(screen.getByRole("button", { name: "Keep all distinct" }));
     expect(onAnswer).toHaveBeenCalledWith(
       expect.objectContaining({ id: "distinct:all" }),

@@ -3,7 +3,7 @@ import { cn } from "cn";
 import { useCallback, useState } from "react";
 import { type FileRejection, useDropzone } from "react-dropzone";
 
-import { roundTo } from "~/lib/round-to";
+import { formatFileSize } from "~/lib/format-file-size";
 import { FileImportIcon } from "~/ui/icons/file-import.gen";
 import { UploadIcon } from "~/ui/icons/upload.gen";
 import { Button } from "~/ui/primitives/button";
@@ -37,12 +37,6 @@ function acceptedTypes(entries: readonly string[]) {
   return types;
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`;
-  if (bytes < 1024 ** 2) return `${roundTo(bytes / 1024, 2)} KB`;
-  return `${roundTo(bytes / 1024 ** 2, 2)} MB`;
-}
-
 function rejectionMessages(
   rejections: FileRejection[],
   options: { maxFiles?: number; maxSize?: number; multiple: boolean },
@@ -58,7 +52,7 @@ function rejectionMessages(
               const limit =
                 options.maxSize === undefined
                   ? "the size limit"
-                  : `the maximum size of ${formatBytes(options.maxSize)}`;
+                  : `the maximum size of ${formatFileSize(options.maxSize)}`;
               return options.multiple
                 ? `Some files exceed ${limit}.`
                 : `File exceeds ${limit}.`;

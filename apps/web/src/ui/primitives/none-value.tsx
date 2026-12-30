@@ -22,18 +22,20 @@ export const NONE_VALUE_TONE = "text-muted-foreground/60";
  */
 export const NoneValue: FC<NoneValueProps> = ({ className, title }) => {
   const cell = useContext(DenseCellContext);
-  if (cell)
-    return (
-      <span
-        data-none-value=""
-        title={title}
-        className={cn(NONE_VALUE_TONE, "select-none", className)}
-      >
+  const dash = formatText(undefined);
+  return (
+    <span
+      data-none-value=""
+      title={title}
+      className={cn(NONE_VALUE_TONE, "select-none", className)}
+    >
+      {cell ? (
+        <>
         <span
           aria-hidden
           className="in-[[data-cell-edit-trigger]:focus]:hidden in-data-cell-edit-trigger:in-[tr:hover]:hidden"
         >
-          {formatText(undefined)}
+          {dash}
         </span>
         <span className="sr-only">Not recorded</span>
         <span
@@ -42,15 +44,10 @@ export const NoneValue: FC<NoneValueProps> = ({ className, title }) => {
         >
           Add…
         </span>
-      </span>
-    );
-  return (
-    <span
-      data-none-value=""
-      title={title}
-      className={cn(NONE_VALUE_TONE, "select-none", className)}
-    >
-      {formatText(undefined)}
+        </>
+      ) : (
+        dash
+      )}
     </span>
   );
 };

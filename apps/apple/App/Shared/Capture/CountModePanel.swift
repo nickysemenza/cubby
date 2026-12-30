@@ -258,7 +258,7 @@ struct ScanChipRow: View {
         HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
             Image(symbol)
                 .font(.subheadline)
-                .foregroundStyle(tint)
+                .foregroundStyle(chipTone.color)
                 .cubbyIconSlot()
                 // Motion is a secondary cue only: the label and chip already spell the outcome out.
                 .symbolEffect(.pulse, isActive: !reduceMotion && isPending)
@@ -325,13 +325,4 @@ struct ScanChipRow: View {
         }
     }
 
-    private var tint: Color {
-        switch chip.status {
-        case .pending: CubbyTokens.graphiteSecondary
-        case .added: CubbyTokens.positive
-        case .confirmed: CubbyTokens.graphiteSecondary
-        case .queued: CubbyTokens.warning
-        case .failed: CubbyTokens.destructive
-        }
-    }
 }

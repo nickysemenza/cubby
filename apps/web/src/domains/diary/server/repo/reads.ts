@@ -19,17 +19,7 @@ import type {
   MealFoodAmount,
   MealIntakeState,
 } from "@cubby/schemas/meal-shared";
-import {
-  and,
-  count,
-  desc,
-  eq,
-  gte,
-  inArray,
-  isNotNull,
-  lte,
-  or,
-} from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, lte, or } from "drizzle-orm";
 
 import { type IntakeClock, resolveMealIntake } from "~/lib/meal-intake";
 import type { ServingObservation } from "~/lib/usual-serving";
@@ -224,11 +214,7 @@ export async function readStockCounts(
           .from(inventoryEntry)
           .innerJoin(
             product,
-            and(
-              eq(inventoryEntry.productId, product.id),
-              notDeleted(product),
-              isNotNull(product.ingredientId),
-            ),
+            and(eq(inventoryEntry.productId, product.id), notDeleted(product)),
           )
           .innerJoin(
             ingredient,

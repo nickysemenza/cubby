@@ -5,7 +5,7 @@ public struct LenientISO8601DateTranscoder: Sendable {
     private let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private let plain = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
 
-    public func encode(_ date: Date) throws -> String {
+    public func encode(_ date: Date) -> String {
         // FormatStyle truncates floating-point fractions, changing some revision timestamps by 1ms.
         Self.formatter.string(from: date)
     }
@@ -45,7 +45,7 @@ extension JSONEncoder {
         let transcoder = LenientISO8601DateTranscoder()
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
-            try container.encode(try transcoder.encode(date))
+            try container.encode(transcoder.encode(date))
         }
         return encoder
     }

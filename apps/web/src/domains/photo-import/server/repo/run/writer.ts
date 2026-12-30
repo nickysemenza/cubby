@@ -54,7 +54,7 @@ import {
 } from "~/domains/product/server/repo/resolve-names";
 import { createProductReceiptActions } from "~/domains/product/server/repo/write/product-writes";
 import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
-import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy";
+import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy-rules";
 import { loadRunScopeByShortcode } from "~/domains/run/server/repo/run-control";
 import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -442,8 +442,6 @@ async function resolveProduct(
       );
       if (input.review.productChanges.brandCreate) {
         const createdBrandSuggestions = await photoProductSuggestions(txDb, {
-          runId: input.runId,
-          groupKey: input.groupKey,
           productId: input.product.existingId,
           review: {
             ...input.review,

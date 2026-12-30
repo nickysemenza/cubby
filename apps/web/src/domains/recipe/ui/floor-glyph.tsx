@@ -28,13 +28,7 @@ export function FloorGlyph({
 }
 
 /** The single legend line under a formula/ingredient table. */
-export function FloorLegend({
-  showPantry = false,
-  showEstimate = true,
-}: {
-  showPantry?: boolean;
-  showEstimate?: boolean;
-}) {
+export function FloorLegend({ showPantry = false }: { showPantry?: boolean }) {
   return (
     <Description
       size="xs"
@@ -46,14 +40,12 @@ export function FloorLegend({
         </span>{" "}
         known subtotal — a contributor is missing, so the figure is a floor
       </span>
-      {showEstimate ? (
-        <span>
-          <span aria-hidden className="font-mono">
-            ~
-          </span>{" "}
-          estimated from a count or usage model
-        </span>
-      ) : null}
+      <span>
+        <span aria-hidden className="font-mono">
+          ~
+        </span>{" "}
+        estimated from a count or usage model
+      </span>
       {showPantry ? (
         <span className="inline-flex items-center gap-1.5">
           <span aria-hidden className="inline-block size-2 bg-positive" /> on

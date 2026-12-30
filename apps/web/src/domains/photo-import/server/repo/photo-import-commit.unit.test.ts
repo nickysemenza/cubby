@@ -74,11 +74,9 @@ describe("photo import staged-key binding", () => {
     const [verified] = await verifyStagedImages(
       database,
       items([row.shortcode]),
-      { reuseAllowed: true },
       ports,
     );
     expect(verified?.boundKey).toBe("cubby/images/0-IMG-AAAA.jpg");
-    expect(verified?.boundKey).not.toBe(row.key);
     expect(uploaded).toEqual([verified?.boundKey]);
   });
 
@@ -90,7 +88,6 @@ describe("photo import staged-key binding", () => {
       verifyStagedImages(
         database,
         items([good.shortcode, bad.shortcode]),
-        { reuseAllowed: true },
         ports,
       ),
     ).rejects.toMatchObject({ reason: "IMAGE_PRECONDITION_FAILED" });
@@ -159,12 +156,7 @@ describe("photo import staged-key binding", () => {
       throw new Error("Lost response");
     };
     await expect(
-      verifyStagedImages(
-        database,
-        items([pending.shortcode]),
-        { reuseAllowed: true },
-        ports,
-      ),
+      verifyStagedImages(database, items([pending.shortcode]), ports),
     ).rejects.toThrow("Lost response");
     expect(uploaded).toHaveLength(1);
     expect(deleted).toEqual(uploaded);
@@ -176,7 +168,6 @@ describe("photo import staged-key binding", () => {
     const verified = await verifyStagedImages(
       database,
       items([row.shortcode]),
-      { reuseAllowed: true },
       committed.ports,
     );
     await expect(
@@ -195,7 +186,6 @@ describe("photo import staged-key binding", () => {
     const again = await verifyStagedImages(
       database,
       items([row.shortcode]),
-      { reuseAllowed: true },
       rolledBack.ports,
     );
     await expect(
@@ -213,7 +203,6 @@ describe("photo import staged-key binding", () => {
     const verified = await verifyStagedImages(
       database,
       items([row.shortcode]),
-      { reuseAllowed: true },
       ports,
     );
     const boundKey = verified[0]?.boundKey;

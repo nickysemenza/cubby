@@ -11,12 +11,8 @@ import { cups, g, makeProduct } from "./recipe-costing.fixtures";
  * behind it are recipebridge's, not TypeScript's — `AvailabilityService` only
  * assembles groups, calls the engine, and reshapes the result.
  *
- * Those four verdicts had no unit coverage at all: the only tests exercising
- * them went through the full browser transport in
- * services/availability.integration.test.ts, seeding a product, a mapping, an
- * inventory entry and a recipe to reach a pure function. Those integration
- * tests stay — they cover the assembly and the `coverage`/`missing` rollup the
- * engine does not produce — but the kernel itself belongs here.
+ * The integration suite also covers group assembly and the coverage and
+ * missing rollups supplied by the service.
  */
 const flourWithCupMapping = makeProduct("flour", {
   // 1 cup = 120 g, so a 2-cup need is 240 g.

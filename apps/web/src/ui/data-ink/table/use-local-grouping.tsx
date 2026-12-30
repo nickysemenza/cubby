@@ -32,8 +32,6 @@ export interface LocalGroupOption<T> {
   groupLabel?: (value: string, row: T) => string;
   /** Explicit group ordering; unlisted values sort alphabetically after listed ones. */
   order?: readonly string[];
-  /** Label used when a row has no value. */
-  noValueLabel?: string;
   /** Optional custom header decoration (aside/actions/labelContent) per group. */
   header?: (
     group: ListGroupSummary,
@@ -46,8 +44,6 @@ export interface LocalGroupingResult {
   groupConfig: GroupConfig | undefined;
   /** Current grouping key, or `"none"` when ungrouped. */
   groupBy: string;
-  /** Switches the active grouping dimension (or `"none"`). */
-  setGroupBy: (next: string) => void;
   /** Ready-to-render `Group by` menu control for `RTable`'s `additionalToolbarContent`. */
   control: React.ReactNode;
 }
@@ -153,7 +149,7 @@ export function useLocalGrouping<T extends RowData>({
         label: activeOption.label,
         icon: activeOption.icon,
         section: "core",
-        noValueLabel: activeOption.noValueLabel ?? "Other",
+        noValueLabel: "Other",
         reason: null,
         value: { kind: "derived", options: null },
         filter: null,
@@ -182,7 +178,7 @@ export function useLocalGrouping<T extends RowData>({
     [options, groupBy, setGroupBy],
   );
 
-  return { groupConfig, groupBy, setGroupBy, control };
+  return { groupConfig, groupBy, control };
 }
 
 function LocalGroupByControl<T>({

@@ -15,6 +15,7 @@ import { sql, type SQL } from "drizzle-orm";
 
 import {
   householdDateTime,
+  householdHour,
   householdLocalDate,
   nextMailCheck,
   quietHoursEnd,
@@ -111,12 +112,24 @@ function summarizeJobRuns(runs: readonly RecentRunRow[], now: Date) {
     if (run.status !== "failed" && run.status !== "dispatch_failed") break;
     consecutiveFailures += 1;
   }
+  const completedDurations = active
+    .filter((run) => run.status === "completed" && run.durationMs !== null)
+    .map((run) => run.durationMs!)
+    .slice(0, 10)
+    .reverse();
   const base: {
     latestStartedAt: string | null;
+    latestDoneAt: string | null;
+    latestDurationMs: number | null;
+    durationHistoryMs: number[];
     waitCause: string | null;
     availableAt: string | null;
   } = {
     latestStartedAt: latest.startedAt,
+    latestDoneAt:
+      active.find((run) => run.status === "completed")?.endedAt ?? null,
+    latestDurationMs: latest.durationMs ?? completedDurations.at(-1) ?? null,
+    durationHistoryMs: completedDurations,
     waitCause: null,
     availableAt: null,
   };
@@ -201,14 +214,7 @@ function nextHourlyTick(now: Date): Date {
 function nextTwoHourTick(now: Date): Date {
   let candidate = nextHourlyTick(now);
   for (let i = 0; i < 24; i += 1) {
-    const localHour = Number(
-      // oxlint-disable-next-line cubby/no-inline-display-format -- extracts the household hour
-      new Intl.DateTimeFormat("en-US", {
-        timeZone: HOUSEHOLD_TIMEZONE,
-        hour: "2-digit",
-        hourCycle: "h23",
-      }).format(candidate),
-    );
+    const localHour = householdHour(candidate);
     if (localHour >= QUIET_HOURS_END && (localHour - QUIET_HOURS_END) % 2 === 0)
       return candidate;
     const next = new Date(candidate.getTime() + HOUR_MS);
@@ -498,6 +504,16 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
         lastError: runSummary.lastError ?? projected.lastError,
       };
     }
+    if (projected.outcome === "never" && runSummary.outcome === "done") {
+      return {
+        ...projected,
+        outcome: "done",
+        lastStartedAt: projected.lastStartedAt ?? runSummary.latestStartedAt,
+        lastDoneAt: runSummary.latestDoneAt,
+        lastDurationMs: runSummary.latestDurationMs,
+        durationHistoryMs: runSummary.durationHistoryMs,
+      };
+    }
     return projected;
   };
 
@@ -517,15 +533,12 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
   const progressOf = (
     job: ScheduledJobDescriptor,
     outcome: ScheduledJobOutcome,
+    purpose: string | undefined,
   ): ScheduledJobProgress | null => {
     const pool = JOB_SWEEP_POOLS[job.key];
     const sweep = pool ? sweeps.get(pool) : undefined;
     if (sweep) return sweepProgress(sweep);
     if (outcome !== "running") return null;
-    const purpose =
-      job.carrier === "run"
-        ? runPurpose.enum.maintenance
-        : JOB_RUN_PURPOSES[job.key];
     const latest = purpose ? runsByPurpose.get(purpose)?.[0] : undefined;
     return latest ? runProgress(latest) : null;
   };
@@ -536,17 +549,17 @@ export async function readScheduledJobs(db: Database): Promise<ScheduledJobs> {
     projected.lastStartedAt !== null &&
     Date.parse(projected.lastStartedAt) < now.getTime() - STALE_RUNNING_MS;
   const jobs = SCHEDULED_JOBS.map((job): ScheduledJob => {
+    const purpose =
+      job.carrier === "run"
+        ? runPurpose.enum.maintenance
+        : JOB_RUN_PURPOSES[job.key];
     const projected = projectStaggered(job);
-    const progress = progressOf(job, projected.outcome);
+    const progress = progressOf(job, projected.outcome, purpose);
     // A live sweep chain is running even after its admission recorded done.
     const outcome =
       progress && projected.outcome !== "failed"
         ? "running"
         : projected.outcome;
-    const purpose =
-      job.carrier === "run"
-        ? runPurpose.enum.maintenance
-        : JOB_RUN_PURPOSES[job.key];
     return {
       key: job.key,
       history: jobHistory(

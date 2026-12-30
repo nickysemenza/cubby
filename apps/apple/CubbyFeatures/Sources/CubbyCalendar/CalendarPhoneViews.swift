@@ -255,14 +255,17 @@ struct CalendarDayRows: View {
         let meals = single.filter { $0.kind == .meal }
         let others = single.filter { $0.kind != .meal }
         let slotted = slots && model.visibleKinds.contains(.meal)
+        let lunch = meals.filter { $0.mealSlot == .lunch }
+        let dinner = meals.filter { $0.mealSlot == .dinner }
         if slotted {
             HStack(spacing: CubbyTokens.Space.sm) {
-                slotCell("Lunch", meals.filter { $0.mealSlot == .lunch })
-                slotCell("Dinner", meals.filter { $0.mealSlot == .dinner })
+                slotCell("Lunch", lunch.first)
+                slotCell("Dinner", dinner.first)
             }
             .listRowSeparator(.hidden, edges: .top)
         }
-        ForEach(slotted ? meals.filter { $0.mealSlot != .lunch && $0.mealSlot != .dinner } : meals) {
+        let slottedIDs = Set([lunch.first?.id, dinner.first?.id].compactMap { $0 })
+        ForEach(slotted ? meals.filter { !slottedIDs.contains($0.id) } : meals) {
             row($0)
         }
         if !late.isEmpty {
@@ -324,9 +327,9 @@ struct CalendarDayRows: View {
 
     /// A meal slot: the meal when planned, else a dashed "Not planned".
     @ViewBuilder
-    private func slotCell(_ label: String, _ meals: [CalendarEntry]) -> some View {
+    private func slotCell(_ label: String, _ meal: CalendarEntry?) -> some View {
         let shape = RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
-        if let meal = meals.first {
+        if let meal {
             let card = meal.card
             Button {
                 onOpen(meal, day)
@@ -339,13 +342,12 @@ struct CalendarDayRows: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(CubbyTokens.foreground)
                         .lineLimit(1)
-                    Text(
-                        [card.context, meals.count > 1 ? "+\(meals.count - 1) more" : nil]
-                            .compactMap { $0 }.joined(separator: " · ")
-                    )
-                    .font(.footnote)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .lineLimit(1)
+                    if let context = card.context {
+                        Text(context)
+                            .font(.footnote)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .lineLimit(1)
+                    }
                 }
                 .padding(CubbyTokens.Space.sm)
                 .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)

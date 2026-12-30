@@ -9,15 +9,17 @@ export function useProductBrandIngress() {
   const commands = useEntityCommands("vendor");
   const resolve = async (raw: string | null | undefined) => {
     const name = raw?.trim();
-    if (!name || name.toLowerCase() === "(unspecified)") return null;
+    if (!name) return null;
+    const normalized = name.toLowerCase();
+    if (normalized === "(unspecified)") return null;
     if (roster.isLoading)
       throw new Error("Brands are still loading; try again.");
     if (roster.error) throw roster.error;
     const key = ["generic", "unbranded", "generic / unbranded"].includes(
-      name.toLowerCase(),
+      normalized,
     )
       ? "generic / unbranded"
-      : name.toLowerCase();
+      : normalized;
     const matches = roster.records.filter((row) =>
       [row.name, ...row.aliases].some(
         (value) => value.trim().toLowerCase() === key,
@@ -41,5 +43,5 @@ export function useProductBrandIngress() {
       );
     return parseShortcodeFor("vendor", result.result.id);
   };
-  return { resolve, records: roster.records };
+  return { resolve };
 }

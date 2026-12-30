@@ -6,7 +6,6 @@ import {
 } from "@cubby/schemas/entity-definitions/definition-constants";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { SIDEBAR_SECTIONS } from "@cubby/schemas/sidebar-manifest";
-import { ENTITY_KEYS } from "@cubby/schemas/values/entity-identities";
 import { mapRecord } from "@cubby/schemas/values/record";
 
 /** Inactive navigation icons use their domain color. */
@@ -29,19 +28,9 @@ export function domainIconClass(
 /** The stable wayfinding families used by the Field Guide shell. */
 export type { WayfindingDomain };
 
-/**
- * The entities whose records live on a line, from each declaration's
- * `presentation.domain`. Route roots come from the shared sidebar, including
- * workbench routes (`/calendar`) that belong to no entity.
- */
-const entitiesOn = (domain: WayfindingDomain): readonly Entity[] =>
-  ENTITY_KEYS.filter((entity) => entityRoster[entity].domain === domain);
-
 export type DomainWayfinding = {
   id: WayfindingDomain;
   label: string;
-  /** Entities whose canonical detail/list routes belong to this family. */
-  entities: readonly Entity[];
   /** Route roots are kept here so shell and page identity share one taxonomy. */
   routeRoots: readonly string[];
 };
@@ -51,7 +40,6 @@ const DOMAIN_WAYFINDING = mapRecord(
   (domain): DomainWayfinding => ({
     id: domain,
     label: WAYFINDING_DOMAIN_PRESENTATION[domain].label,
-    entities: entitiesOn(domain),
     routeRoots: SIDEBAR_SECTIONS.filter(
       (section) => section.domain === domain,
     ).flatMap((section) =>
@@ -60,7 +48,11 @@ const DOMAIN_WAYFINDING = mapRecord(
   }),
 );
 
-const domainEntries = Object.values(DOMAIN_WAYFINDING);
+const domainRoutes = Object.values(DOMAIN_WAYFINDING)
+  .flatMap((domain) =>
+    domain.routeRoots.map((root) => ({ domain: domain.id, root })),
+  )
+  .sort((left, right) => right.root.length - left.root.length);
 
 const routePath = (pathname: string): string => {
   const path = pathname.split(/[?#]/, 1)[0] || "/";
@@ -76,12 +68,7 @@ const matchesRouteRoot = (path: string, root: string) =>
 /** Return null for utility, home, auth, and otherwise unclassified routes. */
 export function domainForRoute(pathname: string): WayfindingDomain | null {
   const path = routePath(pathname);
-  const match = domainEntries
-    .flatMap((domain) =>
-      domain.routeRoots.map((root) => ({ domain: domain.id, root })),
-    )
-    .filter(({ root }) => matchesRouteRoot(path, root))
-    .sort((left, right) => right.root.length - left.root.length)[0];
+  const match = domainRoutes.find(({ root }) => matchesRouteRoot(path, root));
   return match?.domain ?? null;
 }
 

@@ -42,7 +42,6 @@ struct RootSplitView: View {
             sidebar
                 .background {
                     SplitColumnCollapse(
-                        contentCollapsed: false,
                         detailCollapsed: !usesContentColumn || !detailVisible)
                 }
         } content: {
@@ -223,13 +222,9 @@ struct RootSplitView: View {
         return result
     }()
 
-    private static func domain(for destination: SidebarManifest.Destination) -> WayfindingDomain? {
-        domainByDestinationID[destination.id]
-    }
-
     /// Web links stay outside List selection: they open the browser and leave the screen as it is.
     @ViewBuilder private func sidebarLink(_ destination: SidebarManifest.Destination) -> some View {
-        let label = sidebarLabel(destination, domain: Self.domain(for: destination))
+        let label = sidebarLabel(destination, domain: Self.domainByDestinationID[destination.id])
             .padding(.leading, CubbyTokens.Space.lg)
         if let native = destination.nativeDestination {
             label.tag(native)
@@ -346,7 +341,6 @@ final class NativeBrowserSession {
 /// to its 180pt floor; the probe remembers the content width from before the collapse and puts
 /// it back, never past what leaves Detail its minimum.
 private struct SplitColumnCollapse: NSViewRepresentable {
-    var contentCollapsed: Bool
     var detailCollapsed: Bool
 
     /// The narrowest a record detail column may be beside a list.
@@ -357,13 +351,11 @@ private struct SplitColumnCollapse: NSViewRepresentable {
     func makeNSView(context: Context) -> ColumnProbe { ColumnProbe() }
 
     func updateNSView(_ view: ColumnProbe, context: Context) {
-        view.contentCollapsed = contentCollapsed
         view.detailCollapsed = detailCollapsed
         view.apply()
     }
 
     final class ColumnProbe: NSView {
-        var contentCollapsed = false
         var detailCollapsed = false
         /// The content column's width while detail was last visible beside it.
         private var savedContentWidth: CGFloat?
@@ -392,11 +384,10 @@ private struct SplitColumnCollapse: NSViewRepresentable {
                             self.savedContentWidth = content.viewController.view.frame.width
                         }
                         // Expand the destination before collapsing the old column.
-                        if !self.contentCollapsed { content.isCollapsed = false }
+                        content.isCollapsed = false
                         if !self.detailCollapsed { detail.isCollapsed = false }
-                        if self.contentCollapsed { content.isCollapsed = true }
                         if self.detailCollapsed { detail.isCollapsed = true }
-                        if reopensDetail && !self.contentCollapsed {
+                        if reopensDetail {
                             self.restoreContentWidth(split: split, content: content)
                         }
                         return
@@ -509,14 +500,23 @@ private struct DispatchStatusCard: View {
             guard scenePhase == .active, controlActiveState == .key,
                 model.navigator.section != .today
             else { return }
-            if let page = try? await model.client.todayNeedsYou() {
+            guard model.phase == .signedIn else { return }
+            let session = model.sessionGeneration
+            do {
+                let page = try await model.client.todayNeedsYou()
+                try Task.checkCancellation()
+                guard session == model.sessionGeneration, model.phase == .signedIn else { return }
                 model.needsYouCount = page.badgeCount
+            } catch {
+                if session == model.sessionGeneration {
+                    model.handleInlineError(error, context: "sidebar.needsYou")
+                }
             }
         }
     }
 
     private var refreshKey: String {
-        "\(model.host)-\(model.entityMutationRevision)-\(scenePhase == .active)-\(controlActiveState == .key)-\(model.navigator.section == .today)"
+        "\(model.sessionGeneration)-\(model.entityMutationRevision)-\(scenePhase == .active)-\(controlActiveState == .key)-\(model.navigator.section == .today)"
     }
 
     private func statusLine(_ working: [BackgroundActivity]) -> String {
@@ -562,8 +562,7 @@ private struct SidebarRootBadge: View {
     }
 }
 
-/// Isolated toolbar toggle so `detailVisible` updates only this item instead of re-evaluating
-/// `RootSplitView.body` and rebuilding the macOS `NSToolbar` (CUBBY-APPLE-3E).
+/// Keeps the detail toggle's label and behavior together in the toolbar item.
 private struct RootDetailToggleToolbarButton: View {
     @Binding var detailVisible: Bool
 

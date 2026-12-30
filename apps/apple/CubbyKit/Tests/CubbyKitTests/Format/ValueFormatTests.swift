@@ -192,9 +192,15 @@ struct ValueFormatTests {
     @Test func swiftDriftFixesMatchWebContract() throws {
         // C.8 FieldEnvelopePresentation: pinned timeZone
         let sample = try #require(DatePresentation.parse("2026-07-22T07:00:00Z"))
-        let utc = FieldEnvelopePresentation.instant(sample, timeZone: TimeZone(identifier: "UTC")!)
-        let la = FieldEnvelopePresentation.instant(
-            sample, timeZone: TimeZone(identifier: "America/Los_Angeles")!)
+        let midnightUTC = try #require(DatePresentation.parse("2026-07-22T00:00:00Z"))
+        let utcZone = try #require(TimeZone(identifier: "UTC"))
+        let laZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let utc = FieldEnvelopePresentation.instant(sample, timeZone: utcZone)
+        let la = FieldEnvelopePresentation.instant(sample, timeZone: laZone)
+        #expect(utc == DatePresentation.format(sample, as: .monthDayTime, timeZone: utcZone))
+        #expect(la == DatePresentation.format(sample, as: .monthDayTime, timeZone: laZone))
+        // July in America/Los_Angeles is UTC-7 (PDT), so 07:00Z displays the same clock as 00:00Z in UTC.
+        #expect(la == FieldEnvelopePresentation.instant(midnightUTC, timeZone: utcZone))
         #expect(utc != la)
 
         // C.8 DisplayMediaRepresentation: purpose "label" and source "screenshot" prefer contain fit

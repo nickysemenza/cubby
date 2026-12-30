@@ -172,7 +172,7 @@ function collectOrderPurchaseCandidates(
     const matches = own.length
       ? own
       : [...siblingIds].flatMap((siblingId) =>
-          sameOrder(ctx.purchasesByVendor.get(siblingId) ?? []).filter(
+          (ctx.purchasesByVendor.get(siblingId) ?? []).filter(
             siblingOrderEligible,
           ),
         );
@@ -239,6 +239,7 @@ function collectOrderPaymentCandidates(
 function buildRetailerPreviewOrder(
   order: RetailerPreviewInput["orders"][number],
   index: number,
+  computedOrderKey: string | null,
   ctx: PreviewOrderContext,
 ): RetailerPreviewOut["orders"][number] {
   const vendorRow = ctx.vendorsByCode.get(order.vendorId)!;
@@ -257,14 +258,6 @@ function buildRetailerPreviewOrder(
       unknownReasons.push("vendor_account_mismatch");
   }
 
-  const computedOrderKey =
-    order.orderId || order.externalKey
-      ? sourceOrderKey({
-          vendorId,
-          orderId: order.orderId ?? null,
-          orderLocator: order.externalKey ?? order.orderId ?? "",
-        })
-      : null;
   const existingObs =
     (order.externalKey
       ? ctx.obsByExternalKey.get(order.externalKey)
@@ -357,10 +350,12 @@ function buildRetailerPreviewOrder(
 }
 
 /**
- * Set-based bulk retailer preview across up to 100 orders in O(1) SQL queries:
- * checks already-captured observations, existing Purchase candidates, posted
- * payment candidates, explicit unknown reasons, and deduplicated Product line
- * candidates in one round trip.
+ * Batched bulk retailer preview across up to 100 orders in sequential query
+ * phases (shortcode/row resolution, per-vendor sibling lookups, parallel
+ * observation/purchase/product reads, and linked/window payment reads): checks
+ * already-captured observations, existing Purchase candidates, posted payment
+ * candidates, explicit unknown reasons, and deduplicated Product line
+ * candidates.
  */
 export async function readRetailerPreview(
   db: Database,
@@ -388,13 +383,17 @@ export async function readRetailerPreview(
     targetPurchaseCodes.map((code, index) => [code, targetPurchaseIds[index]!]),
   );
 
-  const resolvedVendorIds = uniq(
-    [...vendorsByCode.values()].map((row) => parseEntityId("vendor", row.id)),
+  const vendorsById = new Map(
+    [...vendorsByCode.values()].map((row) => [
+      parseEntityId("vendor", row.id),
+      row,
+    ]),
   );
+  const resolvedVendorIds = [...vendorsById.keys()];
   const siblingVendorIds = new Map(
     await Promise.all(
-      resolvedVendorIds.map(
-        async (id) => [id, await loadSiblingVendorIds(db, id)] as const,
+      [...vendorsById.entries()].map(
+        async ([id, row]) => [id, await loadSiblingVendorIds(db, row)] as const,
       ),
     ),
   );
@@ -404,18 +403,17 @@ export async function readRetailerPreview(
   const orderIds = uniq(
     input.orders.flatMap((order) => (order.orderId ? [order.orderId] : [])),
   );
+  const computedOrderKeys = input.orders.map((order) => {
+    if (!order.orderId && !order.externalKey) return null;
+    const vendorRow = vendorsByCode.get(order.vendorId)!;
+    return sourceOrderKey({
+      vendorId: parseEntityId("vendor", vendorRow.id),
+      orderId: order.orderId ?? null,
+      orderLocator: order.externalKey ?? order.orderId ?? "",
+    });
+  });
   const orderKeys = uniq(
-    input.orders.flatMap((order) => {
-      const vendorRow = vendorsByCode.get(order.vendorId)!;
-      if (!order.orderId && !order.externalKey) return [];
-      return [
-        sourceOrderKey({
-          vendorId: parseEntityId("vendor", vendorRow.id),
-          orderId: order.orderId ?? null,
-          orderLocator: order.externalKey ?? order.orderId ?? "",
-        }),
-      ];
-    }),
+    computedOrderKeys.filter((key): key is string => key !== null),
   );
   const externalKeys = uniq(
     input.orders.flatMap((order) =>
@@ -526,20 +524,22 @@ export async function readRetailerPreview(
     ]);
 
   const candidatePurchaseUuids = purchaseResult.rows.map((row) => row.id);
+  const txDate = sql`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})`;
+  const txProjection = {
+    shortcode: financialTransaction.shortcode,
+    date: sql<string | null>`${txDate}::text`,
+    amountMinor: financialTransaction.amount,
+    merchant: sql<
+      string | null
+    >`coalesce(${financialTransaction.merchant}, ${financialTransaction.rawDescription})`,
+  };
   const [linkedAllocations, windowTransactions] = await Promise.all([
     candidatePurchaseUuids.length > 0
       ? q
           .select({
             purchaseId: financialTransactionAllocation.purchaseId,
             transactionId: financialTransaction.id,
-            shortcode: financialTransaction.shortcode,
-            date: sql<
-              string | null
-            >`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})::text`,
-            amountMinor: financialTransaction.amount,
-            merchant: sql<
-              string | null
-            >`coalesce(${financialTransaction.merchant}, ${financialTransaction.rawDescription})`,
+            ...txProjection,
           })
           .from(financialTransactionAllocation)
           .innerJoin(
@@ -560,20 +560,13 @@ export async function readRetailerPreview(
       ? q
           .select({
             id: financialTransaction.id,
-            shortcode: financialTransaction.shortcode,
-            date: sql<
-              string | null
-            >`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate})::text`,
-            amountMinor: financialTransaction.amount,
-            merchant: sql<
-              string | null
-            >`coalesce(${financialTransaction.merchant}, ${financialTransaction.rawDescription})`,
+            ...txProjection,
           })
           .from(financialTransaction)
           .where(
             and(
               notDeleted(financialTransaction),
-              sql`coalesce(${financialTransaction.transactionDate}, ${financialTransaction.postedDate}) BETWEEN ${minDate}::date AND ${maxDate}::date`,
+              sql`${txDate} BETWEEN ${minDate}::date AND ${maxDate}::date`,
             ),
           )
       : Promise.resolve([]),
@@ -633,7 +626,12 @@ export async function readRetailerPreview(
     productCandidateByDedupKey,
   };
   const orders = input.orders.map((order, index) =>
-    buildRetailerPreviewOrder(order, index, ctx),
+    buildRetailerPreviewOrder(
+      order,
+      index,
+      computedOrderKeys[index] ?? null,
+      ctx,
+    ),
   );
   const countStatus = (
     status: RetailerPreviewOut["orders"][number]["status"],

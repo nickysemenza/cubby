@@ -24,7 +24,6 @@ import {
   copyToTransferableUint8Array,
   isCookbookWorkerInboundMessage,
   isCookbookWorkerOutboundMessage,
-  toWorkerErrorMessage,
   type CookbookWorkerInboundMessage,
   type CookbookWorkerOutboundMessage,
 } from "./cookbook-worker-protocol";
@@ -159,11 +158,6 @@ describe("cookbook worker protocol helpers", () => {
     expect(copied.buffer).not.toBe(backing.buffer);
   });
 
-  it("formats unknown worker errors", () => {
-    expect(toWorkerErrorMessage(new Error("boom"))).toBe("boom");
-    expect(toWorkerErrorMessage("cancelled")).toBe("cancelled");
-  });
-
   it("validates inbound and outbound protocol messages", () => {
     const blob = new Blob([new Uint8Array([1, 2, 3])]);
     const openMsg: CookbookWorkerInboundMessage = {
@@ -206,7 +200,6 @@ describe("CookbookExtractionWorker", () => {
     const openedInfo: OpenedBookInfo = {
       outline: sampleOutline,
       estimate: sampleEstimate,
-      layout: "reflowable",
       sha256: sampleOutline.source.sha256,
       cover: { bytes: new Uint8Array([9, 8]), mime: "image/jpeg" },
     };
@@ -386,9 +379,7 @@ describe("CookbookExtractionWorker", () => {
       callStructured: async () => {
         throw new Error("gateway unavailable");
       },
-      decide: async () => {
-        throw new Error("triage failed");
-      },
+      decide: () => Promise.reject(new Error("triage failed")),
       onProgress: () => undefined,
     });
 
@@ -443,24 +434,21 @@ describe("CookbookExtractionWorker", () => {
     await expect(extractPromise).rejects.toThrow("cancelled");
   });
 
-  it("rejects pending commands and terminates on close or worker error", async () => {
-    const fake = createFakeWorkerPort();
-    const client = new CookbookExtractionWorker(fake.port);
+  it.each(["close", "worker error"] as const)(
+    "rejects pending and later commands after %s",
+    async (trigger) => {
+      const fake = createFakeWorkerPort();
+      const client = new CookbookExtractionWorker(fake.port);
+      const pending = client.readImage("cover.jpg");
+      const message = trigger === "close" ? "user cancelled" : "worker OOM";
+      if (trigger === "close") client.close(new Error(message));
+      else fake.emitError(message);
 
-    const pending = client.readImage("cover.jpg");
-    client.close(new Error("user cancelled"));
-
-    expect(fake.isTerminated()).toBe(true);
-    await expect(pending).rejects.toThrow("user cancelled");
-    await expect(client.cancel()).rejects.toThrow("user cancelled");
-
-    const fake2 = createFakeWorkerPort();
-    const client2 = new CookbookExtractionWorker(fake2.port);
-    const pending2 = client2.readImage("cover.jpg");
-    fake2.emitError("worker OOM");
-    expect(fake2.isTerminated()).toBe(true);
-    await expect(pending2).rejects.toThrow("worker OOM");
-  });
+      expect(fake.isTerminated()).toBe(true);
+      await expect(pending).rejects.toThrow(message);
+      await expect(client.cancel()).rejects.toThrow(message);
+    },
+  );
 
   it("strips explicit undefined keys from structured RPC replies before posting to WASM", async () => {
     const fake = createFakeWorkerPort();
@@ -495,18 +483,11 @@ describe("CookbookExtractionWorker", () => {
       expect(fake.sent).toHaveLength(2);
     });
 
-    const reply = fake.sent[1]?.message as {
-      kind: string;
-      rpcId: number;
-      response: Record<string, unknown>;
-    };
-    expect(reply.kind).toBe("rpc_structured_reply");
-    expect(reply.response).toEqual({
-      input: { items: [] },
-      actual_model: FAST_MODEL,
+    expect(fake.sent[1]?.message).toStrictEqual({
+      kind: "rpc_structured_reply",
+      rpcId: 42,
+      response: { input: { items: [] }, actual_model: FAST_MODEL },
     });
-    expect(Object.hasOwn(reply.response, "usage")).toBe(false);
-    expect(Object.hasOwn(reply.response, "truncated")).toBe(false);
 
     fake.emitMessage({ id: 1, ok: false, error: "cancelled" });
     await expect(extractPromise).rejects.toThrow("cancelled");

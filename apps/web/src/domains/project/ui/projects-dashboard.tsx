@@ -1,11 +1,18 @@
 import { optionPhase } from "@cubby/schemas/entity-definitions/definition-constants";
+import {
+  decodeFilters,
+  encodeFilters,
+  filterGetterFromColumnFilters,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type { projectImageSummariesOut } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useMemo } from "react";
+import type { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ProjectSiteList } from "~/entity/components/project-sites";
@@ -21,12 +28,6 @@ import {
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { getEntityFilters } from "~/entity/filter-manifest";
-import {
-  decodeFilters,
-  encodeFilters,
-  filterGetterFromColumnFilters,
-} from "~/entity/filters";
-import { type ProjectImageSummaries } from "~/entity/image-queries";
 import { useEntityMetadata } from "~/entity/metadata";
 import { SavedViewsMenu } from "~/entity/table/data-table-views";
 import { FilterPills } from "~/entity/table/filter-pills";
@@ -81,7 +82,7 @@ const ProjectAnalytics = lazy(() =>
 export type DashboardView = "overview" | "analytics";
 
 /** Cover image (first attached image) per project id — keyed lookup for the gallery/overview cards. */
-type CoverImages = ProjectImageSummaries;
+type CoverImages = z.output<typeof projectImageSummariesOut>;
 
 const NO_PROJECT_IDS: string[] = [];
 const NO_PROJECTS: ProjectOut[] = [];
@@ -97,13 +98,12 @@ export function ProjectsDashboard({
 }
 
 /**
- * `dashboardSummary` is fetched for both of these views — it's the
+ * `dashboardSummary` is fetched for both Overview and Analytics — it's the
  * bounded, cheap Overview read (summary counts, filtered project list w/
  * rollups, task-status breakdown, upcoming tasks, Needs Attention, filter
- * options), and Overview reuses its `projects` list rather than issuing
- * their own query. Only `portfolioAnalytics` (chart aggregates) and the
- * Data's three lists issue their own paginated server reads. The dashboard
- * summary is never used as a browser-side membership oracle for them.
+ * options), and Overview reuses its `projects` list rather than issuing a
+ * separate query. Analytics fetches its chart aggregates separately via
+ * `entityReport.get` only when selected.
  *
  * The scope is the project list's own manifest filters in the URL, so the
  * table, Overview and Analytics read one link the same way.
@@ -144,8 +144,6 @@ function MainDashboard({
 
   const projects = dashboardQuery.data?.projects ?? NO_PROJECTS;
 
-  // Overview's project cards show cover images; Analytics does not render
-  // views don't render any project cards, so skip the query entirely there.
   const showImages = view === "overview";
   const imageProjectIds = showImages
     ? projects.map((p) => p.id)
@@ -186,7 +184,7 @@ function MainDashboard({
       ) : data ? (
         <OverviewView data={data} coverImages={coverImages} />
       ) : dashboardQuery.isError ? null : (
-        <DashboardSkeleton />
+        <DashboardSectionLoading label="Loading project work…" sections={4} />
       )}
     </Stack>
   );
@@ -579,7 +577,6 @@ function ProjectCard({
           to={entities.project.routes.detail}
           params={entityDetailParams(project.id)}
           className="inline-flex max-w-full min-w-0 items-center gap-2"
-          onClick={(event) => event.stopPropagation()}
         >
           <RecordMark
             entity="project"
@@ -713,10 +710,6 @@ function BudgetBullet({
       </span>
     </div>
   );
-}
-
-function DashboardSkeleton() {
-  return <DashboardSectionLoading label="Loading project work…" sections={4} />;
 }
 
 type ProjectOut = DetailRecordOf<"project">;

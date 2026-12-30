@@ -1406,19 +1406,14 @@ export async function getArtistActivity(
 ) {
   const queryDb = repositoryQueries(db);
   const targetId = await resolveOrThrow(db, "artist", input.artistId);
-  // Walk artistMember edges downward (group -> members) and upward (member -> groups) for credit summary.
+  // Walk artistMember edges from members to their groups for credit summary.
   const memberEdges = await queryDb
     .select({ from: entityLink.fromEntityId, to: entityLink.toEntityId })
     .from(entityLink)
     .where(liveLinks("artistMember"));
 
-  const childrenByGroup = new Map<string, string[]>();
   const parentsByMember = new Map<string, string[]>();
   for (const edge of memberEdges) {
-    childrenByGroup.set(edge.from, [
-      ...(childrenByGroup.get(edge.from) ?? []),
-      edge.to,
-    ]);
     parentsByMember.set(edge.to, [
       ...(parentsByMember.get(edge.to) ?? []),
       edge.from,

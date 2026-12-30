@@ -8,14 +8,14 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { and, eq, or, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import {
+  createPurchaseEventRecord,
   insertPurchaseEventRows,
   updatePurchaseEventWhere,
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { loadExpenseAllocations } from "~/domains/household-contribution/server/repo/allocation";
 import { acceptedOrders } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
@@ -54,9 +54,9 @@ import {
   dollarExpenseColumns,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
-import { seedRunFinding } from "~/server/testing/run-finding.fixtures";
 import {
   patchRunFindingData,
+  seedRunFinding,
   runFinding,
 } from "~/server/testing/run-finding.fixtures";
 
@@ -76,7 +76,6 @@ import {
 // source, spend ledger and settlement together; no mocked writer can prove it.
 describe("accepted source financial reconciliation", () => {
   const ctx = withTestDb();
-  afterEach(() => vi.restoreAllMocks());
   const candidate: ExtractedOrderCandidate = {
     orderId: "SYNTHETIC-RECONCILE-1",
     orderedAt: "2026-09-01T18:00:00Z",
@@ -169,12 +168,7 @@ describe("accepted source financial reconciliation", () => {
     expect(payments[0]?.amountMinor).toBe(19657n);
   });
 
-  async function world(
-    firstKind:
-      | "vendor_export"
-      | "receipt_photo"
-      | "mail_message" = "vendor_export",
-  ) {
+  async function world() {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic reconciliation member",
       kind: "member",
@@ -203,31 +197,10 @@ describe("accepted source financial reconciliation", () => {
       checksum: string,
       proposed = candidate,
       source: {
-        kind: "vendor_export" | "receipt_photo" | "mail_message";
+        kind: "vendor_export" | "receipt_photo";
         externalKey: string;
       } = { kind: "vendor_export", externalKey: "synthetic:workshop:order" },
     ) => {
-      if (source.kind === "mail_message") {
-        const mail = await retainedMailFixture(ctx.db, {
-          ledgerPartyId: party.id,
-          mailboxId: "synthetic-reconciliation-mailbox",
-          messageId: key,
-          checksum: checksum,
-          sender: "orders@workshop.example",
-          subject: "Synthetic order receipt",
-          receivedAt: new Date("2026-09-02T12:00:00Z"),
-          content: {
-            snippet: null,
-            bodyText: "Synthetic workshop admission",
-            bodyHtml: null,
-          },
-        });
-        if (!mail) throw new Error("Synthetic retained Email missing");
-        source = {
-          kind: "mail_message",
-          externalKey: `gmail:${mail.mailboxId}:${mail.messageId}`,
-        };
-      }
       return memberImport(ctx.db, ctx.actor, {
         key,
         orders: [
@@ -243,10 +216,7 @@ describe("accepted source financial reconciliation", () => {
         ],
       });
     };
-    await submit("accepted", "a".repeat(64), candidate, {
-      kind: firstKind,
-      externalKey: "synthetic:workshop:order",
-    });
+    await submit("accepted", "a".repeat(64));
     const database = getDb(ctx.db);
     const [accepted] = await database
       .select()
@@ -278,9 +248,14 @@ describe("accepted source financial reconciliation", () => {
     return { submit, state, initial, accepted, database };
   }
 
-  /** Stored predecessor work is seeded explicitly; its review still uses the real command and money guards. */
-  async function retainedReviewWorld() {
-    const w = await world();
+  /** Seed the retained predecessor used by current reconciliation commands. */
+  async function seedRetainedPredecessor(
+    w: Awaited<ReturnType<typeof world>>,
+    options: {
+      preservePaymentObservation?: true;
+      contentFingerprint?: string;
+    } = {},
+  ) {
     const [original] = await w.database.select().from(sourceOrderObservation);
     if (!original?.ledgerPartyId || !original.runId)
       throw new Error("Synthetic retained source owner is missing");
@@ -298,7 +273,11 @@ describe("accepted source financial reconciliation", () => {
     if (!claim) throw new Error("Synthetic retained source claim is missing");
     await w.database
       .update(sourceOrderObservation)
-      .set({ sourceClaimId: claim.id, purchaseId: w.accepted.id })
+      .set({
+        sourceClaimId: claim.id,
+        purchaseId: w.accepted.id,
+        contentFingerprint: options.contentFingerprint,
+      })
       .where(eq(sourceOrderObservation.id, original.id));
     const [association] = await w.database
       .insert(importSourceOrder)
@@ -328,10 +307,24 @@ describe("accepted source financial reconciliation", () => {
       .set({
         sourceClaimId: claim.id,
         purchaseId: w.accepted.id,
-        orderObservationId: null,
+        orderObservationId: options.preservePaymentObservation
+          ? undefined
+          : null,
       })
       .where(eq(purchasePaymentEvidence.orderObservationId, original.id));
-    const sourceRunId = original.runId;
+    return {
+      original,
+      claim,
+      association,
+      sourceRunId: original.runId,
+      ownerId: original.ledgerPartyId,
+    };
+  }
+
+  async function retainedReviewWorld() {
+    const w = await world();
+    const { original, claim, association, sourceRunId } =
+      await seedRetainedPredecessor(w);
     type SourceIdentity = {
       kind: "vendor_export" | "receipt_photo" | "mail_message";
       externalKey: string;
@@ -473,49 +466,30 @@ describe("accepted source financial reconciliation", () => {
     "preserves only proven receipt correspondences on replacement (item changed: %s)",
     async (itemChanged) => {
       const w = await retainedReviewWorld();
-      await w.acceptSibling("c".repeat(64), candidate, {
+      const sibling = await w.acceptSibling("c".repeat(64), candidate, {
         kind: "receipt_photo",
         externalKey: "synthetic:sibling-receipt",
       });
-      const sibling = (await w.database.select().from(importSourceOrder)).find(
-        (row) => row.id !== w.initial.orders[0]!.id,
-      );
-      if (!sibling) throw new Error("Synthetic sibling receipt missing");
       const item = w.initial.expenses[0]!;
-      await w.database
-        .insert(importSourceProduct)
-        .values({
-          sourceOrderId: sibling.id,
-          lineIndex: 0,
-          expenseId: item.id,
-          productId: null,
-        })
-        .onConflictDoUpdate({
-          target: [
-            importSourceProduct.sourceOrderId,
-            importSourceProduct.lineIndex,
-          ],
-          set: { expenseId: item.id },
-        });
+      await w.database.insert(importSourceProduct).values({
+        sourceOrderId: sibling.id,
+        lineIndex: 0,
+        expenseId: item.id,
+        productId: null,
+      });
       const originals = Object.fromEntries(
         (await w.database.select().from(importSourceOrder)).map((row) => [
           row.id,
           row.originalOrder,
         ]),
       );
-      await w.propose("review-replacement", "d".repeat(64), {
+      const finding = await w.propose("review-replacement", "d".repeat(64), {
         ...candidate,
         orderedAt: "2026-09-02T18:00:00Z",
         lines: itemChanged
           ? [{ ...candidate.lines[0]!, title: "Synthetic replacement item" }]
           : candidate.lines,
       });
-      const finding = (await w.database.select().from(runFinding)).find(
-        (row) =>
-          storedImportFix.parse(row.proposedFix)?.kind ===
-          "reconcile_source_order",
-      );
-      if (!finding) throw new Error("Synthetic replacement review missing");
       const review = await prepareSourceOrderReconciliation(
         ctx.db,
         {
@@ -624,62 +598,12 @@ describe("accepted source financial reconciliation", () => {
   });
 
   it("commits an explicitly reviewed cost correction once and retains the first extraction", async () => {
-    const { submit, state, accepted, database } = await world();
-    const [original] = await database
-      .select()
-      .from(sourceOrderObservation)
-      .where(eq(sourceOrderObservation.checksum, "a".repeat(64)));
-    if (!original?.ledgerPartyId || !original.runId)
-      throw new Error("Synthetic retained source owner missing");
-    // Seed the actual retained predecessor shape: an accepted association and
-    // an unfinished source review, not a second current import path.
-    const [claim] = await database
-      .insert(importSourceClaim)
-      .values({
-        ledgerPartyId: original.ledgerPartyId,
-        kind: original.sourceKind,
-        externalKey: original.sourceExternalKey,
-        checksum: original.checksum,
-        firstRunId: original.runId,
-        lastRunId: original.runId,
-      })
-      .returning();
-    if (!claim) throw new Error("Synthetic retained source claim missing");
-    await database
-      .update(sourceOrderObservation)
-      .set({
-        sourceClaimId: claim.id,
-        purchaseId: accepted.id,
-        contentFingerprint: "1".repeat(64),
-      })
-      .where(eq(sourceOrderObservation.id, original.id));
-    const [association] = await database
-      .insert(importSourceOrder)
-      .values({
-        sourceClaimId: claim.id,
-        orderKey: original.orderKey,
-        purchaseId: accepted.id,
-        checksum: original.checksum,
-        outputFingerprint: "2".repeat(64),
-        acceptedObservationId: original.id,
-        originalOrder: {
-          checksum: original.checksum,
-          extraction: original.extraction,
-        },
-      })
-      .returning();
-    if (!association) throw new Error("Synthetic retained association missing");
-    const before = await state();
-    await database.insert(importSourceProduct).values({
-      sourceOrderId: association.id,
-      lineIndex: 0,
-      expenseId: before.expenses[0]!.id,
-      productId: null,
+    const w = await world();
+    const { submit, state, accepted, database } = w;
+    const { original, claim, ownerId } = await seedRetainedPredecessor(w, {
+      preservePaymentObservation: true,
+      contentFingerprint: "1".repeat(64),
     });
-    await database
-      .update(purchasePaymentEvidence)
-      .set({ sourceClaimId: claim.id, purchaseId: accepted.id })
-      .where(eq(purchasePaymentEvidence.orderObservationId, original.id));
     const initial = await state();
     await submit("corrected-cost", "d".repeat(64), {
       ...candidate,
@@ -705,7 +629,7 @@ describe("accepted source financial reconciliation", () => {
       .where(eq(sourceOrderObservation.id, proposal.id));
     const finding = await seedRunFinding(ctx.db, {
       runId: proposal.runId,
-      ledgerPartyId: original.ledgerPartyId,
+      ledgerPartyId: ownerId,
       entityKind: "purchase",
       entityId: accepted.id,
       kind: "source_financial_changed",
@@ -786,9 +710,6 @@ describe("accepted source financial reconciliation", () => {
       .from(expense)
       .where(eq(expense.id, initial.expenses[0]!.id));
     expect(corrected?.costType).toBe("services");
-    expect(after.orders[0]!.originalOrder).toEqual(
-      initial.orders[0]!.originalOrder,
-    );
     expect(after.orders).toEqual(
       initial.orders.map((order) => ({
         ...order,
@@ -801,9 +722,6 @@ describe("accepted source financial reconciliation", () => {
     expect(after.orders[0]!.outputFingerprint).toMatch(/^[a-f0-9]{64}$/);
     expect(after.orders[0]!.outputFingerprint).not.toBe(
       initial.orders[0]!.outputFingerprint,
-    );
-    expect(after.orders[0]!.acceptedObservationId).not.toBe(
-      initial.orders[0]!.acceptedObservationId,
     );
     expect(after.orders[0]!.updatedAt.getTime()).toBeGreaterThanOrEqual(
       initial.orders[0]!.updatedAt.getTime(),
@@ -833,28 +751,34 @@ describe("accepted source financial reconciliation", () => {
     expect(after.orders[0]!.acceptedObservationId).toBe(proposal.id);
     expect(
       await database
-        .select({ purchaseId: acceptedOrders.purchaseId })
+        .select({
+          purchaseId: acceptedOrders.purchaseId,
+          extraction: sourceOrderObservation.extraction,
+        })
         .from(acceptedOrders)
+        .innerJoin(
+          sourceOrderObservation,
+          eq(sourceOrderObservation.id, acceptedOrders.id),
+        )
         .where(eq(acceptedOrders.id, proposal.id)),
-    ).toEqual([{ purchaseId: accepted.id }]);
-    expect(proposal.extraction.candidate?.printedGrandTotal).toBe(45);
+    ).toMatchObject([
+      {
+        purchaseId: accepted.id,
+        extraction: { candidate: { printedGrandTotal: 45 } },
+      },
+    ]);
   });
 
   it("rejects a reviewed correction after a human changes its ledger", async () => {
-    const { propose, state, initial, accepted, database } =
-      await retainedReviewWorld();
-    await propose("stale-cost", "e".repeat(64), {
+    const { propose, state, initial } = await retainedReviewWorld();
+    const finding = await propose("stale-cost", "e".repeat(64), {
       ...candidate,
       lines: [{ ...candidate.lines[0]!, title: "Corrected admission" }],
     });
-    const [finding] = await database
-      .select()
-      .from(runFinding)
-      .where(eq(runFinding.entityId, accepted.id));
     const preview = await prepareSourceOrderReconciliation(
       ctx.db,
       {
-        id: finding!.id,
+        id: finding.id,
         resolution: {
           kind: "replace_lines",
           expenseIds: [
@@ -885,7 +809,7 @@ describe("accepted source financial reconciliation", () => {
       reviewImportEvidence(
         ctx.db,
         {
-          id: finding!.id,
+          id: finding.id,
           action: "apply",
           reviewedFingerprint: preview.reviewedFingerprint,
         },
@@ -895,35 +819,29 @@ describe("accepted source financial reconciliation", () => {
     expect(await state()).toEqual(changed);
   });
 
+  const attachOnly = (expenseCode: string) => ({
+    kind: "attach_only" as const,
+    lines: [
+      {
+        lineIndex: 0,
+        expenseId: parseShortcodeFor("expense", expenseCode),
+        productId: null,
+      },
+    ],
+  });
+
   it("refuses accepted payment changes that disagree with a statement allocation", async () => {
-    const { propose, state, initial, accepted, database } =
-      await retainedReviewWorld();
-    await propose("payment-conflict", "f".repeat(64), {
+    const { propose, state, initial } = await retainedReviewWorld();
+    const finding = await propose("payment-conflict", "f".repeat(64), {
       ...candidate,
       payments: [{ amount: 45, chargedAt: "2026-09-02T12:00:00Z" }],
     });
-    const [finding] = await database
-      .select()
-      .from(runFinding)
-      .where(eq(runFinding.entityId, accepted.id));
     await expect(
       prepareSourceOrderReconciliation(
         ctx.db,
         {
-          id: finding!.id,
-          resolution: {
-            kind: "attach_only",
-            lines: [
-              {
-                lineIndex: 0,
-                expenseId: parseShortcodeFor(
-                  "expense",
-                  initial.expenses[0]!.shortcode,
-                ),
-                productId: null,
-              },
-            ],
-          },
+          id: finding.id,
+          resolution: attachOnly(initial.expenses[0]!.shortcode),
         },
         ctx.actor,
       ),
@@ -967,8 +885,7 @@ describe("accepted source financial reconciliation", () => {
   ])(
     "refuses a changed $change even when payment and allocation amounts agree",
     async ({ payment }) => {
-      const { propose, state, accepted, database } =
-        await retainedReviewWorld();
+      const { propose, state, database } = await retainedReviewWorld();
       await database
         .update(financialAccount)
         .set({
@@ -984,32 +901,16 @@ describe("accepted source financial reconciliation", () => {
         })
         .where(eq(financialAccount.name, "Synthetic reconciliation account"));
       const before = await state();
-      await propose("wrong-card-correction", "7".repeat(64), {
+      const finding = await propose("wrong-card-correction", "7".repeat(64), {
         ...candidate,
         payments: [payment],
       });
-      const [finding] = await database
-        .select()
-        .from(runFinding)
-        .where(eq(runFinding.entityId, accepted.id));
       await expect(
         prepareSourceOrderReconciliation(
           ctx.db,
           {
-            id: finding!.id,
-            resolution: {
-              kind: "attach_only",
-              lines: [
-                {
-                  lineIndex: 0,
-                  expenseId: parseShortcodeFor(
-                    "expense",
-                    before.expenses[0]!.shortcode,
-                  ),
-                  productId: null,
-                },
-              ],
-            },
+            id: finding.id,
+            resolution: attachOnly(before.expenses[0]!.shortcode),
           },
           ctx.actor,
         ),
@@ -1019,8 +920,7 @@ describe("accepted source financial reconciliation", () => {
   );
 
   it("preserves exact beneficiary and funder cents when splitting an accepted allocation aggregate", async () => {
-    const { propose, state, initial, accepted, database } =
-      await retainedReviewWorld();
+    const { propose, state, initial, database } = await retainedReviewWorld();
     const parties = await Promise.all(
       ["Synthetic beneficiary A", "Synthetic beneficiary B"].map((name) =>
         insertWithShortcode(ctx.db, "ledgerParty", { name, kind: "member" }),
@@ -1074,15 +974,11 @@ describe("accepted source financial reconciliation", () => {
         },
       ],
     };
-    await propose("split-with-cents", "6".repeat(64), proposed);
-    const [finding] = await database
-      .select()
-      .from(runFinding)
-      .where(eq(runFinding.entityId, accepted.id));
+    const finding = await propose("split-with-cents", "6".repeat(64), proposed);
     const preview = await prepareSourceOrderReconciliation(
       ctx.db,
       {
-        id: finding!.id,
+        id: finding.id,
         resolution: {
           kind: "replace_lines",
           expenseIds: [parseShortcodeFor("expense", original.shortcode)],
@@ -1105,7 +1001,7 @@ describe("accepted source financial reconciliation", () => {
     const [prepared] = await database
       .select()
       .from(runFinding)
-      .where(eq(runFinding.id, finding!.id));
+      .where(eq(runFinding.id, finding.id));
     const storedFix = storedImportFix.parse(prepared!.proposedFix);
     expect(
       storedFix?.kind === "reconcile_source_order"
@@ -1115,33 +1011,26 @@ describe("accepted source financial reconciliation", () => {
     await reviewImportEvidence(
       ctx.db,
       {
-        id: finding!.id,
+        id: finding.id,
         action: "apply",
         reviewedFingerprint: preview.reviewedFingerprint,
       },
       ctx.actor,
     );
     const after = await state();
+    const live = after.expenses.filter((row) => !row.deletedAt);
     expect(
-      after.expenses
-        .filter((row) => !row.deletedAt)
-        .map((row) => row.cost)
-        .sort((a, b) => (a ?? 0) - (b ?? 0)),
+      live.map((row) => row.cost).sort((a, b) => (a ?? 0) - (b ?? 0)),
     ).toEqual([13.33, 26.67]);
-    expect(after.expenses.find((row) => row.id === original.id)).toMatchObject({
-      id: original.id,
-      deletedAt: null,
+    expect(live.find((row) => row.id === original.id)).toMatchObject({
       lineBasis: "item_line",
     });
-    expect(
-      after.expenses
-        .filter((row) => !row.deletedAt)
-        .map((row) => row.lineBasis),
-    ).toEqual(["item_line", "item_line"]);
+    expect(live.map((row) => row.lineBasis)).toEqual([
+      "item_line",
+      "item_line",
+    ]);
     const allocations = await loadExpenseAllocations(ctx.db, {
-      expenseIds: after.expenses
-        .filter((row) => !row.deletedAt)
-        .map((row) => row.id),
+      expenseIds: live.map((row) => row.id),
       includeFuture: true,
     });
     const totals = new Map<string, bigint>();
@@ -1244,8 +1133,8 @@ describe("accepted source financial reconciliation", () => {
   });
 
   it("refuses to attach two proposed lines to the same Expense", async () => {
-    const { propose, state, accepted, database } = await retainedReviewWorld();
-    await propose("double-binding", "5".repeat(64), {
+    const { propose, state } = await retainedReviewWorld();
+    const finding = await propose("double-binding", "5".repeat(64), {
       ...candidate,
       printedGrandTotal: 80,
       lines: [
@@ -1253,29 +1142,13 @@ describe("accepted source financial reconciliation", () => {
         { ...candidate.lines[0]!, title: "Second admission" },
       ],
     });
-    const [finding] = await database
-      .select()
-      .from(runFinding)
-      .where(eq(runFinding.entityId, accepted.id));
     const before = await state();
     await expect(
       prepareSourceOrderReconciliation(
         ctx.db,
         {
-          id: finding!.id,
-          resolution: {
-            kind: "attach_only",
-            lines: [
-              {
-                lineIndex: 0,
-                expenseId: parseShortcodeFor(
-                  "expense",
-                  before.expenses[0]!.shortcode,
-                ),
-                productId: null,
-              },
-            ],
-          },
+          id: finding.id,
+          resolution: attachOnly(before.expenses[0]!.shortcode),
         },
         ctx.actor,
       ),
@@ -1288,7 +1161,7 @@ describe("accepted source financial reconciliation", () => {
       prepareSourceOrderReconciliation(
         ctx.db,
         {
-          id: finding!.id,
+          id: finding.id,
           resolution: {
             kind: "attach_only",
             lines: [0, 1].map((lineIndex) => ({
@@ -1313,8 +1186,7 @@ describe("accepted source financial reconciliation", () => {
   });
 
   it("refuses a same-total replacement that moves existing party cents", async () => {
-    const { propose, state, initial, accepted, database } =
-      await retainedReviewWorld();
+    const { propose, state, initial } = await retainedReviewWorld();
     const owner = initial.source[0]!.ledgerPartyId;
     await insertPurchaseEventRows(ctx.db, "ExpenseAttribution", [
       {
@@ -1330,20 +1202,16 @@ describe("accepted source financial reconciliation", () => {
         weight: 1,
       },
     ]);
-    await propose("same-total-party-change", "4".repeat(64), {
+    const finding = await propose("same-total-party-change", "4".repeat(64), {
       ...candidate,
       lines: [{ ...candidate.lines[0]!, title: "Reviewed title" }],
     });
-    const [finding] = await database
-      .select()
-      .from(runFinding)
-      .where(eq(runFinding.entityId, accepted.id));
     const before = await state();
     await expect(
       prepareSourceOrderReconciliation(
         ctx.db,
         {
-          id: finding!.id,
+          id: finding.id,
           resolution: {
             kind: "replace_lines",
             expenseIds: [
@@ -1599,25 +1467,23 @@ describe("accepted source financial reconciliation", () => {
   });
 
   async function itemizeLateReceipt(bankOnly: boolean, newerShare = false) {
-    const { party, vendor, account, run, database } = await (async () => {
-      const party = await insertWithShortcode(ctx.db, "ledgerParty", {
-        kind: "member",
-        name: "Synthetic balanced auto member",
-        userId: ctx.actor.userId,
-      });
-      const vendor = await insertWithShortcode(ctx.db, "vendor", {
-        name: "Synthetic balanced vendor",
-      });
-      const account = await insertWithShortcode(ctx.db, "vendorAccount", {
-        vendorId: vendor.id,
-        ledgerPartyId: party.id,
-      });
-      const run = await startImportRunFixture(ctx.db, {
-        vendorAccountId: account.id,
-        ledgerPartyId: party.id,
-      });
-      return { party, vendor, account, run, database: getDb(ctx.db) };
-    })();
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Synthetic balanced auto member",
+      userId: ctx.actor.userId,
+    });
+    const vendor = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic balanced vendor",
+    });
+    const account = await insertWithShortcode(ctx.db, "vendorAccount", {
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+    });
+    const run = await startImportRunFixture(ctx.db, {
+      vendorAccountId: account.id,
+      ledgerPartyId: party.id,
+    });
+    const database = getDb(ctx.db);
 
     const project = await insertWithShortcode(ctx.db, "project", {
       name: "Synthetic balanced project",
@@ -1930,6 +1796,7 @@ describe("accepted source financial reconciliation", () => {
         .map((s) => s.expenseId)
         .sort(),
     );
+    expect(priorShares).toHaveLength(bankOnly ? 0 : 2);
     for (const prior of priorShares)
       expect.soft(shares).toContainEqual(
         expect.objectContaining({
@@ -1956,7 +1823,10 @@ describe("accepted source financial reconciliation", () => {
       priorShares,
       observation,
     } = await itemizeLateReceipt(false, true);
-    expect(applied).toBeInstanceOf(Error);
+    expect(applied).toMatchObject({
+      message:
+        "A different order line or share decision is current. Review the order again.",
+    });
     expect(live).toEqual([
       expect.objectContaining({
         id: aggregate.id,
@@ -1979,10 +1849,6 @@ describe("accepted source financial reconciliation", () => {
           sql`${decision.field} LIKE ${"record:ExpenseAttribution:review:" + observation.id + ":%"}`,
         ),
     ).toHaveLength(1);
-  });
-  it("itemizes a balanced late receipt with its Product and tax line on a categorized aggregate", async () => {
-    const { priorShares } = await itemizeLateReceipt(false);
-    expect(priorShares).toHaveLength(2);
   });
   it("keeps dangling reviewed shares visible after line assignments have been resolved", async () => {
     const { recorded, observation } = await itemizeLateReceipt(false);
@@ -2206,17 +2072,13 @@ describe("accepted source financial reconciliation", () => {
   it("commits a zero-delta source-order reconciliation atomically over member MCP without prior preview", async () => {
     const { propose, initial, accepted, database } =
       await retainedReviewWorld();
-    await propose("direct-mcp-apply", "a".repeat(63) + "1", {
+    const finding = await propose("direct-mcp-apply", "a".repeat(63) + "1", {
       ...candidate,
       lines: [
         { ...candidate.lines[0]!, title: "Direct atomic split A", amount: 15 },
         { ...candidate.lines[0]!, title: "Direct atomic split B", amount: 25 },
       ],
     });
-    const [finding] = await database
-      .select()
-      .from(runFinding)
-      .where(eq(runFinding.entityId, accepted.id));
     const expenseCode = parseShortcodeFor(
       "expense",
       initial.expenses[0]!.shortcode,
@@ -2234,7 +2096,7 @@ describe("accepted source financial reconciliation", () => {
       reviewImportEvidence(
         ctx.db,
         {
-          id: finding!.id,
+          id: finding.id,
           action: "apply",
           reviewedReplacement: replacement,
         },
@@ -2246,7 +2108,7 @@ describe("accepted source financial reconciliation", () => {
     const applied = await reviewImportEvidence(
       ctx.db,
       {
-        id: finding!.id,
+        id: finding.id,
         action: "apply",
         reviewedReplacement: replacement,
       },
@@ -2257,7 +2119,7 @@ describe("accepted source financial reconciliation", () => {
         oauthClientId: "synthetic-mcp",
       },
     );
-    expect(applied).toMatchObject({ id: finding!.id, status: "applied" });
+    expect(applied).toMatchObject({ id: finding.id, status: "applied" });
     const live = await database
       .select()
       .from(expense)

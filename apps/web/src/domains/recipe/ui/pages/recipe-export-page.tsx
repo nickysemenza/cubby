@@ -8,11 +8,13 @@ import {
   buildDisplayQuantities,
   gramMapFromCosting,
 } from "~/domains/recipe/ui/ingredient-quantities";
+import { missingWeightLinksFor } from "~/domains/recipe/ui/recipe-costing-coverage";
 import { recipeTreeToMarkdown } from "~/domains/recipe/ui/recipe-export-markdown";
 import { RecipeIngredientMatrixView } from "~/domains/recipe/ui/recipe-ingredient-matrix-view";
 import { RecipePrepSheetView } from "~/domains/recipe/ui/recipe-prep-sheet-view";
 import { RecipeScaleControl } from "~/domains/recipe/ui/recipe-scale-control";
 import { scaleRecipe } from "~/domains/recipe/ui/recipe-scaling";
+import type { RecipeTreeNode } from "~/domains/recipe/ui/recipe-tree";
 import { useRecipeDecisions } from "~/domains/recipe/ui/recipe-workflow-state";
 import { useRecipeTree } from "~/domains/recipe/ui/use-recipe-tree";
 import { entityDetailFor } from "~/entity/entity-detail";
@@ -21,6 +23,7 @@ import { useRecipeCostingData } from "~/entity/hooks/use-recipe-costing-data";
 import { Page } from "~/entity/page/page";
 import { useDetailTitle } from "~/lib/hooks/use-document-title";
 import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
+import { deriveRecipeTotalsGaps } from "~/lib/recipe-totals-gaps";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { ContactSheetIcon } from "~/ui/icons/contact-sheet.gen";
@@ -81,11 +84,14 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
     scaledRecipe,
     ingMap,
     recipeMap,
-    true,
     decisions,
   );
   const rootCosting = costingById?.get(recipe.id) ?? null;
   const totals = rootCosting?.totals ?? null;
+  const missingWeightLinks =
+    rootCosting && ingMap
+      ? missingWeightLinksFor(deriveRecipeTotalsGaps(rootCosting, ingMap))
+      : [];
 
   const setFormat = (next: ExportFormat) =>
     navigate({
@@ -101,18 +107,25 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
       search: (prev) => ({ ...prev, scale: f === 1 ? undefined : f }),
     });
 
-  const getMarkdown = () =>
-    tree
-      ? recipeTreeToMarkdown(tree, {
-          flavor: format,
-          quantityText: (node, row) => {
-            const gramById = gramMapFromCosting(node.costing);
-            return buildDisplayQuantities(row.row, gramById)
-              .map((q) => q.text)
-              .join(" / ");
-          },
-        })
-      : "";
+  const getMarkdown = (tree: RecipeTreeNode) => {
+    const maps = new Map<
+      RecipeTreeNode,
+      ReturnType<typeof gramMapFromCosting>
+    >();
+    return recipeTreeToMarkdown(tree, {
+      flavor: format,
+      quantityText: (node, row) => {
+        let gramById = maps.get(node);
+        if (!gramById) {
+          gramById = gramMapFromCosting(node.costing);
+          maps.set(node, gramById);
+        }
+        return buildDisplayQuantities(row.row, gramById)
+          .map((q) => q.text)
+          .join(" / ");
+      },
+    });
+  };
 
   return (
     <Page variant="bare">
@@ -133,28 +146,30 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
           <RecipeScaleControl
             recipe={recipe}
             totals={totals}
-            missingWeightLinks={[]}
+            missingWeightLinks={missingWeightLinks}
             servings={recipeServingBoundsForRead(recipe)}
             factor={factor}
             onFactorChange={setScale}
           />
-          <Row align="center" gap="sm" className="ml-auto">
-            <CopyDebugButton
-              getText={getMarkdown}
-              label="Copy Markdown"
-              toastLabel="Copied markdown"
-              title="Copy this sheet as Markdown"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => window.print()}
-            >
-              <PrintIcon className="mr-2 size-4" />
-              Print
-            </Button>
-          </Row>
+          {tree && (
+            <Row align="center" gap="sm" className="ml-auto">
+              <CopyDebugButton
+                getText={() => getMarkdown(tree)}
+                label="Copy Markdown"
+                toastLabel="Copied markdown"
+                title="Copy this sheet as Markdown"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => window.print()}
+              >
+                <PrintIcon className="mr-2 size-4" />
+                Print
+              </Button>
+            </Row>
+          )}
         </Row>
 
         {choices > 0 ? (

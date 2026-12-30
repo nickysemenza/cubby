@@ -163,9 +163,7 @@ export function renderCellEditTrigger(
         onStartEdit();
       }}
       onKeyDown={(e) => {
-        if (e.key !== "Enter" && e.key !== " ") return;
-        e.preventDefault();
-        onStartEdit();
+        if (e.key === "Enter" || e.key === " ") e.stopPropagation();
       }}
       {...rest}
     >

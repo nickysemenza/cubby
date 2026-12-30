@@ -6,6 +6,7 @@ import type { FieldSuggestionsInput } from "@cubby/schemas/ai";
 
 import { aiContract, aiStreamsContract } from "~/domains/ai/ai.contract";
 import { applyFinanceCategorySuggestion } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
+import { findLocationsNeedingAiDescription } from "~/domains/location/server/repo/crud";
 import {
   loadRatingCategories,
   ratingCategory,
@@ -16,7 +17,6 @@ import {
   describeLocation,
   detectInventoryItems,
   enqueueLocationDescriptionBackfill,
-  selectLocationDescriptionBackfill,
 } from "~/server/ai/enrichment/location-vision";
 import { suggestUsdaFood } from "~/server/ai/enrichment/usda-match";
 import { estimateMealFood } from "~/server/ai/estimate-meal-food";
@@ -28,7 +28,6 @@ import { suggestFields } from "~/server/ai/fields/suggest";
 import { readFundingWaits } from "~/server/ai/funding-wait";
 import { listAiModelPricing } from "~/server/ai/model-pricing";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
-import { compiledRefreshManifest } from "~/server/ai/policy/refresh-manifest";
 import {
   listAiUsageFilterOptions,
   listRecentAiUsage,
@@ -53,13 +52,15 @@ export function backfillLocationDescriptionsWorkflow(
 ) {
   return streamCoordinator({
     signal,
-    select: () => selectLocationDescriptionBackfill(db),
+    select: () => findLocationsNeedingAiDescription(db),
     total: (locationIds) => locationIds.length,
-    commit: (locationIds) =>
-      enqueueLocationDescriptionBackfill(db, locationIds),
-    completionProgress: (locationIds, result) => ({
-      done: result.enqueued,
+    commit: async (locationIds) => ({
+      enqueued: await enqueueLocationDescriptionBackfill(locationIds),
       total: locationIds.length,
+    }),
+    completionProgress: (_, result) => ({
+      done: result.enqueued,
+      total: result.total,
     }),
   });
 }
@@ -69,15 +70,10 @@ export const inferFieldSuggestions = async (
   context: Pick<AuthenticatedOperationContext, "db" | "actorContext">,
   input: FieldSuggestionsInput,
   ports?: Parameters<typeof suggestFields>[3],
-  prepared?: {
-    manifest: Awaited<ReturnType<typeof compiledRefreshManifest>>;
-    recordId?: Awaited<ReturnType<typeof resolveOrThrow>>;
-  },
 ) => {
   const owner = aiCallOwner(context.actorContext);
   const recordId = input.entityId
-    ? (prepared?.recordId ??
-      (await resolveOrThrow(context.db, input.entity, input.entityId)))
+    ? await resolveOrThrow(context.db, input.entity, input.entityId)
     : null;
   const captured = await withAiInputs(false, () =>
     suggestFields(context.db, owner, input, {

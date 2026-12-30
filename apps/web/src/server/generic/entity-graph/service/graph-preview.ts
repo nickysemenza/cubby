@@ -1,3 +1,4 @@
+import { entityRefKey } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type {
   EntityGraphOutput,
@@ -59,7 +60,7 @@ export async function withGraphPreviews<
         const preview = entityGraphNodeSchema.shape.preview
           .unwrap()
           .parse(jsonWire(row));
-        previews.set(`${entity}:${row.id}`, preview);
+        previews.set(entityRefKey(entity, row.id), preview);
       }
     }),
   );
@@ -67,7 +68,7 @@ export async function withGraphPreviews<
     ...graph,
     nodes: graph.nodes.map((node) => ({
       ...node,
-      preview: previews.get(`${node.entityKind}:${node.entityId}`),
+      preview: previews.get(entityRefKey(node.entityKind, node.entityId)),
     })),
   };
 }

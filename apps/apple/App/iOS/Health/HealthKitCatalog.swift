@@ -63,8 +63,6 @@ public nonisolated struct HealthTypeDescriptor: Sendable, Hashable, Codable, Ide
     public let kind: HealthTypeKind
     public let canonicalUnit: String?
     public let backgroundCadence: HealthBackgroundCadence
-    public let supportsAnchoredQuery: Bool
-    public let notes: String?
 
     public init(
         identifier: String,
@@ -72,9 +70,7 @@ public nonisolated struct HealthTypeDescriptor: Sendable, Hashable, Codable, Ide
         group: HealthTypeGroup,
         kind: HealthTypeKind,
         canonicalUnit: String?,
-        backgroundCadence: HealthBackgroundCadence,
-        supportsAnchoredQuery: Bool,
-        notes: String? = nil
+        backgroundCadence: HealthBackgroundCadence
     ) {
         self.identifier = identifier
         self.displayName = displayName
@@ -82,8 +78,6 @@ public nonisolated struct HealthTypeDescriptor: Sendable, Hashable, Codable, Ide
         self.kind = kind
         self.canonicalUnit = canonicalUnit
         self.backgroundCadence = backgroundCadence
-        self.supportsAnchoredQuery = supportsAnchoredQuery
-        self.notes = notes
     }
 }
 
@@ -222,22 +216,12 @@ public nonisolated enum HealthKitCatalog {
         }
         switch descriptor.kind {
         case .correlation:
-            if identifier == HKCorrelationTypeIdentifier.bloodPressure.rawValue {
-                return [
-                    HKQuantityType(.bloodPressureSystolic),
-                    HKQuantityType(.bloodPressureDiastolic),
-                ]
-            }
             if identifier == HKCorrelationTypeIdentifier.food.rawValue {
                 return [HKQuantityType(.dietaryEnergyConsumed)]
             }
-            return []
+            return constituentReadTypes(for: identifier).compactMap { $0 as? HKSampleType }
         case .workoutEffortRelationship:
-            return [
-                HKObjectType.workoutType(),
-                HKQuantityType(.workoutEffortScore),
-                HKQuantityType(.estimatedWorkoutEffortScore),
-            ]
+            return constituentReadTypes(for: identifier).compactMap { $0 as? HKSampleType }
         case .characteristic, .activitySummary:
             return []
         default:
@@ -260,47 +244,8 @@ public nonisolated enum HealthKitCatalog {
 
     // MARK: - Dietary Constituent List (for HKCorrelationTypeIdentifier.food)
 
-    public static let dietaryQuantityIdentifiers: [HKQuantityTypeIdentifier] = [
-        .dietaryBiotin,
-        .dietaryCaffeine,
-        .dietaryCalcium,
-        .dietaryCarbohydrates,
-        .dietaryChloride,
-        .dietaryCholesterol,
-        .dietaryChromium,
-        .dietaryCopper,
-        .dietaryEnergyConsumed,
-        .dietaryFatMonounsaturated,
-        .dietaryFatPolyunsaturated,
-        .dietaryFatSaturated,
-        .dietaryFatTotal,
-        .dietaryFiber,
-        .dietaryFolate,
-        .dietaryIodine,
-        .dietaryIron,
-        .dietaryMagnesium,
-        .dietaryManganese,
-        .dietaryMolybdenum,
-        .dietaryNiacin,
-        .dietaryPantothenicAcid,
-        .dietaryPhosphorus,
-        .dietaryPotassium,
-        .dietaryProtein,
-        .dietaryRiboflavin,
-        .dietarySelenium,
-        .dietarySodium,
-        .dietarySugar,
-        .dietaryThiamin,
-        .dietaryVitaminA,
-        .dietaryVitaminB12,
-        .dietaryVitaminB6,
-        .dietaryVitaminC,
-        .dietaryVitaminD,
-        .dietaryVitaminE,
-        .dietaryVitaminK,
-        .dietaryWater,
-        .dietaryZinc,
-    ]
+    public static let dietaryQuantityIdentifiers: [HKQuantityTypeIdentifier] =
+        quantitySpecs.map(\.id).filter { $0.rawValue.hasPrefix("HKQuantityTypeIdentifierDietary") }
 
     // MARK: - Canonical Quantity Unit Map (all 121 iOS 27.2 HKQuantityTypeIdentifiers)
 
@@ -790,8 +735,7 @@ public nonisolated enum HealthKitCatalog {
                     group: spec.group,
                     kind: .quantity,
                     canonicalUnit: spec.unit,
-                    backgroundCadence: spec.cadence,
-                    supportsAnchoredQuery: true
+                    backgroundCadence: spec.cadence
                 )
             )
         }
@@ -805,13 +749,12 @@ public nonisolated enum HealthKitCatalog {
                     group: spec.group,
                     kind: .category,
                     canonicalUnit: nil,
-                    backgroundCadence: spec.cadence,
-                    supportsAnchoredQuery: true
+                    backgroundCadence: spec.cadence
                 )
             )
         }
 
-        // 3. All 6 Characteristic Types (non-sample snapshots)
+        // 3. All 6 Characteristic Types (non-sample profile snapshots read directly from HKHealthStore)
         let characteristics: [(HKCharacteristicTypeIdentifier, String)] = [
             (.activityMoveMode, "Activity Move Mode"),
             (.biologicalSex, "Biological Sex"),
@@ -828,15 +771,13 @@ public nonisolated enum HealthKitCatalog {
                     group: .characteristics,
                     kind: .characteristic,
                     canonicalUnit: nil,
-                    backgroundCadence: .none,
-                    supportsAnchoredQuery: false,
-                    notes:
-                        "Non-sample profile characteristic read directly from HKHealthStore with deterministic UUID."
+                    backgroundCadence: .none
                 )
             )
         }
 
-        // 4. Correlations (2) — authorized via constituent quantity types
+        // 4. Correlations (2) — authorized via constituent quantity types; HealthKit disallows direct
+        // correlation authorization.
         list.append(
             HealthTypeDescriptor(
                 identifier: HKCorrelationTypeIdentifier.bloodPressure.rawValue,
@@ -844,10 +785,7 @@ public nonisolated enum HealthKitCatalog {
                 group: .vitals,
                 kind: .correlation,
                 canonicalUnit: "mmHg",
-                backgroundCadence: .none,
-                supportsAnchoredQuery: true,
-                notes:
-                    "Authorized via systolic/diastolic quantity types; HealthKit disallows direct correlation authorization."
+                backgroundCadence: .none
             )
         )
         list.append(
@@ -857,10 +795,7 @@ public nonisolated enum HealthKitCatalog {
                 group: .nutrition,
                 kind: .correlation,
                 canonicalUnit: nil,
-                backgroundCadence: .none,
-                supportsAnchoredQuery: true,
-                notes:
-                    "Authorized via constituent dietary quantity types; HealthKit disallows direct correlation authorization."
+                backgroundCadence: .none
             )
         )
 
@@ -872,8 +807,7 @@ public nonisolated enum HealthKitCatalog {
                 group: .workoutsAndActivity,
                 kind: .workout,
                 canonicalUnit: "s",
-                backgroundCadence: .immediate,
-                supportsAnchoredQuery: true
+                backgroundCadence: .immediate
             )
         )
         list.append(
@@ -883,9 +817,7 @@ public nonisolated enum HealthKitCatalog {
                 group: .workoutsAndActivity,
                 kind: .workoutRoute,
                 canonicalUnit: "count",
-                backgroundCadence: .daily,
-                supportsAnchoredQuery: true,
-                notes: "Streams CLLocation coordinates via HKWorkoutRouteQueryDescriptor."
+                backgroundCadence: .daily
             )
         )
         list.append(
@@ -895,10 +827,7 @@ public nonisolated enum HealthKitCatalog {
                 group: .workoutsAndActivity,
                 kind: .workoutEffortRelationship,
                 canonicalUnit: nil,
-                backgroundCadence: .none,
-                supportsAnchoredQuery: true,
-                notes:
-                    "Uses HKWorkoutEffortRelationshipQueryDescriptor linking workouts and activities to effort samples."
+                backgroundCadence: .none
             )
         )
         list.append(
@@ -908,10 +837,7 @@ public nonisolated enum HealthKitCatalog {
                 group: .workoutsAndActivity,
                 kind: .activitySummary,
                 canonicalUnit: nil,
-                backgroundCadence: .none,
-                supportsAnchoredQuery: false,
-                notes:
-                    "Daily non-sample snapshots read via HKActivitySummaryQueryDescriptor with deterministic per-day UUID."
+                backgroundCadence: .none
             )
         )
 
@@ -923,9 +849,7 @@ public nonisolated enum HealthKitCatalog {
                 group: .heart,
                 kind: .heartbeatSeries,
                 canonicalUnit: "count",
-                backgroundCadence: .daily,
-                supportsAnchoredQuery: true,
-                notes: "Streams beat-to-beat intervals via HKHeartbeatSeriesQueryDescriptor."
+                backgroundCadence: .daily
             )
         )
         list.append(
@@ -935,9 +859,7 @@ public nonisolated enum HealthKitCatalog {
                 group: .heart,
                 kind: .electrocardiogram,
                 canonicalUnit: "count/min",
-                backgroundCadence: .immediate,
-                supportsAnchoredQuery: true,
-                notes: "Streams Lead I voltage waveform in microvolts via HKElectrocardiogramQueryDescriptor."
+                backgroundCadence: .immediate
             )
         )
         list.append(
@@ -947,8 +869,7 @@ public nonisolated enum HealthKitCatalog {
                 group: .hearing,
                 kind: .audiogram,
                 canonicalUnit: "dBHL",
-                backgroundCadence: .daily,
-                supportsAnchoredQuery: true
+                backgroundCadence: .daily
             )
         )
 
@@ -960,8 +881,7 @@ public nonisolated enum HealthKitCatalog {
                 group: .mentalWellbeing,
                 kind: .stateOfMind,
                 canonicalUnit: nil,
-                backgroundCadence: .immediate,
-                supportsAnchoredQuery: true
+                backgroundCadence: .immediate
             )
         )
         list.append(
@@ -971,8 +891,7 @@ public nonisolated enum HealthKitCatalog {
                 group: .mentalWellbeing,
                 kind: .scoredAssessment,
                 canonicalUnit: "count",
-                backgroundCadence: .daily,
-                supportsAnchoredQuery: true
+                backgroundCadence: .daily
             )
         )
         list.append(
@@ -982,8 +901,7 @@ public nonisolated enum HealthKitCatalog {
                 group: .mentalWellbeing,
                 kind: .scoredAssessment,
                 canonicalUnit: "count",
-                backgroundCadence: .daily,
-                supportsAnchoredQuery: true
+                backgroundCadence: .daily
             )
         )
 

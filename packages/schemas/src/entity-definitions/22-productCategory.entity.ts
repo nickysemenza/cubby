@@ -31,6 +31,9 @@ import {
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { labelField } from "./label-field.js";
 
+const SPENDING_CLASSIFICATION_DESCRIPTION =
+  'Preview with spendingClassification.preview (action "productCategory"), then apply with spendingClassification.apply and the preview fingerprint. On the web, use Spending classification.';
+
 const { definition, readSchemas } = defineEntityModel({
   key: "productCategory",
   edges: [
@@ -335,8 +338,7 @@ const { definition, readSchemas } = defineEntityModel({
           specialized: "enum:spendingCategoryMode",
           defaultValue: "inherit",
         },
-        description:
-          'Preview with spendingClassification.preview (action "productCategory"), then apply with spendingClassification.apply and the preview fingerprint. On the web, use Spending classification.',
+        description: SPENDING_CLASSIFICATION_DESCRIPTION,
         kind: "enum",
         control: {
           kind: "select",
@@ -375,8 +377,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "spendingCategoryId",
         column: true,
-        description:
-          'Preview with spendingClassification.preview (action "productCategory"), then apply with spendingClassification.apply and the preview fingerprint. On the web, use Spending classification.',
+        description: SPENDING_CLASSIFICATION_DESCRIPTION,
         kind: "identifier",
         nullable: true,
         reference: { entity: "spendingCategory" },
@@ -469,8 +470,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "parentId",
         column: true,
-        description:
-          'Preview with spendingClassification.preview (action "productCategory"), then apply with spendingClassification.apply and the preview fingerprint. On the web, use Spending classification.',
+        description: SPENDING_CLASSIFICATION_DESCRIPTION,
         kind: "identifier",
         nullable: true,
         reference: { entity: "productCategory" },
@@ -491,7 +491,10 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "number",
         control: { kind: "number" },
         display: { list: false },
-        validation: defaultVal(z.number().int(), 0),
+        validation: {
+          ...defaultVal(z.number().int().nonnegative(), 0),
+          read: z.number().int(),
+        },
       },
       {
         key: "feature",
@@ -1067,19 +1070,13 @@ Rules:
         {
           table: "Product",
           match: { categoryId: "id" },
-          columns: ["deletedAt", "id"],
+          columns: ["deletedAt", "id", "brandId"],
           path: [{ table: "ProductCategory", from: "id", to: "id" }],
         },
         ...attachedImageInputs([
           { table: "Product", from: "id", to: "categoryId" },
           { table: "ProductCategory", from: "id", to: "id" },
         ]),
-        {
-          table: "Product",
-          match: { categoryId: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [{ table: "ProductCategory", from: "id", to: "id" }],
-        },
         {
           table: "Vendor",
           match: { id: "id" },

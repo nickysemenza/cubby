@@ -55,47 +55,42 @@ async function repairSettlements(
   ids: PurchaseId[],
 ) {
   const q = repositoryQueries(db);
-  const rows = ids.length
-    ? await q
-        .select({
-          purchaseId: purchase.id,
-          shortcode: financialTransaction.shortcode,
-          amountMinor: financialTransactionAllocation.amountMinor,
-          kind: financialTransaction.kind,
-          status: financialTransaction.status,
-          postedDate: financialTransaction.postedDate,
-          date: financialTransaction.transactionDate,
-          merchant: financialTransaction.merchant,
-          accountName: financialAccount.name,
-        })
-        .from(financialTransactionAllocation)
-        .innerJoin(
-          purchase,
-          eq(purchase.id, financialTransactionAllocation.purchaseId),
-        )
-        .innerJoin(
-          financialTransaction,
-          eq(
-            financialTransaction.id,
-            financialTransactionAllocation.transactionId,
-          ),
-        )
-        .innerJoin(
-          financialAccount,
-          eq(financialAccount.id, financialTransaction.accountId),
-        )
-        .where(
-          and(
-            inArray(purchase.id, ids),
-            notDeleted(purchase),
-            memberOwnsPurchase(member),
-            liveSettlementAllocationWhere,
-            notDeleted(financialAccount),
-            eq(financialAccount.ledgerPartyId, member.ledgerPartyId),
-          ),
-        )
-        .orderBy(asc(financialTransaction.shortcode))
-    : [];
+  const rows = await q
+    .select({
+      purchaseId: purchase.id,
+      shortcode: financialTransaction.shortcode,
+      amountMinor: financialTransactionAllocation.amountMinor,
+      kind: financialTransaction.kind,
+      status: financialTransaction.status,
+      postedDate: financialTransaction.postedDate,
+      date: financialTransaction.transactionDate,
+      merchant: financialTransaction.merchant,
+      accountName: financialAccount.name,
+    })
+    .from(financialTransactionAllocation)
+    .innerJoin(
+      purchase,
+      eq(purchase.id, financialTransactionAllocation.purchaseId),
+    )
+    .innerJoin(
+      financialTransaction,
+      eq(financialTransaction.id, financialTransactionAllocation.transactionId),
+    )
+    .innerJoin(
+      financialAccount,
+      eq(financialAccount.id, financialTransaction.accountId),
+    )
+    .where(
+      and(
+        inArray(purchase.id, ids),
+        notDeleted(purchase),
+        memberOwnsPurchase(member),
+        liveSettlementAllocationWhere,
+        notDeleted(financialAccount),
+        eq(financialAccount.ledgerPartyId, member.ledgerPartyId),
+      ),
+    )
+    .orderBy(asc(financialTransaction.shortcode));
   return (id: PurchaseId) =>
     rows
       .filter((row) => row.purchaseId === id)
@@ -119,12 +114,6 @@ async function repairSources(
   ids: PurchaseId[],
 ) {
   const q = repositoryQueries(db);
-  const scope = and(
-    inArray(purchase.id, ids),
-    ownedByReceipt(member),
-    notDeleted(purchase),
-  );
-  const requested = sql`SELECT ${purchase.id} AS id FROM ${purchase} WHERE ${purchase.id}=ANY(${uuidArrayParam(ids)}) AND ${ownedByReceipt(member)} AND ${notDeleted(purchase)}`;
   if (!ids.length)
     return () => ({
       linkedTransactions: [],
@@ -132,6 +121,12 @@ async function repairSources(
       shopOrders: [],
       shipments: [],
     });
+  const scope = and(
+    sql`${purchase.id} = ANY(${uuidArrayParam(ids)})`,
+    ownedByReceipt(member),
+    notDeleted(purchase),
+  );
+  const requested = sql`SELECT ${purchase.id} AS id FROM ${purchase} WHERE ${scope}`;
   const [settlements, mail, shop, parcels] = await Promise.all([
     repairSettlements(db, member, ids),
     q.execute<{

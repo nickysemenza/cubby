@@ -31,10 +31,8 @@ package struct ImageEntityDetailView: View {
             if let detail, let row {
                 PhotoTab(
                     detail: detail, row: row, appModel: appModel, onChanged: { Task { await load() } },
-                    preferredAnalysis: processing.preferred,
-                    confirmation: processing.confirmation,
-                    history: processing.entries,
-                    totalAnalyses: processing.total,
+                    processing: processing,
+                    retryProcessing: { await processing.load(id: id, client: appModel.client) },
                     showingAllAnalyses: $showingAllAnalyses
                 )
                 if developerOverlays {
@@ -161,10 +159,8 @@ private struct PhotoTab: View {
     let appModel: AppModel
     /// Reloads the image after a verb on its sections changed it.
     let onChanged: () -> Void
-    let preferredAnalysis: ImageDescriptionAnalysis?
-    let confirmation: ImageDescriptionCorrection?
-    let history: [ImageAnalysisHistoryEntry]
-    let totalAnalyses: Int
+    let processing: ImageProcessingHistoryModel
+    let retryProcessing: @MainActor () async -> Void
     @Binding var showingAllAnalyses: Bool
 
     var body: some View {
@@ -203,7 +199,9 @@ private struct PhotoTab: View {
         }.detailContentsAnchor("compare-representations")
         LabeledContent("Image", value: detail.id.rawValue)
         ContinuousDetailSection(title: "Preferred description") {
-            if let confirmation {
+            if let error = processing.statusError {
+                InlineLoadFailure(message: error, isRetrying: processing.loading, retry: retryProcessing)
+            } else if let confirmation = processing.confirmation {
                 Text(confirmation.description)
                 switch confirmation.owner {
                 case .some(.correction(let owner)):
@@ -219,25 +217,32 @@ private struct PhotoTab: View {
                 case .some(.unrecognized):
                     Text("Unrecognized confirmation authority").foregroundStyle(.secondary)
                 }
-            } else if let analysis = preferredAnalysis {
+            } else if let analysis = processing.preferred {
                 Text(analysis.result.description)
                 LabeledContent("Provider", value: "\(analysis.provider) · \(analysis.model)")
                     .font(.caption)
+            } else if processing.loading {
+                LoadingIndicator(label: "Loading AI description")
             } else {
                 Text("No AI description yet").foregroundStyle(.secondary)
                     .preference(key: DetailSectionEmpty.self, value: true)
             }
         }.detailContentsAnchor("preferred-description")
         ContinuousDetailSection(title: "AI history") {
-            if history.isEmpty {
+            let history = processing.entries
+            if let error = processing.historyError {
+                InlineLoadFailure(message: error, isRetrying: processing.loading, retry: retryProcessing)
+            } else if history.isEmpty, processing.loading {
+                LoadingIndicator(label: "Loading AI history")
+            } else if history.isEmpty {
                 Text("No AI history").foregroundStyle(.secondary)
                     .preference(key: DetailSectionEmpty.self, value: true)
             }
             ForEach(history.prefix(10).stableKeyed { String(describing: $0) }) { item in
                 ImageAnalysisHistoryRow(entry: item.value)
             }
-            if totalAnalyses > 10 {
-                Button("View all \(totalAnalyses)") { showingAllAnalyses = true }
+            if processing.total > 10 {
+                Button("View all \(processing.total)") { showingAllAnalyses = true }
             }
         }.detailContentsAnchor("ai-history")
         ContinuousDetailSection(title: "Suggestions when assigned") {
@@ -313,6 +318,9 @@ private final class ImageProcessingHistoryModel {
     private(set) var total = 0
     private(set) var nextCursor: String?
     private(set) var loading = false
+    private(set) var statusError: String?
+    private(set) var historyError: String?
+    private(set) var retryHistoryFromStart = true
     private var loadedID: ImageCode?
     private var queuedID: ImageCode?
     var preferred: ImageDescriptionAnalysis? {
@@ -346,24 +354,48 @@ private final class ImageProcessingHistoryModel {
             currentAnalyses = []
             confirmation = nil
             unparsed = []
+            total = 0
+            nextCursor = nil
+            historyError = nil
+            statusError = nil
         }
+        if reset {
+            async let status: Void = readStatus(id: id, client: client)
+            await readHistory(id: id, client: client, reset: true)
+            await status
+        } else {
+            await readHistory(id: id, client: client, reset: false)
+        }
+    }
+
+    private func readStatus(id: ImageCode, client: CubbyClient) async {
+        do {
+            let current = try await client.imageProcessingStatus(.init(id: id))
+            try Task.checkCancellation()
+            currentAnalyses = current.analyses
+            confirmation = current.correction
+            statusError = nil
+        } catch {
+            guard !error.isCancellation, !Task.isCancelled else { return }
+            statusError = error.userMessage
+            Diagnostics.report(error, context: "photos.imageProcessingStatus")
+        }
+    }
+
+    private func readHistory(id: ImageCode, client: CubbyClient, reset: Bool) async {
         do {
             let page = try await client.imageAnalyses(
                 .init(id: id, cursor: reset ? nil : nextCursor, limit: reset ? 10 : 20))
-            if reset {
-                do {
-                    let current = try await client.imageProcessingStatus(.init(id: id))
-                    currentAnalyses = current.analyses
-                    confirmation = current.correction
-                } catch {
-                    Diagnostics.report(error, context: "photos.imageProcessingStatus")
-                }
-            }
+            try Task.checkCancellation()
             analyses = reset ? page.items : analyses + page.items
             unparsed = reset ? page.unparsed : unparsed + page.unparsed
             total = page.total
             nextCursor = page.nextCursor
+            historyError = nil
         } catch {
+            guard !error.isCancellation, !Task.isCancelled else { return }
+            historyError = error.userMessage
+            retryHistoryFromStart = reset
             Diagnostics.report(error, context: "photos.imageAnalysisHistory")
         }
     }
@@ -442,7 +474,11 @@ private struct ImageAnalysisHistoryView: View {
             ForEach(model.entries.stableKeyed { String(describing: $0) }) { item in
                 ImageAnalysisHistoryRow(entry: item.value)
             }
-            if model.nextCursor != nil {
+            if let error = model.historyError {
+                InlineLoadFailure(message: error, isRetrying: model.loading) {
+                    await model.load(id: id, client: client, reset: model.retryHistoryFromStart)
+                }
+            } else if model.nextCursor != nil {
                 Button("Load more") {
                     Task {
                         await model.load(id: id, client: client, reset: false)

@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import type { ReactNode } from "react";
 import type {
   FieldPathByValue,
@@ -14,11 +13,7 @@ import {
 import { getHoverableMeasureUnitIcon } from "~/ui/primitives/format-amount";
 
 /**
- * The unit every new inventory row starts with.
- *
- * Not a guess: 663 of the ledger's 664 live entries are "each". Seeding the
- * field empty instead is a guaranteed round-trip through a validation error,
- * because `amount` requires `unit: z.string().min(1)`.
+ * New entries start with "each" because inventory amounts require a unit.
  */
 export const DEFAULT_AMOUNT_UNIT = "each";
 
@@ -54,11 +49,11 @@ export function AmountFieldGroup<
   return (
     <SideBySideFields
       narrowFirst={compact}
-      className={cn(
+      className={
         compact
           ? "w-full min-w-0 flex-row space-y-0 space-x-2"
-          : "min-w-[13rem] space-x-2",
-      )}
+          : "min-w-[13rem] space-x-2"
+      }
     >
       <NullableNumericField
         form={form}

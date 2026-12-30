@@ -232,6 +232,14 @@ async function assertMatchesFullRebuild(
   expect(storedBeneficiariesBeforeRebuild).toEqual(
     storedBeneficiariesAfterRebuild,
   );
+  const expectedIds = [...new Set(expenseIds)].sort();
+  expect(
+    storedBeneficiariesBeforeRebuild.map((row) => row.expenseId).sort(),
+  ).toEqual(expectedIds);
+  expect(liveBefore.length).toBeGreaterThan(0);
+  expect(
+    [...new Set(storedBeforeRebuild.map((row) => row.expenseId))].sort(),
+  ).toEqual([...new Set(liveBefore.map((row) => row.expenseId))].sort());
   for (const row of storedBeneficiariesBeforeRebuild) {
     expect(row.beneficiaryResult?.evidence ?? []).toEqual(
       liveBeneficiariesBefore.get(row.expenseId as ExpenseId) ?? [],
@@ -246,7 +254,7 @@ describe("targeted expense beneficiary and contribution write capture", () => {
     const db = ctx.db;
     const q = getDb(db);
 
-    const household = await insertWithShortcode(db, "ledgerParty", {
+    await insertWithShortcode(db, "ledgerParty", {
       name: "Synthetic Household",
       kind: "household",
     });
@@ -308,21 +316,16 @@ describe("targeted expense beneficiary and contribution write capture", () => {
 
     const allIds: ExpenseId[] = [expenseA.id, expenseC.id];
     await settleBaseline(db);
-    expect(household.id).toBeTruthy();
 
     // 1. New claim without an order -> no expense recomputed, pending read stays non-broad.
-    const [orphanClaim] = await q
-      .insert(importSourceClaim)
-      .values({
-        ledgerPartyId: alpha.id,
-        kind: "mail_message",
-        externalKey: "gmail:synthetic-box:orphan-1",
-        checksum: "a".repeat(64),
-        firstRunId: runId,
-        lastRunId: runId,
-      })
-      .returning();
-    expect(orphanClaim).toBeDefined();
+    await q.insert(importSourceClaim).values({
+      ledgerPartyId: alpha.id,
+      kind: "mail_message",
+      externalKey: "gmail:synthetic-box:orphan-1",
+      checksum: "a".repeat(64),
+      firstRunId: runId,
+      lastRunId: runId,
+    });
 
     expect(
       await checkDirtyExpenseContributions(db, {
@@ -702,6 +705,9 @@ describe("targeted expense beneficiary and contribution write capture", () => {
         includeFuture: true,
       })
     ).filter((r) => r.role === "beneficiary");
+    expect(initialBeneficiaries.map((r) => r.expenseId).sort()).toEqual(
+      [...allIds].sort(),
+    );
     expect(
       initialBeneficiaries.every((r) => r.ledgerPartyId === household.id),
     ).toBe(true);
@@ -814,7 +820,7 @@ describe("targeted expense beneficiary and contribution write capture", () => {
     const db = ctx.db;
     const q = getDb(db);
 
-    const household = await insertWithShortcode(db, "ledgerParty", {
+    await insertWithShortcode(db, "ledgerParty", {
       name: "Synthetic Link Household",
       kind: "household",
     });
@@ -880,7 +886,6 @@ describe("targeted expense beneficiary and contribution write capture", () => {
       .returning();
 
     await settleBaseline(db);
-    expect(household.id).toBeTruthy();
 
     await publishEmailLinkDecision(
       db,

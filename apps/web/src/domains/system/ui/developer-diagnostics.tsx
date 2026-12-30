@@ -30,7 +30,13 @@ export function CalendarFeedInspectorCard() {
   const json = data ? JSON.stringify(data, null, 2) : null;
   const clearWrite = useActionMutation({
     mutationFn: calendar.clearUncertainWrite.mutationOptions,
-    success: "Uncertain write cleared",
+    success: (result) =>
+      result.cleared
+        ? "Uncertain write cleared"
+        : `Uncertain write still waiting on ${result.waitingFor}`,
+    onSuccess: async (result) => {
+      if (result.cleared) await refetch();
+    },
     error: "The uncertain write could not be cleared. Try again.",
   });
 
@@ -126,8 +132,8 @@ export function CalendarFeedInspectorCard() {
 export function LatencyProbeCard() {
   const { data, error, isFetching, refetch, dataUpdatedAt } =
     useQuery<TimingResponse>({
-      // The one query in the app that is not an operation: a raw fetch of
-      // `/api/debug/timing`, so it owns its key rather than deriving one.
+      // Raw fetch of `/api/debug/timing` (not an operation), so it owns its
+      // key rather than deriving one.
       queryKey: ["debug", "timing"] as const,
       queryFn: async () => {
         const res = await fetch("/api/debug/timing");

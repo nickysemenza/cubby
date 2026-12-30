@@ -35,7 +35,10 @@ final class DeviceSyncCoordinator {
         isCharging = Self.readCharging()
     }
 
-    private static func readCharging() -> Bool { UIDevice.current.batteryState != .unplugged }
+    private static func readCharging() -> Bool {
+        let state = UIDevice.current.batteryState
+        return state == .charging || state == .full
+    }
 
     func start(model: AppModel) {
         guard self.model == nil else { return }

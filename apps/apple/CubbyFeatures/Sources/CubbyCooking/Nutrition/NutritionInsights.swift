@@ -223,7 +223,7 @@ struct NutrientTrend {
         let total = known.reduce(MeasuredAmount.empty) { $0 + $1.actual }
         return Average(
             amount: known.isEmpty
-                ? (usable.isEmpty ? .empty : .missing) : total.scaled(by: 1 / Double(known.count)),
+                ? (eaten.isEmpty ? .empty : .missing) : total.scaled(by: 1 / Double(known.count)),
             days: known.count, unknownDays: usable.count - known.count,
             incompleteDays: eaten.count - usable.count,
             isEstimated: known.contains(where: \.isEstimated))

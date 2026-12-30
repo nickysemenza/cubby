@@ -211,7 +211,7 @@ describe("dated card attribution", () => {
     await updatePurchase(
       ctx.db,
       order.id,
-      { purchaserOverrideId: alex.id },
+      { purchaserOverrideId: morgan.id },
       ctx.actor,
     );
     await updateExpense(
@@ -226,7 +226,9 @@ describe("dated card attribution", () => {
       { authorizedUsers: [], fundingPeriods: [] },
       ctx.actor,
     );
-    expect((await readPurchaseById(ctx.db, orderId)).purchaserId).toBe(alex.id);
+    expect((await readPurchaseById(ctx.db, orderId)).purchaserId).toBe(
+      morgan.id,
+    );
     expect(await funder()).toMatchObject({
       allocationKey: alex.id,
       basis: "recorded",
@@ -242,7 +244,7 @@ describe("dated card attribution", () => {
           },
         })
       ).data[0]?.purchaserId,
-    ).toBe(alex.id);
+    ).toBe(morgan.id);
     await updatePurchase(
       ctx.db,
       order.id,
@@ -807,9 +809,6 @@ describe("purchaser filter", () => {
       .filter((row) => row.purchaserId === null)
       .map((row) => row.id)
       .sort();
-    expect(unresolved).toEqual(
-      expect.arrayContaining([conflicted.output.id, byShared.output.id]),
-    );
     expect(await ids({ purchaserIdPresenceFilter: "none" })).toEqual(
       unresolved,
     );

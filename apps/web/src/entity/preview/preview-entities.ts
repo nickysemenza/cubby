@@ -2,7 +2,7 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 
 /** The typed compact-preview capability roster, shared by every inspector. */
-export const hoverPreviewEntities = [
+const hoverPreviewEntities = [
   "recipe",
   "ingredient",
   "product",

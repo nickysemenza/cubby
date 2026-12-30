@@ -78,10 +78,6 @@ type DerivedProblemSource = {
   kind: "derived";
   diagnostic: DiagnosticKey;
   grain: ProblemGrain;
-  inputs?: readonly {
-    entity: Entity;
-    filters: FilterAssembly;
-  }[];
   operations: readonly ProblemOperation[];
 };
 

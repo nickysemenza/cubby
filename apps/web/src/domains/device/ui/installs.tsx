@@ -5,7 +5,12 @@ import {
   type DeviceShortcode,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useEffect } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
@@ -15,7 +20,12 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { device } from "~/integrations/tanstack-query/generated/domains/device.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatInstant, formatRelative } from "~/lib/date-format";
-import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
+import {
+  RecordDot,
+  RecordList,
+  RecordRow,
+  type RecordDotState,
+} from "~/ui/domain/record-list";
 import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { Switch } from "~/ui/primitives/switch";
@@ -29,19 +39,41 @@ const BUNDLE_LABEL: Record<DeviceInstallBundle, string> = {
   e2e: "E2E",
 };
 
-export function deviceInstallsQueryOptions(deviceId: DeviceShortcode) {
-  return entityListFor("deviceInstall").queryOptions({
-    filters: { deviceId: [deviceId] },
-    sort: [{ orderBy: "lastSeenAt", direction: "desc" }],
-    pagination: { pageIndex: 0, pageSize: 50 },
-  });
+export function useDeviceInstalls(deviceId: DeviceShortcode) {
+  const query = useInfiniteQuery(
+    entityListFor("deviceInstall").infiniteQueryOptions({
+      filters: { deviceId: [deviceId] },
+      sort: [{ orderBy: "lastSeenAt", direction: "desc" }],
+      pagination: { pageIndex: 0, pageSize: 50 },
+    }),
+  );
+  const { fetchNextPage, hasNextPage, isError, isFetching } = query;
+
+  useEffect(() => {
+    if (hasNextPage && !isError && !isFetching) {
+      void fetchNextPage({ cancelRefetch: false });
+    }
+  }, [fetchNextPage, hasNextPage, isError, isFetching]);
+
+  const isLoading = query.isPending || (hasNextPage && !isError);
+  const installs = query.data?.pages.flatMap((page) => page.items) ?? [];
+
+  return {
+    installs,
+    isLoading,
+    error: query.error,
+    retry: () => {
+      if (query.isFetchNextPageError)
+        void fetchNextPage({ cancelRefetch: false });
+      else void query.refetch();
+    },
+  };
 }
 
 export const DeviceInstalls: DetailSlotComponent<"device"> = ({ record }) => {
   const queryClient = useQueryClient();
   const deviceCode = parseShortcodeFor("device", record.id);
-  const installsQuery = useQuery(deviceInstallsQueryOptions(deviceCode));
-  const installs = installsQuery.data?.items ?? [];
+  const { installs, isLoading, error, retry } = useDeviceInstalls(deviceCode);
 
   const invalidate = () => {
     void invalidateOperationTags(queryClient, ripple.device);
@@ -72,7 +104,7 @@ export const DeviceInstalls: DetailSlotComponent<"device"> = ({ record }) => {
 
   return (
     <Stack gap="sm">
-      {installs.length > 0 && (
+      {!isLoading && !error && installs.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
           {anyActive && (
             <Button
@@ -106,28 +138,28 @@ export const DeviceInstalls: DetailSlotComponent<"device"> = ({ record }) => {
           )}
         </div>
       )}
-      {setAllPaused.error && (
-        <Alert variant="destructive">
-          <AlertDescription>{setAllPaused.error.message}</AlertDescription>
-        </Alert>
-      )}
-      {updateInstall.error && (
-        <Alert variant="destructive">
-          <AlertDescription>{updateInstall.error.message}</AlertDescription>
-        </Alert>
+      {(
+        [
+          ["all-installs", setAllPaused.error],
+          ["one-install", updateInstall.error],
+        ] as const
+      ).map(([scope, mutationError]) =>
+        mutationError ? (
+          <Alert key={scope} variant="destructive">
+            <AlertDescription>{mutationError.message}</AlertDescription>
+          </Alert>
+        ) : null,
       )}
       <RecordList
         state={
-          installsQuery.isPending
+          isLoading
             ? { status: "pending", rows: 2 }
-            : installsQuery.isError
+            : error
               ? {
                   status: "error",
-                  error: installsQuery.error,
+                  error,
                   title: "Could not load installs",
-                  onRetry: () => {
-                    void installsQuery.refetch();
-                  },
+                  onRetry: retry,
                 }
               : { status: "success" }
         }
@@ -156,31 +188,19 @@ export const DeviceInstalls: DetailSlotComponent<"device"> = ({ record }) => {
           if (!install.automaticWork) details.push("Manual work only");
           if (updateRequired) details.push("Update required");
 
-          const dotState = install.remotePaused
-            ? "skipped"
-            : updateRequired
-              ? "warning"
-              : inactive
-                ? "not_reached"
-                : "done";
+          const status: { state: RecordDotState; label: string } =
+            install.remotePaused
+              ? { state: "skipped", label: "Paused" }
+              : updateRequired
+                ? { state: "warning", label: "Update required" }
+                : inactive
+                  ? { state: "not_reached", label: "Inactive" }
+                  : { state: "done", label: "Active" };
 
           return (
             <RecordRow
               key={install.id}
-              leading={
-                <RecordDot
-                  state={dotState}
-                  label={
-                    install.remotePaused
-                      ? "Paused"
-                      : updateRequired
-                        ? "Update required"
-                        : inactive
-                          ? "Inactive"
-                          : "Active"
-                  }
-                />
-              }
+              leading={<RecordDot {...status} />}
               primary={
                 <EntityRefLink
                   entity="deviceInstall"

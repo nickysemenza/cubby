@@ -52,7 +52,7 @@ import {
 } from "~/domains/email/server/repo/email-sql";
 import {
   emailImportOutcomeSql,
-  loadEmailImportOutcomes,
+  parseEmailImportOutcomeDetail,
 } from "~/domains/email/server/repo/import-outcome";
 import { vendorSearchTerms } from "~/domains/purchase-import/server/repo/gmail/vendor-identity";
 import { loadShopOrdersByEmailIds } from "~/domains/shop/server/repo/shop-order-emails";
@@ -482,14 +482,11 @@ const emailRead: ListReadOptions<EmailRow> = {
               ),
             )
         : [];
-      const outcomes = await loadEmailImportOutcomes(
-        db,
-        rows.map((row) => ({
-          id: row.id,
-          accepted: purchaseLinks.get(row.id)?.accepted ?? null,
-          latestOutcomeDetail: row.latestOutcomeDetail,
-          projectionComputedAt: row.projectionComputedAt,
-        })),
+      const outcomes = new Map(
+        rows.flatMap((row) => {
+          const outcome = parseEmailImportOutcomeDetail(row);
+          return outcome ? [[row.id, outcome] as const] : [];
+        }),
       );
       return {
         reviews: latestReviews,

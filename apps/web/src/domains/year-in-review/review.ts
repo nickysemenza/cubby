@@ -31,10 +31,10 @@ export function availableYears(
   requested?: number,
 ) {
   const current = Number(today.slice(0, 4));
-  const recorded = [...new Set(years)]
-    .filter((year) => year <= current)
+  const prior = [...new Set(years)]
+    .filter((year) => year < current)
     .sort((a, b) => b - a);
-  const options = [current, ...recorded.filter((year) => year < current)];
+  const options = [current, ...prior];
   const defaultYear = options[1] ?? current;
   return {
     options,
@@ -51,13 +51,11 @@ export function reviewPeriods(
 ): [DateRange, DateRange] {
   const monthDay = today.startsWith(`${year}-`) ? today.slice(5) : "12-31";
   const previous = year - 1;
-  const leap =
-    previous % 4 === 0 && (previous % 100 !== 0 || previous % 400 === 0);
   return [
     { from: `${year}-01-01`, to: `${year}-${monthDay}` },
     {
       from: `${previous}-01-01`,
-      to: `${previous}-${monthDay === "02-29" && !leap ? "02-28" : monthDay}`,
+      to: `${previous}-${monthDay === "02-29" ? "02-28" : monthDay}`,
     },
   ];
 }

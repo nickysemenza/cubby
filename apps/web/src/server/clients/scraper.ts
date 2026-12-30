@@ -19,7 +19,6 @@ import type { BrowserRunBinding } from "~/server/generic/web-fetch/service/brows
 import {
   BROWSER_ESCALATION_STATUSES,
   fetchWebResource,
-  type WebFetchResult,
 } from "~/server/generic/web-fetch/service/gateway";
 import {
   CHALLENGE_SHELL_PATTERNS,
@@ -76,12 +75,6 @@ export const hasUsableRecipeContent = (scraped: WScrapedRecipe): boolean =>
 
 const isTimeoutMessage = (message: string): boolean =>
   /\b(?:timed?\s*out|timeout|aborted)\b/iu.test(message);
-
-/** A direct ExternalFetchError (body limit, content type) stays fatal for recipes. */
-const directFetchError = (result: WebFetchResult): ExternalFetchError | null =>
-  result.direct.error instanceof ExternalFetchError
-    ? result.direct.error
-    : null;
 
 export type RecipePageFetchOutcome =
   | {
@@ -165,8 +158,8 @@ export const fetchRecipePageOrScrape = async (
   );
   if (scraped.value) return { kind: "scraped", ...scraped.value };
 
-  const fatal = directFetchError(result);
-  if (fatal) throw fatal;
+  if (result.direct.error instanceof ExternalFetchError)
+    throw result.direct.error;
   const directStatus = result.direct.status;
   if (
     directStatus !== null &&
@@ -221,10 +214,11 @@ export const fetchRecipePageOrScrape = async (
         finalUrl: md.finalUrl,
         directFailureReason,
       };
+    const markdownFailure = markdown.browser.failure ?? "empty markdown";
     throw new ExternalFetchError(
-      `Failed to scrape recipe from ${sanitizeExternalUrl(validatedUrl)}: direct fetch failed (${directFailureReason}); Browser Run fallback failed (${result.browser.failure}). Paste the page HTML manually.`,
+      `Failed to scrape recipe from ${sanitizeExternalUrl(validatedUrl)}: direct fetch failed (${directFailureReason}); Browser Run fallback failed (${result.browser.failure}); markdown fallback failed (${markdownFailure}). Paste the page HTML manually.`,
       "upstream-refused",
-      { cause: result.browser.error ?? undefined },
+      { cause: markdown.browser.error ?? result.browser.error ?? undefined },
     );
   }
 
@@ -392,12 +386,8 @@ export const fetchPageMarkdownWithBrowserFallback = async (
     });
 
   const browserMessage = browser.failure ?? "Browser Run failed";
-  const renderedStatusMatch = /rendered page returned HTTP (\d{3})/u.exec(
-    browserMessage,
-  );
-  const renderedStatus = renderedStatusMatch
-    ? Number.parseInt(renderedStatusMatch[1]!, 10)
-    : null;
+  const renderedStatus =
+    result.tiers.find(({ tier }) => tier === "browser_run")?.status ?? null;
   return unavailable({
     reason: isTimeoutMessage(browserMessage)
       ? "timeout"

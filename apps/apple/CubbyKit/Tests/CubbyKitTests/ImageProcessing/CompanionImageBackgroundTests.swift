@@ -319,9 +319,7 @@ struct CompanionImageBackgroundTests {
     /// running, the window reported resumable, and every later window tried again. It stops the
     /// command, latches the worker's update-required state, and no later window starts.
     @Test func aBackgroundUpdateRefusalStopsExecutionAndLatchesTheWorker() async throws {
-        let refusal = CubbyAPIError(
-            status: CubbyAPIError.clientUpdateRequiredStatus, operationID: "imageProcessing.renew",
-            detail: nil)
+        let refusal = Self.updateRefusal("imageProcessing.renew")
         let transport = BackgroundTransportFixture(commands: [try command()], renewError: refusal)
         let fileURL = try outboxFile()
         let outbox = CompanionResultOutbox<ImageProcessingResult>(fileURL: fileURL)
@@ -350,7 +348,6 @@ struct CompanionImageBackgroundTests {
         #expect(phases.latest == .updateRequired)
         #expect(await transport.releaseCount == 0)
         #expect(await transport.completionCount == 0)
-        // No later window pulls.
         let pullsAtRefusal = await transport.pullCount
         #expect(await worker.runInBackground(transport: transport, hello: hello) == false)
         #expect(await transport.pullCount == pullsAtRefusal)
@@ -403,7 +400,8 @@ struct CompanionImageBackgroundTests {
                     .utf8))
         let transport = BackgroundTransportFixture(
             commands: [unsupported], releaseError: Self.updateRefusal("imageProcessing.release"))
-        let (worker, phases) = try makeWorker(transport: transport)
+        let (worker, phases, directory) = try makeWorker(transport: transport)
+        defer { try? FileManager.default.removeItem(at: directory) }
         await worker.start()
         let hello = hello()
         #expect(await worker.runInBackground(transport: transport, hello: hello) == false)
@@ -421,7 +419,8 @@ struct CompanionImageBackgroundTests {
         let transport = BackgroundTransportFixture(
             commands: [try command()],
             completionError: Self.updateRefusal("imageProcessing.complete"))
-        let (worker, _) = try makeWorker(transport: transport)
+        let (worker, _, directory) = try makeWorker(transport: transport)
+        defer { try? FileManager.default.removeItem(at: directory) }
         await worker.start()
         let hello = hello()
         let run = Task { await worker.runInBackground(transport: transport, hello: hello) }
@@ -442,7 +441,7 @@ struct CompanionImageBackgroundTests {
 
     private func makeWorker(
         transport: BackgroundTransportFixture
-    ) throws -> (CompanionImageWorker, PhaseFixture) {
+    ) throws -> (CompanionImageWorker, PhaseFixture, URL) {
         let fileURL = try outboxFile()
         let phases = PhaseFixture()
         let worker = CompanionImageWorker(
@@ -452,7 +451,7 @@ struct CompanionImageBackgroundTests {
             outbox: CompanionResultOutbox<ImageProcessingResult>(fileURL: fileURL),
             transport: transport, activityObserver: { phases.record($0.phase) },
             execute: { try await BackgroundExecutionFixture().complete($0) })
-        return (worker, phases)
+        return (worker, phases, fileURL.deletingLastPathComponent())
     }
 
     @Test func cancellationReleasesAndKeepsTheOutboxEmpty() async throws {
@@ -587,7 +586,7 @@ private actor BackgroundTransportFixture: CompanionImageBackgroundTransport {
     enum Failure: Error { case network, invalidClaim }
     var commands: [ImageProcessingCommand]
     var failFirstCompletion: Bool
-    var waitDuringCompletion: Bool
+    private let waitDuringCompletion: Bool
     let validateDescriptionClaims: Bool
     let adopted: Bool
     let renewal: CompanionLeaseRenewal
@@ -681,7 +680,6 @@ private actor BackgroundTransportFixture: CompanionImageBackgroundTransport {
     }
 }
 
-/// The latest worker phase reported.
 private final class PhaseFixture: Sendable {
     private let phase = Mutex<CompanionImageWorkerActivity.Phase?>(nil)
     var latest: CompanionImageWorkerActivity.Phase? { phase.withLock { $0 } }

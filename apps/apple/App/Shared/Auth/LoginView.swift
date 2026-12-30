@@ -83,7 +83,7 @@ struct LoginView: View {
                             .buttonStyle(.borderedProminent)
                             .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.Radius.control))
                             .tint(CubbyTokens.interaction)
-                            .disabled(submitting || email.isEmpty || password.isEmpty)
+                            .disabled(!canSubmit)
 
                             HStack(spacing: CubbyTokens.Space.sm) {
                                 Rectangle()
@@ -140,8 +140,10 @@ struct LoginView: View {
         }
     }
 
+    private var canSubmit: Bool { !submitting && !email.isEmpty && !password.isEmpty }
+
     private func submit() async {
-        guard !submitting else { return }
+        guard canSubmit else { return }
         submitting = true
         defer { submitting = false }
         await model.signIn(email: email, password: password)

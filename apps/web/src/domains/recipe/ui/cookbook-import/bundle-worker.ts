@@ -1,14 +1,16 @@
 /* oxlint-disable unicorn/require-post-message-target-origin -- Dedicated Worker postMessage takes transfer options, not a Window target origin. */
-import { cookbookBundleMetadataSchema } from "@cubby/schemas/import-recipe";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
-import { z } from "zod";
+import type { z } from "zod";
 
 import {
   bundleResponseSchema,
   type BundleRequest,
 } from "./bundle-worker-protocol";
 
-type BundleValue = z.output<typeof cookbookBundleMetadataSchema> | Uint8Array;
+type BundleValue = Exclude<
+  z.output<typeof bundleResponseSchema>,
+  { error: string }
+>;
 
 export class CookbookBundleWorker {
   private readonly worker = new Worker(
@@ -32,10 +34,7 @@ export class CookbookBundleWorker {
       const pending = this.pending.get(response.id);
       this.pending.delete(response.id);
       if ("error" in response) pending?.reject(new Error(response.error));
-      else
-        pending?.resolve(
-          "metadata" in response ? response.metadata : response.bytes,
-        );
+      else pending?.resolve(response);
     });
     this.worker.addEventListener("messageerror", () =>
       this.close(new Error("Could not read cookbook Worker response")),
@@ -66,14 +65,18 @@ export class CookbookBundleWorker {
     });
   }
   async open(file: File) {
-    return cookbookBundleMetadataSchema.parse(
-      await this.request({ op: "open", file }),
-    );
+    const response = await this.request({ op: "open", file });
+    if (!("metadata" in response)) {
+      throw new Error("Expected cookbook bundle metadata");
+    }
+    return response.metadata;
   }
   async readImage(path: string) {
-    return z
-      .instanceof(Uint8Array)
-      .parse(await this.request({ op: "image", path }));
+    const response = await this.request({ op: "image", path });
+    if (!("bytes" in response)) {
+      throw new Error("Expected cookbook bundle image bytes");
+    }
+    return response.bytes;
   }
   close(
     error = new Error(

@@ -1,80 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { patchCachedListItem, removeCachedListItems } from "./optimistic-list";
+import { removeCachedListItems } from "./optimistic-list";
 
 type Row = { id: string; name: string; acquiredAt: Date | null };
 
 const row = (id: string, name = id): Row => ({ id, name, acquiredAt: null });
-const acquire = (item: Row): Row => ({ ...item, acquiredAt: new Date(0) });
-
-function isPageWithRows<TValue>(
-  value: TValue,
-): value is TValue & { items: Row[] } {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    "items" in value &&
-    Array.isArray(value.items)
-  );
-}
-
-describe("patchCachedListItem", () => {
-  it("patches the matching row of a plain list page", () => {
-    const patched = patchCachedListItem<Row>(
-      { items: [row("a"), row("b")], count: 2 },
-      "b",
-      acquire,
-    );
-    expect(patched).toEqual({
-      items: [row("a"), { ...row("b"), acquiredAt: new Date(0) }],
-      count: 2,
-    });
-  });
-
-  it("patches a list page that names its rows `data`", () => {
-    expect(
-      patchCachedListItem<Row>({ data: [row("a")] }, "a", acquire),
-    ).toEqual({ data: [{ ...row("a"), acquiredAt: new Date(0) }] });
-  });
-
-  /**
-   * The regression this helper exists for. A tag predicate matches the SSR
-   * loader's InfiniteData alongside the plain pages, and the previous patcher
-   * read `current.items` unconditionally — `undefined` on `{ pages }`, so
-   * `.map` threw and took the whole `onMutate` with it.
-   */
-  it("recurses into infinite pages instead of throwing on them", () => {
-    const cached = {
-      pages: [{ items: [row("a")] }, { items: [row("b")] }],
-      pageParams: [0, 1],
-    };
-    expect(() => patchCachedListItem<Row>(cached, "b", acquire)).not.toThrow();
-    expect(patchCachedListItem<Row>(cached, "b", acquire)).toEqual({
-      pages: [
-        { items: [row("a")] },
-        { items: [{ ...row("b"), acquiredAt: new Date(0) }] },
-      ],
-      pageParams: [0, 1],
-    });
-  });
-
-  it("hands back an entry that holds no list, such as a detail query", () => {
-    const detail = row("a");
-    expect(patchCachedListItem<Row>(detail, "a", acquire)).toBe(detail);
-    expect(patchCachedListItem<Row>(undefined, "a", acquire)).toBeUndefined();
-    expect(patchCachedListItem<Row>(null, "a", acquire)).toBeNull();
-  });
-
-  it("leaves every non-matching row untouched by identity", () => {
-    const keep = row("a");
-    const list = { items: [keep] };
-    const patched = patchCachedListItem<Row>(list, "zzz", acquire);
-    expect(patched).toBe(list);
-    expect(isPageWithRows(patched)).toBe(true);
-    if (!isPageWithRows(patched)) throw new Error("expected a list page");
-    expect(patched.items[0]).toBe(keep);
-  });
-});
 
 describe("removeCachedListItems", () => {
   it("removes matching rows from a raw array", () => {
@@ -101,12 +31,19 @@ describe("removeCachedListItems", () => {
         {
           items: [row("a")],
           count: 4,
-          meta: { totalCount: 4, cursor: "next" },
+          meta: { totalCount: 3, cursor: "next" },
         },
-        { data: [], count: 4, meta: { totalCount: 4 } },
+        { data: [], count: 4, meta: { totalCount: 3 } },
       ],
       pageParams: [0, 1],
     });
+  });
+
+  it("hands back non-list cache entries untouched", () => {
+    const detail = row("a");
+    expect(removeCachedListItems(detail, new Set(["a"]))).toBe(detail);
+    expect(removeCachedListItems(undefined, new Set(["a"]))).toBeUndefined();
+    expect(removeCachedListItems(null, new Set(["a"]))).toBeNull();
   });
 
   it("preserves identity when no row matches and safely ignores unrelated arrays", () => {

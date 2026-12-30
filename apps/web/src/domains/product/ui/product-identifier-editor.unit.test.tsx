@@ -196,6 +196,24 @@ describe("ProductIdentifierEditor", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Already listed");
   });
 
+  it("clears a duplicate entry refusal after removing or editing its barcode", () => {
+    mount();
+    fireEvent.change(entry(), { target: { value: UPC } });
+    fireEvent.keyDown(entry(), { key: "Enter" });
+    expect(entry()).toBeInvalid();
+    fireEvent.click(button(`Remove GTIN ${GTIN}`));
+    expect(entry()).toBeValid();
+    fireEvent.keyDown(entry(), { key: "Enter" });
+    expect(entry()).toHaveValue("");
+
+    fireEvent.change(entry(), { target: { value: UPC } });
+    fireEvent.keyDown(entry(), { key: "Enter" });
+    expect(entry()).toBeInvalid();
+    fireEvent.change(entry(), { target: { value: "" } });
+    fireEvent.change(entry(), { target: { value: UPC } });
+    expect(entry()).toBeValid();
+  });
+
   it("shows a replacement's problem in its row and cancels back to the saved value", async () => {
     const onSubmit = vi.fn();
     mount({ onSubmit });
@@ -324,6 +342,13 @@ describe("ProductIdentifierEditor", () => {
       name: "Provider bracket",
       price: null,
     });
+    expect(rowsOf(onSubmit.mock.calls[0]?.[0])).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          value: expect.objectContaining({ externalId: GTIN }),
+        }),
+      ]),
+    );
   });
 
   it("discards a lookup after the entry changes and clears the next result on edit", async () => {

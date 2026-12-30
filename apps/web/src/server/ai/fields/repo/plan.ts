@@ -112,10 +112,9 @@ function planFor(entity: ShortcodeEntity): EntityFieldsPlan | null {
   const fields: FieldPlan[] = models.flatMap((field) => {
     const suggest = field.control?.suggest;
     if (!suggest || !has(field.key)) return [];
-    const column = Object.entries(columns).find(
-      ([key]) => key === field.key,
-    )?.[1];
-    if (column?.notNull && !column.hasDefault) return [];
+    // SAFETY: `has(field.key)` just proved `field.key` is an own key of `columns`.
+    const column = columns[field.key as keyof typeof columns];
+    if (column.notNull && !column.hasDefault) return [];
     const review = financeReviewContext(entity, field.key);
     const apply = suggestApplyPolicy(entity, field.key);
     // Any other declared policy keeps the field out, so nothing here can write

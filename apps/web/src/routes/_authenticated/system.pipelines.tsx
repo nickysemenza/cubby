@@ -12,15 +12,13 @@ export const Route = createFileRoute("/_authenticated/system/pipelines")({
   loaderDeps: ({ search }) => ({ view: search.view }),
   loader: ({ context, deps }) => {
     if (!deps.view || deps.view === "overview") {
-      void Promise.allSettled([
-        context.queryClient.prefetchQuery(workQueue.status.queryOptions({})),
-        context.queryClient.prefetchQuery(
-          workQueue.diagnostics.queryOptions({}),
-        ),
-        context.queryClient.prefetchQuery(
-          machinery.scheduledJobs.queryOptions({}),
-        ),
-      ]);
+      void context.queryClient.prefetchQuery(workQueue.status.queryOptions({}));
+      void context.queryClient.prefetchQuery(
+        workQueue.diagnostics.queryOptions({}),
+      );
+      void context.queryClient.prefetchQuery(
+        machinery.scheduledJobs.queryOptions({}),
+      );
     }
     return { renderedAt: Date.now() };
   },

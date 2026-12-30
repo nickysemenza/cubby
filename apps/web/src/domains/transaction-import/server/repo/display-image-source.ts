@@ -29,10 +29,12 @@ const sourceDisplaySettlementsSql =
         `)}
       )`;
 
+const recordMerchantKey = sql`btrim(regexp_replace(lower(record.merchant), '\\s+', ' ', 'g'))`;
+
 /** One history scan for all source-record merchants requested by this image batch. */
 const sourceMerchantImagesSql = (): SQL => {
   const merchantKeys = sql`
-    SELECT DISTINCT btrim(regexp_replace(lower(record.merchant), '\\s+', ' ', 'g'))
+    SELECT DISTINCT ${recordMerchantKey}
     FROM "SourceTransactionRecord" record
     WHERE record.id = ANY(ARRAY(
         SELECT refs."entityId" FROM refs
@@ -40,7 +42,7 @@ const sourceMerchantImagesSql = (): SQL => {
       ))
       AND ${notDeleted("record")}
       AND record.merchant IS NOT NULL
-      AND btrim(regexp_replace(lower(record.merchant), '\\s+', ' ', 'g')) <> ''`;
+      AND ${recordMerchantKey} <> ''`;
   return sql`, source_merchant_vendors AS MATERIALIZED (
     ${suggestedMerchantVendorCandidatesSql(merchantKeys)}
   )`;
@@ -77,7 +79,7 @@ export const sourceTransactionDisplayImages = {
              seller.name::text AS caption
       FROM "SourceTransactionRecord" record
       JOIN source_merchant_vendors merchant
-        ON merchant."merchantKey" = btrim(regexp_replace(lower(record.merchant), '\\s+', ' ', 'g'))
+        ON merchant."merchantKey" = ${recordMerchantKey}
       JOIN "Vendor" seller ON seller.shortcode = merchant."vendorShortcode" AND ${notDeleted("seller")}
       JOIN LATERAL (
         SELECT ${entitySchema.enum.vendor}::text AS "entityKind", seller.id AS "entityId"

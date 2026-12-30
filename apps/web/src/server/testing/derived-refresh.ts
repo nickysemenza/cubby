@@ -130,8 +130,13 @@ export async function drainStoredDerived(
     if (signal?.aborted) return;
     if (!(await runSnapshotPage(db, computes, { force: page === 0, signal }))) {
       // Settle the captured writes too, as the daily rebuild's drain does.
-      for (let drain = 0; drain < maxPages; drain++)
-        if (!(await drainDerivedWrites(db, computes)).more) return;
+      for (let drain = 0; drain < maxPages; drain++) {
+        const outcome = await drainDerivedWrites(db, computes);
+        if ("failure" in outcome) throw outcome.failure;
+        if (outcome.skipped)
+          throw new Error("Captured derived write drain was skipped");
+        if (!outcome.more) return;
+      }
       throw new Error(`Captured derived writes exceeded ${maxPages} drains`);
     }
   }

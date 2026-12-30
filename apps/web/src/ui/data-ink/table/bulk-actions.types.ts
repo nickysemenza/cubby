@@ -22,11 +22,7 @@ export interface BulkAction<TData extends RowData> {
   id: string;
   label: string;
   icon?: ReactNode;
-  /**
-   * Renders destructive. Replaces the old `id === "delete"` convention in
-   * `BulkActionBar`, which quietly assumed one destructive action existed and
-   * that it was always minted by `useOptimisticDelete`.
-   */
+  /** Renders destructive styling for the action button. */
   tone?: "destructive";
   /** Minimum number of selected rows required (default: 1) */
   minSelection?: number;

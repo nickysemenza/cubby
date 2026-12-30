@@ -855,12 +855,8 @@ public actor CompanionImageWorker {
         queueProgress?.completedCount = max(0, snapshot.completedCount - sessionCompletedBaseline)
         // Kept on disk: the updated build delivers it.
         if case .updateRequired(let error) = outcome { enterUpdateRequired(error) }
-        scheduleDeliveryRetry()
-        reportActivity()
-    }
-
-    private func scheduleDeliveryRetry() {
         scheduleDeliveryRetry(after: deliverySnapshot.nextAttemptAt)
+        reportActivity()
     }
 
     private func scheduleDeliveryRetry(after next: ContinuousClock.Instant?) {
@@ -1181,10 +1177,7 @@ public actor CompanionImageWorker {
         backgroundTask?.cancel()
         drainRetry?.cancel()
         drainRetry = nil
-        deliveryRetry?.cancel()
-        deliveryRetry = nil
         deliveryRequested = false
-        deliveryTask?.cancel()
         reconcileConnection()
         reportActivity()
     }
@@ -1302,11 +1295,7 @@ enum CompanionDoorbellFrame: Equatable, Sendable {
     /// Anything but a decoded `ready` is a ring: an unrecognized frame costs a pull, never work.
     init(_ message: URLSessionWebSocketTask.Message) {
         struct Envelope: Decodable { let type: String }
-        let data: Data
-        switch message {
-        case .string(let text): data = Data(text.utf8)
-        case .data(let bytes): data = bytes
-        @unknown default:
+        guard let data = AuthenticatedSocketSupport.data(from: message) else {
             self = .ring
             return
         }

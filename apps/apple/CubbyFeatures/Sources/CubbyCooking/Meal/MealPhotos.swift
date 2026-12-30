@@ -29,7 +29,6 @@ enum MealPhotos {
                 transparentURL: image.transparentURL,
                 isCover: media.isCover(image),
                 isBorrowed: !image.isOwn(forSubjectID: row.id),
-                sourceClass: image.sourceClass?.rawValue,
                 ownerEntity: image.owner?.entityKind,
                 ownerID: image.owner?.entityId,
                 ownerLabel: image.resolvedOwnerLabel,

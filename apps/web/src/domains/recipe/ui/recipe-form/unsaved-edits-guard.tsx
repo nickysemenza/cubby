@@ -36,7 +36,6 @@ export const UnsavedEditsGuard: FC<{
         if (!open) guard.stay();
       }}
       onConfirm={guard.leave}
-      onCancel={guard.stay}
     />
   );
 };

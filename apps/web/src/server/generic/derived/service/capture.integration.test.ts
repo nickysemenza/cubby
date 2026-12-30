@@ -9,6 +9,7 @@ import {
   membershipKey,
 } from "~/server/db/derived-capture";
 import { entityStoredDerivedDeclarations } from "~/server/db/derived-declarations";
+import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { getDb } from "~/server/db/helpers/core";
 import { entityLink, mealFoodEntry } from "~/server/db/schema";
@@ -339,6 +340,124 @@ describe("derived write capture", () => {
       expect.objectContaining({
         op: "update",
         previous: expect.objectContaining({ productId: [p1.id] }),
+      }),
+    ]);
+  });
+
+  it("captures an in-place primary-key update as a broad dirty target with prior match values", async () => {
+    const meal = await insertFieldsFixture(ctx.db, "meal", {
+      name: "Synthetic PK move meal",
+      date: "2026-10-09",
+    });
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic PK move eater",
+      kind: "member",
+    });
+    const p1 = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic PK move product",
+    });
+    const [entry] = await unwrapDb(ctx.db)
+      .insert(mealFoodEntry)
+      .values({
+        mealId: meal.id,
+        ledgerPartyId: party.id,
+        sourceKind: "product",
+        productId: p1.id,
+        amountValue: 1,
+        amountUnit: "each",
+      })
+      .returning({ id: mealFoodEntry.id });
+    await drainAll();
+    queue.messages.length = 0;
+
+    // Pure PK move on a non-ownerKinds table: must record a broad dirty target
+    // with wildcard columns and preserve prior match values from derived_old.
+    await unwrapDb(ctx.db).execute(
+      sql`UPDATE "MealFoodEntry" SET id = gen_random_uuid() WHERE id = ${entry!.id}::uuid`,
+    );
+
+    const { rows } = await unwrapDb(ctx.db).execute<{
+      entityId: string;
+      op: string;
+      columns: string[] | null;
+      previous: Record<string, string[]> | null;
+    }>(
+      sql`SELECT "entityId", op, columns, previous FROM "DerivedDirtyTarget" WHERE compute = 'table:MealFoodEntry' ORDER BY "dirtyAt"`,
+    );
+    expect(rows).toEqual([
+      expect.objectContaining({
+        entityId: DERIVED_BROAD_ENTITY_ID,
+        op: "update",
+        columns: null,
+        previous: expect.objectContaining({ productId: [p1.id] }),
+      }),
+    ]);
+  });
+
+  it("records wildcard columns when one statement moves a primary key and edits another row", async () => {
+    const meal = await insertFieldsFixture(ctx.db, "meal", {
+      name: "Synthetic mixed PK move meal",
+      date: "2026-10-10",
+    });
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic mixed PK move eater",
+      kind: "member",
+    });
+    const p1 = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic mixed PK product A",
+    });
+    const p2 = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic mixed PK product B",
+    });
+    const inserted = await unwrapDb(ctx.db)
+      .insert(mealFoodEntry)
+      .values([
+        {
+          mealId: meal.id,
+          ledgerPartyId: party.id,
+          sourceKind: "product",
+          productId: p1.id,
+          amountValue: 1,
+          amountUnit: "each",
+        },
+        {
+          mealId: meal.id,
+          ledgerPartyId: party.id,
+          sourceKind: "product",
+          productId: p2.id,
+          amountValue: 2,
+          amountUnit: "each",
+        },
+      ])
+      .returning({ id: mealFoodEntry.id });
+    const [e1, e2] = inserted;
+    await drainAll();
+    queue.messages.length = 0;
+
+    await unwrapDb(ctx.db).execute(
+      sql`UPDATE "MealFoodEntry"
+        SET
+          id = CASE WHEN id = ${e1!.id}::uuid THEN gen_random_uuid() ELSE id END,
+          "amountValue" = CASE WHEN id = ${e2!.id}::uuid THEN 3 ELSE "amountValue" END
+        WHERE id IN (${e1!.id}::uuid, ${e2!.id}::uuid)`,
+    );
+
+    const { rows } = await unwrapDb(ctx.db).execute<{
+      entityId: string;
+      op: string;
+      columns: string[] | null;
+      previous: Record<string, string[]> | null;
+    }>(
+      sql`SELECT "entityId", op, columns, previous FROM "DerivedDirtyTarget" WHERE compute = 'table:MealFoodEntry' ORDER BY "dirtyAt"`,
+    );
+    expect(rows).toEqual([
+      expect.objectContaining({
+        entityId: DERIVED_BROAD_ENTITY_ID,
+        op: "update",
+        columns: null,
+        previous: expect.objectContaining({
+          productId: expect.arrayContaining([p1.id, p2.id]),
+        }),
       }),
     ]);
   });

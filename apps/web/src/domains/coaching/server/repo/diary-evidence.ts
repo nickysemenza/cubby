@@ -10,6 +10,15 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { productUnitMappings } from "~/server/db/tables/food";
 
+const liveRecipePortionsForMember = (memberId: LedgerPartyId) => sql`
+        FROM "MealRecipePortion" pr
+        JOIN "Meal" m ON m.id = pr."mealId" AND ${notDeleted("m")}
+        JOIN "MealRecipe" mr ON mr.id = pr."mealRecipeId" AND ${notDeleted("mr")}
+        JOIN "Meal" sm ON sm.id = mr."mealId" AND ${notDeleted("sm")}
+        JOIN "Recipe" r ON r.id = mr."recipeId" AND ${notDeleted("r")}
+       WHERE pr."ledgerPartyId" = ${memberId} AND ${notDeleted("pr")}
+`;
+
 /**
  * Cheap per-day evidence stamp for one member's Diary.
  *
@@ -96,13 +105,7 @@ export async function getDiaryDayStamps(
                ELSE r."totalsComputedAt" IS NULL OR
                  r.totals ->> 'calculationVersion' IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}
              END AS uncacheable
-        FROM "MealRecipePortion" pr
-        JOIN "Meal" m ON m.id = pr."mealId" AND ${notDeleted("m")}
-        JOIN "MealRecipe" mr ON mr.id = pr."mealRecipeId" AND ${notDeleted("mr")}
-        JOIN "Meal" sm ON sm.id = mr."mealId" AND ${notDeleted("sm")}
-        JOIN "Recipe" r ON r.id = mr."recipeId" AND ${notDeleted("r")}
-       WHERE pr."ledgerPartyId" = ${memberId}
-         AND ${notDeleted("pr")}
+        ${liveRecipePortionsForMember(memberId)}
          AND m."date" BETWEEN ${from}::date AND ${to}::date
     ) x
     GROUP BY x."date"
@@ -135,12 +138,7 @@ export async function getDiaryAndWeightEvidenceStart(
        WHERE e."ledgerPartyId" = ${memberId} AND ${notDeleted("e")}
       UNION ALL
       SELECT min(m."date") AS d
-        FROM "MealRecipePortion" pr
-        JOIN "Meal" m ON m.id = pr."mealId" AND ${notDeleted("m")}
-        JOIN "MealRecipe" mr ON mr.id = pr."mealRecipeId" AND ${notDeleted("mr")}
-        JOIN "Meal" sm ON sm.id = mr."mealId" AND ${notDeleted("sm")}
-        JOIN "Recipe" r ON r.id = mr."recipeId" AND ${notDeleted("r")}
-       WHERE pr."ledgerPartyId" = ${memberId} AND ${notDeleted("pr")}
+        ${liveRecipePortionsForMember(memberId)}
       UNION ALL
       SELECT (min(s."start") AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date AS d
         FROM "HealthReading" s

@@ -5,7 +5,11 @@ import {
   SHORTCODE_CHARS,
   SHORTCODE_BODY_PATTERN,
 } from "./shortcode-alphabet";
-import { SHORTCODE_SCHEMA, type ShortcodeFor } from "./shortcode-schema";
+import {
+  SHORTCODE_SCHEMA,
+  SHORTCODE_TYPES,
+  type ShortcodeFor,
+} from "./shortcode-schema";
 
 export {
   LEGACY_SHORTCODE_BODY_LENGTH,
@@ -41,13 +45,8 @@ const isLegacyPrefix = (
   Object.hasOwn(LEGACY_SHORTCODE_PREFIX, prefix);
 
 const PREFIX_TO_TYPE: Partial<Record<string, ShortcodeType>> = {};
-const isShortcodeType = (type: string): type is ShortcodeType =>
-  Object.hasOwn(SHORTCODE_PREFIX, type);
-
-for (const [type, prefix] of Object.entries(SHORTCODE_PREFIX)) {
-  if (isShortcodeType(type)) {
-    PREFIX_TO_TYPE[prefix] = type;
-  }
+for (const type of SHORTCODE_TYPES) {
+  PREFIX_TO_TYPE[SHORTCODE_PREFIX[type]] = type;
 }
 
 /**
@@ -154,7 +153,7 @@ export function generateShortcode<T extends ShortcodeType>(
 ): ShortcodeFor<T>;
 export function generateShortcode(type: ShortcodeType): AnyShortcode {
   return SHORTCODE_SCHEMA[type].parse(
-    `${SHORTCODE_PREFIX[type]}${shortcodeBody(SHORTCODE_BODY_LENGTH)}`,
+    `${SHORTCODE_PREFIX[type]}${shortcodeBody()}`,
   );
 }
 
@@ -171,21 +170,6 @@ interface ParsedShortcodeFor<T extends ShortcodeType> {
 export type ParsedShortcode = {
   [T in ShortcodeType]: ParsedShortcodeFor<T>;
 }[ShortcodeType];
-
-const parsedShortcodeFields = z.object({
-  type: z.string(),
-  shortcode: z.string(),
-});
-
-/** Validate the dependent pair with the same catalog-derived schema that owns its brand. */
-const canonicalParsedShortcode = z.custom<ParsedShortcode>((value) => {
-  const pair = parsedShortcodeFields.safeParse(value);
-  if (!pair.success || !isShortcodeType(pair.data.type)) return false;
-  const code = SHORTCODE_SCHEMA[pair.data.type].safeParse(pair.data.shortcode);
-  // ZodString normalization is allowed for ordinary input, but this pair promises
-  // its value is already canonical as well as belonging to its discriminator.
-  return code.success && code.data === pair.data.shortcode;
-});
 
 /**
  * Parse a shortcode into its entity type and canonical form, accepting both
@@ -207,11 +191,11 @@ export function parseShortcode(code: string): ParsedShortcode | null {
     : PREFIX_TO_TYPE[prefix];
   if (!type) return null;
 
-  const parsed = canonicalParsedShortcode.safeParse({
-    type,
-    shortcode: `${SHORTCODE_PREFIX[type]}${normalized.slice(dash + 1)}`,
-  });
-  return parsed.success ? parsed.data : null;
+  const canonical = `${SHORTCODE_PREFIX[type]}${normalized.slice(dash + 1)}`;
+  const parsed = SHORTCODE_SCHEMA[type].safeParse(canonical);
+  if (!parsed.success || parsed.data !== canonical) return null;
+  // The schema is selected by the discriminator used in the returned pair.
+  return { type, shortcode: parsed.data } as ParsedShortcode;
 }
 
 /**
@@ -222,24 +206,11 @@ export function parseShortcode(code: string): ParsedShortcode | null {
 export function extractShortcodeFromScan(
   rawValue: string,
 ): ParsedShortcode | null {
-  const trimmed = rawValue.trim();
-
-  // Try parsing as a raw shortcode first
-  const direct = parseShortcode(trimmed);
+  const direct = parseShortcode(rawValue);
   if (direct) return direct;
-
-  // Try parsing as a URL and extracting the last path segment
-  try {
-    const url = new URL(trimmed);
-    const lastSegment = url.pathname.split("/").filter(Boolean).pop();
-    if (lastSegment) {
-      return parseShortcode(lastSegment);
-    }
-  } catch {
-    // Not a valid URL
-  }
-
-  return null;
+  const url = URL.parse(rawValue.trim());
+  const lastSegment = url?.pathname.split("/").filter(Boolean).pop();
+  return lastSegment ? parseShortcode(lastSegment) : null;
 }
 
 /**

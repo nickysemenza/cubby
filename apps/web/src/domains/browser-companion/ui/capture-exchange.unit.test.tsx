@@ -43,126 +43,120 @@ it("distinguishes seeded pages from missing requests and unfinished reads", () =
   expect(screen.getByText(/No report was recorded/)).toBeTruthy();
 });
 
-it.each(["synthetic", "Run history"])(
-  "omits legacy photo groups without positions while keeping raw saved reports inspectable in %s",
-  (source) => {
-    const { container } = render(
-      <CaptureExchange
-        source={source}
-        data={{
-          request: null,
-          response: {
-            observation: {
-              visibleOrders: [
-                { orderId: "SYN-110", linkRef: "l1", imageRefs: ["i1", "i2"] },
-                { orderId: "SYN-220", linkRef: "l2" },
-              ],
-              images: [
-                {
-                  ref: "i1",
-                  alt: "Tea cup",
-                  width: 200,
-                  height: 200,
-                  src: "https://shop.example/cup.jpg",
-                },
-              ],
-            },
+it("omits legacy photo groups without positions while keeping raw saved reports inspectable", () => {
+  const { container } = render(
+    <CaptureExchange
+      source="Run history"
+      data={{
+        request: null,
+        response: {
+          observation: {
+            visibleOrders: [
+              { orderId: "SYN-110", linkRef: "l1", imageRefs: ["i1", "i2"] },
+              { orderId: "SYN-220", linkRef: "l2" },
+            ],
+            images: [
+              {
+                ref: "i1",
+                alt: "Tea cup",
+                width: 200,
+                height: 200,
+                src: "https://shop.example/cup.jpg",
+              },
+            ],
           },
-        }}
-      />,
-    );
-    expect(screen.queryByText("Photos by order")).toBeNull();
-    expect(screen.queryByText("Photos in page order")).toBeNull();
-    fireEvent.click(screen.getByText("From Chrome · saved report"));
-    expect(screen.getByText(/"imageRefs"/)).toBeTruthy();
-    expect(screen.getByText(/"SYN-110"/)).toBeTruthy();
-    expect(screen.getByText(/"Tea cup"/)).toBeTruthy();
-    expect(container.querySelector("img")).toBeNull();
-  },
-);
+        },
+      }}
+    />,
+  );
+  expect(screen.queryByText("Photos by order")).toBeNull();
+  expect(screen.queryByText("Photos in page order")).toBeNull();
+  fireEvent.click(screen.getByText("From Chrome · saved report"));
+  expect(screen.getByText(/"imageRefs"/)).toBeTruthy();
+  expect(screen.getByText(/"SYN-110"/)).toBeTruthy();
+  expect(screen.getByText(/"Tea cup"/)).toBeTruthy();
+  expect(container.querySelector("img")).toBeNull();
+});
 
-it.each(["Corpus", "Run history"])(
-  "shows photos in page order with repeats and order link markers in %s",
-  (source) => {
-    const { container } = render(
-      <CaptureExchange
-        source={source}
-        data={{
-          request: null,
-          response: {
-            observation: {
-              visibleOrders: [
-                {
-                  orderId: "SYN-110",
-                  linkRef: "l1",
-                  ...(source === "Run history" && { imageRefs: ["i2"] }),
-                },
-              ],
-              links: [
-                {
-                  ref: "l1",
-                  kind: "order",
-                  label: "View order",
-                  href: "https://shop.example/orders/110",
-                },
-                {
-                  ref: "l2",
-                  kind: "order",
-                  label: "Older order",
-                  href: "https://shop.example/orders/100",
-                },
-                {
-                  ref: "l3",
-                  kind: "other",
-                  label: "Help",
-                  href: "https://shop.example/help",
-                },
-              ],
-              images: [
-                {
-                  ref: "i1",
-                  alt: "Tea cup",
-                  width: 200,
-                  height: 200,
-                  src: "https://shop.example/cup.jpg",
-                },
-                {
-                  ref: "i2",
-                  alt: "",
-                  width: 200,
-                  height: 200,
-                  src: "https://shop.example/bowl.jpg",
-                },
-              ],
-              positions: [
-                { ref: "l2", offset: 40 },
-                { ref: "l1", offset: 0 },
-                { ref: "i1", offset: 10 },
-                { ref: "l3", offset: 15 },
-                { ref: "i1", offset: 20 },
-                { ref: "i2", offset: 30 },
-              ],
-            },
+it("shows photos in page order with repeats and order link markers", () => {
+  const { container } = render(
+    <CaptureExchange
+      source="Run history"
+      data={{
+        request: null,
+        response: {
+          observation: {
+            visibleOrders: [
+              {
+                orderId: "SYN-110",
+                linkRef: "l1",
+                imageRefs: ["i2"],
+              },
+            ],
+            links: [
+              {
+                ref: "l1",
+                kind: "order",
+                label: "View order",
+                href: "https://shop.example/orders/110",
+              },
+              {
+                ref: "l2",
+                kind: "order",
+                label: "Older order",
+                href: "https://shop.example/orders/100",
+              },
+              {
+                ref: "l3",
+                kind: "other",
+                label: "Help",
+                href: "https://shop.example/help",
+              },
+            ],
+            images: [
+              {
+                ref: "i1",
+                alt: "Tea cup",
+                width: 200,
+                height: 200,
+                src: "https://shop.example/cup.jpg",
+              },
+              {
+                ref: "i2",
+                alt: "",
+                width: 200,
+                height: 200,
+                src: "https://shop.example/bowl.jpg",
+              },
+            ],
+            positions: [
+              { ref: "l2", offset: 40 },
+              { ref: "l1", offset: 0 },
+              { ref: "i1", offset: 10 },
+              { ref: "l3", offset: 15 },
+              { ref: "i1", offset: 20 },
+              { ref: "i2", offset: 30 },
+            ],
           },
-        }}
-      />,
-    );
-    fireEvent.click(screen.getByText("Photos in page order"));
-    expect(screen.queryByText("Photos by order")).toBeNull();
-    expect(
-      screen.getAllByRole("listitem").map((item) => item.textContent),
-    ).toEqual([
-      "l1 Order SYN-110",
-      "i1 Tea cup",
-      "i1 Tea cup",
-      "i2 Unlabelled photo",
-      "l2 Order link",
-    ]);
-    expect(container.querySelector("img")).toBeNull();
-    expect(container.querySelector("a")).toBeNull();
-    expect(container.textContent).not.toContain("shop.example");
-  },
-);
+        },
+      }}
+    />,
+  );
+  fireEvent.click(screen.getByText("Photos in page order"));
+  expect(screen.queryByText("Photos by order")).toBeNull();
+  expect(
+    screen.getAllByRole("listitem").map((item) => item.textContent),
+  ).toEqual([
+    "l1 Order SYN-110",
+    "i1 Tea cup",
+    "i1 Tea cup",
+    "i2 Unlabelled photo",
+    "l2 Order link",
+  ]);
+  expect(container.querySelector("img")).toBeNull();
+  expect(container.querySelector("a")).toBeNull();
+  expect(container.textContent).not.toContain("shop.example");
+});
 
 it("shows the recorded durations once for either report shape and keeps old samples readable", () => {
   const old = { load: 10, settle: 350, read: 40, images: 100 };
@@ -197,63 +191,60 @@ it("shows the recorded durations once for either report shape and keeps old samp
   expect(screen.queryByText(/On device/)).toBeNull();
 });
 
-it.each(["Corpus", "Run history"])(
-  "discloses collapsed items as inert plain-text rows distinct from visible evidence in %s",
-  (source) => {
-    const items = [
-      "Saucer Qty: 1 $5.00",
-      "Saucer Qty: 1 $5.00",
-      '<a href="https://shop.example/item">Kettle</a> <img src="https://shop.example/kettle.png">',
-    ];
-    render(
-      <Unfolded>
-        <CaptureExchange
-          source={source}
-          data={{
-            request: null,
-            response: {
-              observation: {
-                text: "Order total $15.00",
-                collapsedItems: items,
-              },
+it("discloses collapsed items as inert plain-text rows distinct from visible evidence", () => {
+  const items = [
+    "Saucer Qty: 1 $5.00",
+    "Saucer Qty: 1 $5.00",
+    '<a href="https://shop.example/item">Kettle</a> <img src="https://shop.example/kettle.png">',
+  ];
+  render(
+    <Unfolded>
+      <CaptureExchange
+        source="Run history"
+        data={{
+          request: null,
+          response: {
+            observation: {
+              text: "Order total $15.00",
+              collapsedItems: items,
             },
-          }}
-        />
-      </Unfolded>,
-    );
+          },
+        }}
+      />
+    </Unfolded>,
+  );
 
-    const trigger = screen.getByRole("button", {
-      name: "Collapsed items",
-    });
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(
-      trigger.closest("[data-slot='disclosure-summary']")?.textContent,
-    ).toContain("3");
-    expect(screen.queryByText(/Saucer/)).toBeNull();
+  const trigger = screen.getByRole("button", {
+    name: "Collapsed items",
+  });
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(
+    trigger.closest("[data-slot='disclosure-summary']")?.textContent,
+  ).toContain("3");
+  expect(screen.queryByText(/Saucer/)).toBeNull();
 
-    fireEvent.click(trigger);
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    expect(
-      screen.getByText(/only visible text can support a quote/i),
-    ).toBeTruthy();
+  fireEvent.click(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(
+    screen.getByText(/only visible text can support a quote/i),
+  ).toBeTruthy();
 
-    const list = screen.getByRole("list", { name: "Collapsed items" });
-    expect(
-      within(list)
-        .getAllByRole("listitem")
-        .map((row) => row.textContent),
-    ).toEqual(items);
-    expect(
-      list.querySelector(
-        "a, button, img, [role='button'], [role='link'], [tabindex]",
-      ),
-    ).toBeNull();
+  const list = screen.getByRole("list", { name: "Collapsed items" });
+  expect(
+    within(list)
+      .getAllByRole("listitem")
+      .map((row) => row.textContent),
+  ).toEqual(items);
+  expect(
+    list.querySelector(
+      "a, button, img, [role='button'], [role='link'], [tabindex]",
+    ),
+  ).toBeNull();
 
-    fireEvent.click(trigger);
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("list", { name: "Collapsed items" })).toBeNull();
-  },
-);
+  fireEvent.click(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("list", { name: "Collapsed items" })).toBeNull();
+});
 
 it("omits the collapsed items disclosure on old or empty reports", () => {
   const view = (response: Record<string, unknown> | null) => (

@@ -1,8 +1,6 @@
 import type { RowDiagnosticOut } from "@cubby/schemas/recipe-shared";
 
-export type RowWarningCode = NonNullable<
-  RowDiagnosticOut["warnings"]
->[number]["code"];
+type RowWarningCode = NonNullable<RowDiagnosticOut["warnings"]>[number]["code"];
 
 /** Short badge label and one-line explanation for each costing row warning. */
 export const rowWarningLabels = {

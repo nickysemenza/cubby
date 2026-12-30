@@ -199,11 +199,11 @@ const readAttachmentContext = async (
   availableBytes: number,
   onBytes: (count: number) => void,
   convertPdf: typeof convertPdfToMarkdown = convertPdfToMarkdown,
-): Promise<{
-  part: MailContentPart;
-  encoded: string;
-  imageBytes: Uint8Array | null;
-} | null> => {
+): Promise<
+  | { encoded: string; part: MailContentPart }
+  | { encoded: string; imageBytes: Uint8Array }
+  | null
+> => {
   const mimeType = attachment.mimeType;
   const supported =
     mimeType === "application/pdf" ||
@@ -216,6 +216,7 @@ const readAttachmentContext = async (
   onBytes(bytes.byteLength);
   if (bytes.byteLength < attachment.size || bytes.byteLength > availableBytes)
     return null;
+  if (mimeType.startsWith("image/")) return { encoded, imageBytes: bytes };
   if (mimeType === "application/pdf") {
     const converted = await convertPdf(bytes, attachment.filename);
     if (converted) {
@@ -225,7 +226,6 @@ const readAttachmentContext = async (
           content: `Attachment ${attachment.filename} (PDF extracted to Markdown):\n${converted.markdown}`,
         },
         encoded,
-        imageBytes: null,
       };
     }
   }
@@ -235,14 +235,10 @@ const readAttachmentContext = async (
         content: `Attachment ${attachment.filename}:\n${bytes.toString("utf8")}`,
       }
     : {
-        type: mimeType === "application/pdf" ? "document" : "image",
+        type: "document",
         source: { type: "inline", value: bytes.toString("base64"), mimeType },
       };
-  return {
-    part,
-    encoded,
-    imageBytes: mimeType.startsWith("image/") ? bytes : null,
-  };
+  return { part, encoded };
 };
 
 /** External image/transform seams keep private source bytes transient. */
@@ -295,6 +291,18 @@ async function acquireRemoteImage(
   }
 }
 
+const inlineImagePart = (image: {
+  bytes: Uint8Array;
+  mimeType: string;
+}): MailContentPart => ({
+  type: "image",
+  source: {
+    type: "inline",
+    value: Buffer.from(image.bytes).toString("base64"),
+    mimeType: image.mimeType,
+  },
+});
+
 type PreparedImage = { bytes: Uint8Array; index: number };
 
 async function upgradeImageDetail(
@@ -311,14 +319,7 @@ async function upgradeImageDetail(
     const larger = await prepare(image.bytes, "detail");
     if (!larger) continue;
     const prior = content[image.index]!;
-    content[image.index] = {
-      type: "image",
-      source: {
-        type: "inline",
-        value: Buffer.from(larger.bytes).toString("base64"),
-        mimeType: larger.mimeType,
-      },
-    };
+    content[image.index] = inlineImagePart(larger);
     if (modelBytes() > MAX_TRANSIENT_BYTES) content[image.index] = prior;
     else changed = true;
   }
@@ -368,9 +369,7 @@ export async function interpretMailRelevance(
     } catch (error) {
       if (!(error instanceof ModelImageInputError)) throw error;
       complete = false;
-      imageFailures.push(
-        error instanceof Error ? error.message : String(error),
-      );
+      imageFailures.push(error.message);
       return null;
     }
   };
@@ -392,22 +391,6 @@ export async function interpretMailRelevance(
     content.splice(content.length - parts.length, parts.length);
     complete = false;
     return false;
-  };
-  const preparePart = async (bytes: Uint8Array) => {
-    const image = await prepare(bytes, "standard");
-    return image
-      ? {
-          part: {
-            type: "image",
-            source: {
-              type: "inline",
-              value: Buffer.from(image.bytes).toString("base64"),
-              mimeType: image.mimeType,
-            },
-          } satisfies MailContentPart,
-          prepared: true,
-        }
-      : null;
   };
   for (const attachment of normalized.attachments) {
     if (acquiredBytes >= MAX_ORIGINAL_BYTES) {
@@ -436,32 +419,32 @@ export async function interpretMailRelevance(
       continue;
     }
     onAttachment?.(attachment.sourceKey, context.encoded);
-    const image = context.imageBytes
-      ? await preparePart(context.imageBytes)
-      : { part: context.part, prepared: false };
+    if ("part" in context) {
+      add([context.part]);
+      continue;
+    }
+    const image = await prepare(context.imageBytes, "standard");
     if (!image) {
       complete = false;
       continue;
     }
-    const parts: MailContentPart[] =
-      attachment.contentId && image.part.type === "image"
-        ? [
-            {
-              type: "text",
-              content: `Inline Email image cid:${attachment.contentId}`,
-            },
-            image.part,
-          ]
-        : [image.part];
+    const imagePart = inlineImagePart(image);
+    const parts: MailContentPart[] = attachment.contentId
+      ? [
+          {
+            type: "text",
+            content: `Inline Email image cid:${attachment.contentId}`,
+          },
+          imagePart,
+        ]
+      : [imagePart];
     if (!add(parts)) continue;
-    if (image.part.type === "image") suppliedImageCount++;
-    if (image.prepared && context.imageBytes)
-      preparedImages.push({
-        bytes: context.imageBytes,
-        index: content.length - 1,
-      });
-    if (attachment.contentId && image.part.type === "image")
-      availableContentIds.add(attachment.contentId);
+    suppliedImageCount++;
+    preparedImages.push({
+      bytes: context.imageBytes,
+      index: content.length - 1,
+    });
+    if (attachment.contentId) availableContentIds.add(attachment.contentId);
   }
   // Only content images the compactor could not explain need network pixels.
   // Its existing structural tracking-pixel filter applies before this list.
@@ -496,14 +479,7 @@ export async function interpretMailRelevance(
     }
     const parts: MailContentPart[] = [
       { type: "text", content: `Email content image ${src}` },
-      {
-        type: "image",
-        source: {
-          type: "inline",
-          value: Buffer.from(image.bytes).toString("base64"),
-          mimeType: image.mimeType,
-        },
-      },
+      inlineImagePart(image),
     ];
     if (!add(parts)) continue;
     suppliedImageCount++;
@@ -553,14 +529,12 @@ export async function interpretMailRelevance(
   }
   const readable =
     suppliedImageCount === 0 || decision.imageReadability === "sufficient";
+  const diagnostics = evidence(decision, detailRetried);
   const classification =
     decision.classification === "unrelated" &&
-    (!complete ||
-      !readable ||
-      !view.complete(availableContentIds, suppliedSources))
+    (!diagnostics.complete || !readable)
       ? "uncertain"
       : decision.classification;
-  const diagnostics = evidence(decision, detailRetried);
   ports.onEvidence?.(diagnostics);
   return relevanceWithEvidence(decision, classification, diagnostics);
 }

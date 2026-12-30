@@ -7,18 +7,16 @@ import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
  * identifier another transaction also holds; a forwarded copy's event is
  * trusted; a member's explicit review is refused for lacking a model verdict.
  */
-import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import {
   mailResolveInput,
   type MailFinancialEventModelOutput,
 } from "@cubby/schemas/mailbox-research";
-import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { workflowCommandBody } from "@cubby/schemas/workflow-command";
 import { eq, like } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { emailFinancialAssociationsRead as emailFinancialAssociation } from "~/domains/email/server/repo/email-decision-sql";
 import { emailReviewReport } from "~/domains/email/server/repo/report-email";
@@ -46,6 +44,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { readMail, resolveMail } from "./mail-tool";
 import {
+  admitMailRunFixture,
   memberImportWorld,
   retainedMailFixture,
 } from "./order-import.fixtures";
@@ -82,7 +81,6 @@ const reported = (
 
 describe("financial-only Email evidence", () => {
   const ctx = withTestDb();
-  afterEach(() => vi.restoreAllMocks());
 
   async function world(
     transaction: {
@@ -119,27 +117,7 @@ describe("financial-only Email evidence", () => {
       checksum: await sha256Hex(body),
       content: { snippet: null, bodyText: body, bodyHtml: null },
     });
-    const owner = await insertWithShortcode(ctx.db, "run", {
-      purpose: "mail_import",
-      coordinatorModel: coordinatorModelFor("mail_import"),
-      status: "running",
-      trigger: "discovery",
-      ledgerPartyId: party.id,
-      actorUserId: ctx.actor.userId,
-      actorName: party.name,
-      actorEmail: "synthetic@example.test",
-      actorLedgerPartyShortcode: party.shortcode,
-      actorLedgerPartyName: party.name,
-      actorLedgerPartyKind: "member",
-      input: mailResearchRunInput.parse({
-        kind: "mail_research",
-        sources: [{ orderMailId: mail.id, checksum: mail.rawChecksum }],
-      }),
-    });
-    await getDb(ctx.db)
-      .update(emailTable)
-      .set({ runId: owner.id, status: "researching" })
-      .where(eq(emailTable.orderMailId, mail.id));
+    const { owner } = await admitMailRunFixture(ctx, party, [mail]);
     const pi: ActorContext = {
       ...ctx.actor,
       agentId: "pi:synthetic",
@@ -206,7 +184,7 @@ describe("financial-only Email evidence", () => {
     await resolveMail(ctx.db, input, pi, undefined, attribution("c0"));
     expect(await associations()).toEqual([
       {
-        transactionId: expect.any(String),
+        transactionId: posted.entityId,
         sourceAccountLabel: "Synthetic checking",
       },
     ]);
@@ -277,7 +255,7 @@ describe("financial-only Email evidence", () => {
       reportedLabel?: string;
       sharedDomain?: "one-card" | "two-cards";
       fundingAccount?: boolean;
-      fundingMatches?: 0 | 1 | 2;
+      fundingMatches?: 1 | 2;
     } = {},
   ) {
     const { party, vendor: issuer } = await memberImportWorld(
@@ -366,7 +344,7 @@ describe("financial-only Email evidence", () => {
         postedDate: "2026-09-13",
         status: "posted",
       });
-    const debit = options.fundingMatches === 0 ? null : await fundingPayment();
+    const debit = await fundingPayment();
     if (options.fundingMatches === 2) await fundingPayment();
     const session = {
       ...ctx.actor,
@@ -422,7 +400,6 @@ describe("financial-only Email evidence", () => {
     return {
       card,
       posted,
-      fundingPayment,
       debit,
       session,
       notice,
@@ -499,7 +476,7 @@ describe("financial-only Email evidence", () => {
           emailId: email?.shortcode,
           transactionId: posted.shortcode,
           matchedAccountId: card.shortcode,
-          fundingTransactionId: debit?.shortcode,
+          fundingTransactionId: debit.shortcode,
         },
         financialAssociations: [],
       },

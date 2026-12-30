@@ -85,7 +85,7 @@ const soleChargeOf = ([payment, ...more]: Payments) =>
  * card may be shared, or its holder unknown. */
 export async function onAnothersCard(
   db: Database,
-  payments: Awaited<ReturnType<typeof recordedPayments>>,
+  payments: Payments,
   member: LedgerPartyId,
 ) {
   const holders = payments.flatMap(({ account }) => [

@@ -102,6 +102,12 @@ describe("reportServerError", () => {
       "message",
       `(input) ${shortenedPath}: Validation failed (+11 more)`,
     );
+    expect(captureContext).toHaveProperty("fingerprint", [
+      "zod-error",
+      "unknown",
+      "input",
+      shortenedPath,
+    ]);
     expect(captureContext).toHaveProperty("extra.zodIssues", [
       { path: shortenedPath, code: "custom", message: "Validation failed" },
       ...Array.from({ length: 9 }, (_, index) => ({

@@ -2,8 +2,9 @@ import type { SourcesOverview } from "@cubby/schemas/observability";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
+import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
-import { formatCount, formatDecimal } from "~/lib/number-format";
+import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Facts } from "~/ui/domain/facts";
 import { StatusText } from "~/ui/primitives/status-text";
@@ -21,12 +22,6 @@ const TRIGGER_LABEL = {
   manual: "Manual",
   stale: "Stale",
 } as const satisfies Record<Receipt["trigger"], string>;
-
-function formatDuration(ms: number) {
-  return ms < 1_000
-    ? `${formatCount(ms)}ms`
-    : `${formatDecimal(ms / 1_000, 1)}s`;
-}
 
 function LastSuccess({ at }: { at: string | null }) {
   const now = useDisplayNow();
@@ -54,10 +49,6 @@ function ReceiptStatus({ row }: { row: Receipt }) {
   return <StatusText tone="positive">OK</StatusText>;
 }
 
-/**
- * Google Calendar sync receipts: connected accounts, enabled calendars,
- * per-calendar errors, and recent incremental/full sync attempts.
- */
 export function GoogleCalendarSyncPanel({ timeline }: { timeline: Timeline }) {
   return (
     <Section

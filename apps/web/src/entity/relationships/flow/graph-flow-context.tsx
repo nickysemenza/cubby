@@ -23,39 +23,11 @@ export interface GraphCanvasInteractionState {
   recencyRange: { min: number; max: number };
 }
 
-const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
-
-const DEFAULT_GRAPH_INTERACTION_STATE: GraphCanvasInteractionState = {
-  lens: "domain",
-  highlightedNodeIds: EMPTY_STRING_SET,
-  highlightedEdgeIds: EMPTY_STRING_SET,
-  dimOthers: false,
-  maxSpend: 0,
-  recencyRange: { min: 0, max: 0 },
-};
-
-const noop = () => {};
-
-const NOOP_GRAPH_ACTIONS: GraphCanvasActions = {
-  onSelectNode: noop,
-  onSelectEdge: noop,
-  onHoverNode: noop,
-  onHoverEdge: noop,
-  onExpandNode: noop,
-  onIsolateNode: noop,
-  onStartPathFrom: noop,
-  onTogglePinNode: noop,
-  onToggleBranch: noop,
-  onMoreBranch: noop,
-  onToggleGroupCollapse: noop,
-  onReRoot: noop,
-};
-
-const GraphCanvasActionsContext =
-  createContext<GraphCanvasActions>(NOOP_GRAPH_ACTIONS);
-
+const GraphCanvasActionsContext = createContext<GraphCanvasActions | null>(
+  null,
+);
 const GraphCanvasInteractionContext =
-  createContext<GraphCanvasInteractionState>(DEFAULT_GRAPH_INTERACTION_STATE);
+  createContext<GraphCanvasInteractionState | null>(null);
 
 /**
  * Provides a referentially stable `GraphCanvasActions` facade backed by a ref
@@ -77,8 +49,6 @@ function GraphCanvasActionsProvider({
 
   const stableActions = useMemo<GraphCanvasActions>(
     () => ({
-      onSelectNode: (key, center) =>
-        actionsRef.current.onSelectNode(key, center),
       onSelectEdge: (edgeId) => actionsRef.current.onSelectEdge(edgeId),
       onHoverNode: (key) => actionsRef.current.onHoverNode(key),
       onHoverEdge: (edgeId) => actionsRef.current.onHoverEdge(edgeId),
@@ -125,9 +95,15 @@ export function GraphCanvasProvider({
 }
 
 export function useGraphCanvasActions(): GraphCanvasActions {
-  return useContext(GraphCanvasActionsContext);
+  const value = useContext(GraphCanvasActionsContext);
+  if (!value)
+    throw new Error("Graph canvas actions require GraphCanvasProvider");
+  return value;
 }
 
 export function useGraphCanvasInteraction(): GraphCanvasInteractionState {
-  return useContext(GraphCanvasInteractionContext);
+  const value = useContext(GraphCanvasInteractionContext);
+  if (!value)
+    throw new Error("Graph canvas interaction requires GraphCanvasProvider");
+  return value;
 }

@@ -119,12 +119,19 @@ async function bookingRows(
     .orderBy(expense.id)
     .limit(27);
   const lines = lock ? await rows.for("update") : await rows;
-  const active = lines.filter(({ deletedAt }) => !deletedAt);
+  const active = lines.filter(
+    (
+      row,
+    ): row is (typeof lines)[number] & {
+      cost: NonNullable<(typeof lines)[number]["cost"]>;
+    } => !row.deletedAt && row.cost !== null,
+  );
+  const liveCount = lines.filter(({ deletedAt }) => !deletedAt).length;
   if (
-    !active.length ||
+    !liveCount ||
+    active.length !== liveCount ||
     lines.length > 26 ||
-    active.length > 25 ||
-    active.some(({ cost }) => cost === null)
+    active.length > 25
   )
     return null;
   return {
@@ -849,9 +856,7 @@ export async function previewImportUndo(
     /** Not when the order joined a Purchase that was there before. */
     removesPurchase: !repairUndo?.reused,
     lineCount: lines.length,
-    totalMinor: String(
-      lines.reduce((sum, line) => sum + (line.cost ?? 0n), 0n),
-    ),
+    totalMinor: String(lines.reduce((sum, line) => sum + line.cost, 0n)),
   };
 }
 

@@ -11,10 +11,12 @@ import {
   readKernelDiagnostics,
   readKernelHealth,
   readProjectionFreshness,
+  summarizeDerivedRecompute,
 } from "~/domains/work/server/repo/kernel-diagnostics";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { requestDerivedRefresh } from "~/server/generic/derived/repo/write-capture";
 
 describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
@@ -81,10 +83,6 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
       ids: [memberA.id],
     });
 
-    const actorA: ActorContext = {
-      ...ctx.actor,
-      userId: ctx.actor.userId,
-    };
     const actorB: ActorContext = {
       ...ctx.actor,
       userId: otherUserId,
@@ -95,7 +93,7 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
 
     const [diagA, diagB, healthDay, healthQuiet, freshnessDay, freshnessQuiet] =
       await Promise.all([
-        readKernelDiagnostics(ctx.db, actorA),
+        readKernelDiagnostics(ctx.db, ctx.actor),
         readKernelDiagnostics(ctx.db, actorB),
         readKernelHealth(ctx.db, dayTime),
         readKernelHealth(ctx.db, quietTime),
@@ -114,12 +112,17 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
     expect(freshnessQuiet.recompute).toBeNull();
     expect(freshnessQuiet.quietHoursUntil).not.toBeNull();
 
-    // Daytime projection freshness reads derived backlog without fabricating sweep delays when CronGate is absent.
+    // Daytime projection freshness reads derived backlog without fabricating sweep delays when CronGate is absent,
+    // and surfaces unavailable drain failure telemetry instead of claiming Caught up.
     expect(freshnessDay.skippedQuietHours).toBe(false);
     expect(freshnessDay.recompute?.available).toBe(true);
     expect(freshnessDay.recompute?.pendingWrites).toBeGreaterThanOrEqual(1);
     expect(freshnessDay.recompute?.sweepsKnown).toBe(false);
     expect(freshnessDay.recompute?.waitingSweeps).toBe(0);
+    expect(freshnessDay.recompute?.health).toBe("warning");
+    expect(freshnessDay.recompute?.summary).toContain(
+      "Drain failure telemetry unavailable",
+    );
 
     // Member A sees their own failed & auth-paused Runs with truthful reasons and verbatim raw errors.
     expect(diagA.otherMemberStuckWork).toBe(false);
@@ -133,7 +136,6 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
     const sqlFailure = diagA.failures.find(
       (f) => f.record?.id === sqlDumpRun.shortcode,
     );
-    expect(sqlFailure).toBeDefined();
     expect(sqlFailure?.failureClass).toBe("agent_transient");
     expect(sqlFailure?.error).toBe(rawSqlError);
 
@@ -250,9 +252,10 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
         AND o."sourceEventKey" = 'ev-mid'
     `);
 
-    const statsFigures = (
-      report: Awaited<ReturnType<typeof shipmentOperatorReport>>,
-    ) => {
+    const statsFigures = async (code: string) => {
+      const report = await shipmentOperatorReport(ctx.db, code, {
+        connectedParcelMembers: async () => new Set(),
+      });
       const block = report.blocks.find(
         (item) => item.kind === "stats" && item.title === "Identity proof",
       );
@@ -262,10 +265,7 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
       return new Map(block.figures.map((fig) => [fig.label, fig]));
     };
 
-    const reportBoundary = await shipmentOperatorReport(ctx.db, shipmentCode, {
-      connectedParcelMembers: async () => new Set(),
-    });
-    const boundaryFigures = statsFigures(reportBoundary);
+    const boundaryFigures = await statsFigures(shipmentCode);
     expect(boundaryFigures.get("Canonical window")?.text).toBe(
       "2026-04-01 → 2026-05-31",
     );
@@ -285,10 +285,7 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
       SET "extraTrackingNumbers" = '[{"trackingNumber":"synth  proof 9001"}]'::jsonb
       WHERE shortcode = ${shipmentCode}
     `);
-    const reportDedup = await shipmentOperatorReport(ctx.db, shipmentCode, {
-      connectedParcelMembers: async () => new Set(),
-    });
-    const dedupFigures = statsFigures(reportDedup);
+    const dedupFigures = await statsFigures(shipmentCode);
     expect(dedupFigures.get("Indexed keys")?.text).toBe(
       "1 indexed · 1 normalized (2 raw)",
     );
@@ -299,10 +296,7 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
       DELETE FROM "ShipmentTrackingKey"
       WHERE "shipmentId" = (SELECT id FROM "Shipment" WHERE shortcode = ${shipmentCode})
     `);
-    const reportDrift = await shipmentOperatorReport(ctx.db, shipmentCode, {
-      connectedParcelMembers: async () => new Set(),
-    });
-    const driftFigures = statsFigures(reportDrift);
+    const driftFigures = await statsFigures(shipmentCode);
     expect(driftFigures.get("Indexed keys")?.tone).toBe("warning");
     expect(driftFigures.get("Indexed keys")?.text).toContain("1 missing");
 
@@ -312,14 +306,7 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
       trackingNumber: null,
       purpose: "incoming",
     });
-    const reportUndated = await shipmentOperatorReport(
-      ctx.db,
-      undated.shortcode,
-      {
-        connectedParcelMembers: async () => new Set(),
-      },
-    );
-    const undatedFigures = statsFigures(reportUndated);
+    const undatedFigures = await statsFigures(undated.shortcode);
     expect(undatedFigures.get("Canonical window")?.text).toBe(
       "No dated evidence",
     );
@@ -328,5 +315,27 @@ describe("Operator diagnostics & shipment identity proof (Wave 3)", () => {
       "0 indexed · 0 normalized (0 raw)",
     );
     expect(undatedFigures.get("Indexed keys")?.tone).toBeUndefined();
+  });
+
+  it("surfaces unavailable drain telemetry instead of Caught up and measures live money lock holds in writeGate", async () => {
+    const emptyQueue = { pending: [], sweeps: [], draining: false };
+    const unavailable = summarizeDerivedRecompute(emptyQueue, null, null);
+    expect(unavailable.health).toBe("warning");
+    expect(unavailable.summary).toBe("Drain failure telemetry unavailable");
+
+    const healthy = summarizeDerivedRecompute(emptyQueue, null, 0);
+    expect(healthy.health).toBe("ok");
+    expect(healthy.summary).toBe("Caught up");
+
+    const unlocked = await readKernelDiagnostics(ctx.db, ctx.actor);
+    expect(unlocked.writeGate.waiting).toBe(0);
+    expect(unlocked.writeGate.holderTransactionAgeMs).toBeNull();
+
+    const locked = await withMoneyLock(ctx.db, (tx) =>
+      readKernelDiagnostics(tx, ctx.actor),
+    );
+    expect(locked.writeGate.waiting).toBe(0);
+    expect(locked.writeGate.holderTransactionAgeMs).not.toBeNull();
+    expect(locked.writeGate.holderTransactionAgeMs).toBeGreaterThanOrEqual(0);
   });
 });

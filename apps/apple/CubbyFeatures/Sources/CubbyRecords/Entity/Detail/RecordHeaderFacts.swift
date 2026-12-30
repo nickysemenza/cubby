@@ -56,14 +56,13 @@ struct RecordHeaderFacts: View {
 
     private var lines: [Line] {
         presentation.detailLines.compactMap { line in
-            guard let field = descriptor.field(line.field), let text = text(line.field) else { return nil }
+            guard let field = descriptor.field(line.field), let text = text(field) else { return nil }
             return Line(label: line.label, field: field, text: text)
         }
     }
 
-    private func text(_ key: String) -> String? {
-        guard let field = descriptor.field(key),
-            let value = EntityFieldValue.text(in: row.raw, field: field, surface: "detail"),
+    private func text(_ field: FieldDescriptor) -> String? {
+        guard let value = EntityFieldValue.text(in: row.raw, field: field, surface: "detail"),
             EntityRowPresentation.isVisibleListFactValue(value)
         else { return nil }
         return value
@@ -72,11 +71,14 @@ struct RecordHeaderFacts: View {
     /// The progress note, unless a header line already shows that field.
     private var progressNote: String? {
         presentation.recordProgress?.note.flatMap { key in
-            presentation.detailLines.contains { $0.field == key } ? nil : text(key)
+            guard !presentation.detailLines.contains(where: { $0.field == key }) else { return nil }
+            return descriptor.field(key).flatMap(text)
         }
     }
 
-    private var aiSummary: String? { presentation.detailAISummary.flatMap(text) }
+    private var aiSummary: String? {
+        presentation.detailAISummary.flatMap { descriptor.field($0) }.flatMap(text)
+    }
 
     private var kindExplanation: (LabeledOption, OptionExplanation)? {
         guard let option = descriptor.recordKind(in: row.raw), let explanation = option.explanation else {

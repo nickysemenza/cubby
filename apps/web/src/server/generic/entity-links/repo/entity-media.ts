@@ -112,17 +112,9 @@ export async function getEntityDisplayImages(
   db: Database | DrizzleTransaction,
   refs: readonly EntityRef[],
 ): Promise<EntityDisplayImagesOutput> {
-  const uniqueRefs = [
-    ...new Map(
-      refs.map((ref) => [entityRefKey(ref.entityKind, ref.entityId), ref]),
-    ).values(),
-  ];
-  const images = await resolvePublicEntityDisplayImagesWithAvatars(
-    db,
-    uniqueRefs,
-  );
+  const images = await resolvePublicEntityDisplayImagesWithAvatars(db, refs);
   return Object.fromEntries(
-    uniqueRefs.map((ref) => {
+    refs.map((ref) => {
       const key = entityRefKey(ref.entityKind, ref.entityId);
       return [key, images.get(key) ?? null];
     }),

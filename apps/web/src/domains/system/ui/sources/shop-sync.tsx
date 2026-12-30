@@ -1,13 +1,13 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 
-import { formatCompactRelative, formatInstant } from "~/lib/date-format";
-import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { formatInstant } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Facts } from "~/ui/domain/facts";
-import { StateBadge } from "~/ui/domain/state-badge";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
+
+import { SyncRetryState } from "./parcel-sync";
 
 type Timeline = NonNullable<SourcesOverview["data"]>["shopTimeline"];
 type SyncWindow = Timeline["recentWindows"][number];
@@ -24,24 +24,6 @@ const COUNTS = [
   ["upstream429Count", "429s"],
   ["localDeferralCount", "Deferred"],
 ] as const satisfies readonly (readonly [keyof SyncWindow, string])[];
-
-function RetryState({ at }: { at: string | null }) {
-  const now = useDisplayNow();
-  if (!at) return <span className="text-muted-foreground">None pending</span>;
-  const until =
-    now === undefined
-      ? formatInstant(at, "clock")
-      : formatCompactRelative(at, now);
-  return (
-    <span title={formatInstant(at, "dateShortTime")}>
-      <StateBadge
-        option={{ label: "Retry", stage: "waiting" }}
-        phase="active"
-        reason={until}
-      />
-    </span>
-  );
-}
 
 /** Shop sync windows, with upstream 429s split from Cubby's own deferrals. */
 export function ShopSyncTimeline({ timeline }: { timeline: Timeline }) {
@@ -74,7 +56,7 @@ export function ShopSyncTimeline({ timeline }: { timeline: Timeline }) {
             },
             {
               label: "Active retry",
-              value: <RetryState at={timeline.activeRetryAt} />,
+              value: <SyncRetryState at={timeline.activeRetryAt} />,
             },
           ]}
         />

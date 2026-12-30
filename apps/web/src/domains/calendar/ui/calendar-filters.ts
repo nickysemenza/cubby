@@ -7,17 +7,17 @@ import {
   type EntityCalendarSourceKind,
   calendarMemberFilterValue,
 } from "@cubby/schemas/calendar";
-import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
-import type { OrderScope } from "@cubby/schemas/values/filter";
-import type { QueryClient } from "@tanstack/react-query";
-
-import { getEntityFilterCores } from "~/entity/filter-specs-core";
 import {
   buildFiltersFromManifest,
   compileFilterCodec,
   filterGetterFromSearch,
   type FilterSpecCore,
-} from "~/entity/filters";
+} from "@cubby/schemas/entity-definitions/list-filters";
+import { includeExcludeValues } from "@cubby/schemas/filter-sentinel-fields";
+import type { OrderScope } from "@cubby/schemas/values/filter";
+import type { QueryClient } from "@tanstack/react-query";
+
+import { getEntityFilterCores } from "~/entity/filter-specs-core";
 import { entityMetadata } from "~/entity/metadata";
 
 import {

@@ -1,5 +1,4 @@
 import { Link } from "@tanstack/react-router";
-import { cn } from "cn";
 import { useEffect } from "react";
 
 import { formatCount } from "~/lib/number-format";
@@ -50,29 +49,17 @@ function gapFixLinkProps(gap: RecipeTotalsGap, currentRecipeShortcode: string) {
   };
 }
 
-/**
- * The per-ingredient gap list, shared by the inline card and the popover. Each
- * row shows the ingredient, what's missing (per-measure chips), the suggested
- * fix, and a deep-link to that ingredient's row in the enrichment workbench —
- * the one place all ingredient enrichment now happens.
- */
-function TotalsGapAction({
-  gap,
-  currentRecipeShortcode,
-  cta,
-}: {
-  gap: RecipeTotalsGap;
-  currentRecipeShortcode: string;
-  cta: string;
-}) {
-  return (
-    <Link
-      {...gapFixLinkProps(gap, currentRecipeShortcode)}
-      className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
-    >
-      {cta}
-      <ForwardIcon className="ml-1 size-3" />
-    </Link>
+export function missingWeightLinksFor(gaps: readonly RecipeTotalsGap[]) {
+  return gaps.flatMap((gap) =>
+    gap.source === "ingredient" && gap.missing.weight
+      ? [
+          {
+            ingredientShortcode: gap.ingredientShortcode,
+            name: gap.name,
+            productShortcode: gap.productShortcode,
+          },
+        ]
+      : [],
   );
 }
 
@@ -108,11 +95,13 @@ function TotalsGapList({
             secondary={lead}
             clip={false}
             actions={
-              <TotalsGapAction
-                gap={gap}
-                currentRecipeShortcode={currentRecipeShortcode}
-                cta={cta}
-              />
+              <Link
+                {...gapFixLinkProps(gap, currentRecipeShortcode)}
+                className={buttonVariants({ variant: "outline", size: "sm" })}
+              >
+                {cta}
+                <ForwardIcon className="ml-1 size-3" />
+              </Link>
             }
           />
         );
@@ -153,8 +142,6 @@ export function RecipeTotalsCoverageButton({
 
   if (!hasGaps) return null;
 
-  // Roll the per-measure gaps up into category counts for the popover header —
-  // the breakdown the summary card's "Missing data" footer used to show.
   const counts = MISSING_CHIPS.map((c) => ({
     label: c.label,
     n: gaps.filter((g) => g.missing[c.key]).length,

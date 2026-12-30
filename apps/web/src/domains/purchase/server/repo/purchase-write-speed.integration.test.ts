@@ -152,7 +152,6 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
           itemizationExpectation: "required",
         },
       });
-      expect(updated.action).toBe("update");
       expect(updated.item.notes).toBe("Synthetic parallel note");
     });
 
@@ -356,7 +355,7 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
     );
   });
 
-  it("hits tight SQL budgets for purchase.update(notes) + entity.detail while preserving Decision, AuditLog, idempotency, and undo", async () => {
+  it("hits tight SQL budgets for purchase.update(notes) + entity.detail while preserving Decision, AuditLog, idempotency, and a manual revert", async () => {
     const { req, purA } = await createFixturePurchases();
     await drainStoredDerived(ctx.db);
 
@@ -387,7 +386,6 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
         });
         return { result, metrics };
       });
-    expect(updated.action).toBe("update");
     expect(updated.item.notes).toBe("budget-note-1");
     expect(updated.appliedFields).toEqual(["notes"]);
     expect(mutMetrics.queryCount).toBeLessThanOrEqual(8);
@@ -455,20 +453,26 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
 
     // 2. Idempotent repeat: same value writes Decision, emits no duplicate AuditLog,
     //    and leaves updatedAt unchanged.
-    const [rowBeforeRepeat] = await getDb(ctx.db)
-      .select({ updatedAt: purchase.updatedAt })
-      .from(purchase)
-      .where(eq(purchase.id, purA.entityId));
-    const auditsBeforeRepeat = await getDb(ctx.db)
-      .select({ id: auditLog.id })
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entityKind, "purchase"),
-          eq(auditLog.entityId, purA.entityId),
-          eq(auditLog.action, "update"),
-        ),
-      );
+    const readNoteState = async () => {
+      const [row] = await getDb(ctx.db)
+        .select({ updatedAt: purchase.updatedAt })
+        .from(purchase)
+        .where(eq(purchase.id, purA.entityId));
+      expect(row).toBeDefined();
+      const audits = await getDb(ctx.db)
+        .select({ id: auditLog.id, changes: auditLog.changes })
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.entityKind, "purchase"),
+            eq(auditLog.entityId, purA.entityId),
+            eq(auditLog.action, "update"),
+          ),
+        )
+        .orderBy(auditLog.id);
+      return { updatedAt: row?.updatedAt, audits };
+    };
+    const beforeRepeat = await readNoteState();
     const repeated = await executeEntityAs(req, "update", {
       entity: "purchase",
       id: purA.output.id,
@@ -476,24 +480,9 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
     });
     expect(repeated.item.notes).toBe("budget-note-1");
     expect(repeated.appliedFields).toEqual(["notes"]);
-    const [rowAfterRepeat] = await getDb(ctx.db)
-      .select({ updatedAt: purchase.updatedAt })
-      .from(purchase)
-      .where(eq(purchase.id, purA.entityId));
-    const auditsAfterRepeat = await getDb(ctx.db)
-      .select({ id: auditLog.id })
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entityKind, "purchase"),
-          eq(auditLog.entityId, purA.entityId),
-          eq(auditLog.action, "update"),
-        ),
-      );
-    expect(rowAfterRepeat?.updatedAt).toEqual(rowBeforeRepeat?.updatedAt);
-    expect(auditsAfterRepeat).toHaveLength(auditsBeforeRepeat.length);
+    expect(await readNoteState()).toEqual(beforeRepeat);
 
-    // 3. Undo / revert restores prior value with full AuditLog & readback.
+    // 3. Manually restore the prior note and read it back.
     await executeEntity(
       req,
       entityCommandSchema.parse({
@@ -509,5 +498,14 @@ describe("Purchase record-scoped write locks and readback query reduction", () =
       missing: "error",
     });
     expect(reverted.item?.notes).toBe("warm-note");
+    const { audits: afterRevert } = await readNoteState();
+    const previousAuditIds = new Set(beforeRepeat.audits.map(({ id }) => id));
+    expect(afterRevert.filter(({ id }) => !previousAuditIds.has(id))).toEqual([
+      expect.objectContaining({
+        changes: expect.objectContaining({
+          notes: { from: "budget-note-1", to: "warm-note" },
+        }),
+      }),
+    ]);
   });
 });

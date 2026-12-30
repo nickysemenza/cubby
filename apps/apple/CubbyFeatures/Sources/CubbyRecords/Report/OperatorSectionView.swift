@@ -43,16 +43,22 @@ package struct OperatorSectionView: View {
                 }
                 .onAppear { place(presentation.operatorSummary?.health) }
                 .onChange(of: presentation.operatorSummary?.health) { _, health in place(health) }
-            } else if let failure = model?.failure {
-                InlineLoadFailure(message: failure) { await model?.refresh() }
-            } else {
+            }
+            if let failure = model?.failure {
+                InlineLoadFailure(message: failure, isRetrying: model?.isLoading == true) {
+                    await model?.refresh()
+                }
+            } else if model?.presentation == nil {
                 LoadingIndicator(label: "Loading operator")
             }
         } header: {
             Text("Operator").detailContentsHeader()
         }
         .task(id: "\(slot.rawValue)|\(row.id)") {
-            if let model, model.slot == slot, model.id == row.id { return }
+            if let model, model.slot == slot, model.id == row.id {
+                if model.presentation == nil, model.failure == nil { await model.refresh() }
+                return
+            }
             let next = ReportSlotModel(slot: slot, id: row.id, service: appModel.client)
             model = next
             await next.refresh()

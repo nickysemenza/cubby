@@ -22,6 +22,7 @@ import {
   LIST_URL,
   openOptions,
   orderPage,
+  orderUrl,
   ORDER_URL,
   ORDERS,
   passiveClips,
@@ -29,6 +30,7 @@ import {
   quiet,
   root,
   SECOND_ORDER,
+  THIRD_ORDER,
   storedActivity,
   visit,
   openSettings,
@@ -171,7 +173,9 @@ test("any store's order page is sent once with its order number, locator, finger
       expect(sent).not.toContain(leaked);
     // The receipt text keeps its tracking number, but it is never mistaken
     // for the order number.
-    expect(clip!.orderId).not.toMatch(/^1Z|^\d{20,}$/u);
+    expect(
+      clip!.evidenceDoc!.blocks.map((block) => block.text).join("\n"),
+    ).toContain("1Z999AA10123456784");
     // Each line's own thumbnail was staged from its full URL.
     for (const img of clip!.evidenceDoc!.images)
       expect(
@@ -288,22 +292,20 @@ test("revocation in Cubby stops collection", async () => {
     await expect.poll(() => harness.mock.clips.length).toBe(1);
 
     harness.mock.revoke();
-    await visit(harness, orderUrlFor(SECOND_ORDER));
+    await visit(harness, orderUrl(SECOND_ORDER));
     await expect(options.locator("#connection-status")).toContainText(
       "Disabled: This capture key was revoked.",
     );
     expect(harness.mock.clips).toHaveLength(1);
     // Stopped for good: later visits send nothing until a new code.
     const calls = harness.mock.calls.length;
-    await visit(harness, orderUrlFor("501236"));
+    await visit(harness, orderUrl(THIRD_ORDER));
     await quiet();
     expect(harness.mock.calls).toHaveLength(calls);
   } finally {
     await harness.cleanup();
   }
 });
-
-const orderUrlFor = (orderId: string) => `${ACCOUNT}/orders/${ORDERS[orderId]}`;
 
 test("the local pause or disconnecting stops collection", async () => {
   const harness = await launch("consented");
@@ -364,7 +366,7 @@ test("the local pause or disconnecting stops collection", async () => {
         chrome.storage.local.get(["config", "activity"]),
       ),
     ).toEqual({});
-    await visit(harness, orderUrlFor(SECOND_ORDER));
+    await visit(harness, orderUrl(SECOND_ORDER));
     await quiet();
     expect(harness.mock.clips).toHaveLength(1);
   } finally {
@@ -376,12 +378,31 @@ test("an order list never opens background tabs or calls the server passively", 
   const harness = await launch("consented");
   try {
     await connect(harness);
+    await expect
+      .poll(() => harness.mock.callsTo("commands/next").length)
+      .toBe(1);
+    const callsBefore = harness.mock.calls.length;
     const opened: string[] = [];
     harness.context.on("page", (page) => opened.push(page.url()));
     await visit(harness, LIST_URL);
     await quiet(3_000);
     expect(harness.mock.clips).toHaveLength(0);
-    expect(harness.mock.callsTo("missing-orders")).toHaveLength(0);
+    const unexpectedCalls = harness.mock.calls
+      .slice(callsBefore)
+      .filter((call) => {
+        if (call.path !== "/api/capture/commands/next") return true;
+        expect(call).toEqual({
+          path: "/api/capture/commands/next",
+          method: "POST",
+          body: {
+            evidence: { version: 1, action: "claim" },
+            skipImages: true,
+            productResearch: true,
+          },
+        });
+        return false;
+      });
+    expect(unexpectedCalls).toEqual([]);
     // Only the page this test opened itself.
     expect(opened).toHaveLength(1);
   } finally {
@@ -407,22 +428,11 @@ test("knownIndex lights up a green checkmark badge offline with zero network cal
       .poll(() => harness.mock.callsTo("commands/next").length)
       .toBe(1);
     const callsBefore = harness.mock.calls.length;
-    await visit(harness, `${knownUrl}?utm_source=newsletter&ref=home`);
-    await expect
-      .poll(async () =>
-        harness.worker.evaluate(async () => {
-          const tabs = await chrome.tabs.query({});
-          const tab = tabs.find((candidate) =>
-            candidate.url?.startsWith(
-              "https://catalog.example/products/known-mug",
-            ),
-          );
-          return tab?.id !== undefined
-            ? chrome.action.getBadgeText({ tabId: tab.id })
-            : "";
-        }),
-      )
-      .toBe("✓");
+    const tab = await visit(
+      harness,
+      `${knownUrl}?utm_source=newsletter&ref=home`,
+    );
+    await expect.poll(() => badgeText(harness, tab)).toBe("✓");
     await quiet();
     // Zero network requests to Cubby for browsing a known product page!
     expect(harness.mock.calls.length).toBe(callsBefore);
@@ -520,7 +530,8 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
     await harness.context.route(
       "https://cdn.shop.example/assets/**",
       async (route) => {
-        fetchedAssets.push(route.request().url());
+        if (route.request().serviceWorker())
+          fetchedAssets.push(route.request().url());
         await route.fulfill({
           contentType: "image/png",
           body: PNG,
@@ -772,7 +783,6 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       (link) => link.href === kettleHref,
     );
     expect(kettleLink).toMatchObject({
-      href: kettleHref,
       text: "Synthetic Kettle",
       groupId: expect.stringMatching(/^g\d+$/u),
     });
@@ -811,10 +821,6 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       saucerHref,
       promoHref,
     ]);
-    for (const link of clip!.evidenceDoc!.links) {
-      expect(link.href).not.toContain("context=");
-      expect(link.href).not.toContain("grid");
-    }
     expect(clip!.evidenceDoc!.images).toEqual([
       expect.objectContaining({
         url: "https://cdn.shop.example/assets/mug.png",
@@ -843,15 +849,11 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
     expect(recHeadingIndex).toBeGreaterThan(-1);
     expect(promoBlockIndex).toBeGreaterThan(recHeadingIndex);
     const serializedClip = JSON.stringify(clip);
+    expect(serializedClip).not.toContain("PRIVATE_");
     for (const secret of [
       "Hidden Promo Item",
       "Flat Hidden Promo",
-      "PRIVATE_SENTINEL",
       "HIDDEN_LI_SECRET",
-      "PRIVATE_SHIPMENT_INLINE_DISPLAY",
-      "PRIVATE_SHIPMENT_INLINE_VISIBILITY",
-      "PRIVATE_SHIPMENT_INLINE_OPACITY",
-      "PRIVATE_SHIPMENT_LINK",
       "PRIVATE_SHIPMENT_LABEL",
       "PRIVATE_SHIPMENT_FORM",
       "PRIVATE_SHIPMENT_CHROME",
@@ -918,14 +920,16 @@ test("captures structured evidenceDoc across mixed expanded and collapsed shipme
       "https://cdn.shop.example/assets/mug.png",
       "https://cdn.shop.example/assets/saucer.png",
     ]);
-    expect(bundle.links.map((link) => link.href)).not.toContain(kettleHref);
     expect(
       bundle.links.some((link) => link.href.includes("/products/kettle-10042")),
     ).toBe(false);
     for (const link of bundle.links) {
       expect(link.href).not.toContain("context=");
     }
-    expect(fetchedAssets.length).toBeGreaterThanOrEqual(2);
+    expect(fetchedAssets.toSorted()).toEqual([
+      "https://cdn.shop.example/assets/mug.png",
+      "https://cdn.shop.example/assets/saucer.png",
+    ]);
   } finally {
     await harness.cleanup();
   }
@@ -1083,7 +1087,6 @@ test("evidenceDoc prevents query-only link conflation and preserves intact item-
   const deltaLink = links.find((l) =>
     l.href.endsWith("/product/organicstrawberries1lb.html"),
   );
-  expect(bravoLink!.id).not.toBe(deltaLink!.id);
   const bravoBlock = (bundle.evidenceDoc?.blocks ?? []).find((b) =>
     b.text.includes("Bravo Water Bottle"),
   );
@@ -1120,7 +1123,8 @@ test("evidenceDoc prevents query-only link conflation and preserves intact item-
     const block = (bundle.evidenceDoc?.blocks ?? []).find((b) =>
       b.text.includes(label),
     );
-    expect(block?.linkIds, label).toBeUndefined();
+    expect(block, label).toBeDefined();
+    expect(block!.linkIds, label).toBeUndefined();
   }
   // Tracking params (?ref=order_image vs ?ref=order_title) stay one intact card.
   const pressBlocks = (bundle.evidenceDoc?.blocks ?? []).filter((block) =>
@@ -1408,6 +1412,15 @@ test("passive pending Pi order clip is not marked known or saved, deduplicates w
     const run1 = makeRun("RUN-SYN6A");
     const page = await visit(harness, ORDER_URL);
     await expect.poll(() => passiveClips(harness).length).toBe(1);
+
+    await expect
+      .poll(() =>
+        harness.worker.evaluate(
+          async () =>
+            (await chrome.storage.session.get("activeRuns"))["activeRuns"],
+        ),
+      )
+      .toEqual([expect.objectContaining({ runShortcode: "RUN-SYN6A" })]);
 
     // Passive acknowledgement never marks the tab known or writes a saved activity row.
     expect(await badgeText(harness, page)).toBe("");

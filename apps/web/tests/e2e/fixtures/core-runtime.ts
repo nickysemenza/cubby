@@ -12,10 +12,8 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
 import { Database } from "~/server/db";
 import * as schema from "~/server/db/schema";
-import {
-  entityBrowserMutationCommandSchema,
-  type EntityBrowserMutationCommand,
-} from "~/server/entity-kernel/contracts";
+import { type EntityBrowserMutationCommand } from "~/server/entity-kernel/contracts";
+import { generatedEntityCreateCommandSchema } from "~/server/generated/entity-bindings.gen";
 import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
 import {
   type CreatableEntity,
@@ -33,17 +31,16 @@ installBuildConstants();
 type CreatedEntity = { id: string };
 
 /** Fixture callers consume an identity, not the mutation's detail projection. */
-async function createIdentityFixture<Input>(
+async function createIdentityFixture(
   context: ReturnType<typeof buildKernelContext>,
   entity: Extract<EntityBrowserMutationCommand, { action: "create" }>["entity"],
-  input: Input,
+  input: unknown,
 ): Promise<CreatedEntity> {
-  const command = entityBrowserMutationCommandSchema.parse({
+  const command = generatedEntityCreateCommandSchema.parse({
     action: "create",
     entity,
     data: input,
   });
-  if (command.action !== "create") throw new Error("Expected fixture create");
   const result = await executeEntityMutationRead(context, command, ["id"]);
   return z.object({ id: z.string().min(1) }).parse(result.item);
 }
@@ -121,17 +118,6 @@ export async function createEvidenceHarnessContext(page: Page) {
   return { db: getFixtureDb(), actor: buildActorContext(userId, "web") };
 }
 
-export async function createFixture<Input>(
-  page: Page,
-  entity: Extract<EntityBrowserMutationCommand, { action: "create" }>["entity"],
-  input: Input,
-): Promise<CreatedEntity> {
-  const context = buildKernelContext(getFixtureDb(), await fixtureUserId(page));
-  const created = await createIdentityFixture(context, entity, input);
-  await drainDerivedRefreshFrontier(getFixtureDb());
-  return created;
-}
-
 /** The kernel context a fixture writes through, acting as the page's signed-in user. */
 export async function fixtureKernelContext(page: Page) {
   return buildKernelContext(getFixtureDb(), await fixtureUserId(page));
@@ -156,19 +142,6 @@ export async function createEntityFixture<E extends CreatableEntity>(
   );
   await drainDerivedRefreshFrontier(getFixtureDb());
   return created;
-}
-
-/** Commit a fixture cohort together, then settle its derived projections. */
-export async function createEntityFixtures<E extends CreatableEntity>(
-  page: Page,
-  entity: E,
-  overrides: readonly EntityOverrides<E>[],
-): Promise<CreatedEntity[]> {
-  return createFixtureGraph(page, async (create) => {
-    const rows: CreatedEntity[] = [];
-    for (const input of overrides) rows.push(await create(entity, input));
-    return rows;
-  });
 }
 
 /** Prerequisites with no intermediate reads publish only their committed graph. */

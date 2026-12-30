@@ -72,13 +72,14 @@ import {
   rankingComparison,
   spendingCategory,
 } from "~/server/db/schema";
-import { createAppError } from "~/server/errors/app-error";
 import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import {
   computePlotOutings,
   PERSONAL_OUTING_REPORTS,
+  resolveEffectiveOutingsMember,
+  validateOutingsMemberInputs,
   type OutingsAnalyticsDataset,
   type RawEntertainmentExpense,
   type RawOwnedArtistProduct,
@@ -226,16 +227,7 @@ async function loadEntertainmentSpendingData(args: {
   );
 
   const projectById = new Map(projectRows.map((p) => [p.id, p]));
-  dataset.outings = outingRows.map((o) => {
-    const proj = o.projectId ? projectById.get(o.projectId) : null;
-    return {
-      ...o,
-      projectShortcode: proj
-        ? parseShortcodeFor("project", proj.shortcode)
-        : null,
-      projectName: proj?.name ?? null,
-    };
-  });
+  dataset.outings = outingRows;
 
   const expenseIds: ExpenseId[] = entertainmentExpenseRows.map((e) => e.id);
   const purchaseIds = [
@@ -363,15 +355,7 @@ async function loadEntertainmentSpendingData(args: {
     adjustments.allocatedAdjustments,
     adjustments.adjustmentBeneficiaries,
   );
-  const contribsByExpense = new Map<
-    ExpenseId,
-    { ledgerPartyId: LedgerPartyId | null; weight: bigint }[]
-  >();
-  for (const row of contributionRows) {
-    const list = contribsByExpense.get(row.expenseId) ?? [];
-    list.push(row);
-    contribsByExpense.set(row.expenseId, list);
-  }
+  const contribsByExpense = groupBy(contributionRows, (row) => row.expenseId);
 
   dataset.entertainmentExpenses = entertainmentExpenseRows
     .filter((row) => row.costMinor !== null)
@@ -386,7 +370,7 @@ async function loadEntertainmentSpendingData(args: {
 
       const principalCents = baseCents + (rowAdjustments?.sharedCents ?? 0n);
       const beneficiaries =
-        explicitByExpense[row.id] ?? contribsByExpense.get(row.id);
+        explicitByExpense[row.id] ?? contribsByExpense[row.id];
       const assigned = rowAdjustments?.assigned ?? [];
       const shareMap = new Map<LedgerPartyId, number>();
       // A line nobody is recorded on is wholly the household's.
@@ -450,7 +434,15 @@ async function loadCollectionOverlapData(args: {
   input: PlotOutingsInput;
   partyId: LedgerPartyId | undefined;
   dataset: OutingsAnalyticsDataset;
-  loadAllOutings: () => Promise<OutingsAnalyticsDataset["outings"]>;
+  loadAllOutings: (where?: SQL) => Promise<OutingsAnalyticsDataset["outings"]>;
+  loadAllSets: (where?: SQL) => Promise<OutingsAnalyticsDataset["sets"]>;
+  loadAllSetArtists: (
+    setIds?: readonly OutingSetId[],
+  ) => Promise<OutingsAnalyticsDataset["setArtists"]>;
+  loadSetAttendances: (
+    partyId?: LedgerPartyId,
+    setIds?: readonly OutingSetId[],
+  ) => Promise<OutingsAnalyticsDataset["setAttendances"]>;
   loadAllArtists: () => Promise<OutingsAnalyticsDataset["artists"]>;
   loadArtistMemberEdges: () => Promise<
     OutingsAnalyticsDataset["artistMemberEdges"]
@@ -463,6 +455,9 @@ async function loadCollectionOverlapData(args: {
     partyId,
     dataset,
     loadAllOutings,
+    loadAllSets,
+    loadAllSetArtists,
+    loadSetAttendances,
     loadAllArtists,
     loadArtistMemberEdges,
   } = args;
@@ -473,37 +468,12 @@ async function loadCollectionOverlapData(args: {
       dataset.outings = await loadAllOutings();
     },
     async () => {
-      const rows = await queryDb
-        .select({
-          id: outingSet.id,
-          outingId: outingSet.outingId,
-          date: outingSet.date,
-          sortOrder: outingSet.sortOrder,
-          setType: outingSet.setType,
-          stage: outingSet.stage,
-          placeOverrideId: outingSet.placeOverrideId,
-          placeholderLabel: outingSet.placeholderLabel,
-          publicSlug: outingSet.publicSlug,
-        })
-        .from(outingSet)
-        .where(
-          and(
-            notDeleted(outingSet),
-            gte(outingSet.date, input.dateFrom),
-            lte(outingSet.date, input.dateTo),
-          ),
-        );
-      dataset.sets = rows.map((s) => ({
-        id: s.id,
-        outingId: s.outingId,
-        date: s.date,
-        sortOrder: s.sortOrder,
-        setType: outingSetTypeSchema.parse(s.setType),
-        stage: s.stage,
-        placeOverrideId: s.placeOverrideId,
-        placeholderLabel: s.placeholderLabel,
-        publicSlug: s.publicSlug,
-      }));
+      dataset.sets = await loadAllSets(
+        and(
+          gte(outingSet.date, input.dateFrom),
+          lte(outingSet.date, input.dateTo),
+        ),
+      );
     },
     async () => {
       dataset.artists = await loadAllArtists();
@@ -544,44 +514,10 @@ async function loadCollectionOverlapData(args: {
   await runBounded(
     [
       async () => {
-        if (setIds.length === 0) return;
-        dataset.setArtists = await queryDb
-          .select({
-            outingSetId: outingSetArtist.outingSetId,
-            artistId: outingSetArtist.artistId,
-            position: outingSetArtist.position,
-          })
-          .from(outingSetArtist)
-          .where(
-            and(
-              inArray(outingSetArtist.outingSetId, setIds),
-              notDeleted(outingSetArtist),
-            ),
-          );
+        dataset.setArtists = await loadAllSetArtists(setIds);
       },
       async () => {
-        if (setIds.length === 0) return;
-        const rows = await queryDb
-          .select({
-            outingSetId: outingSetAttendance.outingSetId,
-            ledgerPartyId: outingSetAttendance.ledgerPartyId,
-            rating: outingSetAttendance.rating,
-          })
-          .from(outingSetAttendance)
-          .where(
-            and(
-              inArray(outingSetAttendance.outingSetId, setIds),
-              ...(partyId
-                ? [eq(outingSetAttendance.ledgerPartyId, partyId)]
-                : []),
-              notDeleted(outingSetAttendance),
-            ),
-          );
-        dataset.setAttendances = rows.map((sa) => ({
-          outingSetId: sa.outingSetId,
-          ledgerPartyId: sa.ledgerPartyId,
-          rating: numericToNumber(sa.rating),
-        }));
+        dataset.setAttendances = await loadSetAttendances(partyId, setIds);
       },
       async () => {
         if (linkedProductIds.length === 0) return;
@@ -682,7 +618,7 @@ export async function executePlotOutings(
   input: PlotOutingsInput,
 ): Promise<PlotOutingsOutput> {
   const queryDb = repositoryQueries(context.db);
-  const report: OutingReportId = input.report ?? "year_in_music";
+  const report: OutingReportId = input.report;
   const concurrency = context.actorContext.channel === "mcp" ? 1 : 2;
 
   // Step 1: Load live household members (for validation/display) and all guests
@@ -716,28 +652,7 @@ export async function executePlotOutings(
   const memberByShortcode = new Map(members.map((m) => [m.shortcode, m]));
 
   // Reject unknown (or household) member filters before running any fact queries.
-  for (const requested of [
-    input.member,
-    input.compareMemberA,
-    input.compareMemberB,
-  ]) {
-    if (requested && !memberByShortcode.has(requested)) {
-      throw createAppError(
-        "LEDGER_PARTY_NOT_FOUND",
-        `Ledger party not found: ${requested}`,
-      );
-    }
-  }
-  if (
-    input.compareMemberA &&
-    input.compareMemberB &&
-    input.compareMemberA === input.compareMemberB
-  ) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Choose two different household members to compare.",
-    );
-  }
+  validateOutingsMemberInputs(input, memberByShortcode);
 
   // Resolve signed-in member only when needed for personal/paired defaults.
   const needsCurrentMember =
@@ -750,78 +665,64 @@ export async function executePlotOutings(
     : null;
   const currentMemberShortcode = currentParty?.shortcode ?? null;
 
-  const effectiveMember = input.member
-    ? (memberByShortcode.get(input.member) ?? null)
-    : PERSONAL_OUTING_REPORTS.has(report) && currentMemberShortcode
-      ? (memberByShortcode.get(currentMemberShortcode) ?? null)
-      : null;
+  const { selectedMember: effectiveMember } = resolveEffectiveOutingsMember(
+    report,
+    input.member,
+    memberByShortcode,
+    currentMemberShortcode,
+  );
 
   const dataset = emptyDataset(members);
 
   // Shared query helpers
+  const loadPlaces = async (where?: SQL) => {
+    const rows = await queryDb
+      .select({
+        id: place.id,
+        shortcode: place.shortcode,
+        name: place.name,
+        kind: place.kind,
+        parentPlaceId: place.parentPlaceId,
+        city: place.city,
+        region: place.region,
+        country: place.country,
+        latitude: place.latitude,
+        longitude: place.longitude,
+      })
+      .from(place)
+      .where(and(notDeleted(place), where));
+    return rows.map((p) => ({
+      id: p.id,
+      shortcode: parseShortcodeFor("place", p.shortcode),
+      name: p.name,
+      kind: placeKindSchema.parse(p.kind),
+      parentPlaceId: p.parentPlaceId,
+      city: p.city,
+      region: p.region,
+      country: p.country,
+      latitude: p.latitude,
+      longitude: p.longitude,
+    }));
+  };
+
   const loadPlacesByIds = async (placeIds: readonly PlaceId[]) => {
-    const unique = [...new Set(placeIds)];
-    if (unique.length === 0) return [];
-    const rows = await queryDb
-      .select({
-        id: place.id,
-        shortcode: place.shortcode,
-        name: place.name,
-        kind: place.kind,
-        parentPlaceId: place.parentPlaceId,
-        city: place.city,
-        region: place.region,
-        country: place.country,
-        latitude: place.latitude,
-        longitude: place.longitude,
-      })
-      .from(place)
-      .where(and(inArray(place.id, unique), notDeleted(place)));
-    return rows.map((p) => ({
-      id: p.id,
-      shortcode: parseShortcodeFor("place", p.shortcode),
-      name: p.name,
-      kind: placeKindSchema.parse(p.kind),
-      parentPlaceId: p.parentPlaceId,
-      city: p.city,
-      region: p.region,
-      country: p.country,
-      latitude: p.latitude,
-      longitude: p.longitude,
-    }));
+    if (placeIds.length === 0) return [];
+    return loadPlaces(sql`${place.id} IN (
+      WITH RECURSIVE reachable(id, parent_id) AS (
+        SELECT ${place.id}, ${place.parentPlaceId}
+        FROM ${place}
+        WHERE ${place.id} = ANY(${uuidArrayParam(placeIds)}) AND ${notDeleted(place)}
+        UNION
+        SELECT p."id", p."parentPlaceId"
+        FROM "Place" p
+        JOIN reachable ON reachable.parent_id = p."id"
+        WHERE ${notDeleted("p")}
+      )
+      SELECT id FROM reachable
+    )`);
   };
 
-  const loadAllPlaces = async () => {
-    const rows = await queryDb
-      .select({
-        id: place.id,
-        shortcode: place.shortcode,
-        name: place.name,
-        kind: place.kind,
-        parentPlaceId: place.parentPlaceId,
-        city: place.city,
-        region: place.region,
-        country: place.country,
-        latitude: place.latitude,
-        longitude: place.longitude,
-      })
-      .from(place)
-      .where(notDeleted(place));
-    return rows.map((p) => ({
-      id: p.id,
-      shortcode: parseShortcodeFor("place", p.shortcode),
-      name: p.name,
-      kind: placeKindSchema.parse(p.kind),
-      parentPlaceId: p.parentPlaceId,
-      city: p.city,
-      region: p.region,
-      country: p.country,
-      latitude: p.latitude,
-      longitude: p.longitude,
-    }));
-  };
-
-  const loadAllOutings = async () => {
+  const loadAllOutings = async (where?: SQL) => {
     const rows = await queryDb
       .select({
         id: outing.id,
@@ -834,7 +735,7 @@ export async function executePlotOutings(
         projectId: outing.projectId,
       })
       .from(outing)
-      .where(notDeleted(outing));
+      .where(and(notDeleted(outing), where));
     return rows.map((o) => ({
       id: o.id,
       shortcode: parseShortcodeFor("outing", o.shortcode),
@@ -844,8 +745,6 @@ export async function executePlotOutings(
       endDate: o.endDate,
       placeId: o.placeId,
       projectId: o.projectId,
-      projectShortcode: null,
-      projectName: null,
     }));
   };
 
@@ -881,7 +780,7 @@ export async function executePlotOutings(
     }));
   };
 
-  const loadAllSets = async () => {
+  const loadAllSets = async (where?: SQL) => {
     const rows = await queryDb
       .select({
         id: outingSet.id,
@@ -895,7 +794,7 @@ export async function executePlotOutings(
         publicSlug: outingSet.publicSlug,
       })
       .from(outingSet)
-      .where(notDeleted(outingSet));
+      .where(and(notDeleted(outingSet), where));
     return rows.map((s) => ({
       id: s.id,
       outingId: s.outingId,
@@ -909,7 +808,8 @@ export async function executePlotOutings(
     }));
   };
 
-  const loadAllSetArtists = async () => {
+  const loadAllSetArtists = async (setIds?: readonly OutingSetId[]) => {
+    if (setIds !== undefined && setIds.length === 0) return [];
     const rows = await queryDb
       .select({
         outingSetId: outingSetArtist.outingSetId,
@@ -917,11 +817,20 @@ export async function executePlotOutings(
         position: outingSetArtist.position,
       })
       .from(outingSetArtist)
-      .where(notDeleted(outingSetArtist));
+      .where(
+        and(
+          ...(setIds ? [inArray(outingSetArtist.outingSetId, setIds)] : []),
+          notDeleted(outingSetArtist),
+        ),
+      );
     return rows;
   };
 
-  const loadOutingAttendances = async (partyId?: LedgerPartyId) => {
+  const loadOutingAttendances = async (
+    partyId?: LedgerPartyId,
+    outingIds?: readonly OutingId[],
+  ) => {
+    if (outingIds !== undefined && outingIds.length === 0) return [];
     const rows = await queryDb
       .select({
         outingId: outingAttendance.outingId,
@@ -931,12 +840,11 @@ export async function executePlotOutings(
       })
       .from(outingAttendance)
       .where(
-        partyId
-          ? and(
-              eq(outingAttendance.ledgerPartyId, partyId),
-              notDeleted(outingAttendance),
-            )
-          : notDeleted(outingAttendance),
+        and(
+          ...(outingIds ? [inArray(outingAttendance.outingId, outingIds)] : []),
+          ...(partyId ? [eq(outingAttendance.ledgerPartyId, partyId)] : []),
+          notDeleted(outingAttendance),
+        ),
       );
     return rows.map((a) => ({
       outingId: a.outingId,
@@ -946,7 +854,11 @@ export async function executePlotOutings(
     }));
   };
 
-  const loadSetAttendances = async (partyId?: LedgerPartyId) => {
+  const loadSetAttendances = async (
+    partyId?: LedgerPartyId,
+    setIds?: readonly OutingSetId[],
+  ) => {
+    if (setIds !== undefined && setIds.length === 0) return [];
     const rows = await queryDb
       .select({
         outingSetId: outingSetAttendance.outingSetId,
@@ -955,12 +867,11 @@ export async function executePlotOutings(
       })
       .from(outingSetAttendance)
       .where(
-        partyId
-          ? and(
-              eq(outingSetAttendance.ledgerPartyId, partyId),
-              notDeleted(outingSetAttendance),
-            )
-          : notDeleted(outingSetAttendance),
+        and(
+          ...(setIds ? [inArray(outingSetAttendance.outingSetId, setIds)] : []),
+          ...(partyId ? [eq(outingSetAttendance.ledgerPartyId, partyId)] : []),
+          notDeleted(outingSetAttendance),
+        ),
       );
     return rows.map((sa) => ({
       outingSetId: sa.outingSetId,
@@ -1008,67 +919,45 @@ export async function executePlotOutings(
       }));
   };
 
+  const loadCatalogAndAttendances = async (partyId?: LedgerPartyId) => {
+    const tasks: (() => Promise<void>)[] = [
+      async () => {
+        dataset.outings = await loadAllOutings();
+      },
+      async () => {
+        dataset.sets = await loadAllSets();
+      },
+      async () => {
+        dataset.setArtists = await loadAllSetArtists();
+      },
+      async () => {
+        dataset.artists = await loadAllArtists();
+      },
+      async () => {
+        dataset.outingAttendances = await loadOutingAttendances(partyId);
+      },
+      async () => {
+        dataset.setAttendances = await loadSetAttendances(partyId);
+      },
+    ];
+    if (input.creditConvention === "include_group_members") {
+      tasks.push(async () => {
+        dataset.artistMemberEdges = await loadArtistMemberEdges();
+      });
+    }
+    await runBounded(tasks, concurrency);
+  };
+
   // Step 2: Load ONLY the tables required for the selected report, bounded by concurrency.
   switch (report) {
     case "year_in_music": {
-      const partyId = effectiveMember?.id;
-      const tasks: (() => Promise<void>)[] = [
-        async () => {
-          dataset.outings = await loadAllOutings();
-        },
-        async () => {
-          dataset.sets = await loadAllSets();
-        },
-        async () => {
-          dataset.setArtists = await loadAllSetArtists();
-        },
-        async () => {
-          dataset.artists = await loadAllArtists();
-        },
-        async () => {
-          dataset.outingAttendances = await loadOutingAttendances(partyId);
-        },
-        async () => {
-          dataset.setAttendances = await loadSetAttendances(partyId);
-        },
-      ];
-      if (input.creditConvention === "include_group_members") {
-        tasks.push(async () => {
-          dataset.artistMemberEdges = await loadArtistMemberEdges();
-        });
-      }
-      await runBounded(tasks, concurrency);
-      dataset.places = await loadAllPlaces();
+      await loadCatalogAndAttendances(effectiveMember?.id);
+      dataset.places = await loadPlaces();
       break;
     }
 
     case "festival_recap": {
-      const tasks: (() => Promise<void>)[] = [
-        async () => {
-          dataset.outings = await loadAllOutings();
-        },
-        async () => {
-          dataset.sets = await loadAllSets();
-        },
-        async () => {
-          dataset.setArtists = await loadAllSetArtists();
-        },
-        async () => {
-          dataset.artists = await loadAllArtists();
-        },
-        async () => {
-          dataset.outingAttendances = await loadOutingAttendances();
-        },
-        async () => {
-          dataset.setAttendances = await loadSetAttendances();
-        },
-      ];
-      if (input.creditConvention === "include_group_members") {
-        tasks.push(async () => {
-          dataset.artistMemberEdges = await loadArtistMemberEdges();
-        });
-      }
-      await runBounded(tasks, concurrency);
+      await loadCatalogAndAttendances();
       const placeIds = dataset.outings
         .filter((o) => o.kind === "festival" && o.placeId !== null)
         .map((o) => o.placeId!);
@@ -1100,7 +989,7 @@ export async function executePlotOutings(
           dataset.comparisons = await loadShowComparisons();
         },
         async () => {
-          dataset.places = await loadAllPlaces();
+          dataset.places = await loadPlaces();
         },
       ];
       await runBounded(tasks, concurrency);
@@ -1138,39 +1027,13 @@ export async function executePlotOutings(
 
     case "worth_it": {
       // Filter outings directly to the requested date window (and festivalsOnly if set).
-      const outingRows = await queryDb
-        .select({
-          id: outing.id,
-          shortcode: outing.shortcode,
-          name: outing.name,
-          kind: outing.kind,
-          startDate: outing.startDate,
-          endDate: outing.endDate,
-          placeId: outing.placeId,
-          projectId: outing.projectId,
-        })
-        .from(outing)
-        .where(
-          and(
-            notDeleted(outing),
-            gte(outing.startDate, input.dateFrom),
-            lte(outing.startDate, input.dateTo),
-            ...(input.festivalsOnly ? [eq(outing.kind, "festival")] : []),
-          ),
-        );
-
-      dataset.outings = outingRows.map((o) => ({
-        id: o.id,
-        shortcode: parseShortcodeFor("outing", o.shortcode),
-        name: o.name,
-        kind: outingKindSchema.parse(o.kind),
-        startDate: o.startDate,
-        endDate: o.endDate,
-        placeId: o.placeId,
-        projectId: o.projectId,
-        projectShortcode: null,
-        projectName: null,
-      }));
+      dataset.outings = await loadAllOutings(
+        and(
+          gte(outing.startDate, input.dateFrom),
+          lte(outing.startDate, input.dateTo),
+          ...(input.festivalsOnly ? [eq(outing.kind, "festival")] : []),
+        ),
+      );
 
       const outingIds: OutingId[] = dataset.outings.map((o) => o.id);
       if (outingIds.length > 0) {
@@ -1185,90 +1048,22 @@ export async function executePlotOutings(
               dataset.places = await loadPlacesByIds(placeIds);
             },
             async () => {
-              const rows = await queryDb
-                .select({
-                  id: outingSet.id,
-                  outingId: outingSet.outingId,
-                  date: outingSet.date,
-                  sortOrder: outingSet.sortOrder,
-                  setType: outingSet.setType,
-                  stage: outingSet.stage,
-                  placeOverrideId: outingSet.placeOverrideId,
-                  placeholderLabel: outingSet.placeholderLabel,
-                  publicSlug: outingSet.publicSlug,
-                })
-                .from(outingSet)
-                .where(
-                  and(
-                    inArray(outingSet.outingId, outingIds),
-                    notDeleted(outingSet),
-                  ),
-                );
-              dataset.sets = rows.map((s) => ({
-                id: s.id,
-                outingId: s.outingId,
-                date: s.date,
-                sortOrder: s.sortOrder,
-                setType: outingSetTypeSchema.parse(s.setType),
-                stage: s.stage,
-                placeOverrideId: s.placeOverrideId,
-                placeholderLabel: s.placeholderLabel,
-                publicSlug: s.publicSlug,
-              }));
+              dataset.sets = await loadAllSets(
+                inArray(outingSet.outingId, outingIds),
+              );
             },
             async () => {
-              const rows = await queryDb
-                .select({
-                  outingId: outingAttendance.outingId,
-                  ledgerPartyId: outingAttendance.ledgerPartyId,
-                  tier: outingAttendance.tier,
-                  rating: outingAttendance.rating,
-                })
-                .from(outingAttendance)
-                .where(
-                  and(
-                    inArray(outingAttendance.outingId, outingIds),
-                    ...(partyId
-                      ? [eq(outingAttendance.ledgerPartyId, partyId)]
-                      : []),
-                    notDeleted(outingAttendance),
-                  ),
-                );
-              dataset.outingAttendances = rows.map((a) => ({
-                outingId: a.outingId,
-                ledgerPartyId: a.ledgerPartyId,
-                tier: a.tier ? outingTierSchema.parse(a.tier) : null,
-                rating: numericToNumber(a.rating),
-              }));
+              dataset.outingAttendances = await loadOutingAttendances(
+                partyId,
+                outingIds,
+              );
             },
           ],
           concurrency,
         );
 
         const setIds = dataset.sets.map((s) => s.id);
-        if (setIds.length > 0) {
-          const rows = await queryDb
-            .select({
-              outingSetId: outingSetAttendance.outingSetId,
-              ledgerPartyId: outingSetAttendance.ledgerPartyId,
-              rating: outingSetAttendance.rating,
-            })
-            .from(outingSetAttendance)
-            .where(
-              and(
-                inArray(outingSetAttendance.outingSetId, setIds),
-                ...(partyId
-                  ? [eq(outingSetAttendance.ledgerPartyId, partyId)]
-                  : []),
-                notDeleted(outingSetAttendance),
-              ),
-            );
-          dataset.setAttendances = rows.map((sa) => ({
-            outingSetId: sa.outingSetId,
-            ledgerPartyId: sa.ledgerPartyId,
-            rating: numericToNumber(sa.rating),
-          }));
-        }
+        dataset.setAttendances = await loadSetAttendances(partyId, setIds);
 
         // Run loadOutingTicketCosts sequentially so its internal Promise.all
         // never stacks with sibling queries.
@@ -1285,79 +1080,29 @@ export async function executePlotOutings(
       await runBounded(
         [
           async () => {
-            dataset.places = await loadAllPlaces();
+            dataset.places = await loadPlaces();
           },
           async () => {
-            const rows = await queryDb
-              .select({
-                id: outing.id,
-                shortcode: outing.shortcode,
-                name: outing.name,
-                kind: outing.kind,
-                startDate: outing.startDate,
-                endDate: outing.endDate,
-                placeId: outing.placeId,
-                projectId: outing.projectId,
-              })
-              .from(outing)
-              .where(
-                and(
-                  notDeleted(outing),
-                  lte(outing.startDate, input.dateTo),
-                  or(
-                    gte(outing.endDate, input.dateFrom),
-                    and(
-                      isNull(outing.endDate),
-                      gte(outing.startDate, input.dateFrom),
-                    ),
+            dataset.outings = await loadAllOutings(
+              and(
+                lte(outing.startDate, input.dateTo),
+                or(
+                  gte(outing.endDate, input.dateFrom),
+                  and(
+                    isNull(outing.endDate),
+                    gte(outing.startDate, input.dateFrom),
                   ),
                 ),
-              );
-            dataset.outings = rows.map((o) => ({
-              id: o.id,
-              shortcode: parseShortcodeFor("outing", o.shortcode),
-              name: o.name,
-              kind: outingKindSchema.parse(o.kind),
-              startDate: o.startDate,
-              endDate: o.endDate,
-              placeId: o.placeId,
-              projectId: o.projectId,
-              projectShortcode: null,
-              projectName: null,
-            }));
+              ),
+            );
           },
           async () => {
-            const rows = await queryDb
-              .select({
-                id: outingSet.id,
-                outingId: outingSet.outingId,
-                date: outingSet.date,
-                sortOrder: outingSet.sortOrder,
-                setType: outingSet.setType,
-                stage: outingSet.stage,
-                placeOverrideId: outingSet.placeOverrideId,
-                placeholderLabel: outingSet.placeholderLabel,
-                publicSlug: outingSet.publicSlug,
-              })
-              .from(outingSet)
-              .where(
-                and(
-                  notDeleted(outingSet),
-                  gte(outingSet.date, input.dateFrom),
-                  lte(outingSet.date, input.dateTo),
-                ),
-              );
-            dataset.sets = rows.map((s) => ({
-              id: s.id,
-              outingId: s.outingId,
-              date: s.date,
-              sortOrder: s.sortOrder,
-              setType: outingSetTypeSchema.parse(s.setType),
-              stage: s.stage,
-              placeOverrideId: s.placeOverrideId,
-              placeholderLabel: s.placeholderLabel,
-              publicSlug: s.publicSlug,
-            }));
+            dataset.sets = await loadAllSets(
+              and(
+                gte(outingSet.date, input.dateFrom),
+                lte(outingSet.date, input.dateTo),
+              ),
+            );
           },
         ],
         concurrency,
@@ -1372,33 +1117,9 @@ export async function executePlotOutings(
         ),
       ];
       if (missingOutingIds.length > 0) {
-        const extraRows = await queryDb
-          .select({
-            id: outing.id,
-            shortcode: outing.shortcode,
-            name: outing.name,
-            kind: outing.kind,
-            startDate: outing.startDate,
-            endDate: outing.endDate,
-            placeId: outing.placeId,
-            projectId: outing.projectId,
-          })
-          .from(outing)
-          .where(and(inArray(outing.id, missingOutingIds), notDeleted(outing)));
         dataset.outings = [
           ...dataset.outings,
-          ...extraRows.map((o) => ({
-            id: o.id,
-            shortcode: parseShortcodeFor("outing", o.shortcode),
-            name: o.name,
-            kind: outingKindSchema.parse(o.kind),
-            startDate: o.startDate,
-            endDate: o.endDate,
-            placeId: o.placeId,
-            projectId: o.projectId,
-            projectShortcode: null,
-            projectName: null,
-          })),
+          ...(await loadAllOutings(inArray(outing.id, missingOutingIds))),
         ];
       }
 
@@ -1407,54 +1128,13 @@ export async function executePlotOutings(
       await runBounded(
         [
           async () => {
-            if (outingIds.length === 0) return;
-            const rows = await queryDb
-              .select({
-                outingId: outingAttendance.outingId,
-                ledgerPartyId: outingAttendance.ledgerPartyId,
-                tier: outingAttendance.tier,
-                rating: outingAttendance.rating,
-              })
-              .from(outingAttendance)
-              .where(
-                and(
-                  inArray(outingAttendance.outingId, outingIds),
-                  ...(partyId
-                    ? [eq(outingAttendance.ledgerPartyId, partyId)]
-                    : []),
-                  notDeleted(outingAttendance),
-                ),
-              );
-            dataset.outingAttendances = rows.map((a) => ({
-              outingId: a.outingId,
-              ledgerPartyId: a.ledgerPartyId,
-              tier: a.tier ? outingTierSchema.parse(a.tier) : null,
-              rating: numericToNumber(a.rating),
-            }));
+            dataset.outingAttendances = await loadOutingAttendances(
+              partyId,
+              outingIds,
+            );
           },
           async () => {
-            if (setIds.length === 0) return;
-            const rows = await queryDb
-              .select({
-                outingSetId: outingSetAttendance.outingSetId,
-                ledgerPartyId: outingSetAttendance.ledgerPartyId,
-                rating: outingSetAttendance.rating,
-              })
-              .from(outingSetAttendance)
-              .where(
-                and(
-                  inArray(outingSetAttendance.outingSetId, setIds),
-                  ...(partyId
-                    ? [eq(outingSetAttendance.ledgerPartyId, partyId)]
-                    : []),
-                  notDeleted(outingSetAttendance),
-                ),
-              );
-            dataset.setAttendances = rows.map((sa) => ({
-              outingSetId: sa.outingSetId,
-              ledgerPartyId: sa.ledgerPartyId,
-              rating: numericToNumber(sa.rating),
-            }));
+            dataset.setAttendances = await loadSetAttendances(partyId, setIds);
           },
         ],
         concurrency,
@@ -1504,6 +1184,9 @@ export async function executePlotOutings(
         partyId: effectiveMember?.id,
         dataset,
         loadAllOutings,
+        loadAllSets,
+        loadAllSetArtists,
+        loadSetAttendances,
         loadAllArtists,
         loadArtistMemberEdges,
       });

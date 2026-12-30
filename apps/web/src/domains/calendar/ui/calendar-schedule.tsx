@@ -32,26 +32,31 @@ const milestoneFields = [
   ["season.end", "Finished"],
 ] as const;
 
+function taskDueSegments(
+  task: CalendarScheduleOut["tasks"][number],
+  last: string | null,
+  color?: string,
+): ScheduleSegment[] {
+  const first = task.due?.start ?? task.due?.end ?? null;
+  if (!first || !last) return [];
+  return [
+    {
+      id: `task:${task.id}:due`,
+      label: "Due",
+      startDate: first < last ? first : last,
+      endDate: first < last ? last : first,
+      variant: "range",
+      ...(color ? { color } : {}),
+    },
+  ];
+}
+
 /** Preserve one record row while rendering each known lifecycle date. */
 function calendarScheduleRows(
   data: CalendarScheduleOut,
   windowEnd: string,
 ): ScheduleRow[] {
   const tasks: ScheduleRow[] = data.tasks.map((task) => {
-    const first = task.due?.start ?? task.due?.end ?? null;
-    const last = effectiveTaskDueDate(task);
-    const segments: ScheduleSegment[] =
-      first && last
-        ? [
-            {
-              id: `task:${task.id}:due`,
-              label: "Due",
-              startDate: first < last ? first : last,
-              endDate: first < last ? last : first,
-              variant: "range",
-            },
-          ]
-        : [];
     return {
       id: `task:${task.id}`,
       name: task.name,
@@ -60,7 +65,7 @@ function calendarScheduleRows(
         .filter(Boolean)
         .join(" · "),
       metaShort: TASK_STATUS_LABELS[task.status],
-      segments,
+      segments: taskDueSegments(task, effectiveTaskDueDate(task)),
       noDateLabel: "No due date",
     };
   });
@@ -155,13 +160,15 @@ function plantingSegments(
  * season as a bar under its milestones; one with no finish date runs to the
  * window's end.
  */
-function calendarSchedulePackedRows(
+export function calendarSchedulePackedRows(
   data: CalendarScheduleOut,
   windowEnd: string,
   today: string,
 ): ScheduleRow[] {
   type Group = {
+    id: string;
     name: string;
+    unassigned: boolean;
     rows: ScheduleRow[];
     done: number;
     late: number;
@@ -169,16 +176,20 @@ function calendarSchedulePackedRows(
   const projects = new Map<string, Group>();
   const beds = new Map<string, Group>();
   const undated: ScheduleRow[] = [];
-  const groupOf = (groups: Map<string, Group>, name: string) => {
-    const known = groups.get(name);
+  const groupOf = (
+    groups: Map<string, Group>,
+    id: string,
+    name: string,
+    unassigned: boolean,
+  ) => {
+    const known = groups.get(id);
     if (known) return known;
-    const group = { name, rows: [], done: 0, late: 0 };
-    groups.set(name, group);
+    const group: Group = { id, name, unassigned, rows: [], done: 0, late: 0 };
+    groups.set(id, group);
     return group;
   };
 
   for (const task of data.tasks) {
-    const first = task.due?.start ?? task.due?.end ?? null;
     const last = effectiveTaskDueDate(task);
     const done = task.status === "done";
     const late = !done && last !== null && last < today;
@@ -197,26 +208,22 @@ function calendarSchedulePackedRows(
         <IncompleteIcon aria-hidden />
       ),
       tone: late ? "late" : done ? "muted" : undefined,
-      segments:
-        first && last
-          ? [
-              {
-                id: `task:${task.id}:due`,
-                label: "Due",
-                startDate: first < last ? first : last,
-                endDate: first < last ? last : first,
-                variant: "range",
-                color: TASK_COLOR,
-              },
-            ]
-          : [],
+      segments: taskDueSegments(task, last, TASK_COLOR),
       noDateLabel: "No due date",
     };
     if (row.segments.length === 0) {
       undated.push(row);
       continue;
     }
-    const group = groupOf(projects, task.projectName ?? "No project");
+    const group =
+      task.projectId !== null
+        ? groupOf(
+            projects,
+            `group:project:${task.projectId}`,
+            task.projectName ?? "Unnamed project",
+            false,
+          )
+        : groupOf(projects, "group:project:unassigned", "No project", true);
     group.rows.push(row);
     if (done) group.done += 1;
     if (late) group.late += 1;
@@ -232,10 +239,24 @@ function calendarSchedulePackedRows(
       noDateLabel: "No milestone date",
     };
     if (row.segments.length === 0) undated.push(row);
-    else groupOf(beds, planting.locationName ?? "No bed").rows.push(row);
+    else {
+      const group =
+        planting.locationId !== null
+          ? groupOf(
+              beds,
+              `group:bed:${planting.locationId}`,
+              planting.locationName ?? "Unnamed bed",
+              false,
+            )
+          : groupOf(beds, "group:bed:unassigned", "No bed", true);
+      group.rows.push(row);
+    }
   }
 
-  const byName = (a: Group, b: Group) => a.name.localeCompare(b.name);
+  const byName = (a: Group, b: Group) =>
+    a.name.localeCompare(b.name) ||
+    Number(a.unassigned) - Number(b.unassigned) ||
+    a.id.localeCompare(b.id);
   const header = (id: string, name: string, meta: string): ScheduleRow => ({
     id,
     name,
@@ -249,7 +270,7 @@ function calendarSchedulePackedRows(
       .sort(byName)
       .flatMap((group) => [
         header(
-          `group:project:${group.name}`,
+          group.id,
           group.name,
           [
             `${group.done} of ${group.rows.length} done`,
@@ -263,11 +284,7 @@ function calendarSchedulePackedRows(
     ...[...beds.values()]
       .sort(byName)
       .flatMap((group) => [
-        header(
-          `group:bed:${group.name}`,
-          group.name,
-          countLabel(group.rows.length, "planting"),
-        ),
+        header(group.id, group.name, countLabel(group.rows.length, "planting")),
         ...group.rows,
       ]),
     ...(undated.length > 0
@@ -298,24 +315,21 @@ interface CalendarScheduleProps {
   anchorDate: string;
 }
 
+function scheduleRecordRef(row: ScheduleRow) {
+  if (row.id.startsWith("task:"))
+    return { kind: "task" as const, id: row.id.slice("task:".length) };
+  if (row.id.startsWith("planting:"))
+    return { kind: "planting" as const, id: row.id.slice("planting:".length) };
+  return null;
+}
+
 function renderScheduleLabel(row: ScheduleRow) {
-  if (row.id.startsWith("task:")) {
-    return (
-      <EntityRefLink
-        entity="task"
-        data={{ id: row.id.slice("task:".length), name: row.name }}
-      />
-    );
-  }
-  if (row.id.startsWith("planting:")) {
-    return (
-      <EntityRefLink
-        entity="planting"
-        data={{ id: row.id.slice("planting:".length), name: row.name }}
-      />
-    );
-  }
-  return row.name;
+  const ref = scheduleRecordRef(row);
+  return ref ? (
+    <EntityRefLink entity={ref.kind} id={ref.id} name={row.name} />
+  ) : (
+    row.name
+  );
 }
 
 export function CalendarSchedule({
@@ -356,13 +370,8 @@ export function CalendarSchedule({
   );
   const onRowActivate = useCallback(
     (row: ScheduleRow) => {
-      if (row.id.startsWith("task:")) {
-        void navigate(entityDetailLink("task", row.id.slice("task:".length)));
-      } else if (row.id.startsWith("planting:")) {
-        void navigate(
-          entityDetailLink("planting", row.id.slice("planting:".length)),
-        );
-      }
+      const ref = scheduleRecordRef(row);
+      if (ref) void navigate(entityDetailLink(ref.kind, ref.id));
     },
     [navigate],
   );

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
 import { auditLogListInput, auditLogListOut } from "./audit";
-import { AUDIT_CHANNELS } from "./context";
 
 describe("auditLogListInput window filters", () => {
   it("accepts public entity shortcodes and rejects UUID filters", () => {
@@ -26,6 +25,27 @@ describe("auditLogListInput window filters", () => {
     });
     expect(parsed.createdAtFrom).toBe("2026-07-01T00:00:00.000Z");
     expect(parsed.createdAtTo).toBe("2026-07-31T23:59:59.999Z");
+  });
+
+  it.each(["", "2026-02-30", "2026-02-30T00:00:00Z", "yesterday"])(
+    "rejects an invalid bound %s",
+    (bound) => {
+      expect(
+        auditLogListInput.safeParse({ createdAtFrom: bound }).success,
+      ).toBe(false);
+      expect(auditLogListInput.safeParse({ createdAtTo: bound }).success).toBe(
+        false,
+      );
+    },
+  );
+
+  it("accepts a civil day and a timestamp with an offset", () => {
+    expect(
+      auditLogListInput.safeParse({
+        createdAtFrom: "2026-01-01",
+        createdAtTo: "2026-01-01T21:00:00-08:00",
+      }).success,
+    ).toBe(true);
   });
 
   it("leaves createdAtFrom/createdAtTo/channel optional", () => {
@@ -63,12 +83,12 @@ const entry = (channel: string) => ({
  * that constraint admits.
  */
 describe("auditLogListOut", () => {
+  // Literal persisted vocabulary from the AuditLog_channel_check migration.
+  const persistedChannels = ["web", "api", "mcp", "caldav", "system"];
   it("parses a page holding every channel the database admits", () => {
     const parsed = auditLogListOut.parse({
-      entries: AUDIT_CHANNELS.map(entry),
+      entries: persistedChannels.map(entry),
     });
-    expect(parsed.entries.map((row) => row.channel)).toEqual([
-      ...AUDIT_CHANNELS,
-    ]);
+    expect(parsed.entries.map((row) => row.channel)).toEqual(persistedChannels);
   });
 });

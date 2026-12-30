@@ -281,10 +281,6 @@ export function moveColumn<TData extends RowData>(
 }
 
 /**
- * `DndContext` props shared by the header and the customizer, which keep their
- * own drag strategies but announce and sense drags the same way.
- */
-/**
  * Steps to the neighbouring column in painted order and centres the dragged
  * header on it, so `closestCenter` resolves exactly that column. dnd-kit's
  * sortable default aligns edges, and a wide header aligned with a narrower
@@ -366,9 +362,14 @@ export function usePhotoGalleryPinning<TItem extends RowData>(
     (column) => column.columnDef.meta?.entityColumnRole === "gallery",
   )?.id;
 
+  const primaryPinned =
+    primaryId !== undefined &&
+    (table.state.columnPinning.start ?? []).includes(primaryId);
   const appliedGallery = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
-    const next = embedded ? undefined : galleryId;
+    const next = !embedded && primaryPinned ? galleryId : undefined;
+    if (!embedded && !primaryPinned && appliedGallery.current === galleryId)
+      return;
     const previous = appliedGallery.current;
     if (previous === next) return;
     appliedGallery.current = next;
@@ -384,7 +385,7 @@ export function usePhotoGalleryPinning<TItem extends RowData>(
             : start,
       };
     });
-  }, [embedded, galleryId, primaryId, table]);
+  }, [embedded, galleryId, primaryId, primaryPinned, table]);
 }
 
 /**
@@ -471,14 +472,13 @@ function isNonEmptyColumnHeader(header: unknown): header is string {
 }
 
 export function columnWidthValue(id: string, variables?: ColumnWidthVariables) {
-  return (
-    variables?.[columnWidthVariable(id)] ?? `var(${columnWidthVariable(id)})`
-  );
+  const variable = columnWidthVariable(id);
+  return variables?.[variable] ?? `var(${variable})`;
 }
 
 /** Sticky insets share the same painted widths as cells. */
 export function columnOffsetValue(
-  columns: readonly { id: string; getSize: () => number }[],
+  columns: readonly { id: string }[],
   id: string,
   side: "start" | "end",
   variables?: ColumnWidthVariables,
@@ -716,6 +716,8 @@ export function resolvedTableColumnWidths(
       // its floor; an embedded table clipped "Cost" to "C" and "-$27" to "-$".
       if (kind === "money") width = Math.max(width, MONEY_MIN_WIDTH);
       if (kind === "date") width = Math.max(width, DATE_MIN_WIDTH);
+      // The declared ceiling takes precedence over a kind's preferred floor.
+      width = Math.min(width, columnDef.maxSize ?? Number.POSITIVE_INFINITY);
       if (columnDef.meta?.entityColumnRole === "identity") {
         const cap = pinnedIdentityCap(column, columns, availableWidth);
         width = Math.min(width, cap);
@@ -728,24 +730,21 @@ export function resolvedTableColumnWidths(
   // Pass 1: the identity column grows first to its whole measured title;
   // operational tables with no identity column let non-numeric text columns
   // absorb pane slack instead of painting a wide empty trailing spacer.
-  const slackTargets =
-    flexible.length > 0
-      ? flexible
-      : columns.filter((column) => {
-          const meta = column.columnDef.meta;
-          if (userSized?.has(column.id) || collapsed?.has(column.id)) {
-            return false;
-          }
-          if (
-            meta?.numeric ||
-            meta?.entityColumnRole === "action" ||
-            meta?.entityColumnRole === "image" ||
-            column.id === "select"
-          ) {
-            return false;
-          }
-          return true;
-        });
+  const hasIdentity = columns.some(
+    (column) =>
+      column.columnDef.meta?.entityColumnRole === "identity" &&
+      !collapsed.has(column.id),
+  );
+  const slackTargets = hasIdentity
+    ? flexible
+    : columns.filter(
+        (column) =>
+          !isLockedColumn(column) &&
+          !column.getIsPinned?.() &&
+          !userSized.has(column.id) &&
+          !collapsed.has(column.id) &&
+          !column.columnDef.meta?.numeric,
+      );
   let remaining = distributeSlack(
     widths,
     slackTargets,
@@ -761,7 +760,7 @@ export function resolvedTableColumnWidths(
   // Pass 2: if identity stopped short of filling the pane, let explicit prose
   // columns absorb leftover slack up to their cap so operational tables don't
   // truncate a route or description beside a wide trailing spacer.
-  if (remaining > 0 && flexible.length > 0) {
+  if (remaining > 0 && hasIdentity) {
     const secondaryTargets = columns.filter((column) => {
       const meta = column.columnDef.meta;
       return (
@@ -773,14 +772,12 @@ export function resolvedTableColumnWidths(
         !meta?.numeric
       );
     });
-    if (secondaryTargets.length > 0) {
-      remaining = distributeSlack(
-        widths,
-        secondaryTargets,
-        remaining,
-        (column) => column.columnDef.maxSize ?? Number.POSITIVE_INFINITY,
-      );
-    }
+    remaining = distributeSlack(
+      widths,
+      secondaryTargets,
+      remaining,
+      (column) => column.columnDef.maxSize ?? Number.POSITIVE_INFINITY,
+    );
   }
   return { widths, spacer: Math.max(0, remaining) };
 }
@@ -801,8 +798,7 @@ export function columnWidthVariables(
   );
   const variables: ColumnWidthVariables = {};
   for (const column of columns) {
-    variables[columnWidthVariable(column.id)] =
-      `${widths[column.id] ?? column.getSize()}px`;
+    variables[columnWidthVariable(column.id)] = `${widths[column.id]}px`;
   }
   variables[SPACER_WIDTH_VARIABLE] = `${spacer}px`;
   return variables;
@@ -871,9 +867,9 @@ function tailwindWidth(className: string, prefix: "w" | "min-w" | "max-w") {
 }
 
 /** Every plain-date column that declares no width of its own. */
-const DATE_COLUMN_WIDTH = 112;
+const DATE_COLUMN_WIDTH = columnKindWidth("date", false).size;
 /** Minimum floor so compact single-line dates ("Oct 13 · ’24") never clip mid-glyph. */
-const DATE_MIN_WIDTH = 96;
+const DATE_MIN_WIDTH = columnKindWidth("date", true).size;
 /**
  * The narrowest a money column paints or resizes to: "-$123,456.78" in the
  * xs mono figure plus cell padding. An amount clipped to "$1,2" is wrong, not
@@ -881,7 +877,7 @@ const DATE_MIN_WIDTH = 96;
  * few rows, so this floor (not the fit) is what keeps a six-figure amount
  * further down the page whole.
  */
-const MONEY_MIN_WIDTH = 104;
+const MONEY_MIN_WIDTH = columnKindWidth("money", true).size;
 
 /** Above this, a long header clamps rather than widening its column. */
 const HEADER_FIT_MAX = 160;
@@ -902,8 +898,7 @@ function defaultColumnSize<TData>(meta: CubbyColumnMeta<TData> | undefined) {
   if (kind === "money") return MONEY_MIN_WIDTH;
   if (meta?.numeric || kind === "number") return 72;
   if (kind === "enum") return 104;
-  if (meta?.linksTo) return TEXT_FIT_MAX;
-  return 160;
+  return TEXT_FIT_MAX;
 }
 
 /**
@@ -1034,10 +1029,7 @@ function computeDefaultLayout(
     rest.sort((a, b) => rank(a) - rank(b));
   } else if (qualityIndex >= 0) {
     rest.splice(qualityIndex, 1);
-    const identityIndex = descriptors.findIndex(
-      (descriptor) => descriptor.role === "identity",
-    );
-    const identityID = descriptors[identityIndex]?.id;
+    const [identityID] = pinnedIdentity;
     rest.splice(
       identityID ? Math.max(0, rest.indexOf(identityID) + 1) : 0,
       0,
@@ -1102,9 +1094,7 @@ export function useTableColumnLayout<TData extends RowData>({
     () => columnDescriptorsFromDefs(normalizedColumns),
     [normalizedColumns],
   );
-  const definitionKey = columnDescriptors
-    .map(({ id, role, group }) => `${id}:${role ?? ""}:${group ?? ""}`)
-    .join("");
+  const definitionKey = JSON.stringify(columnDescriptors);
   const visibilityKey = JSON.stringify(initialColumnVisibility);
   const priorityKey = JSON.stringify(priority);
   // Fresh column-def arrays are common; their stable signatures are the

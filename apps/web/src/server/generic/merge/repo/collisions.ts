@@ -8,17 +8,7 @@
  * Blind re-pointing there doesn't produce a wrong answer, it aborts the whole
  * transaction on a constraint violation.
  *
- * Every one of those cases splits the same way: for each loser row, is the slot
- * free on the survivor, or already taken? That split is what this module owns.
- * **What to do with an absorbed row is deliberately NOT here** — summing
- * inventory quantities, carrying a URL onto the keeper's identifier row, and
- * dropping a duplicate wishlist candidate are three different domain decisions,
- * and a "generic absorb" would have to be one of them and be wrong about the
- * other two.
- *
- * The one absorb rule that IS general enough to live here is
- * {@link foldAssociation}'s: a pure join row where the row *is* the pair, so an
- * absorbed duplicate carries nothing to fold.
+ * Domain writers fold slot payloads. See {@link foldAssociation} for pure pairs.
  */
 
 import { inArray } from "drizzle-orm";

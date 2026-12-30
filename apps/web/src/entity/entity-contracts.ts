@@ -18,10 +18,7 @@ import {
 } from "./entity-mutation-command";
 import { generatedBrowserCrudEntities } from "./generated/entity-routes.gen";
 
-const unparsedEntityMutationVariablesSchema = z.unknown();
-type UnparsedEntityMutationVariables = z.input<
-  typeof unparsedEntityMutationVariablesSchema
->;
+type UnparsedEntityMutationVariables = unknown;
 
 export type StandardEntity = (typeof generatedBrowserCrudEntities)[number];
 export type StandardAction = "create" | "update" | "delete" | "bulkUpdate";

@@ -43,14 +43,14 @@ import {
   getProductCoverImageUrlsByProductIds,
   productScaffold,
 } from "~/domains/product/server/repo/crud";
+import { storedProductPrice } from "~/domains/product/server/repo/pricing";
 // `findMergeComponentCycle` is the SAME question `mergeProducts` already
 // answers — "does identifying/adding these edges make a product reach
 // itself" — reused here rather than reimplemented. Called with `loserIds: []`
 // it degrades from "would identifying these nodes create a cycle" to plain
 // "does keepId reach itself over this edge set", which is exactly the attach
 // question: no node identification happens on attach, only new edges.
-import { findMergeComponentCycle } from "~/domains/product/server/repo/merge";
-import { storedProductPrice } from "~/domains/product/server/repo/pricing";
+import { findMergeComponentCycle } from "~/domains/product/server/repo/product-component-cycle";
 import { serviceCategorySql } from "~/domains/product/server/repo/service-category";
 import { loadProductDisplay } from "~/domains/product/server/repo/stock-facts";
 // A kit's most recent acquisition remains narrower than identity relations,
@@ -244,15 +244,19 @@ async function loadLiveExpenseCountsByProductId(
 ): Promise<Map<ProductId, number>> {
   if (parentProductIds.length === 0) return new Map();
   const rows = await getDb(db)
-    .select({ productId: expense.productId })
+    .select({
+      productId: expense.productId,
+      count: sql<number>`count(*)::int`,
+    })
     .from(expense)
     .where(
       and(inArray(expense.productId, parentProductIds), notDeleted(expense)),
-    );
+    )
+    .groupBy(expense.productId);
   const counts = new Map<ProductId, number>();
   for (const row of rows) {
     if (row.productId === null) continue;
-    counts.set(row.productId, (counts.get(row.productId) ?? 0) + 1);
+    counts.set(row.productId, row.count);
   }
   return counts;
 }
@@ -409,10 +413,8 @@ async function allLiveComponentEdges(
   }));
 }
 
-/** Render an id path as shortcodes for an error message — a uuid must never
- * reach a client. Mirrors the same-named helper in `repo/product/merge.ts`
- * (not exported there, so duplicated rather than imported). */
-async function describeComponentPath(
+/** Render a Product id path as shortcodes for an error message — a uuid must never reach a client. */
+export async function describeProductPath(
   dbc: DrizzleClient | DrizzleTransaction,
   path: readonly ProductId[],
 ): Promise<string> {
@@ -512,12 +514,16 @@ async function preflightAttachComponents(
     loserIds: [],
   });
 
-  const alreadyLive = await liveComponentIds(dbc, parentProductId, requested);
+  const alreadyLive = new Set(
+    liveEdges
+      .filter((edge) => edge.parentProductId === parentProductId)
+      .map((edge) => edge.componentProductId),
+  );
   return {
     ...emptyPreflight(),
     requested,
     alreadySatisfied: requested.filter((id) => alreadyLive.has(id)),
-    cyclePath: cycle ? await describeComponentPath(dbc, cycle) : null,
+    cyclePath: cycle ? await describeProductPath(dbc, cycle) : null,
     codeById,
   };
 }
@@ -697,11 +703,7 @@ export async function detachProductComponents(
         changes: { componentProductIds: { from: before, to: after } },
       });
     }
-    // Unlike attach, a requested id here was never confirmed live — it may
-    // never have been attached at all. Either way (never attached, or
-    // attached and already removed), the outcome is the same "no live edge",
-    // so the arithmetic still holds: whatever wasn't removed was already in
-    // the detached state being asked for.
+    // Never-attached and already-removed ids both satisfy detach as no-ops.
     return {
       changed: removed.length,
       attached: after.length,

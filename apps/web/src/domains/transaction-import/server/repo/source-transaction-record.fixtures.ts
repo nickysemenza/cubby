@@ -1,12 +1,12 @@
 import { transactionImportFiltersSchema as transactionImportFilters } from "@cubby/schemas/entities/transactionImport";
+import { sourceTransactionRecordRawOut as rawSourceTransactionRecordOut } from "@cubby/schemas/entity-contracts/sourceTransactionRecord";
+import { transactionImportRawOut as rawTransactionImportOut } from "@cubby/schemas/entity-contracts/transactionImport";
 import type { PaginationParams, SortParams } from "@cubby/schemas/pagination";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import {
   sourceTransactionRecordFilters,
   type SourceTransactionRecordLegacyFilters,
 } from "@cubby/schemas/source-transaction-record";
-import { rawSourceTransactionRecordOut } from "@cubby/schemas/source-transaction-record-raw-read";
-import { rawTransactionImportOut } from "@cubby/schemas/transaction-import-raw-read";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { buildKernelContext } from "tooling/scenarios/context";

@@ -93,9 +93,11 @@ package struct CatalogHomeView: View {
     }
 
     private var subtitleText: String {
-        guard activeCategories != nil, totalCategoryCount > 0 else { return "" }
-        let cats = totalCategoryCount == 1 ? "1 category" : "\(totalCategoryCount) categories"
-        let tables = totalTableCount == 1 ? "1 table" : "\(totalTableCount) tables"
+        let categoryCount = totalCategoryCount
+        guard categoryCount > 0 else { return "" }
+        let tableCount = totalTableCount
+        let cats = categoryCount == 1 ? "1 category" : "\(categoryCount) categories"
+        let tables = tableCount == 1 ? "1 table" : "\(tableCount) tables"
         return "\(cats) · \(tables)"
     }
 

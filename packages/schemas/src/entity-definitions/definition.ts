@@ -671,9 +671,7 @@ type PublicReadFieldSchemas<D extends ReadableDeclaration> = {
     }
       ? F extends { readKey: infer K extends string }
         ? K
-        : F extends { readKey: infer K extends string }
-          ? K
-          : F["key"]
+        : F["key"]
       : never
   ]: F extends { validation: { publicRead: infer S extends z.ZodType } }
     ? S

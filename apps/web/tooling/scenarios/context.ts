@@ -7,10 +7,8 @@ import { z } from "zod";
 import { Database } from "~/server/db";
 import { tracePool } from "~/server/db/db-pg-tracing";
 import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
-import {
-  entityBrowserMutationCommandSchema,
-  type EntityBrowserMutationCommand,
-} from "~/server/entity-kernel/contracts";
+import { type EntityBrowserMutationCommand } from "~/server/entity-kernel/contracts";
+import { generatedEntityCreateCommandSchema } from "~/server/generated/entity-bindings.gen";
 import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
@@ -55,14 +53,11 @@ export async function createFixtureWithContext<Input>(
   entity: Extract<EntityBrowserMutationCommand, { action: "create" }>["entity"],
   input: Input,
 ): Promise<CreatedEntity> {
-  const command = entityBrowserMutationCommandSchema.parse({
+  const command = generatedEntityCreateCommandSchema.parse({
     action: "create",
     entity,
     data: input,
   });
-  if (command.action !== "create") {
-    throw new Error(`Fixture ${entity}.create parsed the wrong action`);
-  }
   const result = await executeEntityMutationRead(context, command, ["id"]);
   if (result.action !== "create") {
     throw new Error(`Fixture ${entity}.create returned the wrong action`);

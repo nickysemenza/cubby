@@ -59,11 +59,7 @@ export interface PlotLedgerNode {
   role: PlotSeriesOut["role"];
   rank: number;
   emoji: string | null;
-  count: number | null;
-  countNoun: readonly [string, string];
   children: PlotLedgerNode[];
-  /** True when this parent row carries a server-supplied subtotal series. */
-  isSubtotalFromServer: boolean;
 }
 
 export interface PlotLedgerTree {
@@ -73,8 +69,6 @@ export interface PlotLedgerTree {
   dimensions: PlotGroupBy[];
   hasHierarchy: boolean;
   hasCompare: boolean;
-  singleUnit: boolean;
-  primaryUnit: PlotUnit | null;
 }
 
 export interface FlatLedgerRow {
@@ -82,14 +76,10 @@ export interface FlatLedgerRow {
   depth: number;
   hasChildren: boolean;
   isExpanded: boolean;
-  parentKey: string | null;
-  matchedDirect: boolean;
 }
 
 export interface LedgerHeatScale {
   maxAbs: number;
-  min: number;
-  max: number;
 }
 
 export interface PaginatedSlice<T> {
@@ -149,17 +139,7 @@ function deriveAdditiveParentMetrics(
   compareTotal: number | null;
   additive: boolean;
 } {
-  const firstChild = children[0];
-  if (!firstChild) {
-    return {
-      values: emptyValues(bucketCount),
-      compareValues: null,
-      total: null,
-      compareTotal: null,
-      additive: false,
-    };
-  }
-  const unit = firstChild.unit;
+  const unit = children[0]!.unit;
   const canSum = children.every(
     (child) => child.additive && child.unit === unit,
   );
@@ -241,7 +221,6 @@ function finalizeNode(
     return {
       ...node,
       children,
-      isSubtotalFromServer: true,
     };
   }
   const derived = deriveAdditiveParentMetrics(children, bucketCount);
@@ -253,7 +232,6 @@ function finalizeNode(
     total: derived.total,
     compareTotal: derived.compareTotal,
     additive: derived.additive,
-    isSubtotalFromServer: false,
   };
 }
 
@@ -263,32 +241,6 @@ function buildRequestNodes(
   bucketCount: number,
   baseDepth: number,
 ): PlotLedgerNode[] {
-  const hasPath = seriesList.some((s) => s.path && s.path.length > 0);
-  if (!hasPath) {
-    return seriesList.map((series) => ({
-      key: series.id,
-      requestId,
-      label: series.breakdownLabel ?? series.label,
-      dimension: null,
-      depth: baseDepth,
-      path: [],
-      series,
-      values: series.values,
-      compareValues: series.compareValues,
-      total: series.total,
-      compareTotal: series.compareTotal,
-      unit: series.unit,
-      additive: series.additive,
-      role: series.role,
-      rank: series.rank,
-      emoji: series.emoji,
-      count: series.count,
-      countNoun: series.countNoun,
-      children: [],
-      isSubtotalFromServer: false,
-    }));
-  }
-
   const nodeByKey = new Map<string, PlotLedgerNode>();
   const roots: PlotLedgerNode[] = [];
 
@@ -312,10 +264,7 @@ function buildRequestNodes(
         role: series.role,
         rank: series.rank,
         emoji: series.emoji,
-        count: series.count,
-        countNoun: series.countNoun,
         children: [],
-        isSubtotalFromServer: false,
       });
       continue;
     }
@@ -345,10 +294,7 @@ function buildRequestNodes(
           role: "named",
           rank: series.rank,
           emoji: null,
-          count: null,
-          countNoun: series.countNoun,
           children: [],
-          isSubtotalFromServer: false,
         };
         nodeByKey.set(key, existing);
         if (parent) parent.children.push(existing);
@@ -366,8 +312,6 @@ function buildRequestNodes(
         existing.role = series.role;
         existing.rank = series.rank;
         existing.emoji = series.emoji;
-        existing.count = series.count;
-        existing.countNoun = series.countNoun;
       }
       parent = existing;
     }
@@ -424,10 +368,7 @@ export function buildPlotLedgerTree(data: PlotQueryOutput): PlotLedgerTree {
           role: rollup.role,
           rank: rollup.rank,
           emoji: rollup.emoji,
-          count: rollup.count,
-          countNoun: rollup.countNoun,
           children: [],
-          isSubtotalFromServer: false,
         });
       }
       continue;
@@ -454,12 +395,11 @@ export function buildPlotLedgerTree(data: PlotQueryOutput): PlotLedgerTree {
     }
 
     const children = buildRequestNodes(requestId, nonRollups, bucketCount, 1);
-    const sample = requestRollup ?? nonRollups[0];
-    if (!sample) continue;
+    const sample = requestRollup ?? nonRollups[0]!;
     const groupNode: PlotLedgerNode = {
       key: `request:${requestId}`,
       requestId,
-      label: requestRollup?.label ?? sample.label,
+      label: sample.label,
       dimension: null,
       depth: 0,
       path: [],
@@ -473,15 +413,11 @@ export function buildPlotLedgerTree(data: PlotQueryOutput): PlotLedgerTree {
       role: requestRollup?.role ?? "rollup",
       rank: sample.rank,
       emoji: requestRollup?.emoji ?? null,
-      count: requestRollup?.count ?? null,
-      countNoun: sample.countNoun,
       children,
-      isSubtotalFromServer: requestRollup !== null,
     };
     roots.push(finalizeNode(groupNode, bucketCount));
   }
 
-  const units = new Set(data.series.map((s) => s.unit));
   const hasCompare =
     data.compare !== "none" &&
     data.series.some(
@@ -496,8 +432,6 @@ export function buildPlotLedgerTree(data: PlotQueryOutput): PlotLedgerTree {
     dimensions: [...dimensionSet],
     hasHierarchy: roots.some((node) => node.children.length > 0),
     hasCompare,
-    singleUnit: units.size <= 1,
-    primaryUnit: data.series[0]?.unit ?? null,
   };
 }
 
@@ -581,10 +515,7 @@ export function flattenLedgerTree(
   const rows: FlatLedgerRow[] = [];
 
   if (query.length === 0) {
-    const walk = (
-      nodes: readonly PlotLedgerNode[],
-      parentKey: string | null,
-    ) => {
+    const walk = (nodes: readonly PlotLedgerNode[]) => {
       for (const node of nodes) {
         const hasChildren = node.children.length > 0;
         const isExpanded = hasChildren && options.expandedKeys.has(node.key);
@@ -593,19 +524,16 @@ export function flattenLedgerTree(
           depth: node.depth,
           hasChildren,
           isExpanded,
-          parentKey,
-          matchedDirect: false,
         });
-        if (isExpanded) walk(node.children, node.key);
+        if (isExpanded) walk(node.children);
       }
     };
-    walk(roots, null);
+    walk(roots);
     return rows;
   }
 
   const walkSearch = (
     nodes: readonly PlotLedgerNode[],
-    parentKey: string | null,
     ancestorMatched: boolean,
   ): boolean => {
     let anyMatch = false;
@@ -620,23 +548,16 @@ export function flattenLedgerTree(
         depth: node.depth,
         hasChildren,
         isExpanded: false,
-        parentKey,
-        matchedDirect,
       };
       rows.push(rowEntry);
 
       const childMatched = hasChildren
-        ? walkSearch(node.children, node.key, ancestorMatched || matchedDirect)
+        ? walkSearch(node.children, ancestorMatched || matchedDirect)
         : false;
 
       if (matchedDirect || ancestorMatched || childMatched) {
         anyMatch = true;
-        const shouldExpand =
-          hasChildren && (childMatched || options.expandedKeys.has(node.key));
-        rowEntry.isExpanded = shouldExpand;
-        if (!shouldExpand && rows.length > startIndex + 1) {
-          rows.splice(startIndex + 1);
-        }
+        rowEntry.isExpanded = hasChildren;
       } else {
         rows.splice(startIndex);
       }
@@ -644,7 +565,7 @@ export function flattenLedgerTree(
     return anyMatch;
   };
 
-  walkSearch(roots, null, false);
+  walkSearch(roots, false);
   return rows;
 }
 
@@ -747,11 +668,9 @@ export function computeLedgerHeatScales(
       const abs = Math.abs(value);
       const current = scales.get(unit);
       if (!current) {
-        scales.set(unit, { maxAbs: abs, min: value, max: value });
+        scales.set(unit, { maxAbs: abs });
       } else {
         if (abs > current.maxAbs) current.maxAbs = abs;
-        if (value < current.min) current.min = value;
-        if (value > current.max) current.max = value;
       }
     }
   }

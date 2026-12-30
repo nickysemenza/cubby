@@ -4,7 +4,6 @@ import {
   type LedgerPartyShortcode,
   type ProductId,
   type ProductShortcode,
-  parseEntityId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
@@ -127,7 +126,7 @@ describe("inventory ownership mutations", () => {
     return {
       product,
       location,
-      entryId: parseEntityId("inventory", entryId),
+      entryId,
       entryShortcode: entry.id,
     };
   };
@@ -739,10 +738,7 @@ describe("inventory ownership mutations", () => {
     if (!inheritedId) throw new Error("Could not resolve inherited entry");
     const [pinned, ambiguous] = await Promise.all([
       loadEffectiveInventoryOwnershipById(ctx.db, subject.entryId),
-      loadEffectiveInventoryOwnershipById(
-        ctx.db,
-        parseEntityId("inventory", inheritedId),
-      ),
+      loadEffectiveInventoryOwnershipById(ctx.db, inheritedId),
     ]);
     expect(pinned).toMatchObject({
       source: "explicit",

@@ -65,29 +65,28 @@ async function checkWasmSplitFiles(
   clientWasmFiles: readonly string[],
   workerWasmFiles: readonly string[],
 ): Promise<void> {
-  const [clientBuffers, workerBuffers] = await Promise.all([
-    Promise.all(
-      clientWasmFiles.map(
-        async (file) => [file, await readFile(file)] as const,
-      ),
-    ),
-    Promise.all(
-      workerWasmFiles.map(
-        async (file) => [file, await readFile(file)] as const,
-      ),
-    ),
-  ]);
-  const buffersByDir = {
-    client: clientBuffers,
-    Worker: workerBuffers,
-  };
-  const leaks: string[] = [];
-  for (const { directory, forbidden } of WASM_EXCLUSIONS) {
-    for (const [file, buffer] of buffersByDir[directory]) {
-      if (buffer.includes(forbidden))
-        leaks.push(`${directory} ${path.basename(file)} exports ${forbidden}`);
-    }
-  }
+  const files = [
+    ...clientWasmFiles.map((file) => ({ file, directory: "client" })),
+    ...workerWasmFiles.map((file) => ({ file, directory: "Worker" })),
+  ];
+  const results = await mapBatched(
+    files,
+    READ_CONCURRENCY,
+    async ({ file, directory }) => {
+      const bytes = await readFile(file);
+      const module = new WebAssembly.Module(bytes);
+      const names = new Set(
+        WebAssembly.Module.exports(module).map(({ name }) => name),
+      );
+      return WASM_EXCLUSIONS.filter(
+        (rule) => rule.directory === directory && names.has(rule.forbidden),
+      ).map(
+        ({ forbidden }) =>
+          `${directory} ${path.basename(file)} exports ${forbidden}`,
+      );
+    },
+  );
+  const leaks = results.flat();
   if (leaks.length === 0) return;
   throw new Error(
     `A recipebridge wasm package landed in the wrong bundle:\n  ${leaks.join("\n  ")}`,
@@ -96,19 +95,23 @@ async function checkWasmSplitFiles(
 
 const DEV_ONLY_ROUTES = ["/__dev/", "/__local-storage/s3/", "/cdn-cgi/local/"];
 
-async function checkNoDevRoutesInFiles(
-  jsFiles: readonly string[],
-): Promise<void> {
-  const hits = await mapBatched(jsFiles, READ_CONCURRENCY, async (file) => {
-    const code = await readFile(file, "utf8");
-    return DEV_ONLY_ROUTES.some((route) => code.includes(route)) ? file : null;
-  });
-  const leaked = hits.find((file) => file !== null);
-  if (leaked) {
+const hasDevRoute = (code: string) =>
+  DEV_ONLY_ROUTES.some((route) => code.includes(route));
+
+function assertNoDevRoute(leaked: string | null | undefined): void {
+  if (leaked)
     throw new Error(
       `Local development route leaked into production bundle: ${leaked}`,
     );
-  }
+}
+
+async function checkNoDevRoutesInFiles(
+  jsFiles: readonly string[],
+): Promise<void> {
+  const hits = await mapBatched(jsFiles, READ_CONCURRENCY, async (file) =>
+    hasDevRoute(await readFile(file, "utf8")) ? file : null,
+  );
+  assertNoDevRoute(hits.find((file) => file !== null));
 }
 
 function assertNoSourcemaps(mapFiles: readonly string[]): void {
@@ -139,9 +142,7 @@ export async function checkClientBundle(
         if (code.includes(marker))
           serverLeaks.push(`${path.basename(file)} contains "${marker}"`);
       }
-      const devRouteLeak = DEV_ONLY_ROUTES.some((route) => code.includes(route))
-        ? file
-        : null;
+      const devRouteLeak = hasDevRoute(code) ? file : null;
       return { serverLeaks, devRouteLeak };
     },
   ).then((results) => {
@@ -155,11 +156,7 @@ export async function checkClientBundle(
     const devRouteLeak = results.find(
       (result) => result.devRouteLeak !== null,
     )?.devRouteLeak;
-    if (devRouteLeak) {
-      throw new Error(
-        `Local development route leaked into production bundle: ${devRouteLeak}`,
-      );
-    }
+    assertNoDevRoute(devRouteLeak);
   });
 
   await Promise.all([

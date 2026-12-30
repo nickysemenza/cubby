@@ -76,8 +76,5 @@ export interface CalendarFeedDurableObjectRpc {
     ifNoneMatch: string | null,
   ): Promise<CalendarFeedReadResult>;
   markDirty(reason: string, origin: string): Promise<void>;
-  refreshNow(
-    reason: string,
-    origin: string,
-  ): Promise<CalendarRefreshResult | null>;
+  refreshNow(reason: string, origin: string): Promise<CalendarRefreshResult>;
 }

@@ -29,7 +29,7 @@ export function CopyableShortcode({
 }) {
   const [copied, setCopied] = useCopiedFlag();
   const hydrated = useHydrated();
-  const showIcon = !hoverIcon || hydrated || copied;
+  const showIcon = !hoverIcon || hydrated;
 
   return (
     <>

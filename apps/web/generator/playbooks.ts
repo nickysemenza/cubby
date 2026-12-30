@@ -14,7 +14,7 @@ const PLAYBOOK_SKILL_SET = new Set<string>(PLAYBOOK_SKILLS);
 
 interface PlaybookSkillResource {
   readonly uri: string;
-  /** Repository path into `PLAYBOOK_FILES`. */
+  /** Key into `PLAYBOOK_FILES`, using the URI for a distinct shared copy. */
   readonly file: string;
   readonly digest: string;
   readonly size: number;
@@ -153,12 +153,13 @@ async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
       files.push(`${directory}/${file}`);
     files.sort();
     const path = `${directory}/SKILL.md`;
-    const raw = await readFile(resolve(root, path), "utf8");
+    for (const file of files)
+      sources.set(file, await readFile(resolve(root, file), "utf8"));
+    const raw = sources.get(path);
+    if (raw === undefined) throw new Error(`${path}: missing playbook entry`);
     const frontmatter = skillFrontmatter(raw, path);
     if (frontmatter.name !== skill)
       throw new Error(`${path}: name must be ${skill}`);
-    for (const file of files)
-      sources.set(file, await readFile(resolve(root, file), "utf8"));
     rawSkills.push({
       name: frontmatter.name,
       description: frontmatter.description,
@@ -227,7 +228,7 @@ async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
       (whole, text: string, raw: string) => {
         const target = targets.get(raw);
         if (!target) return whole;
-        if (!sources.has(target.path)) {
+        if (!owner || !sources.has(target.path)) {
           return `[${text}](${sourceFileUrl(target.path)}${target.anchor})`;
         }
         if (owner && ownerPrefix && fromRel) {
@@ -268,7 +269,32 @@ async function collectPlaybooks(root: string): Promise<PlaybookBundle> {
         .sort((a, b) => a.localeCompare(b))
         .map((repoPath) => {
           const uri = `skill://${skill.name}/${sharedRelativePath(repoPath)}`;
-          return sha256Resource(uri, repoPath, files[repoPath] ?? "");
+          const markdown = sources.get(repoPath) ?? "";
+          const targets = new Map(
+            localTargets(root, repoPath, markdown).map((target) => [
+              target.raw,
+              target,
+            ]),
+          );
+          const rewritten = markdown.replaceAll(
+            LINK,
+            (whole, text: string, raw: string) => {
+              const target = targets.get(raw);
+              if (!target) return whole;
+              const sibling = playbookSkillEntryName(target.path);
+              const mounted = target.path.startsWith(skillPrefix)
+                ? `skill://${skill.name}/${target.path.slice(skillPrefix.length)}`
+                : sibling
+                  ? `skill://${sibling}/SKILL.md`
+                  : skill.sharedTargets.has(target.path)
+                    ? `skill://${skill.name}/${sharedRelativePath(target.path)}`
+                    : sourceFileUrl(target.path);
+              return `[${text}](${mounted}${target.anchor})`;
+            },
+          );
+          const file = rewritten === files[repoPath] ? repoPath : uri;
+          files[file] = rewritten;
+          return sha256Resource(uri, file, rewritten);
         }),
     ].sort((a, b) => a.uri.localeCompare(b.uri));
     return {

@@ -12,20 +12,7 @@ import {
   readMemberPurchase,
   type KnownPurchase,
 } from "../repo/order-memory";
-import type { StoreVendor } from "../repo/store-resolver";
-import type {
-  ClipOrderMemory,
-  ClipPurchase,
-  ClipStoreVendor,
-} from "./clip-handler";
-
-export const clipVendorOf = (vendor: StoreVendor): ClipStoreVendor => ({
-  vendorId: vendor.vendorId,
-  vendorShortcode: vendor.vendorShortcode,
-  vendorName: vendor.vendorName,
-  domains: vendor.domains,
-  vendorIds: vendor.vendorIds,
-});
+import type { ClipOrderMemory, ClipPurchase } from "./clip-handler";
 
 export const clipPurchaseOf = (
   known: KnownPurchase | null,

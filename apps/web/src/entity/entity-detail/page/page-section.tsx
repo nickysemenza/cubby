@@ -346,7 +346,6 @@ function Frame<E extends GenericDetailEntity>({
   const rows = body.kind === "facts" || body.kind === "details";
   // A failed body stays mounted out of sight: it is what sees a retry work.
   // A custom body reads its own data, so only its count may have failed.
-  const failed = state === "error" && body.kind !== "custom";
   const inner = (
     <>
       {rows ? null : (
@@ -355,7 +354,9 @@ function Frame<E extends GenericDetailEntity>({
       {body.kind === "custom" ? (
         children
       ) : (
-        <div className={failed ? "hidden" : "contents"}>{children}</div>
+        <div className={state === "error" ? "hidden" : "contents"}>
+          {children}
+        </div>
       )}
     </>
   );
@@ -573,7 +574,6 @@ export function PageSection<E extends GenericDetailEntity>(
   const { id } = record;
   const foldedClosed = isFoldedClosed(fold);
   switch (body.kind) {
-    // The top of the side column.
     case "figures":
       return null;
     case "relation":

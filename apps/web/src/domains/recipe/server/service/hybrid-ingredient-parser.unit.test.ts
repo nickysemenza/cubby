@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
 import type { IngredientBatchParseOutput } from "~/server/ai/policy/prompts/recipe-import";
 import type { AiRunContext } from "~/server/ai/usage";
+import { wasm } from "~/server/wasm";
 
 import {
   computeEffectiveAmounts,
@@ -103,7 +104,10 @@ describe("hybrid-ingredient-parser", () => {
     expect(parsed[1]?.raw).toBe("1+1 mystery cans coconut milk, well shaken");
     expect(parsed[1]?.items[0]?.name).toBe("coconut milk");
     expect(parsed[1]?.items[0]?.form).toBe("canned");
-    expect(parsed[1]?.effective_amounts).toEqual([{ unit: "oz", value: 27 }]);
+    expect(parsed[1]?.effective_amounts).toEqual([
+      { unit: "can", value: 2 },
+      { unit: "oz", value: 27 },
+    ]);
     expect(parsed[1]?.parse_notes.confidence).toBe("high");
     expect(parsed[1]?.parse_notes.container_size).toBe(true);
     expect(parsed[1]?.modifier).toBe("well shaken");
@@ -508,8 +512,180 @@ describe("hybrid-ingredient-parser", () => {
       },
     ]);
 
-    expect(amounts[0]?.unit).toBe("cup");
-    expect(amounts[0]?.value).toBeCloseTo(1.125, 4);
-    expect(amounts[1]).toEqual({ unit: "oz", value: 29 });
+    expect(amounts).toEqual([
+      { unit: "tsp", value: 54 },
+      { unit: "can", value: 2 },
+      { unit: "oz", value: 29 },
+    ]);
+  });
+
+  it("matches Rust canonical resolution for sprig plus a bare whole extra", () => {
+    const rustPassA = wasm.parse_ingredient(
+      "1 small sprig of dill, plus an extra sprig to garnish",
+    );
+    const repaired = computeEffectiveAmounts(
+      [{ terms: [{ measure: { unit: "sprig", value: 1 } }] }],
+      {
+        text: "plus an extra sprig to garnish",
+        amount: { terms: [{ measure: { unit: "whole", value: 1 } }] },
+      },
+    );
+
+    expect(repaired).toEqual([{ unit: "sprig", value: 2 }]);
+    expect(repaired).toEqual(rustPassA.effective_amounts);
+  });
+
+  it("preserves bare whole plus_extra parity in Pass B repaired preview output", async () => {
+    const runBatchRepair = vi.fn(
+      async (request: AiChatRequest): Promise<IngredientBatchParseOutput> => {
+        const payload = JSON.parse(String(request.messages[0]?.content)) as {
+          lines: Array<{ index: number }>;
+        };
+        return {
+          lines: payload.lines.map((entry) => ({
+            index: entry.index,
+            items: [{ name: "dill", canonical_name: "dill" }],
+            items_relation: "single",
+            equivalents: [
+              { terms: [{ measure: { unit: "sprig", value: 1 } }] },
+            ],
+            plus_extra: {
+              text: "plus an extra sprig to garnish",
+              amount: { terms: [{ measure: { unit: "whole", value: 1 } }] },
+              purpose: "to garnish",
+            },
+            usage: "normal",
+          })),
+        };
+      },
+    );
+
+    const [repaired] = await parseIngredientLinesHybrid(
+      ["1+1 mystery sprig of dill, plus an extra sprig to garnish"],
+      {
+        ai: mockAiCtx(true),
+        runBatchRepair,
+      },
+    );
+
+    expect(runBatchRepair).toHaveBeenCalledTimes(1);
+    expect(repaired?.effective_amounts).toEqual([{ unit: "sprig", value: 2 }]);
+  });
+
+  it("mirrors Rust plus_extra semantics across scaled values, ranges, custom units, missing amounts, and guards", () => {
+    // Scaled stored amount wins over text count while repairing bare `whole`.
+    expect(
+      computeEffectiveAmounts(
+        [{ terms: [{ measure: { unit: "sprig", value: 1 } }] }],
+        {
+          text: "plus an extra sprig to garnish",
+          amount: { terms: [{ measure: { unit: "whole", value: 2 } }] },
+        },
+      ),
+    ).toEqual([{ unit: "sprig", value: 3 }]);
+
+    // Range on bare `whole` extra preserves upper_value when rebound to `sprig`.
+    expect(
+      computeEffectiveAmounts(
+        [{ terms: [{ measure: { unit: "sprig", value: 1 } }] }],
+        {
+          text: "plus 1 to 2 extra sprigs",
+          amount: {
+            terms: [{ measure: { unit: "whole", value: 1, upper_value: 2 } }],
+          },
+        },
+      ),
+    ).toEqual([{ unit: "sprig", value: 2, upper_value: 3 }]);
+
+    // Primary unit named in text repairs bare `whole` even for non-parser units (`wedge`).
+    expect(
+      computeEffectiveAmounts(
+        [{ terms: [{ measure: { unit: "wedge", value: 1 } }] }],
+        {
+          text: "plus an extra wedge",
+          amount: { terms: [{ measure: { unit: "whole", value: 1 } }] },
+        },
+      ),
+    ).toEqual([{ unit: "wedge", value: 2 }]);
+
+    // Missing `amount` on `"plus another sprig"` recovers `1 sprig` via Rust clause parsing.
+    const rustAnother = wasm.parse_ingredient(
+      "1 sprig dill, plus another sprig",
+    );
+    const another = computeEffectiveAmounts(
+      [{ terms: [{ measure: { unit: "sprig", value: 1 } }] }],
+      { text: "plus another sprig" },
+    );
+    expect(another).toEqual([{ unit: "sprig", value: 2 }]);
+    expect(another).toEqual(rustAnother.effective_amounts);
+
+    // Unquantified extra never fabricates an amount.
+    expect(
+      computeEffectiveAmounts(
+        [{ terms: [{ measure: { unit: "cup", value: 1 } }] }],
+        { text: "plus more for dusting" },
+      ),
+    ).toEqual([{ unit: "cup", value: 1 }]);
+
+    // Unrelated bare `whole` must not rebind to an unnamed primary unit.
+    expect(
+      computeEffectiveAmounts(
+        [{ terms: [{ measure: { unit: "cup", value: 1 } }] }],
+        {
+          text: "plus 1 extra egg",
+          amount: { terms: [{ measure: { unit: "whole", value: 1 } }] },
+        },
+      ),
+    ).toEqual([{ unit: "cup", value: 1 }]);
+
+    // Cross-dimension extra stays out of primary effective_amounts.
+    expect(
+      computeEffectiveAmounts(
+        [{ terms: [{ measure: { unit: "g", value: 200 } }] }],
+        {
+          text: "plus 2 tbsp for dusting",
+          amount: { terms: [{ measure: { unit: "tbsp", value: 2 } }] },
+        },
+      ),
+    ).toEqual([{ unit: "g", value: 200 }]);
+
+    // Multi-equivalent volume folding matches Rust `TSP_TO_ML = 4.92892`.
+    const multiVol = computeEffectiveAmounts(
+      [
+        { terms: [{ measure: { unit: "cup", value: 1 } }] },
+        { terms: [{ measure: { unit: "ml", value: 240 } }] },
+      ],
+      {
+        text: "plus 2 tbsp for serving",
+        amount: { terms: [{ measure: { unit: "tbsp", value: 2 } }] },
+      },
+    );
+    expect(multiVol).toHaveLength(2);
+    expect(multiVol[0]?.unit).toBe("cup");
+    expect(multiVol[0]?.value).toBeCloseTo(1.125, 9);
+    expect(multiVol[1]?.unit).toBe("ml");
+    expect(multiVol[1]?.value).toBeCloseTo(240 + 2 * 3 * 4.92892, 5);
+
+    // Pluralized culinary count units fold cleanly via Rust singularization.
+    expect(
+      computeEffectiveAmounts(
+        [
+          { terms: [{ measure: { unit: "sprig", value: 1 } }] },
+          { terms: [{ measure: { unit: "leaf", value: 1 } }] },
+        ],
+        {
+          text: "plus 2 sprigs and 2 leaves",
+          amount: {
+            terms: [
+              { measure: { unit: "sprigs", value: 2 } },
+              { measure: { unit: "leaves", value: 2 } },
+            ],
+          },
+        },
+      ),
+    ).toEqual([
+      { unit: "sprig", value: 3 },
+      { unit: "leaf", value: 3 },
+    ]);
   });
 });

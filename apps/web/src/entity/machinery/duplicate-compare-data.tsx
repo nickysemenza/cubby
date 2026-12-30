@@ -50,7 +50,6 @@ const COMPARE_FIELDS: Readonly<Record<CompareEntity, readonly string[]>> = {
     "notes",
     "postedDate",
     "proofTier",
-    "purchaseId",
     "rawDescription",
     "sourceRefsLabel",
     "spendingCategoryName",
@@ -105,7 +104,9 @@ type EntityRecordMaps = {
 type BatchContextValue = {
   maps: EntityRecordMaps;
   pendingByEntity: Readonly<Record<CompareEntity, boolean>>;
-  errorByEntity: Readonly<Record<CompareEntity, boolean>>;
+  failureByEntity: Readonly<
+    Record<CompareEntity, { error: unknown; refetch: () => unknown }>
+  >;
 };
 
 const DuplicateCompareBatchContext = createContext<BatchContextValue | null>(
@@ -163,17 +164,84 @@ function useBatchedEntityMap<E extends CompareEntity>(
     return out;
   }, [query.data]);
 
-  return {
-    map,
-    isPending: enabled && query.isPending,
-    isError: enabled && query.isError,
-  };
+  const { error, isPending, refetch } = query;
+  return useMemo(
+    () => ({
+      map,
+      isPending: enabled && isPending,
+      error: enabled ? error : null,
+      refetch,
+    }),
+    [enabled, error, isPending, map, refetch],
+  );
+}
+
+function useLinkedPurchaseBatch<
+  E extends "expense" | "financialTransaction",
+  TRecord,
+>({
+  entity,
+  fields,
+  queryKeyPrefix,
+  uniqueIds,
+  active,
+}: {
+  entity: E;
+  fields: readonly string[];
+  queryKeyPrefix: string;
+  uniqueIds: readonly string[];
+  active: boolean;
+}) {
+  const plans = useMemo(
+    () =>
+      active
+        ? chunk(uniqueIds, ENTITY_BATCH_LIMIT).map((batchIds) =>
+            entityListFor(entity).selectedListQueryPlan({
+              filters: { purchaseId: batchIds },
+              pagination: { pageIndex: 0, pageSize: LINKED_PAGE_SIZE },
+              includeCount: true,
+              includeSummaries: false,
+              includeActions: false,
+              fields: [...fields],
+            }),
+          )
+        : [],
+    [active, entity, fields, uniqueIds],
+  );
+  return useQuery({
+    queryKey: [queryKeyPrefix, uniqueIds],
+    queryFn:
+      plans.length > 0
+        ? async ({ signal }) => {
+            const pages = await Promise.all(
+              plans.map((plan) => plan.execute(signal)),
+            );
+            const truncated = pages.some((page) => page.meta.hasNextPage);
+            const seen = new Set<string>();
+            const items: TRecord[] = [];
+            for (const page of pages) {
+              for (const item of page.items) {
+                if (seen.has(item.id)) continue;
+                seen.add(item.id);
+                items.push(item as unknown as TRecord);
+              }
+            }
+            return { items, truncated };
+          }
+        : skipToken,
+    meta: plans[0]?.meta,
+    enabled: active,
+  });
 }
 
 export function usePurchaseLinkedEvidence(
   purchaseIds: readonly string[],
   enabled: boolean,
-): PurchaseLinkedEvidence & { isPending: boolean } {
+): PurchaseLinkedEvidence & {
+  isPending: boolean;
+  error: unknown;
+  refetch: () => void;
+} {
   const hydrated = useHydrated();
   const uniqueIds = useMemo(
     () => [...new Set(purchaseIds)].sort(),
@@ -181,101 +249,45 @@ export function usePurchaseLinkedEvidence(
   );
   const active = hydrated && enabled && uniqueIds.length > 0;
 
-  const expensePlans = useMemo(
-    () =>
-      active
-        ? chunk(uniqueIds, ENTITY_BATCH_LIMIT).map((batchIds) =>
-            entityListFor("expense").selectedListQueryPlan({
-              filters: { purchaseId: batchIds },
-              pagination: { pageIndex: 0, pageSize: LINKED_PAGE_SIZE },
-              includeCount: true,
-              includeSummaries: false,
-              includeActions: false,
-              fields: [...LINKED_EXPENSE_FIELDS],
-            }),
-          )
-        : [],
-    [active, uniqueIds],
-  );
-  const expensesQuery = useQuery({
-    queryKey: ["duplicate-compare-expenses-batch", uniqueIds],
-    queryFn:
-      expensePlans.length > 0
-        ? async ({ signal }) => {
-            const pages = await Promise.all(
-              expensePlans.map((plan) => plan.execute(signal)),
-            );
-            const truncated = pages.some((page) =>
-              page.meta.totalCount != null
-                ? page.meta.totalCount > page.items.length
-                : page.items.length >= LINKED_PAGE_SIZE,
-            );
-            const seen = new Set<string>();
-            const items: LinkedExpenseRecord[] = [];
-            for (const page of pages) {
-              for (const item of page.items) {
-                if (seen.has(item.id)) continue;
-                seen.add(item.id);
-                items.push(item as unknown as LinkedExpenseRecord);
-              }
-            }
-            return { items, truncated };
-          }
-        : skipToken,
-    meta: expensePlans[0]?.meta,
-    enabled: active,
+  const expensesQuery = useLinkedPurchaseBatch<"expense", LinkedExpenseRecord>({
+    entity: "expense",
+    fields: LINKED_EXPENSE_FIELDS,
+    queryKeyPrefix: "duplicate-compare-expenses-batch",
+    uniqueIds,
+    active,
   });
 
-  const txPlans = useMemo(
-    () =>
-      active
-        ? chunk(uniqueIds, ENTITY_BATCH_LIMIT).map((batchIds) =>
-            entityListFor("financialTransaction").selectedListQueryPlan({
-              filters: { purchaseId: batchIds },
-              pagination: { pageIndex: 0, pageSize: LINKED_PAGE_SIZE },
-              includeCount: true,
-              includeSummaries: false,
-              includeActions: false,
-              fields: [...LINKED_TX_FIELDS],
-            }),
-          )
-        : [],
-    [active, uniqueIds],
-  );
-  const transactionsQuery = useQuery({
-    queryKey: ["duplicate-compare-txs-batch", uniqueIds],
-    queryFn:
-      txPlans.length > 0
-        ? async ({ signal }) => {
-            const pages = await Promise.all(
-              txPlans.map((plan) => plan.execute(signal)),
-            );
-            const truncated = pages.some((page) =>
-              page.meta.totalCount != null
-                ? page.meta.totalCount > page.items.length
-                : page.items.length >= LINKED_PAGE_SIZE,
-            );
-            const seen = new Set<string>();
-            const items: FinancialTransactionCompareRecord[] = [];
-            for (const page of pages) {
-              for (const item of page.items) {
-                if (seen.has(item.id)) continue;
-                seen.add(item.id);
-                items.push(
-                  item as unknown as FinancialTransactionCompareRecord,
-                );
-              }
-            }
-            return { items, truncated };
-          }
-        : skipToken,
-    meta: txPlans[0]?.meta,
-    enabled: active,
+  const transactionsQuery = useLinkedPurchaseBatch<
+    "financialTransaction",
+    FinancialTransactionCompareRecord
+  >({
+    entity: "financialTransaction",
+    fields: LINKED_TX_FIELDS,
+    queryKeyPrefix: "duplicate-compare-txs-batch",
+    uniqueIds,
+    active,
   });
+
+  const {
+    data: expensesData,
+    error: expensesError,
+    isSuccess: expensesIsSuccess,
+    isError: expensesIsError,
+    isPending: expensesIsPending,
+    refetch: refetchExpenses,
+  } = expensesQuery;
+  const {
+    data: transactionsData,
+    error: transactionsError,
+    isSuccess: transactionsIsSuccess,
+    isError: transactionsIsError,
+    isPending: transactionsIsPending,
+    refetch: refetchTransactions,
+  } = transactionsQuery;
 
   return useMemo(() => {
     const expensesByPurchaseId = new Map<string, LinkedExpenseRecord[]>();
-    for (const row of expensesQuery.data?.items ?? []) {
+    for (const row of expensesData?.items ?? []) {
       const pid = fieldValueOf(row.fields.purchaseId);
       if (!pid) continue;
       const list = expensesByPurchaseId.get(pid) ?? [];
@@ -288,7 +300,7 @@ export function usePurchaseLinkedEvidence(
       FinancialTransactionCompareRecord[]
     >();
     const requested = new Set(uniqueIds);
-    for (const tx of transactionsQuery.data?.items ?? []) {
+    for (const tx of transactionsData?.items ?? []) {
       const matchedPurchaseIds = new Set<string>();
       for (const allocation of tx.allocations ?? []) {
         if (requested.has(allocation.purchaseId)) {
@@ -312,23 +324,30 @@ export function usePurchaseLinkedEvidence(
     return {
       expensesByPurchaseId,
       transactionsByPurchaseId,
-      expensesTruncated:
-        expensesQuery.isError || Boolean(expensesQuery.data?.truncated),
-      transactionsTruncated:
-        transactionsQuery.isError || Boolean(transactionsQuery.data?.truncated),
-      loaded:
-        active && !expensesQuery.isPending && !transactionsQuery.isPending,
-      isPending:
-        active && (expensesQuery.isPending || transactionsQuery.isPending),
+      expensesTruncated: Boolean(expensesData?.truncated),
+      transactionsTruncated: Boolean(transactionsData?.truncated),
+      error: expensesError ?? transactionsError,
+      refetch: () => {
+        if (expensesIsError) void refetchExpenses();
+        if (transactionsIsError) void refetchTransactions();
+      },
+      loaded: active && expensesIsSuccess && transactionsIsSuccess,
+      isPending: active && (expensesIsPending || transactionsIsPending),
     };
   }, [
     active,
-    expensesQuery.data,
-    expensesQuery.isError,
-    expensesQuery.isPending,
-    transactionsQuery.data,
-    transactionsQuery.isError,
-    transactionsQuery.isPending,
+    expensesData,
+    expensesError,
+    expensesIsSuccess,
+    refetchExpenses,
+    expensesIsError,
+    expensesIsPending,
+    transactionsData,
+    transactionsError,
+    transactionsIsSuccess,
+    refetchTransactions,
+    transactionsIsError,
+    transactionsIsPending,
     uniqueIds,
   ]);
 }
@@ -383,11 +402,11 @@ export function DuplicateCompareBatchProvider({
         product: products.isPending,
         vendor: vendors.isPending,
       },
-      errorByEntity: {
-        purchase: purchases.isError,
-        financialTransaction: transactions.isError,
-        product: products.isError,
-        vendor: vendors.isError,
+      failureByEntity: {
+        purchase: purchases,
+        financialTransaction: transactions,
+        product: products,
+        vendor: vendors,
       },
     }),
     [purchases, transactions, products, vendors],
@@ -415,12 +434,12 @@ export function useDuplicateCompareRecords<E extends CompareEntity>(
 
   const map = batch ? batch.maps[entity] : local.map;
   const isPending = batch ? batch.pendingByEntity[entity] : local.isPending;
-  const isError = batch ? batch.errorByEntity[entity] : local.isError;
+  const failure = batch ? batch.failureByEntity[entity] : local;
 
   const records = useMemo(
     () => ids.map((id) => map.get(id) ?? null),
     [ids, map],
   );
 
-  return { records, isPending, isError };
+  return { records, isPending, error: failure.error, refetch: failure.refetch };
 }

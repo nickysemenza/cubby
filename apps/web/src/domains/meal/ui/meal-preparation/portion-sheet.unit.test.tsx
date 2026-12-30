@@ -125,6 +125,34 @@ function render(ui: ReactElement) {
 }
 
 describe("PortionSheet", () => {
+  it("shows declared serving endpoints and retained shares for active choices", () => {
+    render(
+      <PortionSheet
+        source={{
+          ...source,
+          recipeServingsUpper: 6,
+          decisions: {
+            sauce: { retainedFraction: 0.25 },
+            filling: {
+              retainedFraction: 0.5,
+              amountsOverride: [{ value: 50, unit: "g" }],
+            },
+          },
+        }}
+        currentMealId={source.sourceMeal.id}
+        targetMeals={targetMeals}
+        eaters={eaters}
+        open
+        onOpenChange={() => {}}
+        onSave={() => {}}
+      />,
+    );
+
+    expect(screen.getByText(/Recipe declares 4–6 servings/)).toBeVisible();
+    expect(screen.getByText("25% retained")).toBeVisible();
+    expect(screen.getByText(/50 g · 50% retained/)).toBeVisible();
+  });
+
   it("reviews leftovers and saves choices only after confirming the exact batch", async () => {
     const request: PreparationDecisionReview = {
       mealId: source.sourceMeal.id,

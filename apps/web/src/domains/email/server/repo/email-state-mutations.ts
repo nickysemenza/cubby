@@ -140,13 +140,7 @@ async function writeEmailState(
       }
     }
     if (settle === "caller") return rows;
-    if (
-      settle === "readBack" ||
-      !deferEmailStateReconcile(
-        source,
-        rows.map((row) => row.id),
-      )
-    ) {
+    if (settle === "readBack" || !deferEmailStateReconcile(source)) {
       for (const row of rows) {
         await reconcileEmail(database, row.id);
       }

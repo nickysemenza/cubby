@@ -54,12 +54,15 @@ describe("resolvePageActionAllowed", () => {
       }),
     ).toBe(false);
 
-    // Entities without browser create capability are denied.
+    // Entities without browser create capability are denied even when the server enables it.
     expect(
       resolvePageActionAllowed({
         action: "create:run",
         entity: "productCategory",
-        record: { id: "CAT-TEST" },
+        record: {
+          id: "CAT-TEST",
+          actions: [{ id: "create:run", enabled: true, reason: null }],
+        },
         onEdit: () => {},
         registeredActions: [],
         sectionActions: {},
@@ -98,24 +101,16 @@ describe("resolvePageActionAllowed", () => {
   });
 
   it("denies create when the server says nothing, even to a member who may edit", () => {
-    const create = (
-      record: Parameters<typeof resolvePageActionAllowed>[0]["record"],
-    ) =>
+    expect(
       resolvePageActionAllowed({
         action: "create:product",
         entity: "productCategory",
-        record,
+        record: { id: "CAT-TEST" },
         onEdit: () => {},
         registeredActions: [],
         sectionActions: {},
-      });
-    expect(create({ id: "CAT-TEST" })).toBe(false);
-    expect(
-      create({
-        id: "CAT-TEST",
-        actions: [{ id: "create:product", enabled: true, reason: null }],
       }),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it("finds the one create action among a section's permitted actions", () => {

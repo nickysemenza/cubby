@@ -181,19 +181,19 @@ async function readGap(
   };
 }
 
+const encodePendingGap = (gap: ReviewGap) => ({
+  review: gap.review,
+  summary: gap.input,
+  createdAt: gap.since,
+  until: gap.until,
+  status: PENDING,
+});
+
 /** Store the open review's current shape on its pending row. */
 async function writeGap(tx: DrizzleTransaction, id: string, gap: ReviewGap) {
   await tx
     .update(decision)
-    .set({
-      value: {
-        review: gap.review,
-        summary: gap.input,
-        createdAt: gap.since,
-        until: gap.until,
-        status: PENDING,
-      },
-    })
+    .set({ value: encodePendingGap(gap) })
     .where(pendingKey(id));
 }
 
@@ -303,13 +303,7 @@ export async function publishImportReview(
       slot: scopeKey(id),
       actorKind: "system",
       actorId: null,
-      value: {
-        review: gap.review,
-        summary: gap.input,
-        createdAt: gap.since,
-        until: gap.until,
-        status: PENDING,
-      },
+      value: encodePendingGap(gap),
     });
     if (keepRecorded) {
       await keepRecordedImportReview(tx, id, input.evidenceFingerprint);

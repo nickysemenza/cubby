@@ -45,6 +45,16 @@ const linePrimaryAsOption = (line: LineInput): RecipeLineOptionInput =>
         modifier: line.modifier,
       };
 
+function linePatchTarget(
+  target:
+    | Pick<Extract<LineInput, { type: "ingredient" }>, "type" | "ingredientId">
+    | Pick<Extract<LineInput, { type: "recipe" }>, "type" | "recipeId">,
+) {
+  return target.type === "ingredient"
+    ? { type: target.type, ingredientId: target.ingredientId, recipeId: null }
+    : { type: target.type, recipeId: target.recipeId, ingredientId: null };
+}
+
 const applyPatch = (line: LineInput, patch: RecipeLinePatch): LineInput => {
   const baseProvenance = {
     id: line.id,
@@ -101,53 +111,20 @@ const applyPatch = (line: LineInput, patch: RecipeLinePatch): LineInput => {
       modifier: nextModifier,
       options: nextOptions,
     };
-    return promoted.type === "ingredient"
-      ? {
-          ...shared,
-          type: "ingredient",
-          ingredientId: promoted.ingredientId,
-          recipeId: null,
-        }
-      : {
-          ...shared,
-          type: "recipe",
-          recipeId: promoted.recipeId,
-          ingredientId: null,
-        };
+    return { ...shared, ...linePatchTarget(promoted) };
   }
 
-  const shared = {
+  const target = patch.ingredientId
+    ? { type: "ingredient" as const, ingredientId: patch.ingredientId }
+    : patch.subRecipeId
+      ? { type: "recipe" as const, recipeId: patch.subRecipeId }
+      : line;
+  return {
     ...baseProvenance,
     amounts: patch.amounts ?? line.amounts,
     options: patch.options ?? line.options,
+    ...linePatchTarget(target),
   };
-  if (patch.ingredientId)
-    return {
-      ...shared,
-      type: "ingredient",
-      ingredientId: patch.ingredientId,
-      recipeId: null,
-    };
-  if (patch.subRecipeId)
-    return {
-      ...shared,
-      type: "recipe",
-      recipeId: patch.subRecipeId,
-      ingredientId: null,
-    };
-  return line.type === "ingredient"
-    ? {
-        ...shared,
-        type: "ingredient",
-        ingredientId: line.ingredientId,
-        recipeId: null,
-      }
-    : {
-        ...shared,
-        type: "recipe",
-        recipeId: line.recipeId,
-        ingredientId: null,
-      };
 };
 
 type StoredLine = RecipeDetail["sections"][number]["ingredients"][number];

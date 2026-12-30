@@ -1447,11 +1447,10 @@ describe("statement revisions", () => {
       expect(receipt.refreshed).toBe(0);
       const after = await owner(id);
       expect({
-        id,
         reviewState: after.reviewState,
         lastObservedAt: after.lastObservedAt,
-      }).toEqual({ id, reviewState, lastObservedAt: before.lastObservedAt });
-      // Resuming with or without a time replays; only the exact time may be named.
+      }).toEqual({ reviewState, lastObservedAt: before.lastObservedAt });
+      // An undated replay leaves the stored occurrence unchanged.
       await record(undated);
       expect(await owner(id)).toEqual(after);
     }

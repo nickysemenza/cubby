@@ -150,9 +150,9 @@ test("Mac installation reports retained backups without failing a successful rep
   }
 });
 
-// OS process exit may race the synchronous liveness check and signal syscall.
+// The process can exit between PID discovery and the termination signal.
 // This external syscall seam deterministically represents ESRCH at SIGTERM.
-test("Mac shutdown accepts exit between liveness check and termination but preserves permission errors", async () => {
+test("Mac shutdown accepts exit between PID discovery and termination but preserves permission errors", async () => {
   let exited = false;
   await stopMacAppProcesses([123], (_pid, signal) => {
     if (signal === "SIGTERM") exited = true;

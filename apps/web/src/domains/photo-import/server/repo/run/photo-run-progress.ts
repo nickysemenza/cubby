@@ -12,10 +12,9 @@ import type {
   PhotoRunLifecycle,
   PhotoRunLifecyclePhase,
 } from "@cubby/schemas/photo-import-run";
-import { runPurpose, type runStatus } from "@cubby/schemas/purchase-import";
+import type { runStatus } from "@cubby/schemas/purchase-import";
 import { eq } from "drizzle-orm";
 
-import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -24,12 +23,7 @@ import {
   type run as runTable,
 } from "~/server/db/schema";
 
-import {
-  loadPhotoRunRow,
-  loadRunImageRows,
-  parsePhotoRunRow,
-  PhotoRunNotFoundError,
-} from "./photo-run-lookup";
+import { loadPhotoRunForCommit, loadRunImageRows } from "./photo-run-lookup";
 
 /**
  * A description waiting for a capable device is not settled either; matches
@@ -79,13 +73,6 @@ export const awaitingDescription = (
   (imageRow.cloudDescribe === null
     ? requireJob
     : DESCRIPTION_IN_FLIGHT.has(imageRow.cloudDescribe));
-
-async function loadPhotoRunForProgress(db: Database, publicId: string) {
-  const row = await loadPhotoRunRow(db, publicId);
-  if (!row) throw new PhotoRunNotFoundError(publicId);
-  assertRunCapability(runPurpose.parse(row.purpose), "photo_commit");
-  return parsePhotoRunRow(row);
-}
 
 /**
  * Derive where a photo Run stands from durable rows. Pure, so every reader
@@ -178,7 +165,7 @@ export function derivePhotoRunProgress(
 }
 
 export async function readPhotoRunProgress(db: Database, publicId: string) {
-  const run = await loadPhotoRunForProgress(db, publicId);
+  const run = await loadPhotoRunForCommit(db, publicId);
   const [images, proposals] = await Promise.all([
     loadRunImageRows(db, run.id),
     getDb(db)

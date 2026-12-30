@@ -95,10 +95,9 @@ export const findOrphanedProducts = async (
 
   const orphaned = await dbClient
     .select({
-      id: product.id,
+      id: product.shortcode,
       name: product.name,
       brandName: productBrandNameSql(product.brandId),
-      shortcode: product.shortcode,
       createdAt: product.createdAt,
     })
     .from(product)
@@ -109,9 +108,11 @@ export const findOrphanedProducts = async (
       ),
     );
 
-  return orphaned.map((row) => ({
-    ...row,
-    id: parseShortcodeFor("product", row.shortcode),
+  return orphaned.map(({ id, name, brandName, createdAt }) => ({
+    id: parseShortcodeFor("product", id),
+    name,
+    brandName,
+    createdAt,
   }));
 };
 

@@ -23,7 +23,9 @@ function renderExpense(
   date: string | null,
   cost: number | null = 0,
 ) {
-  const record = mock(expenseOut, { overrides: { cost, date } });
+  const record = mock(expenseOut, {
+    overrides: { cost, date },
+  });
   const transport = vi.fn(async () =>
     entityBrowserMutationResultSchema.parse({
       action: "update",

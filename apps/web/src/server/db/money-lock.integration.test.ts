@@ -14,7 +14,6 @@ import {
   hasExclusiveMoneyLock,
   moneyLockCoversScopes,
   MoneyLockUpgradeError,
-  MoneyScopeStaleError,
   withMoneyLock,
   withMoneyScope,
 } from "~/server/db/money-lock";
@@ -227,9 +226,38 @@ describe("two-tier money lock", () => {
         status: "rejected",
         reason: expect.any(MoneyLockUpgradeError),
       });
-      // Compatible concurrent join awaits in-flight lock acquisition cleanly.
-      await acquireMoneyScope(outer, ["product:race-b"]);
     });
+
+    // Compatible concurrent join awaits in-flight lock acquisition cleanly.
+    const joinBlockerHeld = Promise.withResolvers<void>();
+    const releaseJoinBlocker = Promise.withResolvers<void>();
+    const joinBlocker = withMoneyScope(
+      ctx.db,
+      ["product:race-join"],
+      async () => {
+        joinBlockerHeld.resolve();
+        await releaseJoinBlocker.promise;
+      },
+    );
+    await joinBlockerHeld.promise;
+    await withTransaction(ctx.db, async (outer) => {
+      let firstSettled = false;
+      let secondSettled = false;
+      const first = acquireMoneyScope(outer, ["product:race-join"]).then(() => {
+        firstSettled = true;
+      });
+      const second = acquireMoneyScope(outer, ["product:race-join"]).then(
+        () => {
+          secondSettled = true;
+        },
+      );
+      await sleep(40);
+      expect(firstSettled).toBe(false);
+      expect(secondSettled).toBe(false);
+      releaseJoinBlocker.resolve();
+      await Promise.all([first, second]);
+    });
+    await joinBlocker;
 
     // 3. repositorySavepoint must NEVER invoke repositoryAfterCommit before commit/rollback.
     let ran = false;
@@ -298,13 +326,20 @@ describe("two-tier money lock", () => {
     //    starts (after SAVEPOINT is queued, before child callback runs) binds to
     //    that savepoint so rolling it back never leaves outer claiming the lock!
     await withTransaction(ctx.db, async (outer) => {
-      const sp = outer
-        .transaction(async () => {
-          throw new Error("rollback queued savepoint");
-        })
-        .catch(() => "rolled-back" as const);
+      const sp = outer.transaction(async () => {
+        throw new Error("rollback queued savepoint");
+      });
+      let spError: unknown;
+      const spSettled = sp.then(
+        () => undefined,
+        (error: unknown) => {
+          spError = error;
+        },
+      );
       const queuedLock = acquireMoneyLock(outer);
-      expect(await sp).toBe("rolled-back");
+      await spSettled;
+      expect(spError).toBeInstanceOf(Error);
+      expect(spError).toMatchObject({ message: "rollback queued savepoint" });
       await queuedLock;
       expect(await probe("exclusive")).toBe("acquired");
       // Reacquiring through outer must actually execute SQL in Postgres (not hit stale cache)!
@@ -366,8 +401,6 @@ describe("two-tier money lock", () => {
         ]),
       ).toBe(true);
     });
-
-    expect(new MoneyScopeStaleError().name).toBe("MoneyScopeStaleError");
   });
 
   it("emits a structured slow-lock warning only when wait >= 100ms or hold >= 250ms without leaking log context", async ({
@@ -443,25 +476,45 @@ describe("two-tier money lock", () => {
     entries.length = 0;
 
     // Slow wait (>= 100ms) emits a warning for the waiter.
-    const holderReady = Promise.withResolvers<void>();
+    const holderReady = Promise.withResolvers<number>();
+    const releaseHolder = Promise.withResolvers<void>();
     const holder = withMoneyLock(
       ctx.db,
-      async () => {
-        holderReady.resolve();
-        await sleep(140);
+      async (tx) => {
+        const pidRow = (
+          await repositoryQueries(tx).execute<{ pid: number }>(
+            sql`SELECT pg_backend_pid() AS pid`,
+          )
+        ).rows[0];
+        holderReady.resolve(pidRow!.pid);
+        await releaseHolder.promise;
       },
       { label: "synthetic.holder" },
     );
-    await holderReady.promise;
-    await withMoneyLock(ctx.db, async () => undefined, {
+    const holderPid = await holderReady.promise;
+    const waiter = withMoneyLock(ctx.db, async () => undefined, {
       label: "synthetic.waiter",
     });
-    await holder;
+    await expect
+      .poll(
+        async () => {
+          const blocked = await repositoryQueries(ctx.db).execute<{
+            pid: number;
+          }>(
+            sql`SELECT pid FROM pg_stat_activity WHERE ${holderPid} = ANY(pg_blocking_pids(pid))`,
+          );
+          return blocked.rows.length;
+        },
+        { timeout: 5000 },
+      )
+      .toBeGreaterThan(0);
+    await sleep(120);
+    releaseHolder.resolve();
+    await Promise.all([waiter, holder]);
 
     const waiterEntry = entries.find(
       (entry) => entry.fields.label === "synthetic.waiter",
     );
-    expect(waiterEntry).toBeDefined();
     expect(waiterEntry).toMatchObject({
       level: "warn",
       scope: "money-lock",

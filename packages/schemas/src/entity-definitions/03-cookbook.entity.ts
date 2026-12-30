@@ -364,8 +364,7 @@ const { definition, readSchemas } = defineEntityModel(
     },
     // The book a set of EPUB-extracted recipes came from. Holds the full
     // assembled `ImportRecipe[]` JSON so recipes can be re-derived without
-    // re-running the LLM; a cookbook is always born from a full import, so
-    // every content column is NOT NULL. `productId` links it to the physical
+    // re-running the LLM. `productId` links it to the physical
     // book on the shelf. Matching is always human-confirmed — never auto-link on
     // a title prefix: two books can share a leading title word and differ.
     storage: {
@@ -463,19 +462,13 @@ const { definition, readSchemas } = defineEntityModel(
           {
             table: "Product",
             match: { id: "id" },
-            columns: ["deletedAt", "id"],
+            columns: ["deletedAt", "id", "brandId"],
             path: [{ table: "Cookbook", from: "productId", to: "id" }],
           },
           ...attachedImageInputs([
             { table: "Product", from: "id", to: "id" },
             { table: "Cookbook", from: "productId", to: "id" },
           ]),
-          {
-            table: "Product",
-            match: { id: "id" },
-            columns: ["deletedAt", "brandId"],
-            path: [{ table: "Cookbook", from: "productId", to: "id" }],
-          },
           {
             table: "Vendor",
             match: { id: "id" },

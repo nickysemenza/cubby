@@ -247,21 +247,36 @@ function fixturePages(
   ];
 }
 
-function fixturePage(pages: SitePage[], url: string) {
-  const found = pages.find((page) => page.url === url);
-  if (!found) return;
-  const { links, ...page } = found;
+const FIXTURE_OBSERVED_AT = "2026-02-04T00:00:00.000Z";
+
+function fixtureObservation(
+  url: string,
+  fields: Partial<BrowserCommandObservation>,
+) {
   return fromPartial<BrowserCommandObservation>({
-    ...page,
+    url,
     finalUrl: url,
     origin: new URL(url).origin,
-    headings: links.length ? [page.title] : [],
-    links: links.map((link, i) => ({ ...link, ref: "l" + (i + 1) })),
+    observedAt: FIXTURE_OBSERVED_AT,
+    headings: [],
+    links: [],
     images: [],
     tables: [],
     identifiers: {},
     challenge: { detected: false },
     truncated: false,
+    ...fields,
+  });
+}
+
+function fixturePage(pages: SitePage[], url: string) {
+  const found = pages.find((page) => page.url === url);
+  if (!found) return;
+  const { links, ...page } = found;
+  return fixtureObservation(url, {
+    ...page,
+    headings: links.length ? [page.title] : [],
+    links: links.map((link, i) => ({ ...link, ref: "l" + (i + 1) })),
   });
 }
 
@@ -491,20 +506,11 @@ export async function investigateFixture(
             return {
               status: "already_completed",
               commandId,
-              observation: fromPartial({
-                url,
-                finalUrl: url,
-                origin: new URL(url).origin,
+              observation: fixtureObservation(url, {
                 title: item.name,
                 kind: "product",
-                headings: [],
                 text: `Selected SKU ${item.observed}. Net weight ${item.weight} g.`,
-                links: [],
-                images: [],
-                tables: [],
                 identifiers: { sku: item.observed },
-                challenge: { detected: false },
-                truncated: false,
               }),
             };
           },

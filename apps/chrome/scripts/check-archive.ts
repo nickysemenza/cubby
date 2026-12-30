@@ -131,9 +131,7 @@ try {
         JSON.stringify({
           archive: index + 1,
           scale,
-          renderedDigest: orders.renderedDigest,
-          orderPhotos: orders.orderPhotos,
-          orderLinks: orders.orderLinks,
+          ...orders,
         }),
       );
     } catch {

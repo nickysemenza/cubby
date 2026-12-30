@@ -52,6 +52,17 @@ export type AuditStoredChanges =
 
 export const auditLogActionSchema = z.enum(["create", "update", "delete"]);
 
+const isoTimestampOrDate = z.union([
+  z.iso.date(),
+  z.iso.datetime({ offset: true }),
+]);
+const auditTimestampBound = z
+  .string()
+  .refine(
+    (value) => isoTimestampOrDate.safeParse(value).success,
+    "Expected an ISO calendar day or timestamp with an offset",
+  );
+
 export const auditLogListInput = z.object({
   entityKind: auditEntitySchema.optional(),
   /** Any of these entity kinds, e.g. one wayfinding domain's, less any in
@@ -72,12 +83,10 @@ export const auditLogListInput = z.object({
   /** Omitted is `everyone`. Records that belong to no member always show. */
   orders: z.enum(ORDER_SCOPES).optional(),
   // Date bounds stay ISO strings over the wire. `cursor` below is opaque.
-  createdAtFrom: z
-    .string()
+  createdAtFrom: auditTimestampBound
     .optional()
     .describe("Inclusive lower bound on createdAt, as an ISO date string"),
-  createdAtTo: z
-    .string()
+  createdAtTo: auditTimestampBound
     .optional()
     .describe("Inclusive upper bound on createdAt, as an ISO date string"),
   limit: z.number().int().min(1).max(500).default(50),
@@ -122,7 +131,7 @@ const auditJsonValueSchema: z.ZodType<AuditJsonValue> = z.lazy(() =>
   ]),
 );
 
-const auditLogChangeSchema = z.object({
+export const auditLogChangeSchema = z.object({
   from: auditJsonValueSchema.optional(),
   to: auditJsonValueSchema.optional(),
 });

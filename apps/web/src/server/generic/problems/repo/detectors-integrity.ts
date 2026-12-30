@@ -9,23 +9,8 @@ import { entityRefKey, entitySchema, type Entity } from "@cubby/schemas/entity";
  * a SOFT-DELETED target, for every incoming edge whose `liveness` rule in
  * `ENTITY_EDGE_SEMANTICS` is `must-target-live`.
  *
- * The invariant: soft delete (see the root AGENTS.md "Soft Delete" section)
- * hides a row from normal queries but keeps it in the database, so nothing
- * downstream is supposed to notice — except a dangling pointer. A live
- * `PurchaseImage` still naming a soft-deleted `Purchase`, a live `Task` still
- * filed under a soft-deleted `Project`, and so on, are all evidence that some
- * removal path forgot to detach, re-point, or cascade-delete its dependents
- * before the AGENTS.md "Removal-path invariant" or "Incoming-edge invariant"
- * were satisfied. Almost every edge in the system carries this rule; this
- * detector is the audit that catches a new removal path (or an old one,
- * missed) that skips it.
- *
- * **This is a REGRESSION GUARD, not a hypothetical.** Run against production
- * data, it returns zero violations: the only live rows pointing at
- * soft-deleted targets anywhere in the schema are sub-recipe references to a
- * deleted recipe — see below — and every one of those is on an edge that is
- * deliberately exempt. A non-empty result from this detector is a real bug,
- * not noise to tune away.
+ * Soft-deleted rows stay in the database but disappear from normal reads.
+ * A live source pointing at a deleted target signals a missed removal policy.
  *
  * **Why the `subRecipeId` edges are exempt.**
  * `RecipeSectionIngredient.subRecipeId` and
@@ -336,7 +321,7 @@ function detailArm(spec: EdgeAuditSpec, arm: number): SQL {
  * Every edge's violations ranked once: the first {@link ROW_CAP} per edge
  * with that edge's exact total, then the owner handle for only those rows.
  */
-function detailQuery(specs: readonly EdgeAuditSpec[]): SQL {
+function detailQuery(specs: readonly EdgeAuditSpec[], limit?: number): SQL {
   return sql`
     WITH ${deletedTargetCtes(specs, sql`id, shortcode`)},
     violation AS (
@@ -349,17 +334,19 @@ function detailQuery(specs: readonly EdgeAuditSpec[]): SQL {
       SELECT violation.*,
              row_number() OVER (PARTITION BY arm ORDER BY "sourceId", "targetId") AS rank,
              count(*) OVER (PARTITION BY arm)::int AS "count"
+             ${limit === undefined ? sql`` : sql`, count(*) OVER ()::int AS total`}
       FROM violation
     )
     -- includes-deleted: the owner's handle names the row even when it is deleted.
     SELECT ranked.arm, ranked."sourceId", ranked."targetId", ranked."targetHandle",
            source_entity.shortcode AS "sourceHandle",
            ranked."identifierSource", ranked."identifierKind", ranked."identifierValue",
-           ranked."count"
+           ranked."count"${limit === undefined ? sql`` : sql`, ranked.total`}
     FROM ranked
     LEFT JOIN "Entity" source_entity ON source_entity.id = ranked."ownerId"
-    WHERE ranked.rank <= ${ROW_CAP}
+    ${limit === undefined ? sql`WHERE ranked.rank <= ${ROW_CAP}` : sql``}
     ORDER BY ranked.arm, ranked.rank
+    ${limit === undefined ? sql`` : sql`LIMIT ${limit}`}
   `;
 }
 
@@ -398,6 +385,7 @@ type DetailRow = Record<string, string | number | null> & {
   identifierKind: string | null;
   identifierValue: string | null;
   count: number;
+  total?: number;
 };
 
 export const countReferentialLivenessViolations = async (
@@ -567,28 +555,20 @@ export const findViolatingTargetIdsForEdges = async (
  * that edge's exact total. When the total exceeds what was returned, that
  * edge's violations say so in their `description`.
  */
-export const findReferentialLivenessViolations = async (
-  db: Database,
-): Promise<ReferentialLivenessViolation[]> => {
+const readReferentialLivenessDetails = async (db: Database, limit?: number) => {
   const specs = buildEdgeAuditSpecs();
   const detailResult = await getDb(db).execute<DetailRow>(
-    detailQuery(specs),
+    detailQuery(specs, limit),
     "objects",
   );
 
-  const shownByArm = new Map<number, number>();
-  for (const row of detailResult) {
-    shownByArm.set(row.arm, (shownByArm.get(row.arm) ?? 0) + 1);
-  }
-
-  return detailResult.map((row): ReferentialLivenessViolation => {
+  const items = detailResult.map((row): ReferentialLivenessViolation => {
     const spec = specs[row.arm];
     if (!spec) {
       throw new Error(
         `Detail row references unknown edge arm ${row.arm} — the detail query and specs have drifted.`,
       );
     }
-    const shown = shownByArm.get(row.arm) ?? 0;
     const trueCount = Number(row.count);
 
     return referentialLivenessViolationSchema.parse({
@@ -608,10 +588,26 @@ export const findReferentialLivenessViolations = async (
               externalId: row.identifierValue,
             }
           : null,
-      description: describeViolation(spec, shown, trueCount),
+      description: describeViolation(
+        spec,
+        limit === undefined ? Math.min(ROW_CAP, trueCount) : trueCount,
+        trueCount,
+      ),
     });
   });
+  return { items, count: Number(detailResult[0]?.total ?? 0) };
 };
+
+export const findReferentialLivenessViolations = async (db: Database) =>
+  (await readReferentialLivenessDetails(db)).items;
+
+export const sampleReferentialLivenessViolations = async (
+  db: Database,
+  limit: number,
+) =>
+  limit === 0
+    ? { items: [], count: await countReferentialLivenessViolations(db) }
+    : readReferentialLivenessDetails(db, limit);
 
 type DependencyCycle = ProblemItem<"dependencyCycles">;
 
@@ -637,9 +633,7 @@ async function dependencyCyclePaths(
     .select({ from: entityLink.fromEntityId, to: entityLink.toEntityId })
     .from(entityLink)
     .where(liveLinks(kind));
-  return findDirectedDependencyCycles(
-    rows.map((row) => ({ from: String(row.from), to: String(row.to) })),
-  );
+  return findDirectedDependencyCycles(rows);
 }
 
 const acyclicFamilyPaths = (db: Database) =>
@@ -702,12 +696,16 @@ type DuplicateSettledMoneyRow = {
  */
 export async function findDuplicateSettledMoney(
   db: Database,
+  limit: number | null = ROW_CAP,
 ): Promise<ProblemItem<"duplicateSettledMoney">[]> {
   const kinds = problemDetectors.duplicateSettledMoney.item.shape.kind.enum;
   const result = await getDb(db).execute<DuplicateSettledMoneyRow>(
-    sql`(
+    sql`SELECT * FROM (
+    (
       SELECT
         ${kinds.over_allocated_transaction}::text AS kind,
+        1 AS rank_group,
+        abs(sum(a."amountMinor") - ft."amountMinor") AS rank_distance,
         ft.shortcode AS "transactionId",
         ARRAY[]::text[] AS "peerTransactionIds",
         array_agg(DISTINCT p.shortcode ORDER BY p.shortcode) AS "purchaseIds",
@@ -728,7 +726,7 @@ export async function findDuplicateSettledMoney(
           AND sign(sum(a."amountMinor")) <> sign(ft."amountMinor")
         )
       ORDER BY abs(sum(a."amountMinor") - ft."amountMinor") DESC, ft.shortcode
-      LIMIT ${ROW_CAP}
+      LIMIT ${limit}
     )
     UNION ALL
     (
@@ -755,6 +753,8 @@ export async function findDuplicateSettledMoney(
       )
       SELECT
         ${kinds.duplicate_provider_booking}::text AS kind,
+        2 AS rank_group,
+        0::numeric AS rank_distance,
         min("transactionShortcode") AS "transactionId",
         array_agg(DISTINCT "transactionShortcode" ORDER BY "transactionShortcode") AS "peerTransactionIds",
         ARRAY[]::text[] AS "purchaseIds",
@@ -763,12 +763,14 @@ export async function findDuplicateSettledMoney(
       FROM provider_bookings
       GROUP BY source, "identityScope", "providerIdentity"
       HAVING count(DISTINCT "transactionUuid") > 1
-      ORDER BY min("transactionShortcode")
-      LIMIT ${ROW_CAP}
-    )`,
+      ORDER BY min("transactionShortcode"), "peerTransactionIds", "amountMinor", "allocatedMinor"
+      LIMIT ${limit}
+    )) findings
+    ORDER BY rank_group, rank_distance DESC, "transactionId", "peerTransactionIds", "amountMinor", "allocatedMinor"
+    LIMIT ${limit}`,
   );
 
-  return result.rows.slice(0, ROW_CAP).map((row) => {
+  return result.rows.map((row) => {
     const transactionId = parseShortcodeFor(
       "financialTransaction",
       row.transactionId,
@@ -816,6 +818,7 @@ type DuplicateIssuerOrderIdRow = {
  */
 export async function findDuplicateIssuerOrderIds(
   db: Database,
+  limit: number | null = ROW_CAP,
 ): Promise<ProblemItem<"duplicateIssuerOrderIds">[]> {
   const result = await getDb(db).execute<DuplicateIssuerOrderIdRow>(sql`
     WITH normalized AS (
@@ -826,7 +829,7 @@ export async function findDuplicateIssuerOrderIds(
         v.shortcode AS "vendorShortcode",
         v.name AS "vendorName",
         p."statedTotalMinor",
-        lower(regexp_replace(COALESCE(p."orderId", ''), '[^a-zA-Z0-9]', '', 'g')) AS norm_oid
+        lower(regexp_replace(p."orderId", '[^a-zA-Z0-9]', '', 'g')) AS norm_oid
       FROM "Purchase" p
       JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")}
       WHERE ${notDeleted("p")}
@@ -863,8 +866,8 @@ export async function findDuplicateIssuerOrderIds(
           AND d.other = 'purchase:' || greatest(g.purchase_uuids[1]::text, g.purchase_uuids[2]::text)
       )
     )
-    ORDER BY g."vendorName", g.norm_oid
-    LIMIT ${ROW_CAP}
+    ORDER BY g."vendorName", g.norm_oid, g."vendorId"
+    LIMIT ${limit}
   `);
 
   return result.rows.map((row) => {
@@ -899,10 +902,11 @@ export { findUnsettledOrdersWithBankDuplicatesDetailed };
  */
 export async function findUnsettledOrdersWithBankDuplicates(
   db: Database,
+  limit: number | null = ROW_CAP,
 ): Promise<ProblemItem<"unsettledOrdersWithBankDuplicates">[]> {
-  return (await findUnsettledOrdersWithBankDuplicatesDetailed(db)).map(
-    (group) => group.item,
-  );
+  return (
+    await findUnsettledOrdersWithBankDuplicatesDetailed(db, { limit })
+  ).map((group) => group.item);
 }
 
 type CancellationConservationRow = {
@@ -930,6 +934,7 @@ type CancellationConservationRow = {
  */
 export async function findCancellationConservationViolations(
   db: Database,
+  limit: number | null = ROW_CAP,
 ): Promise<ProblemItem<"cancellationConservationViolations">[]> {
   const kinds =
     problemDetectors.cancellationConservationViolations.item.shape.kind.enum;
@@ -943,12 +948,12 @@ export async function findCancellationConservationViolations(
   ];
   const massUnit = productQuantityUnitSchema.enum;
   const result = await getDb(db).execute<CancellationConservationRow>(sql`
+    SELECT * FROM (
     (
       WITH unlinked_offsets AS (
         SELECT
           e."purchaseId",
-          array_agg(e.shortcode ORDER BY e.shortcode) AS offset_codes,
-          sum(e."costMinor")::bigint AS offset_cents
+          array_agg(e.shortcode ORDER BY e.shortcode) AS offset_codes
         FROM "Expense" e
         WHERE ${notDeleted("e")}
           AND e."purchaseId" IS NOT NULL
@@ -976,7 +981,7 @@ export async function findCancellationConservationViolations(
         HAVING sum(coalesce(e."costMinor", 0)) > 0
       )
       SELECT
-        ${kinds.unlinked_cancellation_offset}::text AS kind,
+        ${kinds.unlinked_cancellation_offset}::text AS kind, 1 AS rank_group,
         p.shortcode AS "purchaseId",
         pl."productShortcode" AS "productId",
         pl.product_expense_codes || uo.offset_codes AS "expenseIds",
@@ -986,13 +991,13 @@ export async function findCancellationConservationViolations(
       FROM unlinked_offsets uo
       JOIN product_legs pl ON pl."purchaseId" = uo."purchaseId"
       JOIN "Purchase" p ON p.id = uo."purchaseId" AND ${notDeleted("p")}
-      ORDER BY abs(pl.product_cents) DESC, p.shortcode
-      LIMIT ${ROW_CAP}
+      ORDER BY abs(pl.product_cents) DESC, p.shortcode, pl."productShortcode"
+      LIMIT ${limit}
     )
     UNION ALL
     (
       SELECT
-        ${kinds.cancelled_purchase_nonzero_net}::text AS kind,
+        ${kinds.cancelled_purchase_nonzero_net}::text AS kind, 2 AS rank_group,
         p.shortcode AS "purchaseId",
         NULL::text AS "productId",
         coalesce(array_agg(e.shortcode ORDER BY e.shortcode) FILTER (WHERE e.id IS NOT NULL), ARRAY[]::text[]) AS "expenseIds",
@@ -1011,7 +1016,7 @@ export async function findCancellationConservationViolations(
       GROUP BY p.id, p.shortcode
       HAVING coalesce(sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole}), 0) <> 0
       ORDER BY abs(coalesce(sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole}), 0)) DESC, p.shortcode
-      LIMIT ${ROW_CAP}
+      LIMIT ${limit}
     )
     UNION ALL
     (
@@ -1039,16 +1044,21 @@ export async function findCancellationConservationViolations(
         FROM normalized
         GROUP BY "purchaseId", "productId", mass
       )
-      SELECT ${kinds.cancelled_product_nonzero_quantity}::text AS kind,
+      SELECT ${kinds.cancelled_product_nonzero_quantity}::text AS kind, 3 AS rank_group,
         "purchaseId", "productId", "expenseIds", "netCents", "netQuantity", mass
       FROM balances
       WHERE abs("netQuantity") > 1e-9
       ORDER BY abs("netQuantity") DESC, "purchaseId", "productId", mass
-      LIMIT ${ROW_CAP}
-    )
+      LIMIT ${limit}
+    )) findings
+    ORDER BY rank_group,
+      CASE WHEN rank_group <> 3 THEN abs("netCents") END DESC,
+      CASE WHEN rank_group = 3 THEN abs("netQuantity") END DESC,
+      "purchaseId", "productId", mass
+    LIMIT ${limit}
   `);
 
-  return result.rows.slice(0, ROW_CAP).map((row) => {
+  return result.rows.map((row) => {
     const purchaseId = parseShortcodeFor("purchase", row.purchaseId);
     const productId = row.productId
       ? parseShortcodeFor("product", row.productId)
@@ -1096,6 +1106,7 @@ type UnappliedOrderCancellationRow = {
  */
 export async function findUnappliedOrderCancellations(
   db: Database,
+  limit: number | null = ROW_CAP,
 ): Promise<ProblemItem<"unappliedOrderCancellation">[]> {
   const { emailLinkDecisionsForPurchasesSql, acceptedOrdersBoundToSql } =
     await loadIntegrityProblemHooks();
@@ -1266,6 +1277,7 @@ export async function findUnappliedOrderCancellations(
                 obs."purchaseId" IS NULL
                 AND obs."vendorId" = p."vendorId"
                 AND p."orderId" IS NOT NULL
+                AND ${normalizedOrderIdExpr(sql`obs.extraction->'candidate'->>'orderId'`)} <> ''
                 AND ${normalizedOrderIdExpr(sql`obs.extraction->'candidate'->>'orderId'`)} = ${normalizedOrderIdExpr(sql`p."orderId"`)}
               )
             )
@@ -1307,12 +1319,15 @@ export async function findUnappliedOrderCancellations(
           AND ${notDeleted("e")}
       ) sp ON true
       WHERE c."evidenceKind" <> ${evidenceKinds.observation}
-        OR NOT (
-          jsonb_typeof(c."obsExtraction"->'candidate'->'lines') = 'array'
-          AND jsonb_array_length(c."obsExtraction"->'candidate'->'lines') > 0
-          AND c."obsExtraction"->'candidate'->>'printedGrandTotal' ~ '^-?[0-9]+(\.[0-9]+)?$'
-          AND round((c."obsExtraction"->'candidate'->>'printedGrandTotal')::numeric * 100)::bigint <> coalesce(sp."origVendorCents", 0)::bigint
-        )
+        OR NOT CASE
+          WHEN jsonb_typeof(c."obsExtraction"->'candidate'->'lines') = 'array'
+            AND c."obsExtraction"->'candidate'->>'printedGrandTotal' ~ '^-?[0-9]+([.][0-9]+)?$'
+            AND pg_input_is_valid(c."obsExtraction"->'candidate'->>'printedGrandTotal', 'numeric')
+          THEN jsonb_array_length(c."obsExtraction"->'candidate'->'lines') > 0
+            AND round((c."obsExtraction"->'candidate'->>'printedGrandTotal')::numeric, 2)
+              <> coalesce(sp."origVendorCents", 0)::numeric * 0.01
+          ELSE false
+        END
     ),
     undismissed AS (
       SELECT ws.*
@@ -1376,7 +1391,7 @@ export async function findUnappliedOrderCancellations(
       "purchaseUuid",
       (CASE WHEN "evidenceKind" = ${evidenceKinds.observation} THEN 0 ELSE 1 END),
       "evidenceAt" DESC
-    LIMIT ${ROW_CAP}
+    LIMIT ${limit}
   `);
 
   return result.rows.map((row) => {
@@ -1468,7 +1483,7 @@ export function evaluateCookbookSourceCoverage(
 }
 
 /**
- * Bounded read-only detector for cookbook source-recipe ID coverage gaps
+ * Read-only detector for cookbook source-recipe ID coverage gaps
  * (missing persisted source IDs, duplicate source IDs, orphaned source IDs,
  * or uncovered extraction entries masked by duplicates).
  */
@@ -1490,8 +1505,7 @@ export async function findCookbookSourceCoverageGaps(
         sql`jsonb_typeof(${cookbook.rawJson}) = 'object'`,
       ),
     )
-    .orderBy(cookbook.name)
-    .limit(ROW_CAP);
+    .orderBy(cookbook.name, cookbook.id);
 
   if (cookbooks.length === 0) return [];
 

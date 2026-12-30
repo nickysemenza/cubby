@@ -123,6 +123,7 @@ async function seedTaxonomy(db: Database, { next, pick }: Random) {
     .from(productCategory)
     .where(eq(productCategory.feature, "food"))
     .limit(1);
+  if (!food) throw new Error("Missing synthetic Food feature root");
   const categories: (ReturnType<typeof identity<"productCategory">> & {
     name: string;
     parentId: ProductCategoryId | null;
@@ -151,7 +152,7 @@ async function seedTaxonomy(db: Database, { next, pick }: Random) {
   const groups: ProductCategoryId[] = [];
   for (let root = 0; root < 4; root++) {
     const top = addCategory(
-      root === 0 ? (food?.id ?? null) : null,
+      root === 0 ? food.id : null,
       `Synthetic root ${root}`,
     );
     for (let child = 0; child < 4; child++) {
@@ -240,8 +241,6 @@ async function seedEdgeBaskets(
   );
   const basketRows = baskets.map(({ kind: _kind, ...row }) => row);
   await insertRows(db, purchase, "purchase", basketRows);
-  for (const [index, row] of basketRows.entries())
-    Object.assign(baskets[index]!, { id: row.id, shortcode: row.shortcode });
   baskets.forEach(({ id: purchaseId, kind }, index) => {
     const principal = (cost: number, line: Partial<Line> = {}) =>
       expense({ purchaseId, productId: pick(products).id, cost, ...line });
@@ -401,8 +400,6 @@ async function seedReviewGraph(db: Database) {
     cost: nullableWholeCentToMinor(row.cost),
   }));
   await insertRows(db, expenseTable, "expense", expenseRows);
-  for (const [index, row] of expenseRows.entries())
-    Object.assign(expenses[index]!, { id: row.id, shortcode: row.shortcode });
   return { ...taxonomy, products, vendors, expenses, mergeExpenses };
 }
 
@@ -511,8 +508,8 @@ describe("spending classification preview equivalence", () => {
 
   // Each request reaches Expenses differently: a heavy Vendor, merges through
   // overrides, Purchase and Vendor defaults, and mappings, a mapped subtree,
-  // reassigned Products, and set or cleared Expense overrides (adjustment
-  // lines included).
+  // reassigned Products, and set or cleared principal Expense overrides.
+  // Adjustment allocations are included in the resulting impact.
   it("previews the same counts and money as resolving every Expense", async () => {
     const seeded = await seedReviewGraph(ctx.db);
     // The money cases the equivalence must hold over are really present.
@@ -663,16 +660,16 @@ describe("spending classification preview equivalence", () => {
           .map((row) => row.expenseId)
           .sort();
       const changedIds = ids("changed");
-      expect(recordCounts).toEqual({
+      expect({ case: name, ...recordCounts }).toEqual({
+        case: name,
         changed: changedIds.length,
         assignment: ids("assignment").length,
         preserved: ids("preserved").length,
       });
-      expect({ name, impact: { ...impact, changedIds } }).toEqual({
-        name,
-        // Every preview is read-only; the original allocation baseline is
-        // shared, while each draft's expected result is resolved afresh.
-        impact: await referencePreview(ctx.db, draft, allocations),
+      // Every preview is read-only; all cases share the original allocation baseline.
+      expect({ case: name, ...impact, changedIds }).toEqual({
+        case: name,
+        ...(await referencePreview(ctx.db, draft, allocations)),
       });
     }
   });

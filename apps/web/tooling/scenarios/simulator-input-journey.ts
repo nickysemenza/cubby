@@ -212,15 +212,15 @@ export async function createSimulatorInputJourney(input: {
       const count = snapshot.nodes
         .map((node) => node.label?.match(/^(\d+) selected$/)?.[1])
         .find((value) => value !== undefined);
-      if (Number(count ?? 0) !== selected)
+      if (
+        selected === 0 ? Number(count ?? 0) !== 0 : count !== String(selected)
+      )
         throw new Error(
-          "Photos Library selection did not acknowledge the previous observed tile",
+          selected === 25
+            ? "Photos Library did not confirm exactly 25 selected photos"
+            : "Photos Library selection did not acknowledge the previous observed tile",
         );
       if (selected === 25) {
-        if (!snapshot.nodes.some((node) => node.label === "25 selected"))
-          throw new Error(
-            "Photos Library did not confirm exactly 25 selected photos",
-          );
         console.log(
           "[native-photos] selected newest25 using fresh snapshot refs",
         );
@@ -297,9 +297,18 @@ export async function createSimulatorInputJourney(input: {
             images.map((image) => image.id),
           ),
         );
+      const expectedDigests = [...digests].sort();
+      const actualDigests = stored
+        .map((image) => image.sha256)
+        .sort((left, right) => {
+          if (left === right) return 0;
+          if (left === null) return 1;
+          if (right === null) return -1;
+          return left < right ? -1 : 1;
+        });
       if (
-        stored.length !== 25 ||
-        stored.some((image) => !image.sha256 || !digests.has(image.sha256))
+        actualDigests.length !== expectedDigests.length ||
+        actualDigests.some((digest, index) => digest !== expectedDigests[index])
       )
         throw new Error("Native Photos input original digest changed");
       if (stored.some((image) => image.capturedAt === null))
@@ -366,14 +375,12 @@ export async function createSimulatorInputJourney(input: {
         throw new Error(
           "Native photo import auto-created a Product, Expense or Inventory",
         );
-      if (
-        (
-          await database
-            .select()
-            .from(financialTransaction)
-            .where(notDeleted(financialTransaction))
-        ).length
-      )
+      const transactions = await database
+        .select({ id: financialTransaction.id })
+        .from(financialTransaction)
+        .where(notDeleted(financialTransaction))
+        .limit(1);
+      if (transactions.length)
         throw new Error(
           "Photo-only intake auto-booked a financial transaction",
         );
@@ -392,6 +399,7 @@ export async function createSimulatorInputJourney(input: {
             productAutoWrites: 0,
             expenseAutoWrites: 0,
             inventoryAutoWrites: 0,
+            transactionAutoWrites: transactions.length,
             input: "actual authorized Photos Library grid",
           },
           null,

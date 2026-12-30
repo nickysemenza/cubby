@@ -25,7 +25,7 @@ import type {
   RatedProductOut,
   RatedProductTarget,
 } from "@cubby/schemas/ranking";
-import { and, asc, count, desc, eq, inArray, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, inArray, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import {
@@ -63,9 +63,9 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 
 import { type RankingActor, resolveRankingMember } from "./comparisons";
 import {
-  experienceDay,
   loadProductRanks,
   loadRatingCategories,
+  newestExperienceOrder,
   type ProductRanks,
   ratingCategory,
   type RatedProductRow,
@@ -162,12 +162,6 @@ const ratedProductsOut = async (
   );
 };
 
-const newestFirst = [
-  desc(experienceDay),
-  desc(productExperience.createdAt),
-  asc(productExperience.id),
-];
-
 async function readExperiences(
   db: Db,
   ranks: ProductRanks,
@@ -202,7 +196,7 @@ async function readExperiences(
       ),
     )
     .where(where)
-    .orderBy(...newestFirst);
+    .orderBy(...newestExperienceOrder);
   const rows = await (page
     ? query.limit(page.limit).offset(page.offset)
     : query);
@@ -233,11 +227,27 @@ async function readExperiences(
       .orderBy(asc(ledgerParty.name), asc(ledgerParty.id)),
     ratedProductsOut(
       db,
-      ranks.products.filter((candidate) =>
-        rows.some((row) => row.productId === candidate.id),
-      ),
+      [...new Set(rows.map((row) => row.productId))].flatMap((id) => {
+        const found = ranks.productById.get(id);
+        return found ? [found] : [];
+      }),
     ),
   ]);
+  const participantsByExperience = new Map<
+    ProductExperienceId,
+    ProductExperienceOut["participants"]
+  >();
+  for (const entry of participants) {
+    const bucket = participantsByExperience.get(entry.experienceId);
+    const formatted = {
+      ledgerPartyId: parseShortcodeFor("ledgerParty", entry.code),
+      name: entry.name,
+      score: entry.score === null ? null : Number(entry.score),
+      note: entry.note,
+    };
+    if (bucket) bucket.push(formatted);
+    else participantsByExperience.set(entry.experienceId, [formatted]);
+  }
   return rows.flatMap((row) => {
     const rated = products.get(row.productId);
     const target = ranks.targetOf(row.productId);
@@ -263,14 +273,7 @@ async function readExperiences(
                 url: getR2PublicUrl(row.imageKey),
               }
             : null,
-        participants: participants
-          .filter((entry) => entry.experienceId === row.id)
-          .map((entry) => ({
-            ledgerPartyId: parseShortcodeFor("ledgerParty", entry.code),
-            name: entry.name,
-            score: entry.score === null ? null : Number(entry.score),
-            note: entry.note,
-          })),
+        participants: participantsByExperience.get(row.id) ?? [],
         movedFrom:
           row.previousCode &&
           row.previousName &&
@@ -402,7 +405,8 @@ async function resolveTarget(
   };
   if (target.productId) {
     const productId = await resolveOrThrow(tx, "product", target.productId);
-    // Undoing a correction always works, whatever happened to the Product since.
+    // Undoing a correction bypasses category/rankability checks as long as the
+    // prior Product is still live and resolvable.
     if (productId !== move?.previous)
       await assertRankable(tx, productId, target.categoryId);
     return withCover(productId);

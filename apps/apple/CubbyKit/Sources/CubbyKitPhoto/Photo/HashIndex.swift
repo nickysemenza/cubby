@@ -165,14 +165,18 @@ public struct HashIndex: Sendable {
 
     private let backing: PhotoHashFFI.Index
 
+    public init(entries: [ImageHashEntry]) {
+        self.backing = PhotoHashFFI.Index(entries: entries)
+    }
+
     public init(
         entries: [ImageHashEntry],
-        algorithmRevision: Int = PerceptualHash64.algorithmRevision
+        algorithmRevision: Int
     ) throws {
         guard algorithmRevision == Self.algorithmRevision else {
             throw Failure.unsupportedRevision(algorithmRevision)
         }
-        self.backing = PhotoHashFFI.Index(entries: entries)
+        self.init(entries: entries)
     }
 
     public func candidates(for query: HashQuery) -> [DedupCandidate] {

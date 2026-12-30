@@ -331,7 +331,11 @@ function observationText(
   const ref = observation.entity
     ? ` (${labels.get(observation.entity.entityId) ?? observation.entity.entityId})`
     : "";
-  if (record && typeof record.inventoryOwnerDefaultEnabled === "boolean") {
+  if (
+    record &&
+    (typeof record.inventoryOwnerDefaultEnabled === "boolean" ||
+      typeof record.soleAccess === "boolean")
+  ) {
     const partyName =
       typeof partyRecord?.name === "string" ? partyRecord.name : "Unresolved";
     const partyKind =
@@ -342,20 +346,10 @@ function observationText(
       record.allocationAmount !== undefined
         ? `; allocation ${String(record.allocationAmount)}`
         : "";
-    return `${observation.label}${ref}: inventory owner default ${record.inventoryOwnerDefaultEnabled ? "on" : "off"}; associated party: ${partyName}${partyKind}${allocation}`;
-  }
-  if (record && typeof record.soleAccess === "boolean") {
-    const partyName =
-      typeof partyRecord?.name === "string" ? partyRecord.name : "Unresolved";
-    const partyKind =
-      typeof partyRecord?.kind === "string" && partyRecord.kind
-        ? ` (${partyRecord.kind})`
-        : "";
+    if (typeof record.inventoryOwnerDefaultEnabled === "boolean") {
+      return `${observation.label}${ref}: inventory owner default ${record.inventoryOwnerDefaultEnabled ? "on" : "off"}; associated party: ${partyName}${partyKind}${allocation}`;
+    }
     const access = record.soleAccess ? "" : "; shared card access";
-    const allocation =
-      record.allocationAmount !== undefined
-        ? `; allocation ${String(record.allocationAmount)}`
-        : "";
     return `${observation.label}${ref}: account owner: ${partyName}${partyKind}${access}${allocation}`;
   }
   if (record && Array.isArray(record.beneficiaries)) {

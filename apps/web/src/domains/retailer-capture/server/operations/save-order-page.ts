@@ -39,7 +39,6 @@ import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contr
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { AppError, constraintViolation } from "~/server/errors/app-error";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
-import { buildCrudServices } from "~/server/http/request-context";
 
 import { repairWritesEnabled } from "../repo/itemization-switch";
 import {
@@ -79,6 +78,7 @@ import {
   type EnterRepair,
   type RepairDispatch,
 } from "./repair-target";
+import { kernelContext } from "./staged-media";
 
 type Target = typeof purchase.$inferSelect;
 
@@ -299,7 +299,7 @@ async function fillOrderNumber(
   };
   const before = await read();
   await executeEntity(
-    { ...buildCrudServices(tx), db: tx, actorContext: actor },
+    kernelContext(tx, actor),
     entityBrowserMutationCommandSchema.parse({
       action: "update",
       entity: "purchase",
@@ -361,15 +361,14 @@ const undoRepairReceipt = (
       });
       return;
     }
-    const kernel = {
-      ...buildCrudServices(txDb),
-      db: txDb,
-      actorContext: actor,
-    };
     if (line) await undoProductLink(txDb, actor, receipt, line);
-    else if (kind === "save_product_cover")
-      await undoProductCoverInTx(txDb, kernel, undo);
-    else await undoPurchaseMetadataInTx(tx, txDb, kernel, ledgerPartyId, undo);
+    else {
+      const kernel = kernelContext(txDb, actor);
+      if (kind === "save_product_cover")
+        await undoProductCoverInTx(txDb, kernel, undo);
+      else
+        await undoPurchaseMetadataInTx(tx, txDb, kernel, ledgerPartyId, undo);
+    }
     await recordRepairUndo(txDb, actor, receipt);
   });
 
@@ -562,17 +561,16 @@ export async function undoRepairWrite(
         );
       return undone;
     }
-    const found = direct;
-    if (!found)
+    if (!direct)
       return constraintViolation("This purchase has no such repair change.");
-    if (found.undone) return { replayed: true };
-    const { kind, undo } = found.receipt;
+    if (direct.undone) return { replayed: true };
+    const { kind, undo } = direct.receipt;
     if (kind === "save_order_page" && target.orderId !== undo.after?.orderId)
       constraintViolation(
         "The order number was changed after this page was saved.",
       );
     await refuseUnderLaterReceipt(locked, target, undo, receiptRef);
-    await undoRepairReceipt(locked, actor, ledgerPartyId, found.receipt);
+    await undoRepairReceipt(locked, actor, ledgerPartyId, direct.receipt);
     return { replayed: false };
   });
 }

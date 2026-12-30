@@ -19,7 +19,6 @@ import {
   evaluateBankTriageGate,
   extractBankIdentityDecisions,
   filterWindowDedupCandidates,
-  findDuplicateAttachTarget,
   needsPriorMerchantPurchaseForFallback,
   otherHouseholdMemberNames,
   planAcceptedTransactionRefresh,
@@ -230,7 +229,6 @@ function makeFungibleRow(
 describe("bank record admission & inspection guards", () => {
   const baseRecord = {
     id: uuid(201),
-    eventId: uuid(201),
     deletedAt: null,
     disposition: "open",
     withdrawnAt: null,
@@ -238,7 +236,6 @@ describe("bank record admission & inspection guards", () => {
     supersededByEventId: null,
   };
   const baseOwner = {
-    id: uuid(201),
     currentObservationId: uuid(201),
     disposition: "open",
     withdrawnAt: null,
@@ -1093,16 +1090,7 @@ describe("triage gate, standing-rule ignore, and post-dedup routing", () => {
         peers: [],
       }),
     ).toEqual({ route: "continue", ambiguous: null });
-    expect(
-      resolveBankDedupRoute({
-        dedup: { kind: "attach", candidate: tx1, rule: "one_to_one_copy" },
-        fungibleRow: row,
-        ownerId: row.id,
-        peers: [],
-      }),
-    ).toEqual({ route: "attach", candidate: tx1, rule: "one_to_one_copy" });
-
-    // Without requireHistoricalAttach, Tier 1 fungible match attaches cross-snapshot twin.
+    // Default routing lets the Tier 1 matcher attach cross-snapshot twins.
     expect(
       resolveBankDedupRoute({
         dedup: { kind: "ambiguous", candidates: [tx1] },
@@ -1160,7 +1148,6 @@ describe("triage gate, standing-rule ignore, and post-dedup routing", () => {
       batchId: row.batchId,
       transactionId: null,
       onSameAccount: true,
-      deferredToProviderId: null,
     };
     const farTwin = makeCandidate(4, {
       transactionDate: "2026-05-11",
@@ -1192,10 +1179,6 @@ describe("ambiguous duplicate settlement", () => {
       confidence: 0.92,
       rationale: "Same merchant and day across exports.",
     };
-    expect(findDuplicateAttachTarget(attachVerdict, [crossSourceTx])).toBe(
-      crossSourceTx,
-    );
-
     const decision: AmbiguousDuplicateDecision =
       decideAmbiguousDuplicateSettlement({
         row,
@@ -1378,7 +1361,9 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
           makeDecision({ slot: "kind", value: "refund" }),
           makeDecision({ slot: "kind", value: "fee" }),
         ],
-        rule,
+        rule: makeFinanceRule({
+          outcome: { domain: "finance", kind: "adjustment" },
+        }),
       }),
     ).toEqual({
       createKind: { kind: "create", transactionKind: "refund" },
@@ -1523,7 +1508,6 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
     });
 
     const hintedKind: BankCreateKind = decideBankCreateKind({
-      explicitKind: null,
       amountMinor: 3_000n,
       sourceCategory: null,
       rawDescription: "UNKNOWN SHOP",
@@ -1535,19 +1519,6 @@ describe("classification plans, AI triage outcomes, book-always fallback, and cr
       options: { allowSignKind: true },
     });
     expect(hintedKind).toEqual({ kind: "create", transactionKind: "purchase" });
-    expect(
-      decideBankCreateKind({
-        explicitKind: "fee",
-        amountMinor: 3_000n,
-        sourceCategory: null,
-        rawDescription: "UNKNOWN SHOP",
-        merchant: "Unknown Shop",
-        accountKind: "bank_account",
-        movementClass: "standard",
-        historyKind: null,
-        transfer: null,
-      }),
-    ).toEqual({ kind: "create", transactionKind: "fee" });
 
     expect(
       resolveCategoryBankCreatePlan({

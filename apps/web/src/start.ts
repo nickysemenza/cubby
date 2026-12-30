@@ -1,8 +1,3 @@
-/**
- * TanStack Start configuration
- * Global middleware is registered here
- */
-
 import { createCsrfMiddleware, createStart } from "@tanstack/react-start";
 
 import { tracingMiddleware } from "#web/request-tracing-middleware";

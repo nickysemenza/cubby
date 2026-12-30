@@ -80,10 +80,7 @@ const step = <T extends PgTable>(
 ) => {
   const name = nextAlias();
   const columns = columnsOf(table, name);
-  const deletedAt: SQL | undefined =
-    "deletedAt" in getTableColumns(table)
-      ? Object.entries(columns).find(([key]) => key === "deletedAt")?.[1]
-      : undefined;
+  const { deletedAt } = columns as Partial<Record<string, SQL>>;
   return {
     columns,
     step: {
@@ -98,7 +95,7 @@ const step = <T extends PgTable>(
 class Related<T extends PgTable> {
   constructor(
     readonly columns: RelatedColumns<T>,
-    private readonly steps: readonly Step[],
+    private readonly steps: readonly [Step, ...Step[]],
     private readonly conditions: readonly SQL[],
   ) {}
 
@@ -129,10 +126,9 @@ class Related<T extends PgTable> {
 
   private body(): SQL {
     const [first, ...rest] = this.steps;
-    if (!first) throw new Error("related() has no table");
     const joins = rest.map(
       (joined) =>
-        sql` INNER JOIN ${joined.from} ON ${joined.on}${
+        sql` INNER JOIN ${joined.from} ON (${joined.on})${
           joined.live ? sql` AND ${joined.live}` : sql``
         }`,
     );

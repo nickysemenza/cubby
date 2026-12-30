@@ -1,7 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { runEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { PurchaseId, VendorId } from "@cubby/schemas/identifiers";
-import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { recoverMailTrackingInputSchema } from "@cubby/schemas/maintenance";
 import {
   importExtractionOutcome,
@@ -9,28 +8,13 @@ import {
   preparePurchaseImportInput,
 } from "@cubby/schemas/purchase-import";
 import { runTargetOutcomeReceipt } from "@cubby/schemas/run-fields";
-import { mailResearchRunInput } from "@cubby/schemas/run-fields";
-/**
- * Failures: a lifecycle notice bypasses package extraction merely because
- * its Purchase is imported; a confident
- * unrelated classification is not disposed of exactly as `purchase_import.mail_resolve`
- * `unrelated` would; a refund notice is settled without the coordinator; the
- * claimed Email arrives without its compact read; a repeated claim duplicates
- * a rule outcome; a first-page order match hides a cancellation on a later
- * page and is incorrectly settled without the coordinator; the claim omits
- * the sender's proven Vendor or the recorded Purchases its printed order id
- * names, so the coordinator spends a model call looking each up; an exact
- * carrier notice reaches the coordinator, invents a Purchase link or settles
- * with its package held for review; a merchant's notice is linked, or starts an
- * order, before the coordinator read it.
- */
 import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, inArray } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { assert, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
@@ -87,6 +71,7 @@ import { preparePurchaseImport } from "./import-orders";
 import { claimMailImportWork } from "./mail-import-claim";
 import { readMail, resolveMail, settleMail } from "./mail-tool";
 import {
+  admitMailRunFixture,
   bookedChargeFixture,
   mailSource,
   memberImport,
@@ -96,7 +81,7 @@ import {
 const mailboxId = "synthetic-rule-mailbox";
 const sender = "Synthetic Rule Shop <ship@rule-shop.example.test>";
 
-const recipient = vi.fn<DecisionPort>(async () => ({
+const selectRecipient: DecisionPort = async () => ({
   answers: {
     selection: {
       type: "choice",
@@ -105,7 +90,7 @@ const recipient = vi.fn<DecisionPort>(async () => ({
       probabilities: { c0: 0.97, c1: 0.01, c2: 0.01 },
     },
   },
-}));
+});
 
 describe("Mail import claim", () => {
   const ctx = withTestDb();
@@ -136,6 +121,7 @@ describe("Mail import claim", () => {
         .from(purchase)
         .where(eq(purchase.id, created.entityId));
       if (!row) throw new Error("Synthetic Purchase fixture missing");
+      expect(row.shortcode).toBe(created.output.id);
       return { ...row, shortcode: created.output.id };
     };
     const retain = async (
@@ -259,15 +245,22 @@ describe("Mail import claim", () => {
     ]);
   });
 
-  it("states when a hosted receipt has no authorized seller before offering extraction", async () => {
-    const { party, retain } = await world();
+  async function admitHostedReceipt(
+    party: Awaited<ReturnType<typeof world>>["party"],
+    retain: Awaited<ReturnType<typeof world>>["retain"],
+  ) {
     const receipt = await retain(
       "platform",
       "Order confirmation SYN-481",
       "Synthetic Garden Shop. Order SYN-481. One plant $15.00. Total $15.00.",
       "Receipts <receipts@platform.example.test>",
     );
-    const { owner } = await admit(party, [receipt]);
+    return admitMailRunFixture(ctx, party, [receipt]);
+  }
+
+  it("states when a hosted receipt has no authorized seller before offering extraction", async () => {
+    const { party, retain } = await world();
+    const { owner } = await admitHostedReceipt(party, retain);
     const work = await claimMailImportWork(ctx.db, owner.id);
     expect(work).toMatchObject({
       kind: "email",
@@ -294,12 +287,17 @@ describe("Mail import claim", () => {
       "Sold by Paper Lantern Stall. Order SYN-482. One lantern $8.00. Total $11.00.",
       "Synthetic Market <orders@mail.market.example>",
     );
-    const { owner } = await admit(party, [receipt]);
+    const { owner } = await admitMailRunFixture(ctx, party, [receipt]);
     const work = await claimMailImportWork(ctx.db, owner.id);
     expect(work).toMatchObject({
       known: { senderVendor: { name: "Synthetic Market" } },
     });
-    expect(JSON.stringify(work).includes('"ownSite":true')).toBe(ownSite);
+    if (work.kind !== "email") throw new Error("Expected a claimed Email");
+    expect(work.known?.senderVendor).toEqual({
+      id: expect.any(String),
+      name: "Synthetic Market",
+      ...(ownSite ? { ownSite: true } : {}),
+    });
   });
 
   /**
@@ -349,7 +347,7 @@ describe("Mail import claim", () => {
       retain(`new-${++sent}`, subject, text, from, html);
     const claim = async (subject: string, text: string, html?: string) => {
       const mail = await write(subject, text, html);
-      const { owner } = await admit(party, [mail]);
+      const { owner } = await admitMailRunFixture(ctx, party, [mail]);
       const work = z
         .object({
           known: z.object({
@@ -451,12 +449,11 @@ describe("Mail import claim", () => {
           [ours, `Lamp $15.00\n${"Thank you. ".repeat(40)}`, html] as const,
       ),
     ] as const)
-      expect([subject, text, html, await claim(subject, text, html)]).toEqual([
-        subject,
-        text,
-        html,
+      assert.deepEqual(
+        await claim(subject, text, html),
         unproven,
-      ]);
+        JSON.stringify({ subject, text, html }),
+      );
   });
 
   it("asks when a mail from a contested address only links to its store", async () => {
@@ -469,7 +466,7 @@ describe("Mail import claim", () => {
       "See //lumora.example/invoice/123",
       "See lumora.example",
     ])
-      expect([text, await claim("Your order", text)]).toEqual([text, unproven]);
+      assert.deepEqual(await claim("Your order", text), unproven, text);
   });
 
   it("counts an Email with orders at both stores once", async () => {
@@ -569,13 +566,7 @@ describe("Mail import claim", () => {
 
   it("keeps extraction available for a hosted receipt in a seller-scoped Run", async () => {
     const { party, seller, retain } = await world();
-    const receipt = await retain(
-      "platform",
-      "Order confirmation SYN-481",
-      "Synthetic Garden Shop. Order SYN-481. One plant $15.00. Total $15.00.",
-      "Receipts <receipts@platform.example.test>",
-    );
-    const { owner } = await admit(party, [receipt]);
+    const { owner } = await admitHostedReceipt(party, retain);
     await getDb(ctx.db)
       .update(run)
       .set({ vendorId: seller.id })
@@ -603,7 +594,7 @@ describe("Mail import claim", () => {
         ),
       ),
     );
-    const { owner } = await admit(party, batch.slice(0, 3));
+    const { owner } = await admitMailRunFixture(ctx, party, batch.slice(0, 3));
     const claim = await claimMailImportWork(ctx.db, owner.id);
     if (claim.kind !== "email") throw new Error("Expected an Email");
     const current = claim.email.messageId;
@@ -641,7 +632,7 @@ describe("Mail import claim", () => {
         ),
       ),
     );
-    const { owner, pi } = await admit(party, batch);
+    const { owner, pi } = await admitMailRunFixture(ctx, party, batch);
     const claim = await claimMailImportWork(ctx.db, owner.id);
     if (claim.kind !== "email") throw new Error("Expected an Email");
     const lead = claim.known?.siblings?.[0];
@@ -651,6 +642,28 @@ describe("Mail import claim", () => {
       (await readMail(ctx.db, lead.mailRead, pi)).content.bodyText,
     ).toContain("界".repeat(1600));
   });
+
+  const expectContextOnly = async (
+    ref: Pick<Parameters<typeof readMail>[1], "mailboxId" | "messageId">,
+    checksum: RetainedMail["rawChecksum"],
+    pi: ActorContext,
+  ) => {
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          ...ref,
+          checksum,
+          disposition: {
+            kind: "unresolved",
+            category: "unknown",
+            reason: "Synthetic context",
+          },
+        },
+        pi,
+      ),
+    ).rejects.toThrow(/did not admit/);
+  };
 
   it("offers a nearby retained confirmation without order keys as read-only evidence ahead of later mail", async () => {
     const { party, retain } = await world();
@@ -664,7 +677,14 @@ describe("Mail import claim", () => {
       null,
       new Date(at - 516000),
     );
-    const blocked = await retain("blocked", "Excluded", "Unrelated");
+    const blocked = await retain(
+      "blocked",
+      "Excluded",
+      "Unrelated",
+      sender,
+      null,
+      new Date(at - 300_000),
+    );
     await getDb(ctx.db)
       .update(emailTable)
       .set({ status: "excluded" })
@@ -694,31 +714,17 @@ describe("Mail import claim", () => {
       sameThread: false,
       mailRead: { mailboxId, messageId: receipt.messageId },
     });
-    expect(
-      context.siblings.find((row) => row.subject === "Excluded")?.mailRead,
-    ).toBeUndefined();
+    const excluded = context.siblings.find((row) => row.subject === "Excluded");
+    expect(excluded).toBeDefined();
+    expect(excluded?.mailRead).toBeUndefined();
     const ref = lead?.mailRead;
     if (!ref) throw new Error("Missing confirmation");
-    const { pi } = await admit(party, [notice]);
+    const { pi } = await admitMailRunFixture(ctx, party, [notice]);
     await expect(readMail(ctx.db, ref, pi)).resolves.toMatchObject({
       boundToRun: false,
       content: { bodyText: "Synthetic show, two seats" },
     });
-    await expect(
-      resolveMail(
-        ctx.db,
-        {
-          ...ref,
-          checksum: receipt.rawChecksum,
-          disposition: {
-            kind: "unresolved",
-            category: "unknown",
-            reason: "Synthetic context",
-          },
-        },
-        pi,
-      ),
-    ).rejects.toThrow(/did not admit/);
+    await expectContextOnly(ref, receipt.rawChecksum, pi);
   });
 
   it("ranks retained order-key leads ahead of unrelated sender traffic without crossing mailboxes", async () => {
@@ -777,7 +783,7 @@ describe("Mail import claim", () => {
         .slice(1)
         .every((row) => row.subject?.startsWith("Other delivery")),
     ).toBe(true);
-    const { pi } = await admit(party, [notice]);
+    const { pi } = await admitMailRunFixture(ctx, party, [notice]);
     const ref = context.siblings[0]?.mailRead;
     expect(ref).toEqual({ mailboxId, messageId: proof.messageId });
     if (!ref) throw new Error("Missing contextual mail read");
@@ -786,64 +792,9 @@ describe("Mail import claim", () => {
       checksum: proof.rawChecksum,
       content: { bodyText: "Order SYN-4900" },
     });
-    await expect(
-      resolveMail(
-        ctx.db,
-        {
-          ...ref,
-          checksum: proof.rawChecksum,
-          disposition: {
-            kind: "unresolved",
-            category: "unknown",
-            reason: "Synthetic context",
-          },
-        },
-        pi,
-      ),
-    ).rejects.toThrow(/did not admit/);
+    await expectContextOnly(ref, proof.rawChecksum, pi);
     expect(context.siblings.slice(1).every((row) => !row.mailRead)).toBe(true);
   });
-
-  async function admit(
-    party: {
-      id: RetainedMail["ledgerPartyId"];
-      name: string;
-      shortcode: string;
-    },
-    sources: readonly RetainedMail[],
-  ) {
-    const owner = await insertWithShortcode(ctx.db, "run", {
-      purpose: "mail_import",
-      coordinatorModel: coordinatorModelFor("mail_import"),
-      status: "running",
-      trigger: "discovery",
-      ledgerPartyId: party.id,
-      actorUserId: ctx.actor.userId,
-      actorName: party.name,
-      actorEmail: "synthetic@example.test",
-      actorLedgerPartyShortcode: party.shortcode,
-      actorLedgerPartyName: party.name,
-      actorLedgerPartyKind: "member",
-      input: mailResearchRunInput.parse({
-        kind: "mail_research",
-        sources: sources.map((source) => ({
-          orderMailId: source.id,
-          checksum: source.rawChecksum,
-        })),
-      }),
-    });
-    await getDb(ctx.db)
-      .update(emailTable)
-      .set({ runId: owner.id, status: "researching" })
-      .where(
-        inArray(
-          emailTable.orderMailId,
-          sources.map((source) => source.id),
-        ),
-      );
-    const pi: ActorContext = { ...ctx.actor, runId: owner.id };
-    return { owner, pi };
-  }
 
   const emailOf = async (source: RetainedMail) => {
     const [row] = await getDb(ctx.db)
@@ -942,34 +893,41 @@ describe("Mail import claim", () => {
     householdLocalDate(source.receivedAt!);
 
   const sharedStoreMail = [
-    ["names the store by its own order", {}],
-    ["fails the provider's check", { auth: "dmarc=fail" }],
-    ["has no provider result", { auth: null }],
-    ["is a forwarded copy", { forwarded: true }],
-    ["comes from a relay subdomain", { host: "relay.mall.example" }],
-    ["prints two orders", { also: "SYN-7002" }],
-    ["matches a sister store's order too", { sister: true }],
-    ["matches another member's order", { anotherBuyer: true }],
-    ["comes from an address two stores use", { twoStores: true }],
+    ["names the store by its own order", {}, true],
+    ["fails the provider's check", { auth: "dmarc=fail" }, false],
+    ["has no provider result", { auth: null }, false],
+    ["is a forwarded copy", { forwarded: true }, false],
+    ["comes from a relay subdomain", { host: "relay.mall.example" }, false],
+    ["prints two orders", { also: "SYN-7002" }, false],
+    ["matches a sister store's order too", { sister: true }, false],
+    ["matches another member's order", { anotherBuyer: true }, false],
+    ["comes from an address two stores use", { twoStores: true }, true],
     [
       "matches an order of the address's other store too",
       { twoStores: true, elsewhere: true },
+      false,
     ],
     [
       "comes from an address the member ruled out",
       { twoStores: true, excluded: true },
+      false,
     ],
-    ["matches only a much older order", { date: "2026-01-02" }],
-    ["links to its own order", { linked: "SYN-7001" }],
-    ["links to another order", { linked: "SYN-7002" }],
+    ["matches only a much older order", { date: "2026-01-02" }, false],
+    ["links to its own order", { linked: "SYN-7001" }, true],
+    ["links to another order", { linked: "SYN-7002" }, false],
   ] as const;
   it.each(
     [true, false].flatMap((indexed) =>
-      sharedStoreMail.map(([name, options]) => ({ name, options, indexed })),
+      sharedStoreMail.map(([name, options, proven]) => ({
+        name,
+        options,
+        indexed,
+        proven,
+      })),
     ),
   )(
     "offers a link for mail from a domain several stores share only when proven: it $name (indexed: $indexed)",
-    async ({ options, indexed }) => {
+    async ({ options, indexed, proven }) => {
       const number = (id: string) => (indexed ? id : `${id}00`);
       const {
         auth = "dmarc=pass",
@@ -1106,11 +1064,8 @@ describe("Mail import claim", () => {
           },
         },
       });
-      const { owner, pi } = await admit(party, [notice]);
+      const { owner, pi } = await admitMailRunFixture(ctx, party, [notice]);
       const work = await claimMailImportWork(ctx.db, owner.id);
-      const proven =
-        linked === "SYN-7001" ||
-        ["", "twoStores"].includes(Object.keys(options).join());
       expect(work).toMatchObject({
         kind: "email",
         known: {
@@ -1154,7 +1109,7 @@ describe("Mail import claim", () => {
         },
         pi,
         undefined,
-        recipient,
+        selectRecipient,
       );
       expect(await linkRows(notice)).toMatchObject({
         links: [{ decision: "linked", proposedBy: "agent" }],
@@ -1256,7 +1211,7 @@ describe("Mail import claim", () => {
           },
         },
       });
-      const { owner } = await admit(party, [notice]);
+      const { owner } = await admitMailRunFixture(ctx, party, [notice]);
       const work = await claimMailImportWork(ctx.db, owner.id);
       expect(work).toMatchObject({
         known: {
@@ -1272,7 +1227,7 @@ describe("Mail import claim", () => {
     const ask = async (orderId: string) => {
       const text = `Order ${orderId}`;
       const notice = await retain(`ask-${orderId}`, text, text);
-      const { owner, pi } = await admit(party, [notice]);
+      const { owner, pi } = await admitMailRunFixture(ctx, party, [notice]);
       await claimMailImportWork(ctx.db, owner.id);
       await resolveMail(
         ctx.db,
@@ -1341,7 +1296,7 @@ describe("Mail import claim", () => {
       "Refund for order SYN-4012",
       "Refund for order #SYN-4012.",
     );
-    const { owner } = await admit(party, [notice]);
+    const { owner } = await admitMailRunFixture(ctx, party, [notice]);
     const work = await claimMailImportWork(ctx.db, owner.id);
     expect(work).toMatchObject({
       kind: "email",
@@ -1441,7 +1396,7 @@ describe("Mail import claim", () => {
     expect((await forParty(party.id)).shipments).toMatchObject([
       { purchaseId: target.shortcode, anotherBuyer: true },
     ]);
-    const { owner } = await admit(party, [notice]);
+    const { owner } = await admitMailRunFixture(ctx, party, [notice]);
     expect(await claimMailImportWork(ctx.db, owner.id)).toEqual({
       kind: "none",
     });
@@ -1473,7 +1428,10 @@ describe("Mail import claim", () => {
       "Your order SYN-4002 has shipped",
       "Order #SYN-4002 is on its way via UPS. Tracking number: 1Z999AA10123456784",
     );
-    const { owner, pi } = await admit(party, [tracked, conflicting]);
+    const { owner, pi } = await admitMailRunFixture(ctx, party, [
+      tracked,
+      conflicting,
+    ]);
 
     expect(await claimMailImportWork(ctx.db, owner.id)).toMatchObject({
       kind: "email",
@@ -1507,7 +1465,7 @@ describe("Mail import claim", () => {
       },
       pi,
       undefined,
-      recipient,
+      selectRecipient,
     );
     expect(await linkRows(tracked)).toMatchObject({
       events: ["shipped"],
@@ -1529,14 +1487,18 @@ describe("Mail import claim", () => {
     expect(await claimMailImportWork(ctx.db, owner.id)).toMatchObject({
       kind: "email",
       email: { messageId: conflicting.messageId },
-      known: { shipments: [{ purchaseId: target.shortcode }] },
+      known: {
+        purchases: expect.arrayContaining([
+          expect.objectContaining({ id: other.shortcode }),
+        ]),
+        shipments: [{ purchaseId: target.shortcode }],
+      },
     });
     expect(await linkRows(conflicting)).toMatchObject({
       links: [],
       email: { status: "researching" },
     });
     expect(await parcels()).toEqual(held);
-    expect(other.id).not.toBe(target.id);
     expect(await emailOf(tracked)).toMatchObject({
       orderKeys: expect.arrayContaining(["SYN-4001"]),
       trackingKeys: [{ carrier: "UPS", number: "1Z999AA10123456784" }],
@@ -1580,7 +1542,7 @@ describe("Mail import claim", () => {
         },
       },
     });
-    const { owner, pi } = await admit(party, [notice]);
+    const { owner, pi } = await admitMailRunFixture(ctx, party, [notice]);
     await updateEmailStateWhere(
       ctx.db,
       { classification: "related", classificationStage: "decision" },
@@ -1634,7 +1596,7 @@ describe("Mail import claim", () => {
       },
       pi,
       undefined,
-      recipient,
+      selectRecipient,
     );
     expect(await claimMailImportWork(ctx.db, owner.id)).toEqual({
       kind: "none",
@@ -1749,25 +1711,20 @@ describe("Mail import claim", () => {
       "Your order SYN-5001 has shipped",
       "Tracking: 1Z999AA10123456784. Second package tracking: AB-1234567",
     );
-    const { owner, pi } = await admit(party, [
-      seed,
+    const candidates = [
       contradicting,
       twoPackages,
       unknownCarrier,
       separated,
       separatedAcrossLines,
       shortReference,
+    ];
+    const { owner, pi } = await admitMailRunFixture(ctx, party, [
+      seed,
+      ...candidates,
     ]);
-
     const sources = new Map(
-      [
-        contradicting,
-        twoPackages,
-        unknownCarrier,
-        separated,
-        separatedAcrossLines,
-        shortReference,
-      ].map((source) => [source.messageId, source]),
+      candidates.map((source) => [source.messageId, source]),
     );
     expect(await claimMailImportWork(ctx.db, owner.id)).toMatchObject({
       kind: "email",
@@ -1793,7 +1750,7 @@ describe("Mail import claim", () => {
       },
       pi,
       undefined,
-      recipient,
+      selectRecipient,
     );
     let sharedOrder: unknown;
     const claimed: string[] = [];
@@ -1829,14 +1786,7 @@ describe("Mail import claim", () => {
         ownAccount: false,
       }),
     );
-    expect(claimed).toEqual([
-      contradicting.messageId,
-      twoPackages.messageId,
-      unknownCarrier.messageId,
-      separated.messageId,
-      separatedAcrossLines.messageId,
-      shortReference.messageId,
-    ]);
+    expect(claimed).toEqual(candidates.map((source) => source.messageId));
     expect(await linkRows(seed)).toMatchObject({
       email: { status: "completed" },
     });
@@ -1887,7 +1837,7 @@ describe("Mail import claim", () => {
       "Your refund for order SYN-2001",
       "Refund issued for order #SYN-2001: USD 4.00 returned to your card.",
     );
-    const { owner, pi } = await admit(party, [
+    const { owner, pi } = await admitMailRunFixture(ctx, party, [
       ruleShipped,
       controlShipped,
       newsletter,
@@ -1898,6 +1848,7 @@ describe("Mail import claim", () => {
       await import("~/server/observability/isolate-activity"),
       "memoryCheckpoint",
     );
+    const recipient = vi.fn(selectRecipient);
     // The coordinator's own link of an equivalent notice is the control.
     await resolveMail(
       ctx.db,
@@ -2054,6 +2005,36 @@ describe("Mail import claim", () => {
     ).toEqual(before);
     expect(recipient).toHaveBeenCalledTimes(1);
   });
+  async function claimWithReceipt(
+    target: { id: typeof run.$inferSelect.id },
+    source: RetainedMail,
+  ) {
+    const generation = `synthetic-generation:${target.id}`;
+    await getDb(ctx.db)
+      .update(run)
+      .set({ dispatchEventId: generation })
+      .where(eq(run.id, target.id));
+    const result = await claimMailImportWork(ctx.db, target.id);
+    const parsed = z.object({ evidenceVersion: z.string() }).parse(result);
+    await insertOperation(getDb(ctx.db), {
+      runId: runEntityId.parse(target.id),
+      operationId: "synthetic-claim",
+      kind: "claim_next_work",
+      inputFingerprint: "synthetic",
+      state: "completed",
+      result,
+    });
+    return {
+      generation,
+      evidence: {
+        mailboxId,
+        messageId: source.messageId,
+        checksum: source.rawChecksum,
+        evidenceVersion: parsed.evidenceVersion,
+      },
+    };
+  }
+
   it("carries unchanged-evidence budgets into successor Runs and preserves replay at the limit", async () => {
     const { party, seller, order, retain } = await world();
     const target = await order("SYN-BUDGET-1");
@@ -2063,33 +2044,14 @@ describe("Mail import claim", () => {
       "Synthetic order evidence",
       "Order SYN-BUDGET-1 placed 2026-01-02. Synthetic mug USD 12.00. Total USD 12.00.",
     );
-    const first = await admit(party, [source]);
-    async function claim(owner: typeof first.owner) {
-      await getDb(ctx.db)
-        .update(run)
-        .set({ dispatchEventId: `synthetic-generation:${owner.id}` })
-        .where(eq(run.id, owner.id));
-      const result = await claimMailImportWork(ctx.db, owner.id);
-      const parsed = z.object({ evidenceVersion: z.string() }).parse(result);
-      await insertOperation(getDb(ctx.db), {
-        runId: runEntityId.parse(owner.id),
-        operationId: "synthetic-claim",
-        kind: "claim_next_work",
-        inputFingerprint: "synthetic",
-        state: "completed",
-        result,
-      });
-      return {
-        mailboxId,
-        messageId: source.messageId,
-        checksum: source.rawChecksum,
-        evidenceVersion: parsed.evidenceVersion,
-      };
-    }
-    const evidence = await claim(first.owner);
+    const first = await admitMailRunFixture(ctx, party, [source]);
+    const { generation, evidence } = await claimWithReceipt(
+      first.owner,
+      source,
+    );
     const request = {
       source: evidence,
-      generation: `synthetic-generation:${first.owner.id}`,
+      generation,
       stage: "primary" as const,
       action: "admit" as const,
       identity: "initial",
@@ -2164,21 +2126,11 @@ describe("Mail import claim", () => {
         },
       ],
     });
-    const decision: DecisionPort = async () => ({
-      answers: {
-        selection: {
-          type: "choice",
-          choice: "c0",
-          confidence: 0.97,
-          probabilities: { c0: 0.97, c1: 0.01, c2: 0.01 },
-        },
-      },
-    });
     const refusal = await preparePurchaseImport(
       ctx.db,
       preparation,
       first.pi,
-      decision,
+      selectRecipient,
     ).then(
       () => {
         throw new Error("Expected synthetic target refusal");
@@ -2223,7 +2175,7 @@ describe("Mail import claim", () => {
         })),
       },
       first.pi,
-      decision,
+      selectRecipient,
     );
     expect(repaired.orders).toMatchObject([
       {
@@ -2297,8 +2249,10 @@ describe("Mail import claim", () => {
       identity: "repair",
       action: "pending",
     });
-    const successor = await admit(party, [source]);
-    expect(await claim(successor.owner)).toEqual(evidence);
+    const successor = await admitMailRunFixture(ctx, party, [source]);
+    expect((await claimWithReceipt(successor.owner, source)).evidence).toEqual(
+      evidence,
+    );
     const retry = {
       ...request,
       generation: `synthetic-generation:${successor.owner.id}`,
@@ -2357,7 +2311,7 @@ describe("Mail import claim", () => {
       checksum: "a".repeat(64),
     });
     const row = await emailOf(source);
-    const { owner } = await admit(party, [source]);
+    const { owner } = await admitMailRunFixture(ctx, party, [source]);
     const disposition = {
       kind: "unresolved" as const,
       category: "member_decision" as const,
@@ -2394,7 +2348,7 @@ describe("Mail import claim", () => {
       category: disposition.category,
       reason: disposition.reason,
     });
-    expect((await emailOf(source)).orderMailId).toBe(source.id);
+    expect((await emailOf(source)).id).toBe(row.id);
     expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(0);
     expect(await getDb(ctx.db).select().from(expense)).toHaveLength(0);
 
@@ -2420,7 +2374,7 @@ describe("Mail import claim", () => {
       "Synthetic order",
       "Synthetic retained original",
     );
-    const { pi } = await admit(party, [source]);
+    const { pi } = await admitMailRunFixture(ctx, party, [source]);
     await getDb(ctx.db)
       .update(emailTable)
       .set({ status: "completed" })
@@ -2467,7 +2421,7 @@ describe("Mail import claim", () => {
       },
       ctx.actor,
       undefined,
-      recipient,
+      selectRecipient,
     );
     expect(
       (await loadEmailImportOutcomes(ctx.db, [row])).get(row.id),
@@ -2501,7 +2455,7 @@ describe("Mail import claim", () => {
       "Synthetic order evidence",
       "Order SYN-FENCE-1 placed 2026-01-02. Synthetic mug USD 12.00. Total USD 12.00.",
     );
-    const { owner } = await admit(party, [source]);
+    const { owner } = await admitMailRunFixture(ctx, party, [source]);
     const generation = `synthetic-generation:${owner.id}`;
     const setRun = (values: Partial<typeof run.$inferInsert>) =>
       getDb(ctx.db).update(run).set(values).where(eq(run.id, owner.id));
@@ -2558,34 +2512,8 @@ describe("Mail import claim", () => {
       receivedAt: new Date(),
       checksum: "d".repeat(64),
     });
-    const { owner } = await admit(party, [source]);
-    async function claim(target: typeof owner) {
-      const generation = `synthetic-generation:${target.id}`;
-      await getDb(ctx.db)
-        .update(run)
-        .set({ dispatchEventId: generation })
-        .where(eq(run.id, target.id));
-      const result = await claimMailImportWork(ctx.db, target.id);
-      const parsed = z.object({ evidenceVersion: z.string() }).parse(result);
-      await insertOperation(getDb(ctx.db), {
-        runId: runEntityId.parse(target.id),
-        operationId: "synthetic-claim",
-        kind: "claim_next_work",
-        inputFingerprint: "synthetic",
-        state: "completed",
-        result,
-      });
-      return {
-        generation,
-        evidence: {
-          mailboxId,
-          messageId: source.messageId,
-          checksum: source.rawChecksum,
-          evidenceVersion: parsed.evidenceVersion,
-        },
-      };
-    }
-    const { generation, evidence } = await claim(owner);
+    const { owner } = await admitMailRunFixture(ctx, party, [source]);
+    const { generation, evidence } = await claimWithReceipt(owner, source);
 
     // 1. Pre-flight incomplete sourceReferences must release its reservation.
     const badRefsCall = {
@@ -2729,57 +2657,48 @@ describe("Mail import claim", () => {
       action: "invalid",
     });
 
-    // 5. Re-queuing the unsettled Email clears non-pending charged receipts so
-    // a successor Run gets a fresh budget.
-    await getDb(ctx.db)
-      .update(run)
-      .set({ status: "completed" })
-      .where(eq(run.id, owner.id));
-    await getDb(ctx.db)
-      .update(emailTable)
-      .set({ status: "unsettled" })
-      .where(eq(emailTable.orderMailId, source.id));
-    const requeued = await requeueRecentUnsettled(
-      ctx.db,
-      recoverMailTrackingInputSchema.parse({ dryRun: false, requeueDays: 14 }),
-    );
-    expect(requeued.applied).toBe(1);
+    const requeue = async (ownerId: typeof owner.id) => {
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed" })
+        .where(eq(run.id, ownerId));
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({ status: "unsettled" })
+        .where(eq(emailTable.orderMailId, source.id));
+      const result = await requeueRecentUnsettled(
+        ctx.db,
+        recoverMailTrackingInputSchema.parse({
+          dryRun: false,
+          requeueDays: 14,
+        }),
+      );
+      expect(result.applied).toBe(1);
+    };
 
-    const successor = await admit(party, [source]);
-    const second = await claim(successor.owner);
-    expect(
-      await recordMailAttempt(ctx.db, successor.owner.id, {
-        ...badRefsCall,
-        source: second.evidence,
-        generation: second.generation,
-        identity: "synthetic-after-requeue",
-        invocation: "call-after-requeue",
-      }),
-    ).toEqual({ kind: "admitted" });
-
-    // 6. A pending uncertain commit receipt must survive requeue intact.
-    await recordMailAttempt(ctx.db, successor.owner.id, {
+    // A successor gets a fresh budget after requeue clears non-pending receipts.
+    await requeue(owner.id);
+    const successor = await admitMailRunFixture(ctx, party, [source]);
+    const second = await claimWithReceipt(successor.owner, source);
+    const retry = {
       ...badRefsCall,
       source: second.evidence,
       generation: second.generation,
       identity: "synthetic-after-requeue",
       invocation: "call-after-requeue",
+    };
+    expect(await recordMailAttempt(ctx.db, successor.owner.id, retry)).toEqual({
+      kind: "admitted",
+    });
+
+    // A pending uncertain commit receipt must survive requeue intact.
+    await recordMailAttempt(ctx.db, successor.owner.id, {
+      ...retry,
       action: "pending",
     });
-    await getDb(ctx.db)
-      .update(run)
-      .set({ status: "completed" })
-      .where(eq(run.id, successor.owner.id));
-    await getDb(ctx.db)
-      .update(emailTable)
-      .set({ status: "unsettled" })
-      .where(eq(emailTable.orderMailId, source.id));
-    await requeueRecentUnsettled(
-      ctx.db,
-      recoverMailTrackingInputSchema.parse({ dryRun: false, requeueDays: 14 }),
-    );
-    const third = await admit(party, [source]);
-    const thirdClaim = await claim(third.owner);
+    await requeue(successor.owner.id);
+    const third = await admitMailRunFixture(ctx, party, [source]);
+    const thirdClaim = await claimWithReceipt(third.owner, source);
     expect(
       await recordMailAttempt(ctx.db, third.owner.id, {
         ...badRefsCall,
@@ -2793,6 +2712,16 @@ describe("Mail import claim", () => {
 
   it("sends reopened completed linked-only emails to extraction while preventing already-booked reimports from double-booking", async () => {
     const { party, order, retain, itemize } = await world();
+    const startSelectedMail = (source: RetainedMail) =>
+      startMailImport(ctx.db, {
+        ledgerPartyId: party.id,
+        userId: ctx.actor.userId,
+        messageIds: [source.id],
+        expectedChecksums: [
+          { orderMailId: source.id, checksum: source.rawChecksum },
+        ],
+      });
+
     const existingOrder = await order("SYN-REOPEN-1");
     await itemize(existingOrder.id, "synthetic-initial-booking-SYN-REOPEN-1");
 
@@ -2803,9 +2732,11 @@ describe("Mail import claim", () => {
       "Your order SYN-REOPEN-1 has been delivered",
       "Order #SYN-REOPEN-1 was delivered today. Final receipt total: $47.20.",
     );
-    const { owner: discoveryRun, pi: discoveryPi } = await admit(party, [
-      linkedOnlyReceipt,
-    ]);
+    const { owner: discoveryRun, pi: discoveryPi } = await admitMailRunFixture(
+      ctx,
+      party,
+      [linkedOnlyReceipt],
+    );
     await resolveMail(
       ctx.db,
       {
@@ -2820,30 +2751,20 @@ describe("Mail import claim", () => {
       },
       discoveryPi,
       undefined,
-      recipient,
+      selectRecipient,
     );
     await getDb(ctx.db)
       .update(run)
       .set({ status: "completed", endedAt: new Date() })
       .where(eq(run.id, discoveryRun.id));
-    await getDb(ctx.db)
-      .update(emailTable)
-      .set({ status: "completed" })
-      .where(eq(emailTable.orderMailId, linkedOnlyReceipt.id));
+    expect(await linkRows(linkedOnlyReceipt)).toMatchObject({
+      email: { status: "completed" },
+      links: [{ decision: "linked" }],
+    });
 
     // Member selects the completed linked-only email -> reopens into foreground
     // Run and reaches extraction.
-    const [foregroundRun] = await startMailImport(ctx.db, {
-      ledgerPartyId: party.id,
-      userId: ctx.actor.userId,
-      messageIds: [linkedOnlyReceipt.id],
-      expectedChecksums: [
-        {
-          orderMailId: linkedOnlyReceipt.id,
-          checksum: linkedOnlyReceipt.rawChecksum,
-        },
-      ],
-    });
+    const [foregroundRun] = await startSelectedMail(linkedOnlyReceipt);
     expect(foregroundRun).toBeDefined();
     expect(foregroundRun!.runId).not.toBe(discoveryRun.id);
 
@@ -2860,9 +2781,11 @@ describe("Mail import claim", () => {
       "Order confirmation SYN-REOPEN-1",
       "Thank you for your order #SYN-REOPEN-1. Total: $42.00.",
     );
-    const { owner: bookedDiscoveryRun } = await admit(party, [
-      alreadyBookedMail,
-    ]);
+    const { owner: bookedDiscoveryRun } = await admitMailRunFixture(
+      ctx,
+      party,
+      [alreadyBookedMail],
+    );
     const bookedEmailRow = await emailOf(alreadyBookedMail);
     await getDb(ctx.db)
       .insert(sourceOrderObservation)
@@ -2909,19 +2832,9 @@ describe("Mail import claim", () => {
       .set({ status: "completed" })
       .where(eq(emailTable.orderMailId, alreadyBookedMail.id));
 
-    await expect(
-      startMailImport(ctx.db, {
-        ledgerPartyId: party.id,
-        userId: ctx.actor.userId,
-        messageIds: [alreadyBookedMail.id],
-        expectedChecksums: [
-          {
-            orderMailId: alreadyBookedMail.id,
-            checksum: alreadyBookedMail.rawChecksum,
-          },
-        ],
-      }),
-    ).rejects.toMatchObject({ reason: "MAIL_SOURCE_HELD_BY_RUN" });
+    await expect(startSelectedMail(alreadyBookedMail)).rejects.toMatchObject({
+      reason: "MAIL_SOURCE_HELD_BY_RUN",
+    });
 
     // (b2) A related "Final receipt for your order ..." email (classified as
     // "confirmation" by mail-import-rule.ts) reaches extraction when explicitly
@@ -2940,17 +2853,9 @@ describe("Mail import claim", () => {
       },
       eq(emailTable.orderMailId, memberSelectedFinalReceipt.id),
     );
-    const [finalReceiptRun] = await startMailImport(ctx.db, {
-      ledgerPartyId: party.id,
-      userId: ctx.actor.userId,
-      messageIds: [memberSelectedFinalReceipt.id],
-      expectedChecksums: [
-        {
-          orderMailId: memberSelectedFinalReceipt.id,
-          checksum: memberSelectedFinalReceipt.rawChecksum,
-        },
-      ],
-    });
+    const [finalReceiptRun] = await startSelectedMail(
+      memberSelectedFinalReceipt,
+    );
     expect(finalReceiptRun).toBeDefined();
     expect(
       await claimMailImportWork(ctx.db, finalReceiptRun!.runId),
@@ -2975,9 +2880,11 @@ describe("Mail import claim", () => {
       },
       eq(emailTable.orderMailId, duplicateConfirmation.id),
     );
-    const { owner: confirmDiscoveryRun } = await admit(party, [
-      duplicateConfirmation,
-    ]);
+    const { owner: confirmDiscoveryRun } = await admitMailRunFixture(
+      ctx,
+      party,
+      [duplicateConfirmation],
+    );
     const before = await getDb(ctx.db).select().from(purchase);
     expect(
       await claimMailImportWork(ctx.db, confirmDiscoveryRun.id),

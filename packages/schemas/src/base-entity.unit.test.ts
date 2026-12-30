@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { dateBound, plainDate } from "./base-entity";
 import { entityManifest } from "./entity-manifest";
 
 type FieldSchemaMap = {
@@ -15,7 +16,7 @@ type FieldSchemaMap = {
 describe("generated update field maps", () => {
   it("never supply a value for an omitted key", async () => {
     const entities = Object.keys(entityManifest);
-    expect(entities.length).toBeGreaterThan(20);
+    const visited = new Set<string>();
     const defaulted: string[] = [];
     for (const entity of entities) {
       const mod = (await import(
@@ -27,12 +28,25 @@ describe("generated update field maps", () => {
       );
       if (!maps) continue;
       for (const [key, schema] of Object.entries(maps.update)) {
+        visited.add(`${entity}.${key}`);
         const parsed = z.safeParse(schema, undefined);
         if (parsed.success && parsed.data !== undefined) {
           defaulted.push(`${entity}.${key}`);
         }
       }
     }
+    for (const key of ["product.tags", "recipe.name", "task.name"]) {
+      expect(visited).toContain(key);
+    }
     expect(defaulted).toEqual([]);
+  });
+});
+
+describe("calendar-day schemas", () => {
+  it("rejects impossible dates and keeps relative bounds", () => {
+    expect(plainDate.safeParse("2026-02-30").success).toBe(false);
+    expect(dateBound.safeParse("2026-13-40").success).toBe(false);
+    expect(plainDate.parse("2028-02-29")).toBe("2028-02-29");
+    expect(dateBound.parse("@today-30d")).toBe("@today-30d");
   });
 });

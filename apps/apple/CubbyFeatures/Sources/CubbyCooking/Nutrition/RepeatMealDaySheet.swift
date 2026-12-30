@@ -254,12 +254,6 @@ struct RepeatMealDaySheet: View {
                 person.foods
                     .filter { $0.meal?.id == mealID && $0.diaryState != .skipped }
                     .compactMap { DiaryLogDraft(food: $0, personID: person.id) }
-                    .map { draft in
-                        DiaryLogDraft(
-                            id: "\(draft.id)|\(person.id)", name: draft.name, source: draft.source,
-                            personID: person.id, amount: draft.amount, isEstimate: draft.isEstimate,
-                            fdcID: draft.fdcID, portionDescription: draft.portionDescription)
-                    }
             }
     }
 

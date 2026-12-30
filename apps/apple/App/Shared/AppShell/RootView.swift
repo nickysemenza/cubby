@@ -97,8 +97,8 @@ struct RootView: View {
                     WardrobePresentation()
                     .id(session.id)
                 }
-                .sheet(item: browserCompanionRequest) { request in
-                    BrowserCompanionSettingsSheet(request: request)
+                .sheet(item: browserCompanionRequest) { _ in
+                    BrowserCompanionSettingsSheet()
                     .nativeSheet(.editor)
                 }
             #endif

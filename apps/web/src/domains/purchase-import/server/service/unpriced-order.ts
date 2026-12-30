@@ -66,8 +66,8 @@ export async function readUnpricedOrder(
     others.length ||
     (awaited &&
       (normalizeOrderKey(awaited.orderId) !== orderKey ||
-        (awaited.vendorId ?? proof.vendor.shortcode) !==
-          proof.vendor.shortcode)) ||
+        (awaited.vendorId != null &&
+          awaited.vendorId !== proof.vendor.shortcode))) ||
     (await isCarrierVendor(db, proof.vendor)) ||
     (
       await readKeyedOrderTargets(db, {

@@ -106,7 +106,6 @@ describe("plot-ledger-model", () => {
     const nodeA = tree.roots[0];
     if (!nodeA) throw new Error("expected nodeA");
     expect(nodeA.label).toBe("Carrier A");
-    expect(nodeA.isSubtotalFromServer).toBe(true);
     expect(nodeA.series?.id).toBe("r0:carrier_a");
     expect(nodeA.total).toBe(20);
     expect(nodeA.children.map((c) => c.label)).toEqual([
@@ -117,7 +116,6 @@ describe("plot-ledger-model", () => {
     const nodeB = tree.roots[1];
     if (!nodeB) throw new Error("expected nodeB");
     expect(nodeB.label).toBe("Carrier B");
-    expect(nodeB.isSubtotalFromServer).toBe(false);
     expect(nodeB.series).toBeNull();
     // Additive single-unit synthetic parent sums its children safely.
     expect(nodeB.values).toEqual([3, 5, 2]);
@@ -191,7 +189,6 @@ describe("plot-ledger-model", () => {
     const tree = buildPlotLedgerTree(data([subtotal, leaf]));
     const root = tree.roots[0];
     if (!root) throw new Error("expected root node");
-    expect(root.isSubtotalFromServer).toBe(true);
     expect(root.total).toBe(4.8);
     expect(root.values).toEqual([4.0, 5.0, 6.2]);
   });
@@ -199,25 +196,51 @@ describe("plot-ledger-model", () => {
   it("sorts siblings within each parent and keeps null values last", () => {
     const d = data([
       pathSeries({
-        id: "a",
-        path: [{ dimension: "carrier", key: "a", label: "Alpha" }],
-        values: [10, null, 5],
-        total: 15,
+        id: "a:1",
+        path: [
+          { dimension: "carrier", key: "a", label: "Alpha" },
+          { dimension: "status", key: "a1", label: "Small" },
+        ],
+        values: [2, null, 1],
+        total: 3,
         rank: 0,
       }),
       pathSeries({
-        id: "b",
-        path: [{ dimension: "carrier", key: "b", label: "Beta" }],
-        values: [20, 40, 1],
-        total: 61,
+        id: "a:2",
+        path: [
+          { dimension: "carrier", key: "a", label: "Alpha" },
+          { dimension: "status", key: "a2", label: "Large" },
+        ],
+        values: [8, null, 4],
+        total: 12,
         rank: 1,
+      }),
+      pathSeries({
+        id: "b:1",
+        path: [
+          { dimension: "carrier", key: "b", label: "Beta" },
+          { dimension: "status", key: "b1", label: "Mid" },
+        ],
+        values: [5, 10, 0],
+        total: 15,
+        rank: 2,
+      }),
+      pathSeries({
+        id: "b:2",
+        path: [
+          { dimension: "carrier", key: "b", label: "Beta" },
+          { dimension: "status", key: "b2", label: "Top" },
+        ],
+        values: [15, 30, 1],
+        total: 46,
+        rank: 3,
       }),
       pathSeries({
         id: "c",
         path: [{ dimension: "carrier", key: "c", label: "Gamma" }],
         values: [null, 5, 2],
         total: null,
-        rank: 2,
+        rank: 4,
       }),
     ]);
 
@@ -228,14 +251,27 @@ describe("plot-ledger-model", () => {
       d.buckets,
     );
     expect(byTotalDesc.map((n) => n.label)).toEqual(["Beta", "Alpha", "Gamma"]);
+    expect(byTotalDesc[0]?.children.map((n) => n.label)).toEqual([
+      "Top",
+      "Mid",
+    ]);
+    expect(byTotalDesc[1]?.children.map((n) => n.label)).toEqual([
+      "Large",
+      "Small",
+    ]);
 
     const byTotalAsc = sortLedgerNodes(
       tree.roots,
       { column: "total", direction: "asc" },
       d.buckets,
     );
-    // Null stays last even on ascending sort.
+    // Null stays last even on ascending sort, and children re-order within each parent.
     expect(byTotalAsc.map((n) => n.label)).toEqual(["Alpha", "Beta", "Gamma"]);
+    expect(byTotalAsc[0]?.children.map((n) => n.label)).toEqual([
+      "Small",
+      "Large",
+    ]);
+    expect(byTotalAsc[1]?.children.map((n) => n.label)).toEqual(["Mid", "Top"]);
 
     const byBucket2Desc = sortLedgerNodes(
       tree.roots,
@@ -312,7 +348,7 @@ describe("plot-ledger-model", () => {
     });
     const scales = computeLedgerHeatScales(rows);
     const scale = scales.get("currency_cents");
-    expect(scale).toEqual({ maxAbs: 100, min: -50, max: 100 });
+    expect(scale).toEqual({ maxAbs: 100 });
 
     expect(computeHeatIntensity(100, scale)).toBe(1);
     expect(computeHeatIntensity(-50, scale)).toBe(-0.5);

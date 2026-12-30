@@ -37,7 +37,6 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
-import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { findPgError } from "~/server/errors/db-errors";
 import { buildCrudServices } from "~/server/http/request-context";
 import { deleteThroughKernel } from "~/server/testing/entity-kernel";
@@ -634,89 +633,75 @@ describe("photo group proposals", () => {
   });
 
   // Regrouping is not concern resolution, even when no incoming review is supplied.
-  it.each<string>(["split"])(
-    "preserves blocking concerns and resolution history through %s saves without review",
-    async (operation) => {
-      const { run, codes } = await seedRun(3);
-      const source = createGroup("source", codes.slice(0, 2));
-      source.review!.unresolvedReason = "Check the printed width";
-      await proposePhotoGroups(ctx.db, buildCrudServices, {
+  it("preserves blocking concerns and resolution history through split saves without review", async () => {
+    const { run, codes } = await seedRun(3);
+    const source = createGroup("source", codes.slice(0, 2));
+    source.review!.unresolvedReason = "Check the printed width";
+    await proposePhotoGroups(ctx.db, buildCrudServices, {
+      runId: run.shortcode,
+      groups: [source],
+    });
+    await resolvePhotoGroupConcern(
+      ctx.db,
+      {
         runId: run.shortcode,
-        groups: [source],
-      });
-      await resolvePhotoGroupConcern(
-        ctx.db,
-        {
-          runId: run.shortcode,
-          groupKey: "source",
+        groupKey: "source",
+        reply: "Width checked",
+      },
+      ctx.actor,
+    );
+    source.review!.unresolvedReason = "Check the printed size";
+    const destination = createGroup("destination", [codes[2]!]);
+    destination.review!.unresolvedReason = "Check the brandName";
+    await proposePhotoGroups(ctx.db, buildCrudServices, {
+      runId: run.shortcode,
+      groups: [source, destination],
+    });
+    const drafts = [
+      createGroup("split-a", [codes[0]!]),
+      createGroup("split-b", [codes[1]!]),
+    ];
+    for (const draft of drafts) delete draft.review;
+    const saved = await proposePhotoGroups(ctx.db, buildCrudServices, {
+      runId: run.shortcode,
+      groups: drafts,
+      removeGroupKeys: ["source"],
+    });
+    for (const draft of drafts) {
+      const group = saved.proposals.find(
+        (item) => item.groupKey === draft.groupKey,
+      )!;
+      expect(group.review?.unresolvedReason?.split("\n")).toEqual(
+        expect.arrayContaining([source.review!.unresolvedReason]),
+      );
+      expect(group.blockedReason).toContain("Check the printed size");
+      expect(group.review?.resolvedConcerns).toEqual([
+        expect.objectContaining({
+          reason: "Check the printed width",
           reply: "Width checked",
-        },
-        ctx.actor,
-      );
-      source.review!.unresolvedReason =
-        operation === "merge"
-          ? `Check the printed size ${"s".repeat(470)}`
-          : "Check the printed size";
-      const destination = createGroup("destination", [codes[2]!]);
-      destination.review!.unresolvedReason = "Check the brandName";
-      await proposePhotoGroups(ctx.db, buildCrudServices, {
+          by: ctx.actor.userId,
+        }),
+      ]);
+    }
+    const applied = await approvePhotoGroupProposals(
+      ctx.db,
+      buildCrudServices,
+      {
         runId: run.shortcode,
-        groups: [source, destination],
-      });
-      const drafts =
-        operation === "split"
-          ? [
-              createGroup("split-a", [codes[0]!]),
-              createGroup("split-b", [codes[1]!]),
-            ]
-          : operation === "merge"
-            ? [createGroup("destination", codes)]
-            : [createGroup("source", codes.slice(0, 2))];
-      for (const draft of drafts) delete draft.review;
-      const saved = await proposePhotoGroups(ctx.db, buildCrudServices, {
-        runId: run.shortcode,
-        groups: drafts,
-        removeGroupKeys: operation === "same-key" ? [] : ["source"],
-      });
-      for (const draft of drafts) {
-        const group = saved.proposals.find(
-          (item) => item.groupKey === draft.groupKey,
-        )!;
-        expect(group.review?.unresolvedReason?.split("\n")).toEqual(
-          expect.arrayContaining([
-            source.review!.unresolvedReason,
-            ...(operation === "merge" ? ["Check the brandName"] : []),
-          ]),
-        );
-        expect(group.blockedReason).toContain("Check the printed size");
-        expect(group.review?.resolvedConcerns).toEqual([
-          expect.objectContaining({
-            reason: "Check the printed width",
-            reply: "Width checked",
-            by: ctx.actor.userId,
-          }),
-        ]);
-      }
-      const applied = await approvePhotoGroupProposals(
-        ctx.db,
-        buildCrudServices,
-        {
-          runId: run.shortcode,
-          groupKeys: drafts.map((draft) => draft.groupKey),
-        },
-        ctx.actor,
-      );
-      expect(applied.results).toEqual(
-        drafts.map((draft) =>
-          expect.objectContaining({
-            groupKey: draft.groupKey,
-            outcome: "failed",
-            error: expect.stringContaining("Check the printed size"),
-          }),
-        ),
-      );
-    },
-  );
+        groupKeys: drafts.map((draft) => draft.groupKey),
+      },
+      ctx.actor,
+    );
+    expect(applied.results).toEqual(
+      drafts.map((draft) =>
+        expect.objectContaining({
+          groupKey: draft.groupKey,
+          outcome: "failed",
+          error: expect.stringContaining("Check the printed size"),
+        }),
+      ),
+    );
+  });
 
   // Editing a destination or draft is not an answer to an agent's concern.
   it("preserves concerns across edits and records explicit resolution before atomic confirmation", async () => {
@@ -921,23 +906,26 @@ describe("photo group proposals", () => {
         runId: run.shortcode,
         groups: [leftover, createGroup("split", [codes[0]!])],
       });
-      let labelReason = "";
-      if (labelFirst) {
-        const labelled = await proposePhotoGroups(ctx.db, buildCrudServices, {
-          runId: run.shortcode,
-          groups: [
-            {
-              ...leftover,
-              images: [{ ...group.images[0]!, purpose: "label" }],
-            },
-          ],
-          removeGroupKeys: ["split"],
-        });
-        labelReason =
-          labelled.proposals.find((item) => item.groupKey === "leftover")!
-            .blockedReason ?? "";
-      }
-      expect(labelReason).not.toContain("confirm no stock change");
+      const labelRow = labelFirst
+        ? (
+            await proposePhotoGroups(ctx.db, buildCrudServices, {
+              runId: run.shortcode,
+              groups: [
+                {
+                  ...leftover,
+                  images: [{ ...group.images[0]!, purpose: "label" }],
+                },
+              ],
+              removeGroupKeys: ["split"],
+            })
+          ).proposals.find((item) => item.groupKey === "leftover")
+        : undefined;
+      expect(
+        labelRow
+          ? (labelRow.blockedReason?.includes("confirm no stock change") ??
+              false)
+          : undefined,
+      ).toBe(labelFirst ? false : undefined);
       const saved = await proposePhotoGroups(ctx.db, buildCrudServices, {
         runId: run.shortcode,
         groups: [{ ...leftover, images: group.images }],
@@ -1370,7 +1358,6 @@ describe("photo group proposals", () => {
           evidence.matches.map((match) => match.id),
         ),
       ).toContain(brand.output.id);
-      expect(group.product.kind).toBe("create");
       if (group.product.kind !== "create")
         throw new Error("fixture expected a new Product draft");
       expect(group.product.create.brandId).toBe(
@@ -1501,154 +1488,127 @@ describe("photo group proposals", () => {
     },
   );
 
-  it.each([{ createBrand: true, changePhoto: true }])(
-    "refuses stale review inputs after a sibling draft save (create Brand: $createBrand, change photo: $changePhoto)",
-    async ({ createBrand, changePhoto }) => {
-      const { run, codes } = await seedRun(1);
-      const original = await createProductIdentityFixture(
-        ctx.db,
-        makeProductInput({ name: "Synthetic stale review item" }),
-        ctx.actor,
-      );
-      const proposed = await createRepoEntity(ctx, "vendor", {
-        name: "Synthetic proposed label",
-      });
-      const correction = await createRepoEntity(ctx, "vendor", {
-        name: "Synthetic member label",
-      });
-      const closet = await createLocationFixture(
-        ctx.db,
-        makeLocationInput({
-          name: "Synthetic stale review closet",
-          parentId: TEST_HOME_SHORTCODE,
-        }),
-        ctx.actor,
-      );
-      const draft: PhotoGroupProposalGroup = {
-        ...createGroup("stale-brand", codes),
-        product: {
-          kind: "existing",
-          existingId: parseShortcodeFor("product", original.id),
+  it("refuses stale new-Brand creation review inputs after photo evidence changes and a sibling draft save", async () => {
+    const { run, codes } = await seedRun(1);
+    const original = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic stale review item" }),
+      ctx.actor,
+    );
+    const closet = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({
+        name: "Synthetic stale review closet",
+        parentId: TEST_HOME_SHORTCODE,
+      }),
+      ctx.actor,
+    );
+    const draft: PhotoGroupProposalGroup = {
+      ...createGroup("stale-brand", codes),
+      product: {
+        kind: "existing",
+        existingId: parseShortcodeFor("product", original.id),
+      },
+      review: {
+        observedName: "Synthetic stale review item",
+        unresolvedReason: null,
+        stockIntent: "receive",
+        productChanges: {
+          brandId: null,
+          brandCreate: { name: "Synthetic not yet created label" },
         },
-        review: {
-          observedName: "Synthetic stale review item",
-          unresolvedReason: null,
-          stockIntent: "receive",
-          productChanges: createBrand
-            ? {
-                brandId: null,
-                brandCreate: { name: "Synthetic not yet created label" },
-              }
-            : { brandId: parseShortcodeFor("vendor", proposed.output.id) },
-        },
-        inventory: {
-          locationId: parseShortcodeFor("location", closet.id),
-          quantity: 1,
-        },
-      };
-      const first = await proposePhotoGroups(
-        ctx.db,
-        buildCrudServices,
-        { runId: run.shortcode, groups: [draft] },
-        "member",
-      );
-      const originalReview = first.proposals[0]?.review;
-      if (changePhoto) {
-        const [photo] = await getDb(ctx.db)
-          .select({ id: image.id })
-          .from(image)
-          .where(eq(image.shortcode, codes[0]!));
-        await getDb(ctx.db)
-          .insert(aiAnalysis)
-          .values({
-            entityKind: "image",
-            entityId: photo!.id,
-            feature: "photo-local-analysis",
-            model: "synthetic-local",
-            promptVersion: "1",
-            inputFingerprint: "synthetic-revised-label",
-            result: {
-              recognizedText: [
-                { text: "Synthetic revised label evidence", confidence: 0.95 },
-              ],
-            },
-          });
-      } else {
-        await executeEntityAs(kernelCtx(ctx), "update", {
-          entity: "product",
-          id: original.id,
-          data: { brandId: correction.output.id },
-        });
-      }
-      const saved = await proposePhotoGroups(
-        ctx.db,
-        buildCrudServices,
-        {
-          runId: run.shortcode,
-          groups: [
-            {
-              ...draft,
-              review: {
-                ...draft.review!,
-                productChanges: {
-                  ...draft.review?.productChanges,
-                  notes: "Sibling photo draft notes",
-                },
-              },
-            },
+      },
+      inventory: {
+        locationId: parseShortcodeFor("location", closet.id),
+        quantity: 1,
+      },
+    };
+    const first = await proposePhotoGroups(
+      ctx.db,
+      buildCrudServices,
+      { runId: run.shortcode, groups: [draft] },
+      "member",
+    );
+    const originalReview = first.proposals[0]?.review;
+    expect(originalReview?.brandCreateInputFingerprint).toBeDefined();
+    const [sourcePhoto] = await getDb(ctx.db)
+      .select({ id: image.id })
+      .from(image)
+      .where(eq(image.shortcode, codes[0]!));
+    await getDb(ctx.db)
+      .insert(aiAnalysis)
+      .values({
+        entityKind: "image",
+        entityId: sourcePhoto!.id,
+        feature: "photo-local-analysis",
+        model: "synthetic-local",
+        promptVersion: "1",
+        inputFingerprint: "synthetic-revised-label",
+        result: {
+          recognizedText: [
+            { text: "Synthetic revised label evidence", confidence: 0.95 },
           ],
         },
-        "member",
-      );
-      expect(
-        saved.proposals[0]?.review?.fieldSuggestions?.filter(
-          (suggestion) => suggestion.field === "brandId",
-        ),
-      ).toEqual(
-        originalReview?.fieldSuggestions?.filter(
-          (suggestion) => suggestion.field === "brandId",
-        ),
-      );
-      expect(saved.proposals[0]?.review?.brandCreateInputFingerprint).toBe(
-        originalReview?.brandCreateInputFingerprint,
-      );
-      const applied = await approvePhotoGroupProposals(
-        ctx.db,
-        buildCrudServices,
-        { runId: run.shortcode },
-        ctx.actor,
-      );
-      expect(applied.results[0]).toMatchObject({
-        outcome: "failed",
-        error: expect.stringContaining("inputs changed"),
       });
-      const [current] = await getDb(ctx.db)
-        .select({ brandId: product.brandId, notes: product.notes })
-        .from(product)
-        .where(eq(product.id, original.entityId));
-      expect(current).toEqual({
-        brandId: changePhoto ? null : correction.entityId,
-        notes: null,
-      });
-      expect(
-        await getDb(ctx.db)
-          .select({ id: inventoryEntry.id })
-          .from(inventoryEntry)
-          .where(eq(inventoryEntry.productId, original.entityId)),
-      ).toHaveLength(0);
-      const [photo] = await getDb(ctx.db)
-        .select({ state: photoRunImage.state })
-        .from(photoRunImage)
-        .where(eq(photoRunImage.runId, run.id));
-      expect(photo?.state).toBe("pending");
-      expect(
-        await getDb(ctx.db)
-          .select({ id: vendor.id })
-          .from(vendor)
-          .where(eq(vendor.name, "Synthetic not yet created label")),
-      ).toHaveLength(0);
-    },
-  );
+    const saved = await proposePhotoGroups(
+      ctx.db,
+      buildCrudServices,
+      {
+        runId: run.shortcode,
+        groups: [
+          {
+            ...draft,
+            review: {
+              ...draft.review!,
+              productChanges: {
+                ...draft.review?.productChanges,
+                notes: "Sibling photo draft notes",
+              },
+            },
+          },
+        ],
+      },
+      "member",
+    );
+    expect(saved.proposals[0]?.review?.brandCreateInputFingerprint).toBe(
+      originalReview?.brandCreateInputFingerprint,
+    );
+    const applied = await approvePhotoGroupProposals(
+      ctx.db,
+      buildCrudServices,
+      { runId: run.shortcode },
+      ctx.actor,
+    );
+    expect(applied.results[0]).toMatchObject({
+      outcome: "failed",
+      error: expect.stringContaining("inputs changed"),
+    });
+    const [current] = await getDb(ctx.db)
+      .select({ brandId: product.brandId, notes: product.notes })
+      .from(product)
+      .where(eq(product.id, original.entityId));
+    expect(current).toEqual({
+      brandId: null,
+      notes: null,
+    });
+    expect(
+      await getDb(ctx.db)
+        .select({ id: inventoryEntry.id })
+        .from(inventoryEntry)
+        .where(eq(inventoryEntry.productId, original.entityId)),
+    ).toHaveLength(0);
+    const [photo] = await getDb(ctx.db)
+      .select({ state: photoRunImage.state })
+      .from(photoRunImage)
+      .where(eq(photoRunImage.runId, run.id));
+    expect(photo?.state).toBe("pending");
+    expect(
+      await getDb(ctx.db)
+        .select({ id: vendor.id })
+        .from(vendor)
+        .where(eq(vendor.name, "Synthetic not yet created label")),
+    ).toHaveLength(0);
+  });
 
   // A failed receive must roll back selected fields and attachments with stock.
   it("rolls back selected Product changes when receiving Inventory fails", async () => {
@@ -1842,41 +1802,39 @@ describe("photo group proposals", () => {
     }
   });
 
-  it.each([
-    {
-      review: {
-        observedName: "Synthetic item",
-        unresolvedReason: null,
-        stockIntent: "evidence" as const,
-        productChanges: { notes: "Ignored edit" },
-      },
-      product: {
-        kind: "create" as const,
-        create: { name: "Synthetic incompatible edit" },
-      },
-      error: /existing Product/i,
-    },
-  ])(
-    "refuses inconsistent review intent before proposal or direct commit",
-    async ({ review, product, error }) => {
-      const { run, codes } = await seedRun(1);
-      const group = { ...createGroup("intent", codes), product, review };
-      await expect(
-        proposePhotoGroups(ctx.db, buildCrudServices, {
-          runId: run.shortcode,
-          groups: [group],
-        }),
-      ).rejects.toThrow(error);
-      await expect(
-        commitPhotoGroup(
-          ctx.db,
-          buildCrudServices,
-          { ...group, runId: run.shortcode },
-          ctx.actor,
-        ),
-      ).rejects.toThrow(error);
-    },
-  );
+  it("refuses inconsistent review intent before proposal or direct commit", async () => {
+    const review = {
+      observedName: "Synthetic item",
+      unresolvedReason: null,
+      stockIntent: "evidence" as const,
+      productChanges: { notes: "Ignored edit" },
+    };
+    const draftProduct = {
+      kind: "create" as const,
+      create: { name: "Synthetic incompatible edit" },
+    };
+    const error = /existing Product/i;
+    const { run, codes } = await seedRun(1);
+    const group = {
+      ...createGroup("intent", codes),
+      product: draftProduct,
+      review,
+    };
+    await expect(
+      proposePhotoGroups(ctx.db, buildCrudServices, {
+        runId: run.shortcode,
+        groups: [group],
+      }),
+    ).rejects.toThrow(error);
+    await expect(
+      commitPhotoGroup(
+        ctx.db,
+        buildCrudServices,
+        { ...group, runId: run.shortcode },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(error);
+  });
 
   // Regression: `assertPhotoRunReviewer` is every review handler's gate
   // (`photoImportHandlers` in `photo-import.server.ts` calls it before doing

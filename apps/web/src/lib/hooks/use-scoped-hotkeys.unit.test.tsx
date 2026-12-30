@@ -94,13 +94,16 @@ describe("useScopedHotkeys", () => {
     expect(handler).not.toHaveBeenCalled();
 
     const ownerRef = { current: $("#owner") };
-    renderHook(() => useScopedHotkeys(handler, { ownerRef }));
+    const ownerHandler = vi.fn(() => true);
+    renderHook(() => useScopedHotkeys(ownerHandler, { ownerRef }));
     // The owner's dialog doesn't block it; the unrelated modal still does.
     press($("#in"), "j");
     expect(handler).not.toHaveBeenCalled();
+    expect(ownerHandler).not.toHaveBeenCalled();
     $("#modal").remove();
     press($("#in"), "j");
-    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).not.toHaveBeenCalled();
+    expect(ownerHandler).toHaveBeenCalledTimes(1);
   });
 
   it("binds once and always calls the latest handler", () => {

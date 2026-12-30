@@ -1,3 +1,5 @@
+import { epochDayOfCivil, utcDateOfEpochDay } from "./calendar-layout/days";
+
 /**
  * A requested exact-entity filter whose URL value was not a valid shortcode.
  *
@@ -69,7 +71,7 @@ export const resolveRelativeDate = (value: string, today: string): string => {
   const [year, month, day] = today.split("-").map(Number);
   if (year === undefined || month === undefined || day === undefined)
     throw new RangeError(`Invalid plain date: ${today}`);
-  return new Date(Date.UTC(year, month - 1, day + days))
+  return utcDateOfEpochDay(epochDayOfCivil(year, month, day + days))
     .toISOString()
     .slice(0, 10);
 };

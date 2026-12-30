@@ -18,7 +18,6 @@ import {
   exchangeRate,
   expense,
   externalSource,
-  financialTransaction,
   ledgerSourceClaim,
   purchase,
 } from "~/server/db/schema";
@@ -29,6 +28,14 @@ import { loadPurchaseSpending } from "./purchase-spending";
 
 describe("loadPurchaseSpending charge/refund side parity (M5 & M3)", () => {
   const ctx = withTestDb();
+  const readVendorTotals = async (purchaseId: string) => {
+    const { rows } = await getDb(ctx.db).execute<{
+      vendorGrossTotal: number;
+      vendorTotal: number;
+      vendorRefundCount: number;
+    }>(vendorExpenseAggregate((id) => sql`${id} = ${purchaseId}`));
+    return rows[0];
+  };
 
   it("agrees across Calendar, Monthly, partitionExpensesBySide, and vendorExpenseAggregate for a receipt-first other_adjustment refund", async () => {
     const account = await createRepoIdentity(ctx, "financialAccount", {
@@ -156,13 +163,6 @@ describe("loadPurchaseSpending charge/refund side parity (M5 & M3)", () => {
       }),
     ]);
 
-    // 3. Account (`FinancialTransaction`): bank refund remains dated Mar 2.
-    const [accountTx] = await getDb(ctx.db)
-      .select({ postedDate: financialTransaction.postedDate })
-      .from(financialTransaction)
-      .where(eq(financialTransaction.id, refundTx.id));
-    expect(accountTx?.postedDate).toBe("2026-03-02");
-
     // 4. `partitionExpensesBySide` (pure policy) & `vendorExpenseAggregate` (SQL):
     // both classify itemLine as charge ($100 gross) and refundLine as refund (-$20).
     const partitioned = partitionExpensesBySide(
@@ -220,12 +220,7 @@ describe("loadPurchaseSpending charge/refund side parity (M5 & M3)", () => {
     expect(partitioned.charge.map((line) => line.id)).toEqual([itemLine.id]);
     expect(partitioned.refund.map((line) => line.id)).toEqual([refundLine.id]);
 
-    const aggResult = await getDb(ctx.db).execute<{
-      vendorGrossTotal: number;
-      vendorTotal: number;
-      vendorRefundCount: number;
-    }>(vendorExpenseAggregate((id) => sql`${id} = ${order.id}`));
-    expect(aggResult.rows[0]).toMatchObject({
+    expect(await readVendorTotals(order.id)).toMatchObject({
       vendorGrossTotal: 100,
       vendorTotal: 80,
       vendorRefundCount: 1,
@@ -313,12 +308,7 @@ describe("loadPurchaseSpending charge/refund side parity (M5 & M3)", () => {
       },
     ]);
 
-    const aggResult = await getDb(ctx.db).execute<{
-      vendorGrossTotal: number;
-      vendorTotal: number;
-      vendorRefundCount: number;
-    }>(vendorExpenseAggregate((id) => sql`${id} = ${order.id}`));
-    expect(aggResult.rows[0]).toMatchObject({
+    expect(await readVendorTotals(order.id)).toMatchObject({
       vendorGrossTotal: 100,
       vendorTotal: 75,
       vendorRefundCount: 1,
@@ -439,7 +429,6 @@ describe("loadPurchaseSpending charge/refund side parity (M5 & M3)", () => {
     expect(costById.get(itemLine.id)).toBe(11_000n);
     expect(costById.get(pairedAdjLine.id)).toBe(-2_200n);
 
-    // Calendar and SQL `vendorExpenseAggregate` agree on the same rows!
     const calEvents = await loadPurchaseSpending(ctx.db, {
       startDate: "2026-03-01",
       endDateExclusive: "2026-04-01",
@@ -463,12 +452,7 @@ describe("loadPurchaseSpending charge/refund side parity (M5 & M3)", () => {
       },
     ]);
 
-    const aggA = await getDb(ctx.db).execute<{
-      vendorGrossTotal: number;
-      vendorTotal: number;
-      vendorRefundCount: number;
-    }>(vendorExpenseAggregate((id) => sql`${id} = ${order.id}`));
-    expect(aggA.rows[0]).toMatchObject({
+    expect(await readVendorTotals(order.id)).toMatchObject({
       vendorGrossTotal: 110,
       vendorTotal: 88,
       vendorRefundCount: 1,
@@ -556,12 +540,7 @@ describe("loadPurchaseSpending charge/refund side parity (M5 & M3)", () => {
       },
     ]);
 
-    const aggB = await getDb(ctx.db).execute<{
-      vendorGrossTotal: number;
-      vendorTotal: number;
-      vendorRefundCount: number;
-    }>(vendorExpenseAggregate((id) => sql`${id} = ${claimOrder.id}`));
-    expect(aggB.rows[0]).toMatchObject({
+    expect(await readVendorTotals(claimOrder.id)).toMatchObject({
       vendorGrossTotal: 90,
       vendorTotal: 75,
       vendorRefundCount: 1,

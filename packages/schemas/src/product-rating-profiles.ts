@@ -88,9 +88,9 @@ export const PRODUCT_RATING_PROFILES = {
   },
 } satisfies Record<string, ProductRatingProfile>;
 
-export const productRatingProfileKeys = [
-  "wine",
-] as const satisfies readonly (keyof typeof PRODUCT_RATING_PROFILES)[];
+export const productRatingProfileKeys = Object.keys(
+  PRODUCT_RATING_PROFILES,
+) as (keyof typeof PRODUCT_RATING_PROFILES)[];
 export const productRatingProfileKey = z.enum(productRatingProfileKeys);
 export type ProductRatingProfileKey = z.infer<typeof productRatingProfileKey>;
 

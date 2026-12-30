@@ -22,6 +22,7 @@ import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import {
   executeEntity,
   executeEntityAs,
+  executeEntityMutationRead,
   executeEntityUpdates,
 } from "~/server/entity-kernel/execute";
 import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -110,12 +111,20 @@ describe("set-based entity updates", () => {
       [update(fourth!, 1), update(first!, 1)],
       "reference",
     );
+    const singleRef = await executeEntityMutationRead(
+      context(),
+      update(second!, 1),
+      ["id"],
+    );
     expect(references).toEqual([
       {
         ok: true,
-        result: expect.objectContaining({ item: { id: fourth } }),
+        result: { ...singleRef, item: { id: fourth } },
       },
-      { ok: true, result: expect.objectContaining({ item: { id: first } }) },
+      {
+        ok: true,
+        result: { ...singleRef, item: { id: first } },
+      },
     ]);
     expect(
       (
@@ -126,6 +135,86 @@ describe("set-based entity updates", () => {
         })
       ).item,
     ).toMatchObject({ notes: "Synthetic set note 1", displayLabel: "Label" });
+  });
+
+  it("declines full batched updates when a target repeats by canonical code or merged alias", async () => {
+    const vendor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic merge repeat vendor",
+    });
+    const makeMergeablePurchase = async () =>
+      parseShortcodeFor(
+        "purchase",
+        (
+          await createRepoEntity(ctx, "purchase", {
+            vendorId: vendor.output.id,
+            date: "2026-04-01",
+          })
+        ).output.id,
+      );
+    const winner = await makeMergeablePurchase();
+    const loser = await makeMergeablePurchase();
+    const sameCode = await executeEntityUpdates(
+      context(),
+      [
+        {
+          action: "update",
+          entity: "purchase",
+          id: winner,
+          data: { notes: "First edit" },
+        },
+        {
+          action: "update",
+          entity: "purchase",
+          id: parseShortcodeFor("purchase", winner.toLowerCase()),
+          data: { notes: "Second edit" },
+        },
+      ],
+      "full",
+    );
+    expect(sameCode).toBeNull();
+    expect(
+      (
+        await executeEntityAs(context(), "get", {
+          entity: "purchase",
+          id: winner,
+          missing: "error",
+        })
+      ).item,
+    ).toMatchObject({ notes: null });
+
+    await executeEntity(context(), {
+      action: "merge",
+      entity: "purchase",
+      data: { keepId: winner, mergeIds: [loser] },
+    });
+    const aliased = await executeEntityUpdates(
+      context(),
+      [
+        {
+          action: "update",
+          entity: "purchase",
+          id: loser,
+          data: { notes: "Alias edit" },
+        },
+        {
+          action: "update",
+          entity: "purchase",
+          id: winner,
+          data: { notes: "Winner edit" },
+        },
+      ],
+      "full",
+    );
+    expect(aliased).toBeNull();
+    expect(
+      (
+        await executeEntityAs(context(), "get", {
+          entity: "purchase",
+          id: winner,
+          missing: "error",
+        })
+      ).item,
+    ).toMatchObject({ notes: null });
   });
 
   it("declines a money set with a failing record, so each update runs alone", async () => {
@@ -203,6 +292,15 @@ describe("set-based entity updates", () => {
     expect(result.updatedReferences.map((reference) => reference.id)).toEqual(
       ids,
     );
+    expect(
+      (
+        await executeEntityAs(context(), "get", {
+          entity: "financialTransaction",
+          id: id!,
+          missing: "error",
+        })
+      ).item,
+    ).toMatchObject({ notes: "Synthetic respelled note" });
   });
 
   it.each([
@@ -250,6 +348,15 @@ describe("set-based entity updates", () => {
     const large = await run(ids.slice(3));
     expect(large.value?.filter((result) => result.ok)).toHaveLength(16);
     expect(large.count).toBe(small.count);
+    const internalIds = await resolveAllOrThrow(
+      ctx.db,
+      "financialTransaction",
+      ids,
+    );
+    const refs = await financialSourceRefsFor(ctx.db, internalIds);
+    for (const internalId of internalIds) {
+      expect(refs.get(internalId) ?? []).toEqual([]);
+    }
   });
   it("names the second transaction competing for a fresh alias and rolls back the set", async () => {
     const ids = await transactions(3);
@@ -321,6 +428,7 @@ describe("set-based entity updates", () => {
     const set = await statements(() =>
       executeEntityUpdates(context(), commands(ids.slice(12)), "full"),
     );
+    expect(set.value).toHaveLength(12);
     expect(set.value?.every((outcome) => outcome.ok)).toBe(true);
     // Each single command pays its own transaction, lock and receipt reads.
     expect(set.count).toBeLessThan(singles.count * 0.75);

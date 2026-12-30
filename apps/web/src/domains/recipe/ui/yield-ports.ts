@@ -9,15 +9,13 @@ import type {
   YieldPorts,
 } from "./recipe-tree";
 
-// The wasm adapters behind `recipe-tree`'s injected ports — the one module in
-// this folder that imports `~/lib/wasm`. Keeping it separate is what lets
-// `recipe-tree` (and through it `recipe-export-markdown`) stay wasm-free while
-// the math itself lives entirely in recipebridge.
+// Inject these adapters so tree construction and Markdown projection can run
+// without importing WASM.
 
 const yieldFraction: YieldFractionPort = (recipeYield, amounts) => {
   const out = wasm.recipe_yield_fraction({
     recipe_yield: recipeYield ? toWAmount(recipeYield) : null,
-    ...(recipeYield?.equivalents && recipeYield.equivalents.length > 0
+    ...(recipeYield?.equivalents?.length
       ? { recipe_yield_equivalents: recipeYield.equivalents.map(toWAmount) }
       : {}),
     amounts: amounts.map(toWAmount),
@@ -41,8 +39,4 @@ const massGrams: MassGramsPort = (amount) => {
   }
 };
 
-/**
- * Module-level and frozen so passing it into `buildRecipeTree` never
- * destabilizes the caller's `useMemo` deps.
- */
 export const WASM_YIELD_PORTS: YieldPorts = { yieldFraction, massGrams };

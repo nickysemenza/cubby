@@ -34,12 +34,12 @@ export const pickDefaultBaseRowId = (
   costing: ScalingCosting,
 ): string | null => {
   const flour = costing.rows.find(
-    (r) => gramsForRow(r) != null && costing.isFlourRows.get(r.id) === true,
+    (r) => (gramsForRow(r) ?? 0) > 0 && costing.isFlourRows.get(r.id) === true,
   );
   if (flour) return flour.id;
 
   let bestId: string | null = null;
-  let bestGrams = -1;
+  let bestGrams = 0;
   for (const row of costing.rows) {
     const g = gramsForRow(row);
     if (g != null && g > bestGrams) {
@@ -75,15 +75,10 @@ export const computeScalingPercentages = (
 /**
  * Round for compact display: one decimal below 10 so small-but-meaningful values
  * (salt, leavening, spices) don't collapse to a misleading "0"; whole numbers
- * at/above 10. The single rule behind scaling-% labels and the compare grid's
- * gram/baker-% figures.
+ * at or above 10.
  */
 const compactRound = (n: number): number =>
   n >= 10 ? Math.round(n) : Math.round(n * 10) / 10;
 
-/**
- * Format a scaling percentage. Mirrors the table view's Baker's % column — both
- * round via {@link compactRound}.
- */
 export const formatScalingPct = (pct: number): string =>
   `${compactRound(pct)}%`;

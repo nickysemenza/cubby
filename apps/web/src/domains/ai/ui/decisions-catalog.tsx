@@ -20,6 +20,7 @@ import {
   createCubbyColumnHelper,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { groupSections } from "~/ui/data-ink/table/use-grouped-list";
 import {
   type LocalGroupOption,
   useLocalGrouping,
@@ -143,7 +144,8 @@ const decisionRowId = (row: DecisionCatalogTableRow) => row.key;
 const decisionScope = (row: DecisionCatalogTableRow) =>
   row.entity ? entityRoster[row.entity].singular : "Feature";
 
-const catalogQuery = () => ai.decisionCatalog.queryOptions(undefined);
+const choiceType = (row: DecisionCatalogRow) =>
+  row.roster ? `${row.choiceKind} · roster` : row.choiceKind;
 
 const decisionSearch = {
   text: (row: DecisionCatalogTableRow) =>
@@ -185,6 +187,14 @@ function BasisFieldList({
   );
 }
 
+function NotFieldDecision() {
+  return (
+    <span className="text-muted-foreground" title="Not a field decision">
+      —<span className="sr-only"> Not applicable</span>
+    </span>
+  );
+}
+
 function CoverageCell({
   detail = false,
   row,
@@ -194,13 +204,7 @@ function CoverageCell({
   detail?: boolean;
   metric: (typeof COVERAGE_METRICS)[number];
 }) {
-  if (!isFieldDecision(row)) {
-    return (
-      <span className="text-muted-foreground" title="Not a field decision">
-        —<span className="sr-only"> Not applicable</span>
-      </span>
-    );
-  }
+  if (!isFieldDecision(row)) return <NotFieldDecision />;
   const coverage = row.coverage;
   const count = coverage?.[metric.key];
   if (!coverage || count == null) {
@@ -262,14 +266,18 @@ function CoverageCell({
   );
 }
 
+function accuracyTotals(accuracy: NonNullable<DecisionCoverage["accuracy"]>) {
+  return ACCURACY_SOURCES.reduce(
+    (totals, { key }) => ({
+      kept: totals.kept + accuracy[key].kept,
+      reviewed: totals.reviewed + accuracy[key].reviewed,
+    }),
+    { kept: 0, reviewed: 0 },
+  );
+}
+
 function AccuracyCell({ row }: { row: DecisionCatalogTableRow }) {
-  if (!isFieldDecision(row)) {
-    return (
-      <span className="text-muted-foreground" title="Not a field decision">
-        —<span className="sr-only"> Not applicable</span>
-      </span>
-    );
-  }
+  if (!isFieldDecision(row)) return <NotFieldDecision />;
   const accuracy = row.coverage?.accuracy;
   if (!accuracy) {
     return (
@@ -278,9 +286,10 @@ function AccuracyCell({ row }: { row: DecisionCatalogTableRow }) {
       </span>
     );
   }
-  const reviewed = accuracy.ai.reviewed + accuracy.history.reviewed;
-  const kept = accuracy.ai.kept + accuracy.history.kept;
-  const breakdown = `AI: ${formatAccuracySummary(accuracy.ai)}. Past orders: ${formatAccuracySummary(accuracy.history)}.`;
+  const { kept, reviewed } = accuracyTotals(accuracy);
+  const breakdown = ACCURACY_SOURCES.map(
+    ({ key, label }) => `${label}: ${formatAccuracySummary(accuracy[key])}.`,
+  ).join(" ");
   if (reviewed <= 0) {
     return (
       <span
@@ -369,19 +378,17 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogTableRow>(
       }),
     );
     add(
-      helper.accessor((row) => row.choiceKind, {
+      helper.accessor(choiceType, {
         id: "choiceKind",
-        header: "Mode",
+        header: "Choice type",
         size: 110,
         meta: attachCubbyColumnMeta<DecisionCatalogTableRow>({
-          menuLabel: "Mode",
+          menuLabel: "Choice type",
           valueKind: "enum",
         }),
-        cell: ({ row }) => (
+        cell: ({ getValue }) => (
           <Badge variant="outline" className="font-normal">
-            {row.original.roster
-              ? `${row.original.choiceKind} · roster`
-              : row.original.choiceKind}
+            {getValue()}
           </Badge>
         ),
       }),
@@ -454,10 +461,9 @@ const decisionColumns = createCubbyColumnCollection<DecisionCatalogTableRow>(
               if (!isFieldDecision(row) || !row.coverage?.accuracy) {
                 return undefined;
               }
-              const { ai: aiStats, history } = row.coverage.accuracy;
-              const reviewed = aiStats.reviewed + history.reviewed;
+              const { kept, reviewed } = accuracyTotals(row.coverage.accuracy);
               if (reviewed <= 0) return undefined;
-              return (aiStats.kept + history.kept) / reviewed;
+              return kept / reviewed;
             },
             {
               id: "coverage_accuracy",
@@ -502,7 +508,6 @@ const DECISION_GROUP_OPTIONS: readonly LocalGroupOption<DecisionCatalogTableRow>
       icon: "records",
       value: (row) => row.entity ?? "feature",
       groupLabel: (_value, row) => decisionScope(row),
-      noValueLabel: "Feature",
       header: (_group, groupRows) => {
         const entity = groupRows[0]?.entity;
         return entity
@@ -520,10 +525,9 @@ const DECISION_GROUP_OPTIONS: readonly LocalGroupOption<DecisionCatalogTableRow>
     },
     {
       key: "mode",
-      label: "Mode",
+      label: "Choice type",
       icon: "choice",
-      value: (row) =>
-        row.roster ? `${row.choiceKind} · roster` : row.choiceKind,
+      value: choiceType,
     },
     {
       key: "model",
@@ -602,7 +606,7 @@ function DecisionDetail({ row }: { row: DecisionCatalogTableRow }) {
             {row.roster.entity
               ? `${(Object.entries(entityRoster).find(([key]) => key === row.roster?.entity)?.[1].singular ?? "Candidate").toLowerCase()} records`
               : "candidates"}{" "}
-            chosen per record; Try shows a real one.
+            chosen per record.
           </p>
         ) : (
           <Facts
@@ -675,7 +679,7 @@ function DecisionsTable({
   selected: string | undefined;
   onSelect: (key: string | undefined) => void;
 }) {
-  const catalog = useSuspenseQuery(catalogQuery());
+  const catalog = useSuspenseQuery(ai.decisionCatalog.queryOptions(undefined));
   const coverage = useQuery({
     ...ai.decisionCoverage.queryOptions(undefined),
     staleTime: 60_000,
@@ -706,7 +710,12 @@ function DecisionsTable({
     options: DECISION_GROUP_OPTIONS,
     defaultGroupBy: "entity",
   });
-  const visibleRows = table.getRowModel().rows.map((row) => row.original);
+  const sortedRows = table.getRowModel().rows.map((row) => row.original);
+  const visibleRows = grouping.groupConfig
+    ? groupSections(sortedRows, grouping.groupConfig, decisionRowId).flatMap(
+        (group) => group.items,
+      )
+    : sortedRows;
   const current = rows.find((row) => row.key === selected);
   const step = (direction: -1 | 1) => {
     const index = visibleRows.findIndex((row) => row.key === selected);

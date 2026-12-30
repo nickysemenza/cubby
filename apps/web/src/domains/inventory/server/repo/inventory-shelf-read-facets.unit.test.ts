@@ -1,6 +1,4 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { InventoryShelfItem } from "@cubby/schemas/inventory-shelf";
-import type { ProductColorFamily } from "@cubby/schemas/product-color";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -18,14 +16,7 @@ const secondMaker = {
   name: "Sample Works",
 };
 
-type StockFixture = Pick<
-  InventoryShelfItem,
-  "maker" | "type" | "quantity" | "unit"
-> & {
-  color: { families: ProductColorFamily[] };
-  categoryPath: [];
-  groups: InventoryShelfItem["care"]["groups"];
-};
+type StockFixture = Parameters<typeof selectInventoryShelfRows>[0][number];
 
 const stock = [
   {
@@ -111,6 +102,15 @@ describe("wardrobe search", () => {
         }),
       ).toBe(true),
   );
+
+  it("finds a joined maker even when its initial is also the garment size", () => {
+    const sameInitial = {
+      ...garment,
+      maker: { ...garment.maker, name: "MField" },
+    };
+    expect(inventoryShelfTextFilter("m field")(sameInitial)).toBe(true);
+    expect(inventoryShelfTextFilter("m shirt")(sameInitial)).toBe(true);
+  });
 
   it.each(["navy", "raincoat", "coat", "fieldwork", "ield", "q", "l shirt"])(
     "keeps %s outside current matches",

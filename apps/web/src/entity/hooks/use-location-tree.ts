@@ -8,7 +8,7 @@ import { useHydrated } from "~/lib/hooks/use-hydrated";
  *
  * Used by the tree-graph and tree-view visualizations, which each transform the
  * result their own way. For inventory-weighted hierarchies (treemap, sunburst),
- * use `useLocationHierarchy` instead — it adds per-location valuation.
+ * use `useLocationHierarchy` instead — it adds per-location inventory counts.
  */
 export function useLocationTree() {
   const hydrated = useHydrated();

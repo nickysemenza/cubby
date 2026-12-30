@@ -457,6 +457,11 @@ export async function readOrderPage(
   const read = await readRunPage(tx, scope, pageRef);
   const { vendor } = await purchaseStore(tx, scope, read.page.finalUrl, refuse);
   const url = verifiedPageUrl(read.page.finalUrl);
+  if (!url)
+    return refuse(
+      "source_unusable",
+      "The page is not one complete order with this purchase's order number.",
+    );
   // A page can call the order's number something else, such as a transaction
   // number. Its own address and the purchase's record then say what it is.
   const isOwn = (page: BrowserCommandObservation) =>
@@ -464,9 +469,8 @@ export async function readOrderPage(
     carriesNumber(page.finalUrl, orderId) &&
     textPrintsNumber(page, orderId);
   const proves = (pages: BrowserCommandObservation[]) =>
-    url !== null &&
     supportsOrderFinding(pages, url, { orderId }, "complete_detail", isOwn);
-  if (!url || !proves([read.page]) || !proves(read.pages))
+  if (!proves([read.page]) || !proves(read.pages))
     return refuse(
       "source_unusable",
       "The page is not one complete order with this purchase's order number.",

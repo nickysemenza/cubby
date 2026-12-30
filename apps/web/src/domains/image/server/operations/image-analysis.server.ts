@@ -42,13 +42,7 @@ export async function recordImageAnalysis(
         `Image ${id} is not eligible for a local-analysis backfill`,
       );
     }
-    await persistLocalImageAnalysis(
-      tx,
-      row.id,
-      analysis,
-      analysis.analysisVersion,
-      analysis.sha256,
-    );
+    await persistLocalImageAnalysis(tx, row.id, analysis);
     // The device just finished processing this photo: reflect that on any
     // photo membership still tracking it, regardless of which run reported queued
     // or running earlier — `localAnalysisReady` reads this state instead of

@@ -9,7 +9,6 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import type { z } from "zod";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ranking } from "~/integrations/tanstack-query/generated/domains/ranking.gen";
 import { formatCompactRelative, formatPlainDate } from "~/lib/date-format";
 import { formatCount, formatPercent } from "~/lib/number-format";
@@ -42,13 +41,10 @@ import {
   nextSort,
   RANKING_BROWSE,
   RANKING_ITEM_LABEL,
-  recencyShifted,
   sortLeaderboard,
-  targetImage,
 } from "./ranking-format";
-import { MovementPill } from "./ranking-table-parts";
+import { MovementPill, TargetCell } from "./ranking-table-parts";
 
-/** Coverage strip shared by the member leaderboard and the arena. */
 function CoverageStats({
   stats,
   entries,
@@ -86,51 +82,23 @@ function CoverageStats({
   );
 }
 
-/** One leaderboard target: its link, plus the outing and venue a show carries. */
-function TargetCell({ entry }: { entry: RankingLeaderboardEntryOut }) {
-  const { target } = entry;
-  // Shows carry "Outing · Place"; the date has its own column.
-  const detail = target.subtitle;
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5 py-1">
-      <span className="min-w-0 truncate">
-        {target.entityRef ? (
-          <EntityRefLink
-            entity={target.entityKind}
-            id={target.entityRef}
-            name={target.label}
-            displayImage={targetImage(target)}
-          />
-        ) : (
-          <span className="font-medium text-foreground">{target.label}</span>
-        )}
-      </span>
-      {detail ? (
-        <span className="truncate text-2xs text-muted-foreground">
-          {detail}
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
 function StarsCell({ entry }: { entry: RankingLeaderboardEntryOut }) {
   const shown = entry.displayStars ?? entry.stars;
   if (shown === null) return <span className="text-muted-foreground">—</span>;
-  const shifted = recencyShifted(entry);
+  const displayed = formatStars(shown);
+  const raw = entry.stars === null ? null : formatStars(entry.stars);
+  const beforeRecency = raw !== displayed ? raw : null;
   return (
     <span
       className="inline-flex flex-col items-end leading-tight"
       title={
-        shifted && entry.stars !== null
-          ? `${formatStars(entry.stars)}★ before recency`
-          : undefined
+        beforeRecency === null ? undefined : `${beforeRecency}★ before recency`
       }
     >
-      <span className="font-medium text-foreground">{formatStars(shown)}★</span>
-      {shifted && entry.stars !== null ? (
+      <span className="font-medium text-foreground">{displayed}★</span>
+      {beforeRecency !== null ? (
         <span className="text-2xs text-muted-foreground">
-          raw {formatStars(entry.stars)}
+          raw {beforeRecency}
         </span>
       ) : null}
     </span>
@@ -212,7 +180,7 @@ function LeaderboardTable({
               <MovementPill movement={entry.movement} />
             </TableCell>
             <TableCell className="max-w-96 whitespace-normal">
-              <TargetCell entry={entry} />
+              <TargetCell target={entry.target} />
             </TableCell>
             {shows ? (
               <>

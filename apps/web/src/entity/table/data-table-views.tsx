@@ -120,9 +120,6 @@ export function TableSavedViewsMenuItems<TData extends RowData>({
   entity,
 }: DataTableViewsProps<TData>) {
   const appliers = useTableViewAppliers(table);
-  const views = viewsForEntity(useQueryClient(), entity);
-  if (views.length === 0) return null;
-
   const { columnFilters, sorting } = table.state;
 
   return (
@@ -202,7 +199,6 @@ interface ViewTab {
   active: boolean;
   onSelect: () => void;
   description?: string;
-  tone?: "destructive" | "warning";
 }
 
 /** View presets as line tabs under a list title, each with its count. */
@@ -230,8 +226,9 @@ function ViewTabs({
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(node);
+    for (const child of node.children) observer.observe(child);
     return () => observer.disconnect();
-  }, [containerRef, tabs.length]);
+  }, [containerRef, tabs]);
   return (
     <div className="flex min-w-0 items-stretch gap-1">
       <nav
@@ -266,16 +263,7 @@ function ViewTabs({
           >
             {tab.label}
             {tab.count !== undefined && (
-              <span
-                className={cn(
-                  "text-pill font-mono font-normal tabular-nums",
-                  tab.tone === "destructive"
-                    ? "text-destructive"
-                    : tab.tone === "warning"
-                      ? "text-warning"
-                      : "text-muted-foreground",
-                )}
-              >
+              <span className="text-pill font-mono font-normal text-muted-foreground tabular-nums">
                 {formatCount(tab.count)}
                 {(tab.unresolvedCount ?? 0) > 0 && (
                   <span className="sr-only">
@@ -397,21 +385,10 @@ function SavedViewsMenuItems({
   entity,
   columnFilters,
   sorting,
-  onApplyFilters,
-  onApplySort,
-  onResetPage,
-  onApplyLayout,
-  onApplyListSearch,
+  ...appliers
 }: SavedViewsMenuProps) {
   const views = viewsForEntity(useQueryClient(), entity);
   if (views.length === 0) return null;
-  const appliers = {
-    onApplyFilters,
-    onApplySort,
-    onApplyLayout,
-    onApplyListSearch,
-    onResetPage,
-  };
 
   return (
     <DropdownMenuGroup>

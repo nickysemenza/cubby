@@ -374,54 +374,43 @@ const expenseInheritanceReadProjection = (alias: string) => {
 };
 
 /** Scalar extras bind to the current relational row, including nested reads. */
-export const expenseInheritanceReadExtras = () => ({
-  spendingCategoryResolution: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table))
-      .spendingCategoryResolution,
-  spendingCategoryShortcode: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table))
-      .spendingCategoryShortcode,
-  spendingCategoryName: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table)).spendingCategoryName,
-  storedSpendingCategoryShortcode: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table))
-      .storedSpendingCategoryShortcode,
-  fallbackSpendingCategoryShortcode: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table))
-      .fallbackSpendingCategoryShortcode,
-  effectiveProjectId: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table)).effectiveProjectId,
-  effectiveProjectShortcode: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table))
-      .effectiveProjectShortcode,
-  effectiveProjectName: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table)).effectiveProjectName,
-  effectiveOutingId: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table)).effectiveOutingId,
-  effectiveOutingShortcode: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table))
-      .effectiveOutingShortcode,
-  effectiveOutingName: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table)).effectiveOutingName,
-  fallbackOutingShortcode: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table))
-      .fallbackOutingShortcode,
-  outingResolutionSource: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table))
-      .outingResolutionSource,
-  effectiveTrade: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table)).effectiveTrade,
-  fallbackProjectShortcode: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table))
-      .fallbackProjectShortcode,
-  fallbackTrade: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table)).fallbackTrade,
-  projectResolutionSource: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table))
-      .projectResolutionSource,
-  tradeResolutionSource: (table: PgTable) =>
-    expenseInheritanceReadProjection(getTableName(table)).tradeResolutionSource,
-});
+export const expenseInheritanceReadExtras = () => {
+  type Projection = ReturnType<typeof expenseInheritanceReadProjection>;
+  const byAlias = new Map<string, Projection>();
+  const select =
+    <Key extends keyof Projection>(key: Key) =>
+    (table: PgTable) => {
+      const alias = getTableName(table);
+      let projection = byAlias.get(alias);
+      if (!projection) {
+        projection = expenseInheritanceReadProjection(alias);
+        byAlias.set(alias, projection);
+      }
+      return projection[key];
+    };
+  return {
+    spendingCategoryResolution: select("spendingCategoryResolution"),
+    spendingCategoryShortcode: select("spendingCategoryShortcode"),
+    spendingCategoryName: select("spendingCategoryName"),
+    storedSpendingCategoryShortcode: select("storedSpendingCategoryShortcode"),
+    fallbackSpendingCategoryShortcode: select(
+      "fallbackSpendingCategoryShortcode",
+    ),
+    effectiveProjectId: select("effectiveProjectId"),
+    effectiveProjectShortcode: select("effectiveProjectShortcode"),
+    effectiveProjectName: select("effectiveProjectName"),
+    effectiveOutingId: select("effectiveOutingId"),
+    effectiveOutingShortcode: select("effectiveOutingShortcode"),
+    effectiveOutingName: select("effectiveOutingName"),
+    fallbackOutingShortcode: select("fallbackOutingShortcode"),
+    outingResolutionSource: select("outingResolutionSource"),
+    effectiveTrade: select("effectiveTrade"),
+    fallbackProjectShortcode: select("fallbackProjectShortcode"),
+    fallbackTrade: select("fallbackTrade"),
+    projectResolutionSource: select("projectResolutionSource"),
+    tradeResolutionSource: select("tradeResolutionSource"),
+  };
+};
 
 export type ExpenseInheritanceTuple = {
   lineKind: ExpenseLineKind;
@@ -464,17 +453,10 @@ type DraftResolutionRow = {
   effectiveTrade: Trade | null;
   fallbackTrade: Trade | null;
   purchaseDefaultProjectShortcode: string | null;
-  purchaseDefaultOutingShortcode: string | null;
   purchaseDefaultTrade: Trade | null;
-  foodDefaulted: boolean;
 };
 
-const draftProjectResolution = (
-  draft: ExpenseFieldDraft,
-  row: DraftResolutionRow,
-  lineKind: ExpenseLineKind,
-  hasExplicitProject: boolean,
-): FieldResolution => {
+const draftReferences = (draft: ExpenseFieldDraft, row: DraftResolutionRow) => {
   const purchaseRef = draft.purchaseId
     ? {
         entityKind: "purchase" as const,
@@ -489,6 +471,16 @@ const draftProjectResolution = (
         name: row.effectiveProjectName,
       }
     : null;
+  return { purchaseRef, projectRef };
+};
+
+const draftProjectResolution = (
+  draft: ExpenseFieldDraft,
+  row: DraftResolutionRow,
+  lineKind: ExpenseLineKind,
+  hasExplicitProject: boolean,
+  { purchaseRef, projectRef }: ReturnType<typeof draftReferences>,
+): FieldResolution => {
   const purchaseDefault = chainRung("expense", "projectId", "purchase");
   let mode: FieldResolution["mode"] = "inherit";
   let source = "none";
@@ -503,9 +495,7 @@ const draftProjectResolution = (
   } else if (row.effectiveProjectShortcode) {
     source = row.purchaseDefaultProjectShortcode
       ? purchaseDefault.label
-      : row.foodDefaulted
-        ? chainRung("expense", "projectId", "householdFood").label
-        : "none";
+      : chainRung("expense", "projectId", "householdFood").label;
   }
   return {
     mode,
@@ -525,6 +515,7 @@ const draftTradeResolution = (
   row: DraftResolutionRow,
   trade: Trade | null,
   lineKind: ExpenseLineKind,
+  { purchaseRef, projectRef }: ReturnType<typeof draftReferences>,
 ): FieldResolution => {
   if (lineKind === "unclassified") {
     return {
@@ -538,20 +529,6 @@ const draftTradeResolution = (
       canReset: false,
     };
   }
-  const purchaseRef = draft.purchaseId
-    ? {
-        entityKind: "purchase" as const,
-        entityId: draft.purchaseId,
-        name: row.purchaseName,
-      }
-    : null;
-  const projectRef = row.effectiveProjectShortcode
-    ? {
-        entityKind: "project" as const,
-        entityId: row.effectiveProjectShortcode,
-        name: row.effectiveProjectName,
-      }
-    : null;
   const source = trade
     ? "expense override"
     : row.purchaseDefaultTrade
@@ -638,9 +615,7 @@ export async function resolveDraftExpenseFields(
       effectiveTrade: lineKind === "unclassified" ? null : trade,
       fallbackTrade: null,
       purchaseDefaultProjectShortcode: null,
-      purchaseDefaultOutingShortcode: null,
       purchaseDefaultTrade: null,
-      foodDefaulted: false,
     };
   } else {
     const result = await unwrapDb(db).execute<DraftResolutionRow>(sql`
@@ -680,10 +655,7 @@ export async function resolveDraftExpenseFields(
       resolved.effective_trade AS "effectiveTrade",
       resolved.fallback_trade AS "fallbackTrade",
       purchase_project."shortcode" AS "purchaseDefaultProjectShortcode",
-      purchase_outing."shortcode" AS "purchaseDefaultOutingShortcode",
-      live_purchase."defaultTrade" AS "purchaseDefaultTrade",
-      coalesce(${categoryFeatureSql(column("live_product", "categoryId"), "food")}
-        AND purchase_project."id" IS NULL, false) AS "foodDefaulted"
+      live_purchase."defaultTrade" AS "purchaseDefaultTrade"
     FROM resolved
     LEFT JOIN "Project" effective_project
       ON effective_project."id" = resolved.effective_project_id
@@ -703,29 +675,25 @@ export async function resolveDraftExpenseFields(
     LEFT JOIN "Project" purchase_project
       ON purchase_project."id" = live_purchase."defaultProjectId"
      AND ${notDeleted("purchase_project")}
-    LEFT JOIN "Outing" purchase_outing
-      ON purchase_outing."id" = live_purchase."defaultOutingId"
-     AND ${notDeleted("purchase_outing")}
-    LEFT JOIN "Product" live_product
-      ON live_product."id" = ${productId}::uuid
-     AND ${notDeleted("live_product")}
   `);
     row = result.rows[0];
   }
-  if (!row) return {};
+  if (!row) throw new Error("Draft Expense inheritance must yield one row.");
   const projectExplicit = lineKind === "principal" && projectId !== null;
   const outingExplicit = outingId !== null;
 
+  const references = draftReferences(draft, row);
   const projectResolution = draftProjectResolution(
     draft,
     row,
     lineKind,
     projectExplicit,
+    references,
   );
   const purchaseDefaultOuting = chainRung("expense", "outingId", "purchase");
   const outingSource = outingExplicit
     ? chainRung("expense", "outingId", "override").label
-    : row.purchaseDefaultOutingShortcode && row.effectiveOutingShortcode
+    : row.effectiveOutingShortcode
       ? purchaseDefaultOuting.label
       : "none";
   const outingResolution: FieldResolution = {
@@ -739,12 +707,8 @@ export async function resolveDraftExpenseFields(
     fallbackValue: row.fallbackOutingShortcode,
     source: outingSource,
     sourceEntity:
-      outingSource === purchaseDefaultOuting.label && draft.purchaseId
-        ? {
-            entityKind: "purchase",
-            entityId: draft.purchaseId,
-            name: row.purchaseName,
-          }
+      outingSource === purchaseDefaultOuting.label && references.purchaseRef
+        ? references.purchaseRef
         : row.effectiveOutingShortcode
           ? {
               entityKind: "outing",
@@ -767,7 +731,7 @@ export async function resolveDraftExpenseFields(
   return {
     projectId: projectResolution,
     outingId: outingResolution,
-    trade: draftTradeResolution(draft, row, trade, lineKind),
+    trade: draftTradeResolution(draft, row, trade, lineKind, references),
   };
 }
 

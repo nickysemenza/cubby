@@ -5,10 +5,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { createDatabase } from "~/server/db/database-runtime";
 
-type RelatednessDependencies = NonNullable<
-  Parameters<typeof getEntityRelatedness>[2]
->;
-import { getEntityRelatedness } from "./relatedness.service";
+import {
+  getEntityRelatedness,
+  type RelatednessDependencies,
+} from "./relatedness.service";
 
 const sourceId = testShortcode("recipe", "RCP-ABCD");
 const scoreId = testShortcode("recipe", "score");
@@ -36,6 +36,8 @@ function dependenciesFor(
 ): RelatednessDependencies {
   const dependencies: RelatednessDependencies = {
     resolveOrThrow: async (_db, entity) => testEntityId(entity, "source"),
+    resolveLiveShortcodes: async (_db, codes, entity) =>
+      new Map(codes.map((code) => [code, testEntityId(entity, code)])),
     findSemanticNeighbours: async () => ({
       source: { entityKind: "recipe", entityId: sourceId },
       status: "ready",
@@ -51,24 +53,31 @@ function dependenciesFor(
 
 describe("getEntityRelatedness", () => {
   it("retains merged evidence for relevant matches and filters score-0 or below-threshold items", async () => {
+    const semanticCalls: Array<{ sourceEntityId?: string }> = [];
     const dependencies = dependenciesFor({
-      findSemanticNeighbours: async (): Promise<SimilarEntitiesOut> => ({
-        source: { entityKind: "recipe", entityId: sourceId },
-        status: "ready",
-        results: [
-          {
-            similarity: 0.9,
-            entity: searchHit(scoreId, "Scored recipe"),
-          },
-          {
-            similarity: 0.05,
-            entity: searchHit(
-              testShortcode("recipe", "noise"),
-              "Unrelated noise",
-            ),
-          },
-        ],
-      }),
+      findSemanticNeighbours: async (
+        _db,
+        input,
+      ): Promise<SimilarEntitiesOut> => {
+        semanticCalls.push({ sourceEntityId: input.sourceEntityId });
+        return {
+          source: { entityKind: "recipe", entityId: sourceId },
+          status: "ready",
+          results: [
+            {
+              similarity: 0.9,
+              entity: searchHit(scoreId, "Scored recipe"),
+            },
+            {
+              similarity: 0.05,
+              entity: searchHit(
+                testShortcode("recipe", "noise"),
+                "Unrelated noise",
+              ),
+            },
+          ],
+        };
+      },
       readScalarOverlaps: async () => [
         { entityId: testEntityId("recipe", "score"), values: ["useful"] },
         { entityId: testEntityId("recipe", "hidden"), values: ["old"] },
@@ -101,14 +110,20 @@ describe("getEntityRelatedness", () => {
         },
       ],
     });
+    expect(semanticCalls).toEqual([
+      { sourceEntityId: testEntityId("recipe", "source") },
+    ]);
   });
 
   it("drops unrelated items whose reranker score falls below the similarity floor", async () => {
     const wokId = testShortcode("recipe", "wok");
     const flankId = testShortcode("recipe", "flank");
+    const resolvedBatches: Array<readonly string[]> = [];
     const dependencies = dependenciesFor({
-      resolveOrThrow: async (_db, entity, code) =>
-        testEntityId(entity, code === sourceId ? "source" : code),
+      resolveLiveShortcodes: async (_db, codes, entity) => {
+        resolvedBatches.push(codes);
+        return new Map(codes.map((code) => [code, testEntityId(entity, code)]));
+      },
       findSemanticNeighbours: async (): Promise<SimilarEntitiesOut> => ({
         source: { entityKind: "recipe", entityId: sourceId },
         status: "ready",
@@ -165,5 +180,6 @@ describe("getEntityRelatedness", () => {
       dependencies,
     );
     expect(result.items.map((item) => item.shortcode)).toEqual([wokId]);
+    expect(resolvedBatches).toEqual([[wokId, flankId]]);
   });
 });

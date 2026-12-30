@@ -1,8 +1,6 @@
 import { plotGroupBySchema } from "@cubby/schemas/plot-primitives";
 import { z } from "zod";
 
-const plotFacetDimensionSchema = plotGroupBySchema;
-
 const plotFacetDisplayModeSchema = z.enum([
   "overlay",
   "separate",
@@ -19,11 +17,11 @@ export const plotFacetStateSchema = z.object({
   /** When true, bypass guided facets and render the raw PlotCanvas. */
   raw: z.boolean().optional(),
   /** Dimension encoded by shared color across panes. */
-  color: plotFacetDimensionSchema.optional(),
+  color: plotGroupBySchema.optional(),
   /** Dimension splitting synchronized small-multiple panes. */
-  panel: plotFacetDimensionSchema.optional(),
+  panel: plotGroupBySchema.optional(),
   /** Third dimension narrowed by an explicit value choice. */
-  choice: plotFacetDimensionSchema.optional(),
+  choice: plotGroupBySchema.optional(),
   /** Selected value key for the third (`choice`) dimension. */
   choiceKey: z.string().min(1).max(160).optional(),
   /** Visual display mode within each pane. */

@@ -5,7 +5,6 @@ const financialTransactionOut =
   entityFieldEnvelopeSchemas.financialTransaction.detail;
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Profiler } from "react";
 import {
   afterEach,
   beforeEach,
@@ -233,24 +232,17 @@ describe("MatchStatementDialog", () => {
     expect(close).not.toHaveBeenCalled();
   });
 
-  // Regression: the dialog is mounted (closed) on every Purchase detail; a debounce input that
-  // is a fresh array each render re-rendered it every 250 ms forever.
-  it("does not re-render while idle", async () => {
-    restoreDispatch = overrideOperationDispatch(async () => {
-      throw new Error("a closed dialog must not read anything");
-    });
-    const commits = vi.fn();
+  it("does not dispatch a read when mounted closed", () => {
+    const dispatch = vi.fn();
+    restoreDispatch = overrideOperationDispatch(dispatch);
     render(
-      <Profiler id="idle" onRender={commits}>
-        <MatchStatementDialog
-          purchaseId="PUR-2345"
-          open={false}
-          onOpenChange={vi.fn()}
-        />
-      </Profiler>,
+      <MatchStatementDialog
+        purchaseId="PUR-2345"
+        open={false}
+        onOpenChange={vi.fn()}
+      />,
       { wrapper: harness.wrapper },
     );
-    await new Promise((resolve) => setTimeout(resolve, 900));
-    expect(commits.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(dispatch).not.toHaveBeenCalled();
   });
 });

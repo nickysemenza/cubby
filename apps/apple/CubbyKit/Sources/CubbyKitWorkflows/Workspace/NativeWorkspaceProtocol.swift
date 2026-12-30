@@ -117,35 +117,24 @@ public struct NativeWorkspacePolicy: Sendable {
         switch surface {
         case .runEvidence(let id, _): return isEvidenceDocument(url, id: id)
         case .work:
-            guard trusts(url), url.path == baseURL.appending(path: "work").path,
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-            else { return false }
-            return query.filter { $0.name == "nativeWorkspace" } == [
-                URLQueryItem(name: "nativeWorkspace", value: "work")
-            ]
+            return url.path == baseURL.appending(path: "work").path && hasMarker("work", in: url)
         case .connections:
-            guard trusts(url), url.path == baseURL.appending(path: "graph").path,
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-            else { return false }
-            return query.filter { $0.name == "nativeWorkspace" } == [
-                URLQueryItem(name: "nativeWorkspace", value: "connections")
-            ]
+            return url.path == baseURL.appending(path: "graph").path && hasMarker("connections", in: url)
         case .explore:
-            guard trusts(url), url.path == baseURL.appending(path: "explore").path,
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-            else { return false }
-            return query.filter { $0.name == "nativeWorkspace" } == [
-                URLQueryItem(name: "nativeWorkspace", value: "explore")
-            ]
+            return url.path == baseURL.appending(path: "explore").path && hasMarker("explore", in: url)
         case .records:
-            guard trusts(url),
-                url.path == recordsStartURL.path || HostedRecordPath(path: url.path) != nil,
-                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-            else { return false }
-            return query.filter { $0.name == "nativeWorkspace" } == [
-                URLQueryItem(name: "nativeWorkspace", value: "records")
-            ]
+            return (url.path == recordsStartURL.path || HostedRecordPath(path: url.path) != nil)
+                && hasMarker("records", in: url)
         }
+    }
+
+    private func hasMarker(_ marker: String, in url: URL) -> Bool {
+        guard trusts(url),
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        else { return false }
+        return query.filter { $0.name == "nativeWorkspace" } == [
+            URLQueryItem(name: "nativeWorkspace", value: marker)
+        ]
     }
 
     public func isWorkspaceEntry(_ url: URL, surface: NativeWorkspaceSurface) -> Bool {

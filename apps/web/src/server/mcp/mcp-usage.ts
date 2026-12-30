@@ -23,7 +23,7 @@ import { jsonCursor } from "~/server/lib/json-cursor";
 import {
   analyticsCountSchema,
   type AnalyticsEngineSqlOptions,
-  parseAnalyticsTimestamp,
+  analyticsTimestampSchema,
   queryAnalyticsEngineSql,
   sqlDateTimeLiteral,
   sqlStringLiteral,
@@ -83,14 +83,12 @@ const clientLabel = (
   return forwardedClient ? `${base} · ${forwardedClient}` : base;
 };
 
-const timestampSchema = z.string().transform(parseAnalyticsTimestamp);
-
 const lifetimeToolRowSchema = z.object({
   toolName: z.string(),
   release: z.string(),
   calls: analyticsCountSchema,
-  firstUsedAt: timestampSchema,
-  lastUsedAt: timestampSchema,
+  firstUsedAt: analyticsTimestampSchema,
+  lastUsedAt: analyticsTimestampSchema,
 });
 
 const periodToolRowSchema = z.object({
@@ -105,7 +103,7 @@ const periodToolRowSchema = z.object({
 
 const hourlyRowSchema = z.object({
   toolName: z.string(),
-  hourBucket: timestampSchema,
+  hourBucket: analyticsTimestampSchema,
   success: analyticsCountSchema,
   error: analyticsCountSchema,
   total: analyticsCountSchema,
@@ -127,6 +125,7 @@ const toolClientRowSchema = z.object({
 const surfaceEntityRowSchema = z.object({
   surface: z.string(),
   entity: z.string(),
+  attributionOnly: analyticsCountSchema,
   calls: analyticsCountSchema,
 });
 
@@ -147,7 +146,7 @@ const blobOrNull = (value: string): string | null =>
   value.length > 0 ? value : null;
 
 const activityRowSchema = z.object({
-  timestamp: timestampSchema,
+  timestamp: analyticsTimestampSchema,
   id: z.string(),
   toolName: z.string(),
   outcome: z.string(),
@@ -377,10 +376,11 @@ export async function getMcpUsageAggregateData(
       `SELECT
         blob5 AS surface,
         blob8 AS entity,
+        double5 AS attributionOnly,
         SUM(_sample_interval) AS calls
       FROM ${dataset}
       WHERE ${periodWhere}
-      GROUP BY surface, entity`,
+      GROUP BY surface, entity, attributionOnly`,
       surfaceEntityRowSchema,
       options,
     ),
@@ -525,7 +525,7 @@ export async function getMcpUsageAggregateData(
     forwardedClient: string | null;
   }> = [];
   for (const row of toolClientRows) {
-    const clientId = row.clientId.length > 0 ? row.clientId : null;
+    const clientId = blobOrNull(row.clientId);
     const forwardedClient = blobOrNull(row.forwardedClient);
     toolClients.push({
       toolName: row.toolName,
@@ -562,10 +562,12 @@ export async function getMcpUsageAggregateData(
   const surfaceCounts = new Map<string, number>();
   const entityCounts = new Map<string, number>();
   for (const row of surfaceEntityRows) {
-    surfaceCounts.set(
-      row.surface,
-      (surfaceCounts.get(row.surface) ?? 0) + row.calls,
-    );
+    if (row.attributionOnly === 0) {
+      surfaceCounts.set(
+        row.surface,
+        (surfaceCounts.get(row.surface) ?? 0) + row.calls,
+      );
+    }
     const entityKey = row.entity.length > 0 ? row.entity : unknownEntityKind;
     entityCounts.set(entityKey, (entityCounts.get(entityKey) ?? 0) + row.calls);
   }
@@ -752,8 +754,9 @@ export async function listMcpUsageActivity(
     return { entries: [], nextCursor: null };
   }
 
-  const parsedEntries: McpUsageActivityOut["entries"] = [];
-  for (const row of rows) {
+  const page = rows.slice(0, limit);
+  const entries: McpUsageActivityOut["entries"] = [];
+  for (const row of page) {
     const parsedId = z.uuid().safeParse(row.id);
     const parsedOutcome = mcpToolCallOutcomeSchema.safeParse(row.outcome);
     const parsedSurface = mcpToolCallSurfaceSchema.safeParse(row.surface);
@@ -763,8 +766,8 @@ export async function listMcpUsageActivity(
     const parsedEntity =
       row.entity.length > 0 ? entitySchema.safeParse(row.entity) : null;
     const member = directory.usersById.get(row.userId);
-    const clientId = row.clientId.length > 0 ? row.clientId : null;
-    parsedEntries.push({
+    const clientId = blobOrNull(row.clientId);
+    entries.push({
       id: parsedId.data,
       toolName: row.toolName,
       outcome: parsedOutcome.data,
@@ -792,11 +795,14 @@ export async function listMcpUsageActivity(
     });
   }
 
-  const hasMore = parsedEntries.length > limit;
-  const page = parsedEntries.slice(0, limit);
+  // Advance over rows from older or newer deployments even if none of them
+  // can be represented in this version's activity response.
   const last = page.at(-1);
   return {
-    entries: page,
-    nextCursor: hasMore && last ? encodeCursor(last) : null,
+    entries,
+    nextCursor:
+      rows.length > limit && last
+        ? encodeCursor({ occurredAt: last.timestamp, id: last.id })
+        : null,
   };
 }

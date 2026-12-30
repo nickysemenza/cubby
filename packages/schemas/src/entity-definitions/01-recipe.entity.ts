@@ -546,9 +546,6 @@ const { definition, readSchemas } = defineEntityModel(
           nullable: true,
           description: "Optional. Supports Markdown.",
           control: { kind: "textarea" },
-          // Hidden by default (`listHidden`) but toggleable via the View menu —
-          // never actually shown by default before this field went through
-          // `createEntityDisplayColumns`.
           display: {
             columnGroup: "Recipe",
             listHidden: true,
@@ -1702,7 +1699,7 @@ const { definition, readSchemas } = defineEntityModel(
           options: [
             {
               value: "under10",
-              label: "Under $10",
+              label: "$10 or less",
               expand: { costTotalMax: 10 },
             },
             {
@@ -1727,7 +1724,7 @@ const { definition, readSchemas } = defineEntityModel(
           options: [
             {
               value: "under500",
-              label: "Under 500 cal",
+              label: "500 cal or less",
               expand: { caloriesTotalMax: 500 },
             },
             {
@@ -1751,7 +1748,7 @@ const { definition, readSchemas } = defineEntityModel(
           options: [
             {
               value: "under30",
-              label: "Under 30 min",
+              label: "30 min or less",
               expand: { totalMinutesMax: 30 },
             },
             {
@@ -1761,7 +1758,7 @@ const { definition, readSchemas } = defineEntityModel(
             },
             {
               value: "60plus",
-              label: "Over an hour",
+              label: "An hour or more",
               expand: { totalMinutesMin: 60 },
             },
           ],

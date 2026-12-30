@@ -223,7 +223,7 @@ async function recordedOrderDisposition(
         notDeleted(email),
       ),
     );
-  const acceptedAt = history?.at ? new Date(history.at) : target.createdAt;
+  const acceptedAt = history?.at ?? target.createdAt;
   return original?.receivedAt && original.receivedAt <= acceptedAt
     ? "keep"
     : "review";

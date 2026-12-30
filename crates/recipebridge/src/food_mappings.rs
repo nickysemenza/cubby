@@ -127,8 +127,8 @@ pub struct WProductInput {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "WFoodInput | null"))]
     pub food: Option<WFoodInput>,
-    /// Catalog title. Only read for a container word (`"… Bottle - 12 Fl. Oz."`)
-    /// when naming the package a shopper buys; never enters the unit graph.
+    /// Catalog title used to name the retail container and to identify loose
+    /// produce sold one item at a time for a whole-to-each mapping.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "string | null"))]
     pub name: Option<String>,
@@ -284,13 +284,11 @@ fn portion_mapping(p: &WFoodPortion, fdc_id: u32) -> WUnitMapping {
 
 /// The unit USDA's per-100 nutrient figures are stated in for this food.
 fn nutrient_basis_unit(food: &WFoodInput) -> &'static str {
-    let is_ml = food
-        .serving
-        .as_ref()
-        .and_then(|s| s.serving_size_unit.as_deref())
-        .and_then(usda_serving_size_unit)
-        == Some("ml");
-    if is_ml { "ml" } else { "g" }
+    serving_basis(
+        food.serving
+            .as_ref()
+            .and_then(|s| s.serving_size_unit.as_deref()),
+    )
 }
 
 #[derive(Serialize, Deserialize)]
@@ -874,11 +872,15 @@ pub fn usda_food_state(description: &str) -> Option<WFoodState> {
 /// serving unit (`"ml"` for mL-serving branded foods, else `"g"`).
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn serving_basis_unit(serving_size_unit: Option<String>) -> String {
-    let is_ml = serving_size_unit
-        .as_deref()
-        .and_then(usda_serving_size_unit)
-        == Some("ml");
-    if is_ml { "ml" } else { "g" }.to_owned()
+    serving_basis(serving_size_unit.as_deref()).to_owned()
+}
+
+fn serving_basis(unit: Option<&str>) -> &'static str {
+    if unit.and_then(usda_serving_size_unit) == Some("ml") {
+        "ml"
+    } else {
+        "g"
+    }
 }
 
 /// Synthesize `100 g = X <unit>` unit mappings from a product's package
@@ -959,8 +961,7 @@ pub fn product_display_batch(products: WProductDisplayInputs) -> WProductDisplay
                         MeasureKind::Money,
                         &graph,
                     )
-                    .map(WAmount::from)
-                    .map(|amount| amount.value)
+                    .map(|measure| measure.value())
                     .filter(|value| value.is_finite())
                 };
                 let natural = ["oz", "fl oz", "each"].into_iter().find_map(|unit| {
@@ -1352,11 +1353,9 @@ mod tests {
     #[test]
     fn unknown_serving_unit_skips_the_mapping() {
         let mut product = promix_product("2 SCOOPS");
-        if let Some(food) = product.food.as_mut()
-            && let Some(serving) = food.serving.as_mut()
-        {
-            serving.serving_size_unit = Some("FOO".to_string());
-        }
+        let food = product.food.as_mut().expect("Promix food");
+        let serving = food.serving.as_mut().expect("Promix serving");
+        serving.serving_size_unit = Some("FOO".to_string());
         let mappings = product_mappings(&product);
         assert!(
             !mappings

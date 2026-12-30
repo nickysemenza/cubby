@@ -15,18 +15,6 @@ protocol CompanionImageBackgroundTransport: Sendable {
         -> CompanionLeaseRenewal
 }
 
-extension CompanionImageBackgroundTransport {
-
-    func release(deviceID: String, command: ImageProcessingCommand) async throws {
-        guard let claim = CompanionImageCommandClaim(command) else {
-            throw UnsupportedNativeResponse(
-                context: "image-processing command without a claim",
-                raw: command.diagnosticJSON)
-        }
-        try await release(deviceID: deviceID, claim: claim)
-    }
-}
-
 extension CubbyClient: CompanionImageBackgroundTransport {
     func pull(
         hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int, maxSubjectLifts: Int
@@ -169,7 +157,7 @@ actor CompanionImageBackgroundRunner {
                         for command in pulled.commands {
                             if Task.isCancelled || pulled.remotePaused || updateRefusal != nil {
                                 let outcome = await released(
-                                    command, transport: transport, hello: hello, or: .resumable)
+                                    command, transport: transport, hello: hello)
                                 if case .updateRequired(let error) = outcome { updateError = error }
                                 stopped = true
                                 continue
@@ -179,7 +167,7 @@ actor CompanionImageBackgroundRunner {
                                 || (isLift && activeLifts >= maximumConcurrentLifts)
                             {
                                 let outcome = await released(
-                                    command, transport: transport, hello: hello, or: .resumable)
+                                    command, transport: transport, hello: hello)
                                 if case .updateRequired(let error) = outcome { updateError = error }
                                 continue
                             }
@@ -293,7 +281,6 @@ actor CompanionImageBackgroundRunner {
         _ command: ImageProcessingCommand, transport: any CompanionImageBackgroundTransport,
         hello: ImageProcessingHello
     ) async -> (CompanionBackgroundOutcome, Bool, Bool) {
-        var recorded = false
         do {
             try Task.checkCancellation()
             let metadata = try CompanionImageCommandMetadata(command)
@@ -305,17 +292,16 @@ actor CompanionImageBackgroundRunner {
             let key = CompanionImageProcessingProtocol.attemptKey(
                 jobID: metadata.jobID, attemptID: metadata.attemptID)
             try await outbox.record(result, for: key)
-            recorded = true
-            return (.settled, false, recorded)
+            return (.settled, false, true)
         } catch {
             if CompanionResultDelivery.isClientUpdateRequired(error) {
                 updateRefusal = error
-                return (.updateRequired(error), true, recorded)
+                return (.updateRequired(error), true, false)
             }
-            if let updateRefusal { return (.updateRequired(updateRefusal), true, recorded) }
+            if let updateRefusal { return (.updateRequired(updateRefusal), true, false) }
             if !(error is CancellationError) { failureObserver?(error) }
             return (
-                await released(command, transport: transport, hello: hello, or: .resumable), true, recorded
+                await released(command, transport: transport, hello: hello), true, false
             )
         }
     }
@@ -414,20 +400,19 @@ actor CompanionImageBackgroundRunner {
         }
     }
 
-    /// Hands `command`'s claim back, then ends the window with `outcome`, unless the release was
-    /// refused for this build's version.
+    /// Hands the command’s claim back. A build-version refusal takes precedence over resuming later.
     private func released(
         _ command: ImageProcessingCommand, transport: any CompanionImageBackgroundTransport,
-        hello: ImageProcessingHello, or outcome: CompanionBackgroundOutcome
+        hello: ImageProcessingHello
     ) async -> CompanionBackgroundOutcome {
         if let updateRefusal { return .updateRequired(updateRefusal) }
-        guard let claim = CompanionImageCommandClaim(command) else { return outcome }
+        guard let claim = CompanionImageCommandClaim(command) else { return .resumable }
         if let refusal = await CompanionClaimRelease.bestEffort(
             transport: transport, deviceID: hello.deviceId, claim: claim,
             failureObserver: failureObserver)
         {
             return .updateRequired(refusal)
         }
-        return outcome
+        return .resumable
     }
 }

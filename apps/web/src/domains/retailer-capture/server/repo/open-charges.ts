@@ -153,22 +153,20 @@ export const memberCharges = (
 export const chargeLabel = (charge: { date: string; amountMinor: bigint }) =>
   `${formatPlainDate(charge.date)}, ${formatCurrency(minorToMoney(charge.amountMinor), 2, { fixedCents: true })}`;
 
-/** Which of the member's charges at a store got their details in the last day. */
-const filledLately = (
+/** Count of the member's charges at a store that got their details in the last day. */
+const filledLatelyCount = (
   db: Database,
   member: CaptureMember,
   vendorIds: VendorId[],
 ) =>
-  repositoryQueries(db)
-    .select({ shortcode: purchase.shortcode })
-    .from(purchase)
-    .where(
-      and(
-        ownAtStore(member, vendorIds),
-        notDeleted(purchase),
-        sql`EXISTS (SELECT 1 ${fillsOf("set")} AND fill.at > now() - interval '1 day')`,
-      ),
-    );
+  repositoryQueries(db).$count(
+    purchase,
+    and(
+      ownAtStore(member, vendorIds),
+      notDeleted(purchase),
+      sql`EXISTS (SELECT 1 ${fillsOf("set")} AND fill.at > now() - interval '1 day')`,
+    ),
+  );
 
 /** What Capture says of the member's charges at a store: those that need
  * details, or that the last ones got them, also once its popup was closed. */
@@ -178,14 +176,14 @@ export async function chargesNotice(
   vendorIds: VendorId[],
 ): Promise<BrowserContextOut["charges"]> {
   if (!vendorIds.length) return undefined;
-  const [charges, filled] = await Promise.all([
+  const [charges, filledCount] = await Promise.all([
     memberCharges(db, member, vendorIds),
-    filledLately(db, member, vendorIds),
+    filledLatelyCount(db, member, vendorIds),
   ]);
   // A press leaves one alone whose fill the member undid.
   const open = charges.filter(({ undoneName }) => undoneName === null);
-  const recent = filled.length
-    ? `Cubby filled in ${filled.length} here in the last day. `
+  const recent = filledCount
+    ? `Cubby filled in ${filledCount} here in the last day. `
     : "";
   if (!open.length)
     return recent

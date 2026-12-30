@@ -54,20 +54,20 @@ type BoardPageSpec = Pick<
   EntityBoardListView,
   "pageSize" | "caps" | "sort" | "filters"
 >;
-/** Counts belong to group summaries; only this group's card page is capped. */
+/** Only this group's card page is capped; counts belong to group summaries. */
 export function boardGroupPage(
   view: BoardPageSpec,
   filters: BoardFilters,
   groupBy: string,
   filterField: string,
-  group: { key: string; count: number },
+  groupKey: string,
   pageIndex: number,
 ) {
   const cap = view.caps.find(
-    (cap) => cap.field === groupBy && cap.value === group.key,
+    (cap) => cap.field === groupBy && cap.value === groupKey,
   );
   return {
-    filters: { ...filters, ...view.filters, [filterField]: [group.key] },
+    filters: { ...filters, ...view.filters, [filterField]: [groupKey] },
     sort: cap?.orderBy
       ? [{ orderBy: cap.orderBy, direction: cap.direction ?? "desc" }]
       : view.sort,

@@ -413,13 +413,8 @@ async function fieldSteps(
   shortcode: string,
   field: string,
   resolution: FieldResolution,
+  plan = fieldEvidencePlan(entity, field),
 ): Promise<FieldSteps> {
-  const plan = fieldEvidencePlan(entity, field);
-  // A cached winner cannot select a row in the current acquisition ladder.
-  if (plan?.kind === "ownership")
-    return inventoryOwnershipFieldSteps(db, shortcode, resolution);
-  if (plan?.kind === "acquisitionPurchase")
-    return inventoryAcquisitionPurchaseFieldSteps(db, shortcode, resolution);
   if (resolution.evaluation) return evaluatedFieldSteps(entity, resolution);
   if (plan?.kind === "yield") {
     return {
@@ -595,7 +590,7 @@ async function allocatedExpenseEvidence(
     ) SELECT shortcode,name,"purchaseCode","purchaseName",value,"attributedCents","itemCostMinor",basis,incomplete,"categoryIncomplete",suggested,
       (SELECT count(*)::int FROM evidence) AS total,
       (SELECT count(DISTINCT value) FILTER (WHERE value <> 'null'::jsonb)::int FROM evidence) AS distinct_values
-    FROM evidence ORDER BY shortcode NULLS LAST LIMIT ${CONTRIBUTOR_LIMIT + 1}`,
+    FROM evidence ORDER BY shortcode NULLS LAST LIMIT ${CONTRIBUTOR_LIMIT}`,
     "objects",
   );
   const rows = z
@@ -621,8 +616,8 @@ async function allocatedExpenseEvidence(
   const codes = new Set<string>();
   for (const row of rows) collectCodes(row.value, codes);
   const labels = await shortcodeLabels(db, [...codes]);
-  const truncated = rows.length > CONTRIBUTOR_LIMIT;
-  for (const row of rows.slice(0, CONTRIBUTOR_LIMIT)) {
+  const truncated = (rows[0]?.total ?? 0) > CONTRIBUTOR_LIMIT;
+  for (const row of rows) {
     const amount =
       row.attributedCents === null
         ? "Unpriced share"
@@ -769,7 +764,7 @@ async function productPriceEvidence(
     FROM kit_anc ka JOIN "Product" p ON p.id=ka."productId" AND ${notDeleted("p")}
     JOIN "Expense" e ON e."productId"=ka."productId" AND ${notDeleted("e")}
       AND ${sql.raw(actualExpenseSql("e"))} AND e."lineKind"=${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.principal)} AND e."costMinor">0
-    ORDER BY ka.depth,e.date DESC NULLS LAST,e.shortcode LIMIT ${CONTRIBUTOR_LIMIT + 1}`,
+    ORDER BY ka.depth,e.date DESC NULLS LAST,e.shortcode LIMIT ${CONTRIBUTOR_LIMIT}`,
     "objects",
   );
   const rows = z
@@ -805,9 +800,8 @@ async function productPriceEvidence(
       assigned: savedPrice !== null,
     },
   ];
-  const contributors: NonNullable<Evidence["contributors"]> = rows
-    .slice(0, CONTRIBUTOR_LIMIT)
-    .map((row) => ({
+  const contributors: NonNullable<Evidence["contributors"]> = rows.map(
+    (row) => ({
       chain: {
         kind: "records",
         presentation: "timeline",
@@ -858,7 +852,8 @@ async function productPriceEvidence(
             : []),
         ],
       },
-    }));
+    }),
+  );
   const detail = await evidenceBlock(
     db,
     "product",
@@ -877,7 +872,7 @@ async function productPriceEvidence(
       contributors,
       outcome: resolutionOutcome(steps, resolution),
     },
-    truncated: rows.length > CONTRIBUTOR_LIMIT,
+    truncated: (rows[0]?.total ?? 0) > CONTRIBUTOR_LIMIT,
   };
 }
 
@@ -900,7 +895,7 @@ async function transactionPolicyEvidence(
       JOIN "FinancialTransactionAllocation" a ON a."transactionId"=t.id AND ${notDeleted("a")}
       JOIN "Purchase" p ON p.id=a."purchaseId" AND ${notDeleted("p")}
       WHERE t.shortcode=${shortcode} AND ${notDeleted("t")}
-    ) SELECT shortcode,name,resolution,count(*) OVER()::int AS total
+    ) SELECT shortcode,name,resolution
     FROM policies ORDER BY shortcode LIMIT ${CONTRIBUTOR_LIMIT + 1}`,
     "objects",
   );
@@ -910,7 +905,6 @@ async function transactionPolicyEvidence(
         shortcode: z.string(),
         name: z.string(),
         resolution: fieldResolutionSchema,
-        total: z.number(),
       }),
     )
     .parse(result);
@@ -1087,19 +1081,17 @@ async function productOwnersEvidence(
       productId,
     );
     const ladder = ownershipSteps(steps ?? []);
+    const decidingIndex = steps?.findIndex((step) => step.decides) ?? -1;
+    const decidingRef = decidingIndex >= 0 ? steps![decidingIndex]!.ref : null;
     const evidence = await evidenceBlock(
       db,
       "inventory",
       "ownerLedgerPartyId",
       ladder,
-      ladder.findIndex((step) => step.assigned),
-      steps?.find((step) => step.decides)?.ref
-        ? { ...steps.find((step) => step.decides)!.ref!, name: null }
-        : null,
+      decidingIndex,
+      decidingRef ? { ...decidingRef, name: null } : null,
     );
-    evidence.outcome = ladder.some((step) => step.assigned)
-      ? "resolved"
-      : "unset";
+    evidence.outcome = decidingIndex >= 0 ? "resolved" : "unset";
     evidence.chain.title = "Acquisition owner context";
     evidence.chain.footer =
       "No live inventory entries. This is the owner context a new inheriting entry would use.";
@@ -1233,12 +1225,18 @@ export async function loadFieldResolutionEvidence(
   const plan = fieldEvidencePlan(entity, field);
   if (plan?.kind === "owners") return productOwnersEvidence(db, shortcode);
   // A selected-record explanation can run before the ownership snapshot is
-  // published. Load its exact current ladder here, never on ordinary list reads.
+  // published, and a cached winner cannot select a row in the current
+  // acquisition ladder. Dispatch those two plans once here for both null and
+  // resolved inputs.
   const prepared =
-    !resolution && plan?.kind === "ownership"
-      ? await inventoryOwnershipFieldSteps(db, shortcode, null)
-      : !resolution && plan?.kind === "acquisitionPurchase"
-        ? await inventoryAcquisitionPurchaseFieldSteps(db, shortcode, null)
+    plan?.kind === "ownership"
+      ? await inventoryOwnershipFieldSteps(db, shortcode, resolution)
+      : plan?.kind === "acquisitionPurchase"
+        ? await inventoryAcquisitionPurchaseFieldSteps(
+            db,
+            shortcode,
+            resolution,
+          )
         : undefined;
   resolution ??= prepared?.currentResolution ?? null;
   if (!resolution) return { evidence: null, truncated: false };
@@ -1249,7 +1247,8 @@ export async function loadFieldResolutionEvidence(
   if (plan?.allocated && resolution.mode === "allocated")
     return allocatedExpenseEvidence(db, shortcode, field, resolution);
   const { steps, fallbackSource, currentResolution } =
-    prepared ?? (await fieldSteps(db, entity, shortcode, field, resolution));
+    prepared ??
+    (await fieldSteps(db, entity, shortcode, field, resolution, plan));
   const evidence = await evidenceBlock(
     db,
     entity,

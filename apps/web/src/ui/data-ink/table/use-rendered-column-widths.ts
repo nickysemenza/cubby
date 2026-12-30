@@ -288,7 +288,6 @@ export function useRenderedColumnWidths<TData extends RowData>(
           Math.min(width, column.columnDef.maxSize ?? 320),
         );
       }
-      if (stopped) return;
       setFit((previous) => {
         const current = previous.scope === scope ? previous.widths : {};
         const next = { ...current };

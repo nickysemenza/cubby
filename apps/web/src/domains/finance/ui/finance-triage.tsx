@@ -20,7 +20,6 @@ import { Switch } from "~/ui/primitives/switch";
 import { Panel } from "~/ui/surfaces/panel";
 import { Stack } from "~/ui/surfaces/stack";
 
-/** How often a running drain's Run is re-read. */
 const DRAIN_POLL_MS = 3_000;
 /** A Run still moving; anything else is a final state. */
 const LIVE_STATUSES = new Set(["running", "pending", "queued"]);
@@ -150,7 +149,6 @@ function DrainProgress({ runId }: { runId: string }) {
   );
 }
 
-/** One labelled switch in the drain form. */
 function DrainSwitch({
   checked,
   onCheckedChange,
@@ -166,11 +164,7 @@ function DrainSwitch({
       htmlFor={id}
       className="flex items-center gap-2 text-sm text-foreground"
     >
-      <Switch
-        id={id}
-        checked={checked}
-        onCheckedChange={(next) => onCheckedChange(next)}
-      />
+      <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} />
       {children}
     </label>
   );
@@ -337,27 +331,15 @@ function FinanceWorkHandoff() {
   );
 }
 
-/** Largest open statement clusters, with inline rule creation. */
-function TopOpenClusters() {
-  return (
-    <Section id="finance-top-clusters" title="Top open clusters">
-      <OpenClustersPreview limit={10} />
-    </Section>
-  );
-}
-
-/**
- * Finance triage: drain safe statement history, inspect held-statement
- * previews and create rules, and hand off question review and rule management
- * to Work filtered to Finance.
- */
 export function FinanceTriagePage() {
   return (
     <Page variant="list" deferredBody title="Finance triage" layout="full">
       <Stack gap="lg" className="mx-auto w-full max-w-5xl px-4 py-4 md:px-6">
         <DrainCard />
         <FinanceWorkHandoff />
-        <TopOpenClusters />
+        <Section id="finance-top-clusters" title="Top open clusters">
+          <OpenClustersPreview limit={10} />
+        </Section>
       </Stack>
     </Page>
   );

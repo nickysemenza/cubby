@@ -47,12 +47,13 @@ describe("checkLinkExpenses", () => {
     expect(result.resultingTotal).toBe(100.3);
   });
 
-  it("excludes unpriced expenses from the dollar total rather than treating them as $0", () => {
+  it("reports unpriced expenses separately from the selected dollar total", () => {
     const result = checkLinkExpenses(purchase, lines, [
       exp("EXP-AAAA"),
       exp("EXP-DDDD"),
     ]);
     expect(result.selectedTotal).toBe(12.5);
+    expect(result.note).toContain("1 without a cost");
   });
 
   it("adds nothing to the purchase's total for a planned expense", () => {

@@ -1003,13 +1003,7 @@ export async function clearTransactionSettlementAllocations(
       };
     }
 
-    for (const ftRow of lockedTxs) {
-      assertAllocationSetValid({
-        transactionAmountMinor: ftRow.amount,
-        kind: financialTransactionKind.parse(ftRow.kind),
-        next: [],
-      });
-    }
+    for (const ftRow of lockedTxs) financialTransactionKind.parse(ftRow.kind);
 
     const now = new Date();
     await tx

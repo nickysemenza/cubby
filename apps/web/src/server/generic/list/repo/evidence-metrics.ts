@@ -15,6 +15,12 @@ import {
 } from "~/server/generic/list/repo/field-compiler";
 import { hierarchyAncestorSql } from "~/server/generic/list/repo/hierarchy";
 
+const metricTotal = sql`jsonb_build_object(
+            'sum', sum(value)::double precision, 'presentCount', count(value)::int,
+            'totalCount', count(*)::int,
+            'coverage', count(value)::double precision / nullif(count(*), 0))`;
+const emptyMetricTotal = sql`jsonb_build_object('sum', 0, 'presentCount', 0, 'totalCount', 0, 'coverage', NULL)`;
+
 /**
  * Evidence is independent of expanded memberships. Every prefix, Pivot margin
  * and global total selects contributor identities from this same relation.
@@ -31,17 +37,18 @@ export function compileEvidenceMetrics(input: {
   const metrics: readonly EntityDeclarationMetadata["presentation"]["list"]["evidenceMetrics"][number][] =
     facts.evidenceMetrics;
   const rowSets: Readonly<Record<string, GeneratedRowSet>> = facts.rows;
-  const sourceKeys = [...new Set(metrics.map((metric) => metric.rows))];
   const sourceUsage = new Map<string, number>();
   for (const metric of metrics)
     sourceUsage.set(metric.rows, (sourceUsage.get(metric.rows) ?? 0) + 1);
-  for (const metric of metrics) {
+  const sourceKeys = [...sourceUsage.keys()];
+  const boundMetrics = metrics.map((metric) => {
     const rowSet = rowSets[metric.rows];
     if (rowSet?.storage.kind !== "repository")
       throw new Error(
         `${input.entity}.${metric.key} needs repository evidence`,
       );
-  }
+    return { metric, storage: rowSet.storage };
+  });
   const sources = sourceKeys.map((key, index) => {
     const materialize = (sourceUsage.get(key) ?? 0) > 1;
     return sql`${sql.identifier(`evidence_rows_${index}`)} AS ${materialize ? sql`MATERIALIZED ` : sql``}(
@@ -58,12 +65,9 @@ export function compileEvidenceMetrics(input: {
       // only NULL values keeps its NULL sum and zero coverage.
       return sql`${sql.identifier(`evidence_totals_${index}`)} AS (
         SELECT CASE WHEN count(*) = 0 THEN
-          jsonb_build_object('sum', 0, 'presentCount', 0, 'totalCount', 0, 'coverage', NULL)
+          ${emptyMetricTotal}
         ELSE
-          jsonb_build_object(
-            'sum', sum(value)::double precision, 'presentCount', count(value)::int,
-            'totalCount', count(*)::int,
-            'coverage', count(value)::double precision / nullif(count(*), 0))
+          ${metricTotal}
         END AS value
         FROM (SELECT DISTINCT ${column(metric.identity)}::text AS identity,
           ${column(metric.value)}::numeric AS value
@@ -91,13 +95,7 @@ export function compileEvidenceMetrics(input: {
   }
   const ctes = [
     ...sources,
-    ...metrics.map((metric, index) => {
-      const rowSet = rowSets[metric.rows];
-      if (rowSet?.storage.kind !== "repository")
-        throw new Error(
-          `${input.entity}.${metric.key} needs repository evidence`,
-        );
-      const storage = rowSet.storage;
+    ...boundMetrics.map(({ metric, storage }, index) => {
       const column = (name: string) => sql`row_set.${sql.identifier(name)}`;
       const bindings = input.groupBy.map((dimension) => {
         const field = metric.bindings[dimension.key];
@@ -154,10 +152,7 @@ export function compileEvidenceMetrics(input: {
       // Expense identities are distinct within every coordinate. Equal values
       // on different identities remain separate, including signed refunds.
       return sql`${sql.identifier(`evidence_totals_${index}`)} AS (
-        SELECT dimensions, path, jsonb_build_object(
-          'sum', sum(value)::double precision, 'presentCount', count(value)::int,
-          'totalCount', count(*)::int,
-          'coverage', count(value)::double precision / nullif(count(*), 0)) AS value
+        SELECT dimensions, path, ${metricTotal} AS value
         FROM (SELECT DISTINCT c.dimensions, c.path, e.identity, e.value
           FROM metric_coordinates c JOIN ${sql.identifier(`evidence_${index}`)} e ON e.owner = c.id
           WHERE ${bindings.length ? sql.join(bindings, sql` AND `) : sql`true`}) contributors
@@ -183,7 +178,7 @@ export function compileEvidenceMetrics(input: {
             // containing only NULL values keeps its NULL sum and zero coverage.
             sql`coalesce((SELECT metric_total.value FROM ${sql.identifier(`evidence_totals_${index}`)} metric_total
             WHERE metric_total.dimensions = ${axes} AND metric_total.path = ${path}),
-            jsonb_build_object('sum', 0, 'presentCount', 0, 'totalCount', 0, 'coverage', NULL))`,
+            ${emptyMetricTotal})`,
           ]),
           sql`, `,
         )})`;

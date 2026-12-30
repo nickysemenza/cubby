@@ -1,3 +1,4 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -16,6 +17,7 @@ import {
   readRecordWorkQueue,
 } from "~/domains/work/server/service/work-queue-read";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import type { Database } from "~/server/db";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   ledgerParty,
@@ -35,6 +37,21 @@ import {
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import { publishQualityFixtures } from "~/server/testing/quality.fixtures";
+
+async function loadWebKernel(db: Database, userId: ActorContext["userId"]) {
+  const { entityKernelContextSchema } =
+    await import("~/server/entity-kernel/adapter");
+  const { executeEntity } = await import("~/server/entity-kernel/execute");
+  const { requireActor } = await import("~/server/http/request-context");
+  const { createTestRequestContext } =
+    await import("~/server/testing/request-context");
+  return {
+    executeEntity,
+    kernel: entityKernelContextSchema.parse(
+      requireActor(createTestRequestContext(db, { auth: { userId } })),
+    ),
+  };
+}
 
 /**
  * `VendorAccount.lastRunAt` / `lastSuccessAt` are read from Run — the latest
@@ -233,16 +250,13 @@ describe("vendor account run activity", () => {
       vendorAccountId: account.id,
     });
     // UTC April 1 is still March 31 for the household's range and group.
+    const startedAt = new Date("2026-04-01T00:30:00.000Z");
     await getDb(ctx.db)
       .update(run)
-      .set({ startedAt: new Date("2026-04-01T00:30:00.000Z") })
-      .where(eq(run.id, started.id));
-    const [row] = await getDb(ctx.db)
-      .select({ startedAt: run.startedAt })
-      .from(run)
+      .set({ startedAt })
       .where(eq(run.id, started.id));
     const running = await readVendorAccount(ctx.db, account.shortcode);
-    expect(running?.lastRunAt).toEqual(row?.startedAt);
+    expect(running?.lastRunAt).toEqual(startedAt);
     expect(running?.lastSuccessAt).toBeNull();
     const march = await vendorAccountScaffold.read(ctx.db, {
       filters: withListGroupBy(
@@ -302,18 +316,9 @@ describe("vendor account creation persistence", () => {
       name: "Import owner vendor",
       browserDomains: ["shop.example.test"],
     });
-    const { entityKernelContextSchema } =
-      await import("~/server/entity-kernel/adapter");
-    const { executeEntity } = await import("~/server/entity-kernel/execute");
-    const { requireActor } = await import("~/server/http/request-context");
-    const { createTestRequestContext } =
-      await import("~/server/testing/request-context");
-    const kernel = entityKernelContextSchema.parse(
-      requireActor(
-        createTestRequestContext(ctx.db, {
-          auth: { userId: ctx.actor.userId },
-        }),
-      ),
+    const { executeEntity, kernel } = await loadWebKernel(
+      ctx.db,
+      ctx.actor.userId,
     );
     const created = await executeEntity(kernel, {
       action: "create",
@@ -327,20 +332,18 @@ describe("vendor account creation persistence", () => {
     });
 
     const [createdRow] = await getDb(ctx.db)
-      .select({ id: vendorAccount.id })
-      .from(vendorAccount)
-      .where(eq(vendorAccount.shortcode, created.item.id));
-    if (!createdRow)
-      throw new Error("Created vendor account was not persisted");
-    const [persistedAccount] = await getDb(ctx.db)
       .select({
+        id: vendorAccount.id,
         vendorId: vendorAccount.vendorId,
         ledgerPartyId: vendorAccount.ledgerPartyId,
         inventoryOwnerDefaultEnabled:
           vendorAccount.inventoryOwnerDefaultEnabled,
       })
       .from(vendorAccount)
-      .where(eq(vendorAccount.id, createdRow.id));
+      .where(eq(vendorAccount.shortcode, created.item.id));
+    if (!createdRow)
+      throw new Error("Created vendor account was not persisted");
+    const { id: createdAccountId, ...persistedAccount } = createdRow;
     expect(
       (await readVendorAccount(ctx.db, created.item.id))?.displayName,
     ).toBe("Import owner vendor · Import owner member");
@@ -352,7 +355,7 @@ describe("vendor account creation persistence", () => {
 
     const started = await startImportRunFixture(ctx.db, {
       ledgerPartyId: party.id,
-      vendorAccountId: createdRow.id,
+      vendorAccountId: createdAccountId,
     });
     const [persistedRun] = await getDb(ctx.db)
       .select({
@@ -535,18 +538,9 @@ describe("derived vendor account label", () => {
     const mergeVendor = await insertWithShortcode(ctx.db, "vendor", {
       name: "Merge Store",
     });
-    const { entityKernelContextSchema } =
-      await import("~/server/entity-kernel/adapter");
-    const { executeEntity } = await import("~/server/entity-kernel/execute");
-    const { requireActor } = await import("~/server/http/request-context");
-    const { createTestRequestContext } =
-      await import("~/server/testing/request-context");
-    const kernel = entityKernelContextSchema.parse(
-      requireActor(
-        createTestRequestContext(ctx.db, {
-          auth: { userId: ctx.actor.userId },
-        }),
-      ),
+    const { executeEntity, kernel } = await loadWebKernel(
+      ctx.db,
+      ctx.actor.userId,
     );
     const { vendorAccountCreateInput } =
       await import("@cubby/schemas/entities/vendorAccount");

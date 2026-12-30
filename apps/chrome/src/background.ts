@@ -8,9 +8,7 @@
  *   3. Local-only `+` checkout badge on unrecognized checkout pages.
  * - Alarms: config sync with heartbeat, and Pi durable agent command polling.
  * - Messages from the popup (extension pages only) and Cubby web bridge.
- *
- * Nothing here keeps the worker alive on purpose; every feature resumes from
- * storage on the next event.
+ * - A native port and command doorbell can keep the Chrome worker alive.
  */
 import type { BillingStop } from "@cubby/schemas/browser-companion";
 import type {
@@ -395,21 +393,17 @@ chrome.alarms.onAlarm.addListener((alarm) => {
           : null;
         const doorbellHealthy =
           grantId !== null && isCommandDoorbellHealthy(grantId);
-        let shouldPoll = !doorbellHealthy;
-        if (!shouldPoll && grantId !== null) {
-          const commandKey = lastCommandPollKey(grantId);
-          const { [commandKey]: lastCommandPoll } =
-            await chrome.storage.local.get(commandKey);
-          shouldPoll = shouldPollCommandsOnTasksAlarm({
-            doorbellHealthy,
-            lastCommandPollAt:
-              typeof lastCommandPoll === "number" &&
-              Number.isFinite(lastCommandPoll)
-                ? lastCommandPoll
-                : null,
-          });
+        let lastCommandPollAt: number | null = null;
+        if (doorbellHealthy) {
+          const key = lastCommandPollKey(grantId);
+          const raw = (await chrome.storage.local.get(key))[key];
+          lastCommandPollAt =
+            typeof raw === "number" && Number.isFinite(raw) ? raw : null;
         }
-        if (shouldPoll) await runAgentCommands();
+        if (
+          shouldPollCommandsOnTasksAlarm({ doorbellHealthy, lastCommandPollAt })
+        )
+          await runAgentCommands();
       } finally {
         await retryDeferredUpdate(isUpdaterBusy);
       }
@@ -418,6 +412,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     console.warn("Capture alarm failed.", alarm.name, error),
   );
 });
+
+// Passive page hints must not replace a failed manual save on the same page.
+const manualSaveErrors = new Set<number>();
 
 async function applyClipTabBadge(
   tabId: number,
@@ -546,9 +543,12 @@ chrome.contextMenus?.onClicked?.addListener((info, tab) => {
         read,
       });
     else return;
+    if (outcome.ok) manualSaveErrors.delete(tabId);
+    else manualSaveErrors.add(tabId);
     await applyClipTabBadge(tabId, outcome);
   }).catch(async (error: unknown) => {
     console.warn("Capture couldn’t save from the context menu.", error);
+    manualSaveErrors.add(tabId);
     await applyTabBadge(tabId, "problem");
   });
 });
@@ -576,6 +576,7 @@ async function refreshOfflineBadge(
     return false;
   }
   const known = await isKnownUrlOffline(config, url);
+  if (manualSaveErrors.has(tabId)) return known;
   if (known) {
     await applyTabBadge(tabId, "known", "In Cubby");
     return true;
@@ -588,6 +589,12 @@ const BADGES = {
   known: ["✓", "#15803d"],
   problem: ["!", "#b45309"],
   order: ["+", "#2563eb"],
+} as const;
+const BADGE_TITLES = {
+  known: "In Cubby",
+  problem: "Couldn’t save to Cubby",
+  order: "Save this order to Cubby",
+  clear: "Cubby Capture",
 } as const;
 
 async function applyTabBadge(
@@ -605,8 +612,9 @@ async function applyTabBadge(
     .catch(() => {});
   if (color)
     await action.setBadgeBackgroundColor({ tabId, color }).catch(() => {});
-  const label = title ?? (badge === "clear" ? "Cubby Capture" : null);
-  if (label) await action.setTitle({ tabId, title: label }).catch(() => {});
+  await action
+    .setTitle({ tabId, title: title ?? BADGE_TITLES[badge] })
+    .catch(() => {});
 }
 
 /** Fingerprints in flight in this worker, so one receipt is sent once. */
@@ -623,7 +631,7 @@ async function manualRead<T>(
     return await run(read);
   } finally {
     void read.end().then(() => showWait(tabId));
-    activeManualClips = Math.max(0, activeManualClips - 1);
+    activeManualClips -= 1;
   }
 }
 const isUpdaterBusy = () =>
@@ -771,15 +779,17 @@ async function onPageSettled(
   const decision = probeInspection.passiveDecision;
 
   if (decision.action !== "capture") {
-    if (decision.action === "suggest" && !isKnown) {
+    if (
+      decision.action === "suggest" &&
+      !isKnown &&
+      !manualSaveErrors.has(tabId)
+    ) {
       await applyTabBadge(
         tabId,
         "order",
         "Looks like an order — save it to Cubby",
       );
     }
-    // Only wait for SPA hydration when the page is still an incomplete shell,
-    // an order page that hasn't finished rendering its receipt details, or an
     const mayHydrateOrder =
       probe.readiness?.ready === false ||
       probeInspection.kind === "order" ||
@@ -970,6 +980,8 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.url !== undefined || changeInfo.status === "loading")
+    manualSaveErrors.delete(tabId);
   if (tab.incognito) {
     cancelSettling(tabId);
     void applyTabBadge(tabId, "clear").catch(() => {});
@@ -988,6 +1000,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   cancelSettling(tabId);
   tabGeneration.delete(tabId);
+  manualSaveErrors.delete(tabId);
   void syncPresence().catch(() => {});
 });
 
@@ -1075,8 +1088,6 @@ async function detect(tabId: number): Promise<Detected | null> {
   // Competing order IDs name no one order, so the store account answers.
   if (inspection.kind === "order" && reviewKind(inspection) === "order_list")
     return { ...bare, kind: "order_list", title: bundle.title };
-  // The snippet only feeds the search for a similar product or recipe, so a page
-  // that is neither sends none. Cubby offers a billing page's charges only then.
   const allowSnippet =
     inspection.kind === "product" ||
     inspection.kind === "recipe" ||
@@ -1093,7 +1104,6 @@ async function detect(tabId: number): Promise<Detected | null> {
     ...bare,
     kind: inspection.kind,
     title: bundle.title,
-    pageUrl: bundle.pageUrl,
     canonicalUrl: isHttpsUrl(bundle.canonicalUrl) ? bundle.canonicalUrl : null,
     identifiers: inspection.identifiers,
     image: bundle.candidateImageUrls[0] ?? null,
@@ -1112,13 +1122,13 @@ async function bridgeCaptureUrl(
   data: Record<string, unknown>,
 ): Promise<BridgeResponse> {
   const rawUrl = data["url"];
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+  const url = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!url) {
     return {
       ok: false,
       error: "Missing url in payload.",
     };
   }
-  const url = rawUrl.trim();
   const destRaw = data["destination"];
   const destination: ClipDestination =
     destRaw === "order" ||

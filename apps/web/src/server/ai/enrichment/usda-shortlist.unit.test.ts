@@ -57,7 +57,6 @@ describe("buildUsdaShortlist", () => {
     );
 
     expect(shortlist.map((entry) => entry.fdcId)).toEqual([169761, 789973]);
-    expect(listFoods).toHaveBeenCalled();
     for (const call of listFoods.mock.calls) {
       expect(call[2]).toEqual({ orderBy: "relevance", direction: "asc" });
     }

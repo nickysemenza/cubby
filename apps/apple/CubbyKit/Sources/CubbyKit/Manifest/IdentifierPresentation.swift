@@ -56,37 +56,37 @@ public struct IdentifierPresentation: Sendable {
     /// Only committed, typed before/after rows describe applied effects. Missing evidence is not empty.
     public static func effects(before: JSONValue?, after: JSONValue?) -> [String] {
         guard let before, let after else { return [] }
-        let previous = before == .null ? [] : before.arrayValue
-        let current = after == .null ? [] : after.arrayValue
-        guard let previous, let current,
-            previous.allSatisfy({ Self($0) != nil }), current.allSatisfy({ Self($0) != nil })
-        else { return [] }
+        let previousRaw = before == .null ? [] : before.arrayValue
+        let currentRaw = after == .null ? [] : after.arrayValue
+        guard let previousRaw, let currentRaw else { return [] }
+        let previous = previousRaw.compactMap { row in Self(row).map { (raw: row, shown: $0) } }
+        let current = currentRaw.compactMap { row in Self(row).map { (raw: row, shown: $0) } }
+        guard previous.count == previousRaw.count, current.count == currentRaw.count else { return [] }
         func sameKey(_ a: JSONValue, _ b: JSONValue) -> Bool {
             ["source", "kind", "externalId"].allSatisfy { a[$0] == b[$0] }
         }
-        func describe(_ row: JSONValue) -> String {
-            guard let shown = Self(row) else { return "" }
-            return shown.text + (shown.url.map { " · \($0.absoluteString)" } ?? "")
+        func describe(_ shown: Self) -> String {
+            shown.text + (shown.url.map { " · \($0.absoluteString)" } ?? "")
         }
         var result: [String] = []
-        for row in previous where !current.contains(where: { sameKey(row, $0) }) {
-            result.append("Removed: \(describe(row))")
+        for entry in previous where !current.contains(where: { sameKey(entry.raw, $0.raw) }) {
+            result.append("Removed: \(describe(entry.shown))")
         }
-        for row in current {
-            guard let old = previous.first(where: { sameKey(row, $0) }) else {
-                result.append("Added: \(describe(row))")
+        for entry in current {
+            guard let old = previous.first(where: { sameKey(entry.raw, $0.raw) }) else {
+                result.append("Added: \(describe(entry.shown))")
                 continue
             }
-            if old["isPrimary"] != row["isPrimary"] {
+            if old.raw["isPrimary"] != entry.raw["isPrimary"] {
                 result.append(
-                    "\(row["isPrimary"]?.boolValue == true ? "Made primary" : "Made secondary"): \(describe(row))"
+                    "\(entry.raw["isPrimary"]?.boolValue == true ? "Made primary" : "Made secondary"): \(describe(entry.shown))"
                 )
             }
-            let oldURL = storedURL(old)
-            let newURL = storedURL(row)
+            let oldURL = storedURL(old.raw)
+            let newURL = storedURL(entry.raw)
             if oldURL != newURL {
                 result.append(
-                    "Changed URL: \(describe(row)) · \(oldURL ?? "(empty)") → \(newURL ?? "(empty)")"
+                    "Changed URL: \(describe(entry.shown)) · \(oldURL ?? "(empty)") → \(newURL ?? "(empty)")"
                 )
             }
         }
@@ -115,9 +115,7 @@ public struct IdentifierPresentation: Sendable {
             guard let gtin = ScanCodes.gtin14(rawValue) else { throw InputError.invalidBarcode }
             row["externalId"] = .string(gtin)
         }
-        if source == "amazon", kind == .asin {
-            row["url"] = .null
-        } else if row["url"] == nil {
+        if (source == "amazon" && kind == .asin) || row["url"] == nil {
             row["url"] = .null
         }
         return row

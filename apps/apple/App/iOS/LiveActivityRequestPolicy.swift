@@ -58,7 +58,6 @@ enum LiveActivityRequestPolicy {
     }
 }
 
-/// What one `Activity.request` came to.
 enum LiveActivityStartOutcome: Sendable {
     /// Started; carries the new activity's id.
     case started(String)
@@ -93,7 +92,9 @@ nonisolated extension ActivityAttributes where Self: Sendable, ContentState: Sen
         -> LiveActivityStartOutcome
     {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return .disabled }
+        guard !Task.isCancelled else { return .disabled }
         await endAll()
+        guard !Task.isCancelled else { return .disabled }
         return LiveActivityStartOutcome.run(areEnabled: true) {
             try Activity.request(
                 attributes: attributes, content: ActivityContent(state: state, staleDate: nil), pushType: nil

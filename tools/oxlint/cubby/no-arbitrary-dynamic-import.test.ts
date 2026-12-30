@@ -19,8 +19,13 @@ function lintFile(file: string) {
     ],
     { cwd: root, encoding: "utf8" },
   );
-  const output: { diagnostics: { code: string; message: string }[] } =
-    JSON.parse(result.stdout);
+  const output: {
+    diagnostics: {
+      code: string;
+      message: string;
+      labels: { span: { line: number } }[];
+    }[];
+  } = JSON.parse(result.stdout);
   return {
     status: result.status,
     stderr: result.stderr,
@@ -124,15 +129,25 @@ test("flags lazy import.meta.glob outside sanctioned server loaders", () => {
     `
     export const lazyMods = import.meta.glob("./*.ts");
     export const eagerMods = import.meta.glob("./*.ts", { eager: true });
+    export const overridden = import.meta.glob("./*.ts", { eager: true, "eager": false });
+    const options = { eager: false };
+    export const spread = import.meta.glob("./*.ts", { eager: true, ...options });
+    export const eagerLast = import.meta.glob("./*.ts", { ...options, eager: true });
   `,
   );
   try {
     const result = lintFile(file);
     assert.equal(result.status, 1, result.stderr);
-    assert.equal(result.diagnostics.length, 1);
-    assert.match(
-      result.diagnostics[0]?.message ?? "",
-      /lazy import\.meta\.glob/,
+    assert.deepEqual(
+      result.diagnostics
+        .map((diagnostic) => diagnostic.labels[0]?.span.line)
+        .sort((left, right) => (left ?? 0) - (right ?? 0)),
+      [2, 4, 6],
+    );
+    assert.ok(
+      result.diagnostics.every(({ message }) =>
+        /lazy import\.meta\.glob/.test(message),
+      ),
     );
   } finally {
     rmSync(directory, { recursive: true, force: true });

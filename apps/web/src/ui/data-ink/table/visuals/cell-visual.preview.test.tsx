@@ -1,7 +1,7 @@
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import { testShortcode } from "@cubby/schemas/testing";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vite-plus/test";
+import { render, screen } from "@testing-library/react";
+import { expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { QueueList } from "~/domains/activity/ui/needs-you-queue";
@@ -16,8 +16,6 @@ import {
 import { rowLineClasses } from "~/ui/data-ink/table/density";
 
 import { CellMagnitudeBar } from "./cell-visual";
-
-afterEach(cleanup);
 
 it("keeps CellMagnitudeBar unclipped inside a 28px dense table cell and below the number", async () => {
   await page.viewport(1440, 900);
@@ -190,7 +188,6 @@ it("keeps Inventory product link, brand qualifier and GTIN unclipped on one dens
       cell.getBoundingClientRect().right + 1,
     );
   } finally {
-    cleanup();
     harness.dispose();
   }
 });

@@ -23,9 +23,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { buildExploreLink, panelFromStarter } from "./explore-link";
 import { exploreSearchSchema, type ExploreSearch } from "./explore-search";
-import type { ExploreDeskState } from "./explore-state";
 import { ExploreWorkbench } from "./explore-workbench";
 
 const METRIC_BY_ID = new Map<string, PlotMetricDescriptor>(
@@ -42,32 +40,14 @@ const THEMES = ["light", "dark"] as const;
 type ThemeMode = (typeof THEMES)[number];
 type MockQueryMode = "populated" | "empty_series" | "all_null" | "denied_error";
 
-function buildStarterSearchFromUrl(starter: PlotFormulaStarter): {
-  search: ExploreSearch;
-  queryString: string;
-} {
-  const panel = panelFromStarter("p1", starter);
-  const state: ExploreDeskState = {
-    version: 2,
-    deskLayout: "focus",
-    panels: [panel],
-    activePanelId: "p1",
-    granularity: starter.granularity,
-    compare: starter.compare,
-    filters: [],
-    view: "chart",
-    overlays: [],
-    repairs: [],
-  };
-
-  const built = buildExploreLink(state, PLOT_PRESETS);
-  expect(built.search.starter).toBe(starter.id);
-  expect(built.exceedsRecommendedLength).toBe(false);
-
-  const rawParams = Object.fromEntries(new URLSearchParams(built.queryString));
-  const parsedSearch = exploreSearchSchema.parse(rawParams);
+function buildStarterSearch(starter: PlotFormulaStarter): ExploreSearch {
+  const parsedSearch = exploreSearchSchema.parse({ starter: starter.id });
   expect(parsedSearch.starter).toBe(starter.id);
-  return { search: parsedSearch, queryString: built.queryString };
+  return parsedSearch;
+}
+
+function formatUtcIsoDate(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
 }
 
 function buildSyntheticBuckets(granularity: PlotGranularity): PlotBucket[] {
@@ -84,15 +64,14 @@ function buildSyntheticBuckets(granularity: PlotGranularity): PlotBucket[] {
       };
     }
     if (granularity === "week") {
-      const startDay = String(i * 7 + 1).padStart(2, "0");
+      const startMs = Date.UTC(2030, 0, 1 + i * 7);
+      const endMs = Date.UTC(2030, 0, 1 + i * 7 + 6);
       const week = String(i + 1).padStart(2, "0");
       return {
         key: `2030-W${week}`,
         label: `W${i + 1}`,
-        start: `2030-01-${Math.min(Number(startDay), 28).toString().padStart(2, "0")}`,
-        end: `2030-01-${Math.min(Number(startDay) + 6, 28)
-          .toString()
-          .padStart(2, "0")}`,
+        start: formatUtcIsoDate(startMs),
+        end: formatUtcIsoDate(endMs),
         isPartial: i === count - 1,
       };
     }
@@ -211,7 +190,6 @@ function buildSeriesOut(
     values: readonly (number | null)[],
   ): (number | null)[] | null => {
     if (compare === "none") return null;
-    if (allNull) return buckets.map(() => null);
     return values.map((v) =>
       v === null ? null : Number((v * 0.92).toFixed(2)),
     );
@@ -228,37 +206,59 @@ function buildSeriesOut(
     );
   };
 
-  if (dimensions.length === 0) {
-    const values = makeValues(requestIndex);
+  const makeSeriesRecord = (opts: {
+    id: string;
+    label: string;
+    rank: number;
+    groupOffset: number;
+    breakdownKey: string | null;
+    breakdownLabel: string | null;
+    path?: PlotSeriesOut["path"];
+    samplesPerBucket: number;
+  }): PlotSeriesOut => {
+    const values = makeValues(opts.groupOffset);
     const compareValues = makeCompareValues(values);
+    return {
+      id: opts.id,
+      requestId,
+      metric: req.metric,
+      label: opts.label,
+      unit,
+      missingPolicy,
+      aggregation,
+      role: "named",
+      rank: opts.rank,
+      additive,
+      countNoun,
+      semanticTone: null,
+      breakdownKey: opts.breakdownKey,
+      breakdownLabel: opts.breakdownLabel,
+      ...(opts.path ? { path: opts.path } : {}),
+      emoji: null,
+      values,
+      compareValues,
+      total: computeTotal(values),
+      compareTotal: compareValues ? computeTotal(compareValues) : null,
+      count: allNull ? 0 : buckets.length,
+      drill: null,
+      meta: {
+        sampleCount: allNull ? 0 : buckets.length,
+        sampleCounts: buckets.map(() => (allNull ? 0 : opts.samplesPerBucket)),
+      },
+    };
+  };
+
+  if (dimensions.length === 0) {
     return [
-      {
+      makeSeriesRecord({
         id: `${requestId}:${req.metric}`,
-        requestId,
-        metric: req.metric,
         label: desc?.shortLabel ?? req.metric,
-        unit,
-        missingPolicy,
-        aggregation,
-        role: "named",
         rank: requestIndex,
-        additive,
-        countNoun,
-        semanticTone: null,
+        groupOffset: requestIndex,
         breakdownKey: null,
         breakdownLabel: null,
-        emoji: null,
-        values,
-        compareValues,
-        total: computeTotal(values),
-        compareTotal: compareValues ? computeTotal(compareValues) : null,
-        count: allNull ? 0 : buckets.length,
-        drill: null,
-        meta: {
-          sampleCount: allNull ? 0 : buckets.length,
-          sampleCounts: buckets.map(() => (allNull ? 0 : 3)),
-        },
-      },
+        samplesPerBucket: 3,
+      }),
     ];
   }
 
@@ -269,36 +269,16 @@ function buildSeriesOut(
       return { dimension: dim, key: item.key, label: item.label };
     });
     const leaf = path.at(-1)!;
-    const values = makeValues(requestIndex + slotIndex);
-    const compareValues = makeCompareValues(values);
-    return {
+    return makeSeriesRecord({
       id: `${requestId}:${req.metric}:${slot}`,
-      requestId,
-      metric: req.metric,
       label: path.map((p) => p.label).join(" › "),
-      unit,
-      missingPolicy,
-      aggregation,
-      role: "named",
       rank: slotIndex,
-      additive,
-      countNoun,
-      semanticTone: null,
+      groupOffset: requestIndex + slotIndex,
       breakdownKey: leaf.key,
       breakdownLabel: leaf.label,
       path,
-      emoji: null,
-      values,
-      compareValues,
-      total: computeTotal(values),
-      compareTotal: compareValues ? computeTotal(compareValues) : null,
-      count: allNull ? 0 : buckets.length,
-      drill: null,
-      meta: {
-        sampleCount: allNull ? 0 : buckets.length,
-        sampleCounts: buckets.map(() => (allNull ? 0 : 2)),
-      },
-    };
+      samplesPerBucket: 2,
+    });
   });
 }
 
@@ -312,33 +292,24 @@ function buildSyntheticQueryOutput(
       ? null
       : { dateFrom: "2029-01-01", dateTo: "2029-12-31" };
 
-  if (mode === "empty_series") {
-    return {
-      dateFrom: input.dateFrom,
-      dateTo: input.dateTo,
-      granularity: input.granularity,
-      compare: input.compare,
-      compareRange,
-      buckets,
-      series: [],
-      formulas: [],
-      warnings: [],
-    };
-  }
-
   const allNull = mode === "all_null";
-  const series = input.series.flatMap((req, idx) =>
-    buildSeriesOut(req, idx, buckets, input.compare, allNull),
-  );
+  const series =
+    mode === "empty_series"
+      ? []
+      : input.series.flatMap((req, idx) =>
+          buildSeriesOut(req, idx, buckets, input.compare, allNull),
+        );
 
   const formulas =
-    input.formulas && input.formulas.length > 0
-      ? evaluatePlotFormulas(input.formulas, {
-          bucketCount: buckets.length,
-          granularity: input.granularity,
-          series,
-        })
-      : undefined;
+    mode === "empty_series"
+      ? []
+      : input.formulas && input.formulas.length > 0
+        ? evaluatePlotFormulas(input.formulas, {
+            bucketCount: buckets.length,
+            granularity: input.granularity,
+            series,
+          })
+        : undefined;
 
   return {
     dateFrom: input.dateFrom,
@@ -556,11 +527,8 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
       "starter %s",
       async (_id, starter) => {
         await page.viewport(1440, 900);
-        const { search } = buildStarterSearchFromUrl(starter);
-        const { Wrapper, queries } = setupMockEnv({
-          healthAuthorized: true,
-          queryMode: "populated",
-        });
+        const search = buildStarterSearch(starter);
+        const { Wrapper, queries } = setupMockEnv();
 
         render(
           <Wrapper>
@@ -614,63 +582,50 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
   });
 
   describe("empty states", () => {
-    it("renders empty series response gracefully without errors or overflow in both viewports and themes", async () => {
-      await page.viewport(1440, 900);
-      const starter = SHIPPED_PLOT_STARTERS.find(
-        (s) => s.id === "shipping-carrier-volume",
-      )!;
-      const { search } = buildStarterSearchFromUrl(starter);
-      const { Wrapper, queries } = setupMockEnv({
-        healthAuthorized: true,
-        queryMode: "empty_series",
-      });
+    it.each([
+      {
+        label: "empty series",
+        starterId: "shipping-carrier-volume",
+        queryMode: "empty_series" as const,
+        context: "empty-series",
+        expectedText: /No data in this window/i,
+      },
+      {
+        label: "all-null formula",
+        starterId: "money-refund-rate",
+        queryMode: "all_null" as const,
+        context: "all-null-formula",
+        expectedText: /No data in this window|—/i,
+      },
+    ])(
+      "renders $label response gracefully without errors or overflow in both viewports and themes",
+      async ({ starterId, queryMode, context, expectedText }) => {
+        await page.viewport(1440, 900);
+        const starter = SHIPPED_PLOT_STARTERS.find((s) => s.id === starterId)!;
+        const search = buildStarterSearch(starter);
+        const { Wrapper, queries } = setupMockEnv({ queryMode });
 
-      render(
-        <Wrapper>
-          <WorkbenchShell initialSearch={search} />
-        </Wrapper>,
-      );
+        render(
+          <Wrapper>
+            <WorkbenchShell initialSearch={search} />
+          </Wrapper>,
+        );
 
-      await waitFor(() => expect(queries.length).toBeGreaterThan(0), {
-        timeout: 10000,
-      });
-      expect(
-        await screen.findByRole("heading", { name: starter.title }),
-      ).toBeVisible();
+        await waitFor(() => expect(queries.length).toBeGreaterThan(0), {
+          timeout: 10000,
+        });
+        expect(
+          await screen.findByRole("heading", { name: starter.title }),
+        ).toBeVisible();
+        expect(
+          await screen.findByText(expectedText, {}, { timeout: 10000 }),
+        ).toBeVisible();
 
-      await assertNoOverflowInBothThemesAndViewports("empty-series");
-      expect(pageErrors).toEqual([]);
-      expect(consoleErrors).toEqual([]);
-    });
-
-    it("renders all-null formula starter response gracefully without errors or overflow in both viewports and themes", async () => {
-      await page.viewport(1440, 900);
-      const starter = SHIPPED_PLOT_STARTERS.find(
-        (s) => s.id === "money-refund-rate",
-      )!;
-      const { search } = buildStarterSearchFromUrl(starter);
-      const { Wrapper, queries } = setupMockEnv({
-        healthAuthorized: true,
-        queryMode: "all_null",
-      });
-
-      render(
-        <Wrapper>
-          <WorkbenchShell initialSearch={search} />
-        </Wrapper>,
-      );
-
-      await waitFor(() => expect(queries.length).toBeGreaterThan(0), {
-        timeout: 10000,
-      });
-      expect(
-        await screen.findByRole("heading", { name: starter.title }),
-      ).toBeVisible();
-
-      await assertNoOverflowInBothThemesAndViewports("all-null-formula");
-      expect(pageErrors).toEqual([]);
-      expect(consoleErrors).toEqual([]);
-    });
+        await assertNoOverflowInBothThemesAndViewports(context);
+        expect(pageErrors).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+      },
+    );
   });
 
   describe("denied states", () => {
@@ -679,10 +634,9 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
       const healthStarter = SHIPPED_PLOT_STARTERS.find(
         (s) => s.requiresHealthAccess,
       )!;
-      const { search } = buildStarterSearchFromUrl(healthStarter);
+      const search = buildStarterSearch(healthStarter);
       const { Wrapper, queries } = setupMockEnv({
         healthAuthorized: false,
-        queryMode: "populated",
       });
 
       render(
@@ -718,9 +672,8 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
       const starter = SHIPPED_PLOT_STARTERS.find(
         (s) => s.id === "money-net-by-category",
       )!;
-      const { search } = buildStarterSearchFromUrl(starter);
+      const search = buildStarterSearch(starter);
       const { Wrapper, queries } = setupMockEnv({
-        healthAuthorized: true,
         queryMode: "denied_error",
       });
 
@@ -756,11 +709,8 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
       const starter = SHIPPED_PLOT_STARTERS.find(
         (s) => s.id === "shipping-carrier-volume",
       )!;
-      const { search } = buildStarterSearchFromUrl(starter);
-      const { Wrapper } = setupMockEnv({
-        healthAuthorized: true,
-        queryMode: "populated",
-      });
+      const search = buildStarterSearch(starter);
+      const { Wrapper } = setupMockEnv();
 
       render(
         <Wrapper>
@@ -809,11 +759,8 @@ describe("Explore starters Chromium preview acceptance matrix", () => {
       const starter = SHIPPED_PLOT_STARTERS.find(
         (s) => s.id === "money-net-by-category",
       )!;
-      const { search } = buildStarterSearchFromUrl(starter);
-      const { Wrapper } = setupMockEnv({
-        healthAuthorized: true,
-        queryMode: "populated",
-      });
+      const search = buildStarterSearch(starter);
+      const { Wrapper } = setupMockEnv();
 
       render(
         <Wrapper>

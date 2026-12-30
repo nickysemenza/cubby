@@ -11,6 +11,7 @@ import {
   databaseWriteFailure,
   isIntegrityViolation,
   isLockContention,
+  isStatementTimeout,
   isTransactionTimeout,
   isTransientConnectionError,
   isUniqueViolation,
@@ -36,6 +37,28 @@ describe("isUniqueViolation", () => {
     expect(isUniqueViolation(uniqueViolation("Ingredient_name_key"))).toBe(
       true,
     );
+  });
+
+  it("checks a nested driver error through wrappers with unrelated metadata", () => {
+    const error = Object.assign(uniqueViolation("Ingredient_name_key"), {
+      detail: { request: "synthetic" },
+    });
+    expect(isUniqueViolation(error, "Ingredient_name_key")).toBe(true);
+  });
+
+  it("distinguishes statement deadlines from other query cancellations", () => {
+    const canceled = {
+      code: "57014",
+      message: "canceling statement due to user request",
+    };
+    const timeout = {
+      code: "57014",
+      message: "canceling statement due to statement timeout",
+    };
+    expect(isStatementTimeout(canceled)).toBe(false);
+    expect(databaseFailureClass(canceled)).toBe("query_canceled");
+    expect(isStatementTimeout(timeout)).toBe(true);
+    expect(databaseFailureClass(timeout)).toBe("statement_timeout");
   });
 
   it("scopes to a specific constraint when given", () => {
@@ -84,6 +107,21 @@ describe("isTransactionTimeout", () => {
         failedQuery(new Error("Connection terminated unexpectedly")),
       ),
     ).toBe(false);
+  });
+  it("attributes relayed transaction expiry to the write deadline", () => {
+    const error = failedQuery(
+      Object.assign(
+        new Error("terminating connection due to transaction timeout"),
+        { code: "08006" },
+      ),
+    );
+    expect(databaseWriteFailure(error)?.failureClass).toBe(
+      "transaction_timeout",
+    );
+    expect(databaseFailureClass(error)).toBe("transaction_timeout");
+    expect(translateDatabaseWriteFailure(error)?.reason).toBe(
+      "DATABASE_WRITE_BUDGET_EXCEEDED",
+    );
   });
 });
 

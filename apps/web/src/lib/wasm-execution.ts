@@ -36,11 +36,6 @@ const summarizeArg = <TArgument>(arg: TArgument): string => {
 
 export function executeWasm<TArgs extends unknown[], TResult>(
   name: string,
-  method: (...args: TArgs) => Promise<TResult>,
-  args: TArgs,
-): Promise<TResult>;
-export function executeWasm<TArgs extends unknown[], TResult>(
-  name: string,
   method: (...args: TArgs) => TResult,
   args: TArgs,
 ): TResult;
@@ -80,25 +75,26 @@ export function executeWasm<TArgs extends unknown[], TResult>(
     }
   };
 
+  const fail = (error: unknown, mode: "sync" | "async"): never => {
+    complete(true, mode);
+    if (error instanceof WebAssembly.RuntimeError) trapReporter?.(name, error);
+    throw error;
+  };
+
   try {
     const result = method(...args);
     if (result instanceof Promise) {
-      const reject = (error: unknown): never => {
-        complete(true, "async");
-        throw error;
-      };
-      return result.then((value) => {
-        complete(false, "async");
-        return value;
-      }, reject);
+      return result.then(
+        (value) => {
+          complete(false, "async");
+          return value;
+        },
+        (error: unknown) => fail(error, "async"),
+      );
     }
     complete(false, "sync");
     return result;
   } catch (error) {
-    if (error instanceof WebAssembly.RuntimeError) {
-      trapReporter?.(name, error);
-    }
-    complete(true, "sync");
-    throw error;
+    return fail(error, "sync");
   }
 }

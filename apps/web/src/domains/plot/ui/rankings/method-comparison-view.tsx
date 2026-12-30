@@ -76,6 +76,11 @@ function formatCorrelation(corr: PlotRankCorrelation): {
   };
 }
 
+const DEFAULT_SORT: SortState<MethodSortKey> = {
+  key: "fittedRank",
+  direction: "asc",
+};
+
 function sortRows(
   rows: readonly PlotMethodComparisonRow[],
   sort: SortState<MethodSortKey>,
@@ -87,7 +92,7 @@ function sortRows(
     if (b === null) return -1;
     return (a - b) * dir;
   };
-  return [...rows].toSorted((a, b) => {
+  return rows.toSorted((a, b) => {
     switch (sort.key) {
       case "fittedRank":
         return (a.fittedRank - b.fittedRank) * dir;
@@ -122,8 +127,10 @@ function sortRows(
               : null,
           ) || a.fittedRank - b.fittedRank
         );
-      default:
-        return 0;
+      default: {
+        const exhaustive: never = sort.key;
+        return exhaustive;
+      }
     }
   });
 }
@@ -143,11 +150,6 @@ function comparisonTakeaway(data: PlotRankingsOutput): string {
   return `${formatCount(coverage.withPersonalComparisons)} recipes have personal comparisons and ${formatCount(coverage.inConsensusPool)} appear in household consensus (recipes use ordinal pairwise ranking only).`;
 }
 
-/**
- * Fitted vs direct ratings & household consensus comparison.
- * Separates direct gut ratings, personal fitted preference, and equal-weight
- * household consensus, displaying overlap and evidence counts.
- */
 export function MethodComparisonView({
   data,
   highlightedRowKeys,
@@ -156,10 +158,7 @@ export function MethodComparisonView({
   highlightedRowKeys?: ReadonlySet<string>;
 }) {
   const tokens = useChartTokens();
-  const [sort, setSort] = useState<SortState<MethodSortKey>>({
-    key: "fittedRank",
-    direction: "asc",
-  });
+  const [sort, setSort] = useState(DEFAULT_SORT);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [preferredPlotMode, setPreferredPlotMode] = useState<
     "direct_vs_fitted" | "fitted_vs_consensus"
@@ -169,7 +168,14 @@ export function MethodComparisonView({
   const { coverage, correlations, rows, scaleKind } = methodComparison;
   const isShows = scaleKind === "show_stars";
 
-  const sortedRows = useMemo(() => sortRows(rows, sort), [rows, sort]);
+  const visibleSort =
+    !isShows && (sort.key === "directRating" || sort.key === "directShift")
+      ? DEFAULT_SORT
+      : sort;
+  const sortedRows = useMemo(
+    () => sortRows(rows, visibleSort),
+    [rows, visibleSort],
+  );
   const selectedRow = useMemo(
     () =>
       selectedId
@@ -177,14 +183,17 @@ export function MethodComparisonView({
         : null,
     [rows, selectedId],
   );
-  const onSort = (key: MethodSortKey) =>
-    setSort((current) => nextSort(current, key));
+  const activeSelection = selectedRow?.target.id ?? null;
+  const toggleSelection = useCallback((id: string) => {
+    setSelectedId((current) => (current === id ? null : id));
+  }, []);
+  const onSort = (key: MethodSortKey) => setSort(nextSort(visibleSort, key));
 
   const sortHeader = (column: MethodSortKey, label: string, end = false) =>
     sortableColumn({
       column,
       label,
-      sort,
+      sort: visibleSort,
       onSort,
       align: end ? "end" : "start",
     });
@@ -201,14 +210,17 @@ export function MethodComparisonView({
       ? "direct_vs_fitted"
       : "fitted_vs_consensus";
 
-  const handleChartClick = useCallback((event: EChartClickEvent) => {
-    const payload = event.data as { row?: PlotMethodComparisonRow } | undefined;
-    const clicked = payload?.row;
-    if (!clicked) return;
-    setSelectedId((current) =>
-      current === clicked.target.id ? null : clicked.target.id,
-    );
-  }, []);
+  const handleChartClick = useCallback(
+    (event: EChartClickEvent) => {
+      const payload = event.data as
+        | { row?: PlotMethodComparisonRow }
+        | undefined;
+      const clicked = payload?.row;
+      if (!clicked) return;
+      toggleSelection(clicked.target.id);
+    },
+    [toggleSelection],
+  );
 
   const scatterOption: EChartsCoreOption = useMemo(() => {
     const base = orchardBaseOption(tokens);
@@ -218,22 +230,45 @@ export function MethodComparisonView({
     const guide = tokens.resolveColor("var(--border)");
     const highlightBorder = tokens.resolveColor("var(--foreground)");
 
-    const thetaSpan = (() => {
-      const vals = rows.flatMap((r) =>
-        r.consensusTheta !== null ? [r.fittedTheta, r.consensusTheta] : [],
-      );
-      if (vals.length < 2) return 0;
-      return Math.max(...vals) - Math.min(...vals);
-    })();
+    const thetaSpan =
+      plotMode === "fitted_vs_consensus"
+        ? (() => {
+            const vals = rows.flatMap((r) =>
+              r.consensusTheta !== null
+                ? [r.fittedTheta, r.consensusTheta]
+                : [],
+            );
+            if (vals.length < 2) return 0;
+            return Math.max(...vals) - Math.min(...vals);
+          })()
+        : 0;
     const thetaJitter = thetaSpan > 0 ? thetaSpan * 0.01 : 0;
+
+    const buildScatterPoint = (
+      r: PlotMethodComparisonRow,
+      value: [number, number],
+      strong: boolean,
+      weakOpacity: number,
+    ) => {
+      const isSelected = activeSelection === r.target.id;
+      const isDimmed = activeSelection !== null && !isSelected;
+      return {
+        value,
+        row: r,
+        itemStyle: {
+          color: strong ? primary : secondary,
+          opacity: isDimmed ? 0.25 : strong ? 0.9 : weakOpacity,
+          borderColor: isSelected ? highlightBorder : undefined,
+          borderWidth: isSelected ? 2 : 0,
+        },
+      };
+    };
 
     const points =
       plotMode === "direct_vs_fitted"
         ? rows
             .filter((r) => r.directRating !== null && r.fittedStars !== null)
             .map((r) => {
-              const isSelected = selectedId === r.target.id;
-              const isDimmed = selectedId !== null && !isSelected;
               const jx = Math.max(
                 1,
                 Math.min(
@@ -248,41 +283,27 @@ export function MethodComparisonView({
                   r.fittedStars! + hashJitter(`${r.target.id}:y`) * 0.08,
                 ),
               );
-              return {
-                value: [jx, jy],
-                row: r,
-                itemStyle: {
-                  color: r.personalComparisons > 0 ? primary : secondary,
-                  opacity: isDimmed
-                    ? 0.25
-                    : r.personalComparisons > 0
-                      ? 0.9
-                      : 0.45,
-                  borderColor: isSelected ? highlightBorder : undefined,
-                  borderWidth: isSelected ? 2 : 0,
-                },
-              };
+              return buildScatterPoint(
+                r,
+                [jx, jy],
+                r.personalComparisons > 0,
+                0.45,
+              );
             })
         : rows
             .filter((r) => r.consensusTheta !== null)
             .map((r) => {
-              const isSelected = selectedId === r.target.id;
-              const isDimmed = selectedId !== null && !isSelected;
               const jx =
                 r.fittedTheta + hashJitter(`${r.target.id}:tx`) * thetaJitter;
               const jy =
                 r.consensusTheta! +
                 hashJitter(`${r.target.id}:ty`) * thetaJitter;
-              return {
-                value: [jx, jy],
-                row: r,
-                itemStyle: {
-                  color: r.consensusSufficient ? primary : secondary,
-                  opacity: isDimmed ? 0.25 : r.consensusSufficient ? 0.9 : 0.55,
-                  borderColor: isSelected ? highlightBorder : undefined,
-                  borderWidth: isSelected ? 2 : 0,
-                },
-              };
+              return buildScatterPoint(
+                r,
+                [jx, jy],
+                r.consensusSufficient,
+                0.55,
+              );
             });
 
     return {
@@ -352,7 +373,7 @@ export function MethodComparisonView({
         },
       ],
     };
-  }, [data.member.name, plotMode, rows, selectedId, tokens]);
+  }, [activeSelection, data.member.name, plotMode, rows, tokens]);
 
   const chartRows: ChartRowsDatum[] = useMemo(
     () =>
@@ -363,14 +384,11 @@ export function MethodComparisonView({
           plotMode === "direct_vs_fitted"
             ? row.directToFittedRankShift
             : row.fittedToConsensusRankShift,
-        formatValue: (v) => formatShift(v),
+        formatValue: formatShift,
         detail: `Fitted #${row.fittedRank} · Direct ${row.directRank ? `#${row.directRank}` : "—"} · Consensus ${row.consensusRank ? `#${row.consensusRank}` : "—"}`,
-        onSelect: () =>
-          setSelectedId((current) =>
-            current === row.target.id ? null : row.target.id,
-          ),
+        onSelect: () => toggleSelection(row.target.id),
       })),
-    [plotMode, sortedRows],
+    [plotMode, sortedRows, toggleSelection],
   );
 
   if (rows.length === 0) {
@@ -446,7 +464,7 @@ export function MethodComparisonView({
         }
         meta={
           plotMode === "direct_vs_fitted"
-            ? "Points above the dashed diagonal ranked higher in pairwise comparisons than their initial 1–10 gut rating."
+            ? "The dashed line marks equal scores. Points are slightly offset to separate overlaps. Use the exact scores in the tooltip to compare ratings."
             : "Equal-weight household consensus versus personal Bradley-Terry strength (θ)."
         }
         controls={
@@ -548,7 +566,7 @@ export function MethodComparisonView({
             rows={sortedRows}
             rowKey={(row) => row.target.id}
             rowClassName={(row) =>
-              selectedId === row.target.id ||
+              activeSelection === row.target.id ||
               highlightedRowKeys?.has(row.target.id)
                 ? "bg-well/60"
                 : undefined
@@ -560,15 +578,13 @@ export function MethodComparisonView({
                   ...sortHeader("fittedRank", "Fitted"),
                   cellClassName: "font-mono font-medium tabular-nums",
                   cell: (row) => {
-                    const isSelected = selectedId === row.target.id;
+                    const isSelected = activeSelection === row.target.id;
                     return (
                       <button
                         type="button"
                         aria-label={`Inspect #${row.fittedRank} ${row.target.label}`}
                         aria-pressed={isSelected}
-                        onClick={() =>
-                          setSelectedId(isSelected ? null : row.target.id)
-                        }
+                        onClick={() => toggleSelection(row.target.id)}
                         className="rounded-chip px-1 py-0.5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                       >
                         #{row.fittedRank}
@@ -622,22 +638,16 @@ export function MethodComparisonView({
                   header: "Personal score",
                   numeric: true,
                   cellClassName: "text-xs",
-                  cell: (row) =>
-                    row.fittedStars !== null ? (
-                      <span>
-                        {formatStars(row.fittedStars)}★{" "}
-                        <span className="text-muted-foreground">
-                          ({formatCount(row.personalComparisons)})
-                        </span>
+                  cell: (row) => (
+                    <span>
+                      {row.fittedStars !== null
+                        ? `${formatStars(row.fittedStars)}★`
+                        : formatTheta(row.fittedTheta, row.fittedSe)}{" "}
+                      <span className="text-muted-foreground">
+                        ({formatCount(row.personalComparisons)})
                       </span>
-                    ) : (
-                      <span>
-                        {formatTheta(row.fittedTheta, row.fittedSe)}{" "}
-                        <span className="text-muted-foreground">
-                          ({formatCount(row.personalComparisons)})
-                        </span>
-                      </span>
-                    ),
+                    </span>
+                  ),
                 },
                 {
                   id: "consensusRank",

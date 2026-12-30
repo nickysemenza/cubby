@@ -72,7 +72,7 @@ interface GraphInspectorPathSearchState {
   destination?: EntityRef;
   pathIndex: number;
   isFetching: boolean;
-  isError: boolean;
+  error: unknown;
   data?: EntityGraphPathsOutput;
   onSelectDestination: (value: { entity: Entity; id: string }) => void;
   onSelectPathIndex: (index: number) => void;
@@ -110,11 +110,11 @@ export interface GraphInspectorDockProps {
   onCollapseBranch: (branch: EntityGraphBranch) => void;
   operations?: Pick<GraphExplorerOperations, "connections">;
   pathSearch: GraphInspectorPathSearchState;
-  onAskMap?: (question: string) => GraphSubgraphAnswer | void;
-  askResult?: GraphSubgraphAnswer | null;
-  onClearAskSpotlight?: () => void;
-  activeTab?: GraphInspectorTab;
-  onTabChange?: (tab: GraphInspectorTab) => void;
+  onAskMap: (question: string) => void;
+  askResult: GraphSubgraphAnswer | null;
+  onClearAskSpotlight: () => void;
+  activeTab: GraphInspectorTab;
+  onTabChange: (tab: GraphInspectorTab) => void;
   className?: string;
 }
 
@@ -125,12 +125,12 @@ const INSPECTOR_TABS: readonly GraphInspectorTab[] = [
   "ask",
 ];
 
-const QUICK_ASK_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
-  { label: "Total spend", prompt: "Total spend" },
-  { label: "Top hubs", prompt: "Top hubs" },
-  { label: "Warnings & overdue", prompt: "Warnings & overdue" },
-  { label: "Entity breakdown", prompt: "Entity breakdown" },
-];
+const QUICK_ASK_PROMPTS = [
+  "Total spend",
+  "Top hubs",
+  "Warnings & overdue",
+  "Entity breakdown",
+] as const;
 
 function InspectorHeaderMark({ node }: { node: EntityGraphNode }) {
   const color = isBrowserRoutedEntity(node.entityKind)
@@ -354,8 +354,6 @@ function MultiSelectionSummaryCard({
     () => computeSubgraphRollup(selectedNodes, []),
     [selectedNodes],
   );
-
-  if (selectedNodes.length <= 1) return null;
 
   return (
     <section
@@ -684,7 +682,7 @@ function PathsTab({
     destination,
     pathIndex,
     isFetching,
-    isError,
+    error,
     data,
     onSelectDestination,
     onSelectPathIndex,
@@ -722,10 +720,8 @@ function PathsTab({
             </output>
           ) : null}
 
-          {isError ? (
-            <Button variant="outline" size="sm" onClick={onRetry}>
-              Retry path search
-            </Button>
+          {error ? (
+            <ErrorDisplay error={error} title="path search" onRetry={onRetry} />
           ) : null}
 
           {data?.paths.map((candidate, index) => {
@@ -774,26 +770,19 @@ function PathsTab({
 
 function AskTab({
   onAskMap,
-  controlledResult,
+  result,
   onClearAskSpotlight,
 }: {
-  onAskMap?: (question: string) => GraphSubgraphAnswer | void;
-  controlledResult?: GraphSubgraphAnswer | null;
-  onClearAskSpotlight?: () => void;
+  onAskMap: (question: string) => void;
+  result: GraphSubgraphAnswer | null;
+  onClearAskSpotlight: () => void;
 }) {
   const [prompt, setPrompt] = useState("");
-  const [localResult, setLocalResult] = useState<GraphSubgraphAnswer | null>(
-    null,
-  );
-  const result =
-    controlledResult !== undefined ? controlledResult : localResult;
-
   const submitQuestion = (question: string) => {
     const trimmed = question.trim();
-    if (!trimmed || !onAskMap) return;
+    if (!trimmed) return;
     setPrompt(trimmed);
-    const next = onAskMap(trimmed);
-    if (next) setLocalResult(next);
+    onAskMap(trimmed);
   };
 
   return (
@@ -823,14 +812,13 @@ function AskTab({
             placeholder="Ask about spend, hubs, or warnings…"
             aria-label="Ask this map"
             className="h-8 flex-1 text-xs"
-            disabled={!onAskMap}
           />
           <Button
             type="submit"
             size="icon-sm"
             mobileSize="compact"
             aria-label="Submit map question"
-            disabled={!onAskMap || prompt.trim().length === 0}
+            disabled={prompt.trim().length === 0}
           >
             <SendIcon aria-hidden />
           </Button>
@@ -839,16 +827,15 @@ function AskTab({
         <div className="flex flex-wrap gap-1.5">
           {QUICK_ASK_PROMPTS.map((chip) => (
             <Button
-              key={chip.prompt}
+              key={chip}
               type="button"
               variant="outline"
               size="xs"
               mobileSize="compact"
-              disabled={!onAskMap}
-              onClick={() => submitQuestion(chip.prompt)}
+              onClick={() => submitQuestion(chip)}
               className="rounded-full text-2xs"
             >
-              {chip.label}
+              {chip}
             </Button>
           ))}
         </div>
@@ -862,20 +849,15 @@ function AskTab({
               <p className="min-w-0 text-xs font-semibold text-foreground">
                 {result.headline}
               </p>
-              {onClearAskSpotlight || localResult ? (
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  mobileSize="compact"
-                  aria-label="Clear map answer"
-                  onClick={() => {
-                    setLocalResult(null);
-                    onClearAskSpotlight?.();
-                  }}
-                >
-                  <CloseIcon className="size-3" aria-hidden />
-                </Button>
-              ) : null}
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                mobileSize="compact"
+                aria-label="Clear map answer"
+                onClick={onClearAskSpotlight}
+              >
+                <CloseIcon className="size-3" aria-hidden />
+              </Button>
             </div>
 
             {result.bullets.length > 0 ? (
@@ -905,7 +887,6 @@ function AskTab({
   );
 }
 
-/** Flowly-inspired animated right inspector dock with 4-tab segmented bar. */
 export function GraphInspectorDock({
   open,
   onClose,
@@ -942,15 +923,12 @@ export function GraphInspectorDock({
   onTabChange,
   className,
 }: GraphInspectorDockProps) {
-  const [internalTab, setInternalTab] = useState<GraphInspectorTab>("overview");
-  const currentTab = activeTab ?? internalTab;
   const rootKey = graphRefKey(root);
 
   const handleTabChange = (next: unknown) => {
     const matched = INSPECTOR_TABS.find((tab) => tab === next);
     if (!matched) return;
-    if (activeTab === undefined) setInternalTab(matched);
-    onTabChange?.(matched);
+    onTabChange(matched);
   };
 
   const innerContent = (
@@ -965,7 +943,7 @@ export function GraphInspectorDock({
       />
 
       <Tabs
-        value={currentTab}
+        value={activeTab}
         onValueChange={handleTabChange}
         className="flex min-h-0 flex-1 flex-col gap-0"
       >
@@ -1021,7 +999,7 @@ export function GraphInspectorDock({
           <TabsContent value="ask">
             <AskTab
               onAskMap={onAskMap}
-              controlledResult={askResult}
+              result={askResult}
               onClearAskSpotlight={onClearAskSpotlight}
             />
           </TabsContent>
@@ -1047,7 +1025,7 @@ export function GraphInspectorDock({
       aria-hidden={!open}
       inert={!open ? true : undefined}
       className={cn(
-        "flex h-full shrink-0 flex-col overflow-hidden bg-card/95 backdrop-blur-sm transition-[width] duration-200 ease-linear",
+        "flex h-full shrink-0 flex-col overflow-hidden bg-card/95 backdrop-blur-sm transition-[width] duration-200 ease-linear motion-reduce:transition-none",
         open ? "w-80 border-l border-border" : "w-0",
         className,
       )}

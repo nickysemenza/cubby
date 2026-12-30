@@ -72,7 +72,6 @@ describe("createLogger", () => {
     expect(() =>
       createLogger("request", {}, out).error("failed", { error }),
     ).not.toThrow();
-    expect(() => JSON.stringify(out.error.mock.calls[0]?.[0])).not.toThrow();
     expect(JSON.stringify(out.error.mock.calls[0]?.[0])).toContain(
       "nested failure",
     );
@@ -138,15 +137,13 @@ describe("createLogger", () => {
 
   it("forwards structured entries to setLogObserver without breaking logging on observer errors", () => {
     const out = sink();
-    const seen: Array<{ level: string; text: string; hasRawError: boolean }> =
-      [];
+    const seen: Array<{ level: string; text: string }> = [];
     const logger = createLogger("db", {}, out);
 
     setLogObserver((entry) => {
       seen.push({
         level: entry.level,
         text: entry.text,
-        hasRawError: entry.rawError instanceof Error,
       });
       // Recursive logging inside an observer must not loop, and throws must be swallowed.
       logger.debug("reentrant");
@@ -159,8 +156,6 @@ describe("createLogger", () => {
     expect(isStructuredLogPayload({ message: "plain console object" })).toBe(
       false,
     );
-    expect(seen).toEqual([
-      { level: "error", text: "[db] query failed", hasRawError: true },
-    ]);
+    expect(seen).toEqual([{ level: "error", text: "[db] query failed" }]);
   });
 });
