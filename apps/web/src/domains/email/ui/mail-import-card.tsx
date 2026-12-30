@@ -1,3 +1,4 @@
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
@@ -6,18 +7,18 @@ import {
   UnlinkedMemberNotice,
 } from "~/domains/account/ui/settings-member-scope";
 import {
-  SourceSyncStrip,
-  type SourceSyncState,
-} from "~/domains/account/ui/source-sync-strip";
+  instantFigure,
+  SourceSyncCard,
+  SyncDayStrip,
+  type SyncJob,
+  type SyncJobState,
+} from "~/domains/account/ui/source-sync-card";
 import { entityListHref } from "~/entity/entity-list-href";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
-import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
-import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
-import type { Fact } from "~/ui/domain/facts";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -45,6 +46,39 @@ function NeedsYouLink() {
       Mail needing review
     </Link>
   );
+}
+
+/** Checks run hourly by day, so a day without one is late. */
+const CHECK_LATE_AFTER_MS = 24 * 3_600_000;
+/** A crawl left on with searches to run has stalled once two days pass without one. */
+const CRAWL_STALLED_AFTER_MS = 48 * 3_600_000;
+
+function backfillState(input: {
+  crawling: boolean;
+  mailboxOn: boolean;
+  remaining: number;
+  searching: boolean;
+  lastSearchAt: string | null;
+  now: number | undefined;
+}): SyncJobState {
+  const { crawling, mailboxOn, remaining, searching, lastSearchAt, now } =
+    input;
+  if (remaining <= 0) return { label: "Caught up", stage: "done" };
+  if (!crawling)
+    return { label: "Off", stage: "ended", reason: "History crawl is off" };
+  if (!mailboxOn)
+    return { label: "Paused", stage: "ended", reason: "Mail checks off" };
+  return {
+    label: "On",
+    stage: "waiting",
+    reason: searching ? "Part-way through a search" : undefined,
+    // A long search finishes nothing for days, so only an idle crawl stalls.
+    stalled:
+      !searching &&
+      now !== undefined &&
+      lastSearchAt !== null &&
+      now - Date.parse(lastSearchAt) > CRAWL_STALLED_AFTER_MS,
+  };
 }
 
 /** Discovery spends within the household AI funding budgets. */
@@ -89,7 +123,6 @@ function MailImportSettingsBody({
     refetchOnMount: true,
     refetchOnWindowFocus: true,
   });
-  const pulse = useQuery(observability.householdPulse.queryOptions({}));
   const toggle = useActionMutation({
     mutationFn: () => purchaseImport.setMailImport.mutationOptions(),
     success:
@@ -139,9 +172,6 @@ function MailImportSettingsBody({
   });
 
   const mailboxes = status.data?.mailboxes ?? [];
-  const gmailHeartbeat = pulse.data?.data?.sourceHeartbeats.find(
-    (h) => h.key === "gmail",
-  );
 
   return (
     <Stack gap="md">
@@ -159,52 +189,89 @@ function MailImportSettingsBody({
 
       {mailboxes.map((mailbox) => {
         const id = `mail-import-${mailbox.mailboxId}`;
-        const stripStatus: SourceSyncState = !mailbox.enabled
-          ? { label: "Paused", stage: "ended", reason: "mail checks off" }
-          : gmailHeartbeat?.status === "quiet"
+        const importState: SyncJobState = !mailbox.enabled
+          ? { label: "Paused", stage: "ended", reason: "Mail checks off" }
+          : displayNow !== undefined &&
+              mailbox.lastCheckedAt !== null &&
+              displayNow - Date.parse(mailbox.lastCheckedAt) >
+                CHECK_LATE_AFTER_MS
             ? {
                 label: "Quiet",
                 stage: "waiting",
-                reason: gmailHeartbeat.detail,
+                reason: "No check for over a day",
               }
             : { label: "Active", stage: "done" };
-
-        const facts: Fact[] = [];
-        if (gmailHeartbeat?.lastSeenAt) {
-          facts.push({
-            label: "Last checked",
-            value:
-              displayNow === undefined
-                ? formatInstant(gmailHeartbeat.lastSeenAt, "monthDayTime")
-                : formatCompactRelative(gmailHeartbeat.lastSeenAt, displayNow),
-            title: formatInstant(gmailHeartbeat.lastSeenAt, "timestampExact"),
-            className: "font-mono tabular-nums",
-          });
-        }
-        facts.push(
+        const { vendors, charges, senders, inProgress } = mailbox.searches;
+        const finished =
+          vendors.completed + charges.completed + senders.completed;
+        const total = vendors.total + charges.total + senders.total;
+        const remainingSearches = total - finished;
+        const jobs: SyncJob[] = [
           {
-            label: "Vendor backfill",
-            value: `${formatCount(mailbox.searches.vendors.completed)} / ${formatCount(mailbox.searches.vendors.total)}`,
-            className: "font-mono tabular-nums",
+            name: "Daily import",
+            state: importState,
+            moved: instantFigure(
+              mailbox.lastCheckedAt,
+              displayNow,
+              "last checked",
+            ),
+            pace: mailbox.enabled
+              ? { value: "Hourly", detail: "7 a.m.–10 p.m. PT" }
+              : undefined,
           },
           {
-            label: "Charge searches",
-            value: `${formatCount(mailbox.searches.charges.completed)} / ${formatCount(mailbox.searches.charges.total)}`,
-            className: "font-mono tabular-nums",
+            name: "History backfill",
+            state: backfillState({
+              crawling: status.data?.historicalEnabled ?? false,
+              mailboxOn: mailbox.enabled,
+              remaining: remainingSearches,
+              searching: inProgress !== null,
+              lastSearchAt: mailbox.lastSearchAt,
+              now: displayNow,
+            }),
+            moved: instantFigure(
+              mailbox.lastSearchAt,
+              displayNow,
+              mailbox.lastSearchAt ? "last search" : undefined,
+            ),
+            progress: {
+              value: `${formatCount(finished)} / ${formatCount(total)} searches`,
+              detail: [
+                ["vendors", vendors] as const,
+                ["charges", charges] as const,
+                ...(senders.total > 0 ? [["senders", senders] as const] : []),
+              ]
+                .map(
+                  ([label, search]) =>
+                    `${formatCount(search.completed)} / ${formatCount(search.total)} ${label}`,
+                )
+                .join(" · "),
+            },
+            pace: {
+              value: countLabel(
+                mailbox.searchDays
+                  .slice(-7)
+                  .reduce((sum, day) => sum + day.count, 0),
+                "search",
+                { formatted: true },
+              ),
+              detail: "in the last 7 days",
+            },
+            about: inProgress ? (
+              <>
+                Current query{" "}
+                <span className="font-mono break-all">{inProgress.query}</span>
+              </>
+            ) : undefined,
+            history: (
+              <SyncDayStrip
+                caption="Searches a day"
+                days={mailbox.searchDays}
+                unit="searches"
+              />
+            ),
           },
-        );
-        if (mailbox.searches.inProgress) {
-          facts.push({
-            label: "Current query",
-            value: mailbox.searches.inProgress.query,
-            className: "font-mono",
-          });
-        }
-
-        const remainingSearches =
-          mailbox.searches.vendors.total -
-          mailbox.searches.vendors.completed +
-          (mailbox.searches.charges.total - mailbox.searches.charges.completed);
+        ];
 
         return (
           <Stack key={mailbox.mailboxId} gap="sm">
@@ -260,9 +327,9 @@ function MailImportSettingsBody({
               </label>
             </div>
 
-            <SourceSyncStrip
-              status={stripStatus}
-              facts={facts}
+            <SourceSyncCard
+              name={mailbox.label}
+              jobs={jobs}
               sourcesLinkLabel="Mail coverage & vendors"
               sourcesView="mail"
               actions={

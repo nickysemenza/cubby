@@ -1,11 +1,19 @@
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 
 import type { SettingsMemberTarget } from "~/domains/account/ui/settings-member-scope";
 import {
-  SourceSyncStrip,
-  type SourceSyncState,
-} from "~/domains/account/ui/source-sync-strip";
+  instantFigure,
+  isStalledSince,
+  pagesInLastHour,
+  SourceSyncCard,
+  SyncDayStrip,
+  type SyncFigure,
+  type SyncJob,
+  type SyncJobState,
+  SyncLiveLine,
+} from "~/domains/account/ui/source-sync-card";
 import {
   formatCountdown,
   useSecondClock,
@@ -16,14 +24,10 @@ import type {
 } from "~/domains/shop/shop.contract";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { shop } from "~/integrations/tanstack-query/generated/domains/shop.gen";
-import {
-  formatCalendarDay,
-  formatCompactRelative,
-  formatInstant,
-} from "~/lib/date-format";
+import { formatCalendarDay, formatInstant } from "~/lib/date-format";
+import { formatDuration } from "~/lib/format-duration";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
-import type { Fact } from "~/ui/domain/facts";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -33,6 +37,8 @@ import {
 import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
+
+type ShopSyncHealth = NonNullable<ShopConnectionStatus["syncHealth"]>;
 
 const BACKFILL_POLL_INTERVAL_MS = 5_000;
 const BACKFILL_WAIT_OVERDUE_MS = 60_000;
@@ -75,248 +81,228 @@ function isFailedBackfill(backfill: ShopBackfillStatus | null): boolean {
   );
 }
 
-function formatBackfillProgressCounts(backfill: ShopBackfillStatus): string {
+/** Records the traversal has read; Shop never says how many remain. */
+function backfillProgress(backfill: ShopBackfillStatus): SyncFigure {
   const orders = backfill.nativeOrders + backfill.emailOrders;
-  const parts = [
-    `${formatCount(orders)} ${orders === 1 ? "order" : "orders"}`,
-    ...(backfill.standaloneShipments > 0
-      ? [
-          `${formatCount(backfill.standaloneShipments)} ${backfill.standaloneShipments === 1 ? "shipment" : "shipments"}`,
-        ]
-      : []),
-    `${formatCount(backfill.pagesFetched)} ${backfill.pagesFetched === 1 ? "page" : "pages"}`,
-    ...(backfill.unresolvedOrders > 0
-      ? [`${formatCount(backfill.unresolvedOrders)} unresolved`]
-      : []),
-  ];
-  return parts.join(" · ");
+  return {
+    value: countLabel(orders, "order", { formatted: true }),
+    detail: [
+      ...(backfill.standaloneShipments > 0
+        ? [
+            countLabel(backfill.standaloneShipments, "shipment", {
+              formatted: true,
+            }),
+          ]
+        : []),
+      countLabel(backfill.pagesFetched, "page", { formatted: true }),
+    ].join(" · "),
+  };
 }
 
-function backfillStateLabel(backfill: ShopBackfillStatus): string {
-  switch (backfill.status) {
-    case "running":
-      return "Running";
-    case "paused_auth":
-      return "Reconnect required";
-    case "paused":
-    case "paused_offline":
-      return "Paused";
-    case "completed":
-      return "Complete";
-    case "failed":
-    case "dispatch_failed":
-      return "Failed";
-    default:
-      return backfill.status.replaceAll("_", " ");
-  }
-}
-
-function deriveShopStripState(input: {
-  connected: boolean;
+function routineState(input: {
   retryAtMs: number;
-  nextPageAtMs: number | null;
-  backfillRetryAtMs: number | null;
   now: number;
-  backfill: ShopBackfillStatus | null;
-  hasCompletedSync: boolean;
-}): SourceSyncState {
-  const {
-    connected,
-    retryAtMs,
-    nextPageAtMs,
-    backfillRetryAtMs,
-    now,
-    backfill,
-    hasCompletedSync,
-  } = input;
-  if (!connected && backfill) {
-    return {
-      label:
-        backfill.status === "paused_auth"
-          ? "Reconnect required"
-          : "Backfill paused",
-      stage: "needs_you",
-    };
-  }
-  if (backfillRetryAtMs !== null) {
-    const retryIn = formatCountdown(backfillRetryAtMs, now);
-    return {
-      label: "Waiting for Shop",
-      stage: "waiting",
-      reason: `Retry in ${retryIn.replace(/^\+/u, "")}`,
-    };
-  }
-  if (retryAtMs > now) {
+  synced: boolean;
+}): SyncJobState {
+  const { retryAtMs, now, synced } = input;
+  if (retryAtMs > now)
     return {
       label: "Rate limited",
       stage: "waiting",
       reason: `Retry at ${formatInstant(new Date(retryAtMs).toISOString(), "clock")} (${formatCountdown(retryAtMs, now)})`,
     };
-  }
-  if (backfill?.status === "running") {
-    const label =
-      backfill.scope === "all" ? "Backfilling history" : "Backfilling";
-    if (nextPageAtMs !== null) {
-      return {
-        label,
-        stage: "waiting",
-        reason: `Next page in ${formatCountdown(nextPageAtMs, now)}`,
-      };
-    }
-    return { label, stage: "working" };
-  }
-  if (isPausedBackfill(backfill)) {
-    return {
-      label:
-        backfill?.status === "paused_auth"
-          ? "Reconnect required"
-          : "Backfill paused",
-      stage: "needs_you",
-    };
-  }
-  if (isFailedBackfill(backfill)) {
-    return {
-      label: "Backfill failed",
-      stage: "stuck",
-    };
-  }
-  return hasCompletedSync
+  return synced
     ? { label: "Healthy", stage: "done" }
     : { label: "Connected", stage: "ended" };
 }
 
-function backfillFacts(
-  backfill: ShopBackfillStatus,
-  displayNow: number | undefined,
-  waitingForShop = false,
-): Fact[] {
-  const scopeLabel =
-    backfill.scope === "all"
-      ? "History backfill"
-      : backfill.from && backfill.to
-        ? `Backfill (${formatCalendarDay(backfill.from, "dateShort")} – ${formatCalendarDay(backfill.to, "dateShort")})`
-        : "Backfill";
-  const endedSummary =
-    backfill.status === "completed" && backfill.endedAt
-      ? displayNow === undefined
-        ? formatInstant(backfill.endedAt, "monthDayTime")
-        : formatCompactRelative(backfill.endedAt, displayNow)
-      : null;
-  const paused = isPausedBackfill(backfill);
-  const failed = isFailedBackfill(backfill);
-  const oldestValue = backfill.oldestPlacedAt
-    ? formatInstant(backfill.oldestPlacedAt, "dateShort")
-    : backfill.status === "running" && backfill.pagesFetched === 0
-      ? "Scanning…"
-      : "—";
-  return [
-    {
-      label: scopeLabel,
-      value: (
-        <RecordPillHost host="prose">
-          <span className="inline-flex flex-wrap items-baseline gap-1.5">
-            {!waitingForShop && (
-              <>
-                <span>{backfillStateLabel(backfill)}</span>
-                <span aria-hidden>·</span>
-              </>
-            )}
-            <span className="font-mono tabular-nums">
-              {formatBackfillProgressCounts(backfill)}
-            </span>
-            {endedSummary ? (
-              <>
-                <span aria-hidden>·</span>
-                <span className="font-mono tabular-nums">{endedSummary}</span>
-              </>
-            ) : null}
-            <EntityRefLink
-              entity="run"
-              id={backfill.run}
-              name={
-                backfill.scope === "all"
-                  ? "Shop history backfill"
-                  : "Shop backfill"
-              }
-            />
-          </span>
-        </RecordPillHost>
-      ),
-      title: backfill.endedAt
-        ? formatInstant(backfill.endedAt, "timestampExact")
-        : backfill.lastPageAt
-          ? `Last page ${formatInstant(backfill.lastPageAt, "timestampExact")}`
-          : undefined,
-      tone:
-        paused || backfill.unresolvedOrders > 0
-          ? "warning"
-          : failed
-            ? "destructive"
-            : undefined,
-    },
-    {
-      label: "Oldest order seen",
-      value: oldestValue,
-      title: backfill.oldestPlacedAt
-        ? formatInstant(backfill.oldestPlacedAt, "timestampExact")
-        : undefined,
-      className: "font-mono tabular-nums",
-    },
-  ];
+function backfillState(input: {
+  connected: boolean;
+  backfill: ShopBackfillStatus;
+  nextPageAtMs: number | null;
+  backfillRetryAtMs: number | null;
+  now: number;
+}): SyncJobState {
+  const { connected, backfill, nextPageAtMs, backfillRetryAtMs, now } = input;
+  const inTime = (untilMs: number) =>
+    formatCountdown(untilMs, now).replace(/^\+/u, "");
+  if (backfill.status === "paused_auth")
+    return { label: "Reconnect required", stage: "needs_you" };
+  if (isPausedBackfill(backfill) || !connected)
+    return { label: "Paused", stage: "needs_you" };
+  if (backfillRetryAtMs !== null)
+    return {
+      label: "Waiting for Shop",
+      stage: "waiting",
+      reason: `Retry in ${inTime(backfillRetryAtMs)}`,
+    };
+  if (isFailedBackfill(backfill)) return { label: "Failed", stage: "stuck" };
+  if (backfill.status === "completed")
+    return { label: "Complete", stage: "done" };
+  if (backfill.status !== "running")
+    return { label: backfill.status.replaceAll("_", " "), stage: "ended" };
+  if (nextPageAtMs !== null)
+    return {
+      label: "Running",
+      stage: "working",
+      reason: `Next page in ${inTime(nextPageAtMs)}`,
+    };
+  return {
+    label: "Running",
+    stage: "working",
+    stalled: isStalledSince(backfill.lastPageAt ?? backfill.startedAt, now),
+  };
 }
 
-function buildShopFacts(
-  data: ShopConnectionStatus,
+/** The account's lifetime rate limits from Shop (an HTTP 429 or its
+ * `rate_limited` reply), and when the last one came if it is on record. */
+function accountLimits(
+  syncHealth: ShopSyncHealth,
   displayNow: number | undefined,
-  waitingForShop: boolean,
-): Fact[] {
-  const syncHealth = data.syncHealth;
-  const backfill = syncHealth?.backfill ?? null;
-  if (!data.connected) {
-    return backfill ? backfillFacts(backfill, displayNow) : [];
+): SyncFigure {
+  const { upstream429Count, localDeferralCount, lastUpstream429At } =
+    syncHealth;
+  const detail = `rate limits ${formatCount(upstream429Count)} · deferrals ${formatCount(localDeferralCount)}, all time`;
+  if (lastUpstream429At) {
+    const last = instantFigure(lastUpstream429At, displayNow, detail);
+    return { ...last, value: <>Last rate limit {last.value}</> };
   }
-  const latestIncremental = syncHealth?.latestIncremental ?? null;
-  const latestBackfill = syncHealth?.latestBackfill ?? null;
-  return [
-    {
-      label: "Last sync",
-      value: latestIncremental
-        ? displayNow === undefined
-          ? formatInstant(latestIncremental.completedAt, "monthDayTime")
-          : formatCompactRelative(latestIncremental.completedAt, displayNow)
-        : "Not yet",
-      title: latestIncremental
-        ? formatInstant(latestIncremental.completedAt, "timestampExact")
-        : undefined,
-      className: "font-mono tabular-nums",
-    },
-    ...(backfill ? backfillFacts(backfill, displayNow, waitingForShop) : []),
-    ...(latestBackfill && backfill?.scope !== "all"
-      ? [
-          {
-            label: "Latest backfill window",
-            value: `${formatInstant(latestBackfill.windowFrom, "dateShort")} – ${formatInstant(latestBackfill.windowTo, "dateShort")}`,
-            className: "font-mono tabular-nums",
-          },
-        ]
-      : []),
-    ...(syncHealth
-      ? [
-          {
-            label: "Rate limits",
-            value: `${formatCount(syncHealth.upstream429Count)} 429s · ${formatCount(syncHealth.localDeferralCount)} deferrals`,
-            className: "font-mono tabular-nums",
-            tone:
-              syncHealth.upstream429Count > 0
-                ? ("warning" as const)
-                : undefined,
-          },
-        ]
-      : []),
-  ];
+  return {
+    value: upstream429Count > 0 ? "Last one not recorded" : "No rate limits",
+    detail,
+  };
 }
 
-function ShopSyncStripSection({
+/** The last household day a window covers; `windowTo` is the midnight after it. */
+const lastDayOf = (window: { windowTo: string }) =>
+  formatInstant(new Date(Date.parse(window.windowTo) - 1), "dateShort");
+
+function routineJob(
+  syncHealth: ShopSyncHealth | null,
+  state: SyncJobState,
+  displayNow: number | undefined,
+): SyncJob {
+  const latest = syncHealth?.latestIncremental ?? null;
+  const days = syncHealth?.incrementalDays ?? [];
+  const today = days.at(-1);
+  return {
+    name: "Routine sync",
+    state,
+    moved: instantFigure(latest?.completedAt, displayNow),
+    progress: latest
+      ? {
+          value: lastDayOf(latest),
+          detail: "read through",
+        }
+      : undefined,
+    pace: today
+      ? {
+          value: countLabel(today.count, "page", { formatted: true }),
+          detail: "today",
+        }
+      : undefined,
+    limits: syncHealth ? accountLimits(syncHealth, displayNow) : undefined,
+    history: <SyncDayStrip caption="Pages a day" days={days} unit="pages" />,
+  };
+}
+
+function backfillPace(backfill: ShopBackfillStatus, now: number): SyncFigure {
+  if (backfill.status === "running")
+    return backfill.activity.length > 0
+      ? {
+          value: countLabel(pagesInLastHour(backfill.activity, now), "page", {
+            formatted: true,
+          }),
+          detail: "in the last hour",
+        }
+      : { value: "Not measured", detail: "from the next page on" };
+  return backfill.startedAt && backfill.endedAt
+    ? {
+        value: formatDuration(
+          Date.parse(backfill.endedAt) - Date.parse(backfill.startedAt),
+        ),
+        detail: "start to finish",
+      }
+    : { value: "Not running" };
+}
+
+function backfillJob(input: {
+  backfill: ShopBackfillStatus;
+  state: SyncJobState;
+  latestBackfill: ShopSyncHealth["latestBackfill"];
+  displayNow: number | undefined;
+  now: number;
+}): SyncJob {
+  const { backfill, state, latestBackfill, displayNow, now } = input;
+  const running = backfill.status === "running";
+  const facts = [
+    backfill.oldestPlacedAt
+      ? `Oldest order seen ${formatInstant(backfill.oldestPlacedAt, "dateShort")}`
+      : running && backfill.pagesFetched === 0
+        ? "Scanning for the first orders"
+        : null,
+    latestBackfill && backfill.scope !== "all"
+      ? `Latest backfill window ${formatInstant(latestBackfill.windowFrom, "dateShort")} – ${lastDayOf(latestBackfill)}`
+      : null,
+  ].filter((fact) => fact !== null);
+  return {
+    name:
+      backfill.scope === "all"
+        ? "History backfill"
+        : backfill.from && backfill.to
+          ? `Backfill (${formatCalendarDay(backfill.from, "dateShort")} – ${formatCalendarDay(backfill.to, "dateShort")})`
+          : "Backfill",
+    state,
+    moved: instantFigure(
+      backfill.lastPageAt ?? backfill.endedAt,
+      displayNow,
+      backfill.lastPageAt ? "last page" : undefined,
+    ),
+    progress: backfillProgress(backfill),
+    pace: backfillPace(backfill, now),
+    limits: {
+      value:
+        backfill.upstream429Count > 0
+          ? countLabel(backfill.upstream429Count, "rate limit", {
+              formatted: true,
+            })
+          : "No rate limits",
+      detail: `deferrals ${formatCount(backfill.localDeferralCount)}, this Run`,
+    },
+    about: (
+      <RecordPillHost host="prose">
+        <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <EntityRefLink
+            entity="run"
+            id={backfill.run}
+            name={
+              backfill.scope === "all"
+                ? "Shop history backfill"
+                : "Shop backfill"
+            }
+          />
+          {backfill.unresolvedOrders > 0 ? (
+            <span className="font-medium text-warning-ink">
+              {formatCount(backfill.unresolvedOrders)} unresolved
+            </span>
+          ) : null}
+          {facts.map((fact) => (
+            <span key={fact}>{fact}</span>
+          ))}
+        </span>
+      </RecordPillHost>
+    ),
+    history: running ? (
+      <SyncLiveLine
+        activity={backfill.activity}
+        now={displayNow ?? now}
+        label="Records read"
+      />
+    ) : undefined,
+  };
+}
+
+function ShopSyncSection({
   data,
   delay,
   retryAtMs,
@@ -344,11 +330,8 @@ function ShopSyncStripSection({
     Boolean(backfill && (backfill.status === "running" || backfillPaused));
   if (!data.connected && !showDisconnectedBackfill) return null;
 
-  const hasCompletedSync = Boolean(
-    syncHealth?.latestIncremental ||
-    syncHealth?.latestBackfill ||
-    backfill?.status === "completed",
-  );
+  // The second clock stands still between waits, so ages read the display clock.
+  const clock = Math.max(now, displayNow ?? now);
   const hasPageWait = Number.isFinite(waitingUntilMs) && waitingUntilMs > 0;
   const nextPageAtMs =
     hasPageWait && waitingUntilMs > now ? waitingUntilMs : null;
@@ -359,16 +342,38 @@ function ShopSyncStripSection({
     effectiveRetryAtMs > now
       ? effectiveRetryAtMs
       : null;
-  const stripStatus = deriveShopStripState({
-    connected: data.connected,
-    retryAtMs,
-    nextPageAtMs,
-    backfillRetryAtMs,
-    now,
-    backfill,
-    hasCompletedSync,
-  });
-  const facts = buildShopFacts(data, displayNow, backfillRetryAtMs !== null);
+  const jobs: SyncJob[] = [
+    ...(data.connected
+      ? [
+          routineJob(
+            syncHealth,
+            routineState({
+              retryAtMs,
+              now,
+              synced: Boolean(syncHealth?.latestIncremental),
+            }),
+            displayNow,
+          ),
+        ]
+      : []),
+    ...(backfill
+      ? [
+          backfillJob({
+            backfill,
+            state: backfillState({
+              connected: data.connected,
+              backfill,
+              nextPageAtMs,
+              backfillRetryAtMs,
+              now: clock,
+            }),
+            latestBackfill: syncHealth?.latestBackfill ?? null,
+            displayNow,
+            now: clock,
+          }),
+        ]
+      : []),
+  ];
   const resumeDatedBackfill =
     backfillPaused && backfill?.scope === "dated" && Boolean(backfill.from);
   const backfillButtonLabel =
@@ -386,9 +391,9 @@ function ShopSyncStripSection({
 
   return (
     <>
-      <SourceSyncStrip
-        status={stripStatus}
-        facts={facts}
+      <SourceSyncCard
+        name="Shop"
+        jobs={jobs}
         sourcesLinkLabel="Shop source & sync detail"
         sourcesSource="shop"
         actions={
@@ -581,7 +586,7 @@ export function ShopConnection({
         </Row>
       )}
 
-      <ShopSyncStripSection
+      <ShopSyncSection
         data={data}
         delay={delay}
         retryAtMs={retryAtMs}

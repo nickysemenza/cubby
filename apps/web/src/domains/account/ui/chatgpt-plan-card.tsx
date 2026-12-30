@@ -4,6 +4,7 @@ import {
   chatGptStatus,
 } from "@cubby/schemas/chatgpt";
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { z } from "zod";
@@ -11,7 +12,6 @@ import { z } from "zod";
 import type { SettingsMemberTarget } from "~/domains/account/ui/settings-member-scope";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
-import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import {
@@ -203,15 +203,21 @@ export function ChatGptPlanSettings({
                     Refresh models
                   </Button>
                 </Row>
-                <div>
-                  <h3 className="mb-2 text-sm font-medium">Available models</h3>
-                  <AvailableModels
-                    models={models.data}
-                    pending={models.isPending}
+                {models.isError ? (
+                  <InlineLoadFailure
+                    title="available models"
                     error={models.error}
                     onRetry={() => void models.refetch()}
                   />
-                </div>
+                ) : (
+                  <StatusText>
+                    {models.isPending
+                      ? "Checking plan access…"
+                      : models.data.length === 0
+                        ? "No models are available for this account."
+                        : `${countLabel(models.data.length, "model", { formatted: true })} available.`}
+                  </StatusText>
+                )}
               </>
             ) : null}
           </>
@@ -276,42 +282,5 @@ export function ChatGptPlanSettings({
         ) : null}
       </Stack>
     </div>
-  );
-}
-
-function AvailableModels({
-  models,
-  pending,
-  error,
-  onRetry,
-}: {
-  models: z.infer<typeof modelList> | undefined;
-  pending: boolean;
-  error: Error | null;
-  onRetry: () => void;
-}) {
-  return pending ? (
-    <StatusText>Loading available models…</StatusText>
-  ) : error !== null ? (
-    <InlineLoadFailure
-      title="available models"
-      error={error}
-      onRetry={onRetry}
-    />
-  ) : models?.length ? (
-    <StaticTable
-      rows={models}
-      rowKey={(model) => model.slug}
-      columns={(col) => [
-        col.text("Model", (model) => model.display_name, {
-          cellClassName: "break-words whitespace-normal",
-        }),
-        col.text("Model ID", (model) => model.slug, {
-          cellClassName: "font-mono break-all whitespace-normal",
-        }),
-      ]}
-    />
-  ) : (
-    <StatusText>No models are available for this account.</StatusText>
   );
 }

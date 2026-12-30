@@ -337,6 +337,7 @@ describe("observability overview", () => {
         streak: 0,
         upstream429Count: 2,
         localDeferralCount: 3,
+        lastUpstream429At: null,
         lastErrorDetail: null,
         updatedAt: null,
       }),

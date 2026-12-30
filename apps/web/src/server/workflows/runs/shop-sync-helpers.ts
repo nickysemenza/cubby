@@ -5,6 +5,7 @@ import {
   type ShopBackfillUnresolvedSample,
   type ShopSyncInput,
 } from "@cubby/schemas/run-fields";
+import { recordSyncActivity } from "@cubby/schemas/sync-activity";
 import { z } from "zod";
 
 import type {
@@ -128,7 +129,8 @@ export function midpointPlainDate(from: string, to: string): string {
 /**
  * Reset traversal-scoped counts and summary for a fresh full-history pass
  * (after an expired-cursor recovery or manual resume) while preserving
- * Run-level rate-limit counters so restarted traversals never double-count.
+ * Run-level rate-limit counters and page activity, so restarted traversals never
+ * double-count and the Run's history stays whole.
  */
 export function resetFullHistoryTraversal(
   priorCounts: ShopWindowCounts,
@@ -162,6 +164,7 @@ export function resetFullHistoryTraversal(
       upstream429Count,
       localDeferralCount,
       unresolvedOrders: 0,
+      ...(priorSummary.activity && { activity: priorSummary.activity }),
       oldestPlacedAt: null,
       lastPageAt: null,
     },
@@ -401,6 +404,13 @@ export function buildNextShopSummary(input: {
     unresolvedOrders:
       priorSummary.unresolvedOrders + unresolvedAdditions.length,
     ...(unresolvedSamples ? { unresolvedSamples } : {}),
+    activity: recordSyncActivity(priorSummary.activity, {
+      at: lastPageAt,
+      records:
+        pageDelta.nativeOrders +
+        pageDelta.emailOrders +
+        pageDelta.standaloneShipments,
+    }),
     oldestPlacedAt,
     lastPageAt,
   };

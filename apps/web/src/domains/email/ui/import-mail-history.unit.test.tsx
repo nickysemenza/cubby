@@ -24,6 +24,9 @@ const mailboxStatus = {
         inProgress: null,
         nextPending: [],
       },
+      searchDays: [],
+      lastSearchAt: null,
+      lastCheckedAt: null,
     },
   ],
 } satisfies MailImportStatus;

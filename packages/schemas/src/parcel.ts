@@ -4,6 +4,7 @@ import {
   runShortcode,
   shipmentShortcode,
 } from "./identifier-fields";
+import { syncActivityDay } from "./sync-activity";
 
 const count = z.int().nonnegative();
 const timestamp = z.iso.datetime();
@@ -125,6 +126,10 @@ export const parcelStatusOut = z.object({
     add: parcelQuotaBucketStatus,
   }),
   lastSyncedAt: timestamp.nullable(),
+  /** When Parcel last answered 429; null if never, or before it was recorded. */
+  lastUpstream429At: timestamp.nullable(),
+  /** Syncs that read Parcel, per household day; deferred and failed reads are left out. */
+  syncDays: z.array(syncActivityDay),
 });
 export type ParcelStatusOut = z.infer<typeof parcelStatusOut>;
 

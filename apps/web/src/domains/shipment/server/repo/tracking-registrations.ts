@@ -17,10 +17,13 @@ import {
   shipmentPurpose,
   shipmentTrackingComparisonKey,
 } from "@cubby/schemas/shipment-fields";
+import type { SyncActivityDay } from "@cubby/schemas/sync-activity";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import {
   and,
   eq,
+  gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -40,10 +43,16 @@ import {
 import { shipmentObservationDaySql } from "~/domains/shipment/server/repo/delivery-state";
 import { linkShipmentFromSources } from "~/domains/shipment/server/repo/evidence-intake";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
+import { householdDateTime, householdLocalDate } from "~/lib/household-date";
+import { denseSyncDays, syncActivityFrom } from "~/lib/sync-activity";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
+import {
+  householdDayOfInstantSql,
+  textArrayParam,
+  uuidArrayParam,
+} from "~/server/db/helpers/query";
 import {
   ledgerParty,
   parcelSyncReceipt,
@@ -1097,4 +1106,36 @@ export async function insertParcelSyncReceipt(
   },
 ) {
   await getDb(db).insert(parcelSyncReceipt).values(receipt);
+}
+
+/**
+ * Syncs that read one member's account, per household day. A deferred or failed
+ * read leaves a receipt too, with an error and no deliveries.
+ */
+export async function readParcelSyncDays(
+  db: Database,
+  ledgerPartyId: string,
+): Promise<SyncActivityDay[]> {
+  const today = householdLocalDate();
+  const rows = await getDb(db)
+    .select({
+      day: householdDayOfInstantSql(parcelSyncReceipt.completedAt),
+      count: sql<number>`count(*)::int`,
+    })
+    .from(parcelSyncReceipt)
+    .where(
+      and(
+        eq(parcelSyncReceipt.ledgerPartyId, ledgerPartyId),
+        or(
+          isNull(parcelSyncReceipt.error),
+          gt(parcelSyncReceipt.deliveriesSeen, 0),
+        ),
+        gte(
+          parcelSyncReceipt.completedAt,
+          householdDateTime(syncActivityFrom(today)),
+        ),
+      ),
+    )
+    .groupBy(sql`1`);
+  return denseSyncDays(new Map(rows.map((r) => [r.day, r.count])), today);
 }
