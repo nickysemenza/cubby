@@ -392,8 +392,13 @@
                     }
                     ForEach(InventoryShelfFacet.allCases) { facet in
                         if let value = query[keyPath: facet.selection] {
-                            let label = facetLabel(facet, value: value, summary: summary)
-                            removeFilter(label, color: facet == .color ? standardColor(value) : nil) {
+                            let choice = facet.choices(in: summary).dropFirst().first {
+                                $0.value == value
+                            }
+                            removeFilter(
+                                choice?.label ?? facetLabel(facet, value: value),
+                                swatch: choice?.hex.map { ColorSwatch(hexes: [$0], size: .small) }
+                            ) {
                                 $0[keyPath: facet.selection] = nil
                                 if facet == .color { $0.includeNearbyColors = false }
                             }
@@ -407,20 +412,8 @@
             .scrollIndicators(.hidden)
         }
 
-        /// The server's own standard shade for a family, from a loaded item drawn with it. Facet
-        /// choices carry no shade, and another item's exact shade would misstate the filter.
-        private func standardColor(_ family: String) -> ProductColorFact? {
-            visibleItems.first {
-                $0.color.from == .family && $0.color.families.map(\.rawValue) == [family]
-            }?.color
-        }
-
-        private func facetLabel(_ facet: InventoryShelfFacet, value: String, summary: InventoryShelfOut)
-            -> String
-        {
-            if let choice = facet.choices(in: summary).dropFirst().first(where: { $0.value == value }) {
-                return choice.label
-            }
+        /// Names a chosen filter the current choices no longer include.
+        private func facetLabel(_ facet: InventoryShelfFacet, value: String) -> String {
             if facet == .maker, let selectedMaker, selectedMaker.id == value {
                 return selectedMaker.name
             }
@@ -428,13 +421,13 @@
         }
 
         private func removeFilter(
-            _ title: String, color: ProductColorFact? = nil,
+            _ title: String, swatch: ColorSwatch? = nil,
             action: @escaping (inout InventoryShelfQuery) -> Void
         ) -> some View {
             Button {
                 updateQuery(action)
             } label: {
-                InventoryShelfPill(title: title, selected: true, color: color, icon: .close)
+                InventoryShelfPill(title: title, selected: true, swatch: swatch, icon: .close)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Remove \(title) filter")

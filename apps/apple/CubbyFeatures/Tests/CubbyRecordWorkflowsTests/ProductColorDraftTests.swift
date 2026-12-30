@@ -72,7 +72,8 @@ struct ProductColorDraftTests {
         #expect(
             try facts(own: faded).restoresOwn
                 == SetProductColorInput(
-                    productId: ProductCode("PRD-2C01"), own: .init(family: .green, hex: "#8FA58F", secondaryFamily: nil)))
+                    productId: ProductCode("PRD-2C01"),
+                    own: .init(family: .green, hex: "#8FA58F", secondaryFamily: nil)))
         #expect(
             try facts().restoresOwn
                 == SetProductColorInput(productId: ProductCode("PRD-2C01"), own: nil, unset: []))

@@ -119,7 +119,7 @@
                     Button(action: editColor) {
                         InventoryShelfPill(
                             title: item.color.displayName ?? "Color",
-                            color: item.color,
+                            swatch: ColorSwatch(item.color, size: .small),
                             icon: .edit,
                             maxLines: 2
                         )
@@ -128,7 +128,8 @@
                     .accessibilityLabel("Edit color for \(item.title)")
                     .accessibilityValue(item.color.displayName ?? "Unknown")
                 } else if let name = item.color.displayName {
-                    InventoryShelfPill(title: name, color: item.color, maxLines: 2)
+                    InventoryShelfPill(
+                        title: name, swatch: ColorSwatch(item.color, size: .small), maxLines: 2)
                 }
             }
         }
@@ -189,13 +190,13 @@
     struct InventoryShelfPill: View {
         let title: String
         var selected = false
-        var color: ProductColorFact?
+        var swatch: ColorSwatch?
         var icon: CubbyIcon?
         var maxLines = 1
 
         var body: some View {
             HStack(spacing: CubbyTokens.Space.xs) {
-                if let color { ColorSwatch(color, size: .small) }
+                swatch
                 Text(title)
                     .lineLimit(maxLines)
                     .fixedSize(horizontal: false, vertical: true)
