@@ -63,7 +63,7 @@ export const QuickActionsMenu = ({ expanded }: { expanded?: boolean }) => {
                     expanded !== undefined && "size-7 md:size-7 md:p-0",
                     expanded && "lg:w-full lg:justify-start lg:px-2",
                   )}
-                  aria-label="Quick actions"
+                  aria-label="Create"
                 />
               }
             />
@@ -73,7 +73,7 @@ export const QuickActionsMenu = ({ expanded }: { expanded?: boolean }) => {
           {expanded && <span className="hidden lg:inline">Create</span>}
         </TooltipTrigger>
         <TooltipContent>
-          <p>Quick actions</p>
+          <p>Create</p>
         </TooltipContent>
       </Tooltip>
       <DropdownMenuContent
