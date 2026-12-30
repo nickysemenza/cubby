@@ -45,7 +45,7 @@ import {
   spendingCategory,
   vendor,
 } from "~/server/db/schema";
-import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
+import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji-read";
 import { constraintViolation } from "~/server/errors/app-error";
 import { requestedIdsSql } from "~/server/generic/list/repo/declared-filters";
 

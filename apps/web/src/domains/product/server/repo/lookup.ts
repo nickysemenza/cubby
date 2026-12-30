@@ -48,7 +48,7 @@ import { requestedRows } from "~/server/db/helpers/requested";
 import { getRelationalDb } from "~/server/db/relational";
 import { inventoryEntry, product, vendor } from "~/server/db/schema";
 
-import { productScaffold } from "./crud";
+import { productScaffold } from "./list-scaffold";
 import { mapProductListInventoryEntries } from "./mappers";
 
 const productMatchesFoodLookup = (

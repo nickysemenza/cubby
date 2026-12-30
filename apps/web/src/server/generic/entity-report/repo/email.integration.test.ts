@@ -12,7 +12,7 @@ import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { emailReviewReport } from "~/domains/email/server/repo/report-email";
 import { expenseScaffold } from "~/domains/expense/server/repo/lookup";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
-import { productScaffold } from "~/domains/product/server/repo/crud";
+import { productScaffold } from "~/domains/product/server/repo/list-scaffold";
 import { queueSearchClassification } from "~/domains/purchase-import/server/repo/gmail/reclassify-state";
 import {
   retainAcceptedSourceFixture,

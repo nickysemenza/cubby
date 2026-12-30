@@ -16,8 +16,8 @@ import {
 } from "~/domains/health/server/repo/archive";
 import { refreshIngredientReadSnapshots } from "~/domains/ingredient/server/repo/read-snapshot";
 import { ingredientScaffold } from "~/domains/ingredient/server/repo/search";
-import { productScaffold } from "~/domains/product/server/repo/crud";
 import { refreshProductListFacts } from "~/domains/product/server/repo/list-facts";
+import { productScaffold } from "~/domains/product/server/repo/list-scaffold";
 import { listEmailDecisions } from "~/domains/purchase-import/server/repo/email-decisions";
 import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-vendor";

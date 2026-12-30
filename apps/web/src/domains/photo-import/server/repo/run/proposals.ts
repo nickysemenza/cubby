@@ -65,7 +65,7 @@ import { z } from "zod";
 
 import { imageExecutionReceiptsForJobs } from "~/domains/image-processing/server/repo/execution-receipts";
 import { imageJobDisplayStateSql } from "~/domains/image-processing/server/repo/image-job-state";
-import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-processing";
+import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-representations";
 import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
 import {
   loadImageAnalysisEvidence,
@@ -120,7 +120,7 @@ import {
   photoGroupBusinessFingerprint,
 } from "~/domains/photo-import/server/repo/run/writer";
 import { assertAssignableProductCategory } from "~/domains/product-category/server/repo/category-feature-read";
-import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
+import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/list-scaffold";
 import { loadVerifiedIdentifiers } from "~/domains/product/server/repo/proven-identity";
 import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
 import type { Database } from "~/server/db";

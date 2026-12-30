@@ -15,7 +15,7 @@ import {
 } from "~/domains/expense/server/repo/crud";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
-import { productScaffold } from "~/domains/product/server/repo/crud";
+import { productScaffold } from "~/domains/product/server/repo/list-scaffold";
 import { getDb } from "~/server/db/helpers/core";
 import { inventoryEntry } from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";

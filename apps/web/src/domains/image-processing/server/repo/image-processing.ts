@@ -28,10 +28,7 @@ import type {
   ImageProcessingJobState,
   ImageProcessingTerminalResult as ImageProcessingResult,
 } from "@cubby/schemas/image-processing";
-import {
-  productImagePurpose,
-  type ImageRepresentations,
-} from "@cubby/schemas/image-summary";
+import { productImagePurpose } from "@cubby/schemas/image-summary";
 import { runTargetState } from "@cubby/schemas/purchase-import";
 import { runStatus, VISIBLE_RUN_PURPOSES } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
@@ -52,7 +49,6 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import { z } from "zod";
 
 import { refreshImageEvidence } from "~/domains/financial-transaction/server/repo/spending-predictions";
 import { appendExecutionReceipt } from "~/domains/image-processing/server/repo/execution-receipt-write";
@@ -86,10 +82,6 @@ import {
 } from "~/server/clients/s3";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import {
-  type ImageReadScope,
-  imageScopeEmpty,
-} from "~/server/db/computed/image-read-scope";
-import {
   getDb,
   isTransaction,
   unwrapDb,
@@ -113,11 +105,6 @@ import {
   repositoryParentDatabase,
 } from "~/server/db/repository-access.boundary";
 import { aiAnalysis, image, photoRunImage, run } from "~/server/db/schema";
-import {
-  imageRepresentationRowsSql,
-  imageRepresentationRow,
-  imageRepresentationsFromRows,
-} from "~/server/entity-kernel/repo/image-media-sql";
 import { createAppError } from "~/server/errors/app-error";
 import { findPgError } from "~/server/errors/db-errors";
 import { WorkSupersededError } from "~/server/errors/work-errors";
@@ -151,6 +138,7 @@ import {
   ringDeviceWorkAt,
   ringImageProcessingCompanionsAfterCommit,
 } from "./image-processing-ring";
+import { loadImageRepresentations } from "./image-representations";
 
 /** Doorbell readers address records by shortcode, while workers hold storage UUIDs. */
 async function imageProcessingRecordChanges(
@@ -2789,25 +2777,6 @@ export async function saveImageDescriptionAnalysis(
     ...analysisChange,
     ringFromBackground: true,
   });
-}
-
-/**
- * One resolver for image renderers. It never fetches, queues, or charges: a
- * transparent URL is usable only after the child row reached ready status for
- * the original's current content hash.
- */
-export async function loadImageRepresentations(
-  db: Database | DrizzleTransaction,
-  shortcodes: ImageReadScope,
-): Promise<Map<string, ImageRepresentations>> {
-  if (imageScopeEmpty(shortcodes)) return new Map();
-  const result = await unwrapDb(db).execute(
-    imageRepresentationRowsSql(shortcodes, compatibleSubjectLiftOutputs),
-    "objects",
-  );
-  return imageRepresentationsFromRows(
-    z.array(imageRepresentationRow).parse(result),
-  );
 }
 
 type DescriptionHistory = Pick<

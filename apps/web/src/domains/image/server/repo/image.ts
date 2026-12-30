@@ -91,15 +91,13 @@ import {
 } from "drizzle-orm/pg-core";
 
 import { imageExecutionReceiptsForJobs } from "~/domains/image-processing/server/repo/execution-receipts";
-import {
-  loadImageRepresentations,
-  queueGarmentPhotoFields,
-} from "~/domains/image-processing/server/repo/image-processing";
+import { queueGarmentPhotoFields } from "~/domains/image-processing/server/repo/image-processing";
 import {
   imageProcessingIssueExpression,
   loadImageProcessingIssues,
 } from "~/domains/image-processing/server/repo/image-processing-issues";
 import { scheduleAutomaticSubjectLiftIfEligible } from "~/domains/image-processing/server/repo/image-processing-submission";
+import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-representations";
 import {
   loadImageAnalysisSummaries,
   loadImageSuggestionSnapshots,

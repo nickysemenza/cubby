@@ -69,7 +69,6 @@ import { dispatchImageProcessingWakeup } from "../service/dispatch";
 import {
   claimImageProcessingJob,
   completeImageProcessingJob,
-  loadImageRepresentations,
   getImageProcessingReadProjection,
   saveImageDescriptionAnalysis,
   createImageProcessingJob,
@@ -82,6 +81,7 @@ import {
   persistImageProcessingSubmission,
   scheduleAutomaticSubjectLiftIfEligible,
 } from "./image-processing-submission";
+import { loadImageRepresentations } from "./image-representations";
 
 describe("durable image representations", () => {
   const ctx = withTestDb();

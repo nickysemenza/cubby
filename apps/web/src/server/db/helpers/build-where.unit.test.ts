@@ -30,7 +30,7 @@ import { ledgerPartyScaffold } from "~/domains/ledger-party/server/repo/ledger-p
 import { locationScaffold } from "~/domains/location/server/repo/crud";
 import type { LocationFilters } from "~/domains/location/server/repo/internal-types";
 import { mealScaffold } from "~/domains/meal/server/repo/crud";
-import { productScaffold } from "~/domains/product/server/repo/crud";
+import { productScaffold } from "~/domains/product/server/repo/list-scaffold";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
 import { purchaseScaffold } from "~/domains/purchase/server/repo/purchase";
 import { recipeScaffold } from "~/domains/recipe/server/repo/crud";

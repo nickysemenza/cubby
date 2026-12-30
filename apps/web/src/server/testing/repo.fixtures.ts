@@ -46,8 +46,8 @@ import { recordPrice } from "~/domains/price/server/repo/price";
 import {
   createProduct,
   createProductRecord,
-  productScaffold,
 } from "~/domains/product/server/repo/crud";
+import { productScaffold } from "~/domains/product/server/repo/list-scaffold";
 import { createRecipe } from "~/domains/recipe/server/repo/crud";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";

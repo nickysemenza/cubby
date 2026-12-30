@@ -164,7 +164,7 @@ export async function loadDisplayImageDomainHooks() {
   ] = await Promise.all([
     import("~/domains/expense/server/repo/expense-inheritance"),
     import("~/domains/transaction-import/server/repo/display-image-source"),
-    import("~/domains/image-processing/server/repo/image-processing"),
+    import("~/domains/image-processing/server/repo/image-representations"),
     import("~/domains/image/server/repo/image-read-projection"),
   ]);
   return {

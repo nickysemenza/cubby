@@ -38,7 +38,7 @@ import {
   getPreloadedEntityDisplayMedia,
   withUniversalEntityMedia,
 } from "~/server/entity-kernel/repo/entity-display-image";
-import { withRecordEmoji } from "~/server/entity-kernel/repo/entity-emoji";
+import { withRecordEmoji } from "~/server/entity-kernel/repo/entity-emoji-read";
 import { isShortcodeEntity } from "~/server/entity-kernel/repo/entity-identity";
 import { createAppError } from "~/server/errors/app-error";
 import {

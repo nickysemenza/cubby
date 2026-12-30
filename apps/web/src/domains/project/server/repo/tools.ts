@@ -59,7 +59,7 @@ import {
   categoryFeatureSql,
 } from "~/domains/product-category/server/repo/category-feature";
 import { getCategoryFeature } from "~/domains/product-category/server/repo/product-category";
-import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
+import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/list-scaffold";
 import { loadProductOwnershipTimelines } from "~/domains/product/server/repo/ownership";
 import { householdLocalDate } from "~/lib/household-date";
 import {

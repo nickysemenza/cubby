@@ -36,8 +36,8 @@ import {
   recipeAmountSource,
   yieldBasisFor,
 } from "~/domains/meal/server/repo/portions";
-import { productScaffold } from "~/domains/product/server/repo/crud";
 import { foodLookupParamFromProduct } from "~/domains/product/server/repo/helpers";
+import { productScaffold } from "~/domains/product/server/repo/list-scaffold";
 import { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
 import {
   batchEnrichWithFood,

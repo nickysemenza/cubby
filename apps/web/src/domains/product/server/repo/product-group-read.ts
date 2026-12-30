@@ -29,7 +29,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { loadColorBook } from "~/domains/color/server/repo/color";
-import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
+import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/list-scaffold";
 import { loadLatestProductPaidPrices } from "~/domains/product/server/repo/pricing";
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
 import type { Database } from "~/server/db";

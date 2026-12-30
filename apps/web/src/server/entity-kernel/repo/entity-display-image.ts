@@ -62,6 +62,7 @@ import { mapImages } from "~/server/db/helpers/transform";
 import { entityAttachment, image } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadDisplayImageDomainHooks } from "~/server/entity-kernel/plugins";
+import { withRecordEmoji } from "~/server/entity-kernel/repo/entity-emoji-read";
 import {
   compatibleSubjectLiftOutputs,
   displayableImageSql,
@@ -77,8 +78,6 @@ import {
   type InheritedRelation,
 } from "~/server/generic/relatedness/repo/traversal";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
-
-import { withRecordEmoji } from "./entity-emoji";
 
 const packagingPurpose = sqlEnumConstant(
   productImagePurpose,

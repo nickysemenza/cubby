@@ -64,7 +64,7 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
+import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji-read";
 
 import {
   analyticsFilters,

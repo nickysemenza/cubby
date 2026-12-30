@@ -43,7 +43,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadSearchDomainHooks } from "~/server/entity-kernel/plugins";
 import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
-import { loadRecordEmojiReferences } from "~/server/entity-kernel/repo/entity-emoji";
+import { loadRecordEmojiReferences } from "~/server/entity-kernel/repo/entity-emoji-read";
 import { loadKernelScaffoldLookup } from "~/server/entity-kernel/scaffold-loader";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {

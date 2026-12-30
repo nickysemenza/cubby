@@ -11,7 +11,7 @@ import {
   getPreloadedEntityDisplayMedia,
   withUniversalEntityMedia,
 } from "~/server/entity-kernel/repo/entity-display-image";
-import { withRecordEmoji } from "~/server/entity-kernel/repo/entity-emoji";
+import { withRecordEmoji } from "~/server/entity-kernel/repo/entity-emoji-read";
 import {
   describeUnresolvableCode,
   isShortcodeEntity,

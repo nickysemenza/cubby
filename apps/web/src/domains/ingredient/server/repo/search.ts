@@ -39,8 +39,8 @@ import { buildIngredientNutritionProduct } from "~/domains/ingredient/server/rep
 import { ingredientSnapshotOrLiveSql } from "~/domains/ingredient/server/repo/read-snapshot";
 import { ingredientSearch } from "~/domains/ingredient/server/repo/search-read-ingredient";
 import { currentProductConversionCoverageCondition } from "~/domains/product/server/repo/conversion-coverage";
-import { productScaffold } from "~/domains/product/server/repo/crud";
 import { foodLookupParamFromProduct } from "~/domains/product/server/repo/helpers";
+import { productScaffold } from "~/domains/product/server/repo/list-scaffold";
 import { buildNutritionDisplay } from "~/domains/product/server/repo/nutrition-display";
 import { onHandUnitsSql } from "~/domains/product/server/repo/quantity-ledger";
 import {

@@ -42,7 +42,6 @@ import {
   completeImageProcessingJob,
   createImageProcessingJob,
   createImageProcessingJobs,
-  loadImageRepresentations,
   releaseAssignedImageProcessingJob,
   renewAssignedImageProcessingLease,
   replaceOutdatedSubjectLifts,
@@ -54,6 +53,7 @@ import {
   createImageProcessingSubmission,
   findImageProcessingDeviceAssignment,
 } from "./image-processing-history";
+import { loadImageRepresentations } from "./image-representations";
 
 // Devices claim parked device work directly, honoring its backoff, and never
 // steal cloud jobs. A 60 s lease is renewed by heartbeat; release is never an

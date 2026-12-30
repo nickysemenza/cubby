@@ -48,7 +48,7 @@ import { plannedExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { expense, project, spendingCategory } from "~/server/db/schema";
-import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji";
+import { recordEmojiByCode } from "~/server/entity-kernel/repo/entity-emoji-read";
 import { createAppError } from "~/server/errors/app-error";
 
 const BASELINE_MONTHS = 12;

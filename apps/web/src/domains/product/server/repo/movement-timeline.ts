@@ -65,7 +65,7 @@ import { liveLinks } from "~/server/generic/entity-links/repo/entity-links";
 import type { EntityTimelineImplementation } from "~/server/generic/entity-timeline/service/contracts";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import { productScaffold } from "./crud";
+import { productScaffold } from "./list-scaffold";
 import { loadProductMovementExpenseDetails } from "./quantity-ledger";
 
 const movementProduct = rawProductDetail.pick({

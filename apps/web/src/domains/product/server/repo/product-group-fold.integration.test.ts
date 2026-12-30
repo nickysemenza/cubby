@@ -12,7 +12,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { productScaffold } from "~/domains/product/server/repo/crud";
+import { productScaffold } from "~/domains/product/server/repo/list-scaffold";
 import { attachProductComponents } from "~/domains/product/server/repo/product-components";
 import { productGroupFoldConfig } from "~/domains/product/server/repo/product-group-fold";
 import {

@@ -20,7 +20,7 @@ import { diaryDay } from "~/domains/diary/server/service/diary.service";
 import * as ingredientWithFood from "~/domains/ingredient/server/repo/ingredient-with-food";
 import { dailyIntake } from "~/domains/meal/server/operations.server";
 import * as foodRepo from "~/domains/meal/server/repo/food";
-import { productScaffold } from "~/domains/product/server/repo/crud";
+import { productScaffold } from "~/domains/product/server/repo/list-scaffold";
 import type { UsdaFoodBatchPort } from "~/domains/usda-food/server/repo/usda-helpers";
 import { createIntakeClock, mealTargetTime } from "~/lib/meal-intake";
 import { mock } from "~/lib/test/mock-schema";

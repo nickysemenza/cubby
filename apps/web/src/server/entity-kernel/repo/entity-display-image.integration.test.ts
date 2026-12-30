@@ -17,7 +17,7 @@ import {
   createGardenEntry,
   createPlanting,
 } from "~/domains/garden/server/repo/garden";
-import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-processing";
+import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-representations";
 import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { hydrateImageReadProjection } from "~/domains/image/server/repo/image-read-projection";
@@ -31,11 +31,13 @@ import {
 } from "~/domains/location/server/repo/crud";
 import { buildLocationTree } from "~/domains/location/server/repo/tree";
 import {
-  getProductCoverImageUrlsByProductIds,
   getProductImagesByProductIds,
-  productScaffold,
   updateProduct,
 } from "~/domains/product/server/repo/crud";
+import {
+  getProductCoverImageUrlsByProductIds,
+  productScaffold,
+} from "~/domains/product/server/repo/list-scaffold";
 import {
   recordSourceTransactionRecords,
   updateSourceTransactionRecords,

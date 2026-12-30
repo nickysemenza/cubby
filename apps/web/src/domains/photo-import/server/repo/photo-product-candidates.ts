@@ -44,10 +44,10 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
-import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-processing";
+import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-representations";
 import { photoFieldCrossCheck } from "~/domains/photo-import/server/repo/photo-correctness";
 import { loadCategorySummaries } from "~/domains/product-category/server/repo/product-category";
-import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
+import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/list-scaffold";
 import { loadProductInventoryEntries } from "~/domains/product/server/repo/lookup";
 import { mapProductExternalIds } from "~/domains/product/server/repo/mappers";
 import {

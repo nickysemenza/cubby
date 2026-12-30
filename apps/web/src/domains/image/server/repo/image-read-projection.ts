@@ -2,7 +2,7 @@ import { imageShortcode } from "@cubby/schemas/identifiers";
 import type { ImageRepresentations } from "@cubby/schemas/image-summary";
 import { z } from "zod";
 
-import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-processing";
+import { loadImageRepresentations } from "~/domains/image-processing/server/repo/image-representations";
 import type { Database, DrizzleTransaction } from "~/server/db";
 
 const record = z.record(z.string(), z.unknown());

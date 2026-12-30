@@ -6,7 +6,7 @@ import {
   PRODUCT_CONVERSION_EVIDENCE_WAIT,
   currentProductConversionCoverageCondition,
 } from "~/domains/product/server/repo/conversion-coverage";
-import { productScaffold } from "~/domains/product/server/repo/crud";
+import { productScaffold } from "~/domains/product/server/repo/list-scaffold";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {

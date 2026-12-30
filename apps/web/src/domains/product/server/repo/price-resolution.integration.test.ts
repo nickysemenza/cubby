@@ -23,7 +23,8 @@ import {
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { productScaffold, readProduct } from "./crud";
+import { readProduct } from "./crud";
+import { productScaffold } from "./list-scaffold";
 import { loadProductPaidPrices } from "./pricing";
 import { attachProductComponents } from "./product-components";
 

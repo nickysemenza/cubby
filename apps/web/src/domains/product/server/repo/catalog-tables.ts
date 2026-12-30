@@ -39,7 +39,7 @@ import { productFinish } from "~/domains/color/server/policy/finish";
 import { loadColorBook } from "~/domains/color/server/repo/color";
 import { productHasDisplayableImageSql } from "~/domains/image/server/repo/image-displayability";
 import { comparisonPricePositions } from "~/domains/product/comparison-price-positions";
-import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
+import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/list-scaffold";
 import { loadLatestProductPaidPrices } from "~/domains/product/server/repo/pricing";
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
 import type { Database } from "~/server/db";

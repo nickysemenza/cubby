@@ -29,10 +29,10 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
+import { productCategoryScaffold } from "./list-scaffold";
 import {
   createProductCategory,
   readProductCategory,
-  productCategoryScaffold,
   listProductCategoryTreeOptions,
   loadCategorySummaries,
   resolveProductCategory,

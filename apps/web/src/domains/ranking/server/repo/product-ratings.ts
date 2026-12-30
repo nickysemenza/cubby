@@ -10,7 +10,7 @@ import {
 } from "@cubby/schemas/product-rating-profiles";
 import { and, asc, desc, eq, inArray, or, type SQL, sql } from "drizzle-orm";
 
-import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
+import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/list-scaffold";
 import type { RankingTarget } from "~/domains/ranking/lib/compute-ranking";
 import { rankKey } from "~/domains/ranking/lib/product-rank";
 import { seedThetaFromRating } from "~/domains/ranking/lib/scale";

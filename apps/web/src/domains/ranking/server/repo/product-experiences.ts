@@ -30,9 +30,9 @@ import { alias } from "drizzle-orm/pg-core";
 
 import {
   createProductRecord,
-  getProductCoverImageUrlsByProductIds,
   updateProduct,
 } from "~/domains/product/server/repo/crud";
+import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/list-scaffold";
 import { matchProductFacts } from "~/domains/ranking/lib/product-rank";
 import {
   knownProductBrand,

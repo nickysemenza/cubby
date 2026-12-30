@@ -28,9 +28,9 @@ import {
   followUpProductUpdates,
   productAuditFields,
   deleteProducts,
-  productScaffold,
   readProduct,
 } from "./crud";
+import { productScaffold } from "./list-scaffold";
 import { mergeProducts, previewMergeProducts } from "./merge";
 
 const productShortcodes = bindShortcodeResolver("product");

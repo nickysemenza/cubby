@@ -27,7 +27,7 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
-import { productScaffold } from "./crud";
+import { productScaffold } from "./list-scaffold";
 import { loadProductPriceSum, loadProductPricing } from "./pricing";
 import { loadProductQuantityLedgers } from "./quantity-ledger";
 

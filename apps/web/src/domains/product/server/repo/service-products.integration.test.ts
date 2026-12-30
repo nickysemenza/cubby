@@ -25,7 +25,7 @@ import {
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { productScaffold } from "./crud";
+import { productScaffold } from "./list-scaffold";
 import {
   loadExactPaidPrices,
   loadProductPriceSum,

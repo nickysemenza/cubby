@@ -24,10 +24,8 @@ import { and, asc, count, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
 
-import {
-  getProductCoverImageUrlsByProductIds,
-  pageProductRelationTargets,
-} from "~/domains/product/server/repo/crud";
+import { pageProductRelationTargets } from "~/domains/product/server/repo/crud";
+import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/list-scaffold";
 import { storedProductPrice } from "~/domains/product/server/repo/pricing";
 import { classifyProductMovement } from "~/domains/product/server/repo/product-movement";
 import { serviceCategorySql } from "~/domains/product/server/repo/service-category";

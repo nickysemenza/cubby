@@ -42,7 +42,7 @@ import { markProductConversionCoverageInputStale } from "~/domains/product/serve
 import {
   getProductCoverImageUrlsByProductIds,
   productScaffold,
-} from "~/domains/product/server/repo/crud";
+} from "~/domains/product/server/repo/list-scaffold";
 import { storedProductPrice } from "~/domains/product/server/repo/pricing";
 // `findMergeComponentCycle` is the SAME question `mergeProducts` already
 // answers — "does identifying/adding these edges make a product reach

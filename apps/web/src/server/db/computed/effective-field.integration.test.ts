@@ -9,7 +9,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { productCategoryScaffold } from "~/domains/product-category/server/repo/product-category";
+import { productCategoryScaffold } from "~/domains/product-category/server/repo/list-scaffold";
 import { projectScaffold } from "~/domains/project/server/repo/lookup";
 import { taskScaffold } from "~/domains/task/server/repo/lookup";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
