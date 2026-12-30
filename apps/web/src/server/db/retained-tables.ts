@@ -267,6 +267,10 @@ export const searchDocument = pgTable(
     searchVector: pgTsVector("searchVector").notNull(),
     /** Stored prefix tsvector of `aliases || keywords` (NULL on >1,024 distinct prefixes overflow or before backfill). */
     namePrefixVector: pgTsVector("namePrefixVector"),
+    /** Kind-tagged words of the names (`search-tags.ts`); NULL only on tombstones older than the column. */
+    nameTags: pgTsVector("nameTags"),
+    /** Kind-tagged words found only in the subtitle, body or photo captions. */
+    noteTags: pgTsVector("noteTags"),
     /** Owning Product id for product-family grouping, projected at write time. */
     groupProductId: uuid("groupProductId"),
     /** Product-family role ("anchor" or "activity"), projected at write time. */

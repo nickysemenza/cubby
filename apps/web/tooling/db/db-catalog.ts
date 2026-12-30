@@ -65,7 +65,8 @@ const CATALOG_QUERIES: CatalogQueries = {
     FROM pg_indexes i
     JOIN pg_class c ON c.relname = i.tablename
     JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = i.schemaname
-    WHERE i.schemaname = 'public' AND ${notExtensionMember("c.oid")}`,
+    WHERE i.schemaname = 'public' AND ${notExtensionMember("c.oid")}
+      AND i.indexdef NOT LIKE '% USING lakebase_bm25 %'`,
   triggers: `
     SELECT format('%I.%I', c.relname, t.tgname) AS key,
       pg_get_triggerdef(t.oid) AS value

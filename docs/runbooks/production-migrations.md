@@ -184,6 +184,20 @@ archive or snapshot, in the same change that removes its last reader and writer
 a reshape carries its data through the migration and keeps its preimage in the
 [archive schema](#archive-schema).
 
+## Search tags and their indexes
+
+`SearchDocument` keeps its search words in `nameTags` and `noteTags`. After each
+deploy, `db:migrate --target=production --after-deploy` recomputes them for
+every live document and writes the ones that differ, then builds any missing or
+invalid tag index with `CREATE INDEX CONCURRENTLY`. A Worker from before the
+columns can leave tags empty or out of date, so this runs until no such Worker
+can serve. Rerun the command after an interruption.
+
+Two of the indexes use `lakebase_bm25` from the `lakebase_text` extension, which
+only Neon ships. They are absent from `schema.ts`, local databases and CI, and
+`db:check` ignores them. Keep one `lakebase_bm25` index per column: a second one
+makes ranked queries fail.
+
 ## Snapshot investigation
 
 For Neon snapshot read-back through MCP, pass `finalize: false` explicitly to
