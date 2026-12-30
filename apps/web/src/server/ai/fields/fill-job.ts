@@ -437,8 +437,7 @@ async function fieldQuestionAnswer(
       );
       return {
         kind: "skipped",
-        reason:
-          deferred.message || "Queued until prediction capacity returns",
+        reason: deferred.message || "Queued until prediction capacity returns",
       };
     }
     throw produced.error;

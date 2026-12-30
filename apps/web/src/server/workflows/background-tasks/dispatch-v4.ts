@@ -1658,6 +1658,30 @@ async function dispatchFieldFill(
   }
 }
 
+async function runLocationInventoryJob(
+  db: Database,
+  locationId: string | undefined,
+): Promise<void> {
+  if (!locationId) return;
+  const vision = await import("~/server/ai/enrichment/location-vision");
+  try {
+    await vision.detectInventoryItems(
+      db,
+      parseEntityId("location", locationId),
+      aiRunOwner(null),
+    );
+  } catch (error) {
+    if (error instanceof vision.LocationHasNoImagesToAnalyzeError) return;
+    if (!findWorkDeferred(error)) {
+      log.warn("location_inventory failed", {
+        locationId,
+        error: getErrorMessage(error),
+      });
+    }
+    throw error;
+  }
+}
+
 async function runBackgroundJobV4(
   db: Database,
   message: Exclude<BackgroundJobMessage, { kind: "scheduled_job" }>,
@@ -1854,27 +1878,9 @@ async function runBackgroundJobV4(
     case "product_group":
       await runProductGroupJob(db, parseEntityId("product", message.productId));
       return;
-    case "location_inventory": {
-      if (!message.locationId) return;
-      const vision = await import("~/server/ai/enrichment/location-vision");
-      try {
-        await vision.detectInventoryItems(
-          db,
-          parseEntityId("location", message.locationId),
-          aiRunOwner(null),
-        );
-      } catch (error) {
-        if (error instanceof vision.LocationHasNoImagesToAnalyzeError) return;
-        if (!findWorkDeferred(error)) {
-          log.warn("location_inventory failed", {
-            locationId: message.locationId,
-            error: getErrorMessage(error),
-          });
-        }
-        throw error;
-      }
+    case "location_inventory":
+      await runLocationInventoryJob(db, message.locationId);
       return;
-    }
     case "device_ring":
       await ringDueDeviceWork(db);
       return;
