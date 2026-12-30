@@ -463,3 +463,9 @@ Identify mode uses the shared platform record-row geometry and a compact probe t
 Mac single-workspace sections occupy the content column adjacent to the sidebar, with detail collapsed. Browser and Work sections retain their list and detail columns. A restored detail-only visibility becomes double-column visibility when entering a single workspace so its content stays reachable.
 
 A single-field summary whose label already matches its heading shows that label once, preserving the field’s explanation and value. Date-event chips use the server’s readable field label and omit a duplicate detail line.
+
+## Food and Health readings
+
+- Diary budget progress uses a solid lower bound for certainly eaten portions and a faded extension for possible or planned amounts. The solid fill uses urgency when certain intake exceeds a budget. Protein and fiber are minimum goals.
+- Food editors load direct history impact before recipe details expand. Health sync reports the number of measurements with samples, and vital tiles show the server's personal-normal range.
+- Tapping a recipe formula amount opens its authored and built-in unit equivalents at the current scale. The Rust quantity converter preserves both endpoints of a range.

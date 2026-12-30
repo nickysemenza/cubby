@@ -103,21 +103,37 @@ struct RecipeWorkflowFormulaView: View {
                 if let modifier = line.modifier {
                     Text(modifier).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
+                if !showsVolume && line.grams == nil, line.volume != nil {
+                    volumeCell(line)
+                }
             }
             massCell(line).gridColumnAlignment(.trailing)
             if showsVolume {
-                Text(line.volume.map { RecipeScaling.scaleAndFormat([$0], by: factor).first ?? "" } ?? "")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                volumeCell(line)
             }
             percentCell(line).gridColumnAlignment(.trailing)
         }
         .opacity(line.subRecipeID != nil && alreadyMade.contains(line.id) ? 0.7 : 1)
     }
 
+    @ViewBuilder private func volumeCell(_ line: RecipeSummaryModel.Line) -> some View {
+        if let volume = line.volume {
+            QuantityDisplay(volume, authored: line.amounts, factor: factor)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(CubbyTokens.foregroundSecondary)
+        } else {
+            Text("")
+        }
+    }
+
     @ViewBuilder private func massCell(_ line: RecipeSummaryModel.Line) -> some View {
         if let grams = line.grams {
-            Text(RecipeSummaryModel.massLabel(grams, factor: factor)).font(.cubbyData)
+            QuantityDisplay(
+                .init(unit: "g", value: grams.lower, upperValue: grams.isPoint ? nil : grams.upper),
+                authored: line.amounts, factor: factor,
+                text: RecipeSummaryModel.massLabel(grams, factor: factor)
+            )
+            .font(.cubbyData)
         } else {
             SummaryFloorMarker(reason: "This line states no mass")
         }
