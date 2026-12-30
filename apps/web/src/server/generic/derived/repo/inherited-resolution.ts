@@ -20,6 +20,7 @@ import {
 } from "@cubby/schemas/field-resolution";
 import { type AnyColumn, inArray, type SQL, sql } from "drizzle-orm";
 import { alias, type PgTable } from "drizzle-orm/pg-core";
+import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -161,23 +162,52 @@ async function inheritedFieldResolutionsSql(entity: Entity, alias: string) {
   );
 }
 
-/** Every inherited field's resolution, for saved records by id. */
+const namesSchema = z.record(z.string(), z.string().nullable());
+
+/**
+ * Every inherited field's resolution, for saved records by id, and the names
+ * of the records its references resolve to.
+ */
 export async function loadInheritedFieldResolutions(
   db: Database | DrizzleTransaction,
   entity: ShortcodeEntity,
   ids: readonly string[],
-): Promise<Map<string, FieldResolutions>> {
+): Promise<
+  Map<
+    string,
+    { resolutions: FieldResolutions; names: z.infer<typeof namesSchema> }
+  >
+> {
   if (!ids.length) return new Map();
   const { dbTable } = entityManifest[entity];
   const table: PgTable & { id: AnyColumn } = SHORTCODE_TABLE[entity];
-  const rows = await unwrapDb(db)
-    .select({
-      id: sql<string>`${table.id}`,
-      resolutions: await inheritedFieldResolutionsSql(entity, dbTable!),
-    })
-    .from(table)
-    .where(inArray(table.id, [...ids]));
-  return new Map(rows.map((row) => [row.id, row.resolutions]));
+  const names = Object.entries(
+    generatedEntityListFields[entity].inherit,
+  ).flatMap(([field, { reference, empty }]) => {
+    if (reference === null || empty === "array") return [];
+    const { table: target, from } = referenceTable(reference);
+    return [
+      sql`${field}::text`,
+      sql`(SELECT ${column("r", "name")} FROM ${from} WHERE ${target.shortcode} = own.resolutions->${field}::text->>${resolutionKeys.value}::text)`,
+    ];
+  });
+  // Materialized, so naming a reference does not resolve it again.
+  const rows = await unwrapDb(db).execute(
+    sql`WITH own AS MATERIALIZED (
+      SELECT ${table.id} AS id, ${await inheritedFieldResolutionsSql(entity, dbTable!)} AS resolutions
+      FROM ${table} WHERE ${inArray(table.id, [...ids])}
+    ) SELECT own.id, own.resolutions, jsonb_build_object(${sql.join(names, sql`, `)}) AS names FROM own`,
+    "objects",
+  );
+  return new Map(
+    rows.map((row) => [
+      String(row.id),
+      {
+        resolutions: fieldResolutionsSchema.parse(row.resolutions),
+        names: namesSchema.parse(row.names),
+      },
+    ]),
+  );
 }
 
 /** The same resolutions for a draft that has no row yet. */

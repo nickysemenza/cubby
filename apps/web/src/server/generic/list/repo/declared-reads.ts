@@ -43,28 +43,38 @@ const readDatabase = (db: Database | DrizzleTransaction): Database =>
 const picked = (schema: z.ZodObject, keys: readonly string[]) =>
   z.object(Object.fromEntries(keys.map((key) => [key, schema.shape[key]!])));
 
-/** `fieldResolutions`, and each inherited value that is not a reference. */
+const nameKeyOf = (field: string) => field.replace(/Id$/, "Name");
+
+/** `fieldResolutions`, each inherited value, and its name when it is a reference. */
 export const inheritedReads = <R extends Row>(
   bind: Bind<R>,
   entity: ShortcodeEntity,
   schema: z.ZodObject,
 ) => {
-  const values = Object.entries(generatedEntityListFields[entity].inherit)
-    .filter(([, chain]) => chain.reference === null)
-    .map(([field]) => field);
+  const values = Object.keys(generatedEntityListFields[entity].inherit);
+  const named = values.filter(
+    (field) => field.endsWith("Id") && nameKeyOf(field) in schema.shape,
+  );
   return bind
     .ids(({ db, ids }) => loadInheritedFieldResolutions(db, entity, ids))
-    .fields(picked(schema, [...values, "fieldResolutions"]), (row, loaded) => {
-      const resolutions = loaded.get(row.id);
-      if (!resolutions)
-        throw new Error(`${entity} ${row.id} has no inherited values`);
-      return {
-        ...Object.fromEntries(
-          values.map((field) => [field, resolutions[field]?.value ?? null]),
-        ),
-        fieldResolutions: resolutions,
-      };
-    });
+    .fields(
+      picked(schema, [...values, ...named.map(nameKeyOf), "fieldResolutions"]),
+      (row, loaded) => {
+        const inherited = loaded.get(row.id);
+        if (!inherited)
+          throw new Error(`${entity} ${row.id} has no inherited values`);
+        const { resolutions, names } = inherited;
+        return {
+          ...Object.fromEntries(
+            named.map((field) => [nameKeyOf(field), names[field] ?? null]),
+          ),
+          ...Object.fromEntries(
+            values.map((field) => [field, resolutions[field]?.value ?? null]),
+          ),
+          fieldResolutions: resolutions,
+        };
+      },
+    );
 };
 
 /** `blockedByIds` and `blockingIds`. */
@@ -127,9 +137,9 @@ const targetMayBeDeleted = (entity: ShortcodeEntity, column: string) => {
 
 /**
  * Lookups for every reference published beside its name (`plantId` with
- * `plantName`). An inherited one reads its declared `via` path. A deleted
- * target is still named where its edge allows one, and where the field cannot
- * read as empty.
+ * `plantName`), except the ones `inheritedReads` loads. A deleted target is
+ * still named where its edge allows one, and where the field cannot read as
+ * empty.
  */
 export const namedReferences = (
   entity: ShortcodeEntity,
@@ -137,8 +147,13 @@ export const namedReferences = (
 ): NonNullable<ListReadOptions<Row>["references"]> =>
   Object.fromEntries(
     entityFieldModels[entity].fields.flatMap(({ key, reference }) => {
-      const name = key.replace(/Id$/, "Name");
-      if (!reference || reference.multiple || !(name in schema.shape))
+      const name = nameKeyOf(key);
+      if (
+        !reference ||
+        reference.multiple ||
+        !(name in schema.shape) ||
+        key in generatedEntityListFields[entity].inherit
+      )
         return [];
       const includeDeleted =
         targetMayBeDeleted(entity, key) ||
