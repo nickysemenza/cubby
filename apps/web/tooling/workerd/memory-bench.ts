@@ -499,8 +499,8 @@ async function measureHeap(inspector: URL) {
   });
   const reply = z.object({
     id: z.number(),
-    result: z.unknown(),
-    error: z.unknown(),
+    result: z.unknown().optional(),
+    error: z.unknown().optional(),
   });
   type Reply = z.infer<typeof reply>;
   const waiting = new Map<number, (response: Reply | Error) => void>();
