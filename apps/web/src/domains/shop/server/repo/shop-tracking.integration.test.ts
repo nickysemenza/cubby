@@ -3,7 +3,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { supersedeShipmentObservationByIdWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
+import { updateShipmentObservationsWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -309,10 +309,10 @@ describe("Shop order tracking evidence filters", () => {
     if (!obsolete || !successor)
       throw new Error("Expected both capture junctions");
     expect(obsolete.shipmentId).toBe(successor.shipmentId);
-    await supersedeShipmentObservationByIdWithIdentity(
+    await updateShipmentObservationsWithIdentity(
       ctx.db,
-      obsolete.id,
-      successor.id,
+      eq(shipmentObservation.id, obsolete.id),
+      { supersededById: successor.id },
     );
 
     await expectList("has", [replacement.shortcode]);

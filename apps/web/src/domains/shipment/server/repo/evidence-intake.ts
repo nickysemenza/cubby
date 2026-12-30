@@ -86,11 +86,11 @@ import {
 } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import {
   insertShipmentObservationWithIdentity,
-  supersedeShipmentObservationsWithIdentity,
-  touchShipmentObservationSeenAt,
+  touchShipmentObservationsSeenAt,
+  updateShipmentObservationsWithIdentity,
 } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import {
-  appendShipmentHeader,
+  acceptShipmentEvidence,
   updateShipmentWhere,
 } from "~/domains/shipment/server/repo/shipment-mutations";
 import { shopShipmentCaptures } from "~/domains/shop/server/policy/shipments";
@@ -103,9 +103,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam } from "~/server/db/helpers/query";
 import { requested, requestedRows } from "~/server/db/helpers/requested";
-import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   email,
   ledgerParty,
@@ -222,132 +220,6 @@ export const withinIdentityPeriod = (days: readonly (string | null)[]) => {
 
 const sourcePackageSpelling = (key: string) =>
   key.toLowerCase().replaceAll(/[^\p{L}\p{N}]/gu, "") || key;
-
-export class ShipmentLockSetChangedError extends Error {
-  readonly missingKeys: readonly string[];
-
-  constructor(message: string, missingKeys: readonly string[]) {
-    super(message);
-    this.name = "ShipmentLockSetChangedError";
-    this.missingKeys = missingKeys;
-  }
-}
-
-const lockStateSchema = z.object({
-  mode: z.string(),
-  held: z.string(),
-});
-
-const trackingClosureSchema = z.object({
-  tk: z.string(),
-});
-
-async function loadShipmentTrackingClosure(
-  db: Database,
-  seedKeys: readonly string[],
-): Promise<string[]> {
-  const rows = z.array(trackingClosureSchema).parse(
-    await getDb(db).execute(
-      sql`WITH RECURSIVE seed(tk) AS (
-            SELECT DISTINCT ${shipmentTrackingKeySql(sql`raw_key`)}
-            FROM unnest(${textArrayParam(seedKeys)}) AS raw_key
-            WHERE nullif(regexp_replace(raw_key, '[[:space:]]', '', 'g'), '') IS NOT NULL
-          ),
-          closure(tk) AS (
-            SELECT tk FROM seed WHERE tk IS NOT NULL AND tk <> ''
-            UNION
-            SELECT sibling."trackingKey"
-            FROM closure c
-            JOIN "ShipmentTrackingKey" hit ON hit."trackingKey" = c.tk
-            JOIN "ShipmentTrackingKey" sibling ON sibling."shipmentId" = hit."shipmentId"
-          )
-          SELECT tk FROM closure ORDER BY tk COLLATE "C"`,
-      "objects",
-    ),
-  );
-  return rows.map((row) => row.tk);
-}
-
-// Intake and explicit corrections use two-tier shipment advisory locks:
-// per-tracking-key intakes take shared coarse + transitive sibling fine keys in
-// byte-wise COLLATE "C" order and revalidate after waiting; whole-graph merges
-// take the exclusive coarse lock.
-export async function lockShipmentWrites(
-  db: Database,
-  trackingKeys?: readonly string[],
-) {
-  const q = getDb(db);
-  if (trackingKeys && trackingKeys.length > 0) {
-    const normalized = [
-      ...new Set(
-        trackingKeys
-          .map((value) => trackingIdentityNumber(value))
-          .filter((value) => value.length > 0),
-      ),
-    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    if (normalized.length > 0) {
-      const [state] = z.array(lockStateSchema).parse(
-        await q.execute(
-          sql`SELECT coalesce(current_setting('cubby.ship_lock_mode', true), '') AS mode,
-                     coalesce(current_setting('cubby.ship_locked_keys', true), '') AS held`,
-          "objects",
-        ),
-      );
-      if (state?.mode === "exclusive") return;
-
-      if (state?.mode === "per_key") {
-        const initial = await loadShipmentTrackingClosure(db, normalized);
-        if (initial.length === 0) return;
-        const held = new Set(state.held.split("\n").filter(Boolean));
-        const missing = initial.filter((key) => !held.has(key));
-        if (missing.length > 0) {
-          throw new ShipmentLockSetChangedError(
-            "Shipment per-key lock set is incomplete",
-            missing,
-          );
-        }
-        return;
-      }
-
-      await q.execute(
-        sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('shipment-evidence-intake', 0))`,
-      );
-      const initial = await loadShipmentTrackingClosure(db, normalized);
-      if (initial.length === 0) return;
-
-      await q.execute(
-        sql`WITH ordered AS MATERIALIZED (
-              SELECT tk
-              FROM unnest(${textArrayParam(initial)}) WITH ORDINALITY AS u(tk, ord)
-              ORDER BY ord
-            )
-            SELECT pg_advisory_xact_lock(hashtextextended('shipment-tracking-key:' || tk, 0))
-            FROM ordered`,
-      );
-
-      const after = await loadShipmentTrackingClosure(db, initial);
-      const initialSet = new Set(initial);
-      const missing = after.filter((key) => !initialSet.has(key));
-      if (missing.length > 0) {
-        throw new ShipmentLockSetChangedError(
-          "Shipment tracking lock set expanded while waiting",
-          missing,
-        );
-      }
-
-      await q.execute(
-        sql`SELECT set_config('cubby.ship_lock_mode', 'per_key', true),
-                   set_config('cubby.ship_locked_keys', ${initial.join("\n")}, true)`,
-      );
-      return;
-    }
-  }
-  await acquireMoneyLock(q);
-  await q.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0)),
-               set_config('cubby.ship_lock_mode', 'exclusive', true)`,
-  );
-}
 
 export async function carrierReference(
   db: Database,
@@ -2327,42 +2199,34 @@ async function admitAndWriteShipment(
       ownerId,
       await canonicalDigest({ sourceKey, packageKey, packet: submitted }),
     );
-  const written = await appendShipmentHeader(
+  const written = await acceptShipmentEvidence(
     tdb,
-    {
-      sourceKey,
-      packageKey,
-      ...(row
-        ? {
-            shipmentId: row.id,
-            values: { purchaseId: acceptedPurchaseId, ...projection },
-          }
-        : {
-            values: {
-              name: suggestion.primary.carrier?.name
-                ? `${suggestion.primary.carrier.name} package`
-                : "Package",
-              purchaseId,
-              carrierId: carrier.id,
+    row,
+    row
+      ? { name: row.name, purchaseId: acceptedPurchaseId, ...projection }
+      : {
+          name: suggestion.primary.carrier?.name
+            ? `${suggestion.primary.carrier.name} package`
+            : "Package",
+          purchaseId,
+          carrierId: carrier.id,
+          trackingNumber: number,
+          extraTrackingNumbers: await deduplicateShipmentTrackingReferences(
+            tdb,
+            {
               trackingNumber: number,
-              extraTrackingNumbers: await deduplicateShipmentTrackingReferences(
-                tdb,
-                {
-                  trackingNumber: number,
-                  carrierId: carrier.id,
-                  extraTrackingNumbers,
-                },
-              ),
-              purpose:
-                packet.purpose === "unknown" &&
-                (carrierNotice ||
-                  input.source.kind === "sms_export" ||
-                  input.source.kind === "sms_message")
-                  ? ("incoming" as const)
-                  : packet.purpose,
+              carrierId: carrier.id,
+              extraTrackingNumbers,
             },
-          }),
-    },
+          ),
+          purpose:
+            packet.purpose === "unknown" &&
+            (carrierNotice ||
+              input.source.kind === "sms_export" ||
+              input.source.kind === "sms_message")
+              ? ("incoming" as const)
+              : packet.purpose,
+        },
     actor,
   );
   const sourcePackage =
@@ -2475,14 +2339,7 @@ async function writePacketObservations(
     });
     let retainedId: string;
     if (prior && !restored) {
-      await touchShipmentObservationSeenAt(tdb, prior.id, {
-        firstSeenAt: new Date(
-          Math.min(prior.firstSeenAt.getTime(), observedAt.getTime()),
-        ),
-        lastSeenAt: new Date(
-          Math.max(prior.lastSeenAt.getTime(), observedAt.getTime()),
-        ),
-      });
+      await touchShipmentObservationsSeenAt(tdb, [prior.id], observedAt);
       retainedId = prior.id;
       state.repeatedObservations++;
     } else {
@@ -2500,12 +2357,16 @@ async function writePacketObservations(
         supersededById: canSupersede ? null : (current?.id ?? null),
       });
       if (canSupersede)
-        await supersedeShipmentObservationsWithIdentity(tdb, {
-          sourcePackageId: sourcePackage.id,
-          occurrenceKey,
-          excludeId: created.id,
-          supersededById: created.id,
-        });
+        await updateShipmentObservationsWithIdentity(
+          tdb,
+          and(
+            eq(shipmentObservation.sourcePackageId, sourcePackage.id),
+            eq(shipmentObservation.occurrenceKey, occurrenceKey),
+            isNull(shipmentObservation.supersededById),
+            ne(shipmentObservation.id, created.id),
+          ),
+          { supersededById: created.id },
+        );
       retainedId = created.id;
       const refs = state.insertedEvidence.get(row.id) ?? [];
       refs.push(await shipmentEvidenceRef(created.id));

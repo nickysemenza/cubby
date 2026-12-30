@@ -46,7 +46,7 @@ import {
   reclassifyPurchaseDocument,
   updatePurchase,
 } from "~/domains/purchase/server/repo/purchase";
-import { reconcileShipment } from "~/domains/shipment/server/repo/reconcile-shipment";
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { listSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record.fixtures";
 import { decideStatement } from "~/domains/transaction-import/server/repo/statement-decisions";
@@ -70,7 +70,6 @@ import {
   purchase,
   shipment,
   shipmentItem,
-  shipmentPackageObservation,
   sourceOrderObservation,
   sourceTransactionRecord,
 } from "~/server/db/schema";
@@ -998,34 +997,54 @@ describe("a charge beside an order without a total", () => {
       },
     );
 
-    const replayDonorShipment = async (
-      scopeKey: string,
-      shipmentId: typeof shipment.$inferSelect.id,
-      donorId: PurchaseId,
-      name: string,
-    ) => {
-      await getDb(ctx.db)
-        .insert(shipmentPackageObservation)
-        .values({
-          scopeKey: scopeKey,
-          sourceKey: `${scopeKey}:1`,
-          packageKey: "pkg-1",
-          values: {
-            name: name,
-            purchaseId: donorId,
-            purpose: "incoming",
+    /** The parcel's own source names the retired donor Purchase again. */
+    const reportDonorParcel = (parcelId: string, donorId: string) =>
+      recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "tracking_page",
+            url: "https://tracking.example/folded",
+            externalKey: "synthetic:folded-parcel",
+            capturedAt: "2026-10-12T09:00:00Z",
+            content: "Synthetic folded parcel status",
           },
-        });
-      await reconcileShipment(ctx.db, scopeKey, {
-        existingShipmentId: shipmentId,
-        actor: ctx.actor,
-      });
-      const [result] = await getDb(ctx.db)
-        .select({ purchaseId: shipment.purchaseId })
-        .from(shipment)
-        .where(eq(shipment.id, shipmentId));
-      return result;
-    };
+          purchaseId: parseShortcodeFor("purchase", donorId),
+          shipments: [
+            {
+              shipmentId: parseShortcodeFor("shipment", parcelId),
+              sourceShipmentKey: "pkg-1",
+              distinctPackageEvidence: null,
+              carrierId: null,
+              carrierName: null,
+              trackingNumber: null,
+              extraTrackingNumbers: [],
+              purpose: "incoming",
+              observations: [
+                {
+                  sourceEventKey: "scan-1",
+                  kind: "in_transit",
+                  timeBasis: "stated_event",
+                  time: { kind: "date", value: "2026-10-11" },
+                  rawStatus: "Synthetic transit",
+                  location: null,
+                  carrierId: null,
+                  carrierName: null,
+                  trackingNumber: null,
+                },
+              ],
+            },
+          ],
+        },
+        ctx.actor,
+      );
+    const parcelPurchase = async (id: typeof shipment.$inferSelect.id) =>
+      (
+        await getDb(ctx.db)
+          .select({ purchaseId: shipment.purchaseId })
+          .from(shipment)
+          .where(eq(shipment.id, id))
+      )[0]?.purchaseId;
 
     it("folds a corroborated donor carrying a shipment, ignores unrelated charges, undoes cleanly, and resolves re-observed shipments to the order", async () => {
       const w = await world();
@@ -1062,15 +1081,11 @@ describe("a charge beside an order without a total", () => {
         .where(eq(shipment.id, parcel.id));
       expect(movedParcel?.purchaseId).toBe(order.id);
 
-      // Re-observing the parcel with an observation naming the retired donor UUID
-      // must resolve through mergedIntoId to the surviving order, never resurrecting the donor.
-      const afterReobserve = await replayDonorShipment(
-        "synthetic:split-reobserve",
-        parcel.id,
-        corroborated.id,
-        "Synthetic parcel",
-      );
-      expect(afterReobserve?.purchaseId).toBe(order.id);
+      // Evidence naming the retired donor never moves the parcel back to it.
+      await expect(
+        reportDonorParcel(parcel.shortcode, corroborated.shortcode),
+      ).rejects.toThrow("merged into");
+      expect(await parcelPurchase(parcel.id)).toBe(order.id);
 
       // Undo restores both the donor purchase and its moved shipment cleanly.
       expect((await undoJoin(order)).isError).toBeFalsy();
@@ -1106,14 +1121,10 @@ describe("a charge beside an order without a total", () => {
         .update(entityIdentity)
         .set({ deletedAt })
         .where(eq(entityIdentity.id, order.id));
-
-      const afterReplay = await replayDonorShipment(
-        "synthetic:deleted-survivor-replay",
-        parcel.id,
-        corroborated.id,
-        "Synthetic folded parcel",
-      );
-      expect(afterReplay?.purchaseId).toBeNull();
+      await expect(
+        reportDonorParcel(parcel.shortcode, corroborated.shortcode),
+      ).rejects.toThrow("Purchase not found");
+      expect(await parcelPurchase(parcel.id)).toBe(order.id);
     });
 
     it("refuses Undo when a survivor parcel later references a folded donor expense", async () => {

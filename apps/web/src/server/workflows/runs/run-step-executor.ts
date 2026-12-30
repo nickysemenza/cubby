@@ -1855,6 +1855,7 @@ async function commitShopSyncPage(
     isRecoverableShopOrderRefusal,
     reintakeUnlinkedShopifyOrders,
     retainUnresolvedShopOrder,
+    withShopSavepoint,
   } =
     // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only Shop needs its intake writers in the queue isolate (#5075).
     await import("~/domains/shop/server/operations/order-intake");
@@ -1929,7 +1930,7 @@ async function commitShopSyncPage(
         };
         for (const mapped of input.mappedRecords) {
           try {
-            const result = await withTransactionDatabase(tx, (sp) =>
+            const result = await withShopSavepoint(tx, (sp) =>
               intakeShopOrder(
                 sp,
                 actor,

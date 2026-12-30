@@ -1,9 +1,10 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
-import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, desc, eq, inArray, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 
-import { reconcileShipment } from "~/domains/shipment/server/repo/reconcile-shipment";
-import { updateShipmentRowsWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
+import {
+  insertShipmentWithIdentity,
+  updateShipmentRowsWithIdentity,
+} from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-vendor";
 import {
   appendDecisions,
@@ -17,8 +18,9 @@ import {
 } from "~/server/db/helpers/core";
 import { withMoneyScope } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { shipment, shipmentPackageObservation } from "~/server/db/schema";
+import { shipment } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { constraintViolation } from "~/server/errors/app-error";
 import {
   computeChanges,
   logAuditEntries,
@@ -48,75 +50,96 @@ const isShipmentEditableColumn = (
 const isSystemActor = (actor: ActorContext) =>
   actor.channel === "system" || Boolean(actor.runId);
 
-/**
- * Retains an accepted package projection observation and directly reconciles
- * the target `Shipment` under `withMoneyLock` (ADR 0036).
- */
-export async function appendShipmentHeader(
+type ShipmentRow = typeof shipment.$inferSelect;
+type ShipmentPatch = Partial<typeof shipment.$inferInsert>;
+
+/** What members ruled on some Shipments, by Shipment id. */
+export type ShipmentRulings = {
+  rejected: ReadonlySet<string>;
+  /** Fields a member set or cleared; releasing one returns it to evidence. */
+  decided: ReadonlyMap<string, ReadonlySet<string>>;
+};
+
+/** The member decisions that source evidence must leave alone. */
+export async function shipmentRulings(
   db: Database,
-  input: {
-    values: Partial<typeof shipment.$inferInsert>;
-    shipmentId?: string;
-    scopeKey?: string;
-    sourceKey: string;
-    packageKey: string;
-    manual?: boolean;
-  },
-  actor: ActorContext = systemActor(),
-) {
-  return withMoneyScope(db, [], async (tx) => {
-    const q = repositoryQueries(tx);
-    const key =
-      input.scopeKey ??
-      (input.shipmentId
-        ? `shipment:${input.shipmentId}`
-        : `${input.sourceKey}:${input.packageKey}`);
-    const values = jsonSnapshot.parse(
-      Object.fromEntries(
-        Object.entries(input.values).filter(
-          ([field, value]) =>
-            value !== undefined &&
-            ![
-              "id",
-              "shortcode",
-              "createdAt",
-              "updatedAt",
-              "deletedAt",
-            ].includes(field),
+  shipmentIds: readonly string[],
+): Promise<ShipmentRulings> {
+  const rejected = new Set<string>();
+  const decided = new Map<string, Set<string>>();
+  if (!shipmentIds.length) return { rejected, decided };
+  const latest = await repositoryQueries(db)
+    .selectDistinctOn([decision.subject, decision.channel, decision.slot], {
+      subject: decision.subject,
+      channel: decision.channel,
+      slot: decision.slot,
+      kind: decision.kind,
+    })
+    .from(decision)
+    .where(
+      and(
+        inArray(
+          decision.subject,
+          shipmentIds.map((id) => `shipment:${id}`),
         ),
+        inArray(decision.channel, ["assignment", "rejection"]),
       ),
+    )
+    .orderBy(
+      decision.subject,
+      decision.channel,
+      decision.slot,
+      desc(decision.at),
+      desc(decision.id),
     );
-
-    await q.insert(shipmentPackageObservation).values({
-      scopeKey: key,
-      sourceKey: input.sourceKey,
-      packageKey: input.packageKey,
-      actorUserId: actor.userId,
-      values,
-      manual: input.manual ?? false,
-    });
-
-    const outcome = await reconcileShipment(tx, key, {
-      existingShipmentId: input.shipmentId ?? null,
-      actor,
-    });
-    if (outcome.kind === "skipped") {
-      throw new Error(
-        outcome.reason === "rejected"
-          ? "Shipment was rejected"
-          : "Accepted package has no Shipment",
-      );
+  for (const { subject, channel, slot, kind } of latest) {
+    const id = subject.slice("shipment:".length);
+    if (channel === "rejection") {
+      if (slot === "" && kind === "reject") rejected.add(id);
+    } else if (kind === "set" || kind === "none") {
+      const fields = decided.get(id);
+      if (fields) fields.add(slot);
+      else decided.set(id, new Set([slot]));
     }
+  }
+  return { rejected, decided };
+}
 
-    await refreshShipmentSellers(tx, [outcome.id]);
-
-    const [row] = await q
-      .select()
-      .from(shipment)
-      .where(eq(shipment.id, parseEntityId("shipment", outcome.id)));
-    if (!row) throw new Error("Reconciled Shipment is missing");
-    return row;
-  });
+/**
+ * The Shipment one evidence packet describes: created, or updated where no
+ * member decided the field. Caller holds the Shipment lock.
+ */
+export async function acceptShipmentEvidence(
+  tx: Database,
+  row: ShipmentRow | undefined,
+  values: ShipmentPatch & { name: string },
+  actor: ActorContext = systemActor(),
+): Promise<ShipmentRow> {
+  if (!row) {
+    const created = await insertShipmentWithIdentity(tx, values);
+    await logAuditEntries(tx, actor, [
+      {
+        entityKind: "shipment",
+        entityId: created.id,
+        action: "create",
+        changes: computeChanges<Record<string, unknown>>({}, created, [
+          ...SHIPMENT_COLUMNS,
+        ]),
+      },
+    ]);
+    await refreshShipmentSellers(tx, [created.id]);
+    return created;
+  }
+  const rulings = await shipmentRulings(tx, [row.id]);
+  if (rulings.rejected.has(row.id))
+    return constraintViolation("Shipment was rejected");
+  await updateShipmentRows(tx, [{ row, values }], actor, rulings);
+  const [updated] = await repositoryQueries(tx)
+    .select()
+    .from(shipment)
+    .where(eq(shipment.id, row.id));
+  if (!updated) throw new Error("Accepted Shipment is missing");
+  return updated;
 }
 
 const SELLER_AFFECTING_COLUMNS = new Set([
@@ -161,126 +184,60 @@ export async function updateShipmentWhere(
   });
 }
 
-type ShipmentRow = typeof shipment.$inferSelect;
-type ShipmentPatch = Partial<typeof shipment.$inferInsert>;
-
-/** Caller holds the money lock and supplies the current projection for each edit. */
+/**
+ * Caller holds the money lock and supplies the current row for each edit. A
+ * member's edit records their decision; with `rulings`, as for every system
+ * edit, the values are evidence and yield to what a member decided. Returns
+ * how many Shipments changed.
+ */
 export async function updateShipmentRows(
   tx: Database,
   edits: readonly { row: ShipmentRow; values: ShipmentPatch }[],
   actor: ActorContext,
-) {
-  const q = repositoryQueries(tx);
+  rulings?: ShipmentRulings,
+): Promise<number> {
+  const evidence =
+    rulings ??
+    (isSystemActor(actor)
+      ? await shipmentRulings(
+          tx,
+          edits.map(({ row }) => row.id),
+        )
+      : undefined);
   const decisions: DirectDecision[] = [];
-  const observations: (typeof shipmentPackageObservation.$inferInsert)[] = [];
   const audits: AuditEntryInput[] = [];
   const groups = new Map<
     string,
     { patch: ShipmentPatch; ids: ShipmentRow["id"][] }
   >();
-  const system = isSystemActor(actor);
-
-  const decisionRows =
-    system &&
-    edits.some(({ values }) =>
-      Object.keys(values).some(isShipmentEditableColumn),
-    )
-      ? await q
-          .select()
-          .from(decision)
-          .where(
-            inArray(
-              decision.subject,
-              edits.map(({ row }) => `shipment:${row.id}`),
-            ),
-          )
-          .orderBy(desc(decision.at), desc(decision.id))
-      : [];
-
-  const latestBySubjectSlot = new Map<string, typeof decision.$inferSelect>();
-  for (const d of decisionRows) {
-    const slotKey = `${d.subject}|${d.channel}:${d.slot}`;
-    if (!latestBySubjectSlot.has(slotKey)) {
-      latestBySubjectSlot.set(slotKey, d);
-    }
-  }
-
   const sellerRefreshIds: string[] = [];
   const now = new Date();
   for (const { row, values } of edits) {
-    const definedEntries = Object.entries(values).filter(
-      ([, value]) => value !== undefined,
+    const decided = evidence?.decided.get(row.id);
+    const rejected = evidence?.rejected.has(row.id);
+    const entries = Object.entries(values).filter(
+      ([field, value]) =>
+        value !== undefined &&
+        !(isShipmentEditableColumn(field) && (rejected || decided?.has(field))),
     );
-    if (definedEntries.length === 0) continue;
-
-    const editableEntries = definedEntries.filter(([field]) =>
-      isShipmentEditableColumn(field),
-    );
-    const otherEntries = definedEntries.filter(
-      ([field]) => !isShipmentEditableColumn(field),
-    );
-
-    const subject = `shipment:${row.id}`;
-    const rowMap = new Map<string, unknown>(Object.entries(row));
-    const patchMap: Record<string, unknown> = Object.fromEntries(otherEntries);
-
-    if (system) {
-      const rejected =
-        latestBySubjectSlot.get(`${subject}|rejection:`)?.kind === "reject";
-      if (!rejected) {
-        const observed: Record<string, unknown> = {};
-        let hasObservationDiff = false;
-        for (const [field, value] of editableEntries) {
-          observed[field] = value;
-          if (
-            canonicalJson(jsonSnapshot.parse(rowMap.get(field))) !==
-            canonicalJson(jsonSnapshot.parse(value))
-          ) {
-            hasObservationDiff = true;
-          }
-          const override = latestBySubjectSlot.get(
-            `${subject}|assignment:${field}`,
-          );
-          if (!override) {
-            patchMap[field] = value;
-          }
-        }
-        if (hasObservationDiff) {
-          observations.push({
-            scopeKey: subject,
-            sourceKey: `projection:${subject}`,
-            packageKey: "header",
-            actorUserId: actor.userId,
-            values: jsonSnapshot.parse(observed),
-            manual: false,
+    if (!evidence)
+      for (const [field, value] of entries)
+        if (isShipmentEditableColumn(field))
+          decisions.push({
+            channel: "assignment",
+            subject: `shipment:${row.id}`,
+            field,
+            kind: value === null ? "none" : "set",
+            value: jsonSnapshot.parse(value),
           });
-        }
-      }
-    } else {
-      for (const [field, value] of editableEntries) {
-        patchMap[field] = value;
-        decisions.push({
-          channel: "assignment",
-          subject,
-          field,
-          kind: value === null ? "none" : "set",
-          value: jsonSnapshot.parse(value),
-        });
-      }
-    }
-
-    const patchKeys = Object.keys(patchMap);
-    if (patchKeys.length === 0) continue;
-
-    const beforeAudit: Record<string, unknown> = {};
-    for (const key of patchKeys) {
-      beforeAudit[key] = rowMap.get(key);
-    }
-    const changes = computeChanges(beforeAudit, patchMap, patchKeys);
+    // SAFETY: a subset of the entries of `values`.
+    const patch = Object.fromEntries(entries) as ShipmentPatch;
+    const changes = computeChanges<Record<string, unknown>>(
+      row,
+      patch,
+      Object.keys(patch),
+    );
     if (!changes) continue;
-
-    // SAFETY: `patchMap` keys are strictly a subset of `values` (`Partial<typeof shipment.$inferInsert>`).
-    const patch = patchMap as Partial<typeof shipment.$inferInsert>;
     const key = canonicalJson(jsonSnapshot.parse(patch));
     const group = groups.get(key);
     if (group) group.ids.push(row.id);
@@ -291,19 +248,18 @@ export async function updateShipmentRows(
       action: "update",
       changes,
     });
-
-    if (Object.keys(changes).some((key) => SELLER_AFFECTING_COLUMNS.has(key))) {
+    if (
+      Object.keys(changes).some((field) => SELLER_AFFECTING_COLUMNS.has(field))
+    )
       sellerRefreshIds.push(row.id);
-    }
   }
 
   // Member-session API keys retain the member's assignment authority.
   await appendDecisions(tx, { ...actor, agentId: null }, decisions);
-  if (observations.length)
-    await q.insert(shipmentPackageObservation).values(observations);
   for (const { patch, ids } of groups.values())
     await updateShipmentRowsWithIdentity(tx, ids, { ...patch, updatedAt: now });
   await logAuditEntries(tx, actor, audits);
   if (sellerRefreshIds.length)
     await refreshShipmentSellers(tx, sellerRefreshIds);
+  return audits.length;
 }

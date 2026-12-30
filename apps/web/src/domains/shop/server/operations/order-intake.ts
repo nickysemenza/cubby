@@ -63,7 +63,11 @@ import { hasShopParcelBinding } from "~/domains/shipment/server/repo/evidence-in
 import { findErrorCause } from "~/lib/error-diagnostics";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  getDb,
+  validateSavepoint,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
@@ -88,6 +92,7 @@ import {
   isPgDeadlock,
   isTransactionTimeout,
   isTransientConnectionError,
+  translateDatabaseError,
 } from "~/server/errors/db-errors";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -1212,6 +1217,25 @@ const NON_RECOVERABLE_SHOP_OWNERSHIP_RE =
   /does not own|no longer running|differs from the calling Run|requires its active Shop sync Run/iu;
 
 /**
+ * Write one order or package of a page in its own savepoint, including the
+ * identity checks that would otherwise run when the whole page commits.
+ */
+export function withShopSavepoint<T>(
+  db: Database,
+  write: (savepoint: Database) => Promise<T>,
+): Promise<T> {
+  return withTransactionDatabase(db, async (savepoint) => {
+    const result = await write(savepoint);
+    try {
+      await validateSavepoint(savepoint);
+    } catch (error) {
+      throw translateDatabaseError(error) ?? error;
+    }
+    return result;
+  });
+}
+
+/**
  * Per-order domain refusals (such as ambiguous seller resolution, booking
  * conflicts, or payload/evidence Zod validation errors) that should roll back
  * only the single order's savepoint, retain its raw `ShopOrder` evidence
@@ -1338,7 +1362,7 @@ async function finishUnresolvedShopOrder(
       ))
     )
       continue;
-    await withTransactionDatabase(tx, async (sp) => {
+    await withShopSavepoint(tx, async (sp) => {
       const [linked] = await getDb(sp)
         .select({ code: purchase.shortcode })
         .from(shopOrder)
@@ -1419,7 +1443,7 @@ export async function reintakeUnlinkedShopifyOrders(
         mapped.row.shopOrderId !== order.shopOrderId
       )
         continue;
-      const outcome = await withTransactionDatabase(tx, async (sp) => {
+      const outcome = await withShopSavepoint(tx, async (sp) => {
         const vendorId = await orderVendor(sp, mapped.row, {
           matchedVendorId: order.vendorId ?? undefined,
         });

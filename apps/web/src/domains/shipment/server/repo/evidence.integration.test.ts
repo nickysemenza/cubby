@@ -57,7 +57,6 @@ import {
   shipmentItem,
   shipmentObservation,
   shipmentTrackingLink,
-  shipmentPackageObservation,
   shipmentSourceCapture,
   shipmentSourcePackage,
   vendor,
@@ -911,13 +910,6 @@ describe("Shipment retained evidence", () => {
           .where(eq(shipment.shortcode, code))
       )[0]?.carrierId,
     ).toBe(alphaId);
-    const unchangedHeaders = await getDb(ctx.db)
-      .select()
-      .from(shipmentPackageObservation);
-    await setCarrierFixture(code, alphaId);
-    expect(
-      await getDb(ctx.db).select().from(shipmentPackageObservation),
-    ).toEqual(unchangedHeaders);
     const other = await recordShipmentEvidence(
       ctx.db,
       capture("collision-peer", [packet("EXAMPLE-PEER")]),
@@ -3086,7 +3078,7 @@ describe("Shipment retained evidence", () => {
   });
 
   it.each([true, false])(
-    "enforces tracking uniqueness for concurrent direct writers, including snapshot transactions (label first %s)",
+    "enforces tracking uniqueness for concurrent direct writers (label first %s)",
     async (labelFirst) => {
       await recordShipmentEvidence(
         ctx.db,
@@ -3097,61 +3089,50 @@ describe("Shipment retained evidence", () => {
       if (!original) throw new Error("Synthetic race evidence missing");
       const canonical = "9400000000000000000001";
       const label = `420000000000${canonical}`;
-      const attempt = (
-        key: string,
-        trackingNumber: string,
-        afterSnapshot?: () => Promise<unknown>,
-      ) =>
-        withTransactionDatabase(
-          ctx.db,
-          async (tdb) => {
-            if (afterSnapshot) {
-              // Establish the stale snapshot before the other transaction commits.
-              await getDb(tdb)
-                .select({ id: shipment.id })
-                .from(shipment)
-                .limit(1);
-              await afterSnapshot();
-            }
-            // insertDirect (insertWithShortcode) enforces application shipment
-            // identity guards on the header insert while the raw observation
-            // insert below seeds the competing date window.
-            const created = await insertDirect(tdb, "shipment", {
-              name: "Synthetic concurrent package",
-              trackingNumber,
+      const attempt = (key: string, trackingNumber: string) =>
+        withTransactionDatabase(ctx.db, async (tdb) => {
+          // insertDirect (insertWithShortcode) enforces application shipment
+          // identity guards on the header insert while the raw observation
+          // insert below seeds the competing date window.
+          const created = await insertDirect(tdb, "shipment", {
+            name: "Synthetic concurrent package",
+            trackingNumber,
+          });
+          const [binding] = await getDb(tdb)
+            .insert(shipmentSourcePackage)
+            .values({
+              shipmentId: created.id,
+              sourceKey: original.sourceKey,
+              packageKey: key,
+            })
+            .returning();
+          if (!binding) throw new Error("Synthetic race binding missing");
+          await getDb(tdb)
+            .insert(shipmentObservation)
+            .values({
+              ...original,
+              id: undefined,
+              shipmentId: created.id,
+              sourcePackageId: binding.id,
+              event: { ...original.event, trackingNumber },
             });
-            const [binding] = await getDb(tdb)
-              .insert(shipmentSourcePackage)
-              .values({
-                shipmentId: created.id,
-                sourceKey: original.sourceKey,
-                packageKey: key,
-              })
-              .returning();
-            if (!binding) throw new Error("Synthetic race binding missing");
-            await getDb(tdb)
-              .insert(shipmentObservation)
-              .values({
-                ...original,
-                id: undefined,
-                shipmentId: created.id,
-                sourcePackageId: binding.id,
-                event: { ...original.event, trackingNumber },
-              });
-            return created.id;
-          },
-          { isolationLevel: "repeatable read" },
-        );
-      const winner = labelFirst ? label : canonical;
-      const retry = labelFirst ? canonical : label;
-      await expect(
-        attempt("race-stale", retry, () => attempt("race-winner", winner)),
-      ).rejects.toMatchObject({
-        cause: { code: "40001" },
-      });
-      await expect(attempt("race-after-commit", retry)).rejects.toMatchObject({
+          return created.id;
+        });
+      const numbers = labelFirst ? [label, canonical] : [canonical, label];
+      const outcomes = await Promise.allSettled(
+        numbers.map((number, index) => attempt(`race-${index}`, number)),
+      );
+      const refused = {
         cause: { code: "23505", constraint: "Shipment_tracking_period_unique" },
-      });
+      };
+      const failures = outcomes.flatMap((outcome) =>
+        outcome.status === "rejected" ? [outcome.reason] : [],
+      );
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatchObject(refused);
+      await expect(attempt("race-after", numbers[1]!)).rejects.toMatchObject(
+        refused,
+      );
       const stored = await getDb(ctx.db)
         .select()
         .from(shipment)

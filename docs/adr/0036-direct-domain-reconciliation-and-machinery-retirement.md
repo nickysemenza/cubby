@@ -2,6 +2,8 @@
 
 Status: Accepted (supersedes ADR 0029 and ADR 0034; extends ADR 0028 and ADR 0032).
 
+Shipments have no reconciler. The `Shipment` row holds what evidence found and members chose, evidence leaves member decisions alone, and one advisory lock (`lockShipmentWrites`, taken after `cubby:money`) serializes identity writes.
+
 The [triage follow-up](../plans/autonomous-triage-and-missing-facts.md) expanded item 4 to alerts and quiet missing facts. The [question definitions](../../apps/web/src/server/db/tables/needs-you.ts) list the current kinds. The [web component catalog](../../apps/web/DESIGN.md) returned for component coverage after item 6.
 
 ## Decision

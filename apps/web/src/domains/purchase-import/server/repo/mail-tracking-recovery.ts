@@ -170,8 +170,7 @@ export async function recognizeShipmentCarriers(
     recognized.push({ id: row.id, carrierId: carrier.id });
   }
   const page = recognized.slice(0, input.batchSize);
-  // One money-locked set write for the page (`updateShipmentWhere`'s system
-  // path per Shipment cost ~9 statements each).
+  // One money-locked set write for the page, not one transaction per Shipment.
   const applied = input.dryRun ? 0 : await applyRecognizedCarriers(db, page);
   return {
     ...step(page.length, applied, recognized.length),

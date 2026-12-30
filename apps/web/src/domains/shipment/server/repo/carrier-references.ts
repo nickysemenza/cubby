@@ -3,6 +3,7 @@ import { parseShortcodeFor, type VendorId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { normalizeTrackingNumber } from "~/domains/shipment/server/repo/carrier-recognition";
+import { lockShipmentWrites } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import type { DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -112,10 +113,7 @@ export async function repointShipmentCarrierReferences(
     .filter((row) => row.id !== keepId)
     .map((row) => row.shortcode);
   if (!codes.length) return;
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0)),
-               set_config('cubby.ship_lock_mode', 'exclusive', true)`,
-  );
+  await lockShipmentWrites(tx);
   const rows = await tx
     .select()
     .from(shipment)

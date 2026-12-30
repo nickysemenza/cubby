@@ -42,6 +42,7 @@ import {
 } from "~/domains/shipment/server/repo/carrier-recognition";
 import { shipmentObservationDaySql } from "~/domains/shipment/server/repo/delivery-state";
 import { linkShipmentFromSources } from "~/domains/shipment/server/repo/evidence-intake";
+import { withSharedShipmentWrites } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import { denseSyncDays, syncActivityFrom } from "~/lib/sync-activity";
@@ -656,42 +657,41 @@ export function amazonShipmentPatch(
  * Fills missing `orderId` and untitled placeholder names on a Shipment backed
  * by an Amazon `amzlus` Parcel delivery, then tries order-id Purchase linking.
  * Existing `orderId` values and non-placeholder names are never overwritten.
+ * Reads under the locks it writes with, so a Purchase merged meanwhile is not
+ * linked. Opens its own transaction.
  */
-export async function hydrateAmazonParcelShipment(
+export function hydrateAmazonParcelShipment(
   db: Database,
   input: {
     shipmentId: string;
     orderId: string;
     description: string | null;
   },
-) {
-  const id = parseEntityId("shipment", input.shipmentId);
-  const [row] = await getDb(db)
-    .select({
-      id: shipment.id,
-      name: shipment.name,
-      orderId: shipment.orderId,
-      purchaseId: shipment.purchaseId,
-      purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
-    })
-    .from(shipment)
-    .where(and(eq(shipment.id, id), notDeleted(shipment)))
-    .limit(1);
-  if (!row) return;
-  const patch = amazonShipmentPatch(row, input);
-  if (Object.keys(patch).length > 0)
-    await updateShipmentWhere(
-      db,
-      patch,
-      and(eq(shipment.id, id), notDeleted(shipment)),
-    );
-  const effectiveOrderId = row.orderId ?? input.orderId;
-  if (row.purchaseId === null && !row.purchaseAssociationReviewed)
-    await linkShipmentFromSources(
-      db,
-      { id: row.id, orderId: effectiveOrderId },
-      [input.orderId],
-    );
+): Promise<void> {
+  return withSharedShipmentWrites(db, async (tx) => {
+    const id = parseEntityId("shipment", input.shipmentId);
+    const [row] = await getDb(tx)
+      .select({
+        id: shipment.id,
+        name: shipment.name,
+        orderId: shipment.orderId,
+        purchaseId: shipment.purchaseId,
+        purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
+      })
+      .from(shipment)
+      .where(and(eq(shipment.id, id), notDeleted(shipment)))
+      .limit(1);
+    if (!row) return;
+    const patch = amazonShipmentPatch(row, input);
+    if (Object.keys(patch).length > 0)
+      await updateShipmentWhere(tx, patch, eq(shipment.id, id));
+    if (row.purchaseId === null && !row.purchaseAssociationReviewed)
+      await linkShipmentFromSources(
+        tx,
+        { id: row.id, orderId: row.orderId ?? input.orderId },
+        [input.orderId],
+      );
+  });
 }
 
 const REGISTRATION_RANK: Record<ShipmentTrackingRegistrationStatus, number> = {

@@ -51,6 +51,7 @@ import {
   shopSyncWindowReceipt,
   vendor,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
@@ -953,6 +954,190 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         });
       });
     });
+  });
+
+  it("books the rest of a page when one order's parcel fails its identity check", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+    const shipped = (id: string, trackingNumber: string) => ({
+      ...syntheticOrder({
+        id,
+        placedAt: "2026-09-05T12:00:00Z",
+        sellerName: `Synthetic seller ${id}`,
+        sellerDomain: `${id}.example`,
+        shopifyShopId: `shop-${id}`,
+        shopifyOrderId: `ord-${id}`,
+      }),
+      fulfillment: {
+        events: [
+          {
+            id: `event-${id}`,
+            tracking_number: trackingNumber,
+            type: "in_transit",
+            occurred_at: "2026-09-06T14:00:00Z",
+          },
+        ],
+      },
+    });
+    const harness = makeShopTestEnv({
+      searchOrders: async () => ({
+        ok: true,
+        data: {
+          orders: [
+            shipped("conflict", "TRACK-CONFLICT"),
+            shipped("clean", "TRACK-CLEAN"),
+          ],
+          shipments: [],
+          pagination: { has_next_page: false },
+        },
+      }),
+    });
+    // Intake accepts this parcel; only the check before commit sees it undated.
+    await db.execute(sql`
+      CREATE FUNCTION undate_test_parcel() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.event->>'trackingNumber' = 'TRACK-CONFLICT' THEN
+          NEW.event := jsonb_set(NEW.event, '{time}', '{"kind":"unknown","value":null}');
+        END IF;
+        RETURN NEW;
+      END $$ LANGUAGE plpgsql`);
+    await db.execute(sql`
+      CREATE TRIGGER undate_test_parcel BEFORE INSERT ON "ShipmentObservation"
+      FOR EACH ROW EXECUTE FUNCTION undate_test_parcel()`);
+    try {
+      await withCfEnv(harness.env, async () => {
+        const runId = await startShopSync(
+          ctx.db,
+          ctx.actor,
+          party.id,
+          "backfill",
+        );
+        expect(
+          await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+        ).toEqual({ status: "terminal", runStatus: "completed" });
+        const [finished] = await db
+          .select({ progress: runTable.progress })
+          .from(runTable)
+          .where(eq(runTable.id, runId));
+        expect(finished?.progress).toMatchObject({
+          shopSummary: {
+            nativeOrders: 2,
+            unresolvedOrders: 1,
+            unresolvedSamples: [
+              {
+                sellerName: "Synthetic seller conflict",
+                reason: expect.stringMatching(/within 60 days/u),
+              },
+            ],
+          },
+        });
+      });
+    } finally {
+      await db.execute(
+        sql`DROP TRIGGER undate_test_parcel ON "ShipmentObservation"`,
+      );
+      await db.execute(sql`DROP FUNCTION undate_test_parcel()`);
+    }
+    const linked = await db
+      .select({
+        id: shopOrder.shopOrderId,
+        purchaseId: shopOrder.linkedPurchaseId,
+      })
+      .from(shopOrder);
+    expect(linked).toHaveLength(2);
+    expect(linked).toEqual(
+      expect.arrayContaining([
+        { id: "conflict", purchaseId: null },
+        { id: "clean", purchaseId: expect.any(String) },
+      ]),
+    );
+    expect(await db.select().from(purchase)).toHaveLength(1);
+    expect(
+      (await db.select().from(shipment)).map((row) => row.trackingNumber),
+    ).toEqual(["TRACK-CLEAN"]);
+  });
+
+  it("books the rest of a page when one order's parcel was rejected", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+    let day = 6;
+    const shipped = (id: string) => ({
+      ...syntheticOrder({
+        id,
+        placedAt: "2026-09-05T12:00:00Z",
+        sellerName: `Synthetic seller ${id}`,
+        sellerDomain: `${id}.example`,
+        shopifyShopId: `shop-${id}`,
+        shopifyOrderId: `ord-${id}`,
+      }),
+      fulfillment: {
+        events: [
+          {
+            id: `event-${id}-${day}`,
+            tracking_number: `TRACK-${id}`,
+            type: "in_transit",
+            occurred_at: `2026-09-0${day}T14:00:00Z`,
+          },
+        ],
+      },
+    });
+    let ids = ["rejected"];
+    const harness = makeShopTestEnv({
+      searchOrders: async () => ({
+        ok: true,
+        data: {
+          orders: ids.map(shipped),
+          shipments: [],
+          pagination: { has_next_page: false },
+        },
+      }),
+    });
+    const sync = async () => {
+      const runId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+      expect(
+        await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+      ).toEqual({ status: "terminal", runStatus: "completed" });
+      const [finished] = await db
+        .select({ progress: runTable.progress })
+        .from(runTable)
+        .where(eq(runTable.id, runId));
+      return finished?.progress;
+    };
+    await withCfEnv(harness.env, async () => {
+      await sync();
+      const [parcel] = await db.select().from(shipment);
+      await db.insert(decision).values({
+        channel: "rejection",
+        kind: "reject",
+        subject: `shipment:${parcel!.id}`,
+        slot: "",
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+      day = 7;
+      ids = ["rejected", "clean"];
+      expect(await sync()).toMatchObject({
+        shopSummary: {
+          unresolvedOrders: 1,
+          unresolvedSamples: [
+            {
+              sellerName: "Synthetic seller rejected",
+              reason: expect.stringContaining("Shipment was rejected"),
+            },
+          ],
+        },
+      });
+    });
+    expect(
+      (await db.select().from(shopOrder)).map((row) =>
+        Boolean(row.linkedPurchaseId),
+      ),
+    ).toEqual([true, true]);
   });
 
   it("isolates per-record parse failures (preserving usable raw evidence and surfacing unretainable IDs), pauses on auth expiry, and recovers auth-paused + stranded runs", async () => {

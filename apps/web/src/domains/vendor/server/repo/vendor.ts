@@ -90,6 +90,7 @@ import {
   verifyDuplicateSourceOrder,
 } from "~/domains/purchase/server/repo/source-order-fold";
 import { repointShipmentCarrierReferences } from "~/domains/shipment/server/repo/carrier-references";
+import { lockShipmentWrites } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { assertAssignableSpendingCategory } from "~/domains/spending-category/server/repo/assignable";
 import { assertReviewedSpendingClassification } from "~/domains/spending-category/server/repo/spending-classification-review-authorization";
 import { foldVendorAccountsInto } from "~/domains/vendor-account/server/repo/vendor-account";
@@ -1831,13 +1832,10 @@ export const mergeVendors = async (
   });
 
   const planSummary = await withMoneyLockTransaction(db, async (tx) => {
-    // Acquire the coarse shipment lock before taking row locks on Vendor or
+    // Take the Shipment lock before taking row locks on Vendor or
     // Purchase rows so carrier repoints cannot invert lock order with
     // concurrent Shipment writes referencing those Vendors.
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended('shipment-evidence-intake', 0)),
-                 set_config('cubby.ship_lock_mode', 'exclusive', true)`,
-    );
+    await lockShipmentWrites(tx);
     const targets = [keepId, ...losers];
     const distinct = await readDistinctVendorPairs(tx);
     if (

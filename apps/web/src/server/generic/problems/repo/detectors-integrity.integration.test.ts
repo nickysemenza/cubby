@@ -512,7 +512,7 @@ describe("shipment evidence pages", () => {
       )
       UPDATE "Shipment" SET "trackingNumber" = ${trackingNumber} WHERE id = ${ship.id}
     `);
-    await syncShipmentTrackingKeys(getDb(db), [ship.id]);
+    await syncShipmentTrackingKeys(db, [ship.id]);
     return ship;
   }
   it("keeps a recorded delivery scoped to the tracking number in the email", async () => {
