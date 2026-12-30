@@ -156,13 +156,7 @@ export type ClipPorts = {
     /** Exactly the store's own Vendor: SKU, MPN and variant ids. */
     exactVendorIds: readonly VendorId[];
   }): Promise<
-    | {
-        shortcode: string;
-        name: string;
-        variant?: string | null;
-        identifiers?: BrowserExtractedProduct["identifiers"];
-        kind?: never;
-      }
+    | { shortcode: string; name: string; kind?: never }
     | { kind: "ambiguous" }
     | null
   >;
@@ -1336,37 +1330,20 @@ async function attachProductClipCovers(
   return { attachedMedia, coverFailed };
 }
 
-async function readResolvedProductPrice(
+async function clipProductPrice(
   tier1: MarkupProduct | null,
-  reader: BrowserExtractedProduct | null,
+  knownPrice: number | null,
   isPublished: boolean,
+  shouldPrice: boolean,
   readPage: () => Promise<BrowserExtractedProduct | null>,
-  existing: {
-    name: string;
-    variant?: string | null;
-    identifiers?: BrowserExtractedProduct["identifiers"];
-  } | null,
-  explicitTarget: boolean,
 ): Promise<number | null> {
-  const effectiveReader =
-    isPublished && tier1?.priceState.kind === "silent"
-      ? await readPage().catch((error) => {
-          clipLog.warn("Silent markup price read failed", { error });
-          return null;
-        })
-      : reader;
-  return resolveClipProductPrice({
-    markup: tier1,
-    reader: effectiveReader,
-    matched: existing
-      ? {
-          name: existing.name,
-          variant: existing.variant,
-          identifiers: existing.identifiers,
-          explicitTarget,
-        }
-      : null,
+  if (!shouldPrice) return null;
+  if (!isPublished || tier1?.priceState.kind !== "silent") return knownPrice;
+  const silentReader = await readPage().catch((error) => {
+    clipLog.warn("Silent markup price read failed", { error });
+    return null;
   });
+  return resolveClipProductPrice(tier1, silentReader);
 }
 
 async function clipProduct(
@@ -1397,7 +1374,7 @@ async function clipProduct(
       ["sku", "mpn", "variant_id"].includes(identifier.kind),
     )?.value ?? null;
   const name = extracted?.title ?? input.title;
-  const initialPrice = resolveClipProductPrice({ markup: tier1, reader });
+  const knownPrice = resolveClipProductPrice(tier1, reader);
 
   const targetProductId: string | undefined = input.targetProductId;
   if (input.forceCreate && targetProductId) {
@@ -1406,7 +1383,7 @@ async function clipProduct(
       "forceCreate cannot be combined with a target entity id.",
     );
   }
-  assertNotErrorProductPage(input, tier1, initialPrice, name);
+  assertNotErrorProductPage(input, tier1, knownPrice, name);
   const store = await ports.resolveStore(host);
   const existing = targetProductId
     ? { shortcode: targetProductId, name }
@@ -1426,14 +1403,13 @@ async function clipProduct(
       "conflict",
       "Several Products match this page. Pick a Product or explicitly create a new one.",
     );
-  assertAutoProductHasEvidence(input, existing, tier1, initialPrice, sku);
-  const resolvedPrice = await readResolvedProductPrice(
+  assertAutoProductHasEvidence(input, existing, tier1, knownPrice, sku);
+  const resolvedPrice = await clipProductPrice(
     tier1,
-    reader,
+    knownPrice,
     isPublished,
+    !existing || Boolean(targetProductId),
     readPage,
-    existing,
-    Boolean(targetProductId),
   );
   const summary = [
     extracted?.brand,
@@ -1467,7 +1443,9 @@ async function clipProduct(
       asin: asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null,
       ...offer,
     }));
-  const priceNote = await recordMatchedPrice(ports, existing, offer);
+  const priceNote = targetProductId
+    ? await recordMatchedPrice(ports, existing, offer)
+    : null;
   if (store.kind === "resolved" && ports.recordProductEvidence) {
     await ports.recordProductEvidence({
       vendorId: store.vendor.vendorId,

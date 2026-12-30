@@ -1,6 +1,5 @@
 import {
   parseEntityId,
-  parseShortcodeFor,
   userId as userIdSchema,
 } from "@cubby/schemas/identifiers";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -12,7 +11,6 @@ import {
   type DatabaseClient,
 } from "~/server/db/database-runtime";
 import { ledgerParty } from "~/server/generated/entity-table-definitions.gen";
-import { product } from "~/server/generated/identity-storage-tables.gen";
 
 import type { ActiveGrant } from "./capture-endpoint";
 import { captureDepsForDatabase } from "./capture-routes";
@@ -32,12 +30,9 @@ const activeGrant: ActiveGrant = {
   memberName: "Synthetic member",
 };
 
-const PRODUCT_ID = "00000000-0000-4000-8000-0000000000cc";
-
 function makeFakeConfigDb(options: {
   lastSeenAt: Date | null;
   revokedOnTouch?: boolean;
-  liveProduct?: boolean;
 }) {
   const locks: Array<{ table: unknown; mode: string }> = [];
   const updateCalls: Array<{ table: unknown }> = [];
@@ -64,7 +59,6 @@ function makeFakeConfigDb(options: {
 
   const tx = {
     rollback: vi.fn(),
-    execute: vi.fn(async () => ({ rows: [] })),
     select: vi.fn(() =>
       makeSelectChain((table) => {
         if (table === browserCompanionGrant) {
@@ -72,9 +66,6 @@ function makeFakeConfigDb(options: {
         }
         if (table === ledgerParty) {
           return [{ id: PARTY_ID }];
-        }
-        if (options.liveProduct && table === product) {
-          return [{ id: PRODUCT_ID, price: 10 }];
         }
         return [];
       }),
@@ -243,43 +234,5 @@ describe("captureDepsForDatabase config grant touch throttling", () => {
     await expect(Promise.all(waitUntil)).resolves.toBeDefined();
     expect(client.transaction).toHaveBeenCalledTimes(1);
     expect(updateCalls).toHaveLength(0);
-  });
-
-  it("does not take a FOR UPDATE lock on Product when recording a matched price", async () => {
-    const { db, locks } = makeFakeConfigDb({
-      lastSeenAt: null,
-      liveProduct: true,
-    });
-    const deps = captureDepsForDatabase(db, {
-      classifyPage: async () => null,
-      extractProduct: async () => null,
-    });
-
-    await deps.clip(
-      activeGrant,
-      {
-        destination: "product",
-        pageUrl: "https://unknown.example.test/products/widget",
-        title: "Synthetic Widget",
-        targetProductId: parseShortcodeFor("product", "PRD-AAAA"),
-        jsonLd: [
-          {
-            "@type": "Product",
-            name: "Synthetic Widget",
-            offers: [
-              { "@type": "Offer", price: "19.00", priceCurrency: "USD" },
-              { "@type": "Offer", price: "39.00", priceCurrency: "USD" },
-            ],
-          },
-        ],
-      },
-      new Request("https://cubby.invalid/"),
-    );
-
-    expect(locks).toEqual([
-      { table: browserCompanionGrant, mode: "no key update" },
-      { table: ledgerParty, mode: "share" },
-    ]);
-    expect(locks).not.toContainEqual({ table: product, mode: "update" });
   });
 });

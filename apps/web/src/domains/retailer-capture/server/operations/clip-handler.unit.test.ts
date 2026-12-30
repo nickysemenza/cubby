@@ -2022,39 +2022,50 @@ describe("round 2 containment", () => {
         },
       );
 
-      it("case b: refuses pricing an auto-matched small variant when reader returns large SKU", async () => {
-        const record = vi.fn(async ({ price }: { price: number | null }) =>
-          price === null ? ("missing" as const) : ("added" as const),
-        );
-        for (const jsonLd of [
-          undefined,
+      it("case b: automatic match never records a price or reads silent markup, for reader or stated markup", async () => {
+        const record = vi.fn(async () => "added" as const);
+        for (const [jsonLd, expectReader] of [
+          [undefined, true],
           [
-            {
-              "@type": "Product",
-              name: "Synthetic Shirt",
-              offers: ["19.00", "39.00"].map((price) => ({
-                "@type": "Offer",
-                price,
-                priceCurrency: "USD",
-              })),
-            },
+            [
+              {
+                "@type": "Product",
+                name: "Synthetic Shirt",
+                offers: {
+                  "@type": "Offer",
+                  price: "39.00",
+                  priceCurrency: "USD",
+                },
+              },
+            ],
+            false,
           ],
-        ]) {
+          [
+            [
+              {
+                "@type": "Product",
+                name: "Synthetic Shirt",
+              },
+            ],
+            false,
+          ],
+        ] as Array<[BrowserClipInput["jsonLd"], boolean]>) {
           record.mockClear();
+          const extractProduct = readerOf({
+            title: "Synthetic Shirt",
+            variant: "Large",
+            price: 39,
+            identifiers: [{ kind: "sku", value: "SHIRT-L" }],
+          });
           const p = ports({
             findProduct: vi.fn(async () => ({
               shortcode: "PRD-SMAL",
               name: "Synthetic Shirt — Small",
             })),
-            extractProduct: readerOf({
-              title: "Synthetic Shirt",
-              variant: "Large",
-              price: 39,
-              identifiers: [{ kind: "sku", value: "SHIRT-L" }],
-            }),
+            extractProduct,
             recordProductPrice: record,
           });
-          await run(
+          const out = await run(
             input({
               destination: "product",
               pageUrl: "https://shop.example.test/products/shirt",
@@ -2064,7 +2075,10 @@ describe("round 2 containment", () => {
             }),
             p,
           );
-          expect(record.mock.calls.map(([call]) => call.price)).toEqual([null]);
+          expect(out.stage).toBe("updated");
+          expect(record).not.toHaveBeenCalled();
+          expect(out.preview?.summary).not.toContain("Price");
+          expect(extractProduct).toHaveBeenCalledTimes(expectReader ? 1 : 0);
         }
       });
 
@@ -2105,7 +2119,7 @@ describe("round 2 containment", () => {
         ).rejects.toBeInstanceOf(GrantFenceError);
       });
 
-      it("saves $39 on silent single-Product markup for new and matched Products when reader agrees, and refuses when it disagrees", async () => {
+      it("saves $39 on silent single-Product markup for new and targeted Products when reader agrees, and refuses when it disagrees", async () => {
         const pNew = ports({
           extractProduct: readerOf({
             title: "Synthetic Canvas Tote",
@@ -2118,14 +2132,11 @@ describe("round 2 containment", () => {
           expect.objectContaining({ name: "Synthetic Canvas Tote", price: 39 }),
         );
 
+        const targetProductId = parseShortcodeFor("product", "PRD-T2TE");
         const record = vi.fn(async ({ price }: { price: number | null }) =>
           price === null ? ("missing" as const) : ("added" as const),
         );
-        const pMatched = ports({
-          findProduct: vi.fn(async () => ({
-            shortcode: "PRD-T2TE",
-            name: "Synthetic Canvas Tote",
-          })),
+        const pTargeted = ports({
           extractProduct: readerOf({
             title: "Synthetic Canvas Tote",
             brand: "Acme",
@@ -2133,23 +2144,22 @@ describe("round 2 containment", () => {
           }),
           recordProductPrice: record,
         });
-        const out = await run(input(silentTotePage), pMatched);
+        const out = await run(
+          input({ ...silentTotePage, targetProductId }),
+          pTargeted,
+        );
         expect(record.mock.calls.map(([call]) => call.price)).toEqual([39]);
         expect(out.preview?.summary).toContain("Price added");
 
         record.mockClear();
         const pOther = ports({
-          findProduct: vi.fn(async () => ({
-            shortcode: "PRD-T2TE",
-            name: "Synthetic Canvas Tote",
-          })),
           extractProduct: readerOf({
             title: "Synthetic Replacement Strap",
             price: 12,
           }),
           recordProductPrice: record,
         });
-        await run(input(silentTotePage), pOther);
+        await run(input({ ...silentTotePage, targetProductId }), pOther);
         expect(record.mock.calls.map(([call]) => call.price)).toEqual([null]);
 
         // Differing offers never call the reader even on an explicit targetProductId.

@@ -12,6 +12,7 @@ import {
   pageConflictCues,
   previewOnlyReasons,
   productFromJsonLd,
+  resolveClipProductPrice,
   tenderClean,
 } from "./ai-receipt-extraction";
 
@@ -674,6 +675,33 @@ describe("productFromJsonLd", () => {
       ],
     ],
     [
+      "priced offer beside an offer with no price",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Mug",
+          offers: [
+            { "@type": "Offer", price: "19.00", priceCurrency: "USD" },
+            { "@type": "Offer", availability: "https://schema.org/OutOfStock" },
+          ],
+        },
+      ],
+    ],
+    [
+      "lowPrice alone without highPrice",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Mug",
+          offers: {
+            "@type": "AggregateOffer",
+            lowPrice: "19.00",
+            priceCurrency: "USD",
+          },
+        },
+      ],
+    ],
+    [
       "negative offer price",
       [
         {
@@ -687,5 +715,57 @@ describe("productFromJsonLd", () => {
     const parsed = productFromJsonLd(docs);
     expect(parsed?.price).toBeNull();
     expect(parsed?.priceState).toEqual({ kind: "unclear" });
+  });
+
+  it("agrees with brand-stripped reader titles on silent markup and refuses variant or identifier conflicts", () => {
+    const markup = productFromJsonLd([
+      {
+        "@type": "Product",
+        name: "Acme Mini",
+        brand: "Acme",
+        size: "Small",
+        sku: "M1",
+      },
+    ]);
+    for (const [title, brand] of [
+      ["Acme Mini", "Acme"],
+      ["Acme Mini", null],
+      ["Mini", "Acme"],
+      ["Mini", null],
+    ] as const) {
+      expect(
+        resolveClipProductPrice(markup, {
+          title,
+          brand,
+          variant: null,
+          price: 39,
+          currency: "USD",
+          identifiers: [],
+          confidence: "high",
+        }),
+      ).toBe(39);
+    }
+    expect(
+      resolveClipProductPrice(markup, {
+        title: "Acme Mini",
+        brand: "Acme",
+        variant: "Large",
+        price: 39,
+        currency: "USD",
+        identifiers: [],
+        confidence: "high",
+      }),
+    ).toBeNull();
+    expect(
+      resolveClipProductPrice(markup, {
+        title: "Acme Mini",
+        brand: "Acme",
+        variant: null,
+        price: 39,
+        currency: "USD",
+        identifiers: [{ kind: "sku", value: "M2" }],
+        confidence: "high",
+      }),
+    ).toBeNull();
   });
 });

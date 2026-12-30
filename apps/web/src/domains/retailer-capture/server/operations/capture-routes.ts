@@ -98,7 +98,7 @@ import { buildKnownIndex, knownIndexVersion } from "../repo/known-index";
 import { reserveBrowserMedia } from "../repo/media-reservations";
 import { readMemberPurchaseByShortcode } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
-import { productMatchIdentity, productPriceState } from "../repo/product-price";
+import { productPriceState } from "../repo/product-price";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { reusedNumberHolds } from "../repo/receipt-hold";
 import { resolveStoreVendor } from "../repo/store-resolver";
@@ -273,16 +273,7 @@ function clipPorts(
         ? null
         : found.kind === "ambiguous"
           ? { kind: "ambiguous" as const }
-          : {
-              shortcode: found.shortcode,
-              name: found.name,
-              ...(await productMatchIdentity(
-                db,
-                member,
-                found.id,
-                exactVendorIds,
-              )),
-            };
+          : { shortcode: found.shortcode, name: found.name };
     },
     createProduct: async (input) => {
       const shortcode = await withGrantFence(db, grant, async (tx) => {

@@ -251,7 +251,11 @@ describe("Product capture pricing", () => {
       ),
     );
 
-    const clipProductPage = (pageUrl: string, title: string) =>
+    const clipProductPage = (
+      pageUrl: string,
+      title: string,
+      targetProductId?: string,
+    ) =>
       endpoint.clip.POST({
         params: {},
         request: new Request("https://cubby.example.test/api/capture/clip", {
@@ -267,6 +271,7 @@ describe("Product capture pricing", () => {
             pageUrl,
             title,
             compactText: title,
+            ...(targetProductId ? { targetProductId } : {}),
           }),
         }),
       });
@@ -366,13 +371,21 @@ describe("Product capture pricing", () => {
       ).toEqual([]);
     }
 
-    // A later clip of a Product saved without a price adds it once; a price in
-    // another currency is not one.
+    // A later targeted clip of a Product saved without a price adds it once;
+    // an automatic match never writes a price, and a foreign currency is ignored.
     const trayUrl = `https://${SHOP_HOST}/products/unpriced`;
     const trayTitle = "Synthetic Unpriced Tray";
-    const clipTray = async (asked: number, currency: string) => {
+    const [tray] = await repositoryQueries(db)
+      .select({ id: product.id, shortcode: product.shortcode })
+      .from(product)
+      .where(eq(product.name, trayTitle));
+    const clipTray = async (
+      asked: number,
+      currency: string,
+      targetProductId?: string,
+    ) => {
       extractedByUrl.set(trayUrl, { title: trayTitle, price: asked, currency });
-      const res = await clipProductPage(trayUrl, trayTitle);
+      const res = await clipProductPage(trayUrl, trayTitle, targetProductId);
       expect(res.status).toBe(200);
       const body = (await res.json()) as BrowserClipOut;
       expect(body.stage).toBe("updated");
@@ -383,23 +396,21 @@ describe("Product capture pricing", () => {
           sourceUrl: price.sourceUrl,
         })
         .from(price)
-        .innerJoin(product, eq(product.id, price.productId))
         .where(
           and(
-            eq(product.shortcode, body.entity!.shortcode),
+            eq(price.productId, tray!.id),
             eq(price.amountValue, 1),
+            eq(price.amountUnit, "each"),
+            eq(price.estimated, false),
           ),
         );
     };
     const added = [{ price: 2400n, vendorId: shop.id, sourceUrl: trayUrl }];
-    expect(await clipTray(30, "EUR")).toEqual([]);
+    expect(await clipTray(24, "USD")).toEqual([]);
+    expect(await clipTray(30, "EUR", tray!.shortcode)).toEqual([]);
     // The same dollars for a three-pack, a different unit, or an estimate today
     // are different offers; dedupe distinguishes amount value, amount unit,
     // estimated flag and (for an unknown seller) source URL.
-    const [tray] = await repositoryQueries(db)
-      .select({ id: product.id })
-      .from(product)
-      .where(eq(product.name, trayTitle));
     for (const distinct of [
       { amountValue: 3, amountUnit: "each", estimated: false },
       { amountValue: 1, amountUnit: "lb", estimated: false },
@@ -413,27 +424,8 @@ describe("Product capture pricing", () => {
         ...distinct,
       });
     }
-    const ownEach = () =>
-      repositoryQueries(db)
-        .select({
-          price: price.price,
-          vendorId: price.vendorId,
-          sourceUrl: price.sourceUrl,
-        })
-        .from(price)
-        .where(
-          and(
-            eq(price.productId, tray!.id),
-            eq(price.vendorId, shop.id),
-            eq(price.amountValue, 1),
-            eq(price.amountUnit, "each"),
-            eq(price.estimated, false),
-          ),
-        );
-    await clipTray(24, "USD");
-    expect(await ownEach()).toEqual(added);
-    await clipTray(24, "USD");
-    expect(await ownEach()).toEqual(added);
+    expect(await clipTray(24, "USD", tray!.shortcode)).toEqual(added);
+    expect(await clipTray(24, "USD", tray!.shortcode)).toEqual(added);
 
     // Unknown seller: dedupe distinguishes sourceUrl.
     const unknownA = "https://unknown.example.test/items/tray?ref=a";
@@ -449,7 +441,7 @@ describe("Product capture pricing", () => {
       currency: "USD",
     });
     for (const url of [unknownA, unknownA, unknownB]) {
-      const res = await clipProductPage(url, trayTitle);
+      const res = await clipProductPage(url, trayTitle, tray!.shortcode);
       expect(res.status).toBe(200);
     }
     const unknownUrls = (
@@ -471,87 +463,6 @@ describe("Product capture pricing", () => {
       )
       .toSorted((a, b) => a.localeCompare(b));
     expect(unknownUrls).toEqual([unknownA, unknownB]);
-
-    // Auto-matched unpriced small variant: reader returning large SKU at $39
-    // must not price the small Product.
-    const shirtUrl = `https://${SHOP_HOST}/products/synthetic-shirt`;
-    const smallShirt = await insert(db, "product", {
-      name: "Synthetic Shirt — Small",
-      size: "Small",
-    });
-    const smallClipRes = await endpoint.clip.POST({
-      params: {},
-      request: new Request("https://cubby.example.test/api/capture/clip", {
-        method: "POST",
-        headers: {
-          cookie: `session=${actor.userId}`,
-          [BROWSER_INSTANCE_HEADER]: installationId,
-          origin: PINNED_CHROME_EXTENSION_ORIGIN,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          destination: "product",
-          pageUrl: shirtUrl,
-          title: "Synthetic Shirt",
-          targetProductId: smallShirt.shortcode,
-          jsonLd: [
-            {
-              "@type": "Product",
-              name: "Synthetic Shirt",
-              sku: "SHIRT-S",
-            },
-          ],
-        }),
-      }),
-    });
-    expect(smallClipRes.status).toBe(200);
-    const largeEndpoint = createCaptureHandlers(
-      captureDepsForDatabase(
-        db,
-        {
-          extractProduct: async () => ({
-            title: "Synthetic Shirt",
-            brand: null,
-            variant: "Large",
-            price: 39,
-            currency: "USD",
-            identifiers: [{ kind: "sku", value: "SHIRT-L" }],
-            confidence: "high",
-          }),
-        },
-        {
-          authenticateSession: async (req) =>
-            req.headers.get("cookie") === `session=${actor.userId}`
-              ? { userId: actor.userId }
-              : null,
-        },
-      ),
-    );
-    const autoMatchRes = await largeEndpoint.clip.POST({
-      params: {},
-      request: new Request("https://cubby.example.test/api/capture/clip", {
-        method: "POST",
-        headers: {
-          cookie: `session=${actor.userId}`,
-          [BROWSER_INSTANCE_HEADER]: installationId,
-          origin: PINNED_CHROME_EXTENSION_ORIGIN,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          destination: "product",
-          pageUrl: shirtUrl,
-          title: "Synthetic Shirt",
-          compactText: "Synthetic Shirt Large $39",
-        }),
-      }),
-    });
-    expect(autoMatchRes.status).toBe(200);
-    expect(
-      await repositoryQueries(db)
-        .select({ id: price.id })
-        .from(price)
-        .where(eq(price.productId, smallShirt.id)),
-    ).toEqual([]);
 
     // 4. If the Price write fails inside the transaction (e.g. out-of-range amount),
     //    the Product rolls back too so no Product is left without its Price.
