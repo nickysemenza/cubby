@@ -29,6 +29,7 @@ import {
   type MutationSideEffects,
   mutationSideEffectsWithWarnings,
 } from "@cubby/schemas/mutation-side-effects";
+import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import type {
   RawProductDetail,
   RawProductOutput,
@@ -36,6 +37,7 @@ import type {
 import type { ScanAtLocationCode } from "@cubby/schemas/scan";
 import { UNSPECIFIED_MANUFACTURER } from "@cubby/schemas/values/constants";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
+import { round2 } from "@cubby/schemas/values/money";
 import { isGtin } from "@cubby/schemas/values/upc";
 import { uniq } from "es-toolkit";
 
@@ -100,7 +102,7 @@ type UpcProductUpdate = Pick<ProductUpdateInput["data"], "brandId">;
 
 /** A median of current offers, so it is an estimate with no one seller. */
 const barcodeOffer = (price: number | null) =>
-  price === null || price <= 0
+  price === null || !Number.isFinite(price) || price <= 0 || round2(price) <= 0
     ? null
     : {
         price,
@@ -278,8 +280,12 @@ export async function applyUpcDataWithSideEffects(
   }
   // Purchase history already beats a saved Price, and a Price the member saved
   // is better evidence than a barcode median, so this fills only a blank.
+  // Services have no valuation price, so an advisory median never lands on them.
   let offer: ReturnType<typeof barcodeOffer> = null;
-  if (lookup?.priceDollars != null) {
+  if (
+    lookup?.priceDollars != null &&
+    !isServiceProductCategory(current.category)
+  ) {
     // A pending display publication is not proof that purchase history has no
     // price. This write decision compares authoritative inputs instead.
     const prices = await loadEffectiveProductPricesById(services.db, [

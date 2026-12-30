@@ -1,7 +1,10 @@
+import { eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
+import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { quickCreateProduct } from "~/domains/product/server/repo/crud";
 import { createProductWriteActions } from "~/domains/product/server/repo/write/product-writes";
 import type { UpcLookupPort } from "~/domains/product/server/service/upc-lookup";
@@ -9,6 +12,8 @@ import type { UPCLookupResponse } from "~/domains/product/upc.contract";
 import { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
 import type { UsdaFoodBatchPort } from "~/domains/usda-food/server/repo/usda-helpers";
 import type { UsdaFoodLookupPort } from "~/server/clients/usda";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { price, product as productTable } from "~/server/db/schema";
 import { runDiagnostic } from "~/server/generic/problems/service/problem-diagnostics.service";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
@@ -79,6 +84,107 @@ const upcResponse = (
 describe("findOrCreateByUPC", () => {
   const ctx = withTestDb();
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("saves an estimated Price rounded to cents on the household local date and leaves Product.price null", async () => {
+    // 2026-07-23 02:30 UTC is 2026-07-22 in America/Los_Angeles.
+    vi.useFakeTimers({
+      now: new Date("2026-07-23T02:30:00.000Z"),
+      toFake: ["Date"],
+    });
+    const upc = "061111111115";
+    const created = await findOrCreateByUPC(
+      ctx.db,
+      usdaClient(),
+      upcLookupClient(async () =>
+        upcResponse({
+          upc,
+          name: "Synthetic Half-Cent Widget",
+          priceDollars: 9.125,
+        }),
+      ),
+      upc,
+      undefined,
+      ctx.actor,
+    );
+    expect(created.created).toBe(true);
+
+    // Retry finds the existing product and does not duplicate the Price.
+    const retried = await findOrCreateByUPC(
+      ctx.db,
+      usdaClient(),
+      upcLookupClient(async () =>
+        upcResponse({
+          upc,
+          name: "Synthetic Half-Cent Widget",
+          priceDollars: 9.125,
+        }),
+      ),
+      upc,
+      undefined,
+      ctx.actor,
+    );
+    expect(retried.created).toBe(false);
+    expect(retried.product.id).toBe(created.product.id);
+
+    const [row] = await repositoryQueries(ctx.db)
+      .select({ id: productTable.id, price: productTable.price })
+      .from(productTable)
+      .where(eq(productTable.shortcode, created.product.id));
+    expect(row?.price).toBeNull();
+
+    const savedPrices = await repositoryQueries(ctx.db)
+      .select()
+      .from(price)
+      .where(eq(price.productId, row!.id));
+    expect(savedPrices).toHaveLength(1);
+    expect(savedPrices[0]).toMatchObject({
+      vendorId: null,
+      seenOn: "2026-07-22",
+      price: 913n,
+      amountValue: 1,
+      amountUnit: "each",
+      estimated: true,
+      sourceUrl: null,
+      note: "Typical price from the barcode lookup.",
+    });
+  });
+
+  it("ignores missing, zero, negative, non-finite, and sub-cent UPC lookup prices", async () => {
+    const cases = [
+      { upc: "062222222219", priceDollars: null },
+      { upc: "062222222226", priceDollars: 0 },
+      { upc: "062222222233", priceDollars: -5 },
+      { upc: "062222222240", priceDollars: Number.NaN },
+      { upc: "062222222257", priceDollars: Number.POSITIVE_INFINITY },
+      { upc: "062222222264", priceDollars: 0.004 },
+    ];
+    for (const { upc, priceDollars } of cases) {
+      const created = await findOrCreateByUPC(
+        ctx.db,
+        usdaClient(),
+        upcLookupClient(async () =>
+          upcResponse({ upc, name: `Synthetic ${upc}`, priceDollars }),
+        ),
+        upc,
+        undefined,
+        ctx.actor,
+      );
+      const [row] = await repositoryQueries(ctx.db)
+        .select({ id: productTable.id, price: productTable.price })
+        .from(productTable)
+        .where(eq(productTable.shortcode, created.product.id));
+      expect(row?.price).toBeNull();
+      const savedPrices = await repositoryQueries(ctx.db)
+        .select({ id: price.id })
+        .from(price)
+        .where(eq(price.productId, row!.id));
+      expect(savedPrices).toEqual([]);
+    }
+  });
+
   it("resolves a concurrent create race to one winner without throwing", async () => {
     const upc = "066666666660";
     const entered = Promise.withResolvers<void>();
@@ -122,12 +228,15 @@ describe("findOrCreateByUPC", () => {
 describe("findOrCreateByCode", () => {
   const ctx = withTestDb();
 
-  it("resolves concurrent ISBN creation to one Product", async () => {
+  it("resolves concurrent ISBN creation to one Product and one estimated Price", async () => {
     const canonical = "09780132350884";
     const services = [
       unexpectedUsdaClient(),
       upcLookupClient(async () =>
-        upcResponse({ brand: "Synthetic Book Press" }),
+        upcResponse({
+          brand: "Synthetic Book Press",
+          priceDollars: 24.5,
+        }),
       ),
     ] as const;
     const [a, b] = await Promise.all([
@@ -155,6 +264,26 @@ describe("findOrCreateByCode", () => {
     expect(a.product.id).toBe(b.product.id);
     expect(a.product.brandId).not.toBeNull();
     expect(a.product.brandName).toBe("Synthetic Book Press");
+
+    const [row] = await repositoryQueries(ctx.db)
+      .select({ id: productTable.id, price: productTable.price })
+      .from(productTable)
+      .where(eq(productTable.shortcode, a.product.id));
+    expect(row?.price).toBeNull();
+    const savedPrices = await repositoryQueries(ctx.db)
+      .select()
+      .from(price)
+      .where(eq(price.productId, row!.id));
+    expect(savedPrices).toHaveLength(1);
+    expect(savedPrices[0]).toMatchObject({
+      vendorId: null,
+      price: 2450n,
+      amountValue: 1,
+      amountUnit: "each",
+      estimated: true,
+      sourceUrl: null,
+      note: "Typical price from the barcode lookup.",
+    });
   });
 
   it("classifies a raw scan: a printed product label resolves by lookup", async () => {
@@ -216,31 +345,156 @@ describe("findOrCreateByCode", () => {
 describe("applyUpcDataWithSideEffects", () => {
   const ctx = withTestDb();
 
-  it("uses the UPC price only when the Product has no purchase history", async () => {
+  it("saves an estimated Price when the Product has no effective price, and never duplicates on retry", async () => {
     const upc = "076666666669";
     const product = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Unpriced widget", barcode: upc }),
       ctx.actor,
     );
+    const productActions = createProductWriteActions(ctx.db, usdaClient());
+    const services = {
+      db: ctx.db,
+      product: productActions,
+      recipeCosting: new RecipeCostingService(ctx.db, usdaClient()),
+      upcLookupClient: upcLookupClient(async () =>
+        upcResponse({ upc, priceDollars: 9.99 }),
+      ),
+    };
     const result = await applyUpcDataWithSideEffects(
-      {
-        db: ctx.db,
-        product: createProductWriteActions(ctx.db, usdaClient()),
-        recipeCosting: new RecipeCostingService(ctx.db, usdaClient()),
-        upcLookupClient: upcLookupClient(async () =>
-          upcResponse({ upc, priceDollars: 9.99 }),
-        ),
-      },
+      services,
       { id: product.entityId, upc },
       ctx.actor,
     );
 
-    expect(result.pricing).toMatchObject({
+    expect(result.price).toBeNull();
+    const savedPrices = await repositoryQueries(ctx.db)
+      .select()
+      .from(price)
+      .where(eq(price.productId, product.entityId));
+    expect(savedPrices).toHaveLength(1);
+    expect(savedPrices[0]).toMatchObject({
+      vendorId: null,
+      price: 999n,
+      amountValue: 1,
+      amountUnit: "each",
+      estimated: true,
+      sourceUrl: null,
+      note: "Typical price from the barcode lookup.",
+    });
+
+    await drainStoredDerived(ctx.db);
+    const published = await productActions.getProductByID(product.entityId);
+    expect(published.price).toBeNull();
+    expect(published.pricing).toMatchObject({
       derivedPrice: null,
       effectivePrice: 9.99,
-      source: "explicit",
+      source: "recorded",
+      recordedPrice: {
+        price: 9.99,
+        estimated: true,
+        seller: null,
+      },
     });
+
+    // A retry sees the saved Price and does not insert a duplicate.
+    await applyUpcDataWithSideEffects(
+      services,
+      { id: product.entityId, upc },
+      ctx.actor,
+    );
+    const afterRetry = await repositoryQueries(ctx.db)
+      .select({ id: price.id })
+      .from(price)
+      .where(eq(price.productId, product.entityId));
+    expect(afterRetry).toHaveLength(1);
+  });
+
+  it("skips saving a UPC Price when the Product already has a saved $0 Price, a manual price, or a service category", async () => {
+    const productActions = createProductWriteActions(ctx.db, usdaClient());
+    const apply = (id: typeof freeProduct.entityId, upc: string) =>
+      applyUpcDataWithSideEffects(
+        {
+          db: ctx.db,
+          product: productActions,
+          recipeCosting: new RecipeCostingService(ctx.db, usdaClient()),
+          upcLookupClient: upcLookupClient(async () =>
+            upcResponse({ upc, priceDollars: 14.99 }),
+          ),
+        },
+        { id, upc },
+        ctx.actor,
+      );
+
+    // Existing $0 (free) saved Price counts as an effective price.
+    const freeUpc = "078888888812";
+    const freeProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Free widget", barcode: freeUpc }),
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: freeProduct.id,
+        vendorId: null,
+        seenOn: "2026-06-01",
+        price: 0,
+        amount: { value: 1, unit: "each" },
+        estimated: false,
+        sourceUrl: null,
+        note: "Free sample",
+      },
+      ctx.actor,
+    );
+    await apply(freeProduct.entityId, freeUpc);
+    expect(
+      await repositoryQueries(ctx.db)
+        .select({ price: price.price })
+        .from(price)
+        .where(eq(price.productId, freeProduct.entityId)),
+    ).toEqual([{ price: 0n }]);
+
+    // Existing manual Product.price is not shadowed by a UPC Price.
+    const manualUpc = "078888888829";
+    const manualProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Manual widget", barcode: manualUpc, price: 7 }),
+      ctx.actor,
+    );
+    await apply(manualProduct.entityId, manualUpc);
+    expect(
+      await repositoryQueries(ctx.db)
+        .select({ id: price.id })
+        .from(price)
+        .where(eq(price.productId, manualProduct.entityId)),
+    ).toEqual([]);
+
+    // Service products have no valuation price and never receive UPC Prices,
+    // even when retried.
+    const serviceUpc = "078888888836";
+    const serviceCategory = await createRepoEntity(ctx, "productCategory", {
+      name: "Synthetic UPC Service",
+      feature: null,
+      parentId: taxonomyShortcode("services"),
+    });
+    const serviceProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic Service Plan",
+        barcode: serviceUpc,
+        categoryId: serviceCategory.output.id,
+      }),
+      ctx.actor,
+    );
+    await apply(serviceProduct.entityId, serviceUpc);
+    await apply(serviceProduct.entityId, serviceUpc);
+    expect(
+      await repositoryQueries(ctx.db)
+        .select({ id: price.id })
+        .from(price)
+        .where(eq(price.productId, serviceProduct.entityId)),
+    ).toEqual([]);
   });
 
   it("keeps an Expense-derived price and omits the corresponding UPC proposal", async () => {
@@ -276,6 +530,12 @@ describe("applyUpcDataWithSideEffects", () => {
     );
 
     expect(result.price).toBeNull();
+    expect(
+      await repositoryQueries(ctx.db)
+        .select({ id: price.id })
+        .from(price)
+        .where(eq(price.productId, product.entityId)),
+    ).toEqual([]);
     await drainStoredDerived(ctx.db);
     const published = await productActions.getProductByID(product.entityId);
     expect(published.pricing).toMatchObject({

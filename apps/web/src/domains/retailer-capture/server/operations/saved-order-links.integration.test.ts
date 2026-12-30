@@ -24,7 +24,13 @@ import {
 } from "~/server/db/browser-companion-schema";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { entityAttachment, expense, image, product } from "~/server/db/schema";
+import {
+  entityAttachment,
+  expense,
+  image,
+  price,
+  product,
+} from "~/server/db/schema";
 
 import { readUndoableWrites } from "../repo/repair-writes";
 import { enrichSavedOrder } from "./book-saved-order";
@@ -208,15 +214,14 @@ describe("adding the links and photos of a booked order's page", () => {
   );
 
   it.each([
-    { label: "pack count", row: { quantity: 2 }, expectedPrice: 2.5 },
+    { label: "pack count", row: { quantity: 2 } },
     {
       label: "measured quantity",
       row: { quantity: 2, measured: true as const },
-      expectedPrice: null,
     },
   ])(
-    "creates a Product from a printed $label",
-    async ({ row, expectedPrice }) => {
+    "creates a Product from a printed $label without copying a price",
+    async ({ row }) => {
       const saved = await ordered();
       expect((await saved.line()).productId).toBeNull();
 
@@ -228,7 +233,12 @@ describe("adding the links and photos of a booked order's page", () => {
         .select({ price: product.price })
         .from(product)
         .where(eq(product.id, productId!));
-      expect(created?.price).toBe(expectedPrice);
+      expect(created?.price).toBeNull();
+      const savedPrices = await q()
+        .select({ id: price.id })
+        .from(price)
+        .where(eq(price.productId, productId!));
+      expect(savedPrices).toEqual([]);
     },
   );
 

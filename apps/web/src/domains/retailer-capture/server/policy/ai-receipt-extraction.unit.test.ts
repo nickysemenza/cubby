@@ -11,6 +11,7 @@ import {
   outingFromJsonLd,
   pageConflictCues,
   previewOnlyReasons,
+  productFromJsonLd,
   tenderClean,
 } from "./ai-receipt-extraction";
 
@@ -527,6 +528,49 @@ describe("JSON-LD outing extraction", () => {
       region: null,
       country: null,
       performers: [],
+    });
+  });
+});
+
+describe("productFromJsonLd", () => {
+  it("keeps a $0 offer as free and drops negative or invalid offer prices to null", () => {
+    expect(
+      productFromJsonLd([
+        {
+          "@type": "Product",
+          name: "Synthetic Free Guide",
+          offers: { "@type": "Offer", price: "0.00", priceCurrency: "USD" },
+        },
+      ]),
+    ).toMatchObject({
+      title: "Synthetic Free Guide",
+      price: 0,
+    });
+
+    expect(
+      productFromJsonLd([
+        {
+          "@type": "Product",
+          name: "Synthetic Bad Price",
+          offers: { "@type": "Offer", price: "-4.50", priceCurrency: "USD" },
+        },
+      ]),
+    ).toMatchObject({
+      title: "Synthetic Bad Price",
+      price: null,
+    });
+
+    expect(
+      productFromJsonLd([
+        {
+          "@type": "Product",
+          name: "Synthetic Priced Mug",
+          offers: { "@type": "Offer", price: "14.99", priceCurrency: "USD" },
+        },
+      ]),
+    ).toMatchObject({
+      title: "Synthetic Priced Mug",
+      price: 14.99,
     });
   });
 });

@@ -245,7 +245,11 @@ function clipPorts(
         },
         { vendorIds, exactVendorIds },
       );
-      return found.kind === "none" ? null : found;
+      return found.kind === "none"
+        ? null
+        : found.kind === "ambiguous"
+          ? { kind: "ambiguous" as const }
+          : { shortcode: found.shortcode, name: found.name };
     },
     createProduct: async (input) => {
       const shortcode = await withGrantFence(db, grant, async (tx) => {
@@ -261,17 +265,24 @@ function clipPorts(
           notes: `Clipped from ${input.sourceUrl}`,
         });
         if (input.price !== null) {
+          if (!Number.isFinite(input.price) || input.price < 0)
+            throw new RangeError(
+              "Clipped product price must be a non-negative finite number.",
+            );
+          const rounded = round2(input.price);
           const [seller] = input.vendorId
             ? await repositoryQueries(tx)
                 .select({ shortcode: vendor.shortcode })
                 .from(vendor)
-                .where(eq(vendor.id, input.vendorId))
+                .where(
+                  and(eq(vendor.id, input.vendorId), isNull(vendor.deletedAt)),
+                )
             : [];
           await kernelCreate(tx, actor, "price", {
             productId: created,
             vendorId: seller?.shortcode ?? null,
             seenOn: householdLocalDate(),
-            price: round2(input.price),
+            price: rounded === 0 ? 0 : rounded,
             amount: { value: 1, unit: "each" },
             sourceUrl: input.sourceUrl,
           });

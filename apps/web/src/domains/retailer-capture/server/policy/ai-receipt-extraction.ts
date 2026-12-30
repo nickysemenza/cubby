@@ -396,11 +396,14 @@ export function productFromJsonLd(
   if (mpn) identifiers.push({ kind: "mpn", value: mpn });
   const sku = text(node.sku);
   if (sku) identifiers.push({ kind: "sku", value: sku });
+  const offerPrice = offer
+    ? dollars(offer.price ?? offer.priceSpecification)
+    : null;
   return {
     title: text(node.name),
     brand: text(node.brand),
     variant: text(node.size ?? node.color),
-    price: offer ? dollars(offer.price ?? offer.priceSpecification) : null,
+    price: offerPrice !== null && offerPrice >= 0 ? offerPrice : null,
     currency: offer ? text(offer.priceCurrency) : null,
     identifiers,
     confidence: text(node.name) ? "high" : "low",

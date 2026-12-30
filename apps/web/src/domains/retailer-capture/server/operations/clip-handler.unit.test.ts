@@ -1775,9 +1775,101 @@ describe("round 2 containment", () => {
       expect(pRetail.createProduct).toHaveBeenCalledWith(
         expect.objectContaining({
           asin: "B0SYNTEST1",
+          vendorId: VENDOR,
           sourceUrl: "https://www.amazon.com/dp/B0SYNTEST1",
         }),
       );
+    });
+
+    it("passes vendorId when the store resolves, keeps $0 as free, and drops invalid prices to null", async () => {
+      const pResolved = ports({
+        extractProduct: vi.fn(async () => ({
+          title: "Synthetic Free Sample",
+          brand: "Acme",
+          variant: null,
+          price: 0,
+          currency: "USD",
+          identifiers: [],
+          confidence: "high" as const,
+        })),
+      });
+      await run(
+        input({
+          destination: "product",
+          pageUrl: "https://shop.example.test/products/free-sample",
+          title: "Synthetic Free Sample",
+        }),
+        pResolved,
+      );
+      expect(pResolved.createProduct).toHaveBeenCalledWith({
+        name: "Synthetic Free Sample",
+        price: 0,
+        vendorId: VENDOR,
+        asin: null,
+        sourceUrl: "https://shop.example.test/products/free-sample",
+      });
+
+      const pUnresolved = ports({
+        resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+        extractProduct: vi.fn(async () => ({
+          title: "Synthetic Kettle",
+          brand: null,
+          variant: null,
+          price: 29.99,
+          currency: "USD",
+          identifiers: [],
+          confidence: "high" as const,
+        })),
+      });
+      await run(
+        input({
+          destination: "product",
+          pageUrl: "https://unknown.example.test/items/kettle",
+          title: "Synthetic Kettle",
+        }),
+        pUnresolved,
+      );
+      expect(pUnresolved.createProduct).toHaveBeenCalledWith({
+        name: "Synthetic Kettle",
+        price: 29.99,
+        vendorId: null,
+        asin: null,
+        sourceUrl: "https://unknown.example.test/items/kettle",
+      });
+
+      for (const badPrice of [
+        -5,
+        -0.001,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+      ]) {
+        const pBad = ports({
+          extractProduct: vi.fn(async () => ({
+            title: "Synthetic Mug",
+            brand: null,
+            variant: null,
+            price: badPrice,
+            currency: "USD",
+            identifiers: [],
+            confidence: "high" as const,
+          })),
+        });
+        await run(
+          input({
+            destination: "product",
+            pageUrl: "https://shop.example.test/products/mug",
+            title: "Synthetic Mug",
+          }),
+          pBad,
+        );
+        expect(pBad.createProduct).toHaveBeenCalledWith({
+          name: "Synthetic Mug",
+          price: null,
+          vendorId: VENDOR,
+          asin: null,
+          sourceUrl: "https://shop.example.test/products/mug",
+        });
+      }
     });
 
     it("refuses 404 and error pages on both new clips and targeted refreshes while allowing legitimate numeric titles", async () => {

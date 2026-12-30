@@ -153,7 +153,9 @@ export type ClipPorts = {
     /** Exactly the store's own Vendor: SKU, MPN and variant ids. */
     exactVendorIds: readonly VendorId[];
   }): Promise<
-    { shortcode: string; name: string } | { kind: "ambiguous" } | null
+    | { shortcode: string; name: string; kind?: never }
+    | { kind: "ambiguous" }
+    | null
   >;
   createProduct(input: {
     name: string;
@@ -1189,13 +1191,18 @@ async function attachSelectedCover(
  * JSON-LD or an extracted price (never URL-derived or model-echoed IDs)
  * exempts a page whose title looks like an error page.
  */
+const validExtractedPrice = (price: number | null | undefined): number | null =>
+  typeof price === "number" && Number.isFinite(price) && price >= 0
+    ? price
+    : null;
+
 function assertNotErrorProductPage(
   input: BrowserClipInput,
   tier1: BrowserExtractedProduct | null,
-  extracted: BrowserExtractedProduct | null,
+  extractedPrice: number | null,
   name: string,
 ) {
-  if (tier1?.title || extracted?.price != null) return;
+  if (tier1?.title || extractedPrice !== null) return;
   if (isErrorPageTitle(name) || isErrorPageTitle(input.title)) {
     throw new ClipRefusal(
       "invalid_payload",
@@ -1214,11 +1221,11 @@ function assertAutoProductHasEvidence(
   input: BrowserClipInput,
   existing: unknown,
   tier1: BrowserExtractedProduct | null,
-  extracted: BrowserExtractedProduct | null,
+  extractedPrice: number | null,
   sku: string | null,
 ) {
   if (existing || input.destination !== "auto") return;
-  if (tier1?.title || extracted?.price != null || sku) return;
+  if (tier1?.title || extractedPrice !== null || sku) return;
   throw new ClipRefusal(
     "invalid_payload",
     "This page doesn’t look like a product; pick Product in the extension to save it anyway.",
@@ -1306,12 +1313,13 @@ async function clipProduct(
       ["sku", "mpn", "variant_id"].includes(identifier.kind),
     )?.value ?? null;
   const name = extracted?.title ?? input.title;
+  const extractedPrice = validExtractedPrice(extracted?.price);
   const summary = [
     extracted?.brand,
     name,
     extracted?.variant,
-    extracted?.price != null
-      ? formatCurrency(extracted.price, 2, { fixedCents: true })
+    extractedPrice !== null
+      ? formatCurrency(extractedPrice, 2, { fixedCents: true })
       : null,
   ]
     .filter(Boolean)
@@ -1324,7 +1332,7 @@ async function clipProduct(
       "forceCreate cannot be combined with a target entity id.",
     );
   }
-  assertNotErrorProductPage(input, tier1, extracted, name);
+  assertNotErrorProductPage(input, tier1, extractedPrice, name);
   const store = await ports.resolveStore(host);
   const existing = targetProductId
     ? { shortcode: targetProductId, name }
@@ -1344,7 +1352,7 @@ async function clipProduct(
       "conflict",
       "Several Products match this page. Pick a Product or explicitly create a new one.",
     );
-  assertAutoProductHasEvidence(input, existing, tier1, extracted, sku);
+  assertAutoProductHasEvidence(input, existing, tier1, extractedPrice, sku);
   const productName = [name, extracted?.variant]
     .filter(Boolean)
     .join(" — ")
@@ -1359,7 +1367,7 @@ async function clipProduct(
     existing ??
     (await ports.createProduct({
       name: productName,
-      price: extracted?.price ?? null,
+      price: extractedPrice,
       vendorId: store.kind === "resolved" ? store.vendor.vendorId : null,
       asin: asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null,
       sourceUrl: storeListingUrl,

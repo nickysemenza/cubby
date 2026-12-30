@@ -2,12 +2,17 @@ import type { BrowserClipOut } from "@cubby/schemas/browser-companion";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { auditLog, sourceOrderObservation } from "~/server/db/schema";
+import {
+  auditLog,
+  price,
+  product,
+  sourceOrderObservation,
+} from "~/server/db/schema";
 
 import {
   listMemberGrants,
@@ -16,8 +21,10 @@ import {
 } from "../repo/grants";
 import {
   BROWSER_INSTANCE_HEADER,
+  createCaptureHandlers,
   PINNED_CHROME_EXTENSION_ORIGIN,
 } from "./capture-endpoint";
+import { captureDepsForDatabase } from "./capture-routes";
 import { bookingCaptureHandlers } from "./clip-booking.fixtures";
 import { printedReceiptReader } from "./printed-receipt.fixtures";
 
@@ -182,5 +189,198 @@ describe("Member-bound capture", () => {
     expect(await revokeMemberGrant(db, actor.userId, grant.id)).toBe(true);
     expect((await clip("SYN-0006")).status).toBe(401);
     expect(await observations("SYN-0006")).toEqual([]);
+  });
+});
+
+describe("Product capture pricing", () => {
+  const ctx = withTestDb();
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("saves a Price with seller, page link, rounded cents, and household local date in the same transaction; handles $0, missing, retry, and rollback", async () => {
+    const { db, actor } = ctx;
+    await insert(db, "ledgerParty", {
+      kind: "member",
+      userId: actor.userId,
+      name: "Synthetic Clipper",
+    });
+    const shop = await insert(db, "vendor", {
+      name: "Synthetic Outfitters",
+      browserDomains: [SHOP_HOST],
+    });
+    const installationId = crypto.randomUUID();
+    const resolved = await resolveBrowserInstance(
+      db,
+      actor.userId,
+      installationId,
+      { autoRegister: true, deviceLabel: "Synthetic Chrome" },
+    );
+    if (resolved.kind !== "active") throw new Error("Failed to register grant");
+
+    const extractedByUrl = new Map<
+      string,
+      { title: string; price: number | null }
+    >();
+    const endpoint = createCaptureHandlers(
+      captureDepsForDatabase(
+        db,
+        {
+          extractProduct: async (bundle) => {
+            const match = extractedByUrl.get(bundle.pageUrl);
+            if (!match) return null;
+            return {
+              title: match.title,
+              brand: null,
+              variant: null,
+              price: match.price,
+              currency: "USD",
+              identifiers: [],
+              confidence: "high",
+            };
+          },
+        },
+        {
+          authenticateSession: async (req) =>
+            req.headers.get("cookie") === `session=${actor.userId}`
+              ? { userId: actor.userId }
+              : null,
+        },
+      ),
+    );
+
+    const clipProductPage = (pageUrl: string, title: string) =>
+      endpoint.clip.POST({
+        params: {},
+        request: new Request("https://cubby.example.test/api/capture/clip", {
+          method: "POST",
+          headers: {
+            cookie: `session=${actor.userId}`,
+            [BROWSER_INSTANCE_HEADER]: installationId,
+            origin: PINNED_CHROME_EXTENSION_ORIGIN,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            destination: "product",
+            pageUrl,
+            title,
+            compactText: title,
+          }),
+        }),
+      });
+
+    // 1. Half-cent price near UTC midnight: rounds to cents on household local date,
+    //    leaves Product.price null, records seller and page link, and retry does not duplicate.
+    vi.useFakeTimers({
+      now: new Date("2026-07-23T02:30:00.000Z"),
+      toFake: ["Date"],
+    });
+    const kettleUrl = `https://${SHOP_HOST}/products/synthetic-kettle`;
+    extractedByUrl.set(kettleUrl, {
+      title: "Synthetic Stovetop Kettle",
+      price: 19.995,
+    });
+    const createdRes = await clipProductPage(
+      kettleUrl,
+      "Synthetic Stovetop Kettle",
+    );
+    expect(createdRes.status).toBe(200);
+    const createdBody = (await createdRes.json()) as BrowserClipOut;
+    expect(createdBody.stage).toBe("created");
+    const productCode = createdBody.entity!.shortcode;
+
+    const retryRes = await clipProductPage(
+      kettleUrl,
+      "Synthetic Stovetop Kettle",
+    );
+    expect(retryRes.status).toBe(200);
+    const retryBody = (await retryRes.json()) as BrowserClipOut;
+    expect(retryBody.stage).toBe("updated");
+    expect(retryBody.entity?.shortcode).toBe(productCode);
+
+    const [kettleRow] = await repositoryQueries(db)
+      .select({ id: product.id, price: product.price })
+      .from(product)
+      .where(eq(product.shortcode, productCode));
+    expect(kettleRow?.price).toBeNull();
+    const kettlePrices = await repositoryQueries(db)
+      .select()
+      .from(price)
+      .where(eq(price.productId, kettleRow!.id));
+    expect(kettlePrices).toHaveLength(1);
+    expect(kettlePrices[0]).toMatchObject({
+      vendorId: shop.id,
+      seenOn: "2026-07-22",
+      price: 2000n,
+      amountValue: 1,
+      amountUnit: "each",
+      estimated: false,
+      sourceUrl: kettleUrl,
+    });
+    vi.useRealTimers();
+
+    // 2. $0 is allowed and means free.
+    const freeUrl = `https://${SHOP_HOST}/products/synthetic-free-guide`;
+    extractedByUrl.set(freeUrl, {
+      title: "Synthetic Free Guide",
+      price: 0,
+    });
+    const freeRes = await clipProductPage(freeUrl, "Synthetic Free Guide");
+    expect(freeRes.status).toBe(200);
+    const freeBody = (await freeRes.json()) as BrowserClipOut;
+    const [freeRow] = await repositoryQueries(db)
+      .select({ id: product.id, price: product.price })
+      .from(product)
+      .where(eq(product.shortcode, freeBody.entity!.shortcode));
+    expect(freeRow?.price).toBeNull();
+    expect(
+      await repositoryQueries(db)
+        .select({ price: price.price, estimated: price.estimated })
+        .from(price)
+        .where(eq(price.productId, freeRow!.id)),
+    ).toEqual([{ price: 0n, estimated: false }]);
+
+    // 3. Missing or invalid negative price saves no Price (never turns into $0).
+    for (const [slug, title, badPrice] of [
+      ["unpriced", "Synthetic Unpriced Tray", null],
+      ["neg-tiny", "Synthetic Negative Tray", -0.001],
+    ] as const) {
+      const url = `https://${SHOP_HOST}/products/${slug}`;
+      extractedByUrl.set(url, { title, price: badPrice });
+      const res = await clipProductPage(url, title);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as BrowserClipOut;
+      const [row] = await repositoryQueries(db)
+        .select({ id: product.id, price: product.price })
+        .from(product)
+        .where(eq(product.shortcode, body.entity!.shortcode));
+      expect(row?.price).toBeNull();
+      expect(
+        await repositoryQueries(db)
+          .select({ id: price.id })
+          .from(price)
+          .where(eq(price.productId, row!.id)),
+      ).toEqual([]);
+    }
+
+    // 4. If the Price write fails inside the transaction (e.g. out-of-range amount),
+    //    the Product rolls back too so no Product is left without its Price.
+    const rollbackUrl = `https://${SHOP_HOST}/products/synthetic-overflow`;
+    extractedByUrl.set(rollbackUrl, {
+      title: "Synthetic Overflow Item",
+      price: 1e13,
+    });
+    const failedRes = await clipProductPage(
+      rollbackUrl,
+      "Synthetic Overflow Item",
+    );
+    expect(failedRes.status).toBeGreaterThanOrEqual(400);
+    expect(
+      await repositoryQueries(db)
+        .select({ id: product.id })
+        .from(product)
+        .where(eq(product.name, "Synthetic Overflow Item")),
+    ).toEqual([]);
   });
 });

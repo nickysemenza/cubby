@@ -2877,8 +2877,11 @@ export const recordOffer = (
   productId: RawProductOutput["id"],
   { price, ...offer }: NonNullable<QuickCreateProductInput["offer"]>,
   actor: ActorContext,
-) =>
-  recordPrice(
+) => {
+  if (!Number.isFinite(price) || price < 0)
+    throw new RangeError("Offer price must be a non-negative finite number.");
+  const rounded = round2(price);
+  return recordPrice(
     db,
     {
       ...offer,
@@ -2886,11 +2889,12 @@ export const recordOffer = (
       vendorId: null,
       sourceUrl: null,
       seenOn: householdLocalDate(),
-      price: round2(price),
+      price: rounded === 0 ? 0 : rounded,
       amount: { value: 1, unit: "each" },
     },
     actor,
   );
+};
 
 /**
  * Per-retaining-edge dependent fetch for {@link deleteProducts}, keyed off
