@@ -1,5 +1,8 @@
 import type { GoogleCalendarSourceOut } from "@cubby/schemas/calendar";
-import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
+import {
+  type LedgerPartyShortcode,
+  ledgerPartyShortcode,
+} from "@cubby/schemas/identifiers";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -111,14 +114,22 @@ export function GoogleCalendarPicker({
   callbackURL,
   showGrant = true,
   compact = false,
+  member,
+  memberName,
 }: {
   callbackURL: "/calendar" | "/settings/account#sign-in";
   showGrant?: boolean;
   /** Compact table for modal dialogs (hides Sync column and caps height). */
   compact?: boolean;
+  /** Scope the list and refresh action to one household member's Google accounts. */
+  member?: LedgerPartyShortcode;
+  memberName?: string;
 }) {
   const query = useGoogleCalendars();
-  const accounts = useQuery(authAccountsQuery);
+  const accounts = useQuery({
+    ...authAccountsQuery,
+    enabled: !memberName,
+  });
   const members = useCachedHouseholdMembers();
   const grant = useGrantGoogleCalendar(callbackURL);
   const queryClient = useQueryClient();
@@ -131,9 +142,16 @@ export function GoogleCalendarPicker({
     onSuccess: setSourceList,
     error: "Could not refresh the Google calendar list",
   });
+  const memberConnections = useMemo(() => {
+    const connections = query.data?.connections ?? [];
+    if (!member) return connections;
+    return connections.filter(
+      (connection) => connection.ledgerPartyShortcode === member,
+    );
+  }, [query.data, member]);
   const autoDiscovered = useRef<string | null>(null);
   const needsInitialDiscovery =
-    query.data?.connections
+    memberConnections
       .filter(
         ({ canManage, calendarScopeGranted, sources }) =>
           canManage && calendarScopeGranted && sources.length === 0,
@@ -148,8 +166,8 @@ export function GoogleCalendarPicker({
     )
       return;
     autoDiscovered.current = needsInitialDiscovery;
-    discover.mutate(undefined);
-  }, [discover, needsInitialDiscovery, query.isSuccess]);
+    discover.mutate(member ? { member } : undefined);
+  }, [discover, member, needsInitialDiscovery, query.isSuccess]);
   const update = useActionMutation({
     mutationFn: calendar.updateGoogleCalendar.mutationOptions,
     onSuccess: setSourceList,
@@ -160,25 +178,26 @@ export function GoogleCalendarPicker({
   const gmail = googleAccounts.some(({ scopes }) =>
     hasGmailReadonlyScope(scopes),
   );
-  const calendarAccess = googleAccounts.some(({ scopes }) =>
-    hasGoogleCalendarReadonlyScope(scopes),
-  );
+  const calendarAccess =
+    !memberName &&
+    googleAccounts.some(({ scopes }) => hasGoogleCalendarReadonlyScope(scopes));
   const connected =
     calendarAccess ||
-    query.data?.connections.some(
+    memberConnections.some(
       ({ canManage, calendarScopeGranted }) =>
         canManage && calendarScopeGranted,
     );
-  const accessReady = accounts.isSuccess && query.isSuccess;
+  const accessReady =
+    (memberName ? true : accounts.isSuccess) && query.isSuccess;
   const busy = discover.isPending || update.isPending;
 
   const visibleConnections = useMemo(
     () =>
-      (query.data?.connections ?? []).filter(
+      memberConnections.filter(
         (connection) =>
           connection.calendarScopeGranted || connection.sources.length > 0,
       ),
-    [query.data],
+    [memberConnections],
   );
   const allRows = useMemo<CalendarRow[]>(() => {
     const enabledByRemoteId = new Map<
@@ -285,7 +304,7 @@ export function GoogleCalendarPicker({
               variant="outline"
               size="xs"
               disabled={busy}
-              onClick={() => discover.mutate(undefined)}
+              onClick={() => discover.mutate(member ? { member } : undefined)}
             >
               <SyncIcon
                 aria-hidden
@@ -297,7 +316,7 @@ export function GoogleCalendarPicker({
         </div>
       </div>
 
-      {showGrant && accessReady && !connected && (
+      {showGrant && accessReady && !connected && !memberName && (
         <p className="text-xs text-muted-foreground">
           Gmail {gmail ? "connected" : "access not granted"} · Calendar access
           not granted.
@@ -306,8 +325,9 @@ export function GoogleCalendarPicker({
 
       {!showGrant && accessReady && !connected && (
         <p className="text-xs text-muted-foreground">
-          Grant Calendar access above to choose which Google calendars to
-          import.
+          {memberName
+            ? `Sign in as ${memberName} to grant Google Calendar access.`
+            : "Grant Calendar access above to choose which Google calendars to import."}
         </p>
       )}
 

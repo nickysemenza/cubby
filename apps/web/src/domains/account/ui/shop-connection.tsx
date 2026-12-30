@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 
+import type { SettingsMemberTarget } from "~/domains/account/ui/settings-member-scope";
 import {
   SourceSyncStrip,
   type SourceSyncState,
@@ -427,9 +428,19 @@ function ShopSyncStripSection({
   );
 }
 
-export function ShopConnection() {
+export function ShopConnection({
+  target,
+}: {
+  target?: SettingsMemberTarget;
+} = {}) {
   const client = useQueryClient();
-  const options = shop.status.queryOptions();
+  const isOther = Boolean(target && !target.isSelf);
+  const targetShortcode = isOther ? target?.shortcode : undefined;
+  const memberInput = useMemo(
+    () => (targetShortcode ? { member: targetShortcode } : undefined),
+    [targetShortcode],
+  );
+  const options = shop.status.queryOptions(memberInput);
   const status = useQuery({
     ...options,
     refetchInterval: (query) =>
@@ -468,11 +479,11 @@ export function ShopConnection() {
   useEffect(() => {
     if (!device || polling || pollFailed) return;
     const timer = setTimeout(
-      () => poll(),
+      () => poll(memberInput),
       Math.max(250, device.nextPollAt - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [device, poll, polling, pollFailed]);
+  }, [device, memberInput, poll, polling, pollFailed]);
   const delay = status.data?.retryAfterMs ?? 0;
   const retryAtMs = delay > 0 ? status.dataUpdatedAt + delay : 0;
   const backfill = status.data?.syncHealth?.backfill ?? null;
@@ -518,7 +529,7 @@ export function ShopConnection() {
             size="sm"
             variant="outline"
             disabled={disconnect.isPending}
-            onClick={() => disconnect.mutate()}
+            onClick={() => disconnect.mutate(memberInput)}
           >
             {data.connected ? "Disconnect Shop" : "Cancel sign-in"}
           </Button>
@@ -548,7 +559,7 @@ export function ShopConnection() {
             disabled={start.isPending || polling}
             onClick={() => {
               resetPoll();
-              start.mutate();
+              start.mutate(memberInput);
             }}
           >
             Connect Shop
@@ -558,7 +569,7 @@ export function ShopConnection() {
 
       {device && pollFailed && (
         <Row align="center" gap="sm" wrap>
-          <Button variant="outline" onClick={() => poll()}>
+          <Button variant="outline" onClick={() => poll(memberInput)}>
             Check device sign-in
           </Button>
         </Row>
@@ -572,7 +583,12 @@ export function ShopConnection() {
         now={now}
         displayNow={displayNow}
         syncPending={sync.isPending}
-        onSync={(input) => sync.mutate(input)}
+        onSync={(input) =>
+          sync.mutate({
+            ...input,
+            ...(isOther && target ? { member: target.shortcode } : {}),
+          })
+        }
       />
 
       {sync.data && (

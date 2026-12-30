@@ -47,7 +47,7 @@ export const shopHandlers = implementOperationDomain(shopContract, {
     return liveResult(account.getOrder(id));
   },
   syncNow: async (context, input) => {
-    const { party, account } = await memberShopAccount(context);
+    const { party, account } = await memberShopAccount(context, input.member);
     if (!(await account.status()).connected)
       throw new Error("Connect Shop before starting a sync.");
     const id = await startShopSync(
@@ -66,31 +66,50 @@ export const shopHandlers = implementOperationDomain(shopContract, {
     linkShopOrderPurchase(context.db, id, purchaseId),
   orderPayload: async (context, { id }) =>
     readShopOrderRawPayload(context.db, id),
-  status: (context) => memberShopConnectionStatus(context),
-  clearRateLimit: (context) =>
-    memberShopConnectionStatus(context, async (account, party) => {
-      await account.clearRateLimit();
-      await recoverStrandedShopBackfills(context.db, party.id, { force: true });
-      return account.status();
-    }),
-  startDevice: (context) =>
-    memberShopConnectionStatus(context, (account) => account.startDevice()),
-  pollDevice: (context) =>
-    memberShopConnectionStatus(context, async (account, party) => {
-      const next = await account.pollDevice();
-      if (next.connected) {
-        await resumeAuthPausedShopSyncs(
-          context.db,
-          party.id,
-          "device_reconnected",
-        );
-      }
-      return next;
-    }),
-  disconnect: (context) =>
-    memberShopConnectionStatus(context, async (account, party) => {
-      await account.disconnect();
-      await pauseShopSyncsForDisconnect(context.db, party.id);
-      return account.status();
-    }),
+  status: (context, input) =>
+    memberShopConnectionStatus(context, undefined, input?.member),
+  clearRateLimit: (context, input) =>
+    memberShopConnectionStatus(
+      context,
+      async (account, party) => {
+        await account.clearRateLimit();
+        await recoverStrandedShopBackfills(context.db, party.id, {
+          force: true,
+        });
+        return account.status();
+      },
+      input?.member,
+    ),
+  startDevice: (context, input) =>
+    memberShopConnectionStatus(
+      context,
+      (account) => account.startDevice(),
+      input?.member,
+    ),
+  pollDevice: (context, input) =>
+    memberShopConnectionStatus(
+      context,
+      async (account, party) => {
+        const next = await account.pollDevice();
+        if (next.connected) {
+          await resumeAuthPausedShopSyncs(
+            context.db,
+            party.id,
+            "device_reconnected",
+          );
+        }
+        return next;
+      },
+      input?.member,
+    ),
+  disconnect: (context, input) =>
+    memberShopConnectionStatus(
+      context,
+      async (account, party) => {
+        await account.disconnect();
+        await pauseShopSyncsForDisconnect(context.db, party.id);
+        return account.status();
+      },
+      input?.member,
+    ),
 });

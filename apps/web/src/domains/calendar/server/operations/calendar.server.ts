@@ -19,6 +19,7 @@ import {
   syncGoogleCalendars,
   updateGoogleCalendar,
 } from "~/domains/calendar/server/repo/google-calendar-sync";
+import { resolveTargetMemberLogin } from "~/domains/ledger-party/server/repo/target-member";
 import { createAppError } from "~/server/errors/app-error";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -79,10 +80,12 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
   getFeed: async (context) => ({
     token: await (await calendarClient(context)).getToken(),
   }),
-  getCredential: async (context) =>
-    (await calendarClient(context)).getCalendarCredential(
-      context.actorContext.userId,
-    ),
+  getCredential: async (context, input) => {
+    const userId = input?.member
+      ? (await resolveTargetMemberLogin(context, input.member)).userId
+      : context.actorContext.userId;
+    return (await calendarClient(context)).getCalendarCredential(userId);
+  },
   inspectFeed: async (context) => (await calendarClient(context)).inspect(),
   clearUncertainWrite: async (context, input) => {
     if (context.actorContext.runId)
@@ -97,8 +100,16 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
   },
   listGoogleCalendars: (context) =>
     listGoogleCalendars(context.db, context.actorContext.userId),
-  discoverGoogleCalendars: (context) =>
-    discoverGoogleCalendars(context.db, context.actorContext.userId),
+  discoverGoogleCalendars: async (context, input) => {
+    const targetUserId = input?.member
+      ? (await resolveTargetMemberLogin(context, input.member)).userId
+      : context.actorContext.userId;
+    return discoverGoogleCalendars(
+      context.db,
+      targetUserId,
+      context.actorContext.userId,
+    );
+  },
   updateGoogleCalendar: (context, input) =>
     updateGoogleCalendar(context.db, context.actorContext.userId, input),
   refreshStale: async (context, input) => {
@@ -127,14 +138,17 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
   rotateFeed: async (context) => ({
     token: await (await calendarClient(context)).rotate(),
   }),
-  rotateCredential: async (context) =>
-    (await calendarClient(context)).rotateCalendarCredential(
-      context.actorContext.userId,
-    ),
-  revokeCredential: async (context) => {
-    await (
-      await calendarClient(context)
-    ).revokeCalendarCredential(context.actorContext.userId);
+  rotateCredential: async (context, input) => {
+    const userId = input?.member
+      ? (await resolveTargetMemberLogin(context, input.member)).userId
+      : context.actorContext.userId;
+    return (await calendarClient(context)).rotateCalendarCredential(userId);
+  },
+  revokeCredential: async (context, input) => {
+    const userId = input?.member
+      ? (await resolveTargetMemberLogin(context, input.member)).userId
+      : context.actorContext.userId;
+    await (await calendarClient(context)).revokeCalendarCredential(userId);
     return { revoked: true };
   },
 });

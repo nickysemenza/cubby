@@ -18,6 +18,7 @@ import { mailImportGapCategory } from "@cubby/schemas/email-fields";
 import { runOut } from "@cubby/schemas/entities/run";
 import { runWaitingOn } from "@cubby/schemas/execution";
 import {
+  ledgerPartyShortcode,
   runShortcode,
   imageShortcode,
   productShortcode,
@@ -737,14 +738,18 @@ export const runContract = defineContract(
     /** The member's purchase-import agent OAuth grant. */
     agentConnection: query({
       exposure: "internal",
-      input: z.undefined(),
+      input: z
+        .strictObject({ member: ledgerPartyShortcode.optional() })
+        .optional(),
       output: agentConnection,
       cache: { tags: [["run"]] },
     }),
     /** Revokes the grant and pauses the runs it authorized. */
     disconnectAgent: mutation({
       exposure: "internal",
-      input: z.undefined(),
+      input: z
+        .strictObject({ member: ledgerPartyShortcode.optional() })
+        .optional(),
       output: agentConnection,
       invalidates: ["runOnly"],
     }),

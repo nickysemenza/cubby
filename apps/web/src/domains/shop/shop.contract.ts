@@ -1,4 +1,7 @@
-import { shortcodeSchema } from "@cubby/schemas/identifiers";
+import {
+  ledgerPartyShortcode,
+  shortcodeSchema,
+} from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { shopRateLimitSource } from "@cubby/schemas/shop-fields";
 import { z } from "zod";
@@ -77,8 +80,12 @@ const liveRead = {
     }),
   ]),
 } as const;
+const targetMemberInput = z
+  .strictObject({ member: ledgerPartyShortcode.optional() })
+  .optional();
+
 const change = (note: string) =>
-  mutation({ input: z.undefined(), output: shopConnectionStatus, note });
+  mutation({ input: targetMemberInput, output: shopConnectionStatus, note });
 export const shopContract = defineContract(
   "shop",
   {
@@ -151,7 +158,7 @@ export const shopContract = defineContract(
       exposure: "capability",
       description:
         "Read the calling member's Shop connection state and member-scoped sync health: connected, account email, current issue, rate-limit retryAfterMs, rate-limit counters, latest incremental and dated backfill windows, and active/paused/completed backfill progress including oldest order seen.",
-      input: z.undefined(),
+      input: targetMemberInput,
       output: shopConnectionStatus,
       cache: { profile: "live-status" },
     }),
@@ -169,6 +176,7 @@ export const shopContract = defineContract(
       input: z.object({
         mode: z.enum(["incremental", "backfill"]).default("incremental"),
         from: z.iso.date().optional(),
+        member: ledgerPartyShortcode.optional(),
       }),
       output: z.object({ run: shortcodeSchema("run") }),
     }),

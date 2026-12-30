@@ -1,5 +1,9 @@
 import { useState } from "react";
 
+import {
+  type SettingsMemberTarget,
+  UnlinkedMemberNotice,
+} from "~/domains/account/ui/settings-member-scope";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
@@ -21,8 +25,30 @@ import {
  * Settings → Connections → Browser Companion: the member's connected Chrome
  * browsers.
  */
-export function BrowserCompanionSettings() {
-  const overview = useBrowserCompanionOverview();
+export function BrowserCompanionSettings({
+  target,
+  compact = false,
+}: {
+  target?: SettingsMemberTarget;
+  compact?: boolean;
+} = {}) {
+  const isOther = Boolean(target && !target.isSelf);
+  if (isOther && target && !target.userId) {
+    return <UnlinkedMemberNotice member={target} />;
+  }
+  return <BrowserCompanionSettingsBody target={target} compact={compact} />;
+}
+
+function BrowserCompanionSettingsBody({
+  target,
+  compact,
+}: {
+  target?: SettingsMemberTarget;
+  compact: boolean;
+}) {
+  const isOther = Boolean(target && !target.isSelf);
+  const memberShortcode = isOther && target ? target.shortcode : undefined;
+  const overview = useBrowserCompanionOverview(memberShortcode);
   const { status } = useChromeBridgeStatus();
   const [mountedAt] = useState(Date.now);
   const now = useDisplayNow() ?? mountedAt;
@@ -38,13 +64,15 @@ export function BrowserCompanionSettings() {
       {overview.isError ? (
         <QueryError query={overview} title="browser status refresh" />
       ) : null}
-      <Description size="xs" className="max-w-prose">
-        The Cubby Capture extension works automatically whenever you are signed
-        in to Cubby in Chrome: it shows what Cubby already knows, records order
-        pages you open, saves products and recipes in one click, and lets Cubby
-        investigate orders and accounts directly in Chrome. You can disable any
-        browser installation below.
-      </Description>
+      {!compact ? (
+        <Description size="xs" className="max-w-prose">
+          The Cubby Capture extension works automatically whenever you are
+          signed in to Cubby in Chrome: it shows what Cubby already knows,
+          records order pages you open, saves products and recipes in one click,
+          and lets Cubby investigate orders and accounts directly in Chrome. You
+          can disable any browser installation below.
+        </Description>
+      ) : null}
       <Section
         headingAs="h3"
         compact
@@ -55,9 +83,12 @@ export function BrowserCompanionSettings() {
           <ConnectedBrowserList
             grants={grants}
             nowMs={now}
-            currentGrantId={status?.grantId ?? null}
+            currentGrantId={isOther ? null : (status?.grantId ?? null)}
+            member={memberShortcode}
           />
-          <BrowserInstallDetails status={status} />
+          {!isOther ? (
+            <BrowserInstallDetails compact={compact} status={status} />
+          ) : null}
         </Stack>
       </Section>
     </Stack>

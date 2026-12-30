@@ -7,6 +7,7 @@ import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq, isNull } from "drizzle-orm";
 import type { z } from "zod";
 
+import { resolveTargetMemberLogin } from "~/domains/ledger-party/server/repo/target-member";
 import { undoProductResearchFact } from "~/domains/product/server/repo/product-research-facts";
 import { loadMailAttachmentPdfMarkdown } from "~/domains/purchase-import/server/operations/mail-tool";
 import {
@@ -858,25 +859,28 @@ export const runHandlers = implementOperationDomain(runContract, {
     await memberParty(context);
     return loadRunLog(context.db, input.runId);
   },
-  agentConnection: async (context) => {
-    const grant = await findActivePurchaseAgentGrant(
-      context.db,
-      context.auth.userId,
-    );
+  agentConnection: async (context, input) => {
+    const userId = input?.member
+      ? (await resolveTargetMemberLogin(context, input.member)).userId
+      : context.auth.userId;
+    const grant = await findActivePurchaseAgentGrant(context.db, userId);
     return { authorized: grant !== null };
   },
-  disconnectAgent: async (context) => {
+  disconnectAgent: async (context, input) => {
+    const userId = input?.member
+      ? (await resolveTargetMemberLogin(context, input.member)).userId
+      : context.auth.userId;
     await getDb(context.db)
       .update(oauthRefreshToken)
       .set({ revoked: new Date() })
       .where(
         and(
           eq(oauthRefreshToken.clientId, PURCHASE_AGENT_OAUTH_CLIENT_ID),
-          eq(oauthRefreshToken.userId, context.auth.userId),
+          eq(oauthRefreshToken.userId, userId),
           isNull(oauthRefreshToken.revoked),
         ),
       );
-    await pauseAuthorizedRuns(context.db, context.auth.userId);
+    await pauseAuthorizedRuns(context.db, userId);
     return { authorized: false };
   },
   aiUsage: async (context, input) =>

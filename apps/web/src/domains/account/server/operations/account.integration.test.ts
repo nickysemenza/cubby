@@ -1,0 +1,258 @@
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { testUserId } from "@cubby/schemas/testing";
+import { eq } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { describe, expect, it } from "vite-plus/test";
+
+import { accountHandlers } from "~/domains/account/server/operations/account.server";
+import {
+  listGoogleCalendars,
+  updateGoogleCalendar,
+} from "~/domains/calendar/server/repo/google-calendar-sync";
+import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
+import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login-write";
+import {
+  changeMailImport,
+  mailImportStatusFor,
+} from "~/domains/purchase-import/server/operations/mail-import-control";
+import {
+  GOOGLE_CALENDAR_READONLY_SCOPE,
+  GMAIL_READONLY_SCOPE,
+} from "~/lib/google-auth-constants";
+import { account, apikey, session, user } from "~/server/db/auth.schema";
+import { googleCalendarSource } from "~/server/db/google-calendar-schema";
+import { getDb } from "~/server/db/helpers/core";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
+import { createTestRequestContext } from "~/server/testing/request-context";
+
+describe("cross-member household settings operations", () => {
+  const ctx = withTestDb();
+  const memberContext = () =>
+    requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+  const opReq = <T>(data: T, requestContext = memberContext()) => ({
+    data,
+    request: {
+      principal: systemPrincipal(requestContext),
+      signal: new AbortController().signal,
+      headers: new Headers(),
+    },
+  });
+
+  async function seedTwoLinkedMembers() {
+    const db = getDb(ctx.db);
+    const otherUserId = testUserId("settings-other-member");
+    await db.insert(user).values({
+      id: otherUserId,
+      name: "Sam",
+      email: "sam@example.com",
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const selfParty = await createLedgerParty(
+      ctx.db,
+      { name: "Alex", kind: "member", notes: null },
+      ctx.actor,
+    );
+    const otherParty = await createLedgerParty(
+      ctx.db,
+      { name: "Sam", kind: "member", notes: null },
+      ctx.actor,
+    );
+    await setMemberLoginParty(
+      ctx.db,
+      ctx.actor.userId,
+      selfParty.output.id,
+      ctx.actor,
+    );
+    await setMemberLoginParty(
+      ctx.db,
+      otherUserId,
+      otherParty.output.id,
+      ctx.actor,
+    );
+    return {
+      otherUserId,
+      selfShortcode: parseShortcodeFor("ledgerParty", selfParty.output.id),
+      otherShortcode: parseShortcodeFor("ledgerParty", otherParty.output.id),
+    };
+  }
+
+  it("lets one household member read and edit another member's profile, sessions, and API keys", async () => {
+    const { otherUserId, otherShortcode } = await seedTwoLinkedMembers();
+    const db = getDb(ctx.db);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+
+    await db.insert(session).values({
+      id: "sess-other-1",
+      token: "tok-other-1",
+      userId: otherUserId,
+      ipAddress: "198.51.100.7",
+      userAgent: "Safari",
+      createdAt: now,
+      updatedAt: now,
+      expiresAt,
+    });
+    await db.insert(apikey).values({
+      id: "key-other-1",
+      name: "Sam existing key",
+      start: "cubby_aa",
+      prefix: "cubby_",
+      key: "hashed-synthetic-key",
+      referenceId: otherUserId,
+      configId: "http-api",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const before = await accountHandlers.operations.memberSettings(
+      opReq({ member: otherShortcode }),
+    );
+    expect(before.ok).toBe(true);
+    if (!before.ok) throw new Error("expected ok");
+    expect(before.data.profile).toMatchObject({
+      userId: otherUserId,
+      name: "Sam",
+      email: "sam@example.com",
+      isSelf: false,
+    });
+
+    const updated = await accountHandlers.operations.updateProfileName(
+      opReq({ member: otherShortcode, name: "Sam Rivera" }),
+    );
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) throw new Error("expected ok");
+    expect(updated.data.name).toBe("Sam Rivera");
+
+    const sessionsBefore = await accountHandlers.operations.listSessions(
+      opReq({ member: otherShortcode }),
+    );
+    expect(sessionsBefore.ok).toBe(true);
+    if (!sessionsBefore.ok) throw new Error("expected ok");
+    expect(sessionsBefore.data.map((row) => row.id)).toEqual(["sess-other-1"]);
+
+    const revoked = await accountHandlers.operations.revokeSession(
+      opReq({ member: otherShortcode, sessionId: "sess-other-1" }),
+    );
+    expect(revoked).toEqual({ ok: true, data: { revoked: true } });
+    expect(
+      await accountHandlers.operations.listSessions(
+        opReq({ member: otherShortcode }),
+      ),
+    ).toEqual({ ok: true, data: [] });
+
+    const keysBefore = await accountHandlers.operations.listApiKeys(
+      opReq({ member: otherShortcode }),
+    );
+    expect(keysBefore.ok).toBe(true);
+    if (!keysBefore.ok) throw new Error("expected ok");
+    expect(keysBefore.data.map((row) => row.id)).toEqual(["key-other-1"]);
+
+    const deleted = await accountHandlers.operations.deleteApiKey(
+      opReq({ member: otherShortcode, keyId: "key-other-1" }),
+    );
+    expect(deleted).toEqual({ ok: true, data: { deleted: true } });
+    expect(
+      await accountHandlers.operations.listApiKeys(
+        opReq({ member: otherShortcode }),
+      ),
+    ).toEqual({ ok: true, data: [] });
+  });
+
+  it("blocks agent or system sessions from reading or editing another member's settings", async () => {
+    const { otherShortcode } = await seedTwoLinkedMembers();
+    const base = memberContext();
+    const agentContext = {
+      ...base,
+      actorContext: {
+        ...base.actorContext,
+        agentId: "pi:test",
+        channel: "mcp" as const,
+      },
+    };
+
+    const readBlocked = await accountHandlers.operations.memberSettings(
+      opReq({ member: otherShortcode }, agentContext),
+    );
+    expect(readBlocked.ok).toBe(false);
+    if (readBlocked.ok) throw new Error("expected failure");
+    expect(readBlocked.error.message).toMatch(/session|directly/u);
+
+    const writeBlocked = await accountHandlers.operations.updateProfileName(
+      opReq({ member: otherShortcode, name: "Blocked" }, agentContext),
+    );
+    expect(writeBlocked.ok).toBe(false);
+    if (writeBlocked.ok) throw new Error("expected failure");
+    expect(writeBlocked.error.message).toMatch(/session|directly/u);
+  });
+
+  it("lets one household member manage another member's Google calendars and mail import switch", async () => {
+    const { otherUserId, otherShortcode, selfShortcode } =
+      await seedTwoLinkedMembers();
+    const db = getDb(ctx.db);
+    const googleAccountId = crypto.randomUUID();
+
+    await db.insert(account).values({
+      id: googleAccountId,
+      accountId: "sam-google-mailbox",
+      providerId: "google",
+      userId: otherUserId,
+      scope: `openid email ${GMAIL_READONLY_SCOPE} ${GOOGLE_CALENDAR_READONLY_SCOPE}`,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const [calSource] = await db
+      .insert(googleCalendarSource)
+      .values({
+        accountId: googleAccountId,
+        remoteCalendarId: "sam-primary@example.com",
+        kind: "google",
+        name: "Sam Primary",
+        accessRole: "owner",
+        primary: true,
+        isCubbySubscription: false,
+        backgroundColor: "#df5810",
+        timeZone: "America/Los_Angeles",
+        enabled: false,
+        memberId: null,
+      })
+      .returning();
+
+    const listed = await listGoogleCalendars(ctx.db, ctx.actor.userId);
+    const samConnection = listed.connections.find(
+      (c) => c.accountId === googleAccountId,
+    );
+    expect(samConnection).toBeDefined();
+    expect(samConnection?.canManage).toBe(true);
+    expect(samConnection?.ledgerPartyShortcode).toBe(otherShortcode);
+    expect(samConnection?.sources.map((s) => s.id)).toContain(calSource!.id);
+
+    await updateGoogleCalendar(ctx.db, ctx.actor.userId, {
+      id: calSource!.id,
+      memberId: selfShortcode,
+    });
+    const [updatedCal] = await db
+      .select({ memberId: googleCalendarSource.memberId })
+      .from(googleCalendarSource)
+      .where(eq(googleCalendarSource.id, calSource!.id));
+    expect(updatedCal?.memberId).not.toBeNull();
+
+    const req = memberContext();
+    const mailBefore = await mailImportStatusFor(req, otherShortcode);
+    expect(mailBefore.mailboxes).toHaveLength(1);
+    expect(mailBefore.mailboxes[0]?.enabled).toBe(false);
+
+    const mailAfter = await changeMailImport(req, {
+      kind: "switch",
+      mailboxId: "sam-google-mailbox",
+      enabled: true,
+      member: otherShortcode,
+    });
+    expect(mailAfter.mailboxes[0]?.enabled).toBe(true);
+  });
+});

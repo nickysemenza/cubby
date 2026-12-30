@@ -285,7 +285,9 @@ export const purchaseImportContract = defineContract(
     mailImport: query({
       description:
         "The member's connected Gmail mailboxes with their automatic Mail import switch and targeted-search progress. AI funding for the imports is household-wide: ai_funding_read.status.",
-      input: z.strictObject({}),
+      input: z.strictObject({
+        member: setMailImportInput.shape.member,
+      }),
       output: mailImportStatus,
       // Search progress moves while discovery runs; Run writes refresh it.
       cache: { tags: [["run"]], profile: "live-status" },
@@ -315,7 +317,7 @@ export const purchaseImportContract = defineContract(
       description:
         "Start Mail discovery now for one mailbox with Mail import on; replays an active launch.",
       openWorld: true,
-      input: setMailImportInput.pick({ mailboxId: true }),
+      input: setMailImportInput.pick({ mailboxId: true, member: true }),
       output: mailboxDiscoveryStartOutput,
       invalidates: ["runOnly"],
     }),
@@ -323,7 +325,7 @@ export const purchaseImportContract = defineContract(
       description:
         "Advance Gmail historical backfill by 1 to 5 pending vendor or charge searches without enabling continuous historical crawling.",
       openWorld: true,
-      input: setMailImportInput.pick({ mailboxId: true }).extend({
+      input: setMailImportInput.pick({ mailboxId: true, member: true }).extend({
         maxQueries: z.int().min(1).max(5).default(1),
       }),
       output: mailboxDiscoveryStartOutput.extend({

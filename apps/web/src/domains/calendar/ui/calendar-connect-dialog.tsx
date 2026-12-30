@@ -6,6 +6,10 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useRef, useState } from "react";
 
+import {
+  type SettingsMemberTarget,
+  UnlinkedMemberNotice,
+} from "~/domains/account/ui/settings-member-scope";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
@@ -341,18 +345,27 @@ function CalendarSubscriptionSection({
 export function CalendarConnectDialog({
   open: controlledOpen,
   onOpenChange: onControlledOpenChange,
+  target,
+  includeFeeds = true,
+  includeGoogleCalendars = true,
 }: {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  target?: SettingsMemberTarget;
+  includeFeeds?: boolean;
+  includeGoogleCalendars?: boolean;
 } = {}) {
+  const isOther = Boolean(target && !target.isSelf);
+  const memberInput =
+    isOther && target ? { member: target.shortcode } : undefined;
   const [queryEnabled, setQueryEnabled] = useState(false);
   const credential = useQuery({
-    ...calendar.getCredential.queryOptions(),
-    enabled: queryEnabled,
+    ...calendar.getCredential.queryOptions(memberInput),
+    enabled: queryEnabled && (!isOther || target?.userId !== null),
   });
   const feed = useQuery({
     ...calendar.getFeed.queryOptions(),
-    enabled: queryEnabled,
+    enabled: queryEnabled && includeFeeds,
   });
   const inspection = useQuery({
     ...calendar.inspectFeed.queryOptions(),
@@ -360,12 +373,18 @@ export function CalendarConnectDialog({
   });
   const rotateCredential = useActionMutation({
     mutationFn: calendar.rotateCredential.mutationOptions,
-    success: "Calendar app password created",
+    success:
+      isOther && target
+        ? `Calendar app password created for ${target.name}`
+        : "Calendar app password created",
     error: "Calendar app password could not be updated. Try again.",
   });
   const revokeCredential = useActionMutation({
     mutationFn: calendar.revokeCredential.mutationOptions,
-    success: "Calendar app access revoked",
+    success:
+      isOther && target
+        ? `Calendar app access revoked for ${target.name}`
+        : "Calendar app access revoked",
     error: "Calendar app access could not be revoked. Try again.",
   });
   const hadFeed = (feed.data?.token ?? null) !== null;
@@ -397,44 +416,64 @@ export function CalendarConnectDialog({
   const issuePassword = async () => {
     const epoch = issuanceEpoch.current + 1;
     issuanceEpoch.current = epoch;
-    const nextIssued = await rotateCredential.mutateAsync(undefined);
+    const nextIssued = await rotateCredential.mutateAsync(memberInput);
     if (issuanceEpoch.current === epoch) setIssued(nextIssued);
   };
+
+  if (isOther && target && !target.userId) {
+    return <UnlinkedMemberNotice member={target} />;
+  }
 
   return (
     <Overlay
       open={open}
       onOpenChange={onOpenChange}
-      title="Connect Calendar"
-      description="Import Google calendars or subscribe to Cubby from another calendar app."
+      title={
+        isOther && target
+          ? `Connect Calendar (${target.name})`
+          : "Connect Calendar"
+      }
+      description={
+        includeFeeds
+          ? "Import Google calendars or subscribe to Cubby from another calendar app."
+          : `Manage ${target?.name ?? "your"} CalDAV app password and Google calendars.`
+      }
       trigger={
         controlled ? undefined : (
           <DialogTrigger
             render={
               <Button variant="outline" size="xs" className="text-xs">
                 <SyncIcon className="size-3" aria-hidden />
-                Connect Calendar
+                {includeFeeds ? "Connect Calendar" : "Manage CalDAV & Google"}
               </Button>
             }
           />
         )
       }
     >
-      {open && (
+      {open && includeGoogleCalendars && (
         <section
-          aria-labelledby="connect-google-calendars"
+          aria-labelledby={`connect-google-calendars-${target?.shortcode ?? "self"}`}
           className="mb-4 border-b pb-4"
         >
           <h2
-            id="connect-google-calendars"
+            id={`connect-google-calendars-${target?.shortcode ?? "self"}`}
             className="mb-2 text-sm font-semibold"
           >
             Google calendars
           </h2>
-          <GoogleCalendarPicker callbackURL="/calendar" compact />
+          <GoogleCalendarPicker
+            callbackURL="/calendar"
+            compact
+            showGrant={!isOther}
+            member={target?.shortcode}
+            memberName={isOther ? target?.name : undefined}
+          />
         </section>
       )}
-      <h2 className="mb-2 text-sm font-semibold">Subscribe to Cubby</h2>
+      <h2 className="mb-2 text-sm font-semibold">
+        {includeFeeds ? "Subscribe to Cubby" : "CalDAV app password"}
+      </h2>
       {credential.error ? (
         <CalendarAccessError
           error={credential.error}
@@ -453,7 +492,7 @@ export function CalendarConnectDialog({
             // SILENT: `useActionMutation` already toasts the failure.
             onRevoke={() =>
               void revokeCredential
-                .mutateAsync(undefined)
+                .mutateAsync(memberInput)
                 .then(() => {
                   setIssued(null);
                   void credential.refetch();
@@ -466,22 +505,82 @@ export function CalendarConnectDialog({
             error={inspection.error}
             isPending={inspection.isPending}
           />
-          <CalendarSubscriptionSection
-            token={rotatedToken ?? feed.data?.token ?? null}
-            isPending={feed.isPending}
-            error={feed.error}
-            isRotating={rotateFeed.isPending}
-            // SILENT: `useActionMutation` already toasts the failure.
-            onCreateOrRotate={() =>
-              void rotateFeed
-                .mutateAsync(undefined)
-                .then((data) => setRotatedToken(data.token))
-                .catch(() => undefined)
-            }
-            onRetry={() => void feed.refetch()}
-          />
+          {includeFeeds && (
+            <CalendarSubscriptionSection
+              token={rotatedToken ?? feed.data?.token ?? null}
+              isPending={feed.isPending}
+              error={feed.error}
+              isRotating={rotateFeed.isPending}
+              // SILENT: `useActionMutation` already toasts the failure.
+              onCreateOrRotate={() =>
+                void rotateFeed
+                  .mutateAsync(undefined)
+                  .then((data) => setRotatedToken(data.token))
+                  .catch(() => undefined)
+              }
+              onRetry={() => void feed.refetch()}
+            />
+          )}
         </Stack>
       )}
     </Overlay>
+  );
+}
+
+/** Household-wide read-only webcal subscriptions (shared across members). */
+export function HouseholdCalendarFeedsDialog() {
+  const [open, setOpen] = useState(false);
+  const feed = useQuery({
+    ...calendar.getFeed.queryOptions(),
+    enabled: open,
+  });
+  const hadFeed = (feed.data?.token ?? null) !== null;
+  const rotateFeed = useActionMutation({
+    mutationFn: calendar.rotateFeed.mutationOptions,
+    success: hadFeed
+      ? "Calendar feed URLs regenerated"
+      : "Calendar feed created",
+    error: "Calendar subscriptions could not be updated. Try again.",
+  });
+  const [rotatedToken, setRotatedToken] = useState<string | null>(null);
+
+  return (
+    <Row align="center" justify="between" gap="sm" wrap>
+      <Description size="xs">
+        Read-only webcal subscriptions for meals, tasks, outings and garden
+        dates. Shared across the household.
+      </Description>
+      <Overlay
+        open={open}
+        onOpenChange={setOpen}
+        title="Household calendar feeds"
+        description="Subscribe from Calendar.app or another calendar client."
+        trigger={
+          <DialogTrigger
+            render={
+              <Button variant="outline" size="xs" className="text-xs">
+                <SyncIcon className="size-3" aria-hidden />
+                Manage feeds
+              </Button>
+            }
+          />
+        }
+      >
+        <CalendarSubscriptionSection
+          token={rotatedToken ?? feed.data?.token ?? null}
+          isPending={feed.isPending}
+          error={feed.error}
+          isRotating={rotateFeed.isPending}
+          // SILENT: `useActionMutation` already toasts the failure.
+          onCreateOrRotate={() =>
+            void rotateFeed
+              .mutateAsync(undefined)
+              .then((data) => setRotatedToken(data.token))
+              .catch(() => undefined)
+          }
+          onRetry={() => void feed.refetch()}
+        />
+      </Overlay>
+    </Row>
   );
 }

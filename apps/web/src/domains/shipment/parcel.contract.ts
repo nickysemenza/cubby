@@ -13,6 +13,12 @@ import { defineContract, mutation, query } from "~/contracts/define";
 const change = <Input extends z.ZodTypeAny>(input: Input, note: string) =>
   mutation({ input, output: parcelStatusOut, note });
 
+const targetParcelMemberInput = z
+  .strictObject({
+    ledgerPartyId: shortcodeSchema("ledgerParty").optional(),
+  })
+  .optional();
+
 /**
  * The calling member's Parcel (`parcelapp.net`) tracking account: connect a
  * key, pick the household default, sync, clear the gate, disconnect, and
@@ -23,9 +29,9 @@ export const parcelContract = defineContract(
   {
     status: query({
       description:
-        "Read the calling member's Parcel connection: connected, household default, recent delivery count against the 200 cap, burst polling, rate-limit retryAfterMs, read/add quota use and last sync. Never returns the API key.",
+        "Read a household member's Parcel connection (default: calling member): connected, household default, recent delivery count against the 200 cap, burst polling, rate-limit retryAfterMs, read/add quota use and last sync. Never returns the API key.",
       exposure: "capability",
-      input: z.undefined(),
+      input: targetParcelMemberInput,
       output: parcelStatusOut,
       cache: { profile: "live-status" },
     }),
@@ -36,7 +42,10 @@ export const parcelContract = defineContract(
       output: parcelStatusOut,
     }),
     setHouseholdDefault: change(
-      z.strictObject({ isHouseholdDefault: z.boolean() }),
+      z.strictObject({
+        isHouseholdDefault: z.boolean(),
+        ledgerPartyId: shortcodeSchema("ledgerParty").optional(),
+      }),
       "Member account preference in Account Settings; browser/native only",
     ),
     syncNow: mutation({
@@ -60,11 +69,11 @@ export const parcelContract = defineContract(
       invalidates: ["shipment"],
     }),
     clearRateLimit: change(
-      z.undefined(),
+      targetParcelMemberInput,
       "Settings shortcut to clear the member's Parcel gate and cap pause; MCP uses maintenance.clearProviderGate",
     ),
     disconnect: change(
-      z.undefined(),
+      targetParcelMemberInput,
       "Member account disconnect; browser/native only",
     ),
     registerShipment: mutation({

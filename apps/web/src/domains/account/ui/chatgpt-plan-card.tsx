@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { z } from "zod";
 
+import type { SettingsMemberTarget } from "~/domains/account/ui/settings-member-scope";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
@@ -22,48 +23,63 @@ import { StatusText } from "~/ui/primitives/status-text";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-const STATUS_KEY = ["chatgpt", "status"];
 const DISCONNECTED = z.object({ disconnected: z.boolean() });
-const MODEL_KEY = ["chatgpt", "models"];
 const modelList = z.array(chatGptModel);
 const responseError = z.object({ error: z.string() });
 
 async function request<T>(
   schema: ParseableSchema<T>,
-  path = "",
+  query = "",
   method = "GET",
 ): Promise<T> {
-  const response = await fetch(`/api/ai/chatgpt${path}`, { method });
+  const response = await fetch(`/api/ai/chatgpt${query}`, { method });
   const body: unknown = await response.json();
   if (!response.ok) throw new Error(responseError.parse(body).error);
   return schema.parse(body);
 }
 
-export function ChatGptPlanSettings() {
+export function ChatGptPlanSettings({
+  target,
+  compact = false,
+}: {
+  target?: SettingsMemberTarget;
+  compact?: boolean;
+} = {}) {
   const hydrated = useHydrated();
   const [setup, setSetup] = useState(false);
   const client = useQueryClient();
+  const isOther = Boolean(target && !target.isSelf);
+  const memberKey = isOther && target ? target.shortcode : "self";
+  const statusKey = ["chatgpt", "status", memberKey];
+  const modelKey = ["chatgpt", "models", memberKey];
+  const memberQuery =
+    isOther && target ? `?member=${encodeURIComponent(target.shortcode)}` : "";
+  const modelsQuery =
+    isOther && target
+      ? `?models&member=${encodeURIComponent(target.shortcode)}`
+      : "?models";
+
   const status = useQuery({
-    queryKey: STATUS_KEY,
-    queryFn: () => request(chatGptStatus),
+    queryKey: statusKey,
+    queryFn: () => request(chatGptStatus, memberQuery),
     enabled: hydrated,
   });
   const connected = status.data?.connected === true;
   const dismiss = useMutation({
-    mutationFn: () => request(chatGptStatus, "", "PATCH"),
-    onSuccess: (data) => client.setQueryData(STATUS_KEY, data),
+    mutationFn: () => request(chatGptStatus, memberQuery, "PATCH"),
+    onSuccess: (data) => client.setQueryData(statusKey, data),
   });
   const models = useQuery({
-    queryKey: MODEL_KEY,
-    queryFn: () => request(modelList, "?models"),
+    queryKey: modelKey,
+    queryFn: () => request(modelList, modelsQuery),
     enabled: hydrated && connected && !status.data?.needsReauthorization,
     retry: false,
   });
   const disconnect = useMutation({
-    mutationFn: () => request(DISCONNECTED, "", "DELETE"),
+    mutationFn: () => request(DISCONNECTED, memberQuery, "DELETE"),
     onSuccess: async () => {
-      client.removeQueries({ queryKey: MODEL_KEY });
-      await status.refetch();
+      client.removeQueries({ queryKey: modelKey });
+      await client.refetchQueries({ queryKey: ["chatgpt", "status"] });
       setSetup(false);
     },
   });
@@ -73,10 +89,12 @@ export function ChatGptPlanSettings() {
 
   return (
     <div className="space-y-3">
-      <Description size="xs">
-        Use your ChatGPT plan for OpenAI tasks and purchase imports. Falls back
-        to paid billing when plan limits are reached.
-      </Description>
+      {!compact ? (
+        <Description size="xs">
+          Use your ChatGPT plan for OpenAI tasks and purchase imports. Falls
+          back to paid billing when plan limits are reached.
+        </Description>
+      ) : null}
 
       <Stack gap="md">
         {status.data?.issue ? (
