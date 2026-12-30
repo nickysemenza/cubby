@@ -1,0 +1,123 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "99f8394c-97aa-4429-9ef8-cd10904d1984",
+  "prevIds": [
+    "c9ad2864-2377-4c3f-bdd5-24200fa7abca"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "StandingRule"
+      ],
+      "writes": [
+        "s|tbl|public.StandingRule",
+        "n|tbl|public.StandingRule",
+        "e|tbl|public.StandingRule",
+        "n|rel|public.StandingRule",
+        "n|type|public.StandingRule"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"StandingRule\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"shortcode\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"domain\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"status\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"source\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"priority\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"label\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"match\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"outcome\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"confidence\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"hitCount\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"lastMatchedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"StandingRule\",\"deletedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"StandingRule_shortcode_uidx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"StandingRule_live_domain_status_priority_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"StandingRule\",\"StandingRule_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"StandingRule\",\"StandingRule_domain_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"StandingRule\",\"StandingRule_status_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"StandingRule\",\"StandingRule_source_check\"]"
+    },
+    {
+      "op": "drop",
+      "key": "checks\u0000[\"public\",\"StandingRule\",\"StandingRule_confidence_check\"]"
+    }
+  ]
+}
