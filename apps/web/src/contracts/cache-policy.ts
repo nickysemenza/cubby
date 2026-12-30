@@ -94,6 +94,7 @@ export type RippleKey =
   | "shipment"
   | "device"
   | "wishlistItem"
+  | "price"
   | "artist"
   | "place"
   | "outing"

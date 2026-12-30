@@ -363,6 +363,32 @@ describe("derived write capture", () => {
     expect(rows).toEqual([]);
   });
 
+  // A trigger reports physical names, so a misnamed column never refreshes.
+  it("watches only columns that exist", async () => {
+    const watched = entityStoredDerivedDeclarations().flatMap((entry) =>
+      entry.inputs.flatMap((input) =>
+        (input.columns ?? []).map((column) => ({ table: input.table, column })),
+      ),
+    );
+    const { rows } = await unwrapDb(ctx.db).execute<{
+      table: string;
+      column: string;
+    }>(sql`
+      SELECT DISTINCT t.name AS "table", t.col AS "column"
+      FROM (VALUES ${sql.join(
+        watched.map(
+          ({ table, column }) => sql`(${table}::text,${column}::text)`,
+        ),
+        sql`, `,
+      )}) AS t(name, col)
+      LEFT JOIN information_schema.columns c
+        ON c.table_schema = 'public' AND c.table_name = t.name AND c.column_name = t.col
+      WHERE c.column_name IS NULL
+      ORDER BY 1, 2
+    `);
+    expect(rows).toEqual([]);
+  });
+
   it("ripples a kit's price to its components through the declared link", async () => {
     const kit = await insertFieldsFixture(ctx.db, "product", {
       name: "Synthetic kit",

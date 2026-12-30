@@ -78,6 +78,7 @@ const VIRTUAL_CREATE_INPUTS: EntityFieldNotes = {
     amount: "stored as the amountValue + amountUnit column pair",
   },
   location: { pendingImageIds: "writes LocationImage rows" },
+  price: { amount: "stored as the amountValue + amountUnit column pair" },
   gardenEntry: {
     plantingIds: "writes gardenEntryPlanting EntityLink rows",
     pendingImageIds: "writes GardenEntryImage rows",
@@ -128,6 +129,10 @@ const VIRTUAL_CREATE_INPUTS: EntityFieldNotes = {
  */
 const UNSUPPLIED_REQUIRED_COLUMNS: EntityFieldNotes = {
   inventory: {
+    amountValue: "supplied by the create input's `amount`",
+    amountUnit: "supplied by the create input's `amount`",
+  },
+  price: {
     amountValue: "supplied by the create input's `amount`",
     amountUnit: "supplied by the create input's `amount`",
   },

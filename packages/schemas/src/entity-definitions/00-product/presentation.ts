@@ -56,6 +56,28 @@ export const productPresentation = defineEntityPresentation({
       columns: ["amount", "placement", "ownerLedgerPartyId", "verifiedAt"],
     },
     {
+      kind: "report",
+      id: "kit-value",
+      title: "Kit value",
+      report: "product.kit-value",
+    },
+    {
+      kind: "relation",
+      id: "prices",
+      title: "Prices",
+      relation: "prices",
+      filter: { descriptor: "productId" },
+      columns: [
+        "vendorId",
+        "seenOn",
+        "price",
+        "amount",
+        "unitPrice",
+        "estimated",
+      ],
+      sort: { field: "seenOn", direction: "desc" },
+    },
+    {
       kind: "custom",
       id: "nutrition",
       title: "Nutrition",

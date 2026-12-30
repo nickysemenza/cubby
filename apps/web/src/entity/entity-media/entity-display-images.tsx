@@ -83,6 +83,7 @@ const DISPLAY_IMAGE_SUPPORTED = {
   shipment: true,
   shopOrder: true,
   wishlistItem: true,
+  price: true,
   artist: false,
   place: false,
   outing: false,

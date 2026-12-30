@@ -18,6 +18,10 @@ resolves concepts whose names differ across layers.
   place money lives. “Expense line” or, after that relationship has been made
   explicit, “line” is acceptable shorthand; a bare “line” must not introduce
   the entity on its own.
+- A **Price** (`Price`, `PRC-`) is what a Seller asked for a Product on a date,
+  bought or not. It never adds spend. An **estimate** is a Price worked out from
+  something similar because nobody sells the Product alone. Once every part of a
+  kit has a Price per `each`, the kit's cost is split in that proportion.
 - An Expense's **line kind** is its receipt role. `principal` means merchandise
   or a service; tax, shipping, discount, fee, tip, and `other_adjustment` remain
   real productless spend lines rather than categories of merchandise.

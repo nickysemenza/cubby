@@ -81,6 +81,7 @@ export const deviceInstallId = ENTITY_ID_SCHEMA.deviceInstall;
 export const emailId = ENTITY_ID_SCHEMA.email;
 export const imageJobId = ENTITY_ID_SCHEMA.imageJob;
 export const wishlistItemId = ENTITY_ID_SCHEMA.wishlistItem;
+export const priceId = ENTITY_ID_SCHEMA.price;
 export const artistId = ENTITY_ID_SCHEMA.artist;
 export const placeId = ENTITY_ID_SCHEMA.place;
 export const outingId = ENTITY_ID_SCHEMA.outing;
@@ -128,6 +129,7 @@ export type PlantId = EntityId<"plant">;
 export type EmailId = EntityId<"email">;
 export type ImageJobId = EntityId<"imageJob">;
 export type WishlistItemId = EntityId<"wishlistItem">;
+export type PriceId = EntityId<"price">;
 export type ArtistId = EntityId<"artist">;
 export type PlaceId = EntityId<"place">;
 export type OutingId = EntityId<"outing">;
@@ -234,6 +236,7 @@ export {
   plantShortcode,
   emailShortcode,
   wishlistItemShortcode,
+  priceShortcode,
   artistShortcode,
   placeShortcode,
   outingShortcode,
@@ -267,6 +270,7 @@ export type {
   PlantShortcode,
   EmailShortcode,
   WishlistItemShortcode,
+  PriceShortcode,
   ArtistShortcode,
   PlaceShortcode,
   OutingShortcode,

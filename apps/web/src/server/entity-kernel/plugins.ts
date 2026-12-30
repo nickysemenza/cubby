@@ -742,12 +742,15 @@ export async function loadProductQualityCheckHooks() {
     { orphanedProductCondition },
     { loadProductPricing },
     { getProductUnitMappingsByProductIds },
+    { cameInPurchasedKitSql },
   ] = await Promise.all([
     import("~/domains/product/server/repo/orphan-condition"),
     import("~/domains/product/server/repo/pricing"),
     import("~/domains/product/server/repo/unit-mappings"),
+    import("~/domains/product/server/repo/product-purchased"),
   ]);
   return {
+    cameInPurchasedKitSql,
     orphanedProductCondition,
     loadProductPricing,
     getProductUnitMappingsByProductIds,

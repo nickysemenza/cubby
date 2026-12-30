@@ -374,6 +374,13 @@ export const SIDEBAR_SECTIONS = [
         root: "records",
       },
       {
+        id: "prices",
+        label: "Prices",
+        route: "/prices",
+        entity: "price",
+        root: "records",
+      },
+      {
         id: "shop-orders",
         label: "Shop orders",
         route: "/shop-orders",

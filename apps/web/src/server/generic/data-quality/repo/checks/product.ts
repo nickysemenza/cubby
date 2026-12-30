@@ -407,7 +407,7 @@ export const orderCatalogChecks = () => ({
   product_nutrition: nutritionCheck(product),
 });
 
-const PRODUCT_QUALITY_RULES_VERSION = 10;
+const PRODUCT_QUALITY_RULES_VERSION = 11;
 
 /**
  * Every physical SQL column of `"Purchase"` that affects stored Product quality
@@ -460,6 +460,7 @@ export const productChecks = defineStoredEntityChecks({
     hasAmazonId: "has ASIN",
     hasAcquiringExpense: "has purchase line",
     hasPurchaseProductLink: "has confirmed purchase",
+    cameInKit: "came in a purchased kit",
     hasUnitMapping: "has package size",
     wholeMapping: "whole unit mapping",
     hasEnergyMapping: "has manual calories",
@@ -512,7 +513,11 @@ export const productChecks = defineStoredEntityChecks({
         acquisitionOrigin: not("gift", "previously_owned"),
       },
       pass: {
-        any: [{ hasAcquiringExpense: true }, { hasPurchaseProductLink: true }],
+        any: [
+          { hasAcquiringExpense: true },
+          { hasPurchaseProductLink: true },
+          { cameInKit: true },
+        ],
       },
     },
     product_nutrition: {
@@ -553,6 +558,7 @@ async function loadProductQualityRecords(
     orphanedProductCondition,
     loadProductPricing,
     getProductUnitMappingsByProductIds,
+    cameInPurchasedKitSql,
   } = await loadProductQualityCheckHooks();
   // One source page and one batched pricing read. Domain SQL owners preserve
   // attachment liveness, acquisition policy, orphan retention and kit pricing.
@@ -586,6 +592,7 @@ async function loadProductQualityRecords(
       hasAmazonId: sql<boolean>`${hasAmazonId(product)}`,
       hasAcquiringExpense: sql<boolean>`${hasAcquiringExpense(product)}`,
       hasPurchaseProductLink: sql<boolean>`${hasPurchaseProductLink(product)}`,
+      cameInKit: sql<boolean>`${cameInPurchasedKitSql(outer(product.id))}`,
       hasIngredient: sql<boolean>`${hasLiveIngredient(product)}`,
       isFood: sql<boolean>`coalesce(${categoryFeatureInSql(sql`${product.categoryId}`, ["food"])}, false)`,
       hasOpenNeedsYou: hasOpenNeedsYouQuestionSql(

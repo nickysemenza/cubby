@@ -17,12 +17,12 @@ import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 
+import { PRICING_OWN_PREDICATES } from "./acquisition-lines";
 import {
   kitAncestorCteSql,
   kitSeedForProductIds,
   projectionRows,
 } from "./kit-projection";
-import { PRICING_OWN_PREDICATES } from "./pricing";
 
 function purchasedQuery(productScope: SQL, vendorScope = sql``) {
   const date = sql`coalesce(po.date, kpe.date)`;
@@ -71,6 +71,13 @@ const containingKitsQuery = (ids: readonly ProductId[]) => sql`
    WHERE ka.depth > 0 AND k.id <> ka.target
    GROUP BY ka.target, k.id
    ORDER BY k.name, k.id`;
+
+/** Whether the Product `id` arrived inside a kit that was paid for. */
+export const cameInPurchasedKitSql = (id: SQL) => sql`EXISTS (
+  ${kitAncestorCteSql(sql`SELECT ${id}, ${id}, 1::numeric, 1::numeric, 0`)}
+  SELECT FROM kit_anc ka JOIN "Expense" kpe ON kpe."productId" = ka."productId"
+   WHERE ka.depth > 0 AND ${notDeleted("kpe")} AND ${sql.raw(PRICING_OWN_PREDICATES)}
+)`;
 
 const NOTHING_PAID: ProductPurchased = {
   knownUnitCount: 0,
