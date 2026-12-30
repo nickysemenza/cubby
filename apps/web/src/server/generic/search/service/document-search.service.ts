@@ -184,7 +184,9 @@ export async function searchDocumentPdfs(
                       fusion_method: "rrf",
                       match_threshold: RETRIEVAL_MATCH_THRESHOLD,
                     }),
-                keyword_match_mode: "or",
+                // Without the reranker to drop them, "or" returns documents that
+                // share only one common word with the query.
+                keyword_match_mode: keywordOnly ? "and" : "or",
                 max_num_results: Math.min(limit * 3, 30),
                 filters: {
                   folder: {

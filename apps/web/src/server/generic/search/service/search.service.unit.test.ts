@@ -9,7 +9,7 @@ import {
   createDatabase,
   type DatabaseClient,
 } from "~/server/db/database-runtime";
-import { SEMANTIC_MATCH_MIN_SIMILARITY } from "~/server/generic/embedding/service/semantic/constants";
+import { SEMANTIC_RELATED_MIN_SIMILARITY } from "~/server/generic/embedding/service/semantic/constants";
 import type { VectorStorePort } from "~/server/generic/embedding/service/semantic/vector-store";
 import { searchTerms } from "~/server/generic/search/repo/search-lexical";
 
@@ -217,11 +217,11 @@ it("skips reranking and filters by cosine cutoff when rerank is false", async ()
       ...unavailableVectorStore,
       configured: () => true,
       query: async () => [
-        { id: `product:${midId}`, similarity: SEMANTIC_MATCH_MIN_SIMILARITY },
+        { id: `product:${midId}`, similarity: SEMANTIC_RELATED_MIN_SIMILARITY },
         { id: `product:${highId}`, similarity: 0.88 },
         {
           id: `product:${lowId}`,
-          similarity: SEMANTIC_MATCH_MIN_SIMILARITY - 0.01,
+          similarity: SEMANTIC_RELATED_MIN_SIMILARITY - 0.01,
         },
       ],
     },
@@ -239,7 +239,7 @@ it("skips reranking and filters by cosine cutoff when rerank is false", async ()
   expect(out.results.map((hit) => hit.scores)).toEqual([
     { vectorSimilarity: 0.88, rerankScore: undefined },
     {
-      vectorSimilarity: SEMANTIC_MATCH_MIN_SIMILARITY,
+      vectorSimilarity: SEMANTIC_RELATED_MIN_SIMILARITY,
       rerankScore: undefined,
     },
   ]);
@@ -266,7 +266,7 @@ it("sends keyword-only retrieval without reranking to AI Search when mode is key
     ai_search_options: {
       retrieval: {
         retrieval_type: "keyword",
-        keyword_match_mode: "or",
+        keyword_match_mode: "and",
         max_num_results: 15,
         filters: {
           folder: {

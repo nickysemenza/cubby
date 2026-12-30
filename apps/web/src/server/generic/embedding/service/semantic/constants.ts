@@ -20,6 +20,13 @@ export const SEMANTIC_SEARCH_RERANK_MIN_SCORE = 0.1;
 export const SEMANTIC_MATCH_MIN_SIMILARITY = 0.55;
 
 /**
+ * Cosine floor for ⌘K "Related", which skips the reranker. Calibrated on live
+ * descriptive queries: useful matches score 0.48-0.56, so the stricter floor
+ * above would leave most of them empty.
+ */
+export const SEMANTIC_RELATED_MIN_SIMILARITY = 0.48;
+
+/**
  * Minimum similarity / reranker score required for "Similar" entity results so
  * unrelated score-0 or low-noise items never appear on record detail rails.
  */

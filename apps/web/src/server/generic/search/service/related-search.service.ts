@@ -12,8 +12,8 @@ import {
   findSemanticEntityCandidates,
 } from "~/server/generic/embedding/repo/entity-embedding-search";
 import {
-  SEMANTIC_MATCH_MIN_SIMILARITY,
   SEMANTIC_MIN_QUERY_LENGTH,
+  SEMANTIC_RELATED_MIN_SIMILARITY,
   SEMANTIC_SEARCH_RERANK_MIN_SCORE,
 } from "~/server/generic/embedding/service/semantic/constants";
 import {
@@ -131,7 +131,7 @@ export async function findRelatedSearchCandidates(
           entityKinds,
           limit: fetchLimit,
           ...(skipRerank
-            ? { minSimilarity: SEMANTIC_MATCH_MIN_SIMILARITY }
+            ? { minSimilarity: SEMANTIC_RELATED_MIN_SIMILARITY }
             : {}),
         }),
       ),
