@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterAll, afterEach, vi } from "vite-plus/test";
 import { toast } from "sonner";
 
@@ -7,6 +7,11 @@ import { MEMBER_WRITE_COOKIE } from "~/lib/read-consistency";
 import { configureBrowserTestEnvironment } from "~/lib/test/browser-harness";
 
 import { installUiBrowserApis } from "./ui-browser-apis";
+
+// Testing Library's one second includes loading what the page imports on
+// demand, which takes longer than that on a busy machine. This stays under the
+// shortest test limit, so a missing element still names itself.
+configure({ asyncUtilTimeout: 4_000 });
 
 const restoreEnvironment =
   configureBrowserTestEnvironment(installUiBrowserApis);

@@ -11,7 +11,16 @@ import {
 } from "~/server/workflows/runs/hosted-coordinator";
 
 import { runServiceStub, withRemoteRunServices } from "./run-service-client";
+import { prepareRepairServices } from "./run-service-executor";
 import type { RunServiceCall, RunServiceRpc } from "./run-service-rpc";
+
+// Warming loads these on demand, and a cold graph can outlast one test's time
+// limit on CI. Load it with the file, which has no limit.
+await Promise.all([
+  import("./agent-services"),
+  import("~/server/http/authenticate"),
+  import("~/server/mcp/private-repair-read"),
+]);
 
 const { env } = workers;
 
@@ -30,7 +39,6 @@ const fromCoordinator = <T>(work: (stub: RunServiceRpc) => Promise<T>) =>
   );
 
 it("warms repair services in the caller without a Run or database", async () => {
-  const { prepareRepairServices } = await import("./run-service-executor");
   await expect(prepareRepairServices()).resolves.toBeUndefined();
 });
 
