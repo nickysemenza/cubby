@@ -343,22 +343,31 @@ public enum CatalogTableModel {
         )
     }
 
-    /// Bands in the order the server lists the table's families. A family it did not list follows
-    /// in table order, so the bands stay put while filters and sorting change.
+    /// True when color bands would bring at least two rows together.
+    public static func canGroupByColor(_ table: ProductCatalogOutTablesItem) -> Bool {
+        guard table.showColorColumn else { return false }
+        let families = table.rows.compactMap(mainColorFamily)
+        let distinct = Set(families).count
+        return distinct > 1 && distinct < families.count
+    }
+
+    /// Bands in the order the server lists the table's families, else the palette's, so they stay
+    /// put while filters and sorting change. Rows without a family come last.
     private static func colorGroupedEntries(
         _ rows: [ProductCatalogOutTablesItemRowsItem],
         table: ProductCatalogOutTablesItem
     ) -> [CatalogDisplayEntry] {
         var families: [ProductColorFamily] = []
         var seen = Set<ProductColorFamily>()
-        for family in table.colorFilter.map(\.family) + table.rows.compactMap(mainColorFamily)
+        let listed = table.colorFilter.map(\.family) + ProductColorFamily.allCases
+        for family in listed + table.rows.compactMap(mainColorFamily)
         where seen.insert(family).inserted {
             families.append(family)
         }
         let byFamily = Dictionary(grouping: rows, by: mainColorFamily)
         let bands: [(id: String, title: String, rows: [ProductCatalogOutTablesItemRowsItem])] =
             families.map { ("color:\($0.rawValue)", $0.rawValue, byFamily[$0] ?? []) }
-            + [("color:", "Color not known", byFamily[nil] ?? [])]
+            + [("color:", "Other", byFamily[nil] ?? [])]
         let filled = bands.filter { !$0.rows.isEmpty }
 
         return filled.flatMap { band -> [CatalogDisplayEntry] in
@@ -555,7 +564,9 @@ public enum CatalogTableModel {
             guard let color = row.color else { return .empty }
             let named = color.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let text = named.isEmpty ? color.families.map(\.rawValue).joined(separator: ", ") : named
-            return text.isEmpty ? .empty : .value(numeric: nil, text: text)
+            // Shades of one family stay together, in the palette's own order.
+            let palette = color.families.first.flatMap(ProductColorFamily.allCases.firstIndex)
+            return text.isEmpty ? .empty : .value(numeric: palette.map(Double.init), text: text)
         case .finish:
             let trimmed = row.finish?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty ? .empty : .value(numeric: nil, text: trimmed)

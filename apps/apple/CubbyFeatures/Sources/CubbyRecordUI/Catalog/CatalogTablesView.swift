@@ -222,12 +222,12 @@ private struct CatalogTableSectionView: View {
     var body: some View {
         let processed = CatalogTableModel.filterAndSort(
             table: table, filters: filters, sort: sort,
-            groupByColor: table.showColorColumn && groupsByColor)
+            groupByColor: groupsByColor && CatalogTableModel.canGroupByColor(table))
         let shownEntries = cappedEntries(processed.entries)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             sectionHeader(processed: processed)
 
-            if !table.filterColumns.isEmpty || table.showColorColumn {
+            if !table.filterColumns.isEmpty || hasColorChips {
                 filterBar(processed: processed)
             }
 
@@ -431,7 +431,7 @@ private struct CatalogTableSectionView: View {
                     ) {
                         filters.clear()
                     }
-                    if table.showColorColumn {
+                    if hasColorChips {
                         stackedFilterLabel("Color")
                         colorFilterChips
                     }
@@ -454,7 +454,7 @@ private struct CatalogTableSectionView: View {
             .scrollIndicators(.hidden)
         } else {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                if table.showColorColumn {
+                if hasColorChips {
                     filterRow("Color") { colorFilterChips }
                 }
                 ForEach(table.filterColumns, id: \.key) { column in
@@ -510,6 +510,11 @@ private struct CatalogTableSectionView: View {
         }
     }
 
+    private var hasColorChips: Bool {
+        table.showColorColumn
+            && (!table.colorFilter.isEmpty || CatalogTableModel.canGroupByColor(table))
+    }
+
     @ViewBuilder
     private var colorFilterChips: some View {
         ForEach(table.colorFilter, id: \.family) { choice in
@@ -522,12 +527,14 @@ private struct CatalogTableSectionView: View {
                 filters.toggle(colorFamily: choice.family)
             }
         }
-        filterChipButton(
-            label: "Group by color", selected: groupsByColor, accessibilityLabel: "Group by color"
-        ) {
-            groupsByColor.toggle()
+        if CatalogTableModel.canGroupByColor(table) {
+            filterChipButton(
+                label: "Group by color", selected: groupsByColor, accessibilityLabel: "Group by color"
+            ) {
+                groupsByColor.toggle()
+            }
+            .accessibilityIdentifier("catalog.groupByColor.\(table.id)")
         }
-        .accessibilityIdentifier("catalog.groupByColor.\(table.id)")
     }
 
     private func filterChipButton(
@@ -542,21 +549,21 @@ private struct CatalogTableSectionView: View {
                 if let swatch { ColorSwatch(hexes: [swatch], size: .small) }
                 Text(label)
             }
-                .font(.caption.weight(selected ? .semibold : .medium))
-                .foregroundStyle(selected ? CubbyTokens.onAccent : CubbyTokens.foreground)
-                .padding(.horizontal, CubbyTokens.Space.md)
-                .padding(.vertical, CubbyTokens.Space.sm)
-                .background(
-                    Capsule().fill(selected ? CubbyTokens.cta : CubbyTokens.surface)
+            .font(.caption.weight(selected ? .semibold : .medium))
+            .foregroundStyle(selected ? CubbyTokens.onAccent : CubbyTokens.foreground)
+            .padding(.horizontal, CubbyTokens.Space.md)
+            .padding(.vertical, CubbyTokens.Space.sm)
+            .background(
+                Capsule().fill(selected ? CubbyTokens.cta : CubbyTokens.surface)
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    selected ? Color.clear : CubbyTokens.hairline,
+                    lineWidth: CubbyTokens.hairlineWidth
                 )
-                .overlay(
-                    Capsule().strokeBorder(
-                        selected ? Color.clear : CubbyTokens.hairline,
-                        lineWidth: CubbyTokens.hairlineWidth
-                    )
-                )
-                .frame(minHeight: CubbyTokens.hitTarget)
-                .contentShape(Rectangle())
+            )
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
@@ -827,15 +834,15 @@ private struct CatalogTableSectionView: View {
             if let color { ColorSwatch(color, size: .small) }
             Text(text)
         }
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(emphasized ? CubbyTokens.interaction : CubbyTokens.foregroundSecondary)
-            .padding(.horizontal, CubbyTokens.Space.sm)
-            .padding(.vertical, CubbyTokens.Space.xs)
-            .background(
-                RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
-                    .fill(emphasized ? CubbyTokens.positiveSurface : CubbyTokens.well)
-            )
-            .lineLimit(1)
+        .font(.caption2.weight(.medium))
+        .foregroundStyle(emphasized ? CubbyTokens.interaction : CubbyTokens.foregroundSecondary)
+        .padding(.horizontal, CubbyTokens.Space.sm)
+        .padding(.vertical, CubbyTokens.Space.xs)
+        .background(
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip, style: .continuous)
+                .fill(emphasized ? CubbyTokens.positiveSurface : CubbyTokens.well)
+        )
+        .lineLimit(1)
     }
 
     private func expandedSpecGrid(for row: ProductCatalogOutTablesItemRowsItem) -> some View {

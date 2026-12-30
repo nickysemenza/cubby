@@ -158,7 +158,12 @@ package struct ProductColorForm: View {
             }
             Section {
                 HStack(spacing: CubbyTokens.Space.md) {
-                    ColorSwatch(hexes: draft.shownHexes, size: .large)
+                    if saved.color.pattern == .many, !draft.isDirty {
+                        // The fields start on the first of its families, which is not the color.
+                        ColorSwatch(saved.color, size: .large)
+                    } else {
+                        ColorSwatch(hexes: draft.shownHexes, size: .large)
+                    }
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(saved.color.displayName ?? "No color yet")
                             .font(.headline)
@@ -187,7 +192,7 @@ package struct ProductColorForm: View {
 
     @ViewBuilder
     private var scopeSection: some View {
-        if draft.canShare, let title = saved.sharedColorTitle {
+        if saved.canShareColor, let title = saved.sharedColorTitle {
             Section {
                 Picker(
                     "Change it for",
@@ -232,20 +237,22 @@ package struct ProductColorForm: View {
 
     private var shadeSection: some View {
         Section {
-            familyPicker(
-                "Family", emptyLabel: "Not set",
-                selection: Binding(get: { draft.family }, set: { draft.setFamily($0) }))
+            familyPicker("Family", emptyLabel: "Not set", selection: $draft.family)
             if draft.family != nil {
-                shadePicker("Shade", at: 0)
-                familyPicker(
-                    "Second family", emptyLabel: "None",
-                    selection: Binding(
-                        get: { draft.secondaryFamily }, set: { draft.setSecondaryFamily($0) }))
-                if draft.shownHexes.count > 1 { shadePicker("Second shade", at: 1) }
+                shadePicker
+                if draft.hex != nil {
+                    Button("Clear exact shade") { draft.hex = nil }
+                }
+                if draft.scope == .product {
+                    familyPicker(
+                        "Second family", emptyLabel: "None", selection: $draft.secondaryFamily)
+                }
             }
         } footer: {
-            if !draft.canShare {
-                Text("Add a color name to share this shade with the brand’s other products.")
+            if saved.colorName == nil {
+                Text("Add a color name to share this shade with other products.")
+            } else if !saved.canShareColor {
+                Text("This name covers more than one color, so changes stay on this product.")
             }
         }
     }
@@ -268,21 +275,15 @@ package struct ProductColorForm: View {
         #endif
     }
 
-    private func shadePicker(_ title: String, at index: Int) -> some View {
+    private var shadePicker: some View {
         ColorPicker(
-            title,
+            "Shade",
             selection: Binding(
-                get: {
-                    let hexes = draft.shownHexes
-                    guard hexes.indices.contains(index) else { return CubbyTokens.well }
-                    return Color(swatchHex: hexes[index]) ?? CubbyTokens.well
-                },
+                get: { draft.shownHexes.first.flatMap(Color.init(swatchHex:)) ?? CubbyTokens.well },
                 set: { color in
                     let hex = color.swatchHex(in: environment)
-                    let hexes = draft.shownHexes
                     // The system picker reports the color it opened on; that is not a choice.
-                    guard !hexes.indices.contains(index) || hexes[index] != hex else { return }
-                    draft.setHex(hex, at: index)
+                    if draft.shownHexes.first != hex { draft.hex = hex }
                 }
             ),
             supportsOpacity: false)

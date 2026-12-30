@@ -11,9 +11,7 @@ import SwiftUI
 struct ProductColorSlot: View {
     /// The product's stored color overrides. The slot shows what they resolve to and its editor
     /// sets them, so the record does not list them again as raw fields.
-    static let overrideFields: Set<String> = [
-        "colorFamily", "secondaryColorFamily", "colorSwatchHex", "secondaryColorSwatchHex",
-    ]
+    static let overrideFields: Set<String> = ["colorFamily", "secondaryColorFamily", "colorSwatchHex"]
 
     let productID: ProductCode
 

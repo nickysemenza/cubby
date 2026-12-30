@@ -162,6 +162,57 @@ struct CatalogTableModelTests {
         #expect(CatalogSortState.toggled(priceDesc, column: .lastPrice) == nil)
     }
 
+    @Test func filtersByAnyColorFamilyAndGroupsByTheFirst() throws {
+        func row(_ id: Int, _ price: Int, _ families: [String]) -> String {
+            let list = families.map { "\"\($0)\"" }.joined(separator: ", ")
+            let color =
+                families.isEmpty
+                ? "null"
+                : """
+                { "name": null, "families": [\(list)], "pattern": "unknown", "hexes": [], "from": null }
+                """
+            return """
+                { "id": "PRD-2D0\(id)", "name": "Roll \(id)", "brand": null, "color": \(color),
+                  "finish": null, "size": null, "sizeSortValue": null, "lastPrice": \(price),
+                  "lastPriceDate": null, "onHandUnits": null, "photoUrl": null, "specs": {},
+                  "group": null }
+                """
+        }
+        let rows = [
+            row(1, 9, ["Gold"]), row(2, 4, []), row(3, 8, ["Black", "Gold"]), row(4, 2, ["Black"]),
+        ].joined(separator: ",")
+        let table = try Self.decodeTable(
+            """
+            { "id": "rolls", "title": "Rolls", "showSizeColumn": false, "showColorColumn": true,
+              "showFinishColumn": false,
+              "colorFilter": [
+                { "family": "Black", "hex": "#242428" }, { "family": "Gold", "hex": "#B69542" }
+              ],
+              "specColumns": [], "filterColumns": [], "rows": [\(rows)] }
+            """)
+        func shape(_ result: CatalogProcessedTable) -> [String] {
+            result.entries.map { entry in
+                switch entry {
+                case .group(_, let title, let count): "\(title) \(count)"
+                case .row(let row, _, _, _): row.name
+                }
+            }
+        }
+
+        var filters = CatalogFilterState()
+        filters.toggle(colorFamily: .gold)
+        #expect(filters.activeCount == 1)
+        let gold = CatalogTableModel.filterAndSort(table: table, filters: filters, sort: nil)
+        #expect(shape(gold) == ["Roll 1", "Roll 3"])
+
+        #expect(CatalogTableModel.canGroupByColor(table))
+        let grouped = CatalogTableModel.filterAndSort(
+            table: table, filters: .init(), sort: CatalogSortState(key: .lastPrice, direction: .asc),
+            groupByColor: true)
+        #expect(
+            shape(grouped) == ["Black 2", "Roll 4", "Roll 3", "Gold 1", "Roll 1", "Other 1", "Roll 2"])
+    }
+
     @Test func promotesActiveSortedAndFilteredSpecColumnsFirst() throws {
         let table = try Self.sampleTable()
         let row = try #require(table.rows.first)

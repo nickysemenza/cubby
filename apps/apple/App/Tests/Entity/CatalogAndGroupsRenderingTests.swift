@@ -307,7 +307,8 @@ struct CatalogAndGroupsRenderingTests {
               "title": "Sizes",
               "differingFacts": [
                 { "key": "amount", "label": "Amount" },
-                { "key": "count", "label": "Count" }
+                { "key": "count", "label": "Count" },
+                { "key": "color", "label": "Color" }
               ],
               "members": [
                 {
@@ -316,7 +317,12 @@ struct CatalogAndGroupsRenderingTests {
                   "imageUrl": null,
                   "facts": {
                     "amount": { "value": "12 fl oz", "from": "name" },
-                    "count": { "value": "12 Count", "from": "name" }
+                    "count": { "value": "12 Count", "from": "name" },
+                    "color": { "value": "Tangerine", "from": "field" }
+                  },
+                  "color": {
+                    "name": "Tangerine", "families": ["Orange"], "pattern": "solid",
+                    "hexes": ["#E07B39"], "from": "brand"
                   },
                   "onHandUnits": 2,
                   "lastPaid": { "date": "2026-04-15", "price": 8.64, "quantity": 1 },
@@ -330,6 +336,7 @@ struct CatalogAndGroupsRenderingTests {
                     "amount": { "value": "20 fl oz", "from": "name" },
                     "count": { "value": "8-Pack", "from": "name" }
                   },
+                  "color": null,
                   "onHandUnits": 0,
                   "lastPaid": { "date": "2026-03-05", "price": 6.40, "quantity": 1 },
                   "unitPrice": { "price": 0.04, "unit": "fl oz", "label": "$0.04 / fl oz" }

@@ -412,7 +412,8 @@
         }
 
         private func removeFilter(
-            _ title: String, color: ProductColorFact? = nil, action: @escaping (inout InventoryShelfQuery) -> Void
+            _ title: String, color: ProductColorFact? = nil,
+            action: @escaping (inout InventoryShelfQuery) -> Void
         ) -> some View {
             Button {
                 updateQuery(action)

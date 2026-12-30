@@ -6,8 +6,9 @@ import Foundation
 /// products, or the shared word when the product has no brand; it can also set one product apart.
 nonisolated package struct ProductColorDraft: Equatable {
     package enum Scope: Hashable {
-        /// The brand's color, or the shared word without a brand.
+        /// The brand's color, or the shared word without a brand. Always one shade.
         case shared
+        /// Only this product, which may also name a second family.
         case product
     }
 
@@ -18,8 +19,8 @@ nonisolated package struct ProductColorDraft: Equatable {
 
     private struct Shade: Equatable {
         var family: ProductColorFamily?
+        var hex: ProductSwatchHex?
         var secondaryFamily: ProductColorFamily?
-        var hexes: [ProductSwatchHex] = []
     }
 
     package let saved: ProductColorOut
@@ -28,56 +29,42 @@ nonisolated package struct ProductColorDraft: Equatable {
 
     package init(_ saved: ProductColorOut) {
         self.saved = saved
-        let scope: Scope = saved.own != nil || saved.colorName == nil ? .product : .shared
+        let scope: Scope = saved.own == nil && saved.canShareColor ? .shared : .product
         self.scope = scope
         shade = Self.savedShade(in: saved, scope: scope)
     }
 
-    package var family: ProductColorFamily? { shade.family }
-    package var secondaryFamily: ProductColorFamily? { shade.secondaryFamily }
+    package var family: ProductColorFamily? {
+        get { shade.family }
+        set { shade.family = newValue }
+    }
 
-    /// Without a color name there is nothing a brand's products could share.
-    package var canShare: Bool { saved.colorName != nil }
+    package var secondaryFamily: ProductColorFamily? {
+        get { shade.secondaryFamily }
+        set { shade.secondaryFamily = scope == .product ? newValue : nil }
+    }
+
+    /// The exact shade. Nil lets the server use the shared or family shade.
+    package var hex: ProductSwatchHex? {
+        get { shade.hex }
+        set { shade.hex = newValue }
+    }
 
     package var isDirty: Bool { shade != Self.savedShade(in: saved, scope: scope) }
 
-    /// The shades the swatch and pickers show: the ones picked or stored, else each family's
-    /// standard shade from the server.
+    /// The shades to draw: the exact one, else what each family already shows.
     package var shownHexes: [ProductSwatchHex] {
-        let families = [shade.family, shade.secondaryFamily].compactMap(\.self)
-        return (0..<max(families.count, shade.hexes.count)).compactMap { index in
-            if index < shade.hexes.count { return shade.hexes[index] }
-            return inheritedHex(families[index], at: index)
-        }
+        let main = shade.hex ?? shade.family.flatMap { inheritedHex($0, at: 0) }
+        guard let main else { return [] }
+        let second = shade.secondaryFamily.flatMap { inheritedHex($0, at: 1) }
+        return [main] + [second].compactMap(\.self)
     }
 
     /// Each level keeps its own values, so switching starts from what that level has saved.
     package mutating func select(_ scope: Scope) {
-        guard scope != self.scope, scope == .product || canShare else { return }
+        guard scope != self.scope, scope == .product || saved.canShareColor else { return }
         self.scope = scope
         shade = Self.savedShade(in: saved, scope: scope)
-    }
-
-    package mutating func setFamily(_ family: ProductColorFamily?) {
-        shade.family = family
-    }
-
-    package mutating func setSecondaryFamily(_ family: ProductColorFamily?) {
-        shade.secondaryFamily = family
-        if family == nil { shade.hexes = Array(shade.hexes.prefix(1)) }
-    }
-
-    /// Stores a picked shade. A second shade needs a first, which is then kept as it was shown.
-    package mutating func setHex(_ hex: ProductSwatchHex, at index: Int) {
-        var hexes = shade.hexes
-        if hexes.count < index { hexes = Array(shownHexes.prefix(index)) }
-        guard hexes.count >= index else { return }
-        if index < hexes.count {
-            hexes[index] = hex
-        } else {
-            hexes.append(hex)
-        }
-        shade.hexes = hexes
     }
 
     package var change: Change? {
@@ -87,14 +74,13 @@ nonisolated package struct ProductColorDraft: Equatable {
             guard let name = saved.colorName else { return nil }
             return .shared(
                 SetColorInput(
-                    name: name, brandId: saved.brand?.id, family: family,
-                    secondaryFamily: .value(shade.secondaryFamily), hexes: shade.hexes))
+                    name: name, brandId: saved.brand?.id, family: family, hex: .value(shade.hex)))
         case .product:
             return .product(
                 SetProductColorInput(
                     productId: saved.productId,
                     own: .init(
-                        family: family, secondaryFamily: shade.secondaryFamily, hexes: shade.hexes)))
+                        family: family, hex: shade.hex, secondaryFamily: shade.secondaryFamily)))
         }
     }
 
@@ -104,45 +90,52 @@ nonisolated package struct ProductColorDraft: Equatable {
     }
 
     private func inheritedHex(_ family: ProductColorFamily, at index: Int) -> ProductSwatchHex? {
-        // The product already shows this family's shade at this level.
-        let showsThisLevel = scope == .product || saved.own == nil
-        if showsThisLevel, saved.color.families.indices.contains(index),
-            saved.color.families[index] == family, saved.color.hexes.indices.contains(index)
+        // The resolved shade still stands while its family does. An exact shade being cleared, or
+        // one that belongs to the other level, does not.
+        let clearsExactShade = index == 0 && Self.savedShade(in: saved, scope: scope).hex != nil
+        let belongsToOtherLevel = scope == .shared && saved.own != nil
+        let color = saved.color
+        if !clearsExactShade, !belongsToOtherLevel, color.families.indices.contains(index),
+            color.families[index] == family, color.hexes.indices.contains(index)
         {
-            return saved.color.hexes[index]
+            return color.hexes[index]
         }
         return saved.families.first { $0.family == family }?.hex
     }
 
     private static func savedShade(in saved: ProductColorOut, scope: Scope) -> Shade {
-        let shownFamilies = saved.color.families
+        let shown = saved.color.families
         switch scope {
         case .product:
             if let own = saved.own {
                 return Shade(
-                    family: own.family ?? shownFamilies.first,
-                    secondaryFamily: own.secondaryFamily, hexes: own.hexes)
+                    family: own.family ?? shown.first, hex: own.hex,
+                    secondaryFamily: own.secondaryFamily)
             }
+            return Shade(
+                family: shown.first,
+                secondaryFamily: saved.color.pattern == .split ? shown.dropFirst().first : nil)
         case .shared:
-            if let record = saved.record {
-                // A shared word standing in for the brand lends its family, not its shade.
-                let isOwnRecord = record.brand?.id == saved.brand?.id
-                return Shade(
-                    family: record.family, secondaryFamily: record.secondaryFamily,
-                    hexes: isOwnRecord ? record.hexes : [])
+            guard let record = saved.record else {
+                return Shade(family: saved.own == nil ? shown.first : nil)
             }
-            if saved.own != nil { return Shade() }
+            // A shared word standing in for the brand lends its family, not an exact shade.
+            let isThisLevel = record.brand?.id == saved.brand?.id
+            return Shade(family: record.family, hex: isThisLevel ? record.hex : nil)
         }
-        return Shade(
-            family: shownFamilies.first,
-            secondaryFamily: saved.color.pattern == .split && shownFamilies.count > 1
-                ? shownFamilies[1] : nil)
     }
 }
 
 nonisolated package extension ProductColorOut {
     var colorName: String? {
         color.name.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Whether one shade can stand for every product in this color. A name such as "Black / Gold"
+    /// looks up each half, so saving one shade for it would lose the other.
+    var canShareColor: Bool {
+        let looksUpHalves = record == nil && own == nil && [.split, .many].contains(color.pattern)
+        return colorName != nil && !looksUpHalves
     }
 
     /// The color as its brand sells it: "Bramble Marine Blue", or the name alone without a brand.
