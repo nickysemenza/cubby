@@ -9,6 +9,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useState,
 } from "react";
@@ -116,6 +117,13 @@ export function VirtualTableBody<TItem extends RowData>({
     const timer = setTimeout(() => setDimmed(true), 120);
     return () => clearTimeout(timer);
   }, [isTransitioning]);
+  // The old rows leave their scroll position behind them.
+  const replacingRows = isTransitioning && rows.length > 0;
+  useLayoutEffect(() => {
+    if (!replacingRows) return;
+    const pane = tableContainerRef.current;
+    return () => pane?.scrollTo({ top: 0 });
+  }, [replacingRows, tableContainerRef]);
   const centerLayout = useMemo(() => {
     const painted = (column: { id: string }) =>
       !unpaintedColumns.has(column.id);

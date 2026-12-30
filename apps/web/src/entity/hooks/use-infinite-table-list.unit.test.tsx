@@ -221,6 +221,87 @@ describe("useInfiniteTableList", () => {
     );
   });
 
+  it("shows a new query's old rows until its page loads", async () => {
+    const gates = new Map<
+      string,
+      PromiseWithResolvers<ListQueryResponse<TestRow>>
+    >();
+    const queryOptions = ({
+      filters,
+      groupBy,
+    }: {
+      filters: TestFilters;
+      groupBy?: unknown;
+    }) => ({
+      queryKey: [
+        "operation",
+        "entity.list",
+        { entity: "product", input: { filters, groupBy } },
+      ],
+      execute: () => {
+        const gate = Promise.withResolvers<ListQueryResponse<TestRow>>();
+        gates.set(filters.scope, gate);
+        return gate.promise;
+      },
+    });
+    const answer = async (scope: string) => {
+      await waitFor(() => expect(gates.has(scope)).toBe(true));
+      await act(async () => {
+        const answered = page(scope, 0, 2);
+        answered.meta.sums = { cost: 5 };
+        gates.get(scope)!.resolve(answered);
+      });
+    };
+    const opening: { scope: string; groupBy?: { key: string }[] } = {
+      scope: "old",
+    };
+    const { result, rerender } = renderHook(
+      ({ scope, groupBy }: typeof opening) =>
+        useInfiniteTableList<TestFilters, TestRow>({
+          queryOptions,
+          buildFilters: () => ({ scope }),
+          tableState,
+          groupBy,
+        }),
+      { initialProps: opening, wrapper: createWrapper() },
+    );
+    await answer("old");
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        isPreviousData: false,
+        data: [{ id: "old" }],
+        isLoading: false,
+      }),
+    );
+
+    rerender({ scope: "new" });
+    // Old rows are only a picture: nothing counts, pages or acts on them.
+    expect(result.current).toMatchObject({
+      isPreviousData: true,
+      data: [{ id: "old" }],
+      isLoading: true,
+      pages: undefined,
+      totalCount: undefined,
+      sums: undefined,
+      infiniteScroll: { isTransitioning: true, hasNextPage: false },
+    });
+
+    await answer("new");
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        isPreviousData: false,
+        data: [{ id: "new" }],
+        isLoading: false,
+        sums: { cost: 5 },
+        infiniteScroll: { isTransitioning: false, hasNextPage: true },
+      }),
+    );
+
+    // A grouped page reads its rows differently, so it starts empty.
+    rerender({ scope: "new", groupBy: [{ key: "phase" }] });
+    expect(result.current).toMatchObject({ isPreviousData: false, data: [] });
+  });
+
   it("requests totals only on page 0, keeps them across later pages, and refreshes them on reload", async () => {
     let generation = 0;
     const requests: Array<{

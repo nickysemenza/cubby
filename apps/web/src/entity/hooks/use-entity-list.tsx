@@ -551,6 +551,10 @@ function buildTreeTableOptions<
   return undefined;
 }
 
+/** Rows that replace another query's rows are not changed values. */
+const valueChangeScopeFor = (isPreviousData: boolean, scope: string) =>
+  isPreviousData ? "previous rows" : scope;
+
 /** A grouped list shows members in their own sections, so it never folds. */
 const foldsGroups = (
   foldGroups: boolean,
@@ -876,6 +880,7 @@ export function useEntityList<
 
   const {
     data,
+    isPreviousData,
     totalCount,
     sums,
     groups,
@@ -1317,7 +1322,8 @@ export function useEntityList<
   const availableRowIds = useMemo(
     () =>
       collectAvailableRowIds({
-        tableData,
+        // A new query clears the selection, though its old rows stay visible.
+        tableData: isPreviousData ? [] : tableData,
         getRowId,
         getSubRows,
         rowActionsGuard,
@@ -1333,6 +1339,7 @@ export function useEntityList<
       effectiveFoldGroups,
       getRowId,
       getSubRows,
+      isPreviousData,
       rowActionsGuard,
       tableData,
       treeChildren.loadedIdsByLeader,
@@ -1396,7 +1403,7 @@ export function useEntityList<
     [autoHiddenKey],
   );
   const table = useTableConfig({
-    valueChangeScope: selectionScope,
+    valueChangeScope: valueChangeScopeFor(isPreviousData, selectionScope),
     data: tableData,
     columns: allColumns,
     tableState,

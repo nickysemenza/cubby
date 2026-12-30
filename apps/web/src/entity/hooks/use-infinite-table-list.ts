@@ -7,8 +7,13 @@ import type {
   ListNesting,
   ListResultMembership,
 } from "@cubby/schemas/pagination";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryKey,
+  useInfiniteQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useCallback, useMemo, useRef } from "react";
+import { z } from "zod";
 
 import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
@@ -76,6 +81,8 @@ interface UseInfiniteTableListReturn<
   /** Full page responses retain source-owned metadata, even for empty pages. */
   pages: readonly TPage[] | undefined;
   data: TData[];
+  /** `data` is still the replaced query's rows, shown while this one loads. */
+  isPreviousData: boolean;
   totalCount: number | undefined;
   unresolvedCount?: number;
   /** Server-computed full-filtered-set column sums (footer totals). */
@@ -116,6 +123,31 @@ interface UseInfiniteTableListReturn<
 }
 
 type InfinitePagePosition = number | { pageIndex: number; cursor: string };
+
+const queryShape = z.looseObject({
+  input: z
+    .looseObject({})
+    .refine((input) => !input.groupBy && !input.nesting)
+    .transform(
+      ({ filters: _filters, sort: _sort, includeCount: _count, ...shape }) =>
+        JSON.stringify(shape),
+    ),
+});
+
+/**
+ * Whether one flat list's rows can stand in for another's while it loads: they
+ * differ only in what they filter and sort by, so every column reads the same.
+ */
+function sameRowShape(previous: QueryKey | undefined, next: QueryKey) {
+  const [before, after] = [previous, next].map((key) =>
+    queryShape.safeParse(key?.at(-1)),
+  );
+  return (
+    before?.success === true &&
+    after?.success === true &&
+    before.data.input === after.data.input
+  );
+}
 
 /** Read-free plan shared by a scoped provider and its infinite list. */
 function useInfiniteTableListPlan<
@@ -273,8 +305,9 @@ export function useInfiniteTableList<
   // page/result members consumed below; queryFn and getNextPageParam carry the
   // same ListQueryResponse<TData> contract.
   const {
-    data: infiniteData,
-    isLoading,
+    data: shownData,
+    isPlaceholderData,
+    isLoading: isPending,
     error,
     fetchNextPage,
     hasNextPage,
@@ -283,9 +316,14 @@ export function useInfiniteTableList<
     isRefetching,
     refetch,
   } = useInfiniteQuery({
-    // Query keys own filter, sort and projection scope. Retain cached data for
-    // this key on refetch, never rows from a different scope as placeholders.
     queryKey: infiniteQueryKey,
+    // Typing in the search box keeps the old rows on screen instead of
+    // blanking the table on each query. They are marked as previous below, so
+    // nothing counts, selects or acts on them.
+    placeholderData: (previous, previousQuery) =>
+      sameRowShape(previousQuery?.queryKey, infiniteQueryKey)
+        ? previous
+        : undefined,
     // The infinite adapter owns a different key but the same operation. Carry
     // the descriptor metadata so root mutation invalidation can still match
     // its entity/cache tags; omitting it left every list permanently stale.
@@ -308,11 +346,14 @@ export function useInfiniteTableList<
     },
   });
 
+  const infiniteData = isPlaceholderData ? undefined : shownData;
+  const isLoading = isPending || isPlaceholderData;
+
   // Flatten all pages into a single array, with a row-identity backstop for an
   // overlapping or refetched page.
   const flatData = useMemo(
-    () => flattenUniquePageItems(infiniteData?.pages),
-    [infiniteData],
+    () => flattenUniquePageItems(shownData?.pages),
+    [shownData],
   );
 
   // Page 0 asks for whole-set totals while later pages omit them; keep the
@@ -363,7 +404,7 @@ export function useInfiniteTableList<
   }
   const latestState = {
     hasNextPage: hasNextPage ?? false,
-    pagingBlocked: isRefetching || Boolean(error),
+    pagingBlocked: isLoading || isRefetching || Boolean(error),
   };
   const latestStateRef = useRef(latestState);
   latestStateRef.current = latestState;
@@ -422,7 +463,8 @@ export function useInfiniteTableList<
     () => ({
       fetchNextPage: guardedFetchNextPage,
       // Reconcile retained pages before requesting offsets from their metadata.
-      hasNextPage: !isRefetching && !error && (hasNextPage ?? false),
+      hasNextPage:
+        !isLoading && !isRefetching && !error && (hasNextPage ?? false),
       isFetchingNextPage,
       isFetchNextPageError,
       retryNextPage,
@@ -445,6 +487,7 @@ export function useInfiniteTableList<
   return {
     pages: infiniteData?.pages,
     data: flatData,
+    isPreviousData: isPlaceholderData,
     totalCount,
     // Rows and aggregates come from the same query scope. A new scope has no
     // totals until its first page arrives; a same-key refresh retains both.

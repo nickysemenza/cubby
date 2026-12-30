@@ -52,13 +52,24 @@ export function compileEntityListInput<E extends ListEntity>(
     orderBy: term.id,
     direction: term.desc ? ("desc" as const) : ("asc" as const),
   }));
-  const searching = Boolean(validatedSearch.searchQuery);
+  // The search box is not a declared filter. Without it the loader read the
+  // whole unfiltered list beside every search the table made.
+  const searchKey = metadata.summary.primarySearch?.key;
+  const search = searchKey ? validatedSearch[searchKey] : undefined;
+  const searching = Boolean(search);
   const input: EntityListParseInput = {
     entity,
-    filters: buildFiltersFromManifest(
-      filters,
-      filterGetterFromSearch(filters, validatedSearch),
-    ),
+    filters: {
+      ...buildFiltersFromManifest(
+        filters,
+        filterGetterFromSearch(filters, validatedSearch),
+      ),
+      ...(searchKey &&
+      searching &&
+      !filters.some(({ columnId }) => columnId === searchKey)
+        ? { [searchKey]: search }
+        : {}),
+    },
     pagination: {
       pageIndex: 0,
       pageSize: options.pageSize ?? defaultPagination.pageSize,
