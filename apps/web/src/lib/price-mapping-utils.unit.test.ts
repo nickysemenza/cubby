@@ -62,6 +62,14 @@ describe("isMoneyMapping", () => {
       expected: true,
     },
     {
+      name: "money unit with stray spaces",
+      mapping: {
+        a: { value: 1, unit: "lb" },
+        b: { value: 4, unit: " dollar " },
+      },
+      expected: true,
+    },
+    {
       name: "multi-count money mapping",
       mapping: {
         a: { value: 2, unit: "each" },

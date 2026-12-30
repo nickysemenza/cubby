@@ -13,7 +13,7 @@ import { detachImagesFromEntity } from "~/domains/image/server/repo/image";
 import { lockProductIdentifierParents } from "~/domains/product/server/repo/identifier-locks";
 import { assertProductIdentifierIssuerSources } from "~/domains/product/server/repo/product-identifier-source";
 import { unitMappingColumns } from "~/domains/product/server/repo/unit-mappings";
-import { isMoneyMapping } from "~/lib/price-mapping-utils";
+import { addedMoneyMappings } from "~/lib/price-mapping-utils";
 import { wasm } from "~/lib/wasm";
 import type { DrizzleTransaction } from "~/server/db";
 import {
@@ -75,7 +75,7 @@ export function productGalleryIntent(
 }
 
 /**
- * Reject any unit mapping with a money unit on either side.
+ * Reject any added or changed unit mapping with a money unit on either side.
  *
  * Product unit mappings are physical conversions only. Per-each, by-weight, and
  * by-volume prices belong in saved Price records (or Expenses), which feed
@@ -83,8 +83,11 @@ export function productGalleryIntent(
  * silently relocating so submitted shape matches stored shape. Applies to every
  * write path: form, MCP tools, imports.
  */
-export function assertNoMoneyMapping(unitMappings: UnitMappingInput[]): void {
-  if (unitMappings.some(isMoneyMapping)) {
+export function assertNoMoneyMapping(
+  unitMappings: readonly UnitMappingInput[],
+  stored: Parameters<typeof addedMoneyMappings>[1] = [],
+): void {
+  if (addedMoneyMappings(unitMappings, stored).length > 0) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "Unit conversions are physical only and cannot include money. Record a Price for this Product instead.",
@@ -113,6 +116,14 @@ export async function syncProductUnitMappings(
     .select()
     .from(productUnitMappings)
     .where(eq(productUnitMappings.productId, productId));
+  assertNoMoneyMapping(
+    unitMappings,
+    existingMappings.map((row) => ({
+      id: row.id,
+      a: { value: row.aValue, unit: row.aUnit },
+      b: { value: row.bValue, unit: row.bUnit },
+    })),
+  );
 
   const toDelete = existingMappings.filter(
     (m) => !unitMappings.some((um) => um.id === m.id),

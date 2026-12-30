@@ -263,16 +263,41 @@ describe("measured (by-weight / non-each) prices across recipe costing and inven
     );
     // Seed a legacy stored money row directly — the write API refuses new ones,
     // while reading/replacing already-stored rows stays supported.
-    await getDb(ctx.db)
+    const legacy = {
+      a: { value: 1, unit: "lb" },
+      b: { value: 4, unit: "dollar" },
+    };
+    const [legacyRow] = await getDb(ctx.db)
       .insert(productUnitMappings)
       .values({
         productId: prod.entityId,
-        ...unitMappingColumns({
-          a: { value: 1, unit: "lb" },
-          b: { value: 4, unit: "dollar" },
-        }),
+        ...unitMappingColumns(legacy),
         source: "manual",
+      })
+      .returning({ id: productUnitMappings.id });
+    const stored = { ...legacy, id: legacyRow!.id, source: "manual" };
+    const saveMappings = (unitMappings: unknown[]) =>
+      kernel({
+        action: "update",
+        entity: "product",
+        id: prod.id,
+        data: { unitMappings },
       });
+    // Resending the untouched row lets other conversions change; adding a money
+    // row or repricing the stored one is refused.
+    const serving = {
+      a: { value: 1, unit: "serving" },
+      b: { value: 40, unit: "g" },
+      source: null,
+    };
+    await saveMappings([stored, serving]);
+    const refusal = /Record a Price/;
+    await expect(
+      saveMappings([{ ...stored, b: { value: 5, unit: "dollar" } }]),
+    ).rejects.toThrow(refusal);
+    await expect(
+      saveMappings([stored, { ...legacy, source: null }]),
+    ).rejects.toThrow(refusal);
     const rec = await createRecipeFixture(
       ctx.db,
       makeRecipeInput({

@@ -10,20 +10,47 @@ import {
 import { unitKindOrNull } from "~/lib/wasm";
 
 export const isMoneyUnit = (unit: string): boolean =>
-  unitKindOrNull(unit) === "money";
+  unitKindOrNull(unit.trim()) === "money";
 
 /**
  * True when either side of a unit mapping uses a money unit (`$`, `dollar`,
  * `cent`, etc.).
  *
  * Product unit mappings are physical conversions only; per-each, by-weight, and
- * by-volume prices belong in saved Price records (or Expenses), so any mapping
- * with money on either side is refused on write.
+ * by-volume prices belong in saved Price records (or Expenses). See
+ * {@link addedMoneyMappings} for what a write refuses.
  */
 export const isMoneyMapping = (mapping: {
   a: Pick<Amount, "unit">;
   b: Pick<Amount, "unit">;
 }): boolean => isMoneyUnit(mapping.a.unit) || isMoneyUnit(mapping.b.unit);
+
+type MappingPair = Pick<UnitMapping, "a" | "b"> & { id?: string };
+
+const sameAmount = (left: Amount, right: Amount): boolean =>
+  left.value === right.value && left.unit === right.unit;
+
+/**
+ * Indexes of the money mappings a write would add or change. Updates send the
+ * whole set, and a restored or merged product can still hold an old money row,
+ * so an untouched one passes or no other conversion could be edited.
+ */
+export const addedMoneyMappings = (
+  next: readonly MappingPair[],
+  stored: readonly MappingPair[],
+): number[] =>
+  next.flatMap((mapping, index) =>
+    isMoneyMapping(mapping) &&
+    !stored.some(
+      (row) =>
+        row.id !== undefined &&
+        row.id === mapping.id &&
+        sameAmount(row.a, mapping.a) &&
+        sameAmount(row.b, mapping.b),
+    )
+      ? [index]
+      : [],
+  );
 
 /**
  * Cents-rounded money, or `null` for a value the `real` valuation column must

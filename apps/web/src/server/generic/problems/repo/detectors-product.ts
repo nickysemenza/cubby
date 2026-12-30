@@ -58,6 +58,7 @@ import {
   entityLink,
   expense,
   ingredient,
+  price,
   product,
   productUnitMappings,
   project,
@@ -524,8 +525,9 @@ export const findLinkedProductIds = async (
  *   - `>= 2x` between the cheapest and dearest unit cost
  *   - `>= 0.75` distinct-price fraction, which is what separates weight-sold
  *     goods from packaged ones whose price drifted (see the schema doc)
- * Products that already carry a unit mapping are excluded: the mapping IS the
- * fix, so keeping them would make the section permanently red.
+ * Products that already carry a unit mapping or a Price for a measured amount
+ * are excluded: either IS the fix, so keeping them would make the section
+ * permanently red.
  */
 export const findWeightSoldProducts = async (
   db: Database,
@@ -588,6 +590,12 @@ export const findWeightSoldProducts = async (
       AND NOT EXISTS (
         SELECT 1 FROM ${productUnitMappings} m
         WHERE m."productId" = p.id AND ${notDeleted("m")}
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM ${price} pr
+        WHERE pr."productId" = p.id
+          AND pr."amountUnit" <> 'each'
+          AND ${notDeleted("pr")}
       )
     ORDER BY s.line_count DESC, p."name" ASC
   `);

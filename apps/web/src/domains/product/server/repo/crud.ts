@@ -2244,7 +2244,6 @@ export async function updateProduct<TOutput>(
     beforeProduct: typeof product.$inferSelect,
     resolvedBrandId: VendorId | null | undefined,
   ) => {
-    if (unitMappings !== undefined) assertNoMoneyMapping(unitMappings);
     const { barcode, aliases, tags, ...columnData } = productData;
     const incomingGtin = resolvePrimaryProductCodeInput(barcode);
     const desiredExternalIds =
