@@ -28,6 +28,9 @@ import { z } from "zod";
 import { savedCategorySuggestionsSql } from "../../src/domains/expense/server/repo/expense-category-suggestion-sql";
 import { derivedWriteOpSchema } from "../../src/server/db/derived-write-schema";
 import { ensureDbExtensions } from "./db-extensions";
+import { isLockContention } from "./lock-contention";
+import { ensureSearchIndexes } from "./search-indexes";
+import { refreshSearchTags } from "./search-tags-refresh";
 
 /** The committed, ordered migration series (`apps/web/drizzle`). */
 export const MIGRATIONS_FOLDER = fileURLToPath(
@@ -254,10 +257,6 @@ export async function assertMigrationBookkeeping(
   return [...names];
 }
 
-/** A lock wait that timed out, or a deadlock Postgres broke by aborting this statement. */
-const LOCK_CONTENTION_CODES = new Set(["55P03", "40P01"]);
-/** About two minutes against live writers, then the deployment stops, fail closed. */
-const LOCK_RETRIES = 30;
 /** A whole-transaction attempt is much heavier than one idempotent statement. */
 const TRANSACTION_LOCK_RETRIES = 5;
 const TRANSACTION_LOCK_RETRY_DELAY_MS = 15_000;
@@ -267,28 +266,6 @@ const TRANSACTION_LOCK_RETRY_DELAY_MS = 15_000;
  */
 const DEFAULT_MIGRATION_TIMEOUT_MS = 20 * 60 * 1_000;
 const PENDING_LOCK_TIMEOUT_MS = 30_000;
-
-/**
- * Retry only after PostgreSQL has rolled back the entire pending chain.
- */
-const isLockContention = (error: unknown) => {
-  // Drizzle wraps the driver's error as its cause.
-  for (let cause = error; cause instanceof Error; cause = cause.cause)
-    if ("code" in cause && LOCK_CONTENTION_CODES.has(String(cause.code)))
-      return true;
-  return false;
-};
-
-export const retryingLockContention = <T>(
-  statement: () => Promise<T>,
-  { retries = LOCK_RETRIES, delayMs = 1_000 } = {},
-): Promise<T> =>
-  retryWithBackoff(statement, {
-    delayFor: (outcome, attempt) =>
-      outcome.ok || attempt >= retries || !isLockContention(outcome.error)
-        ? null
-        : delayMs,
-  });
 
 const NAME = String.raw`(?:"[^"]+"|[A-Za-z_][\w$]*)(?:\.(?:"[^"]+"|[A-Za-z_][\w$]*))?`;
 const NAMES = String.raw`${NAME}(?:\s*,\s*${NAME})*`;
@@ -1140,6 +1117,11 @@ async function main(): Promise<void> {
       await refreshPlannedLineTotals(db);
       await refreshSearchedSpend(db);
       await refreshOwnershipSnapshots(db);
+      const tagged = await refreshSearchTags(db);
+      console.log(
+        `[db-migrate] updated the tags of ${tagged} search documents`,
+      );
+      await ensureSearchIndexes(db);
       return;
     }
     await migrateDatabase(drizzle({ client: pool, paramsInErrors: true }), {
