@@ -1,5 +1,6 @@
 import CubbyKit
 import Foundation
+import Observation
 import Synchronization
 import Testing
 
@@ -430,6 +431,7 @@ struct SearchModelTests {
         defer { SearchModelStub.handler.withLock { $0 = nil } }
         let paths = Mutex<[String]>([])
         let documentModes = Mutex<[String?]>([])
+        let lexicalGate = Gate()
         let staggerGate = Gate()
         defer { staggerGate.open() }
         let recordedDelays = Mutex<[Duration]>([])
@@ -439,6 +441,7 @@ struct SearchModelTests {
                 let path = request.url?.lastPathComponent ?? ""
                 paths.withLock { $0.append(path) }
                 if path == "search.grouped" {
+                    lexicalGate.signal()
                     return (200, Self.searchPayload(title: "espresso"))
                 }
                 let body = (try? StubNetworking.requestBody(request)) ?? Data()
@@ -448,11 +451,7 @@ struct SearchModelTests {
                     let input = entry["input"] as? [String: Any]
                     documentModes.withLock { $0.append(input?["mode"] as? String) }
                 }
-                let lines = [
-                    #"{"i":0,"r":{"ok":true,"value":{"ok":true,"data":{"status":"ready","results":[{"id":"IMG-1001","entityKind":"image","title":"Espresso shot","subtitle":null,"typeHint":null,"imageUrl":null,"matchKind":"semantic","matchField":"title","matchReason":"Photo","matchTerms":[],"facts":[]}]}}}}"#,
-                    #"{"i":1,"r":{"ok":true,"value":{"ok":true,"data":{"status":"ready","results":[{"id":"IMG-2002","filename":"espresso-manual.pdf","url":"https://example.test/manual.pdf","snippet":"descale steps","score":0.9,"owner":null}]}}}}"#,
-                ]
-                return (200, Data((lines.joined(separator: "\n") + "\n").utf8))
+                return (200, Self.populatedMediaBatchPayload())
             }
         }
         let model = SearchModel(
@@ -466,6 +465,8 @@ struct SearchModelTests {
         model.query = "espresso"
         model.retry()
         await staggerGate.arrivals(1)
+        await lexicalGate.arrivals(1)
+        await awaitPhase(of: model) { Self.resultTitle(in: $0) == "espresso" }
 
         // Lexical results publish immediately while extra groups wait behind the stagger.
         #expect(Self.resultTitle(in: model.phase) == "espresso")
@@ -489,6 +490,8 @@ struct SearchModelTests {
         defer { SearchModelStub.handler.withLock { $0 = nil } }
         let paths = Mutex<[String]>([])
         let groupCount = Mutex(1)
+        let staggerGate = Gate()
+        defer { staggerGate.open() }
         SearchModelStub.handler.withLock { handler in
             handler = { request in
                 let path = request.url?.lastPathComponent ?? ""
@@ -499,7 +502,11 @@ struct SearchModelTests {
                 return (200, Self.emptyMediaBatchPayload())
             }
         }
-        let model = SearchModel(client: try makeClient(), extraGroupsDelay: .zero)
+        let model = SearchModel(
+            client: try makeClient(),
+            extraGroupsDelay: .milliseconds(350),
+            extraGroupsSleeper: { _ in try await staggerGate.pass() }
+        )
 
         // Query length < 3 skips extra groups.
         model.query = "ab"
@@ -507,7 +514,7 @@ struct SearchModelTests {
         await model.searchTask?.waitUnlessCancelled()
         #expect(paths.withLock { $0 } == ["search.grouped"])
 
-        // Unscoped lexical search with >= 4 groups skips extra groups.
+        // Unscoped lexical search with >= 4 groups cancels the stagger and skips extra groups.
         paths.withLock { $0.removeAll() }
         groupCount.withLock { $0 = 4 }
         model.query = "milk"
@@ -515,18 +522,183 @@ struct SearchModelTests {
         await model.searchTask?.waitUnlessCancelled()
         #expect(paths.withLock { $0 } == ["search.grouped"])
 
-        // Explicit `.image` scope still runs batched extra groups even with >= 4 lexical hits.
+        // Explicit `.image` scope runs batched extra groups immediately alongside lexical search
+        // even with >= 4 lexical hits and without waiting on the stagger gate.
         paths.withLock { $0.removeAll() }
         model.scope = .image
         model.retry()
         await model.searchTask?.waitUnlessCancelled()
-        #expect(paths.withLock { $0 } == ["search.grouped", "batch~search.photos,search.documents"])
+        #expect(
+            Set(paths.withLock { $0 })
+                == Set(["search.grouped", "batch~search.photos,search.documents"]))
+    }
+
+    @Test
+    func slowLexicalDoesNotDelayMediaAndDocumentsAtStaggerDeadline() async throws {
+        defer { SearchModelStub.handler.withLock { $0 = nil } }
+        let lexicalGate = Gate()
+        let staggerGate = Gate()
+        let mediaArrived = Gate()
+        defer {
+            lexicalGate.open()
+            staggerGate.open()
+        }
+
+        SearchModelStub.handler.withLock { handler in
+            handler = { request in
+                let path = request.url?.lastPathComponent ?? ""
+                if path == "search.grouped" {
+                    lexicalGate.holdBlocking()
+                    return (200, Self.searchPayload(title: "espresso"))
+                }
+                mediaArrived.signal()
+                return (200, Self.populatedMediaBatchPayload())
+            }
+        }
+
+        let model = SearchModel(
+            client: try makeClient(),
+            extraGroupsDelay: .milliseconds(350),
+            extraGroupsSleeper: { _ in try await staggerGate.pass() }
+        )
+        model.query = "espresso"
+        model.retry()
+
+        // Both lexical and the 350 ms stagger start concurrently.
+        await lexicalGate.arrivals(1)
+        await staggerGate.arrivals(1)
+
+        // Open the 350 ms stagger while lexical is still blocked (>500 ms slow lexical).
+        staggerGate.open()
+        await mediaArrived.arrivals(1)
+        await awaitPhase(of: model) {
+            if case .results = $0 { return true }
+            return false
+        }
+
+        guard case .results(let mediaOnly) = model.phase else {
+            Issue.record("Expected media/documents results before slow lexical finished")
+            return
+        }
+        #expect(mediaOnly.map { $0.heading ?? $0.key.rawValue } == ["Photos", "Documents"])
+
+        // Once slow lexical finally finishes, lexical and media groups appear together.
+        lexicalGate.open()
+        await model.searchTask?.waitUnlessCancelled()
+        guard case .results(let combined) = model.phase else {
+            Issue.record("Expected combined results after slow lexical finished")
+            return
+        }
+        #expect(combined.map { $0.heading ?? $0.key.rawValue } == ["product", "Photos", "Documents"])
+    }
+
+    @Test
+    func failedLexicalStillDeliversMediaAndDocumentsWithoutWaitingForStagger() async throws {
+        defer { SearchModelStub.handler.withLock { $0 = nil } }
+        let mediaEmpty = Mutex(false)
+        let staggerGate = Gate()
+        defer { staggerGate.open() }
+
+        SearchModelStub.handler.withLock { handler in
+            handler = { request in
+                if request.url?.lastPathComponent == "search.grouped" {
+                    return (
+                        503,
+                        Data(#"{"code":"UNAVAILABLE","message":"Synthetic lexical outage"}"#.utf8)
+                    )
+                }
+                return mediaEmpty.withLock({ $0 })
+                    ? (200, Self.emptyMediaBatchPayload())
+                    : (200, Self.populatedMediaBatchPayload())
+            }
+        }
+
+        let model = SearchModel(
+            client: try makeClient(),
+            extraGroupsDelay: .milliseconds(350),
+            extraGroupsSleeper: { _ in try await staggerGate.pass() }
+        )
+
+        // Lexical fails while staggerGate stays closed: lexical failure wakes extra groups right
+        // away and delivers Photos + Documents instead of failing the screen.
+        model.query = "espresso"
+        model.retry()
+        await model.searchTask?.waitUnlessCancelled()
+
+        guard case .results(let groups) = model.phase else {
+            Issue.record("Expected media/documents results despite lexical failure")
+            return
+        }
+        #expect(groups.map { $0.heading ?? $0.key.rawValue } == ["Photos", "Documents"])
+
+        // When lexical fails AND media/documents return empty, surface the lexical error.
+        mediaEmpty.withLock { $0 = true }
+        model.retry()
+        await model.searchTask?.waitUnlessCancelled()
+        #expect(model.phase == .failed("UNAVAILABLE: Synthetic lexical outage"))
+    }
+
+    @Test
+    func imageScopeLaunchesMediaImmediatelyWithoutWaitingForLexicalOrStagger() async throws {
+        defer { SearchModelStub.handler.withLock { $0 = nil } }
+        let lexicalGate = Gate()
+        let mediaArrived = Gate()
+        let sleepCalls = Mutex(0)
+        defer { lexicalGate.open() }
+
+        SearchModelStub.handler.withLock { handler in
+            handler = { request in
+                if request.url?.lastPathComponent == "search.grouped" {
+                    lexicalGate.holdBlocking()
+                    return (200, Self.searchPayload(title: "espresso"))
+                }
+                mediaArrived.signal()
+                return (200, Self.populatedMediaBatchPayload())
+            }
+        }
+
+        let model = SearchModel(
+            client: try makeClient(),
+            extraGroupsDelay: .milliseconds(350),
+            extraGroupsSleeper: { _ in sleepCalls.withLock { $0 += 1 } }
+        )
+        model.scope = .image
+        model.query = "espresso"
+        model.retry()
+
+        await lexicalGate.arrivals(1)
+        await mediaArrived.arrivals(1)
+        await awaitPhase(of: model) {
+            if case .results = $0 { return true }
+            return false
+        }
+
+        // Scoped `.image` search must never sleep on the stagger and must publish while lexical is
+        // still held.
+        #expect(sleepCalls.withLock { $0 } == 0)
+        guard case .results(let groups) = model.phase else {
+            Issue.record("Expected scoped media results before lexical finished")
+            return
+        }
+        #expect(groups.map { $0.heading ?? $0.key.rawValue } == ["Photos", "Documents"])
+
+        lexicalGate.open()
+        await model.searchTask?.waitUnlessCancelled()
+    }
+
+    nonisolated private static func populatedMediaBatchPayload() -> Data {
+        let lines = [
+            #"{"i":0,"r":{"ok":true,"value":{"ok":true,"data":{"status":"ready","results":[{"id":"IMG-1001","entityKind":"image","title":"Espresso shot","subtitle":null,"typeHint":null,"imageUrl":null,"matchKind":"semantic","matchField":"title","matchReason":"Photo","matchTerms":[],"facts":[]}]}}}}"#,
+            #"{"i":1,"r":{"ok":true,"value":{"ok":true,"data":{"status":"ready","results":[{"id":"IMG-2002","filename":"espresso-manual.pdf","url":"https://example.test/manual.pdf","snippet":"descale steps","score":0.9,"owner":null}]}}}}"#,
+        ]
+        return Data((lines.joined(separator: "\n") + "\n").utf8)
     }
 
     @Test
     func typingDuringStaggerCancelsBeforeSendingExtraGroups() async throws {
         defer { SearchModelStub.handler.withLock { $0 = nil } }
         let paths = Mutex<[String]>([])
+        let lexicalGate = Gate()
         let staggerGate = Gate()
         defer { staggerGate.open() }
         SearchModelStub.handler.withLock { handler in
@@ -534,6 +706,7 @@ struct SearchModelTests {
                 let path = request.url?.lastPathComponent ?? ""
                 paths.withLock { $0.append(path) }
                 if path == "search.grouped" {
+                    lexicalGate.signal()
                     return (200, Self.searchPayload(title: "first"))
                 }
                 return (200, Self.emptyMediaBatchPayload())
@@ -548,6 +721,7 @@ struct SearchModelTests {
         model.retry()
         let firstTask = model.searchTask
         await staggerGate.arrivals(1)
+        await lexicalGate.arrivals(1)
 
         // Editing the query cancels the stagger before any media batch is issued.
         model.query = "second"
@@ -592,6 +766,20 @@ struct SearchModelTests {
             ],
         ]
         return try! JSONSerialization.data(withJSONObject: object)
+    }
+
+    private func awaitPhase(
+        of model: SearchModel, matching predicate: (SearchModel.Phase) -> Bool
+    ) async {
+        while !predicate(model.phase) {
+            await withCheckedContinuation { continuation in
+                withObservationTracking {
+                    _ = model.phase
+                } onChange: {
+                    continuation.resume()
+                }
+            }
+        }
     }
 
     private static func resultTitle(in phase: SearchModel.Phase) -> String? {

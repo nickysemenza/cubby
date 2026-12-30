@@ -114,13 +114,16 @@ struct HouseholdImageCursor {
         receiveHousehold(frame).images
     }
 
-    mutating func receiveHousehold(_ frame: HouseholdFrame) -> HouseholdChanges {
+    mutating func receiveHousehold(
+        _ frame: HouseholdFrame, isInitialAttempt: Bool = true
+    ) -> HouseholdChanges {
         let last = revision
         revision = frame.revision
-        // The first greeting establishes the revision baseline without invalidating freshly
-        // loaded entity screens (matching web's `if (initial) return;`), while still allowing
-        // image listeners opened before the socket to reconcile.
-        if last == nil, frame.type == "greeting" {
+        // Only the very first connection attempt's greeting reuses freshly loaded screens without
+        // causing redundant cold-start reloads (matching web's `if (initial) return;`). If that
+        // first attempt failed or was interrupted before a greeting arrived (`isInitialAttempt ==
+        // false`), fall through to an unknown gap so already-open screens catch up.
+        if last == nil, frame.type == "greeting", isInitialAttempt {
             return HouseholdChanges(images: .unknown, entities: nil)
         }
         // A greeting names at most the one publication after `since`; a ring names its predecessor.
@@ -146,6 +149,7 @@ public actor HouseholdImageFeed {
     private let baseURL: URL
     private let identity: ClientIdentity
     private var cursor = HouseholdImageCursor()
+    private var hasAttemptedConnection = false
     private var greetedAt: ContinuousClock.Instant?
 
     public init(baseURL: URL, credentials: CredentialProvider, identity: ClientIdentity) {
@@ -198,6 +202,8 @@ public actor HouseholdImageFeed {
         onImageChange: @escaping @MainActor @Sendable (ImageChanges) -> Void,
         onEntityChange: @escaping @MainActor @Sendable (HouseholdEntityChanges) -> Void
     ) async throws {
+        let isInitialAttempt = !hasAttemptedConnection
+        hasAttemptedConnection = true
         let url = try AuthenticatedSocketSupport.socketURL(
             baseURL: baseURL, path: CompanionImageProcessingProtocol.doorbellPath,
             queryItems: [
@@ -220,7 +226,7 @@ public actor HouseholdImageFeed {
             defer { heartbeat.cancel() }
             while true {
                 try Task.checkCancellation()
-                let changes = cursor.receiveHousehold(frame)
+                let changes = cursor.receiveHousehold(frame, isInitialAttempt: isInitialAttempt)
                 if let images = changes.images { await onImageChange(images) }
                 if let entities = changes.entities { await onEntityChange(entities) }
                 frame = try await HouseholdFrame(socket.receive())

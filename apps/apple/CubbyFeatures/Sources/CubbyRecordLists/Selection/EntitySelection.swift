@@ -36,9 +36,89 @@ final class EntitySelectionController {
         selectedIDs = []
     }
 
-    func run(_ action: PlacedAction, descriptor: EntityDescriptor, rows: [EntityRow], appModel: AppModel) {
+    /// True while a newer search is debouncing or loading over retained previous rows.
+    static func isReplacingSearchRows(in model: GenericEntityListModel?) -> Bool {
+        guard let model, model.isSearching else { return false }
+        return model.searchModel?.isShowingPreviousRows == true
+    }
+
+    /// Rows currently eligible for selection, copy, context-menu, or bulk actions.
+    /// Returns empty while `searchModel.isShowingPreviousRows` is true so retained rows from an
+    /// older query can never be selected or bulk-edited.
+    static func actionableRows(in model: GenericEntityListModel) -> [EntityRow] {
+        if model.isSearching {
+            guard let search = model.searchModel, !search.isShowingPreviousRows else { return [] }
+            return search.rows
+        }
+        if model.nests {
+            let nodes =
+                model.visibleSections.map { sections in
+                    sections.filter { !$0.isParentGroup && !model.isCollapsed($0) }.flatMap {
+                        model.treeNodes(roots: $0.rows, batches: model.rootBatches(in: $0))
+                    }
+                }
+                ?? model.treeNodes(roots: model.rows, batches: model.rootBatches(in: nil))
+            var seen = Set<String>()
+            return nodes.compactMap { node in
+                guard case .record(let row) = node.content, seen.insert(row.id).inserted else { return nil }
+                return row
+            }
+        }
+        let hidden = model.collapsedRowIDs
+        let base = hidden.isEmpty ? model.rows : model.rows.filter { !hidden.contains($0.id) }
+        return model.selectableRows(in: base)
+    }
+
+    /// Selected rows resolved strictly against currently actionable rows.
+    func selectedRows(in model: GenericEntityListModel?) -> [EntityRow] {
+        guard let model else { return [] }
+        let actionable = Self.actionableRows(in: model)
+        guard !actionable.isEmpty else { return [] }
+        return actionable.filter { selectedIDs.contains($0.id) }
+    }
+
+    /// Toggles select-all across actionable rows only; does nothing while replacing search rows.
+    func toggleSelectAll(in model: GenericEntityListModel?) {
+        guard let model, !Self.isReplacingSearchRows(in: model) else { return }
+        let all = Set(Self.actionableRows(in: model).map(\.id))
+        guard !all.isEmpty else { return }
+        selectedIDs = selectedIDs == all ? [] : all
+    }
+
+    /// Updates `selectedIDs` using only actionable record IDs; ignores updates while replacing
+    /// search rows so keyboard commands (such as Select All) cannot select retained previous rows.
+    @discardableResult
+    func applySelection(_ ids: Set<String>, in model: GenericEntityListModel?) -> Set<String> {
+        guard let model, !Self.isReplacingSearchRows(in: model) else { return [] }
+        let allowed = Set(Self.actionableRows(in: model).map(\.id))
+        let filtered = ids.filter {
+            EntityTreeNode.isRecordID($0) && FoldedGroupRowID.isRecordID($0) && allowed.contains($0)
+        }
+        selectedIDs = filtered
+        return filtered
+    }
+
+    /// Dispatches a selection action strictly against `model`'s currently actionable selected rows.
+    func run(
+        _ action: PlacedAction, descriptor: EntityDescriptor, in model: GenericEntityListModel?,
+        appModel: AppModel
+    ) {
+        guard !Self.isReplacingSearchRows(in: model) else { return }
+        let rows = selectedRows(in: model)
+        run(action, descriptor: descriptor, rows: rows, appModel: appModel, allowsActions: true)
+    }
+
+    func run(
+        _ action: PlacedAction, descriptor: EntityDescriptor, rows: [EntityRow], appModel: AppModel,
+        allowsActions: Bool = true
+    ) {
+        guard allowsActions else { return }
         guard action.enabled else {
             blockedReason = action.reason ?? "\(action.label) isn't available for this selection."
+            return
+        }
+        guard !rows.isEmpty else {
+            blockedReason = action.reason ?? "Select records first."
             return
         }
         let ids = rows.map(\.id)
@@ -109,17 +189,19 @@ struct EntitySelectionBar: View {
     let descriptor: EntityDescriptor
     let rows: [EntityRow]
     let controller: EntitySelectionController
+    var isDisabled = false
 
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
-        let actions = ActionPlacement.selectionBar(entity: descriptor, rows: rows)
+        let actionableRows = isDisabled ? [] : rows
+        let actions = ActionPlacement.selectionBar(entity: descriptor, rows: actionableRows)
         #if os(macOS)
             HStack(spacing: CubbyTokens.Space.sm) {
-                count
+                count(rows: actionableRows)
                 Spacer(minLength: CubbyTokens.Space.md)
                 ForEach(actions) { action in
-                    actionButton(action) {
+                    actionButton(action, rows: actionableRows) {
                         Label(action.label, icon: action.symbol)
                     }
                     .buttonStyle(.bordered)
@@ -133,10 +215,10 @@ struct EntitySelectionBar: View {
             .overlay(alignment: .top) { Divider() }
         #else
             VStack(spacing: CubbyTokens.Space.xs) {
-                count
+                count(rows: actionableRows)
                 HStack(spacing: 0) {
                     ForEach(actions) { action in
-                        actionButton(action) {
+                        actionButton(action, rows: actionableRows) {
                             VStack(spacing: CubbyTokens.Space.xs) {
                                 Image(action.symbol).font(.body)
                                 Text(action.label).font(.caption2)
@@ -156,7 +238,7 @@ struct EntitySelectionBar: View {
         #endif
     }
 
-    private var count: some View {
+    private func count(rows: [EntityRow]) -> some View {
         Text(
             rows.isEmpty
                 ? "Select \(descriptor.plural.lowercased())" : "\(ValueFormat.count(rows.count)) selected"
@@ -168,23 +250,25 @@ struct EntitySelectionBar: View {
     }
 
     private func actionButton<ButtonLabel: View>(
-        _ action: PlacedAction, @ViewBuilder label: () -> ButtonLabel
+        _ action: PlacedAction, rows: [EntityRow], @ViewBuilder label: () -> ButtonLabel
     ) -> some View {
         Button {
-            controller.run(action, descriptor: descriptor, rows: rows, appModel: appModel)
+            controller.run(
+                action, descriptor: descriptor, rows: rows, appModel: appModel,
+                allowsActions: !isDisabled)
         } label: {
             label()
         }
         .foregroundStyle(
-            !action.enabled
+            !action.enabled || isDisabled
                 ? AnyShapeStyle(.tertiary)
                 : action.isDestructive
                     ? AnyShapeStyle(CubbyTokens.destructive)
                     : AnyShapeStyle(CubbyTokens.interaction)
         )
-        .disabled(controller.busy)
+        .disabled(controller.busy || isDisabled)
         .accessibilityLabel(action.label)
-        .accessibilityHint(action.enabled ? "" : (action.reason ?? "Unavailable"))
+        .accessibilityHint(action.enabled && !isDisabled ? "" : (action.reason ?? "Unavailable"))
         .help(action.reason ?? action.label)
         .accessibilityIdentifier("browse.\(descriptor.key.rawValue).selection.\(action.id)")
     }

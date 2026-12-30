@@ -1,3 +1,4 @@
+import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import CubbyTestSupport
@@ -300,5 +301,260 @@ struct EntityDetailConcurrencyTests {
         let row = await waveTask.value
         #expect(row?.id == "VEN-NEW1")
         #expect(model.row?.id == "VEN-NEW1")
+    }
+
+    @Test func remoteChangeDuringInitialDetailLoadTriggersPostSettlementCatchUpReload() async throws {
+        defer { DetailStub.handler.withLock { $0 = nil } }
+
+        let detailGate = Gate()
+        defer { detailGate.open() }
+        let detailAttempts = Mutex(0)
+        let previewData = Self.emptyConnectedPreviewData()
+
+        DetailStub.handler.withLock { handler in
+            handler = { request in
+                let op = request.url?.lastPathComponent ?? ""
+                if op == "entity.detail" {
+                    let attempt = detailAttempts.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    if attempt == 1 {
+                        detailGate.holdBlocking()
+                        return (200, Data(#"{"id":"VEN-4K7M","name":"Before remote write"}"#.utf8))
+                    }
+                    return (200, Data(#"{"id":"VEN-4K7M","name":"After remote write"}"#.utf8))
+                }
+                switch op {
+                case "entity.connectedRecordsPreview":
+                    return (200, previewData)
+                case "entityReport.getMany":
+                    return (200, Data(#"{"reports":[]}"#.utf8))
+                case "entity.connectedRecords":
+                    return (200, Data(#"{"targetEntity":"purchase","totalCount":0,"items":[]}"#.utf8))
+                case "entity.monthlyExpenseSpend":
+                    return (200, Data("[]".utf8))
+                case "entity.detailActivity":
+                    return (200, Data(#"{"items":[],"nextCursor":null}"#.utf8))
+                default:
+                    return (200, Self.listPageData(totalCount: 0))
+                }
+            }
+        }
+
+        let appModel = AppModel.preview(signedIn: true)
+        let client = try makeClient()
+        let descriptor = EntityCatalog[.vendor]
+        let model = GenericEntityDetailModel(descriptor: descriptor, client: client)
+        let pageLoads = RecordPageLoadStore(descriptor: descriptor, recordID: "VEN-4K7M")
+        pageLoads.attach(client: client)
+
+        // Mirrors `EntityDetailView.setup()`: record the baseline revision right before the
+        // initial wave begins.
+        let catchUp = ScreenCatchUp()
+        catchUp.writes = ([.vendor], appModel.entityRevision(of: [.vendor]))
+
+        let waveTask = Task {
+            await EntityDetailConcurrency.loadInitialWave(
+                id: "VEN-4K7M",
+                model: model,
+                client: client,
+                relationSections: [],
+                connectedRecords: nil,
+                pageLoads: pageLoads
+            )
+        }
+
+        // Wait until the initial `entity.detail` read is in flight, then deliver a remote mutation
+        // for `.vendor`. While loading (`ready: false`), `EntityChangeReloadStep` must NOT
+        // acknowledge the new revision.
+        await detailGate.arrivals(1)
+        appModel.recordRemoteEntityChanges(
+            HouseholdEntityChanges(entities: [.vendor: ["VEN-4K7M"]]))
+        var catchUpReloads = 0
+        await EntityChangeReloadStep.run(
+            catchUp: catchUp,
+            keys: [.vendor],
+            revision: appModel.entityRevision(of: [.vendor]),
+            ready: model.phase == .loaded
+        ) {
+            catchUpReloads += 1
+            await model.refresh(id: "VEN-4K7M")
+        }
+        #expect(catchUpReloads == 0)
+
+        // Initial load settles with the pre-write payload.
+        detailGate.open()
+        _ = await waveTask.value
+        #expect(model.phase == .loaded)
+        #expect(model.row?.title == "Before remote write")
+
+        // Now `ready` flips true, running one automatic catch-up reload that fetches post-write data.
+        await EntityChangeReloadStep.run(
+            catchUp: catchUp,
+            keys: [.vendor],
+            revision: appModel.entityRevision(of: [.vendor]),
+            ready: model.phase == .loaded
+        ) {
+            catchUpReloads += 1
+            await model.refresh(id: "VEN-4K7M")
+        }
+        #expect(catchUpReloads == 1)
+        #expect(model.row?.title == "After remote write")
+        #expect(detailAttempts.withLock { $0 } == 2)
+    }
+
+    @Test func secondaryInitialLoadRetriesAfterFailureAndSuppressesDuplicatesOnceSucceeded()
+        async throws
+    {
+        defer { DetailStub.handler.withLock { $0 = nil } }
+
+        let shouldFail = Mutex(true)
+        let chartCalls = Mutex(0)
+        let activityCalls = Mutex(0)
+
+        DetailStub.handler.withLock { handler in
+            handler = { request in
+                let op = request.url?.lastPathComponent ?? ""
+                if op == "entity.monthlyExpenseSpend" {
+                    chartCalls.withLock { $0 += 1 }
+                    if shouldFail.withLock({ $0 }) {
+                        return (500, Data(#"{"code":"ERR","message":"Synthetic chart failure"}"#.utf8))
+                    }
+                    return (200, Data(#"[{"month":"2026-01","cents":500}]"#.utf8))
+                }
+                if op == "entity.detailActivity" {
+                    activityCalls.withLock { $0 += 1 }
+                    return (200, Data(#"{"items":[],"nextCursor":null}"#.utf8))
+                }
+                if op == "entity.connectedRecords" {
+                    return (200, Data(#"{"targetEntity":"purchase","totalCount":0,"items":[]}"#.utf8))
+                }
+                return (200, Self.listPageData(totalCount: 0))
+            }
+        }
+
+        let client = try makeClient()
+        let descriptor = EntityCatalog[.vendor]
+        let store = RecordPageLoadStore(descriptor: descriptor, recordID: "VEN-4K7M")
+
+        // First attempt fails on the chart read; must NOT mark initial load complete.
+        await store.loadSecondary(client: client, relationSections: [], replacing: true)
+        #expect(store.charts["relation:expenses"]?.error != nil)
+        let chartsAfterFailure = chartCalls.withLock { $0 }
+        let activityAfterFailure = activityCalls.withLock { $0 }
+        #expect(chartsAfterFailure >= 1)
+
+        // Second attempt retries cleanly and succeeds (without redundantly refiring already-succeeded
+        // activity).
+        shouldFail.withLock { $0 = false }
+        await store.loadSecondary(client: client, relationSections: [], replacing: true)
+        #expect(store.charts["relation:expenses"]?.error == nil)
+        #expect(store.charts["relation:expenses"]?.value?.count == 1)
+        #expect(chartCalls.withLock { $0 } == chartsAfterFailure + 1)
+        #expect(activityCalls.withLock { $0 } == activityAfterFailure)
+
+        // Third attempt after clean success issues zero duplicate requests.
+        let chartsAfterSuccess = chartCalls.withLock { $0 }
+        await store.loadSecondary(client: client, relationSections: [], replacing: true)
+        #expect(chartCalls.withLock { $0 } == chartsAfterSuccess)
+    }
+
+    @Test func secondaryInitialLoadRetriesCleanlyAfterCancellation() async throws {
+        defer { DetailStub.handler.withLock { $0 = nil } }
+
+        let firstGate = Gate()
+        defer { firstGate.open() }
+        let chartCalls = Mutex(0)
+
+        DetailStub.handler.withLock { handler in
+            handler = { request in
+                let op = request.url?.lastPathComponent ?? ""
+                if op == "entity.monthlyExpenseSpend" {
+                    let count = chartCalls.withLock { n -> Int in
+                        n += 1
+                        return n
+                    }
+                    if count == 1 {
+                        firstGate.holdBlocking()
+                    }
+                    return (200, Data(#"[{"month":"2026-01","cents":500}]"#.utf8))
+                }
+                if op == "entity.detailActivity" {
+                    return (200, Data(#"{"items":[],"nextCursor":null}"#.utf8))
+                }
+                if op == "entity.connectedRecords" {
+                    return (200, Data(#"{"targetEntity":"purchase","totalCount":0,"items":[]}"#.utf8))
+                }
+                return (200, Self.listPageData(totalCount: 0))
+            }
+        }
+
+        let client = try makeClient()
+        let store = RecordPageLoadStore(descriptor: EntityCatalog[.vendor], recordID: "VEN-4K7M")
+
+        let firstCaller = Task {
+            await store.loadSecondary(client: client, relationSections: [], replacing: true)
+        }
+        await firstGate.arrivals(1)
+        firstCaller.cancel()
+        await firstCaller.value
+        firstGate.open()
+
+        // Re-entering after cancellation must not be suppressed and must complete with data.
+        await store.loadSecondary(client: client, relationSections: [], replacing: true)
+        #expect(store.charts["relation:expenses"]?.value?.count == 1)
+        #expect(store.charts["relation:expenses"]?.error == nil)
+    }
+
+    @Test func secondaryInitialLoadSurvivingCallerCompletesWhenFirstCallerCancels() async throws {
+        defer { DetailStub.handler.withLock { $0 = nil } }
+
+        let loadGate = Gate()
+        defer { loadGate.open() }
+        let chartCalls = Mutex(0)
+
+        DetailStub.handler.withLock { handler in
+            handler = { request in
+                let op = request.url?.lastPathComponent ?? ""
+                if op == "entity.monthlyExpenseSpend" {
+                    chartCalls.withLock { $0 += 1 }
+                    loadGate.holdBlocking()
+                    return (200, Data(#"[{"month":"2026-01","cents":750}]"#.utf8))
+                }
+                if op == "entity.detailActivity" {
+                    return (200, Data(#"{"items":[],"nextCursor":null}"#.utf8))
+                }
+                if op == "entity.connectedRecords" {
+                    return (200, Data(#"{"targetEntity":"purchase","totalCount":0,"items":[]}"#.utf8))
+                }
+                return (200, Self.listPageData(totalCount: 0))
+            }
+        }
+
+        let client = try makeClient()
+        let store = RecordPageLoadStore(descriptor: EntityCatalog[.vendor], recordID: "VEN-4K7M")
+
+        // Caller 1 starts speculative load; Caller 2 joins the shared load while in flight.
+        let caller1 = Task {
+            await store.loadSecondary(client: client, relationSections: [], replacing: true)
+        }
+        await loadGate.arrivals(1)
+
+        let caller2 = Task {
+            await store.loadSecondary(client: client, relationSections: [], replacing: true)
+        }
+        await Task.yield()
+
+        // Cancel Caller 1: the shared task must stay alive for Caller 2 instead of aborting.
+        caller1.cancel()
+        await caller1.value
+
+        loadGate.open()
+        await caller2.value
+
+        #expect(store.charts["relation:expenses"]?.value?.count == 1)
+        #expect(store.charts["relation:expenses"]?.error == nil)
+        #expect(chartCalls.withLock { $0 } == 1)
     }
 }

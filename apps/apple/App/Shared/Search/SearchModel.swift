@@ -264,50 +264,155 @@ final class SearchModel {
         }
     }
 
+    @MainActor
+    private final class ConcurrentSearchState {
+        enum Lexical {
+            case pending
+            case succeeded(rawGroupCount: Int, groups: [ResultGroup])
+            case failed(any Error)
+        }
+
+        enum Extra {
+            case pending
+            case skipped
+            case finished([ResultGroup])
+        }
+
+        var lexical: Lexical = .pending
+        var extra: Extra = .pending
+        var staggerSleepTask: Task<Void, Never>?
+    }
+
+    private func publishPhase(state: ConcurrentSearchState, generation: Int) {
+        guard !Task.isCancelled, generation == searchGeneration else { return }
+        switch (state.lexical, state.extra) {
+        case (.pending, .pending), (.pending, .skipped), (.failed, .pending):
+            break
+        case (.pending, .finished(let extra)):
+            if !extra.isEmpty { phase = .results(extra) }
+        case (.succeeded(_, let lex), .pending):
+            if !lex.isEmpty { phase = .results(lex) }
+        case (.succeeded(_, let lex), .skipped):
+            phase = lex.isEmpty ? .empty : .results(lex)
+        case (.succeeded(_, let lex), .finished(let extra)):
+            let combined = lex + extra
+            phase = combined.isEmpty ? .empty : .results(combined)
+        case (.failed(let error), .skipped):
+            phase = .failed(error.userMessage)
+        case (.failed(let error), .finished(let extra)):
+            phase = extra.isEmpty ? .failed(error.userMessage) : .results(extra)
+        }
+    }
+
     private func runSearch(
         _ text: String, scope: EntityKey?, generation: Int, inputAt: ContinuousClock.Instant
     ) async {
         let query = String(text.prefix(SearchHit.maxQueryLength))
         let includeMedia = scope == nil || scope == .image
-        do {
-            let response = try await client.searchGrouped(text, kinds: scope.map { [$0] }, limit: 30)
-            try Task.checkCancellation()
-            guard generation == searchGeneration else { return }
-            var groups = Self.group(response.groups)
-            // Don't start extra media/document lookups for short queries or when unscoped
-            // lexical search already fills the results with direct hits (#6281).
-            let enoughMatches =
-                scope == nil && response.groups.count >= Self.extraGroupsSkipGroupThreshold
-            let runExtraGroups =
-                includeMedia && query.count >= Self.extraGroupsMinimumQueryLength && !enoughMatches
-            if !runExtraGroups {
+        let canRunExtraGroups = includeMedia && query.count >= Self.extraGroupsMinimumQueryLength
+
+        guard canRunExtraGroups else {
+            do {
+                let response = try await client.searchGrouped(
+                    text, kinds: scope.map { [$0] }, limit: 30)
+                try Task.checkCancellation()
+                guard generation == searchGeneration else { return }
+                let groups = Self.group(response.groups)
                 phase = groups.isEmpty ? .empty : .results(groups)
                 searchTask = nil
-                return
+            } catch is CancellationError {
+                // A later query or scope owns the visible result.
+            } catch {
+                guard generation == searchGeneration else { return }
+                Diagnostics.report(error, context: "search.query")
+                phase = .failed(error.userMessage)
+                searchTask = nil
             }
-            if !groups.isEmpty { phase = .results(groups) }
-            if extraGroupsDelay > .zero {
-                let remaining = extraGroupsDelay - (ContinuousClock.now - inputAt)
-                if remaining > .zero {
-                    try await extraGroupsSleeper(remaining)
-                    try Task.checkCancellation()
-                    guard generation == searchGeneration else { return }
+            return
+        }
+
+        let state = ConcurrentSearchState()
+
+        // Launch lexical search and the 350 ms media/documents clock concurrently, matching web's
+        // `useGlobalSearch`: slow or failed lexical search must never delay or block media/document
+        // results, and explicitly scoped `.image` searches skip the stagger entirely.
+        if scope == nil, extraGroupsDelay > .zero {
+            let remaining = extraGroupsDelay - (ContinuousClock.now - inputAt)
+            if remaining > .zero {
+                let sleeper = extraGroupsSleeper
+                state.staggerSleepTask = Task {
+                    try? await sleeper(remaining)
                 }
             }
-            let supplementary = await mediaGroups(query)
+        }
+
+        await withDiscardingTaskGroup { group in
+            group.addTask {
+                await self.runLexicalLane(
+                    text, scope: scope, generation: generation, state: state)
+            }
+            group.addTask {
+                await self.runExtraMediaLane(
+                    query, scope: scope, generation: generation, state: state)
+            }
+        }
+
+        guard !Task.isCancelled, generation == searchGeneration else { return }
+        searchTask = nil
+    }
+
+    private func runLexicalLane(
+        _ text: String, scope: EntityKey?, generation: Int, state: ConcurrentSearchState
+    ) async {
+        do {
+            let response = try await client.searchGrouped(
+                text, kinds: scope.map { [$0] }, limit: 30)
             try Task.checkCancellation()
             guard generation == searchGeneration else { return }
-            groups.append(contentsOf: supplementary)
-            phase = groups.isEmpty ? .empty : .results(groups)
-            searchTask = nil
+            let groups = Self.group(response.groups)
+            state.lexical = .succeeded(rawGroupCount: response.groups.count, groups: groups)
+            if scope == nil, response.groups.count >= Self.extraGroupsSkipGroupThreshold {
+                state.staggerSleepTask?.cancel()
+            }
+            publishPhase(state: state, generation: generation)
         } catch is CancellationError {
             // A later query or scope owns the visible result.
         } catch {
-            guard generation == searchGeneration else { return }
+            guard !Task.isCancelled, generation == searchGeneration else { return }
             Diagnostics.report(error, context: "search.query")
-            phase = .failed(error.userMessage)
-            searchTask = nil
+            state.lexical = .failed(error)
+            // Don't hold media/documents behind the rest of the stagger once lexical fails.
+            state.staggerSleepTask?.cancel()
+            publishPhase(state: state, generation: generation)
         }
+    }
+
+    private func runExtraMediaLane(
+        _ query: String, scope: EntityKey?, generation: Int, state: ConcurrentSearchState
+    ) async {
+        if let sleepTask = state.staggerSleepTask {
+            await withTaskCancellationHandler {
+                await sleepTask.value
+            } onCancel: {
+                sleepTask.cancel()
+            }
+            guard !Task.isCancelled, generation == searchGeneration else { return }
+        }
+        let enoughMatches: Bool =
+            if scope == nil, case .succeeded(let rawCount, _) = state.lexical {
+                rawCount >= Self.extraGroupsSkipGroupThreshold
+            } else {
+                false
+            }
+        if enoughMatches {
+            state.extra = .skipped
+            publishPhase(state: state, generation: generation)
+            return
+        }
+        let supplementary = await mediaGroups(query)
+        guard !Task.isCancelled, generation == searchGeneration else { return }
+        state.extra = .finished(supplementary)
+        publishPhase(state: state, generation: generation)
     }
 
     private func mediaGroups(_ query: String) async -> [ResultGroup] {

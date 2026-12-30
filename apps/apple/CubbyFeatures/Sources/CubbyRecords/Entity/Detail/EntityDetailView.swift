@@ -41,6 +41,7 @@ package struct EntityDetailView: View {
     /// The record identity bound to this detail task.
     /// The record `setup` finished for; a re-appearance skips the side loads.
     @State private var setUpID: String?
+    @State private var entityChangeCatchUp = ScreenCatchUp()
     @State private var sidecarLoadState = FullRecordSidecarState()
     @State private var pageMenu = RecordPageMenu()
     #if os(iOS)
@@ -85,10 +86,12 @@ package struct EntityDetailView: View {
             .task(id: model?.row?.id) {
                 await loadFullRecordSidecarsIfNeeded()
             }
-            .reloadsForEntityChanges(of: [key]) {
-                if model?.phase == .loaded {
-                    await refresh(mutationRevision: appModel.entityMutationRevision)
-                }
+            .reloadsForEntityChanges(
+                of: [key],
+                catchUp: entityChangeCatchUp,
+                ready: model?.phase == .loaded && setUpID == id
+            ) {
+                await refresh(mutationRevision: appModel.entityMutationRevision)
             }
             .reloadsForImageChanges { change in
                 await model?.settle()
@@ -380,6 +383,10 @@ package struct EntityDetailView: View {
         guard let model else { return }
         prepareRowIndependentSidecars(for: id)
         guard let pageLoads else { return }
+        // Record the entity revision observed right before the initial read begins so any remote
+        // change arriving while `loadInitialWave` is in flight stays unacknowledged and triggers
+        // one catch-up reload once setup settles.
+        entityChangeCatchUp.writes = ([key], appModel.entityRevision(of: [key]))
         let row = await EntityDetailConcurrency.loadInitialWave(
             id: id,
             model: model,

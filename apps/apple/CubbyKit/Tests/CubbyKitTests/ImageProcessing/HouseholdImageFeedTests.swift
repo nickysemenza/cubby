@@ -95,9 +95,19 @@ struct HouseholdImageFeedTests {
     func firstGreetingLeavesEntitiesAlone() throws {
         var cursor = HouseholdImageCursor()
         let greeting = try frame(#"{"type":"greeting","topic":"household.changed","revision":"r1"}"#)
-        let result = cursor.receiveHousehold(greeting)
+        let result = cursor.receiveHousehold(greeting, isInitialAttempt: true)
         #expect(result.images == .unknown)
         #expect(result.entities == nil)
+        #expect(cursor.revision == "r1")
+    }
+
+    @Test("A retried first greeting before any baseline invalidates entity screens to close outage gaps")
+    func retriedFirstGreetingInvalidatesEntities() throws {
+        var cursor = HouseholdImageCursor()
+        let greeting = try frame(#"{"type":"greeting","topic":"household.changed","revision":"r1"}"#)
+        let result = cursor.receiveHousehold(greeting, isInitialAttempt: false)
+        #expect(result.images == .unknown)
+        #expect(result.entities == .unknown)
         #expect(cursor.revision == "r1")
     }
 
