@@ -167,6 +167,8 @@ const browserMatchedProduct = z.object({
   name: z.string(),
   purchaseCount: z.int().nonnegative(),
   lastPurchasedAt: z.string().nullable(),
+  /** It could show a price and has none, so a page may still give it one. */
+  lacksPrice: z.boolean().optional(),
   /** People who still want it: a bought or removed entry is not listed. */
   wishlistPartyIds: z.array(ledgerPartyShortcode).optional(),
   hasCover: z.boolean(),

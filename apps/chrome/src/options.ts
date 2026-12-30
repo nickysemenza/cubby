@@ -969,11 +969,7 @@ function pageAnswer(origin: string, info: PageInfo, known: boolean): Answer {
         names.length > 0 &&
           `On the wishlist for ${new Intl.ListFormat("en-US").format(names)}`,
       ],
-      actions: product.hasCover
-        ? []
-        : photoAction(info, "product", "enrich", {
-            targetProductId: product.shortcode,
-          }),
+      actions: productActions(info, product),
       link: open("/" + product.shortcode),
     };
   }
@@ -1140,6 +1136,27 @@ function orderListAnswer(info: PageInfo, open: Open): Answer {
       ),
     ],
   };
+}
+
+/** What this page can still give a Product: any clip also fills its price. */
+function productActions(
+  info: PageInfo,
+  product: NonNullable<PageContext["product"]>,
+): Action[] {
+  const targets = { targetProductId: product.shortcode };
+  const photo = product.hasCover
+    ? []
+    : photoAction(info, "product", "enrich", targets);
+  if (photo.length || !product.lacksPrice || info.detected?.kind !== "product")
+    return photo;
+  return [
+    {
+      id: "add-price",
+      label: "Add price",
+      go: () =>
+        savePage(info, "product", targets, "enrich", { skipPhotos: true }),
+    },
+  ];
 }
 
 function photoAction(
@@ -1403,6 +1420,7 @@ function savePage(
   destination: ClipDestination,
   targets: ClipTargets,
   intent?: ClipIntent,
+  options: { skipPhotos?: boolean } = {},
 ) {
   const tabId = info.tab.id;
   if (tabId === undefined) return;
@@ -1417,6 +1435,7 @@ function savePage(
       destination,
       targets: to,
       intent,
+      ...options,
       ...(info.detected ? { expectedPageUrl: info.detected.pageUrl } : {}),
       expectedTabUrl: info.url,
       ...(info.grantId ? { expectedGrantId: info.grantId } : {}),

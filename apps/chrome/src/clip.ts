@@ -93,6 +93,8 @@ export type ClipRequest = {
   destination: ClipDestination;
   /** Order pages: `save` (default), `itemize` or `enrich`. */
   intent?: ClipIntent;
+  /** Send the page's facts alone; the record already has its photo. */
+  skipPhotos?: boolean;
   /** Sent only when named; a popup action names none (Cubby reads `manual`). */
   trigger?: ClipTrigger;
   /** The member chose to retry this exact receipt's unconfirmed passive save. */
@@ -380,14 +382,16 @@ async function clipPayload(
   const { destination, expectedGrantId, read } = request;
   const { note: memberNote, ...targets } = request.targets ?? {};
   const order = isOrderClip(destination, inspection);
-  const photos = fetchableUrls(bundle.candidateImageUrls);
+  const photos = request.skipPhotos
+    ? []
+    : fetchableUrls(bundle.candidateImageUrls);
   // Cubby fetches a new recipe's photo itself, so the popup never waits for
   // it. Elsewhere nobody is there to send this browser's copy if it can't.
   const coverUrls =
     destination === "recipe" && !targets.targetRecipeId && request.onStep
       ? photos.flatMap((url) => bareUrl(url) ?? []).slice(0, 4)
       : [];
-  if (bundle.candidateImageUrls.length && !coverUrls.length) {
+  if (photos.length && !coverUrls.length) {
     request.onStep?.("photos");
     read?.setPhase("Saving photos…");
   }

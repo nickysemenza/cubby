@@ -221,7 +221,7 @@ describe("Product capture pricing", () => {
 
     const extractedByUrl = new Map<
       string,
-      { title: string; price: number | null }
+      { title: string; price: number | null; currency?: string }
     >();
     const endpoint = createCaptureHandlers(
       captureDepsForDatabase(
@@ -235,7 +235,7 @@ describe("Product capture pricing", () => {
               brand: null,
               variant: null,
               price: match.price,
-              currency: "USD",
+              currency: match.currency ?? "USD",
               identifiers: [],
               confidence: "high",
             };
@@ -363,6 +363,31 @@ describe("Product capture pricing", () => {
           .where(eq(price.productId, row!.id)),
       ).toEqual([]);
     }
+
+    // A later clip of a Product saved without a price adds it once; a price in
+    // another currency is not one.
+    const trayUrl = `https://${SHOP_HOST}/products/unpriced`;
+    const trayTitle = "Synthetic Unpriced Tray";
+    const clipTray = async (asked: number, currency: string) => {
+      extractedByUrl.set(trayUrl, { title: trayTitle, price: asked, currency });
+      const res = await clipProductPage(trayUrl, trayTitle);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as BrowserClipOut;
+      expect(body.stage).toBe("updated");
+      return repositoryQueries(db)
+        .select({
+          price: price.price,
+          vendorId: price.vendorId,
+          sourceUrl: price.sourceUrl,
+        })
+        .from(price)
+        .innerJoin(product, eq(product.id, price.productId))
+        .where(eq(product.shortcode, body.entity!.shortcode));
+    };
+    const added = [{ price: 2400n, vendorId: shop.id, sourceUrl: trayUrl }];
+    expect(await clipTray(30, "EUR")).toEqual([]);
+    expect(await clipTray(24, "USD")).toEqual(added);
+    expect(await clipTray(24, "USD")).toEqual(added);
 
     // 4. If the Price write fails inside the transaction (e.g. out-of-range amount),
     //    the Product rolls back too so no Product is left without its Price.

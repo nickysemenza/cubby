@@ -165,6 +165,16 @@ export type ClipPorts = {
     asin: string | null;
     sourceUrl: string;
   }): Promise<{ shortcode: string; name: string }>;
+  /**
+   * Records what the page asks today for a Product already in Cubby.
+   * `missing` when the page shows no price and neither does Cubby.
+   */
+  recordProductPrice?(input: {
+    productShortcode: string;
+    price: number | null;
+    vendorId: VendorId | null;
+    sourceUrl: string;
+  }): Promise<"added" | "unchanged" | "missing">;
   saveToWishlist?(input: {
     productShortcode: string;
     partyShortcode: string;
@@ -1249,6 +1259,35 @@ async function reviewClipLabel(
   return false;
 }
 
+/** Prices are kept in dollars, so one stated in another currency is not used. */
+const dollarPrice = (price: number | null, currency?: string | null) => {
+  const code = currency?.trim().toUpperCase();
+  return !code || code === "USD" ? price : null;
+};
+
+const PRICE_NOTES = {
+  added: "Price added",
+  unchanged: null,
+  missing: "No price found on this page",
+} as const;
+
+/** What the member is told of the price, for a Product already in Cubby. */
+async function recordMatchedPrice(
+  ports: ClipPorts,
+  existing: { shortcode: string } | null,
+  offer: Omit<
+    Parameters<NonNullable<ClipPorts["recordProductPrice"]>>[0],
+    "productShortcode"
+  >,
+): Promise<string | null> {
+  if (!existing || !ports.recordProductPrice) return null;
+  const outcome = await ports.recordProductPrice({
+    productShortcode: existing.shortcode,
+    ...offer,
+  });
+  return PRICE_NOTES[outcome];
+}
+
 async function maybeSaveClipToWishlist(
   ports: ClipPorts,
   productShortcode: string,
@@ -1370,15 +1409,19 @@ async function clipProduct(
     existing?.name ?? productName,
     input,
   );
+  const offer = {
+    price: dollarPrice(extractedPrice, extracted?.currency),
+    vendorId: store.kind === "resolved" ? store.vendor.vendorId : null,
+    sourceUrl: storeListingUrl,
+  };
   const productRef =
     existing ??
     (await ports.createProduct({
       name: productName,
-      price: extractedPrice,
-      vendorId: store.kind === "resolved" ? store.vendor.vendorId : null,
       asin: asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null,
-      sourceUrl: storeListingUrl,
+      ...offer,
     }));
+  const priceNote = await recordMatchedPrice(ports, existing, offer);
   if (store.kind === "resolved" && ports.recordProductEvidence) {
     await ports.recordProductEvidence({
       vendorId: store.vendor.vendorId,
@@ -1401,6 +1444,7 @@ async function clipProduct(
   );
   const summaryParts = [
     summary,
+    priceNote,
     coverFailed ? "Product saved, photo could not be attached" : null,
     wishlistNote,
     review ? "Check nutrition in Work" : null,

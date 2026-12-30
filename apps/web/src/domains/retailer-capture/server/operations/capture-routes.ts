@@ -7,6 +7,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   userId as userIdSchema,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
 import {
@@ -14,7 +15,7 @@ import {
   QUIET_HOURS_END,
   QUIET_HOURS_START,
 } from "@cubby/schemas/values/client-constants";
-import { round2 } from "@cubby/schemas/values/money";
+import { round2, wholeCentToMinor } from "@cubby/schemas/values/money";
 import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 
 import {
@@ -54,6 +55,7 @@ import {
   outingSet,
   outingSetArtist,
   place,
+  price,
   vendor,
 } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
@@ -95,6 +97,7 @@ import { buildKnownIndex, knownIndexVersion } from "../repo/known-index";
 import { reserveBrowserMedia } from "../repo/media-reservations";
 import { readMemberPurchaseByShortcode } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
+import { productPriceState } from "../repo/product-price";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { reusedNumberHolds } from "../repo/receipt-hold";
 import { resolveStoreVendor } from "../repo/store-resolver";
@@ -164,6 +167,26 @@ function clipPorts(
     operation,
     interactive: true,
   });
+  const savePrice = async (
+    tx: Database,
+    productShortcode: string,
+    page: { price: number; vendorId: VendorId | null; sourceUrl: string },
+  ) => {
+    const [seller] = page.vendorId
+      ? await repositoryQueries(tx)
+          .select({ shortcode: vendor.shortcode })
+          .from(vendor)
+          .where(and(eq(vendor.id, page.vendorId), isNull(vendor.deletedAt)))
+      : [];
+    await kernelCreate(tx, actor, "price", {
+      productId: productShortcode,
+      vendorId: seller?.shortcode ?? null,
+      seenOn: householdLocalDate(),
+      price: round2(page.price),
+      amount: { value: 1, unit: "each" },
+      sourceUrl: page.sourceUrl,
+    });
+  };
   return {
     classifyPage: (clipInput) => classifyBrowserClipPage(db, clipInput),
     pickHeroMedia: ({ stagedMediaKeys, expectedTitle, kind }) =>
@@ -264,28 +287,40 @@ function clipPorts(
             : {}),
           notes: `Clipped from ${input.sourceUrl}`,
         });
-        if (input.price !== null) {
-          const [seller] = input.vendorId
-            ? await repositoryQueries(tx)
-                .select({ shortcode: vendor.shortcode })
-                .from(vendor)
-                .where(
-                  and(eq(vendor.id, input.vendorId), isNull(vendor.deletedAt)),
-                )
-            : [];
-          await kernelCreate(tx, actor, "price", {
-            productId: created,
-            vendorId: seller?.shortcode ?? null,
-            seenOn: householdLocalDate(),
-            price: round2(input.price),
-            amount: { value: 1, unit: "each" },
-            sourceUrl: input.sourceUrl,
-          });
-        }
+        if (input.price !== null)
+          await savePrice(tx, created, { ...input, price: input.price });
         return created;
       });
       return { shortcode, name: input.name };
     },
+    recordProductPrice: ({ productShortcode, price: asked, ...page }) =>
+      withGrantFence(db, grant, async (tx) => {
+        const id = await resolveLiveShortcode(tx, productShortcode, "product");
+        if (!id) return "unchanged";
+        const productId = parseEntityId("product", id);
+        const state = await productPriceState(tx, productId);
+        if (state === "service") return "unchanged";
+        if (asked === null)
+          return state === "missing" ? "missing" : "unchanged";
+        const [seen] = await repositoryQueries(tx)
+          .select({ id: price.id })
+          .from(price)
+          .where(
+            and(
+              eq(price.productId, productId),
+              page.vendorId
+                ? eq(price.vendorId, page.vendorId)
+                : isNull(price.vendorId),
+              eq(price.seenOn, householdLocalDate()),
+              eq(price.price, wholeCentToMinor(round2(asked))),
+              notDeleted(price),
+            ),
+          )
+          .limit(1);
+        if (seen) return "unchanged";
+        await savePrice(tx, productShortcode, { ...page, price: asked });
+        return "added";
+      }),
     saveToWishlist: async ({
       productShortcode,
       partyShortcode,
