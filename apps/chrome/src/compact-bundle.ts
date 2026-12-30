@@ -19,6 +19,8 @@
  * image references carry fetchable URLs for worker staging.
  */
 
+import type { PagePrice } from "@cubby/schemas/browser-companion";
+
 /** What the page itself suggests; `inspect.ts` decides the final kind. */
 type BundleKind = "order" | "product" | "recipe" | "pdf" | "page";
 
@@ -111,6 +113,8 @@ export type PageBundle = {
     alt?: string;
   }[];
   jsonLd: unknown[];
+  /** Judged beside this read by `pagePrice`, from the page's raw JSON-LD. */
+  pagePrice?: PagePrice;
   labelEvidenceComplete?: boolean;
   recipeHtml?: string;
   headings?: string[];

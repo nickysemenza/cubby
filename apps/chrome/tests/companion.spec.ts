@@ -314,7 +314,12 @@ test("a known product says so, and a possible match needs an explicit choice", a
     await popupFor(options, product);
     await answer.getByRole("button", { name: "Add price" }).click();
     await expect.poll(() => harness.mock.clips.length).toBe(1);
-    expect(harness.mock.clips[0]!.targetProductId).toBe("PRD-SYN27");
+    expect(harness.mock.clips[0]).toMatchObject({
+      targetProductId: "PRD-SYN27",
+      intent: "enrich",
+      // This page's JSON-LD names no price.
+      pagePrice: { kind: "none" },
+    });
     expect(harness.mock.clips[0]!.stagedMediaKeys).toBeUndefined();
     harness.mock.clips.length = 0;
 
@@ -332,11 +337,67 @@ test("a known product says so, and a possible match needs an explicit choice", a
     await expect.poll(() => harness.mock.clips.length).toBe(1);
     expect(harness.mock.clips[0]!.targetProductId).toBeUndefined();
 
-    // Clicking "Link this page" binds targetProductId explicitly.
+    // Clicking "Link this page" chooses the Product, for its price too.
     await popupFor(options, product);
     await answer.getByRole("button", { name: "Link this page" }).click();
     await expect.poll(() => harness.mock.clips.length).toBe(2);
-    expect(harness.mock.clips[1]!.targetProductId).toBe("PRD-SYN88");
+    expect(harness.mock.clips[1]).toMatchObject({
+      targetProductId: "PRD-SYN88",
+      intent: "enrich",
+    });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("a product clip carries the page's own price, judged on its whole markup", async () => {
+  const harness = await launch("consented");
+  try {
+    const options = await connect(harness);
+    const offer = (id: number, price: string) => ({
+      "@type": "Offer",
+      sku: `SYN-${id}`,
+      url: `${PRODUCT_URL}?option=${id}&token=SECRET`,
+      price,
+      priceCurrency: "USD",
+    });
+    const kettle = (offers: unknown) =>
+      `<script type="application/ld+json">${JSON.stringify({
+        "@context": "https://schema.org",
+        "@type": "Product",
+        name: "Synthetic Kettle",
+        sku: "SYN-111",
+        offers,
+      })}</script>`;
+    const two = kettle([offer(111, "19.00"), offer(222, "39.00")]);
+    // The clip's own address loses `option`, which only the page can compare.
+    for (const [address, markup, pagePrice] of [
+      ["?option=222&token=SECRET", two, { kind: "one", usd: 39 }],
+      ["?option=333&token=SECRET", two, { kind: "unclear" }],
+      ["?broken", two + kettle([]).replace("}<", "<"), { kind: "unclear" }],
+      [
+        "?many",
+        kettle(Array.from({ length: 201 }, () => offer(1, "19.00"))),
+        { kind: "unclear" },
+      ],
+    ] as const) {
+      const url = PRODUCT_URL + address;
+      await harness.serve(
+        url,
+        `<!doctype html><title>Synthetic Kettle</title>${markup}<main><h1>Synthetic Kettle</h1><p>$39.00</p></main>`,
+      );
+      harness.mock.clips.length = 0;
+      const page = await visit(harness, url);
+      await popupFor(options, page);
+      await options
+        .locator("#answer")
+        .getByRole("button", { name: "Save product" })
+        .click();
+      await expect.poll(() => harness.mock.clips.length).toBe(1);
+      expect(harness.mock.clips[0]!.pagePrice).toEqual(pagePrice);
+      expect(JSON.stringify(harness.mock.clips[0])).not.toContain("SECRET");
+      await page.close();
+    }
   } finally {
     await harness.cleanup();
   }

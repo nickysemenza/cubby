@@ -304,7 +304,7 @@ export function browserProductExtractionRequest(
 ): AiChatRequest {
   return {
     systemPrompts: [
-      "Extract the one product this retail page sells: its title as listed, brand, the selected variant (size, color or count), the current price in dollars, and any printed identifiers (ASIN, GTIN/UPC/EAN, ISBN, MPN, SKU). Use null for anything not shown; never invent an identifier. Return the price to buy one of the selected item—not a 'from' price, a per-unit share of a multi-pack, or a per-weight rate—or null when no such price is shown.",
+      "Extract the one product this retail page sells: its title as listed, brand, the selected variant (size, color or count), the current price in dollars, and any printed identifiers (ASIN, GTIN/UPC/EAN, ISBN, MPN, SKU). Use null for anything not shown; never invent an identifier. Return the price to buy one of the selected item—not a 'from' price, a per-unit share of a multi-pack, or a per-weight rate—or null when no such price is shown. Set currency to the ISO 4217 code only when the page prints or states it (a $ sign on a US store page states USD).",
     ],
     messages: [{ role: "user", content: bundleMessage(bundle) }],
   };

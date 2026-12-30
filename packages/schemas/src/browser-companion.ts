@@ -26,7 +26,7 @@ import {
 } from "@cubby/schemas/values/browser-domains";
 import { z } from "zod";
 
-import { normalizedCurrencyCode } from "./money";
+import { normalizedCurrencyCode, wholeCentAmount } from "./money";
 import {
   accountReconciliationRequest,
   browserAgentCommandClaimOut,
@@ -304,6 +304,20 @@ const browserLineEvidence = z.strictObject({
 });
 export type BrowserLineEvidence = z.infer<typeof browserLineEvidence>;
 
+/**
+ * What the whole page's own JSON-LD says of its price, judged in the page by
+ * `pagePrice` before `jsonLd` is scrubbed. It carries no reason or address.
+ */
+const pagePriceVerdict = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("one"),
+    usd: wholeCentAmount.positive().max(1_000_000_000),
+  }),
+  z.strictObject({ kind: z.literal("unclear") }),
+  z.strictObject({ kind: z.literal("none") }),
+]);
+export type PagePrice = z.infer<typeof pagePriceVerdict>;
+
 /** `POST /api/capture/clip`: a sanitized compact page bundle and its target. */
 export const browserClipInput = z
   .strictObject({
@@ -345,6 +359,8 @@ export const browserClipInput = z
       .max(20)
       .optional(),
     jsonLd: z.array(z.json()).max(20).optional(),
+    /** Product pages only. An older extension leaves it out. */
+    pagePrice: pagePriceVerdict.optional(),
     labelEvidenceComplete: z.literal(true).optional(),
     /** Preserved recipe markup for `recipe` clips. */
     recipeHtml: z.string().max(600_000).optional(),

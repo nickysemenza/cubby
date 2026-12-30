@@ -41,11 +41,11 @@ import {
   pageConflictCues,
   printsRefund,
   productFromJsonLd,
+  readerMayPrice,
   resolveClipProductPrice,
   type BrowserExtractedOuting,
   type LineLinks,
   type MarkupOrder,
-  type MarkupProduct,
 } from "../policy/ai-receipt-extraction";
 import { ClipRefusal } from "../policy/clip-refusal";
 import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
@@ -1321,19 +1321,20 @@ async function attachProductClipCovers(
 }
 
 async function clipProductPrice(
-  tier1: MarkupProduct | null,
+  input: BrowserClipInput,
+  tier1: BrowserExtractedProduct | null,
   knownPrice: number | null,
   isPublished: boolean,
   shouldPrice: boolean,
   readPage: () => Promise<BrowserExtractedProduct | null>,
 ): Promise<number | null> {
   if (!shouldPrice) return null;
-  if (!isPublished || tier1?.priceState.kind !== "silent") return knownPrice;
+  if (!isPublished || !readerMayPrice(input)) return knownPrice;
   const silentReader = await readPage().catch((error) => {
     clipLog.warn("Silent markup price read failed", { error });
     return null;
   });
-  return resolveClipProductPrice(tier1, silentReader);
+  return resolveClipProductPrice(input, tier1, silentReader);
 }
 
 async function clipProduct(
@@ -1364,9 +1365,12 @@ async function clipProduct(
       ["sku", "mpn", "variant_id"].includes(identifier.kind),
     )?.value ?? null;
   const name = extracted?.title ?? input.title;
-  const knownPrice = resolveClipProductPrice(tier1, reader);
+  const knownPrice = resolveClipProductPrice(input, tier1, reader);
 
   const targetProductId: string | undefined = input.targetProductId;
+  // A photo saved to the Product its page matches carries no `enrich` intent:
+  // nobody chose that Product for this price.
+  const isChosen = Boolean(targetProductId) && input.intent === "enrich";
   assertNotErrorProductPage(input, tier1, knownPrice, name);
   const store = await ports.resolveStore(host);
   const existing = targetProductId
@@ -1389,10 +1393,11 @@ async function clipProduct(
     );
   assertAutoProductHasEvidence(input, existing, tier1, knownPrice, sku);
   const resolvedPrice = await clipProductPrice(
+    input,
     tier1,
     knownPrice,
     isPublished,
-    !existing || Boolean(targetProductId),
+    !existing || isChosen,
     readPage,
   );
   const summary = [
@@ -1427,7 +1432,7 @@ async function clipProduct(
       asin: asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null,
       ...offer,
     }));
-  const priceNote = targetProductId
+  const priceNote = isChosen
     ? await recordMatchedPrice(ports, existing, offer)
     : null;
   if (store.kind === "resolved" && ports.recordProductEvidence) {
