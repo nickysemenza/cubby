@@ -1,15 +1,14 @@
-import type { ProductColorFamily } from "@cubby/schemas/product-color";
+import type { ProductColorFact } from "@cubby/schemas/color";
+import {
+  standardProductSwatch,
+  type ProductColorFamily,
+} from "@cubby/schemas/product-color";
 import { testShortcode } from "@cubby/schemas/testing";
 import { render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
-import {
-  colorBook,
-  colorNameKey,
-  resolveProductColor,
-} from "~/domains/color/server/policy/resolve-color";
 import { finalizeCatalogTableSection } from "~/domains/product/server/repo/catalog-table-finalize";
 import { installFeatures } from "~/domains/registry";
 
@@ -19,20 +18,42 @@ installFeatures();
 
 const SHOT_DIR = import.meta.env.VITE_CATALOG_SHOT_DIR as string | undefined;
 
-const word = (name: string, family: ProductColorFamily, hex: string) => ({
-  brandId: null,
-  nameKey: colorNameKey(name),
-  family,
-  secondaryFamily: null,
-  hex,
-  secondaryHex: null,
-});
-const book = colorBook([
-  word("Slate", "Gray", "#8A9299"),
-  word("Harbor Blue", "Blue", "#1F7AB8"),
-  word("Brick", "Red", "#C8453B"),
-  word("Bone", "White", "#D2CCBC"),
-]);
+const named = (
+  name: string,
+  families: ProductColorFamily[],
+  hexes: string[],
+  pattern: ProductColorFact["pattern"],
+  from: ProductColorFact["from"] = null,
+): ProductColorFact => ({ name, families, hexes, pattern, from });
+const word = (name: string, family: ProductColorFamily, hex: string) =>
+  named(name, [family], [hex], "solid", "word");
+const plain = (name: string, ...families: ProductColorFamily[]) =>
+  named(
+    name,
+    families,
+    families.map(standardProductSwatch),
+    families.length === 1 ? "solid" : "split",
+    "family",
+  );
+/** What the server answers for each color name below. */
+const colors = new Map(
+  [
+    word("Slate", "Gray", "#8A9299"),
+    word("Harbor Blue", "Blue", "#1F7AB8"),
+    word("Brick", "Red", "#C8453B"),
+    word("Bone", "White", "#D2CCBC"),
+    plain("Black", "Black"),
+    plain("White", "White"),
+    plain("Black / Gold", "Black", "Gold"),
+    named("Playa", [], [], "unknown"),
+    named(
+      "Red, Yellow, Green, Blue",
+      ["Red", "Yellow", "Green", "Blue"],
+      [],
+      "many",
+    ),
+  ].map((color) => [color.name, color]),
+);
 
 const filaments: readonly [
   name: string,
@@ -64,15 +85,7 @@ const table = finalizeCatalogTableSection({
     id: testShortcode("product", name),
     name,
     brand: "Alder Print",
-    color: color
-      ? resolveProductColor(book, {
-          brandId: null,
-          color,
-          colorFamily: null,
-          secondaryColorFamily: null,
-          colorSwatchHex: null,
-        })
-      : null,
+    color: colors.get(color) ?? null,
     finish,
     size: null,
     sizeSortValue: null,
