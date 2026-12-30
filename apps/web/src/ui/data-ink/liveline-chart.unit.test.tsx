@@ -229,4 +229,77 @@ describe("LivelineCard lifecycle and accessibility", () => {
     expect(card.getAttribute("data-streaming")).toBe("idle");
     expect(view.getByRole("button", { name: "Resume" })).toBeTruthy();
   });
+
+  it("supports header title, range labels, axis bounds, and pointer hover/lock in paused mode", () => {
+    const hovered: Array<{ time: number; value: number } | null> = [];
+    const view = render(
+      <LivelineCard
+        title="Records read"
+        ariaLabel="Records read"
+        data={[
+          { time: 100, value: 10 },
+          { time: 150, value: 45 },
+          { time: 200, value: 80 },
+        ]}
+        value={80}
+        paused
+        onHover={(pt) =>
+          hovered.push(pt ? { time: pt.time, value: pt.value } : null)
+        }
+        formatValue={(v) => `${v} rec`}
+        formatTime={(t) => `t=${t}`}
+      />,
+    );
+
+    expect(
+      view.container.querySelector('[data-slot="liveline-range"]')?.textContent,
+    ).toBe("10 rec–80 rec");
+    expect(
+      view.container.querySelector('[data-slot="liveline-y-axis"]')
+        ?.textContent,
+    ).toBe("80 rec10 rec");
+    expect(
+      view.container.querySelector('[data-slot="liveline-x-axis"]')
+        ?.textContent,
+    ).toBe("t=100t=200");
+
+    const plot = view.container.querySelector(
+      '[data-slot="liveline-static"] .cursor-crosshair',
+    ) as HTMLElement;
+    vi.spyOn(plot, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      right: 100,
+      width: 100,
+      top: 0,
+      bottom: 80,
+      height: 80,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.pointerMove(plot, { clientX: 50 });
+    expect(
+      view.container.querySelector('[data-slot="liveline-readout"]')
+        ?.textContent,
+    ).toBe("t=150: 45 rec");
+    expect(
+      view.container.querySelector('[data-slot="liveline-cursor-line"]'),
+    ).not.toBeNull();
+
+    fireEvent.click(plot, { clientX: 50 });
+    const unlock = view.getByRole("button", { name: "Locked · Esc" });
+    fireEvent.pointerLeave(plot);
+    expect(
+      view.container.querySelector('[data-slot="liveline-readout"]')
+        ?.textContent,
+    ).toBe("t=150: 45 rec");
+
+    fireEvent.click(unlock);
+    expect(
+      view.container.querySelector('[data-slot="liveline-readout"]')
+        ?.textContent,
+    ).toBe("80 rec · paused");
+    expect(hovered.at(-1)).toBeNull();
+  });
 });

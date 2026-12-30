@@ -16,7 +16,7 @@ import {
 } from "~/ui/data-ink/chart-card";
 import { PeriodChart, periodDelta } from "~/ui/data-ink/period-chart";
 import { SeriesCursorProvider } from "~/ui/data-ink/series-cursor";
-import { EChartBulletBar, EChartSparkBars } from "~/ui/data-ink/spark-echarts";
+import { EChartBulletBar, SparkStrip } from "~/ui/data-ink/spark-echarts";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 
 const OUTCOMES = [
@@ -264,13 +264,17 @@ export function FetchTelemetry({ summary }: { summary: WebFetchSummary }) {
                 label={`${label}, ${format(value)} of ${format(cap)}`}
               />
               {summary.dailyBudget?.length ? (
-                <EChartSparkBars
+                <SparkStrip
+                  caption="30d UTC"
                   values={values}
                   periods={periods}
                   partialIndex={periods.length - 1}
+                  partialEndLabel="Today"
                   label={`${label} by UTC day`}
                   formatValue={format}
-                  width="100%"
+                  averageSuffix="/d"
+                  formatAxisLabel={(day) => formatCalendarDay(day, "monthDay")}
+                  height={28}
                 />
               ) : null}
             </div>

@@ -56,6 +56,11 @@ export function SeriesCursorProvider({
   return createElement(SeriesCursorContext.Provider, { value }, children);
 }
 
+/** Whether a `SeriesCursorProvider` already encloses this component. */
+export function useHasSeriesCursor(): boolean {
+  return useContext(SeriesCursorContext) !== null;
+}
+
 /** Share one cursor across comparable series. Keys are observation dates or
  * bucket labels, never offsets into another row's (possibly sparse) data.
  *

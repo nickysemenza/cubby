@@ -8,6 +8,7 @@ import {
   EChartRangePill,
   EChartSparkBars,
   EChartSparkLine,
+  SparkStrip,
 } from "./spark-echarts";
 
 const PERIODS = ["2026-01", "2026-02", "2026-03"];
@@ -103,5 +104,89 @@ describe("ECharts micro-charts", () => {
     expect(
       lastOptions(spy).every((props) => props.option.aria?.enabled === false),
     ).toBe(true);
+  });
+
+  it("shows a floating readout pill when standalone and omits it inside a shared cursor provider", () => {
+    vi.spyOn(echart, "EChart").mockImplementation(() => <span />);
+    const { container } = render(
+      <EChartSparkBars
+        values={[2, 18, 1]}
+        periods={["Dec 1", "Dec 2", "Dec 3"]}
+        label="Daily searches"
+        describe={(i) => `Day ${i + 1}: ${[2, 18, 1][i]} searches`}
+      />,
+    );
+    const button = screen.getByRole("button", { name: /^Daily searches, / });
+    expect(container.querySelector('[data-slot="spark-popover"]')).toBeNull();
+
+    fireEvent.keyDown(button, { key: "Home" });
+    expect(
+      container.querySelector('[data-slot="spark-popover"]')?.textContent,
+    ).toBe("Day 1: 2 searches");
+    expect(
+      container.querySelector('[data-slot="spark-cursor-line"]'),
+    ).not.toBeNull();
+
+    fireEvent.click(button);
+    expect(
+      container
+        .querySelector('[data-slot="spark-popover"]')
+        ?.hasAttribute("data-locked"),
+    ).toBe(true);
+
+    fireEvent.keyDown(button, { key: "Escape" });
+    expect(container.querySelector('[data-slot="spark-popover"]')).toBeNull();
+  });
+
+  it("renders inline header summary, live scrub readout, lock unlock, and edge axis labels on SparkStrip", () => {
+    vi.spyOn(echart, "EChart").mockImplementation(() => <span />);
+    const days = [
+      "Dec 1",
+      "Dec 2",
+      "Dec 3",
+      "Dec 4",
+      "Dec 5",
+      "Dec 6",
+      "Dec 7",
+    ];
+    const values = [2, 18, 1, 0, 0, 0, 3];
+    const { container } = render(
+      <SparkStrip
+        caption="Searches a day"
+        values={values}
+        periods={days}
+        label="Searches a day, last 7 days"
+        summary="24 searches in 7d"
+        averageSuffix="/d"
+        describe={(i) => `${days[i]}: ${values[i]} searches`}
+        partialLast
+        partialEndLabel="Today"
+      />,
+    );
+
+    expect(
+      container.querySelector('[data-slot="spark-strip-summary"]')?.textContent,
+    ).toBe("24 searches in 7d");
+    expect(
+      container.querySelector('[data-slot="spark-strip-meta"]')?.textContent,
+    ).toBe("peak 18 · avg 3.5/d");
+    expect(
+      container.querySelector('[data-slot="spark-strip-axis"]')?.textContent,
+    ).toBe("Dec 1Dec 4Today");
+
+    const scrub = screen.getByRole("button", { name: /^Searches a day/ });
+    fireEvent.keyDown(scrub, { key: "Home" });
+    fireEvent.keyDown(scrub, { key: "ArrowRight" });
+    expect(
+      container.querySelector('[data-slot="spark-strip-readout"]')?.textContent,
+    ).toBe("Dec 2: 18 searches");
+    expect(container.querySelector('[data-slot="spark-popover"]')).toBeNull();
+
+    fireEvent.click(scrub);
+    const unlock = screen.getByRole("button", { name: "Locked · Esc" });
+    fireEvent.click(unlock);
+    expect(
+      container.querySelector('[data-slot="spark-strip-summary"]')?.textContent,
+    ).toBe("24 searches in 7d");
   });
 });
