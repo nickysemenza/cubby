@@ -82,13 +82,19 @@ enum KitchenSinkPrimitivesSection {
             summary:
                 "A product color's shade beside its own name: solid, split, dashed when unknown, and miniature drawings for clear, multicolor, multi-shade and patterned names."
         ) { ColorSwatchSpecimen(config: $0) },
-        .nonVisual(
+        .rendered(
             "cubbyIcon",
             layer: .primitives,
-            title: "CubbyIcon helpers",
+            title: "Attribute labels",
             files: ["Primitives/CubbyIcon+SwiftUI.swift"],
-            reason: "Image(_ icon:) and Label(_:icon:) draw a registry icon; every specimen uses them."
-        ),
+            summary: "Field titles preceded by their registry icon."
+        ) { config in
+            WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
+                AttributeLabel("Location", icon: .location)
+                AttributeLabel(
+                    config.pick("Cost", "Estimated cost including materials and delivery"), icon: .money)
+            }
+        },
     ]
 }
 

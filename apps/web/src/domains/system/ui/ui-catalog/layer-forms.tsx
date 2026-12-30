@@ -22,7 +22,7 @@ import { Picker } from "~/ui/forms/picker";
 import { PickerVisual } from "~/ui/forms/picker-visual";
 import { QuantityInput } from "~/ui/forms/quantity-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
-import { SearchField } from "~/ui/forms/search-field";
+import { CountedSearch, SearchField } from "~/ui/forms/search-field";
 import { ItemIcon } from "~/ui/icons/item.gen";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
@@ -30,12 +30,38 @@ import { Label } from "~/ui/primitives/label";
 import { useFixture } from "./sandbox-context";
 import { Demo, type SpecimenRenderers } from "./specimen-kit";
 
+const SAMPLE_SEARCH_ITEMS = [
+  "Olive oil, extra virgin",
+  "Sea salt",
+  "Red lentils",
+  "Whole-grain oats",
+  "Smoked paprika",
+] as const;
+
 function SearchFieldSpecimen() {
   const f = useFixture();
   const [value, setValue] = useState(f.productShort);
+  const [counted, setCounted] = useState("oil");
+  const needle = counted.trim().toLocaleLowerCase();
+  const shown = needle
+    ? SAMPLE_SEARCH_ITEMS.filter((item) =>
+        item.toLocaleLowerCase().includes(needle),
+      ).length
+    : SAMPLE_SEARCH_ITEMS.length;
   return (
-    <div className="max-w-sm">
-      <SearchField label="Search pantry" value={value} onChange={setValue} />
+    <div className="grid max-w-sm gap-4">
+      <Demo label="SearchField" stack>
+        <SearchField label="Search pantry" value={value} onChange={setValue} />
+      </Demo>
+      <Demo label="CountedSearch" stack>
+        <CountedSearch
+          label="Filter staples"
+          value={counted}
+          onChange={setCounted}
+          shown={shown}
+          total={SAMPLE_SEARCH_ITEMS.length}
+        />
+      </Demo>
     </div>
   );
 }

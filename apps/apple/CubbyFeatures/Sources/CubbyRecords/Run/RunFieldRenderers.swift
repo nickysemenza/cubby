@@ -157,12 +157,18 @@ enum RunFieldPresentation {
 }
 
 /// Live-ticking wall-time text (`run-wall-time`), updating once per second while the run has not ended.
-struct RunLiveWallTimeText: View {
+package struct RunLiveWallTimeText: View {
     let row: EntityRow
     var font: Font = .cubbyBody
     var color: Color = CubbyTokens.foreground
 
-    var body: some View {
+    package init(row: EntityRow, font: Font = .cubbyBody, color: Color = CubbyTokens.foreground) {
+        self.row = row
+        self.font = font
+        self.color = color
+    }
+
+    package var body: some View {
         let fallback = row.raw.recordValue("wallTime")?.stringValue ?? "In progress"
         if RunFieldPresentation.isActive(in: row.raw),
             let startedAt = RunFieldPresentation.startedAtDate(in: row.raw)

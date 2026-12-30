@@ -1,6 +1,7 @@
 import { existsSync, globSync } from "node:fs";
 import { join } from "node:path";
 
+import componentMap from "@cubby/schemas/golden-vectors/component-map.json";
 import { expect, it } from "vite-plus/test";
 
 import { NON_VISUAL_UI_FILES, UI_SPECIMENS } from "./catalog";
@@ -31,4 +32,28 @@ it("registers every ui/ component file exactly once", () => {
   expect(new Set(UI_SPECIMENS.map((specimen) => specimen.id)).size).toBe(
     UI_SPECIMENS.length,
   );
+});
+
+/**
+ * `packages/schemas/golden-vectors/component-map.json` pairs each core
+ * component file with its Apple counterpart, or says why it stands alone.
+ * The Apple half is held by `DesignSystemCatalogCompletenessTests`.
+ */
+it("maps every ui/ component file to Apple or says why it is web only", () => {
+  const onDisk = globSync("ui/**/*.tsx", { cwd: src })
+    .filter((file) => !file.endsWith(".test.tsx") && !file.endsWith(".gen.tsx"))
+    .map((file) => file.replace(/\.tsx$/, ""));
+  const mapped = componentMap.flatMap((entry) => entry.web ?? []);
+  const known = new Set(mapped);
+
+  expect(onDisk.filter((file) => !known.has(file))).toEqual([]);
+  expect(
+    mapped.filter((file) => !existsSync(join(src, `${file}.tsx`))),
+  ).toEqual([]);
+  // A pair names both platforms; anything else gives its reason.
+  expect(
+    componentMap.filter((entry) =>
+      entry.web?.length && entry.apple?.length ? entry.only : !entry.only,
+    ),
+  ).toEqual([]);
 });

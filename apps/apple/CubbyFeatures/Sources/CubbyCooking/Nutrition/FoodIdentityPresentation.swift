@@ -215,10 +215,14 @@ extension MealNutritionFood {
     }
 }
 
-struct NutritionWarningLine: View {
+package struct NutritionWarningLine: View {
     let message: String
 
-    var body: some View {
+    package init(message: String) {
+        self.message = message
+    }
+
+    package var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
             Image(.warning).foregroundStyle(CubbyTokens.warning)
                 .accessibilityHidden(true)

@@ -47,6 +47,10 @@ import { Button } from "~/ui/primitives/button";
 
 import { useFixture } from "./sandbox-context";
 import { Demo, type SpecimenRenderers } from "./specimen-kit";
+import { accountSiteSpecimens } from "./specimens-account-site";
+import { analyticsSpecimens } from "./specimens-analytics";
+import { recordSpecimens } from "./specimens-records";
+import { systemSpecimens } from "./specimens-system";
 
 function interceptLinks(event: React.MouseEvent) {
   if (event.target instanceof Element && event.target.closest("a")) {
@@ -832,4 +836,8 @@ export const domainWidgetSpecimens: SpecimenRenderers<"domain-widgets"> = {
   "recipe-tags-scale": RecipeTagsScaleSpecimen,
   "garden-workbench": GardenWorkbenchSpecimen,
   "product-color": ProductColorSpecimen,
+  ...accountSiteSpecimens,
+  ...analyticsSpecimens,
+  ...recordSpecimens,
+  ...systemSpecimens,
 };
