@@ -29,15 +29,8 @@ registerMediaBlobStorage();
 registerWorkerSentryLogObserver();
 
 export default Sentry.withSentry(workerSentryOptions, {
-  fetch: async (request, env, ctx) => {
-    if (new URL(request.url).pathname === "/__internal/copy-secrets") {
-      const { copyWorkerSecrets } =
-        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- a one-time route stays out of every isolate's entry.
-        await import("~/server/worker/copy-secrets");
-      return copyWorkerSecrets(request, env);
-    }
-    return handleHttpRequest(request, await withStoreSecrets(env), ctx);
-  },
+  fetch: async (request, env, ctx) =>
+    handleHttpRequest(request, await withStoreSecrets(env), ctx),
   queue: async (batch, env, ctx) =>
     handleQueueInvocation(batch, await withStoreSecrets(env), ctx),
   scheduled: async (controller, env) =>

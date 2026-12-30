@@ -20,7 +20,7 @@ The Run keeps the handback decision. Check the Product’s current attachments b
 
 ## Runner configuration
 
-Leave the Worker bindings unset until there is a trusted runner and an approved public source. Keep the setup across sessions.
+Production reads these three values from Secrets Store as `cubby_public_manual_runner_token`, `cubby_public_manual_catalog_base` and `cubby_public_manual_catalog_key`. On any other deployment, leave them unset until there is a trusted runner and an approved public source. Keep the setup across sessions.
 
 - `PUBLIC_MANUAL_RUNNER_TOKEN` is a random 32-byte value encoded as lowercase hex with the prefix `cubby_manual_`. Provision it to Cubby and this runner only.
 - `PUBLIC_MANUAL_CATALOG_BASE` is an HTTPS directory on the approved publisher or catalog host, for example `https://manuals.example.com/public/`. Provision the same base to Cubby and the runner.
