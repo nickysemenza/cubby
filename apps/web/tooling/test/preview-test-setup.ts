@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach } from "vite-plus/test";
 
 // The app's real Tailwind entry point — components' utility classes (the
@@ -7,6 +7,11 @@ import { afterEach } from "vite-plus/test";
 // exists to check) only affect layout once this is loaded; jsdom's `ui`
 // project never needed it because jsdom has no layout engine to feed.
 import "~/styles.css";
+
+// Testing Library's one second includes loading what the page imports on
+// demand, which takes longer than that on a busy machine. This stays under the
+// shortest test limit, so a missing element still names itself.
+configure({ asyncUtilTimeout: 4_000 });
 
 // Unlike `ui-test-setup.ts` (jsdom, run in Node), the `preview` project runs
 // inside a real Chromium tab: `localStorage`/`sessionStorage` are the
