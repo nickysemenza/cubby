@@ -22,6 +22,7 @@ import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import {
   and,
   eq,
+  gt,
   gte,
   inArray,
   isNotNull,
@@ -1107,7 +1108,10 @@ export async function insertParcelSyncReceipt(
   await getDb(db).insert(parcelSyncReceipt).values(receipt);
 }
 
-/** Syncs one member's account finished per household day. */
+/**
+ * Syncs that read one member's account, per household day. A deferred or failed
+ * read leaves a receipt too, with an error and no deliveries.
+ */
 export async function readParcelSyncDays(
   db: Database,
   ledgerPartyId: string,
@@ -1122,6 +1126,10 @@ export async function readParcelSyncDays(
     .where(
       and(
         eq(parcelSyncReceipt.ledgerPartyId, ledgerPartyId),
+        or(
+          isNull(parcelSyncReceipt.error),
+          gt(parcelSyncReceipt.deliveriesSeen, 0),
+        ),
         gte(
           parcelSyncReceipt.completedAt,
           householdDateTime(syncActivityFrom(today)),

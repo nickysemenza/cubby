@@ -20,6 +20,7 @@ export async function withMailSearchProgress<T extends { mailboxId: string }>(
     searches: MailSearchProgress;
     searchDays: SyncActivityDay[];
     lastSearchAt: string | null;
+    lastCheckedAt: string | null;
   })[]
 > {
   const targets = (await listGmailSyncTargets(db)).filter(
@@ -27,7 +28,7 @@ export async function withMailSearchProgress<T extends { mailboxId: string }>(
   );
   return Promise.all(
     mailboxes.map(async (mailbox) => {
-      const { coverage } = await loadGmailCursor(db, {
+      const { coverage, lastPolledAt } = await loadGmailCursor(db, {
         ledgerPartyId,
         mailboxId: mailbox.mailboxId,
       });
@@ -45,6 +46,7 @@ export async function withMailSearchProgress<T extends { mailboxId: string }>(
         ...mailbox,
         searchDays: denseSyncDays(byDay),
         lastSearchAt: finished.sort().at(-1) ?? null,
+        lastCheckedAt: lastPolledAt?.toISOString() ?? null,
         searches: summarizeMailSearchProgress(
           coverage,
           target?.scopedQueries ?? [],

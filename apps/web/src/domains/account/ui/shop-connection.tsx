@@ -154,23 +154,28 @@ function backfillState(input: {
   };
 }
 
-/** The account's lifetime 429s, and when the last one came if it is on record. */
+/** The account's lifetime rate limits from Shop (an HTTP 429 or its
+ * `rate_limited` reply), and when the last one came if it is on record. */
 function accountLimits(
   syncHealth: ShopSyncHealth,
   displayNow: number | undefined,
 ): SyncFigure {
   const { upstream429Count, localDeferralCount, lastUpstream429At } =
     syncHealth;
-  const detail = `429s ${formatCount(upstream429Count)} · deferrals ${formatCount(localDeferralCount)}, all time`;
+  const detail = `rate limits ${formatCount(upstream429Count)} · deferrals ${formatCount(localDeferralCount)}, all time`;
   if (lastUpstream429At) {
     const last = instantFigure(lastUpstream429At, displayNow, detail);
-    return { ...last, value: <>Last 429 {last.value}</> };
+    return { ...last, value: <>Last rate limit {last.value}</> };
   }
   return {
-    value: upstream429Count > 0 ? "Last 429 not recorded" : "No 429s",
+    value: upstream429Count > 0 ? "Last one not recorded" : "No rate limits",
     detail,
   };
 }
+
+/** The last household day a window covers; `windowTo` is the midnight after it. */
+const lastDayOf = (window: { windowTo: string }) =>
+  formatInstant(new Date(Date.parse(window.windowTo) - 1), "dateShort");
 
 function routineJob(
   syncHealth: ShopSyncHealth | null,
@@ -186,9 +191,8 @@ function routineJob(
     moved: instantFigure(latest?.completedAt, displayNow),
     progress: latest
       ? {
-          value: formatInstant(latest.windowTo, "monthDayTime"),
+          value: lastDayOf(latest),
           detail: "read through",
-          title: formatInstant(latest.windowTo, "timestampExact"),
         }
       : undefined,
     pace: today
@@ -238,7 +242,7 @@ function backfillJob(input: {
         ? "Scanning for the first orders"
         : null,
     latestBackfill && backfill.scope !== "all"
-      ? `Latest backfill window ${formatInstant(latestBackfill.windowFrom, "dateShort")} – ${formatInstant(latestBackfill.windowTo, "dateShort")}`
+      ? `Latest backfill window ${formatInstant(latestBackfill.windowFrom, "dateShort")} – ${lastDayOf(latestBackfill)}`
       : null,
   ].filter((fact) => fact !== null);
   return {
@@ -259,8 +263,10 @@ function backfillJob(input: {
     limits: {
       value:
         backfill.upstream429Count > 0
-          ? `429s ${formatCount(backfill.upstream429Count)}`
-          : "No 429s",
+          ? countLabel(backfill.upstream429Count, "rate limit", {
+              formatted: true,
+            })
+          : "No rate limits",
       detail: `deferrals ${formatCount(backfill.localDeferralCount)}, this Run`,
     },
     about: (
@@ -324,11 +330,6 @@ function ShopSyncSection({
     Boolean(backfill && (backfill.status === "running" || backfillPaused));
   if (!data.connected && !showDisconnectedBackfill) return null;
 
-  const hasCompletedSync = Boolean(
-    syncHealth?.latestIncremental ||
-    syncHealth?.latestBackfill ||
-    backfill?.status === "completed",
-  );
   // The second clock stands still between waits, so ages read the display clock.
   const clock = Math.max(now, displayNow ?? now);
   const hasPageWait = Number.isFinite(waitingUntilMs) && waitingUntilMs > 0;
@@ -346,7 +347,11 @@ function ShopSyncSection({
       ? [
           routineJob(
             syncHealth,
-            routineState({ retryAtMs, now, synced: hasCompletedSync }),
+            routineState({
+              retryAtMs,
+              now,
+              synced: Boolean(syncHealth?.latestIncremental),
+            }),
             displayNow,
           ),
         ]

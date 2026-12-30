@@ -64,7 +64,7 @@ export type ShopBackfillStatus = z.infer<typeof shopBackfillStatus>;
 const shopSyncHealth = z.object({
   upstream429Count: z.int().nonnegative(),
   localDeferralCount: z.int().nonnegative(),
-  /** When Shop last answered 429; null if never, or before it was recorded. */
+  /** When Shop last refused for rate limits (HTTP 429 or its `rate_limited` reply); null if never, or before it was recorded. */
   lastUpstream429At: z.iso.datetime().nullable(),
   /** Pages the routine (incremental) sync read per household day. */
   incrementalDays: z.array(syncActivityDay),

@@ -109,11 +109,16 @@ export const loadGmailCursor = async (
     /** Hold through the caller's checkpoint transaction before merging coverage. */
     lock?: true;
   },
-): Promise<{ historyId: string | null; coverage: MailboxCoverage | null }> => {
+): Promise<{
+  historyId: string | null;
+  coverage: MailboxCoverage | null;
+  lastPolledAt: Date | null;
+}> => {
   const query = getDb(db)
     .select({
       historyId: mailboxCursor.historyId,
       coverage: mailboxCursor.coverage,
+      lastPolledAt: mailboxCursor.lastPolledAt,
     })
     .from(mailboxCursor)
     .where(mailboxWhere(input))
@@ -122,6 +127,7 @@ export const loadGmailCursor = async (
   return {
     historyId: row?.historyId ?? null,
     coverage: row?.coverage ? mailboxCoverage.parse(row.coverage) : null,
+    lastPolledAt: row?.lastPolledAt ?? null,
   };
 };
 

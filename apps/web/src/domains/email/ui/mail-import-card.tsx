@@ -16,7 +16,6 @@ import {
 import { entityListHref } from "~/entity/entity-list-href";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
-import { observability } from "~/integrations/tanstack-query/generated/domains/observability.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
@@ -49,6 +48,8 @@ function NeedsYouLink() {
   );
 }
 
+/** Checks run hourly by day, so a day without one is late. */
+const CHECK_LATE_AFTER_MS = 24 * 3_600_000;
 /** A crawl left on with searches to run has stalled once two days pass without one. */
 const CRAWL_STALLED_AFTER_MS = 48 * 3_600_000;
 
@@ -68,9 +69,12 @@ function backfillState(input: {
   if (!mailboxOn)
     return { label: "Paused", stage: "ended", reason: "Mail checks off" };
   return {
-    label: searching ? "Searching" : "Waiting for its turn",
-    stage: searching ? "working" : "waiting",
+    label: "On",
+    stage: "waiting",
+    reason: searching ? "Part-way through a search" : undefined,
+    // A long search finishes nothing for days, so only an idle crawl stalls.
     stalled:
+      !searching &&
       now !== undefined &&
       lastSearchAt !== null &&
       now - Date.parse(lastSearchAt) > CRAWL_STALLED_AFTER_MS,
@@ -119,7 +123,6 @@ function MailImportSettingsBody({
     refetchOnMount: true,
     refetchOnWindowFocus: true,
   });
-  const pulse = useQuery(observability.householdPulse.queryOptions({}));
   const toggle = useActionMutation({
     mutationFn: () => purchaseImport.setMailImport.mutationOptions(),
     success:
@@ -169,9 +172,6 @@ function MailImportSettingsBody({
   });
 
   const mailboxes = status.data?.mailboxes ?? [];
-  const gmailHeartbeat = pulse.data?.data?.sourceHeartbeats.find(
-    (h) => h.key === "gmail",
-  );
 
   return (
     <Stack gap="md">
@@ -191,28 +191,30 @@ function MailImportSettingsBody({
         const id = `mail-import-${mailbox.mailboxId}`;
         const importState: SyncJobState = !mailbox.enabled
           ? { label: "Paused", stage: "ended", reason: "Mail checks off" }
-          : gmailHeartbeat?.status === "quiet"
+          : displayNow !== undefined &&
+              mailbox.lastCheckedAt !== null &&
+              displayNow - Date.parse(mailbox.lastCheckedAt) >
+                CHECK_LATE_AFTER_MS
             ? {
                 label: "Quiet",
                 stage: "waiting",
-                reason: gmailHeartbeat.detail,
+                reason: "No check for over a day",
               }
             : { label: "Active", stage: "done" };
-        const { vendors, charges, inProgress } = mailbox.searches;
-        const finished = vendors.completed + charges.completed;
-        const total = vendors.total + charges.total;
+        const { vendors, charges, senders, inProgress } = mailbox.searches;
+        const finished =
+          vendors.completed + charges.completed + senders.completed;
+        const total = vendors.total + charges.total + senders.total;
         const remainingSearches = total - finished;
         const jobs: SyncJob[] = [
           {
             name: "Daily import",
             state: importState,
-            moved: gmailHeartbeat?.lastSeenAt
-              ? instantFigure(
-                  gmailHeartbeat.lastSeenAt,
-                  displayNow,
-                  "last checked",
-                )
-              : undefined,
+            moved: instantFigure(
+              mailbox.lastCheckedAt,
+              displayNow,
+              "last checked",
+            ),
             pace: mailbox.enabled
               ? { value: "Hourly", detail: "7 a.m.–10 p.m. PT" }
               : undefined,
@@ -234,7 +236,16 @@ function MailImportSettingsBody({
             ),
             progress: {
               value: `${formatCount(finished)} / ${formatCount(total)} searches`,
-              detail: `${formatCount(vendors.completed)} / ${formatCount(vendors.total)} vendors · ${formatCount(charges.completed)} / ${formatCount(charges.total)} charges`,
+              detail: [
+                ["vendors", vendors] as const,
+                ["charges", charges] as const,
+                ...(senders.total > 0 ? [["senders", senders] as const] : []),
+              ]
+                .map(
+                  ([label, search]) =>
+                    `${formatCount(search.completed)} / ${formatCount(search.total)} ${label}`,
+                )
+                .join(" · "),
             },
             pace: {
               value: countLabel(

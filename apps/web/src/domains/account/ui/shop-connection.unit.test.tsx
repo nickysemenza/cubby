@@ -167,8 +167,10 @@ describe("ShopConnection", () => {
     expect(screen.getByText("Not yet")).toBeVisible();
     expect(screen.queryByText(/Latest backfill window/u)).toBeNull();
     expect(screen.queryByText(/Oldest order seen/u)).toBeNull();
-    expect(screen.getByText("No 429s")).toBeVisible();
-    expect(screen.getByText("429s 0 · deferrals 0, all time")).toBeVisible();
+    expect(screen.getAllByText("No rate limits")[0]).toBeVisible();
+    expect(
+      screen.getByText("rate limits 0 · deferrals 0, all time"),
+    ).toBeVisible();
     expect(ops).toEqual(["shop.status"]);
   });
 
@@ -292,9 +294,11 @@ describe("ShopConnection", () => {
     expect(screen.getByText("1 shipment · 3 pages")).toBeVisible();
     expect(screen.getByText("1 unresolved")).toBeVisible();
     expect(screen.getByText("Oldest order seen Jun 15, 2024")).toBeVisible();
-    // The account's lifetime 429s stay apart from this Run's.
-    expect(screen.getByText("Last 429 not recorded")).toBeVisible();
-    expect(screen.getByText("429s 1 · deferrals 2, all time")).toBeVisible();
+    // The account's lifetime rate limits stay apart from this Run's.
+    expect(screen.getByText("Last one not recorded")).toBeVisible();
+    expect(
+      screen.getByText("rate limits 1 · deferrals 2, all time"),
+    ).toBeVisible();
     expect(screen.getByText("deferrals 0, this Run")).toBeVisible();
     expect(
       screen.getByRole("link", { name: /Shop history backfill/i }),
@@ -468,7 +472,9 @@ describe("ShopConnection", () => {
     });
 
     render(<ShopConnection />, { wrapper: harness.wrapper });
-    expect(await screen.findByText("Healthy")).toBeVisible();
+    expect(await screen.findByText("Complete")).toBeVisible();
+    // A finished backfill says nothing about the routine sync.
+    expect(screen.getByText("Connected")).toBeVisible();
     expect(screen.getByText("History backfill")).toBeVisible();
     expect(screen.getByText("Complete")).toBeVisible();
     expect(screen.getByText("100 orders")).toBeVisible();

@@ -29,7 +29,7 @@ export const rateGate = sqliteTable(
     blockedUntilMs: integer("blocked_until_ms"),
     upstream429Count: integer("upstream_429_count").notNull(),
     localDeferralCount: integer("local_deferral_count").notNull(),
-    /** When the provider last answered 429; null before this was recorded. */
+    /** When the provider last refused for rate limits; null before this was recorded. */
     lastUpstream429AtMs: integer("last_upstream_429_at_ms"),
     lastErrorDetail: text("last_error_detail"),
     updatedAtMs: integer("updated_at_ms").notNull(),

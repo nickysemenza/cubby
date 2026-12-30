@@ -131,8 +131,8 @@ describe("ParcelConnection", () => {
     expect(
       screen.getByText(/200-delivery store is full/u, { selector: "p" }),
     ).toBeVisible();
-    expect(screen.getByText("7/18 reads this hour")).toBeVisible();
-    expect(screen.getByText("15/15 adds today")).toBeVisible();
+    expect(screen.getByText("7/18 reads, past 60 min")).toBeVisible();
+    expect(screen.getByText("15/15 adds, UTC day")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Clear rate limit" }));
     await waitFor(() => expect(screen.queryByText("Cap paused")).toBeNull());
     expect(calls).toContain("parcel.clearRateLimit");

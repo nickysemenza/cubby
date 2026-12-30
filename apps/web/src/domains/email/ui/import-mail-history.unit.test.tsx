@@ -26,6 +26,7 @@ const mailboxStatus = {
       },
       searchDays: [],
       lastSearchAt: null,
+      lastCheckedAt: null,
     },
   ],
 } satisfies MailImportStatus;

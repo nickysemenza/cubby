@@ -281,14 +281,18 @@ export function ParcelConnection({
         }
       : { value: burst },
     limits: {
-      value: `${formatCount(read.used)}/${formatCount(read.limit)} reads this hour`,
+      value: `${formatCount(read.used)}/${formatCount(read.limit)} reads, past 60 min`,
       detail: (
         <>
           <span className="block">
-            {formatCount(add.used)}/{formatCount(add.limit)} adds today
+            {formatCount(add.used)}/{formatCount(add.limit)} adds, UTC day
           </span>
           <span className="block" title={last429?.title}>
-            {last429 ? <>Last 429 {last429.value}</> : "No 429 recorded"}
+            {last429 ? (
+              <>Last rate limit {last429.value}</>
+            ) : (
+              "No rate limit recorded"
+            )}
           </span>
         </>
       ),
