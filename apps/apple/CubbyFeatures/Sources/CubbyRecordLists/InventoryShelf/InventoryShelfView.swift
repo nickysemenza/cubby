@@ -275,7 +275,8 @@
         private func facetMenu(_ facet: InventoryShelfFacet, choices: [InventoryShelfFacetChoice])
             -> some View
         {
-            Menu(facet.title) {
+            let chosen = choices.dropFirst().first { $0.value == query[keyPath: facet.selection] }
+            return Menu {
                 // The response puts its clear option first. A real tag may also be named "@all".
                 if let all = choices.first {
                     facetChoice(all, facet: facet, value: nil)
@@ -283,24 +284,39 @@
                 ForEach(Array(choices.dropFirst()), id: \.value) { choice in
                     facetChoice(choice, facet: facet, value: choice.value)
                 }
+            } label: {
+                if let shade = chosen?.hex {
+                    Label {
+                        Text(facet.title)
+                    } icon: {
+                        Image(menuSwatch: shade)
+                    }
+                } else {
+                    Text(facet.title)
+                }
             }
         }
 
         private func facetChoice(
             _ choice: InventoryShelfFacetChoice, facet: InventoryShelfFacet, value: String?
         ) -> some View {
-            let selected = query[keyPath: facet.selection] == value
             let label = "\(choice.label) (\(choice.count.formatted(.number)))"
-            return Button {
-                setFacet(facet, to: value)
-            } label: {
-                if selected {
-                    Label(label, icon: .check)
+            // A toggle checks the chosen row and leaves its image free for the shade.
+            return Toggle(
+                isOn: Binding(
+                    get: { query[keyPath: facet.selection] == value },
+                    set: { _ in setFacet(facet, to: value) })
+            ) {
+                if let shade = choice.hex {
+                    Label {
+                        Text(label)
+                    } icon: {
+                        Image(menuSwatch: shade)
+                    }
                 } else {
                     Text(label)
                 }
             }
-            .accessibilityAddTraits(selected ? .isSelected : [])
         }
 
         private func quickTypes(_ choices: [InventoryShelfFacetChoice]) -> some View {
@@ -376,12 +392,13 @@
                     }
                     ForEach(InventoryShelfFacet.allCases) { facet in
                         if let value = query[keyPath: facet.selection] {
-                            let label = facetLabel(facet, value: value, summary: summary)
-                            let hex =
-                                facet == .color
-                                ? visibleItems.first { $0.colorFamily?.rawValue == value }?.colorSwatchHex
-                                : nil
-                            removeFilter(label, hex: hex) {
+                            let choice = facet.choices(in: summary).dropFirst().first {
+                                $0.value == value
+                            }
+                            removeFilter(
+                                choice?.label ?? facetLabel(facet, value: value),
+                                swatch: choice?.hex.map { ColorSwatch(hexes: [$0], size: .small) }
+                            ) {
                                 $0[keyPath: facet.selection] = nil
                                 if facet == .color { $0.includeNearbyColors = false }
                             }
@@ -395,12 +412,8 @@
             .scrollIndicators(.hidden)
         }
 
-        private func facetLabel(_ facet: InventoryShelfFacet, value: String, summary: InventoryShelfOut)
-            -> String
-        {
-            if let choice = facet.choices(in: summary).dropFirst().first(where: { $0.value == value }) {
-                return choice.label
-            }
+        /// Names a chosen filter the current choices no longer include.
+        private func facetLabel(_ facet: InventoryShelfFacet, value: String) -> String {
             if facet == .maker, let selectedMaker, selectedMaker.id == value {
                 return selectedMaker.name
             }
@@ -408,12 +421,13 @@
         }
 
         private func removeFilter(
-            _ title: String, hex: String? = nil, action: @escaping (inout InventoryShelfQuery) -> Void
+            _ title: String, swatch: ColorSwatch? = nil,
+            action: @escaping (inout InventoryShelfQuery) -> Void
         ) -> some View {
             Button {
                 updateQuery(action)
             } label: {
-                InventoryShelfPill(title: title, selected: true, swatchHex: hex, icon: .close)
+                InventoryShelfPill(title: title, selected: true, swatch: swatch, icon: .close)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Remove \(title) filter")

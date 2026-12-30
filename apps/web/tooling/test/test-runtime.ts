@@ -23,9 +23,17 @@ const moduleRuleTypes = {
 >;
 
 /** Adapt v2 build output to Wrangler's public, in-memory test configuration. */
-export async function builtWorkerTestConfig(root: string) {
+export async function builtWorkerTestConfig(root: string, workerName?: string) {
   const output = await readBuildOutput(root);
-  const built = output.workers.default;
+  const built = workerName
+    ? Object.values(output.workers).find(
+        (candidate) => candidate.config.name === workerName,
+      )
+    : output.workers.default;
+  if (!built)
+    throw new Error(
+      `The build output under ${root} has no Worker named ${JSON.stringify(workerName)}`,
+    );
   const { manifest, ...worker } = built.config;
   if (!built.bundleDir || !manifest)
     throw new Error(

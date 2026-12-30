@@ -1,0 +1,493 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "d1e9c08f-6951-464b-aa2a-8de45f86368e",
+  "prevIds": [
+    "6ab55140-088d-426b-a56e-ad79069ed57b"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "Color"
+      ],
+      "writes": [
+        "s|tbl|public.Color",
+        "n|tbl|public.Color",
+        "e|tbl|public.Color",
+        "n|rel|public.Color",
+        "n|type|public.Color",
+        "n|rel|public.Color_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Color",
+        "Color_shortcode_uidx"
+      ],
+      "writes": [
+        "s|idx|public.Color_shortcode_uidx",
+        "n|idx|public.Color_shortcode_uidx",
+        "e|idx|public.Color_shortcode_uidx",
+        "n|rel|public.Color_shortcode_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.Color",
+        "n|sch|public",
+        "n|col|public.Color.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Color",
+        "Color_live_brand_name_uidx"
+      ],
+      "writes": [
+        "s|idx|public.Color_live_brand_name_uidx",
+        "n|idx|public.Color_live_brand_name_uidx",
+        "e|idx|public.Color_live_brand_name_uidx",
+        "n|rel|public.Color_live_brand_name_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.Color",
+        "n|sch|public",
+        "n|col|public.Color.brandId",
+        "n|col|public.Color.nameKey"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Color",
+        "Color_live_word_uidx"
+      ],
+      "writes": [
+        "s|idx|public.Color_live_word_uidx",
+        "n|idx|public.Color_live_word_uidx",
+        "e|idx|public.Color_live_word_uidx",
+        "n|rel|public.Color_live_word_uidx"
+      ],
+      "reads": [
+        "n|tbl|public.Color",
+        "n|sch|public",
+        "n|col|public.Color.nameKey"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Color",
+        "Color_brandId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Color_brandId_idx",
+        "n|idx|public.Color_brandId_idx",
+        "e|idx|public.Color_brandId_idx",
+        "n|rel|public.Color_brandId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Color",
+        "n|sch|public",
+        "n|col|public.Color.brandId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Color"
+      ],
+      "writes": [
+        "s|fk|public.Color.Color_brandId_Vendor_id_fk",
+        "n|fk|public.Color.Color_brandId_Vendor_id_fk",
+        "e|fk|public.Color.Color_brandId_Vendor_id_fk",
+        "n|con|public.Color.Color_brandId_Vendor_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Color",
+        "n|sch|public",
+        "n|tbl|public.Vendor",
+        "n|sch|public",
+        "n|col|public.Color.brandId",
+        "n|col|public.Vendor.id",
+        "e|uniqueness|public.Vendor.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "Color",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "shortcode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "brandId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "nameKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "family",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "hex",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "source",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "Color_shortcode_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "Color_live_brand_name_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "brandId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "nameKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"deletedAt\" IS NULL AND \"brandId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "Color_live_word_uidx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "nameKey",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"deletedAt\" IS NULL AND \"brandId\" IS NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "Color_brandId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "brandId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "Color_brandId_Vendor_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "brandId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Vendor",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "Color_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "Color_nameKey_check",
+        "value": "\"nameKey\" <> ''",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "Color_family_check",
+        "value": "\"family\" IN ('Black', 'Gray', 'White', 'Cream', 'Beige', 'Brown', 'Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Navy', 'Purple', 'Pink', 'Gold', 'Silver')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "Color_source_check",
+        "value": "\"source\" IN ('manufacturer', 'photo', 'ai', 'member')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Color",
+        "name": "Color_hex_check",
+        "value": "\"hex\" IS NULL OR \"hex\" ~ '^#[0-9A-F]{6}$'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

@@ -588,7 +588,7 @@ struct ReportSlotModelTests {
         service.controlFails.withLock { $0 = true }
         let model = model(service)
         #expect(await model.run(retry, confirmed: false) == nil)
-        #expect(model.actionError == "Distinctive control failure")
+        #expect(model.actionError == "CONFLICT: Distinctive control failure")
         #expect(model.busyActionID == nil)
     }
 

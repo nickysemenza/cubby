@@ -428,6 +428,7 @@ type Plan = {
   recoveryOf?: string;
   retryOf?: string;
   recent?: boolean;
+  tryPurchaseGapFirst?: true;
 };
 
 /** Only the canonical parent of a configured terminal order segment can
@@ -608,7 +609,11 @@ export async function* productCapturePlans(
     }
   }
   if (scan && proven.length < PAGE_SIZE) scan.next = null;
-  if (!only && !orderFirst) yield* orderOnlyCapturePlans(db, grant);
+  if (!only && !orderFirst) {
+    for await (const plan of orderOnlyCapturePlans(db, grant)) {
+      yield { ...plan, tryPurchaseGapFirst: true as const };
+    }
+  }
 }
 
 /** Settled work follows the accepted line and the Product revision. A newer

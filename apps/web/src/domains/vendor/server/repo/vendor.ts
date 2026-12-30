@@ -51,6 +51,7 @@ import {
 import { uniqBy } from "es-toolkit";
 import { z } from "zod";
 
+import { foldBrandColors } from "~/domains/color/server/repo/color";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import {
   refreshRepointedBrandProducts,
@@ -2196,6 +2197,7 @@ export const vendorMergeEdgeHandlers = (context: VendorMergeEdgeContext) => {
     },
     moveIdentifierSources: () =>
       repointVendorIdentifierSources(tx, { keepId, loserIds: losers }),
+    foldColors: () => foldBrandColors(tx, { keepId, losers, actor }),
     foldAccounts: async () => {
       onAccountFold(
         await foldVendorAccountsInto(tx, {

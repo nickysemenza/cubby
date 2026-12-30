@@ -13,6 +13,7 @@ import { lazy, Suspense, useState } from "react";
 import type { z } from "zod";
 
 import { receiptInvestigationActions } from "~/domains/browser-companion/ui/receipt-investigation";
+import { ProductColorField } from "~/domains/color/ui/product-color-field";
 import { ProductOwnerEditor } from "~/domains/inventory/ui/product-owner-editor";
 import {
   collectionAction,
@@ -380,6 +381,23 @@ export const plugin = defineEntityWebPlugin("product")({
     "product-cost": implemented(productDetailFields["product-cost"]),
     "product-id": implemented(productDetailFields["product-id"]),
     "product-category": implemented(productDetailFields["product-category"]),
+    // A product can keep its own shade without naming a color.
+    "product-color": implemented((product) =>
+      product.color ||
+      fieldValueOf(product.fields.colorFamily) ||
+      product.colorSwatchHex
+        ? {
+            filterAction: null,
+            value: (
+              <ProductColorField
+                productId={product.id}
+                productName={product.name}
+                name={product.color}
+              />
+            ),
+          }
+        : { value: undefined },
+    ),
     "product-artists": implemented((product) => {
       const linkedArtists = product.linkedArtists ?? [];
       const categoryFeature = fieldValueOf(product.fields.categoryFeature);

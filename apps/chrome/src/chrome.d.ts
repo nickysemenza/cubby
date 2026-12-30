@@ -162,6 +162,7 @@ declare namespace chrome {
       active: boolean;
       incognito?: boolean;
       windowId?: number;
+      groupId?: number;
       status?: string;
       pendingUrl?: string;
       id?: number;
@@ -215,6 +216,9 @@ declare namespace chrome {
       color: string;
       tabId?: number;
     }): Promise<void>;
+    const setBadgeTextColor:
+      | ((details: { color: string; tabId?: number }) => Promise<void>)
+      | undefined;
     function getBadgeText(details: { tabId?: number }): Promise<string>;
     function setTitle(details: {
       title: string;
@@ -242,12 +246,24 @@ declare namespace chrome {
   }
 
   namespace tabGroups {
+    type Color =
+      | "grey"
+      | "blue"
+      | "red"
+      | "yellow"
+      | "green"
+      | "pink"
+      | "purple"
+      | "cyan"
+      | "orange";
     interface TabGroup {
       id: number;
       title?: string;
+      color?: Color;
       collapsed?: boolean;
       windowId: number;
     }
+    const get: ((groupId: number) => Promise<TabGroup>) | undefined;
     const query:
       | ((queryInfo: {
           title?: string;
@@ -259,19 +275,15 @@ declare namespace chrome {
           groupId: number,
           updateProperties: {
             title?: string;
-            color?:
-              | "grey"
-              | "blue"
-              | "red"
-              | "yellow"
-              | "green"
-              | "pink"
-              | "purple"
-              | "cyan"
-              | "orange";
+            color?: Color;
             collapsed?: boolean;
           },
         ) => Promise<TabGroup>)
+      | undefined;
+    const onRemoved:
+      | {
+          addListener(callback: (group: TabGroup) => void): void;
+        }
       | undefined;
   }
 

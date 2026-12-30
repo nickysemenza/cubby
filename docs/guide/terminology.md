@@ -18,6 +18,10 @@ resolves concepts whose names differ across layers.
   place money lives. “Expense line” or, after that relationship has been made
   explicit, “line” is acceptable shorthand; a bare “line” must not introduce
   the entity on its own.
+- A **Price** (`Price`, `PRC-`) is what a Seller asked for a Product on a date,
+  bought or not. It never adds spend. An **estimate** is a Price worked out from
+  something similar because nobody sells the Product alone. Once every part of a
+  kit has a Price per `each`, the kit's cost is split in that proportion.
 - An Expense's **line kind** is its receipt role. `principal` means merchandise
   or a service; tax, shipping, discount, fee, tip, and `other_adjustment` remain
   real productless spend lines rather than categories of merchandise.
@@ -657,7 +661,14 @@ A saved view selects stock and declares how to show it. Collections open as phot
 The apparel saved view opens on the viewing member’s stock. A brand narrows the current results. Opening the full vendor leaves that scope. A change to the title, type, size, brand or colors applies to everyone who owns that exact Product. Fit notes stay with the Inventory entry.
 
 **Color family**:
-A searchable Product color. A patterned item can match two families. The maker’s shade stays on the Product. For apparel, two agreeing photo angles can fill an undecided family. A measured swatch can illustrate that family only while it agrees. A member’s correction or explicit None takes precedence.
+One of sixteen broad colors that Products are filtered and grouped by. A Product can match two. Nothing chooses a family from a shade when a color name already says it.
+
+**Color**:
+One color name and the shade it stands for. A brand’s own color belongs to that brand. A shared word, such as Olive, belongs to every brand and carries a typical shade. A color is always one shade; “Black / Gold” looks up each half. A Product keeps only its brand and its color name, exactly as the maker writes it, and looks the shade up when it is shown, so correcting a color corrects every Product that uses it. Without an exact shade, a brand’s color borrows the shared word’s, then the family’s standard one. A person’s value outranks a manufacturer’s, then a photo’s, then a guess.
+_Avoid_: swatch, colorway
+
+**Own color**:
+A family, second family or shade kept on one Product because that copy differs from its brand’s color, such as a faded shirt. It always wins, even when the shade looks like another family. “Use brand color” clears it. A member’s explicit None means the Product shows no color. Only a person sets one. Agreeing photos add a shade to the brand’s color instead.
 
 **Inventory tag**:
 A label on physical stock, visible to everyone who can see that entry. Product tags describe compatibility across copies. Inventory tags can describe a single copy. If one of three shirts needs both cleaning and tailoring, it counts once under each tag and the entry still holds three shirts. A tag on measured stock covers the whole entry. To discard leaves the item in stock until someone confirms disposal.

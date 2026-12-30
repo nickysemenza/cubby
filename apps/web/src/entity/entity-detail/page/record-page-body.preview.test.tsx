@@ -220,6 +220,8 @@ const catalogRows = Array.from({ length: 14 }, (_, index) => ({
   id: testShortcode("product", `page-row-${index}`),
   name: `Copper elbow ${index + 1}`,
   brand: "Alder Brass",
+  color: null,
+  finish: null,
   size: null,
   sizeSortValue: null,
   lastPrice: null,

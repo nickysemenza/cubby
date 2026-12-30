@@ -41,6 +41,7 @@ import {
 } from "~/server/ai/gateway-request";
 import { SqlDurableObject } from "~/server/durable-sql-object";
 import { reportServerError } from "~/server/errors/report-error";
+import { withStoreSecrets } from "~/server/store-secrets";
 
 import { initializeGatewayEgress } from "./repo/gateway-egress-initialization";
 import {
@@ -422,16 +423,19 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
 
   async fetch(request: Request): Promise<Response> {
     const input = gatewayEgressInput.parse(await request.json());
+    const { AI_GATEWAY_API_KEY: gatewayToken } = await withStoreSecrets(
+      this.env,
+    );
     const byokJev = isByokJevEndpoint(input.provider, input.endpoint);
-    if (byokJev && !this.env.AI_GATEWAY_API_KEY)
-      throw new Error("Jev BYOK requires the AI_GATEWAY_API_KEY Worker secret");
+    if (byokJev && !gatewayToken)
+      throw new Error("Jev BYOK requires the AI Gateway token");
     const credit = subscriberCreditSource(
       input.provider,
       new Headers(input.headers),
     );
     // Preserve the configuration refusal across the Durable Object boundary.
     // A thrown error here looks like a transient transport failure to the queue.
-    if (credit && !this.env.AI_GATEWAY_API_KEY)
+    if (credit && !gatewayToken)
       return new Response("Subscriber credit requires gateway authentication", {
         status: 401,
       });
@@ -526,14 +530,14 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
         signal: controller.signal,
         query: async () => query,
       };
-      if (provider !== "workers-ai" && !this.env.AI_GATEWAY_API_KEY)
+      if (provider !== "workers-ai" && !gatewayToken)
         throw new Error(
-          "Paid third-party AI requires the AI_GATEWAY_API_KEY Worker secret for gateway authentication",
+          "Paid third-party AI requires the AI Gateway token for gateway authentication",
         );
       const byokRequest = byokJev
         ? workersAiRunRequest({
             accountId: CF_ACCOUNT_ID,
-            token: this.env.AI_GATEWAY_API_KEY,
+            token: gatewayToken,
             model: workersAiModel(endpoint),
             input: query,
             gateway: { id: gatewayId, ...controls },
@@ -555,7 +559,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
               accountId: CF_ACCOUNT_ID,
               gatewayId,
               provider,
-              token: this.env.AI_GATEWAY_API_KEY,
+              token: gatewayToken,
               request: outbound,
               controls,
             });

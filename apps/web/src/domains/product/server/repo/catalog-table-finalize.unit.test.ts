@@ -16,6 +16,8 @@ function makeRow(
   return {
     id: testShortcode("product", seed),
     brand: "Cedar",
+    color: null,
+    finish: null,
     size: "100 ct",
     sizeSortValue: 100,
     lastPrice: 6.5,
@@ -48,6 +50,69 @@ function makeTableWithRows(
 }
 
 describe("finalizeCatalogTableSection", () => {
+  it("shows color and finish once, and filters by family in palette order", () => {
+    const solid = (
+      ...families: NonNullable<RawCatalogRow["color"]>["families"]
+    ): RawCatalogRow["color"] => ({
+      name: families.join(" / "),
+      families,
+      pattern: "solid",
+      hexes: [],
+      from: "family",
+    });
+    const column = (label: string) => ({
+      key: label.toLowerCase(),
+      label,
+      kind: "text" as const,
+      align: "start" as const,
+    });
+    const table = (
+      colors: readonly RawCatalogRow["color"][],
+      labels: readonly string[] = [],
+    ) =>
+      finalizeCatalogTableSection({
+        id: "paint",
+        title: "Paint",
+        specColumns: labels.map(column),
+        rows: colors.map((color, index) =>
+          makeRow(`paint-${index}`, {
+            name: `Paint ${index}`,
+            size: null,
+            color,
+            finish: index < 2 ? "Matte" : null,
+          }),
+        ),
+      });
+    const eight = [
+      solid("Blue"),
+      solid("Gold", "Black"),
+      solid("Blue"),
+      ...Array.from({ length: 5 }, () => null),
+    ];
+
+    const built = table(eight, ["Colour", "Trim color"]);
+    expect(built).toMatchObject({
+      showColorColumn: true,
+      showFinishColumn: true,
+      specColumns: [{ label: "Trim color" }],
+      colorFilter: [
+        { family: "Black", hex: "#242428" },
+        { family: "Blue", hex: "#4779AB" },
+        { family: "Gold", hex: "#B69542" },
+      ],
+    });
+    expect(table(eight.slice(0, 7)).colorFilter).toEqual([]);
+    expect(table(eight, ["Finish"])).toMatchObject({
+      showFinishColumn: false,
+      specColumns: [{ label: "Finish" }],
+    });
+    // One colored row keeps the table's own column and adds none.
+    expect(table([solid("Blue"), null], ["Color"])).toMatchObject({
+      showColorColumn: false,
+      specColumns: [{ label: "Color" }],
+    });
+  });
+
   it("leaves ambiguous or inconsistent values as stated", () => {
     expect(catalogValue("lean_fat_ratio", "82% Lean/20% Fat")).toBe(
       "82% Lean/20% Fat",

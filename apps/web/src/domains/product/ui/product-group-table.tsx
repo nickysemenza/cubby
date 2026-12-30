@@ -307,12 +307,10 @@ function AddSizePopover({
 export function ProductGroupSection({
   productId,
   brandId,
-  brandName,
   place,
 }: {
   productId: ProductShortcode;
   brandId: VendorShortcode | null;
-  brandName?: string | null;
   place: CustomSectionPlace;
 }) {
   const queryClient = useQueryClient();
@@ -474,8 +472,7 @@ export function ProductGroupSection({
               <ComparisonFact
                 label={label}
                 value={value}
-                brand={brandName}
-                name={member.name}
+                color={member.color}
               />
             ) : (
               <NoneValue />
@@ -545,7 +542,6 @@ export function ProductGroupSection({
     });
     return cols;
   }, [
-    brandName,
     comparison,
     correctMutation.isPending,
     factKeys,
@@ -639,8 +635,8 @@ export function ProductGroupSection({
                           <ComparisonFact
                             label={label}
                             value={value}
-                            brand={brandName}
-                            name={member.name}
+                            color={member.color}
+                            size="sm"
                           />
                         </span>
                       ) : null;
@@ -746,7 +742,6 @@ export const ProductGroupSlot: DetailSlotComponent<"product"> = ({
   <ProductGroupSection
     productId={product.id}
     brandId={fieldValueOf(product.fields.brandId)}
-    brandName={fieldValueOf(product.fields.brandName)}
     place={place}
   />
 );

@@ -2535,6 +2535,7 @@ const timelineTaskRead = rawTaskOut.pick({
   name: true,
   due: true,
   status: true,
+  projectId: true,
   projectName: true,
   assigneeId: true,
 });
@@ -2611,6 +2612,7 @@ export async function getCalendarTimeline(
     name: row.name,
     due: row.due,
     status: row.status,
+    projectId: row.projectId,
     projectName: row.projectName,
   }));
   // A planting belongs to the household, never to one member.

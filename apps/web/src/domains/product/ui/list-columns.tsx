@@ -7,6 +7,7 @@ import type { KitComponentRowOut } from "@cubby/schemas/product-components";
 import {
   type QueryClient,
   type UseQueryResult,
+  useMutation,
   useQueries,
   useQuery,
   useQueryClient,
@@ -15,7 +16,6 @@ import { chunk, uniq } from "es-toolkit";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { useCreateInventoryMutation } from "~/domains/inventory/ui/hooks/use-inventory-mutation";
 import { InventoryEntriesQuickEditDialog } from "~/domains/inventory/ui/inventory-entries-quick-edit-dialog";
 import { createInventoryEntriesColumn } from "~/domains/inventory/ui/list-columns";
 import {
@@ -251,7 +251,9 @@ export const productListOverride = defineListOverride<
       entity: "inventory",
     });
     const compactActions = useIsMobile();
-    const createInventoryMutation = useCreateInventoryMutation();
+    const createInventoryMutation = useMutation(
+      entityMutationOptionsFactory("inventory", "create")(),
+    );
     // Column memos key on these stable functions, never on the mutation
     // result objects: those change every render, and a column rebuild
     // remounts every cell (it swallowed row-checkbox clicks mid-hover).

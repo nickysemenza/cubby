@@ -165,9 +165,11 @@ function readListingPage(
     return;
 
   const lines = page.markdown.split("\n").map(compactListingText);
-  const heading = one(
-    lines.flatMap((line) => (line.startsWith("# ") ? [line.slice(2)] : [])),
-  );
+  const heading = one([
+    ...new Set(
+      lines.flatMap((line) => (line.startsWith("# ") ? [line.slice(2)] : [])),
+    ),
+  ]);
   if (
     !heading ||
     (!sameText(name, heading) &&
@@ -195,18 +197,23 @@ function readListingPage(
 
 type ListingPage = NonNullable<ReturnType<typeof readListingPage>>;
 
-function listingAuthority(
-  target: Target & { name: string },
+function bindingsForListing(
   bindings: readonly PublicProductListingBinding[],
-  { final, name, root, variants }: ListingPage,
+  final: URL,
 ) {
   const friendlyHost = hostOf(final);
-  const listingBindings = bindings.filter((binding) => {
-    if (binding.productId !== target.id || binding.host !== friendlyHost)
-      return false;
+  return bindings.filter((binding) => {
+    if (binding.host !== friendlyHost) return false;
     const bound = binding.url && publicProductListingUrl(binding.url);
     return binding.url === null || (!!bound && sameListing(bound, final));
   });
+}
+
+function listingAuthority(
+  target: Target & { name: string },
+  listingBindings: readonly PublicProductListingBinding[],
+  { final, name, root, variants }: ListingPage,
+) {
   if (!listingBindings.length) return;
   const skuOrPart = variantCode(listingBindings, variants);
   const gtin = singleListingGtin(target.gtins);
@@ -316,6 +323,109 @@ function selectedVariant(
     return selected;
 }
 
+/** The offer URL only corroborates the first-party SKU. It is never fetched. */
+function offerConfirmsSku(offerUrl: string, sku: string, page: URL) {
+  const offer = URL.parse(offerUrl, page);
+  if (
+    !offer ||
+    offer.origin !== page.origin ||
+    offer.username ||
+    offer.password ||
+    offer.hash ||
+    (offer.search !== `?id=${sku}` && offer.search !== `?variant=${sku}`)
+  )
+    return false;
+  offer.search = "";
+  return sameDeclaredPublicListing(offer.href, page, true);
+}
+
+function issuerSkuConflicts(
+  targetBindings: readonly PublicProductListingBinding[],
+  issuer: string,
+  sku: string,
+) {
+  return targetBindings.some((binding) => {
+    const { identifier } = binding;
+    return (
+      (binding.issuer === issuer || identifier?.source === issuer) &&
+      (binding.unusableUrl === true ||
+        (!!binding.sku && binding.sku !== sku) ||
+        (identifier?.kind === "retailer_sku" && identifier.externalId !== sku))
+    );
+  });
+}
+
+function exactOfferSku(
+  target: Target & { name: string },
+  bindings: readonly PublicProductListingBinding[],
+  targetBindings: readonly PublicProductListingBinding[],
+  { requested, final, family, name, heading, variants }: ListingPage,
+) {
+  if (
+    target.gtins.length ||
+    requested.search ||
+    final.search ||
+    !family ||
+    !sameText(name, heading) ||
+    !belongsToFamily(target.name, name) ||
+    sameText(target.name, name)
+  )
+    return;
+  const selected = one(
+    variants.filter(
+      (variant) => variant.name && sameText(variant.name, target.name),
+    ),
+  );
+  const sku = selected?.sku;
+  if (
+    !sku ||
+    !selected.offerUrl ||
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/u.test(sku) ||
+    variants.filter((variant) => variant.sku === sku).length !== 1 ||
+    !sameDeclaredPublicListing(selected.url, final, true) ||
+    !offerConfirmsSku(selected.offerUrl, sku, final) ||
+    variants.some(
+      (variant) =>
+        variant !== selected &&
+        variant.offerUrl &&
+        offerConfirmsSku(variant.offerUrl, sku, final),
+    ) ||
+    !listingAxesAgree(selected, [], target) ||
+    (target.brand &&
+      [family.brand, selected.brand].some(
+        (brand) => brand && !sameText(target.brand!, brand),
+      )) ||
+    (target.model &&
+      [family.model, selected.model].some(
+        (model) => model && !sameText(target.model!, model),
+      ))
+  )
+    return;
+
+  const sources = new Set<string>();
+  for (const {
+    url,
+    lineName,
+    sku: orderedSku,
+    issuer,
+    identifier,
+  } of bindings) {
+    if (
+      (url && new URL(url).search) ||
+      (lineName && !sameText(lineName, target.name)) ||
+      (orderedSku && orderedSku !== sku) ||
+      (identifier?.kind === "retailer_sku" && identifier.externalId !== sku) ||
+      (identifier?.kind === "manufacturer_part" &&
+        identifier.externalId !== selected.mpn)
+    )
+      return;
+    if (issuer && lineName) sources.add(issuer);
+  }
+  const source = one([...sources]);
+  if (source && !issuerSkuConflicts(targetBindings, source, sku))
+    return { source, kind: "retailer_sku" as const, externalId: sku };
+}
+
 /** Only a presently trusted binding and the directly fetched document can prove a fact. */
 export function verifyPublicProductListing({
   target,
@@ -336,10 +446,13 @@ export function verifyPublicProductListing({
   const listing = readListingPage(page, requestedUrl, quote);
   if (!listing) return [];
   const liveTarget = { ...target, name: target.name };
-  const authority = listingAuthority(liveTarget, bindings, listing);
-  if (!authority) return [];
   const { final, family, variants, root, lines } = listing;
-  const { listingBindings, code } = authority;
+  const targetBindings = bindings.filter(
+    ({ productId }) => productId === target.id,
+  );
+  const listingBindings = bindingsForListing(targetBindings, final);
+  const authority = listingAuthority(liveTarget, listingBindings, listing);
+  const code = authority?.code;
   const citation = quote === undefined ? undefined : compactListingText(quote);
   if (
     citation !== undefined &&
@@ -356,9 +469,58 @@ export function verifyPublicProductListing({
       : undefined;
   };
 
-  const exactVariant = selectedVariant(listing, authority, liveTarget);
-  const facts: ProvenProductResearchFact[] = [];
   const provenance = { sourceUrl: final.href, observedAt };
+  const identifier = exactOfferSku(
+    liveTarget,
+    listingBindings,
+    targetBindings,
+    listing,
+  );
+  const offerFacts: ProvenProductResearchFact[] = identifier
+    ? [
+        {
+          ...provenance,
+          field: "identifier",
+          proof: "exact_variant",
+          excerpt: identifier.externalId,
+          value: identifier,
+        },
+      ]
+    : [];
+  const brand =
+    identifier && family && familyListingValue("brand", family, variants);
+  const brandExcerpt = brand && excerptFor("brand", brand);
+  if (brand && brandExcerpt)
+    offerFacts.push({
+      ...provenance,
+      field: "brand",
+      proof: "product_family",
+      excerpt: brandExcerpt,
+      value: brand,
+    });
+  const withOfferFacts = (facts: ProvenProductResearchFact[]) => [
+    ...facts,
+    ...offerFacts.filter(
+      (offerFact) => !facts.some(({ field }) => field === offerFact.field),
+    ),
+  ];
+  if (!authority) return offerFacts;
+  const skuConflict =
+    code?.field === "sku" &&
+    listingBindings.some(({ sku, issuer, identifier }) => {
+      const source = issuer ?? identifier?.source;
+      return (
+        !!source &&
+        (sku === code.value ||
+          (identifier?.kind === "retailer_sku" &&
+            identifier.externalId === code.value)) &&
+        issuerSkuConflicts(targetBindings, source, code.value)
+      );
+    });
+  const exactVariant = skuConflict
+    ? undefined
+    : selectedVariant(listing, authority, liveTarget);
+  const facts: ProvenProductResearchFact[] = [];
   // A generic Product can independently establish brand at its bound address.
   // Category and model at family scope must be declared on the group itself.
   for (const field of listingFamilyFields) {
@@ -385,7 +547,7 @@ export function verifyPublicProductListing({
         proof: shared ? "product_family" : "exact_variant",
       });
   }
-  if (!exactVariant || !code) return facts;
+  if (!exactVariant || !code) return withOfferFacts(facts);
   for (const field of variantFields) {
     const value = exactVariant[field];
     const excerpt = value && excerptFor(field, value);
@@ -418,5 +580,5 @@ export function verifyPublicProductListing({
         value: { source, kind: "retailer_sku", externalId: code.value },
       });
   }
-  return facts;
+  return withOfferFacts(facts);
 }

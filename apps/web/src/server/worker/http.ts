@@ -71,7 +71,7 @@ import {
   withHtmlNoCache,
   withResponseDiagnostics,
 } from "~/server/worker/response-headers";
-import { runPlacedScheduled } from "~/server/worker/scheduled";
+import { resolveWorkerName } from "~/server/worker/worker-name";
 import { withPlacedRunServices } from "~/server/workflows/runs/hosted-coordinator";
 
 // A selected protocol's first evaluation is caught by the invocation failure
@@ -309,6 +309,7 @@ async function finishResponse(
   }
 
   const responsePreparationStartedAt = performance.now();
+  const workerName = resolveWorkerName(env);
   const correlatedResponse = withResponseDiagnostics(
     withHtmlNoCache(
       response.status >= 500 && interceptedError
@@ -317,6 +318,7 @@ async function finishResponse(
     ),
     {
       requestId: getRequestId(request.headers),
+      workerName,
       workerVersion: env.CF_VERSION_METADATA.id,
     },
   );
@@ -368,9 +370,15 @@ async function runPlacedEvent(request: Request, env: Env) {
   const event = placedEventSchema.parse(await request.json());
   const forwardId = request.headers.get(FORWARD_ID_HEADER) ?? undefined;
   const correlation = placedEventCorrelation(event);
+  const workerName = resolveWorkerName(env);
   const startedAt = performance.now();
+  Sentry.setTags({
+    worker: workerName,
+    ...(forwardId ? { forward_id: forwardId } : {}),
+  });
   return withLogContext(
     {
+      worker: workerName,
       ...(forwardId ? { forwardId } : {}),
       placedEvent: event.event,
       ...correlation,
@@ -385,9 +393,8 @@ async function runPlacedEvent(request: Request, env: Env) {
         // so afterResponse() awaits successor wakes before recovery tokens ack.
         const response = withPlacement(
           request,
-          event.event === "queue"
-            ? await runPlacedQueue(event.queue, event.messages, env, forwardId)
-            : await runPlacedScheduled(event, env, forwardId),
+          await runPlacedQueue(event.queue, event.messages, env, forwardId),
+          env,
         );
         const durationMs = Math.round(performance.now() - startedAt);
         // Caller-side `forwardToPlaced` already logs/reports failed or OOM-killed
@@ -407,6 +414,10 @@ async function runPlacedEvent(request: Request, env: Env) {
         Sentry.captureException(error, {
           mechanism: { handled: false, type: "auto.http.cloudflare" },
           captureContext: {
+            tags: {
+              worker: workerName,
+              ...(forwardId ? { forward_id: forwardId } : {}),
+            },
             contexts: {
               background_execution: {
                 event: event.event,
@@ -438,6 +449,7 @@ export async function handleHttpRequest(
   const invocationOrdinal = ++fetchInvocationOrdinal;
   const url = new URL(request.url);
   const requestId = getRequestId(request.headers);
+  const workerName = resolveWorkerName(env);
   const startTraceContext =
     url.pathname.startsWith("/_serverFn/") &&
     request.headers.has(OPERATION_HEADER)
@@ -452,6 +464,7 @@ export async function handleHttpRequest(
   const workload = classifyHttpWorkload(url.pathname, request.headers);
   return withLogContext(
     {
+      worker: workerName,
       ...(requestId ? { requestId } : {}),
       route: routeTemplate,
       workload,
@@ -476,6 +489,7 @@ export async function handleHttpRequest(
                     )
                       memoryCheckpoint("worker.http.large", { declaredBytes });
                     Sentry.setTags({
+                      worker: workerName,
                       ...(requestId ? { request_id: requestId } : {}),
                       route: routeTemplate,
                       workload,
@@ -487,6 +501,7 @@ export async function handleHttpRequest(
                             maintenanceResponse(request),
                             {
                               requestId: getRequestId(request.headers),
+                              workerName,
                               workerVersion: env.CF_VERSION_METADATA.id,
                             },
                           );
@@ -524,6 +539,7 @@ export async function handleHttpRequest(
                                   env.CF_VERSION_METADATA.timestamp,
                                 "cubby.telemetry.schema_version":
                                   TELEMETRY_SCHEMA_VERSION,
+                                "cubby.worker": workerName,
                                 "cubby.workload": workload,
                                 "cloudflare.ray_id": requestId,
                                 ...operationTraceAttributes(startTraceContext),
@@ -549,6 +565,7 @@ export async function handleHttpRequest(
                           }),
                           {
                             requestId: getRequestId(request.headers),
+                            workerName,
                             workerVersion: env.CF_VERSION_METADATA.id,
                           },
                         );
@@ -580,6 +597,7 @@ export async function handleHttpRequest(
                           statusCode: responseStatus,
                           operations: requestOperations().join(" "),
                           release: getSourceRelease(env).commit,
+                          worker: workerName,
                           durationMs: Math.max(
                             0,
                             Math.round(performance.now() - startedAt),
@@ -594,6 +612,7 @@ export async function handleHttpRequest(
               {
                 "http.request.method": request.method,
                 "http.route": routeTemplate,
+                "cubby.worker": workerName,
                 "cubby.worker.invocation_ordinal": invocationOrdinal,
                 "cubby.worker.first_invocation": invocationOrdinal === 1,
                 "cloudflare.ray_id": requestId,

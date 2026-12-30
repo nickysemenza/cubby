@@ -57,6 +57,8 @@ import {
 } from "~/domains/image/server/repo/image";
 import { markRunFailed } from "~/domains/run/server/repo/run-control";
 import { startPhotoInventoryRun } from "~/domains/photo-import/server/repo/run/photo-run";
+import { attachProductComponents } from "~/domains/product/server/repo/product-components";
+import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { seedBaseWorld, BASE_HOME_SHORTCODE } from "../factories/base-world";
 import {
@@ -1300,6 +1302,45 @@ async function seedConnectedHousehold(
         note: "Picked up during the weekend sale.",
         boughtAt: householdDateTime(day(-5), 14 * 60),
       }),
+      async () => {
+        const kit = await prepare("product", {
+          name: "Starter tool kit",
+          categoryId: taxonomyShortcode("tools"),
+          price: 45,
+          model: null,
+        })();
+        const parts = ["Adjustable wrench", "Combination screwdriver"].map(
+          (name) =>
+            supplyProducts[
+              HOUSEHOLD_SUPPLIES.findIndex(([supply]) => supply === name)
+            ]!,
+        );
+        const resolve = bindShortcodeResolver("product");
+        await attachProductComponents(
+          db,
+          await resolve.one(db, kit.id),
+          (
+            await resolve.all(
+              db,
+              parts.map(({ id }) => id),
+            )
+          ).map((productId) => ({ productId, quantity: 1 })),
+          context.actorContext,
+        );
+        for (const [productId, price] of [
+          [parts[0]!.id, 38],
+          [parts[1]!.id, 22],
+          [oatProducts[0]!.id, 6],
+        ] as const)
+          await prepare("price", {
+            productId,
+            vendorId: vendors[0]!.id,
+            seenOn: day(-3),
+            price,
+            amount: { value: 1, unit: "each" },
+            sourceUrl: "https://example.com/listing",
+          })();
+      },
       () =>
         seedHouseholdPhotos(db, context, userId, storage, clothing, readImage),
     ];

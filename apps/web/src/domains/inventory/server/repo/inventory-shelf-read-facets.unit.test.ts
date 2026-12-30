@@ -2,7 +2,6 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  legacyInventoryShelfColor,
   legacyInventoryShelfType,
   selectInventoryShelfRows,
   inventoryShelfTextFilter,
@@ -23,8 +22,7 @@ const stock = [
   {
     maker: firstMaker,
     type: "Shirt",
-    colorFamily: "Black",
-    secondaryColorFamily: "White",
+    color: { families: ["Black", "White", "Red"] },
     quantity: 4,
     unit: "each",
     categoryPath: [],
@@ -37,8 +35,7 @@ const stock = [
   {
     maker: firstMaker,
     type: "Shirt",
-    colorFamily: "Navy",
-    secondaryColorFamily: null,
+    color: { families: ["Navy"] },
     quantity: 1,
     unit: "each",
     categoryPath: [],
@@ -47,8 +44,7 @@ const stock = [
   {
     maker: secondMaker,
     type: "Shirt",
-    colorFamily: "Black",
-    secondaryColorFamily: null,
+    color: { families: ["Black"] },
     quantity: 2,
     unit: "each",
     categoryPath: [],
@@ -59,12 +55,6 @@ const stock = [
 const facets = ["maker", "color", "type", "tag", "category"];
 
 describe("wardrobe legacy descriptors", () => {
-  it("accepts only exact canonical color names after normalization", () => {
-    expect(legacyInventoryShelfColor(" nAvY ")).toBe("Navy");
-    expect(legacyInventoryShelfColor("Midnight Navy")).toBeUndefined();
-    expect(legacyInventoryShelfColor("Black / White")).toBeUndefined();
-  });
-
   it("accepts exact singular and plural categories for controlled types", () => {
     expect(legacyInventoryShelfType(" SHIRT ")).toBe("Shirt");
     expect(legacyInventoryShelfType("T-shirts")).toBe("T-shirt");
@@ -126,6 +116,19 @@ describe("wardrobe search", () => {
     "keeps %s outside current matches",
     (text) => expect(inventoryShelfTextFilter(text)(garment)).toBe(false),
   );
+
+  it("finds a maker's color name after its family is corrected", () => {
+    const named = { ...garment, colorway: "Harbor Navy" };
+    expect(inventoryShelfTextFilter("harbor")(named)).toBe(true);
+    expect(inventoryShelfTextFilter("harbor navy")(named)).toBe(false);
+    // Families the name itself supplied leave its own words alone.
+    expect(
+      inventoryShelfTextFilter("harbor navy")(named, undefined, {
+        colorFamily: "Black",
+        secondaryColorFamily: "White",
+      }),
+    ).toBe(true);
+  });
 
   it("searches legacy colorway and taxonomy until the member intentionally clears those fields", () => {
     const legacy = {
@@ -350,9 +353,10 @@ describe("wardrobe facets", () => {
     expect(result.rows).toEqual([stock[0]]);
     expect([result.count, result.quantity]).toEqual([1, 2]);
     expect(result.facets.colors).toEqual([
-      { value: "@all", label: "All colors", count: 1, quantity: 2 },
-      { value: "Black", label: "Black", count: 1, quantity: 2 },
-      { value: "White", label: "White", count: 1, quantity: 2 },
+      { value: "@all", label: "All colors", count: 1, quantity: 2, hex: null },
+      { value: "Black", label: "Black", count: 1, quantity: 2, hex: "#242428" },
+      { value: "Red", label: "Red", count: 1, quantity: 2, hex: "#B9323B" },
+      { value: "White", label: "White", count: 1, quantity: 2, hex: "#F5F5F3" },
     ]);
     expect(
       result.facets.makers.map(({ value, count, quantity }) => [
@@ -392,12 +396,14 @@ describe("wardrobe facets", () => {
       label: "Gray",
       count: 0,
       quantity: 0,
+      hex: "#808087",
     });
     expect(exact.facets.makers).toContainEqual({
       value: firstMaker.id,
       label: firstMaker.name,
       count: 0,
       quantity: 0,
+      hex: null,
     });
     const nearby = selectInventoryShelfRows(
       stock,
@@ -411,6 +417,7 @@ describe("wardrobe facets", () => {
       label: "Gray",
       count: 1,
       quantity: 4,
+      hex: "#808087",
     });
   });
   it("uses entry counts for mixed units and includes matching descendants", () => {
@@ -442,8 +449,20 @@ describe("wardrobe facets", () => {
       quantity: 0,
       facets: {
         categories: expect.arrayContaining([
-          { value: category.id, label: "Supplies", count: 2, quantity: 0 },
-          { value: child.id, label: "Hardware", count: 1, quantity: 2.5 },
+          {
+            value: category.id,
+            label: "Supplies",
+            count: 2,
+            quantity: 0,
+            hex: null,
+          },
+          {
+            value: child.id,
+            label: "Hardware",
+            count: 1,
+            quantity: 2.5,
+            hex: null,
+          },
         ]),
       },
     });

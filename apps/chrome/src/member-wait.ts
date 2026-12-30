@@ -8,7 +8,8 @@
 import { cubby, isHttpsUrl, type RunStatusResponse } from "./api.ts";
 import { isCubbyOrigin } from "./config-sync.ts";
 import { siteOf } from "./deny-list.ts";
-import { erase, leaveNote } from "./page-overlay.ts";
+import { erase, flashDone, leaveNote } from "./page-overlay.ts";
+import { syncPresence } from "./tab-presence.ts";
 import {
   isActiveGrant,
   MEMBER_WAITS,
@@ -25,6 +26,10 @@ const CHECK = "member-wait-check";
 const NEEDED = {
   sign_in: "Sign in and Cubby will continue",
   captcha: "Complete the check and Cubby will continue",
+};
+const PASSED = {
+  sign_in: "Signed in — Cubby is continuing",
+  captcha: "Check complete — Cubby is continuing",
 };
 
 export type MemberWait = {
@@ -192,19 +197,34 @@ export async function showWait(tabId: number) {
   const wait = asking(await readWaits()).find((each) => each.tabId === tabId);
   const url = wait && (await waitPage(wait));
   const ttlMs = (wait?.until ?? 0) - Date.now();
-  if (url) await leaveNote(tabId, url, { says: NEEDED[wait.ask.kind], ttlMs });
+  if (url)
+    await leaveNote(tabId, url, {
+      says: NEEDED[wait.ask.kind],
+      ttlMs,
+      tone: "waiting",
+      favicon: "waiting",
+    });
 }
 
 /** Notices follow the stored waits, and never wait for a page: it may hang. */
 export const onWaitsChanged = (before?: MemberWait[], after?: MemberWait[]) =>
   navigator.locks.request("member-wait-notices", async () => {
     const [old, now] = [asking(before), asking(after)];
+    const state = await readState();
     const inTab = (waits: MemberWait[], { tabId }: MemberWait) =>
       waits.some((wait) => wait.tabId === tabId);
+    const wasPassed = (wait: AskingWait) =>
+      (after ?? []).some((next) => next.run === wait.run && next.passed);
     for (const wait of old) {
       if (inTab(now, wait)) continue;
       await chrome.notifications?.clear(NOTICE + wait.tabId);
-      if (await waitPage(wait)) void erase(wait.tabId);
+      const url = await waitPage(wait);
+      if (!url) continue;
+      if (!state.paused && wasPassed(wait)) {
+        void flashDone(wait.tabId, url, PASSED[wait.ask.kind]);
+      } else {
+        void erase(wait.tabId);
+      }
     }
     for (const [index, wait] of now.entries()) {
       // Runs that wait in one tab share its notice.
@@ -222,6 +242,7 @@ export const onWaitsChanged = (before?: MemberWait[], after?: MemberWait[]) =>
         message: NEEDED[wait.ask.kind],
       });
     }
+    void syncPresence().catch(() => {});
   });
 
 /** The page a pressed notice is about. */

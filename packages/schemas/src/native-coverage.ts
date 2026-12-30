@@ -323,6 +323,7 @@ export const nativeCoverage = {
       "expense-project",
       "ownerLedgerPartyId",
       "product-category",
+      "product-color",
       "product-artists",
       // #3324 still owns native charge annotations; the declared amount path is generic.
       "product-cost",

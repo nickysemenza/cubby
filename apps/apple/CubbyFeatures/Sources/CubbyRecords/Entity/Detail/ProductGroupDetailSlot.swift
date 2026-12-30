@@ -293,25 +293,35 @@ package struct ProductGroupDetailSlot: View {
         .background(isCurrent ? CubbyTokens.well.opacity(0.45) : Color.clear)
     }
 
+    private struct FactPill: Identifiable {
+        let id: String
+        let label: String
+        let value: String
+        let color: ProductColorFact?
+    }
+
     @ViewBuilder
     private func differingFactChips(
         for member: ProductGroupOutMembersItem,
         differingFacts: [ProductGroupOutDifferingFactsItem]
     ) -> some View {
-        let pills = differingFacts.compactMap { fact -> (id: String, label: String, value: String)? in
+        let pills = differingFacts.compactMap { fact -> FactPill? in
             guard
                 let val = member.facts[fact.key.rawValue]?.value.trimmingCharacters(
                     in: .whitespacesAndNewlines),
                 !val.isEmpty
             else { return nil }
-            return (id: fact.key.rawValue, label: fact.label, value: val)
+            return FactPill(
+                id: fact.key.rawValue, label: fact.label, value: val,
+                color: fact.key == .color ? member.color : nil)
         }
         if !pills.isEmpty {
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-                ForEach(pills, id: \.id) { pill in
+                ForEach(pills) { pill in
                     HStack(spacing: CubbyTokens.Space.xs) {
                         Text(pill.label)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        if let color = pill.color { ColorSwatch(color, size: .small) }
                         Text(pill.value)
                             .foregroundStyle(CubbyTokens.foreground)
                     }

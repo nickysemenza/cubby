@@ -324,6 +324,11 @@
                             Text(details.joined(separator: " · ")).font(.subheadline).foregroundStyle(
                                 .secondary)
                         }
+                        if item.color.displayName != nil {
+                            ColorLabel(item.color, size: .small)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -342,7 +347,8 @@
                 color: colorFamily?.rawValue, secondaryColor: secondaryColorFamily?.rawValue,
                 imageURL: cover.flatMap { URL(string: $0.url) },
                 availableQuantity: WardrobeOutfitMatching.availableQuantity(
-                    stock: quantity, groups: care.groups)
+                    stock: quantity, groups: care.groups),
+                shade: color
             )
         }
     }

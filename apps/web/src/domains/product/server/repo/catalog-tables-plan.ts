@@ -25,6 +25,9 @@ const FORBIDDEN = new Set([
   "last_price",
   "stock",
   "on_hand",
+  "color",
+  "colour",
+  "finish",
 ]);
 
 export type PlannedCatalogTable = {

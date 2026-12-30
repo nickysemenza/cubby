@@ -1422,9 +1422,6 @@ class PurchaseImportRunAgentHost
 // The Worker's own Sentry configuration (`withSentry` in cf-server.ts covers
 // the queue consumer); the tag separates the agent's issues.
 export const PurchaseImportRunAgent = Sentry.instrumentDurableObjectWithSentry(
-  (env: Env) => ({
-    ...workerSentryOptions(env),
-    initialScope: { tags: { service: "purchase-agent" } },
-  }),
+  (env: Env) => workerSentryOptions(env, { service: "purchase-agent" }),
   PurchaseImportRunAgentHost,
 );

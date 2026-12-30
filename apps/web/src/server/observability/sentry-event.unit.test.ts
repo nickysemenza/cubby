@@ -148,6 +148,7 @@ describe("prepareWorkerSentryEvent", () => {
   it("enriches tags from ambient log context and uses ambient operation/jobKind for db grouping", () => {
     const sentFromOp = withLogContext(
       {
+        worker: "cubby-background",
         requestId: "ray-synthetic-1",
         operation: "product.list",
         route: "/products",
@@ -156,6 +157,7 @@ describe("prepareWorkerSentryEvent", () => {
       () => send(drizzleError({ code: "55P03", message: "lock timeout" })),
     );
     expect(sentFromOp?.tags).toMatchObject({
+      worker: "cubby-background",
       request_id: "ray-synthetic-1",
       operation: "product.list",
       route: "/products",

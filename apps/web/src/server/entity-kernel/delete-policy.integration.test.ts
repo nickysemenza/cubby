@@ -124,7 +124,6 @@ import {
   run as runTable,
   importPreparedOrder,
   importSourceClaim,
-  publicManualPickup,
   importSourceOrder,
   importSourceProduct,
   imageDerivative,
@@ -161,6 +160,7 @@ import {
   productUse,
   rankingComparison,
 } from "~/server/db/schema";
+import { color } from "~/server/db/tables/color";
 import {
   ENTITY_KERNEL_ENTITIES,
   type EntityKernelEntity,
@@ -1794,6 +1794,16 @@ async function seedDeletePolicyStagingRows(
           detailUrl: "https://shop.example.test/orders/syn-delete-policy",
           verifiedAt: new Date(),
         });
+      await getDb(db)
+        .insert(color)
+        .values({
+          shortcode: "CLR-SYNDEL",
+          brandId: parseEntityId("vendor", account.vendorId),
+          name: "Synthetic Fog",
+          nameKey: "synthetic fog",
+          family: "Gray",
+          source: "member",
+        });
       if (ids.productId) {
         await getDb(db)
           .insert(browserProductEvidence)
@@ -1875,20 +1885,6 @@ async function seedDeletePolicyStagingRows(
         expectedHost: "shop.example.test",
         expiresAt: new Date(Date.now() + 60_000),
       });
-    if (ids.productId) {
-      await getDb(db)
-        .insert(publicManualPickup)
-        .values({
-          runId,
-          userId,
-          productId: parseEntityId("product", ids.productId),
-          productUpdatedAt: "2026-12-15 12:00:00",
-          brand: "Synthetic Tools",
-          model: "SYN-100",
-          status: "candidate",
-          evidenceUrl: "https://manuals.example.com/public/manuals/syn-100.pdf",
-        });
-    }
     if (ids.purchaseId) {
       await getDb(db)
         .insert(browserRepairProposal)

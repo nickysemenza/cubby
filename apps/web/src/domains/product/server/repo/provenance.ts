@@ -14,8 +14,8 @@ import { alias } from "drizzle-orm/pg-core";
 
 import { loadAttributionsForExpenses } from "~/domains/expense/server/repo/provenance";
 import { loadStoredInventoryOwnershipTraces } from "~/domains/inventory/server/repo/ownership";
+import { PRICING_OWN_PREDICATES } from "~/domains/product/server/repo/acquisition-lines";
 import { loadProductOwnershipTimelines } from "~/domains/product/server/repo/ownership";
-import { PRICING_OWN_PREDICATES } from "~/domains/product/server/repo/pricing";
 import {
   loadAuthorizedObservationsForPurchases,
   loadPurchasersForPurchaseIds,

@@ -22,10 +22,6 @@ import {
   type StandingRuleStatus,
   type StandingRuleUpdateInput,
 } from "@cubby/schemas/standing-rule";
-import {
-  SHORTCODE_BODY_LENGTH,
-  SHORTCODE_CHARS,
-} from "@cubby/schemas/values/shortcode";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { assertAssignableSpendingCategoryShortcode } from "~/domains/spending-category/server/repo/assignable";
@@ -48,18 +44,10 @@ import {
   type StandingRuleRow,
 } from "~/server/db/tables/standing-rules";
 import { createAppError } from "~/server/errors/app-error";
+import { generateCode } from "~/server/generic/shortcode/generate-code";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const SHORTCODE_ATTEMPTS = 6;
-
-/** `RUL-` plus a body from the shared OCR-safe shortcode alphabet. */
-function generateStandingRuleShortcode(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(SHORTCODE_BODY_LENGTH));
-  let body = "";
-  for (const byte of bytes)
-    body += SHORTCODE_CHARS[byte % SHORTCODE_CHARS.length];
-  return `RUL-${body}`;
-}
 
 /** Row to wire record; rejects invalid payloads and inconsistent domains. */
 function toStandingRuleRecord(row: StandingRuleRow): StandingRuleRecord | null {
@@ -216,7 +204,7 @@ async function insertRule(
   for (let attempt = 0; attempt < SHORTCODE_ATTEMPTS; attempt += 1) {
     const [row] = await repositoryQueries(db)
       .insert(standingRule)
-      .values({ ...values, shortcode: generateStandingRuleShortcode() })
+      .values({ ...values, shortcode: generateCode("RUL") })
       .onConflictDoNothing({ target: standingRule.shortcode })
       .returning();
     if (row) return row;

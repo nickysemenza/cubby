@@ -3,6 +3,10 @@ import type {
   CatalogRowOut,
   CatalogTableSectionOut,
 } from "@cubby/schemas/catalog-table";
+import {
+  productColorFamily,
+  standardProductSwatch,
+} from "@cubby/schemas/product-color";
 
 import {
   catalogValue,
@@ -12,6 +16,19 @@ import {
 const MIN_FILTER_TABLE_ROWS = 8;
 const MIN_FILTER_VALUES = 2;
 const MAX_FILTER_VALUES = 12;
+/** Fewer rows than this leave a Color or Finish column mostly empty. */
+const MIN_BUILT_IN_ROWS = 2;
+
+const filterHelps = (rowCount: number, valueCount: number) =>
+  rowCount >= MIN_FILTER_TABLE_ROWS &&
+  valueCount >= MIN_FILTER_VALUES &&
+  valueCount <= MAX_FILTER_VALUES;
+
+type LabeledColumn = { readonly label: string };
+export const isColorColumn = ({ label }: LabeledColumn) =>
+  /^colou?rs?$/iu.test(label.trim());
+export const isFinishColumn = ({ label }: LabeledColumn) =>
+  /^(?:finish(?:es)?|sheen)$/iu.test(label.trim());
 
 /** Letter sizes in wearing order, below every measured value. */
 const LETTER_SIZE_ORDER = new Map(
@@ -70,6 +87,8 @@ export interface RawCatalogRow {
   readonly id: CatalogRowOut["id"];
   readonly name: string;
   readonly brand: string | null;
+  readonly color: CatalogRowOut["color"];
+  readonly finish: string | null;
   readonly size: string | null;
   readonly sizeSortValue: number | null;
   readonly lastPrice: number | null;
@@ -85,7 +104,8 @@ export interface RawCatalogRow {
 }
 
 /**
- * Single server owner (ADR 0040) for catalog column deduplication, letter-size
+ * Single server owner (ADR 0040) for catalog column deduplication (including
+ * the built-in Color and Finish against a table's own), letter-size
  * sort values, and filter-chip generation (2–12 distinct values on tables with
  * >= 8 rows, merging equal values under their commonest label).
  */
@@ -95,9 +115,29 @@ export function finalizeCatalogTableSection(input: {
   readonly specColumns: CatalogTableSectionOut["specColumns"];
   readonly rows: readonly RawCatalogRow[];
 }): CatalogTableSectionOut {
-  const ownSize = input.specColumns.some(({ key }) => key === "size");
+  const showColorColumn =
+    input.rows.filter((row) => row.color).length >= MIN_BUILT_IN_ROWS;
+  const specColumns = showColorColumn
+    ? input.specColumns.filter((column) => !isColorColumn(column))
+    : input.specColumns;
+  // A table's own Finish column holds more than the built-in one would.
+  const showFinishColumn =
+    !specColumns.some(isFinishColumn) &&
+    input.rows.filter((row) => row.finish).length >= MIN_BUILT_IN_ROWS;
+  const families = productColorFamily.options.filter((family) =>
+    input.rows.some((row) => row.color?.families.includes(family)),
+  );
+  const colorFilter =
+    showColorColumn && filterHelps(input.rows.length, families.length)
+      ? families.map((family) => ({
+          family,
+          hex: standardProductSwatch(family),
+        }))
+      : [];
+
+  const ownSize = specColumns.some(({ key }) => key === "size");
   let showSizeColumn = false;
-  let resolvedColumns = input.specColumns;
+  let resolvedColumns = specColumns;
 
   if (
     !ownSize &&
@@ -105,7 +145,7 @@ export function finalizeCatalogTableSection(input: {
   ) {
     showSizeColumn = true;
     const kept: CatalogTableSectionOut["specColumns"] = [];
-    for (const column of input.specColumns) {
+    for (const column of specColumns) {
       let filledSpecCount = 0;
       let allSpecCellsRepeatSize = true;
       let coversEveryRowWithSize = true;
@@ -161,9 +201,7 @@ export function finalizeCatalogTableSection(input: {
         entry.texts.set(label, (entry.texts.get(label) ?? 0) + 1);
         values.set(key, entry);
       }
-      if (values.size < MIN_FILTER_VALUES || values.size > MAX_FILTER_VALUES) {
-        continue;
-      }
+      if (!filterHelps(input.rows.length, values.size)) continue;
       const optionOf = new Map<string, string>();
       const options = [...values.values()]
         .map(({ sortValue, texts }) => {
@@ -212,6 +250,9 @@ export function finalizeCatalogTableSection(input: {
     id: input.id,
     title: input.title,
     showSizeColumn,
+    showColorColumn,
+    showFinishColumn,
+    colorFilter,
     specColumns: resolvedColumns,
     filterColumns,
     rows,

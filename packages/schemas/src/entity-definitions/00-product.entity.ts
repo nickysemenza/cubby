@@ -12,7 +12,11 @@ import {
 } from "./field-policy";
 import { PRODUCT_OWNERSHIP_INPUTS } from "./ownership-inputs";
 import { storedProductOwnership } from "@cubby/schemas/inventory-ownership";
-import { PRODUCT_PRICING_INPUTS } from "./product-pricing-inputs";
+import {
+  CATEGORY_COLUMNS,
+  KIT_COMPONENTS,
+  PRODUCT_PRICING_INPUTS,
+} from "./product-pricing-inputs";
 import {
   attachedImageInputs,
   imageDescriptionInputs,
@@ -93,7 +97,7 @@ const kitComponentHop = {
   where: KIT_COMPONENT_LINK.where,
 };
 const conversionCoverageExpenseColumns = [
-  "cost",
+  "costMinor",
   "productQuantity",
   "lineKind",
   "future",
@@ -157,9 +161,8 @@ const captureFields = [
   "model",
   "sizeSystem",
   "size",
+  // Families and shades are edited beside the color, through the color tools.
   "color",
-  "colorFamily",
-  "secondaryColorFamily",
   "garmentType",
   "fit",
   "materialComposition",
@@ -449,37 +452,6 @@ const { definition, readSchemas } = defineEntityModel(
           effect: "preserve",
           description:
             "Product evidence keeps the Product it was observed for; the survivor gathers its own.",
-        },
-      }),
-      fkEdge({
-        column: "PublicManualPickup.productId",
-        from: "row:PublicManualPickup",
-        to: "product",
-        ownership: {
-          kind: "excluded",
-          reason: "Run-owned public research claim and candidate evidence.",
-        },
-        toEnd: {
-          role: "metadata",
-          label: "Public manual candidates",
-          description: "Public manual research scoped to this Product.",
-          liveness: {
-            kind: "allow-target-deleted",
-            reason: "Only a live Product can receive candidate evidence.",
-          },
-        },
-        order: 17,
-        onDelete: {
-          code: "preserve-public-manual-pickup",
-          effect: "preserve",
-          description:
-            "Keep research history while removing the Product from pickup.",
-        },
-        onMerge: {
-          code: "preserve-public-manual-pickup",
-          effect: "preserve",
-          description:
-            "Keep the candidate tied to the Product originally researched.",
         },
       }),
       fkEdge({
@@ -786,6 +758,27 @@ const { definition, readSchemas } = defineEntityModel(
           effect: "repoint",
           description:
             "Parcel item memberships referencing a merged product re-point to the survivor.",
+        },
+      }),
+      fkEdge({
+        column: "Price.productId",
+        from: "price",
+        to: "product",
+        toEnd: {
+          role: "association",
+          label: "prices",
+          description: "Prices this Product was offered for.",
+        },
+        order: 16,
+        onDelete: {
+          code: "soft-delete-price",
+          effect: "soft-delete",
+          description: "Deleting a product soft-deletes its recorded prices.",
+        },
+        onMerge: {
+          code: "repoint-price",
+          effect: "repoint",
+          description: "Recorded prices move to the surviving product.",
         },
       }),
       fkEdge({
@@ -1234,13 +1227,18 @@ Rules:
           explanation: {
             ruleId: "product.color",
             description:
-              "The color or colorway identifying this exact product variant.",
+              "The maker's own name for this product's color. Its brand and this name decide the shade shown.",
             sourceDependencies: [{ path: "color", label: "Stored color" }],
           },
           kind: "text",
           nullable: true,
           control: { kind: "text", width: "half" },
-          display: { columnGroup: "Apparel", width: "sm", listHidden: true },
+          display: {
+            columnGroup: "Apparel",
+            width: "sm",
+            listHidden: true,
+            renderer: { detail: "product-color" },
+          },
           validation: clearableText,
         },
         {
@@ -1266,19 +1264,20 @@ Rules:
         {
           key: "colorFamily",
           column: true,
+          // Edited as one color, through the color tools.
+          bulk: false,
           kind: "enum",
           nullable: true,
           control: {
             kind: "select",
             options: colorFamilyOptions,
             suggest: {
-              basis: ["categoryId", "color"],
-              apply: "auto",
-              fillOnly: true,
+              // A Product's own color, which overrides its brand's: Cubby
+              // never sets it. Listed so that a person's choice, None
+              // included, is recorded and a new color name is looked up.
+              basis: ["categoryId", "color", "brandId"],
+              apply: "offer",
               allowNone: true,
-              rules: [
-                "Fill only with corroborated evidence of the garment's main color.",
-              ],
             },
           },
           display: { columnGroup: "Apparel", listHidden: true },
@@ -1287,6 +1286,7 @@ Rules:
         {
           key: "secondaryColorFamily",
           column: true,
+          bulk: false,
           kind: "enum",
           nullable: true,
           control: {
@@ -1294,12 +1294,8 @@ Rules:
             options: colorFamilyOptions,
             suggest: {
               basis: ["categoryId", "colorFamily"],
-              apply: "auto",
-              fillOnly: true,
+              apply: "offer",
               allowNone: true,
-              rules: [
-                "Fill only for a distinct, substantial second garment color supported by independent photos.",
-              ],
             },
           },
           display: { columnGroup: "Apparel", listHidden: true },
@@ -1329,9 +1325,11 @@ Rules:
         {
           key: "colorSwatchHex",
           column: true,
-          label: "Photo shade",
+          label: "Own shade",
           kind: "text",
           nullable: true,
+          // Not editable as text, but setting a product's own color writes it.
+          audit: true,
           display: { list: false },
           validation: readOnly(productSwatchHex.nullable()),
         },
@@ -2700,7 +2698,7 @@ Rules:
               columns: [
                 "productId",
                 "purchaseId",
-                "cost",
+                "costMinor",
                 "productQuantity",
                 "lineKind",
                 "date",
@@ -3075,7 +3073,7 @@ Rules:
             table: "Product",
             match: { id: "id" },
             columns: ["price", "categoryId", "deletedAt"],
-            path: [kitComponentHop],
+            path: [KIT_COMPONENTS],
           },
 
           {
@@ -3121,6 +3119,11 @@ Rules:
           },
           {
             table: "WishlistItem",
+            match: { productId: "id" },
+            columns: ["deletedAt"],
+          },
+          {
+            table: "Price",
             match: { productId: "id" },
             columns: ["deletedAt"],
           },
@@ -3172,7 +3175,7 @@ Rules:
             columns: ["deletedAt", "lifecycleDisposition"],
             path: [
               { table: "Expense", from: "purchaseId", to: "productId" },
-              { ...kitComponentHop, recursive: { maxDepth: 4 } },
+              KIT_COMPONENTS,
             ],
           },
           {
@@ -3191,7 +3194,7 @@ Rules:
           {
             table: "Expense",
             match: { productId: "id" },
-            path: [{ ...kitComponentHop, recursive: { maxDepth: 4 } }],
+            path: [KIT_COMPONENTS],
           },
           {
             table: "EntityLink",
@@ -3202,6 +3205,13 @@ Rules:
             table: "EntityLink",
             match: { toEntityId: "id" },
             where: { kind: "productComponent" },
+          },
+          // Moving a kit in or out of another kit changes what paid for its parts.
+          {
+            table: "EntityLink",
+            match: { fromEntityId: "id" },
+            where: { kind: "productComponent" },
+            path: [KIT_COMPONENTS],
           },
           {
             table: "EntityExternalId",
@@ -3214,6 +3224,16 @@ Rules:
             where: { kind: "purchaseProduct" },
           },
           { table: "ProductCategory", match: { id: "categoryId" } },
+          // A kit that becomes a service no longer counts as buying its parts.
+          {
+            table: "ProductCategory",
+            match: { id: "id" },
+            columns: CATEGORY_COLUMNS,
+            path: [
+              { table: "Product", from: "categoryId", to: "id" },
+              KIT_COMPONENTS,
+            ],
+          },
           {
             table: "Ingredient",
             match: { id: "ingredientId" },

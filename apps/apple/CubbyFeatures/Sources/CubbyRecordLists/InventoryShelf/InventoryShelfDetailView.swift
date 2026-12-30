@@ -62,7 +62,7 @@
         }
 
         private var canEditHiddenColor: Bool {
-            !item.isApparel && colorDescription.isEmpty && item.colorway == nil
+            !item.isApparel && item.color.displayName == nil
                 && canEdit && InventoryShelfEditSection.color.isEditable(for: item)
         }
 
@@ -72,9 +72,13 @@
             canEdit && InventoryShelfEditSection.discard.isEditable(for: item)
         }
 
-        private var colorDescription: String {
-            [item.colorFamily?.rawValue, item.secondaryColorFamily?.rawValue]
-                .compactMap { $0 }.joined(separator: " · ")
+        /// Families behind a maker's own color name. A color named after its family needs no gloss.
+        private var colorFamilies: String? {
+            let families = item.color.families.map(\.rawValue)
+            guard !families.isEmpty, let name = item.color.name,
+                name.caseInsensitiveCompare(families.joined(separator: " / ")) != .orderedSame
+            else { return nil }
+            return families.joined(separator: " · ")
         }
 
         var body: some View {
@@ -217,11 +221,11 @@
                     Divider()
                 }
                 editRow("Maker", value: item.maker?.name, section: .maker)
-                if item.isApparel || !colorDescription.isEmpty || item.colorway != nil {
+                if item.isApparel || item.color.displayName != nil {
                     Divider()
-                    editRow("Color", value: colorDescription, section: .color, swatch: item.colorSwatchHex)
-                    if let original = item.colorway, !original.isEmpty {
-                        LabeledContent("Original colorway", value: original)
+                    editRow("Color", value: item.color.displayName, section: .color, color: item.color)
+                    if let colorFamilies {
+                        LabeledContent("Family", value: colorFamilies)
                             .font(.footnote)
                             .foregroundStyle(CubbyTokens.foregroundSecondary)
                             .padding(.bottom, CubbyTokens.Space.sm)
@@ -483,8 +487,8 @@
 
         @ViewBuilder
         private func editRow(
-            _ title: String, value: String?, section: InventoryShelfEditSection, swatch: String? = nil,
-            editLabel: String? = nil
+            _ title: String, value: String?, section: InventoryShelfEditSection,
+            color: ProductColorFact? = nil, editLabel: String? = nil
         ) -> some View {
             let editable = canEdit && section.isEditable(for: item)
             let display = value.flatMap { $0.isEmpty ? nil : $0 }
@@ -493,7 +497,10 @@
                 Text(rowTitle)
                     .foregroundStyle(CubbyTokens.foreground)
                 Spacer(minLength: CubbyTokens.Space.sm)
-                if let swatch { InventoryShelfSwatch(hex: swatch) }
+                if let color, display != nil {
+                    ColorSwatch(color, size: .small)
+                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+                }
                 if let display {
                     Text(display)
                         .multilineTextAlignment(.trailing)

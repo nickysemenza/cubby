@@ -1,24 +1,20 @@
 import { evidenceLimitMessage } from "@cubby/schemas/ai";
-import { systemActor } from "@cubby/schemas/context";
+import { actorInRun, systemActor } from "@cubby/schemas/context";
 import { isAuditableEntity } from "@cubby/schemas/entity-manifest";
 import {
   financeReviewContext,
   undecidedFieldValue,
 } from "@cubby/schemas/field-suggestion-policy";
 import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
-import { measuredProductColorFamily } from "@cubby/schemas/product-color";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
-  corroboratedGarmentColor,
   garmentEvidenceValue,
   isGarmentDecisionField,
 } from "~/domains/product/server/repo/garment-evidence";
-import {
-  loadGarmentPhotoEvidence,
-  measureGarmentSwatch,
-} from "~/domains/product/server/repo/garment-photo-evidence";
+import { loadGarmentPhotoEvidence } from "~/domains/product/server/repo/garment-photo-evidence";
 import {
   deferPurchaseVendorOrderIdentity,
   purchasePatchTouchesOrderIdentity,
@@ -39,6 +35,11 @@ import { findErrorCause } from "~/lib/error-diagnostics";
  */
 import { findFundingWait } from "~/server/ai/budget";
 import { backfillLocationDescription } from "~/server/ai/enrichment/location-vision";
+import {
+  learnProductColor,
+  savePhotoShade,
+  type ColorPorts,
+} from "~/server/ai/fields/color-names";
 import {
   prepareFieldQuestions,
   produceFieldAnswer,
@@ -136,6 +137,7 @@ export type FieldFillJobInput = {
 export type FieldFillPorts = {
   produce?: (input: FieldAskInput) => Promise<FieldAnswer>;
   enqueue?: typeof enqueueBackgroundJob;
+  color?: ColorPorts;
 };
 
 export type FieldFillOutcome = {
@@ -306,21 +308,12 @@ async function fieldQuestionAnswer(
     input.garmentPhotos &&
     isGarmentDecisionField(input.entity, input.field)
   ) {
-    const value = garmentEvidenceValue(
-      input.field,
-      input.row,
-      input.garmentPhotos,
-    );
+    const value = garmentEvidenceValue(input.row, input.garmentPhotos);
     if (!value)
       return { kind: "skipped", reason: "No corroborated garment evidence" };
-    const swatch =
-      input.field === "colorFamily"
-        ? await measureGarmentSwatch(value, input.row, input.garmentPhotos)
-        : null;
     const output: FieldAnswer = {
       proposal: { value, label: value, confidence: 1, runnerUp: null },
       outcome: "pick",
-      ...(swatch ? { swatchHex: swatch } : {}),
     };
     const saved = await withTransactionDatabase(db, async (tx) => {
       if (owner && (await fieldWorkStopped(tx, owner, true))) return null;
@@ -515,7 +508,7 @@ async function writeFieldValue(
   value: FieldValue,
   inputHash: string,
   runId: string | null,
-  garment?: { input: FieldAskInput; swatchHex?: string },
+  garment?: FieldAskInput,
 ): Promise<WriteResult> {
   const subject = recordScopeKey(plan.entity, recordId);
   return withEntityWrite(db, plan.entity, async (tx) => {
@@ -542,11 +535,10 @@ async function writeFieldValue(
     if (garment) {
       const photos = await loadGarmentPhotoEvidence(tx, recordId, true);
       if (
-        Object.entries(garment.input.row).some(
+        Object.entries(garment.row).some(
           ([key, before]) => valueKey(fieldJson(row[key])) !== valueKey(before),
         ) ||
-        canonicalJson(photos) !==
-          canonicalJson(garment.input.garmentPhotos ?? [])
+        canonicalJson(photos) !== canonicalJson(garment.garmentPhotos ?? [])
       )
         return { kind: "skipped", reason: "The garment evidence changed" };
     }
@@ -587,7 +579,7 @@ async function writeFieldValue(
         { kind: "answer", inputHash },
         ...[
           ...new Set(
-            garment?.input.garmentPhotos?.map(({ analysisId }) => analysisId),
+            garment?.garmentPhotos?.map(({ analysisId }) => analysisId),
           ),
         ].map((analysisId) => ({ kind: "image_analysis", analysisId })),
       ],
@@ -603,13 +595,7 @@ async function writeFieldValue(
         kind: "field_write_revision",
         revision: String(BigInt(revision) + 1n),
       });
-    const fieldPatch = {
-      [field.key]: value,
-      ...(garment &&
-        field.key === "colorFamily" && {
-          colorSwatchHex: value === null ? null : (garment.swatchHex ?? null),
-        }),
-    };
+    const fieldPatch = { [field.key]: value };
     await writeRowsWithIdentityGuard(tx, {
       table: plan.table,
       change: {
@@ -659,51 +645,55 @@ async function writeFieldValue(
   });
 }
 
-/** A cutout may finish after a family was chosen. Fill only the derived shade
- * in that case, while the family and its evidence still agree. */
-async function refreshGarmentSwatch(
+/**
+ * A Product's color name comes before its photos: describe a new name once,
+ * then give a measured shade to the brand's color, where every Product with
+ * that name shows it.
+ */
+async function settleColorName(
   db: Database,
-  plan: EntityFieldsPlan,
-  targets: readonly FieldPlan[],
   recordId: string,
-  row: FieldsRow,
   runId: string | null,
-) {
-  const family = row.colorFamily;
-  if (
-    plan.entity !== "product" ||
-    !targets.some(({ key }) => key === "colorFamily") ||
-    typeof family !== "string" ||
-    (typeof row.colorSwatchHex === "string" &&
-      measuredProductColorFamily(row.colorSwatchHex) === family)
-  )
-    return;
-  const photos = await loadGarmentPhotoEvidence(db, recordId);
-  const shade = await measureGarmentSwatch(family, row, photos);
-  if (!shade) return;
-  const productId = parseEntityId("product", recordId);
-  await withEntityWrite(db, "product", async (tx) => {
-    if (runId && (await fieldWorkStopped(tx, runEntityId.parse(runId), true)))
-      return;
-    const row = await readLiveRow(tx, plan, recordId, true);
-    if (
-      !row ||
-      row.colorFamily !== family ||
-      (typeof row.colorSwatchHex === "string" &&
-        measuredProductColorFamily(row.colorSwatchHex) === family)
+  ports: FieldFillPorts,
+): Promise<Error | null> {
+  const id = parseEntityId("product", recordId);
+  const owner = runId ? runEntityId.parse(runId) : null;
+  if (owner && (await fieldWorkStopped(db, owner))) return null;
+  const actor = owner ? actorInRun(systemActor(), owner) : systemActor();
+  try {
+    await learnProductColor(db, id, { actor, ports: ports.color });
+  } catch (error) {
+    if (owner && (await fieldWorkStopped(db, owner))) return null;
+    const wait = findFundingWait(error);
+    if (wait)
+      await deferPrediction(
+        wait,
+        {
+          version: 4,
+          kind: "field_fill",
+          entity: "product",
+          recordId,
+          fields: ["color"],
+          ...(runId ? { runId } : {}),
+        },
+        ports.enqueue,
+      );
+    else if (
+      findErrorCause(
+        error,
+        (cause): cause is GatewayProviderStopError =>
+          cause instanceof GatewayProviderStopError &&
+          cause.kind === "configuration",
+      )
     )
-      return;
-    const current = await loadGarmentPhotoEvidence(tx, recordId, true);
-    if (
-      canonicalJson(current) !== canonicalJson(photos) ||
-      corroboratedGarmentColor(row, current)?.primary !== family
-    )
-      return;
-    await repositoryQueries(tx)
-      .update(product)
-      .set({ colorSwatchHex: shade })
-      .where(eq(product.id, productId));
-  });
+      log.error("color_provider_configuration", {
+        error: getErrorMessage(error),
+      });
+    // The other fields do not wait for a color; the queue retries this one.
+    else return error instanceof Error ? error : new Error(String(error));
+  }
+  await savePhotoShade(db, id, actor);
+  return null;
 }
 
 function hasFieldBasis(
@@ -727,10 +717,10 @@ function hasFieldBasis(
  * Inherited fields and independent answers under overrides never write
  * through to the direct column. A scoped field runs only when named.
  */
-export async function runFieldFillJob(
+async function fillFields(
   db: Database,
   input: FieldFillJobInput,
-  ports: FieldFillPorts = {},
+  ports: FieldFillPorts,
 ): Promise<FieldFillOutcome[]> {
   const plan = namedFieldsPlanOf(input.entity);
   if (!plan) throw new Error(`${input.entity} has no AI fields`);
@@ -745,7 +735,6 @@ export async function runFieldFillJob(
   if (!targets.length) return [];
   const row = await readLiveRow(db, plan, recordId);
   if (!row) return [];
-  await refreshGarmentSwatch(db, plan, targets, recordId, row, runId);
   const subject = recordScopeKey(plan.entity, recordId);
   // A reviewed field is never written, so neither its past values nor another
   // record's hold on it can change the verdict.
@@ -910,10 +899,7 @@ export async function runFieldFillJob(
       value,
       answered.inputHash,
       runId,
-      askInput.garmentPhotos && {
-        input: askInput,
-        swatchHex: answered.output.swatchHex,
-      },
+      askInput.garmentPhotos && askInput,
     );
     if (written.kind === "written" && askInput.garmentPhotos)
       row[field.key] = value;
@@ -923,6 +909,27 @@ export async function runFieldFillJob(
         : outcome("skipped", written.reason),
     );
   }
+  return outcomes;
+}
+
+/** One record's background fill: a Product's color name, then its fields. */
+export async function runFieldFillJob(
+  db: Database,
+  input: FieldFillJobInput,
+  ports: FieldFillPorts = {},
+): Promise<FieldFillOutcome[]> {
+  const failure =
+    input.entity === "product" &&
+    (!input.fields || input.fields.includes("color"))
+      ? await settleColorName(
+          db,
+          z.uuid().parse(input.recordId),
+          input.runId ?? null,
+          ports,
+        )
+      : null;
+  const outcomes = await fillFields(db, input, ports);
+  if (failure) throw failure;
   return outcomes;
 }
 

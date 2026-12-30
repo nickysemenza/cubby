@@ -252,6 +252,13 @@ export const HUBS: readonly Hub[] = [
         aliases: ["Product catalog", "Catalog tables"],
       },
       {
+        to: "/categories/colors",
+        label: "Colors",
+        name: "Colors",
+        icon: AppearanceIcon,
+        aliases: ["Color families", "Brand colors", "Shades"],
+      },
+      {
         to: "/categories/matrix",
         label: "Matrix",
         name: "Category matrix",

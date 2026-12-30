@@ -6,9 +6,12 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  analyzeProductCatalogSearch,
+  COLOR_FILTER_KEY,
   allotCatalogRows,
+  analyzeProductCatalogSearch,
+  canGroupByColor,
   type CatalogFilterState,
+  type CatalogSortState,
   countActiveFilters,
   filterAndSortCatalogTable,
   firstCatalogRows,
@@ -44,6 +47,8 @@ function makeRow(
   return {
     id: testShortcode("product", seed),
     brand: "Cedar",
+    color: null,
+    finish: null,
     size: "100 ct",
     sizeSortValue: 100,
     lastPrice: 6.5,
@@ -68,6 +73,9 @@ const sampleTable: CatalogTableSectionOut = {
   id: "fasteners",
   title: "Machine screws",
   showSizeColumn: true,
+  showColorColumn: false,
+  showFinishColumn: false,
+  colorFilter: [],
   specColumns: [
     { key: "thread", label: "Thread", kind: "text", align: "start" },
     { key: "length", label: "Length", kind: "length", align: "end" },
@@ -176,6 +184,9 @@ describe("catalog-table-model", () => {
       id: "shirts",
       title: "Shirts",
       showSizeColumn: false,
+      showColorColumn: false,
+      showFinishColumn: false,
+      colorFilter: [],
       specColumns: [
         { key: "size", label: "Size", kind: "text", align: "start" },
       ],
@@ -297,6 +308,9 @@ describe("catalog-table-model", () => {
       id: "other",
       title: "Other",
       showSizeColumn: true,
+      showColorColumn: false,
+      showFinishColumn: false,
+      colorFilter: [],
       specColumns: [],
       filterColumns: [],
       rows: [sampleTable.rows[0]!],
@@ -389,5 +403,77 @@ describe("catalog preview", () => {
     const heading = { kind: "group" } as (typeof entries)[number];
     const grouped = [...entries.slice(0, 2), heading, ...entries.slice(2)];
     expect(firstCatalogRows(grouped, 2)).toEqual(entries.slice(0, 2));
+  });
+});
+
+describe("color", () => {
+  const painted = (
+    seed: string,
+    families: NonNullable<CatalogRowOut["color"]>["families"],
+    name = families.join(" / "),
+  ) =>
+    makeRow(seed, {
+      name: seed,
+      group: { id: "grp", title: "Paint" },
+      color: { name, families, pattern: "solid", hexes: [], from: "word" },
+    });
+  const table: CatalogTableSectionOut = {
+    ...sampleTable,
+    showColorColumn: true,
+    rows: [
+      painted("gold-black", ["Gold", "Black"]),
+      painted("sky", ["Blue"], "Sky"),
+      painted("unnamed", [], "Playa"),
+      makeRow("plain", { name: "plain" }),
+      painted("harbor", ["Blue"], "Harbor"),
+      painted("black", ["Black"]),
+    ],
+  };
+  const read = (...args: [CatalogFilterState, CatalogSortState?, boolean?]) =>
+    filterAndSortCatalogTable(
+      table,
+      args[0],
+      args[1] ?? null,
+      args[2],
+    ).entries.map((entry) =>
+      entry.kind === "group"
+        ? `${entry.title} ${entry.rowCount}`
+        : entry.row.name,
+    );
+
+  it("matches either family, sorts in palette order and bands by the first", () => {
+    expect(read({ [COLOR_FILTER_KEY]: new Set(["Black"]) })).toEqual([
+      "Paint 2",
+      "gold-black",
+      "black",
+    ]);
+    expect(read({}, { key: "color", direction: "asc" })).toEqual([
+      "black",
+      "harbor",
+      "sky",
+      "gold-black",
+      "unnamed",
+      "plain",
+    ]);
+    expect(read({}, { key: "name", direction: "asc" }, true)).toEqual([
+      "Black 1",
+      "black",
+      "Blue 2",
+      "harbor",
+      "sky",
+      "Gold 1",
+      "gold-black",
+      "Other 2",
+      "plain",
+      "unnamed",
+    ]);
+  });
+
+  it("offers grouping only when bands would hold more than one row", () => {
+    expect(canGroupByColor(table)).toBe(true);
+    expect(canGroupByColor({ ...table, rows: table.rows.slice(0, 2) })).toBe(
+      false,
+    );
+    expect(canGroupByColor({ ...table, showColorColumn: false })).toBe(false);
   });
 });

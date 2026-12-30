@@ -1,6 +1,8 @@
+import type { ProductColorFact } from "@cubby/schemas/color";
 import { cn } from "cn";
 
-import { ProductColor } from "~/domains/product/ui/product-color";
+import { ColorLink } from "~/domains/color/ui/color-link";
+import { ColorLabel } from "~/domains/color/ui/color-swatch";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCurrency, formatUnits } from "~/lib/number-format";
 import { NoneValue } from "~/ui/primitives/none-value";
@@ -31,21 +33,24 @@ export function ComparisonGroupBand({
   );
 }
 
+/** One stated value; a Color is drawn as the server resolved it. */
 export function ComparisonFact({
   label,
   value,
-  brand,
-  name,
+  color,
+  size,
 }: {
   label: string;
   value: string;
-  brand?: string | null;
-  name: string;
+  color: ProductColorFact | null;
+  size?: "sm" | "md";
 }) {
-  return label.toLowerCase() === "color" || label.toLowerCase() === "colour" ? (
-    <ProductColor value={value} brand={brand} name={name} />
+  if (!color || !/^colou?rs?$/iu.test(label)) return value;
+  // The small one sits inside a chip, where a second target would not fit.
+  return size === "sm" ? (
+    <ColorLabel color={color} size={size} />
   ) : (
-    value
+    <ColorLink color={color} />
   );
 }
 

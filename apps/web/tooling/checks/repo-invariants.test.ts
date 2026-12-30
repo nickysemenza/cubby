@@ -211,7 +211,7 @@ const DOC_WORD_BUDGETS = new Map(
     ".agents/skills/garden-plan-import/SKILL.md": 1150,
     ".agents/skills/log-household-maintenance/SKILL.md": 400,
     ".agents/skills/photo-inventory-import/SKILL.md": 2050,
-    ".agents/skills/product-enrichment/SKILL.md": 1900,
+    ".agents/skills/product-enrichment/SKILL.md": 2100,
     ".agents/skills/purchase-import/SKILL.md": 800,
     ".agents/skills/record-work/SKILL.md": 300,
     ".agents/skills/verify-cubby/SKILL.md": 1600,

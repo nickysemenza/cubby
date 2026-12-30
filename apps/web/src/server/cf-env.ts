@@ -5,6 +5,7 @@ import type { RuntimeInfo } from "@cubby/schemas/maintenance";
 import { HOUSEHOLD_TIMEZONE, quietHoursEnd } from "~/lib/household-date";
 import { CUBBY_AI_GATEWAY_ID } from "~/server/ai/gateway-metadata";
 import { withoutInteractiveReadBudget } from "~/server/db/interactive-read-budget";
+import { withStoreSecrets } from "~/server/store-secrets";
 
 import type { VectorizeIndexBinding } from "./generic/embedding/service/semantic/vector-store";
 import type { TelemetryQueueProducer } from "./observability/telemetry-queue-types";
@@ -104,8 +105,12 @@ let fallbackEnv: Env | undefined;
 const currentEnv = (): Env | undefined =>
   environmentStore.getStore() ?? fallbackEnv;
 
-export const withCfEnv = <T>(env: Env, run: () => Promise<T>): Promise<T> =>
-  environmentStore.run(env, run);
+export const withCfEnv = <T>(env: Env, run: () => Promise<T>): Promise<T> => {
+  const resolved = withStoreSecrets(env);
+  return resolved instanceof Promise
+    ? resolved.then((ready) => environmentStore.run(ready, run))
+    : environmentStore.run(resolved, run);
+};
 
 /** The deployed Worker version, recorded on each background execution. */
 export const getWorkerVersion = (): string | null =>
@@ -152,18 +157,12 @@ export const getCloudflareApiToken = (): string | undefined =>
   process.env.AI_GATEWAY_API_KEY ||
   undefined;
 
-/** Worker secrets are not part of the generated Wrangler Env type. */
 export const getGmailOAuthCredentials = () => {
   const cfEnv = currentEnv();
   if (!cfEnv) return undefined;
-  // SAFETY: Wrangler secrets are runtime Env fields absent from generated binding types.
-  const google = cfEnv as Env & {
-    GOOGLE_CLIENT_ID?: string;
-    GOOGLE_CLIENT_SECRET?: string;
-  };
   return {
-    clientId: google.GOOGLE_CLIENT_ID,
-    clientSecret: google.GOOGLE_CLIENT_SECRET,
+    clientId: cfEnv.GOOGLE_CLIENT_ID,
+    clientSecret: cfEnv.GOOGLE_CLIENT_SECRET,
   };
 };
 
@@ -172,15 +171,8 @@ export const getGmailOAuthCredentials = () => {
  * team id, and the `.p8` PKCS8 PEM. Absent outside a configured Worker.
  */
 export const getApnsCredentials = () => {
-  const cfEnv = currentEnv();
-  if (!cfEnv) return undefined;
-  // SAFETY: Wrangler secrets are runtime Env fields absent from generated binding types.
-  const apns = cfEnv as Env & {
-    APNS_KEY_ID?: string;
-    APNS_TEAM_ID?: string;
-    APNS_PRIVATE_KEY?: string;
-  };
-  if (!apns.APNS_KEY_ID || !apns.APNS_TEAM_ID || !apns.APNS_PRIVATE_KEY)
+  const apns = currentEnv();
+  if (!apns?.APNS_KEY_ID || !apns.APNS_TEAM_ID || !apns.APNS_PRIVATE_KEY)
     return undefined;
   return {
     keyId: apns.APNS_KEY_ID,

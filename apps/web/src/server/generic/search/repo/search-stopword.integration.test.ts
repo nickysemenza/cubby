@@ -9,6 +9,7 @@ import {
   editInventoryShelf,
   undoInventoryShelf,
 } from "~/domains/inventory/server/repo/inventory-shelf-write";
+import { updateProduct } from "~/domains/product/server/repo/crud";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -442,6 +443,24 @@ describe("apparel colorway search", () => {
       requestId: crypto.randomUUID(),
     });
     await refresh();
+    expect(await hits("navy")).toEqual(targetIds);
+
+    await updateProduct(
+      ctx.db,
+      item.entityId,
+      { color: "Navy / White" },
+      ctx.actor,
+    );
+    await refresh();
+    expect(await hits("white")).toEqual(targetIds);
+    await editInventoryShelf(ctx.db, ctx.actor, {
+      inventoryId: entry.shortcode,
+      version: (await readItem()).version,
+      requestId: crypto.randomUUID(),
+      change: { kind: "correction", clear: ["secondaryColorFamily"] },
+    });
+    await refresh();
+    expect(await hits("white")).toEqual([]);
     expect(await hits("navy")).toEqual(targetIds);
   });
 });

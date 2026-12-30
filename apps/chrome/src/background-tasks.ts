@@ -96,6 +96,7 @@ import {
   waitingTab,
 } from "./member-wait.ts";
 import { PageRead, READ_STOPPED } from "./page-overlay.ts";
+import { tuckTabInCubbyGroup } from "./tab-presence.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
   activeGrantId,
@@ -268,43 +269,6 @@ export function waitForLoad(
           finish(tab);
       })
       .catch(() => finish(null));
-  });
-}
-
-/**
- * Tucks a background capture tab into a single collapsed green "Cubby" tab
- * group in its window so background fetches never clutter the tab strip.
- */
-async function tuckTabInCubbyGroup(
-  tabId: number,
-  mayGroup?: (tabId: number) => boolean,
-) {
-  await navigator.locks.request("cubby-tab-group", async () => {
-    if (
-      typeof chrome.tabs.group !== "function" ||
-      typeof chrome.tabGroups?.query !== "function" ||
-      typeof chrome.tabGroups?.update !== "function"
-    )
-      return;
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      const existing = await chrome.tabGroups.query({
-        title: "Cubby",
-        ...(tab.windowId !== undefined ? { windowId: tab.windowId } : {}),
-      });
-      if (tab.active || (mayGroup && !mayGroup(tabId))) return;
-      const groupId = existing[0]?.id;
-      const assignedId = await chrome.tabs.group(
-        groupId !== undefined ? { tabIds: tabId, groupId } : { tabIds: tabId },
-      );
-      await chrome.tabGroups.update(assignedId, {
-        title: "Cubby",
-        color: "green",
-        collapsed: true,
-      });
-    } catch {
-      // Gracefully skip grouping where unsupported (e.g. headless or incognito).
-    }
   });
 }
 
@@ -1653,6 +1617,7 @@ async function stageObservedImages(
   phases?: BrowserCaptureMs["imagePhases"],
 ) {
   if (!rawImages.length) return [];
+  read.setPhase("Saving photos…");
   return stageEachImage(
     connection,
     rawImages,
@@ -1782,6 +1747,7 @@ async function showPanels(
   documentId: string,
   url: string,
   stillOurs: () => Promise<boolean>,
+  read?: PageRead,
 ) {
   const opened: string[] = [];
   // A panel can hold another, and a long list can load in parts.
@@ -1795,6 +1761,7 @@ async function showPanels(
       })
       .catch(() => []);
     if (!panels?.result?.opened.length) break;
+    read?.setPhase("Opening page details…");
     opened.push(...panels.result.opened);
     await waitForTabDom(
       tabId,
@@ -1808,6 +1775,7 @@ async function showPanels(
     );
   }
   if (!opened.length) return { opened, left: false };
+  read?.setPhase("Cubby is reading this page");
   const [now] = await chrome.scripting
     .executeScript({
       target: { tabId, documentIds: [documentId] },
@@ -1876,6 +1844,7 @@ async function prepareHiddenPage(
   command: ClaimedAgentCommand,
   pressed: string[] | undefined,
   stillOurs: () => Promise<boolean>,
+  read?: PageRead,
 ) {
   const { url } = settledTab;
   if (
@@ -1888,7 +1857,7 @@ async function prepareHiddenPage(
     return undefined;
   const panels = pressed
     ? { opened: pressed, left: false }
-    : await showPanels(tabId, documentId, url, stillOurs);
+    : await showPanels(tabId, documentId, url, stillOurs, read);
   if (panels.left) return panels;
   const permitted = await permittedGallery(
     tabId,
@@ -1986,6 +1955,7 @@ async function observeAgentPage(
         (await stillBound(command.url)) &&
         !read.stopped &&
         agentTab === guarded.tabId,
+      read,
     );
     if (panels?.left && agentTab === guarded.tabId) {
       await read.end();
@@ -2646,6 +2616,7 @@ function evidencePoll(
   const pendingOnly = !resumeParcel && !discover && (authorized || draining);
   return {
     discover,
+    pendingOnly,
     body: {
       ...(authorized && { trackingOrigins }),
       evidence: {
@@ -2659,23 +2630,20 @@ function evidencePoll(
 
 /** Full fallback poll interval while the command doorbell WebSocket is healthy. */
 const DOORBELL_FALLBACK_POLL_MS = 15 * 60_000;
+const EVIDENCE_DISCOVERY_INTERVAL_MS = 15 * 60_000;
 
 export const lastCommandPollKey = (grantId: string) =>
   `lastCommandPoll:${grantId}`;
+const lastTrackingKey = (grantId: string) => `lastTracking:${grantId}`;
 
-/**
- * Skip idle 1-minute `TASKS_ALARM` `commands/next` polls while the WebSocket
- * doorbell is connected and healthy, keeping a 15-minute full fallback poll so
- * evidence discovery and missed wakes still run reliably.
- */
+/** Skip idle one-minute polls while the command doorbell is healthy. */
 export function shouldPollCommandsOnTasksAlarm(input: {
   doorbellHealthy: boolean;
   lastCommandPollAt: number | null;
   nowMs?: number;
   fallbackIntervalMs?: number;
 }): boolean {
-  if (!input.doorbellHealthy) return true;
-  if (input.lastCommandPollAt === null) return true;
+  if (!input.doorbellHealthy || input.lastCommandPollAt === null) return true;
   const nowMs = input.nowMs ?? Date.now();
   const intervalMs = input.fallbackIntervalMs ?? DOORBELL_FALLBACK_POLL_MS;
   return nowMs - input.lastCommandPollAt >= intervalMs;
@@ -2704,14 +2672,8 @@ export async function runAgentCommands(
   const grantId = activeGrantId(connection, state);
   if (!grantId || (expectedGrant && expectedGrant !== grantId)) return 0;
 
-  const lastKey = "lastTracking:" + grantId;
+  const lastKey = lastTrackingKey(grantId);
   const researchCursorKey = "productResearchCursor:" + grantId;
-  const discoveryDue =
-    poll === "normal" &&
-    (requestedGrant === grantId ||
-      Date.now() -
-        Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0) >=
-        15 * 60_000);
   let reported = 0;
 
   for (let i = 0; i < limit; i += 1) {
@@ -2748,16 +2710,22 @@ export async function runAgentCommands(
             ? await carrierOrigins(grantId, current)
             : undefined;
         if (resumeParcel && !origins?.length) return;
-        const { discover, body } = evidencePoll(
+        const lastTrackingAt =
+          poll === "normal" && requestedGrant !== grantId
+            ? Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0)
+            : 0;
+        const discoveryDue =
+          poll === "normal" &&
+          (requestedGrant === grantId ||
+            Date.now() - lastTrackingAt >= EVIDENCE_DISCOVERY_INTERVAL_MS);
+        const { discover, pendingOnly, body } = evidencePoll(
           origins,
           resumeParcel,
           discoveryDue,
           i > 0,
         );
         const researchCursor =
-          slot !== undefined &&
-          !resumeParcel &&
-          !("pendingOnly" in body.evidence)
+          slot !== undefined && !resumeParcel && !pendingOnly
             ? (await chrome.storage.local.get(researchCursorKey))[
                 researchCursorKey
               ]
@@ -2787,9 +2755,16 @@ export async function runAgentCommands(
             await chrome.storage.local.set({
               [researchCursorKey]: res.body.productResearchCursor,
             });
-          if (poll === "normal" && !selectedEvidence) {
+          const polledAt = Date.now();
+          // Early polls, pending-only drains and command responses leave discovery due.
+          if (
+            discoveryDue &&
+            !selectedEvidence &&
+            !pendingOnly &&
+            !res.body.command
+          ) {
             await chrome.storage.local.set({
-              [lastCommandPollKey(grantId)]: Date.now(),
+              [lastCommandPollKey(grantId)]: polledAt,
             });
           }
           if (res.body.command) {
@@ -2832,7 +2807,7 @@ export async function runAgentCommands(
             !evidence.data.busy &&
             busyEvidenceSlots.size === 1
           )
-            await chrome.storage.local.set({ [lastKey]: Date.now() });
+            await chrome.storage.local.set({ [lastKey]: polledAt });
           if (!claim) return;
           // Carry the reservation through observation and tab cleanup after
           // releasing the interactive lock.

@@ -400,7 +400,7 @@ struct ApprovePreparedOrdersTests {
         let service = FakeCommit(failure: apiError)
         let model = ReportSlotModel(slot: .runImportPreparedOrders, id: "RUN-4K7M", service: service)
         #expect(await model.approve(form, answers: answers, confirmed: true) == nil)
-        #expect(model.actionError == "Distinctive raw server refusal")
+        #expect(model.actionError == "INVALID_RESOLUTION: Distinctive raw server refusal")
         #expect(model.actionNotice == nil)
     }
 }

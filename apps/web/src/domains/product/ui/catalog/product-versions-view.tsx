@@ -228,15 +228,10 @@ function VersionsTable({
         id: `fact:${label}`,
         header: label,
         numeric: label === "Per pack",
-        cell: ({ version, group }) => {
+        cell: ({ version }) => {
           const value = factsById.get(version.id)?.get(label);
           return value ? (
-            <ComparisonFact
-              label={label}
-              value={value}
-              brand={group.brand.name}
-              name={version.name}
-            />
+            <ComparisonFact label={label} value={value} color={version.color} />
           ) : (
             <NoneValue />
           );

@@ -1263,7 +1263,6 @@ const { definition, readSchemas } = defineEntityModel(
             match: { productId: "productId" },
             columns: [
               "productId",
-              "cost",
               "costMinor",
               "productQuantity",
               "future",

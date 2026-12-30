@@ -35,6 +35,8 @@ import {
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { productFinish } from "~/domains/color/server/policy/finish";
+import { loadColorBook } from "~/domains/color/server/repo/color";
 import { productHasDisplayableImageSql } from "~/domains/image/server/repo/image-displayability";
 import { comparisonPricePositions } from "~/domains/product/comparison-price-positions";
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
@@ -59,7 +61,14 @@ import {
   currentCatalogCellsSql,
 } from "./catalog-table-cells";
 import {
+  catalogColor,
+  productShade,
+  productShadeSql,
+} from "./catalog-table-color";
+import {
   finalizeCatalogTableSection,
+  isColorColumn,
+  isFinishColumn,
   type RawCatalogRow,
 } from "./catalog-table-finalize";
 import {
@@ -606,7 +615,7 @@ export async function undoCatalogLayoutRun(
 // Reads: product.catalog & product.catalogHome
 // ---------------------------------------------------------------------------
 
-const catalogProductSchema = z.object({
+const catalogProductSchema = productShade.extend({
   id: productId,
   shortcode: productShortcode,
   name: z.string(),
@@ -650,7 +659,7 @@ export async function readProductCatalog(
     repositoryQueries(db).execute<Record<string, unknown>>(sql`
       SELECT p.id, p.shortcode, p.name, brand.id AS "brandId", brand.name AS brand,
         p.size, p.color, entry."groupKey", coalesce(entry.facts, '{}'::jsonb) AS facts,
-        entry."tableId",
+        entry."tableId", ${productShadeSql},
         ${currentCatalogCellsSql} AS cells
       FROM "Product" p
       LEFT JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
@@ -685,8 +694,9 @@ export async function readProductCatalog(
     };
 
   const ids = products.map((p) => p.id);
-  const [covers, quantities, purchased, [families, lastPaid]] =
+  const [colors, covers, quantities, purchased, [families, lastPaid]] =
     await Promise.all([
+      loadColorBook(db),
       getProductCoverImageUrlsByProductIds(db, ids),
       loadProductQuantitySummaries(db, ids),
       loadProductPurchased(db, ids),
@@ -750,6 +760,8 @@ export async function readProductCatalog(
         ...col,
         align: col.kind === "text" ? ("start" as const) : ("end" as const),
       }));
+    const colorColumn = specColumns.find(isColorColumn);
+    const finishColumn = specColumns.find(isFinishColumn);
     const buckets = new Map<string, CatalogProductRow[]>();
     for (const r of rows) {
       const slot = productGroupSlot(r.brandId, r.groupKey);
@@ -784,12 +796,27 @@ export async function readProductCatalog(
     const outRows: RawCatalogRow[] = units.flatMap(({ group, members }) =>
       members.map((m) => {
         const paidInfo = lastPaid.get(m.shortcode);
+        const color = catalogColor(
+          colors,
+          m,
+          m.color ||
+            m.facts.color?.value ||
+            (colorColumn ? catalogCellText(m, colorColumn.key) : null),
+        );
+        const finish =
+          (finishColumn && catalogCellText(m, finishColumn.key)) ||
+          productFinish({
+            name: m.name,
+            color: color?.name ?? null,
+            filedUnder: [category.data.name, title],
+          });
         const specs: Record<
           string,
           { text: string | null; sortValue: number | null }
         > = {};
         for (const col of specColumns) {
-          const text = catalogCellText(m, col.key);
+          const text =
+            col === finishColumn ? finish : catalogCellText(m, col.key);
           specs[col.key] = {
             text,
             sortValue: text ? parseSortableNumber(text, col.kind) : null,
@@ -799,6 +826,8 @@ export async function readProductCatalog(
           id: m.shortcode,
           name: m.name,
           brand: m.brand,
+          color,
+          finish,
           size: m.size,
           sizeSortValue: sortableScalarValue(m),
           lastPrice: paidInfo?.price ?? null,

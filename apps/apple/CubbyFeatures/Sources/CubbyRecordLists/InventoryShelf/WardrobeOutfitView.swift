@@ -522,15 +522,7 @@
 
         private func readCloset() async throws -> [WardrobeOutfitPiece] {
             let items = try await WardrobeClient(app: appModel).closet()
-            return items.filter(\.isApparel).map { item in
-                WardrobeOutfitPiece(
-                    id: item.id.rawValue, productId: item.productId.rawValue, title: item.title,
-                    type: item.type?.rawValue, color: item.colorFamily?.rawValue,
-                    secondaryColor: item.secondaryColorFamily?.rawValue,
-                    imageURL: item.cover.flatMap { URL(string: $0.url) },
-                    availableQuantity: WardrobeOutfitMatching.availableQuantity(
-                        stock: item.quantity, groups: item.care.groups))
-            }
+            return items.filter(\.isApparel).map(\.wardrobePiece)
         }
 
         // The server can replay both writes before checking current stock.

@@ -1102,6 +1102,7 @@ const calendarTimelineTask = z.object({
   name: z.string(),
   due: storedDateRangeSchema.nullable(),
   status: taskStatusSchema,
+  projectId: projectShortcode.nullable(),
   projectName: z.string().nullable(),
 });
 /** A Planting as the Schedule timeline lays it out. */
@@ -1109,6 +1110,7 @@ const calendarTimelinePlanting = z.object({
   finished: z.boolean(),
   id: plantingShortcode,
   displayName: z.string(),
+  locationId: locationShortcode.nullable(),
   locationName: z.string().nullable(),
   plannedWindow: z.string().nullable(),
   /** Sowed to finished, as on the Planting. */

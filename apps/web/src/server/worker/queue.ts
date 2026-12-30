@@ -38,6 +38,7 @@ import {
   type PlacedQueueOutcome,
 } from "./placed";
 import { TELEMETRY_SCHEMA_VERSION } from "./response-headers";
+import { resolveWorkerName } from "./worker-name";
 
 const queueLog = createLogger("queue");
 // Cloudflare delivers attempt 1 plus `maxRetries` retries before moving a
@@ -141,7 +142,7 @@ type QueueDelivery = Omit<BackgroundQueueBatch, "queue"> & {
 // The placed callee settles each message and returns a correlated receipt; the
 // caller verifies correlation before applying outcomes and never resends inline.
 async function forwardBackgroundQueue(batch: QueueDelivery, env: Env) {
-  const event: Extract<PlacedEvent, { event: "queue" }> = {
+  const event: PlacedEvent = {
     event: "queue",
     queue: batch.queue,
     messages: batch.messages.map((message) => ({
@@ -430,13 +431,16 @@ async function runQueueInvocation(
   forwardId?: string,
 ) {
   const workload = placed ? "queue.placed" : "queue";
+  const workerName = resolveWorkerName(env);
   Sentry.setTags({
+    worker: workerName,
     workload,
     queue: batch.queue,
     ...(forwardId ? { forward_id: forwardId } : {}),
   });
   return withLogContext(
     {
+      worker: workerName,
       workload,
       queue: batch.queue,
       messageCount: batch.messages.length,
@@ -712,6 +716,7 @@ async function runQueueInvocation(
             );
           },
           {
+            "cubby.worker": workerName,
             "cubby.workload": placed ? "queue.placed" : "queue",
             ...(forwardId ? { "cubby.forward.id": forwardId } : {}),
             "messaging.destination.name": batch.queue,

@@ -146,6 +146,7 @@ it("flushes repeated phases once per job and counts each query once per summary"
     "routine",
     points()[1]?.blobs?.[3],
     "receipts",
+    "cubby",
   ]);
 });
 
@@ -285,6 +286,10 @@ it("reports only outcome counts from the field fill dispatcher", async () => {
     "ok",
     "",
     "abc1234",
+    "",
+    "",
+    "",
+    "cubby",
   ]);
   expect(points()[0]?.doubles?.slice(10)).toEqual([2, 1, 1, 1, 0, 0]);
 });

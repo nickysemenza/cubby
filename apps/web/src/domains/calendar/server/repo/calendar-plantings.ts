@@ -137,6 +137,7 @@ export const loadTimelinePlantings = async (
       shortcode: planting.shortcode,
       plantName: plant.name,
       gardenGuideKey: plant.gardenGuideKey,
+      locationShortcode: location.shortcode,
       locationName: location.name,
       plannedWindow: planting.plannedWindow,
       sowedOn: planting.sowedOn,
@@ -165,6 +166,9 @@ export const loadTimelinePlantings = async (
       name: row.plantName,
       gardenGuideKey: row.gardenGuideKey,
     }),
+    locationId: row.locationShortcode
+      ? parseShortcodeFor("location", row.locationShortcode)
+      : null,
     locationName: row.locationName,
     plannedWindow: row.plannedWindow,
     season:

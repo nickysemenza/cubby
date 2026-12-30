@@ -160,13 +160,15 @@ function plantingSegments(
  * season as a bar under its milestones; one with no finish date runs to the
  * window's end.
  */
-function calendarSchedulePackedRows(
+export function calendarSchedulePackedRows(
   data: CalendarScheduleOut,
   windowEnd: string,
   today: string,
 ): ScheduleRow[] {
   type Group = {
+    id: string;
     name: string;
+    unassigned: boolean;
     rows: ScheduleRow[];
     done: number;
     late: number;
@@ -174,11 +176,16 @@ function calendarSchedulePackedRows(
   const projects = new Map<string, Group>();
   const beds = new Map<string, Group>();
   const undated: ScheduleRow[] = [];
-  const groupOf = (groups: Map<string, Group>, name: string) => {
-    const known = groups.get(name);
+  const groupOf = (
+    groups: Map<string, Group>,
+    id: string,
+    name: string,
+    unassigned: boolean,
+  ) => {
+    const known = groups.get(id);
     if (known) return known;
-    const group = { name, rows: [], done: 0, late: 0 };
-    groups.set(name, group);
+    const group: Group = { id, name, unassigned, rows: [], done: 0, late: 0 };
+    groups.set(id, group);
     return group;
   };
 
@@ -208,7 +215,15 @@ function calendarSchedulePackedRows(
       undated.push(row);
       continue;
     }
-    const group = groupOf(projects, task.projectName ?? "No project");
+    const group =
+      task.projectId !== null
+        ? groupOf(
+            projects,
+            `group:project:${task.projectId}`,
+            task.projectName ?? "Unnamed project",
+            false,
+          )
+        : groupOf(projects, "group:project:unassigned", "No project", true);
     group.rows.push(row);
     if (done) group.done += 1;
     if (late) group.late += 1;
@@ -224,10 +239,24 @@ function calendarSchedulePackedRows(
       noDateLabel: "No milestone date",
     };
     if (row.segments.length === 0) undated.push(row);
-    else groupOf(beds, planting.locationName ?? "No bed").rows.push(row);
+    else {
+      const group =
+        planting.locationId !== null
+          ? groupOf(
+              beds,
+              `group:bed:${planting.locationId}`,
+              planting.locationName ?? "Unnamed bed",
+              false,
+            )
+          : groupOf(beds, "group:bed:unassigned", "No bed", true);
+      group.rows.push(row);
+    }
   }
 
-  const byName = (a: Group, b: Group) => a.name.localeCompare(b.name);
+  const byName = (a: Group, b: Group) =>
+    a.name.localeCompare(b.name) ||
+    Number(a.unassigned) - Number(b.unassigned) ||
+    a.id.localeCompare(b.id);
   const header = (id: string, name: string, meta: string): ScheduleRow => ({
     id,
     name,
@@ -241,7 +270,7 @@ function calendarSchedulePackedRows(
       .sort(byName)
       .flatMap((group) => [
         header(
-          `group:project:${group.name}`,
+          group.id,
           group.name,
           [
             `${group.done} of ${group.rows.length} done`,
@@ -255,11 +284,7 @@ function calendarSchedulePackedRows(
     ...[...beds.values()]
       .sort(byName)
       .flatMap((group) => [
-        header(
-          `group:bed:${group.name}`,
-          group.name,
-          countLabel(group.rows.length, "planting"),
-        ),
+        header(group.id, group.name, countLabel(group.rows.length, "planting")),
         ...group.rows,
       ]),
     ...(undated.length > 0

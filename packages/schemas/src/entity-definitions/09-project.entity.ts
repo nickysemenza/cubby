@@ -163,7 +163,7 @@ const PROJECT_ROLLUP_INPUTS: DerivedStoredInput[] = [
     table: "Expense",
     match: { projectId: "id" },
     columns: [
-      "cost",
+      "costMinor",
       "future",
       "lineKind",
       "date",

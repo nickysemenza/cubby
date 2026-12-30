@@ -18,6 +18,7 @@ type WorkerSentryEvent = Parameters<typeof normalizeSentryFrames>[0] & {
 };
 
 const CONTEXT_TAG_MAP = [
+  ["worker", "worker"],
   ["requestId", "request_id"],
   ["operation", "operation"],
   ["workload", "workload"],

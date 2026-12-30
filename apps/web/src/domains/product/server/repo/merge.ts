@@ -28,12 +28,12 @@ import {
   isProjectResourceFeature,
   projectResourceFeatureLabels,
 } from "@cubby/schemas/product-category-relations";
-import { measuredProductColorFamily } from "@cubby/schemas/product-color";
 import type { ProductAttributes } from "@cubby/schemas/product-rating-profiles";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { sumBy, uniq } from "es-toolkit";
 
+import { hasOwnColor } from "~/domains/color/server/repo/color-inputs";
 import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inheritance-validation";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
@@ -185,6 +185,11 @@ const CARRIED_COLUMNS = [
   "attributes",
 ] as const;
 type CarriedColumn = (typeof CARRIED_COLUMNS)[number];
+const OWN_COLOR_COLUMNS = [
+  "colorFamily",
+  "secondaryColorFamily",
+  "colorSwatchHex",
+] as const satisfies readonly CarriedColumn[];
 
 const CARRIED_FIELD_LABELS = {
   brandId: "Brand",
@@ -194,7 +199,7 @@ const CARRIED_FIELD_LABELS = {
   garmentType: "garment type",
   colorFamily: "color family",
   secondaryColorFamily: "secondary color family",
-  colorSwatchHex: "photo shade",
+  colorSwatchHex: "own shade",
   size: "size",
   sizeSystem: "size system",
   fit: "fit",
@@ -221,16 +226,6 @@ type ProductMergeRow = Omit<ProductMergeSource, "id" | "shortcode"> & {
   shortcode: ProductShortcode;
 };
 type ProductCarriedValues = Partial<Pick<ProductMergeRow, CarriedColumn>>;
-
-function matchingPhotoShade(
-  row: Pick<ProductMergeRow, "colorFamily" | "colorSwatchHex">,
-): string | null {
-  return row.colorFamily &&
-    row.colorSwatchHex &&
-    measuredProductColorFamily(row.colorSwatchHex) === row.colorFamily
-    ? row.colorSwatchHex
-    : null;
-}
 
 interface ProductMergeSummary {
   /** The survivor, as a public shortcode. */
@@ -1070,9 +1065,7 @@ async function buildProductMergePlan(
     if (
       column !== "notes" &&
       column !== "attributes" &&
-      column !== "colorFamily" &&
-      column !== "secondaryColorFamily" &&
-      column !== "colorSwatchHex"
+      !OWN_COLOR_COLUMNS.some((own) => own === column)
     ) {
       carryColumn(column);
     }
@@ -1090,46 +1083,17 @@ async function buildProductMergePlan(
     carriedFields.push("attributes");
   }
 
-  // Match the ordered families. A donor can fill a secondary only if its
-  // primary agrees with the keeper's or the primary chosen in merge order.
-  const colorDonors = losers.filter(
-    (row) =>
-      row.colorFamily !== null &&
-      row.colorFamily !== row.secondaryColorFamily &&
-      row.colorFamily !== keeper.secondaryColorFamily &&
-      (!keeper.colorFamily || row.colorFamily === keeper.colorFamily) &&
-      (!keeper.secondaryColorFamily ||
-        !row.secondaryColorFamily ||
-        row.secondaryColorFamily === keeper.secondaryColorFamily),
-  );
-  const primary =
-    keeper.colorFamily ??
-    (options?.keeperHeldFields?.has("colorFamily")
-      ? null
-      : (colorDonors[0]?.colorFamily ?? null));
-  const samePrimary = colorDonors.filter((row) => row.colorFamily === primary);
-  const secondary =
-    keeper.secondaryColorFamily ??
-    (options?.keeperHeldFields?.has("secondaryColorFamily")
-      ? null
-      : (samePrimary.find((row) => row.secondaryColorFamily !== null)
-          ?.secondaryColorFamily ?? null));
-  if (primary !== keeper.colorFamily) carry("colorFamily", primary);
-  if (secondary !== keeper.secondaryColorFamily)
-    carry("secondaryColorFamily", secondary);
-
-  // A shade is evidence for the primary color of the row it came from.
-  const shade =
-    matchingPhotoShade(keeper) ??
-    samePrimary
-      .filter(
-        (row) =>
-          !row.secondaryColorFamily || row.secondaryColorFamily === secondary,
-      )
-      .map(matchingPhotoShade)
-      .find((hex) => hex !== null) ??
-    null;
-  if (shade !== keeper.colorSwatchHex) carry("colorSwatchHex", shade);
+  // A family, its second color and its shade describe one look together, so
+  // they come from one row. A keeper with any of them, or with a decision
+  // about them, keeps its own answer.
+  if (
+    !hasOwnColor(keeper) &&
+    !OWN_COLOR_COLUMNS.some((column) => options?.keeperHeldFields?.has(column))
+  ) {
+    const donor = losers.find(hasOwnColor);
+    for (const column of OWN_COLOR_COLUMNS)
+      if (donor && donor[column] !== null) carry(column, donor[column]);
+  }
 
   const notes = mergeNotes(keeper.notes, ...losers.map((row) => row.notes));
   if (notes !== keeper.notes) {
@@ -2283,6 +2247,7 @@ export async function previewProductMergeDecisions(
     ["Garment type", "garmentType"],
     ["Color family", "colorFamily"],
     ["Secondary color family", "secondaryColorFamily"],
+    ["Own shade", "colorSwatchHex"],
   ] as const) {
     const carried = plan.carriedFields.includes(column);
     add(
@@ -2297,16 +2262,6 @@ export async function previewProductMergeDecisions(
           : "keep",
     );
   }
-  const keeperShade = matchingPhotoShade(plan.keeper);
-  const incomingShade = matchingPhotoShade(incoming);
-  const resultShade = plan.carried.colorSwatchHex ?? keeperShade;
-  add(
-    "Photo shade",
-    value(keeperShade),
-    value(incomingShade),
-    value(resultShade),
-    resultShade === keeperShade ? "keep" : "fill",
-  );
   add(
     "Category",
     category(plan.keeper.categoryId),

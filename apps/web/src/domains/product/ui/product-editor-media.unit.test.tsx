@@ -32,7 +32,7 @@ function Editor({
   owners?: ResolvedListItem[];
 }) {
   const form = useForm<FieldValues>({
-    defaultValues: { name: "Work shirt", colorFamily: "Black", notes: "" },
+    defaultValues: { name: "Work shirt", color: "Black", notes: "" },
   });
   const fields = productDetailOut.shape.fields.shape;
   const { actions } = productMedia({
@@ -53,7 +53,7 @@ function Editor({
         Name <input {...form.register("name")} />
       </label>
       <label>
-        Color <input {...form.register("colorFamily")} />
+        Color <input {...form.register("color")} />
       </label>
       <label>
         Notes <input {...form.register("notes")} />

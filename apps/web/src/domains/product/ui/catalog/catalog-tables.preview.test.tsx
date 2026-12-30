@@ -84,6 +84,8 @@ function makeCatalogRow(
   return {
     id,
     brand: "Alder Brass",
+    color: null,
+    finish: null,
     size: null,
     sizeSortValue: null,
     lastPrice: 5.5,

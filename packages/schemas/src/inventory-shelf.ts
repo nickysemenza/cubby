@@ -13,6 +13,7 @@ import {
   vendorShortcode,
 } from "./identifier-fields";
 import { inventoryTag, inventoryTagGroup } from "./inventory-tags";
+import { productColorFact } from "./color";
 import { productColorFamily, productSwatchHex } from "./product-color";
 import { withNativeMeta } from "./values/native-schema-meta";
 
@@ -99,7 +100,7 @@ const item = z
     colorway: z.string().nullable(),
     colorFamily: colorFamily.nullable(),
     secondaryColorFamily: colorFamily.nullable(),
-    colorSwatchHex: productSwatchHex.nullable(),
+    color: productColorFact,
     cover: z.object({ id: imageShortcode, url: z.url() }).nullable(),
     location: z.object({ id: locationShortcode, name: z.string() }),
     owner: owner.nullable(),
@@ -122,6 +123,8 @@ const facetChoice = z
     label: z.string(),
     count,
     quantity,
+    /** The shade to draw beside a color; null for any other choice. */
+    hex: productSwatchHex.nullable(),
   })
   .meta({ id: "InventoryShelfFacetChoice" });
 

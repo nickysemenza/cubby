@@ -1,6 +1,14 @@
 # Cloudflare platform architecture
 
-Cubby runs as one Cloudflare Worker (`cubby`, placed in `aws:us-west-2` near Neon) serving the web app, operation API, MCP server, scheduled maintenance and queues. All bindings are declared in [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts).
+Cubby runs as two Cloudflare Workers built from the same server bundle (both placed in `aws:us-west-2` near Neon): `cubby` serves the public web app, operation API, static assets, Durable Objects, cron triggers, and queue consumers; `cubby-background` runs the queue batches `cubby` hands it (`/__internal/background`) and serves MCP (`/api/mcp`) through its own route. All Durable Objects remain hosted on `cubby` (zero DO declarations or migrations on `cubby-background`), and both Workers share one binding/secrets definition in [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts).
+
+The `/api/mcp*` route takes precedence over the custom domain on `cubby`, so MCP never passes through `cubby`. Remove the route and `cubby` serves MCP itself. Queue batches still go through `cubby`: [placement](https://developers.cloudflare.com/workers/configuration/placement/#placement-behavior) applies only to `fetch()` handlers, so the consumer hands each batch to `cubby-background` over a service binding. Deploys always publish `cubby-background` first, then `cubby`, then upload Sentry sourcemaps (`apps/web/tooling/workerd/deploy-prebuilt.ts`).
+
+### Shared secrets
+
+The auth signing secret (`AUTH_SECRET`), the Cloudflare API token (`CLOUDFLARE_TOKEN`), the Google OAuth client secret (`GOOGLE_SECRET`) and the APNs credentials (`APNS_*`) live in the account's [Secrets Store](https://developers.cloudflare.com/secrets-store/), so any Cubby Worker can bind them. `src/server/store-secrets.ts` reads them once per Worker version. An isolate keeps the values it read, so deploy again after changing one. The deploy token needs **Account Secrets Store Edit** to bind them.
+
+Local and test Workers have no Secrets Store and use plain `BETTER_AUTH_SECRET` and `AI_GATEWAY_API_KEY` values.
 
 ## Cubby system map
 
@@ -197,7 +205,7 @@ flowchart LR
   Pgss["Daytime tracking-link-poll<br/>pg_stat_statements check"] -- "writeDataPoint<br/>index1 = expensive_query" --> AE
   Ops -- "logs + 5% traces" --> O11y[("Workers Observability<br/>+ Grafana sink")]
   Pi["Hosted Pi +<br/>single-shot pi-ai"] -- "env.OTLP<br/>GenAI spans" --> AgentO11y[("Cloudflare Agent Tracing<br/>cf o11y agents traces")]
-  AE -- "Analytics Engine SQL API<br/>(AI_GATEWAY_API_KEY)" --> Usage["mcp.usageDashboard<br/>mcp.usageActivity"]
+  AE -- "Analytics Engine SQL API<br/>(CLOUDFLARE_TOKEN)" --> Usage["mcp.usageDashboard<br/>mcp.usageActivity"]
   Usage --> UI(["Web app<br/>/system/infra?view=usage"])
 
   classDef client fill:#eef6ff,stroke:#5b8def

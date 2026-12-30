@@ -288,8 +288,8 @@ struct HeroActionRunnerTests {
         #expect(request.method == "POST")
         #expect(request.path == "/api/operations/product.discardPreview")
         #expect(request.body["productId"] == "PRD-4K7M")
-        // A blank shelf is null (omitted), never an empty string the server would reject.
-        #expect(request.body["inventoryEntryId"] == nil)
+        // A blank shelf is JSON null, never an empty string the server would reject.
+        #expect(request.body["inventoryEntryId"] == .null)
     }
 
     @MainActor @Test func submitStartsOnlyOnceForRepeatedTaps() async throws {

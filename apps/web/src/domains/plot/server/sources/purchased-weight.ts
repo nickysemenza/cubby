@@ -8,12 +8,12 @@ import { sql } from "drizzle-orm";
 
 import { catalogValue } from "~/domains/product/catalog-value";
 import { purchasedWeightLb } from "~/domains/product/purchased-weight";
+import { PRICING_OWN_PREDICATES } from "~/domains/product/server/repo/acquisition-lines";
 import {
   catalogCellText,
   currentCatalogCellsSql,
 } from "~/domains/product/server/repo/catalog-table-cells";
 import { SIZE_COLUMN_KEY } from "~/domains/product/server/repo/catalog-tables-plan";
-import { PRICING_OWN_PREDICATES } from "~/domains/product/server/repo/pricing";
 import { formatCount } from "~/lib/number-format";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";

@@ -757,7 +757,7 @@ async function productPriceEvidence(
   const { kitAncestorCteSql } = await loadResolutionContributorHooks();
   const result = await unwrapDb(db).execute(
     sql`
-    ${kitAncestorCteSql(sql`SELECT p.id,p.id,1::numeric,1::numeric,0 FROM "Product" p WHERE p.shortcode=${shortcode} AND ${notDeleted("p")}`)}
+    ${kitAncestorCteSql(sql`SELECT p.id,p.id,1::numeric,1::numeric,0 FROM "Product" p WHERE p.shortcode=${shortcode} AND ${notDeleted("p")}`, { costShares: true })}
     SELECT e.shortcode,e.name,e.date,(e."costMinor"::float8 / 100) AS cost,${expensePackCount("e")} AS "productQuantity",p.shortcode AS "productCode",p.name AS "productName",
       ka."costWeight"::double precision AS "costWeight",ka."unitWeight"::double precision AS "unitWeight",ka.depth,
       count(*) OVER()::int AS total
@@ -829,7 +829,7 @@ async function productPriceEvidence(
                       ? "Cost contributes without additional units."
                       : row.depth === 0
                         ? `${formatCurrency(row.cost)} ÷ ${Math.abs(row.productQuantity)} ${Math.abs(row.productQuantity) === 1 ? "unit" : "units"}`
-                        : `${formatCurrency(row.cost)} × ${row.costWeight} · ${Math.abs(row.productQuantity)} units × ${row.unitWeight}`,
+                        : `${formatCurrency(row.cost)} × ${formatPercent(row.costWeight, { maximumFractionDigits: 1 })} · ${Math.abs(row.productQuantity)} units × ${row.unitWeight}`,
               },
             ],
           },

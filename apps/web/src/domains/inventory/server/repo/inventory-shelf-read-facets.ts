@@ -11,6 +11,7 @@ import type {
 import {
   nearbyProductColors,
   productColorFamily,
+  familySwatch,
 } from "@cubby/schemas/product-color";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 
@@ -21,13 +22,9 @@ const ALL = "@all";
 
 type FacetItem = Pick<
   InventoryShelfItem,
-  | "maker"
-  | "type"
-  | "colorFamily"
-  | "secondaryColorFamily"
-  | "quantity"
-  | "unit"
+  "maker" | "type" | "quantity" | "unit"
 > & {
+  color: Pick<InventoryShelfItem["color"], "families">;
   categoryPath: NonNullable<InventoryShelfItem["category"]>[];
   groups: InventoryShelfItem["care"]["groups"];
 };
@@ -81,10 +78,9 @@ export function selectInventoryShelfRows<Row extends FacetItem>(
   }));
 
   for (const row of rows) {
-    const colorFamilies = [row.colorFamily, row.secondaryColorFamily];
     const colors = colorChoices
       .filter(({ matches }) =>
-        colorFamilies.some((family) => family !== null && matches.has(family)),
+        row.color.families.some((family) => matches.has(family)),
       )
       .map(({ value }) => ({ value, label: value }));
     const tags = new Map<string, number>();
@@ -169,10 +165,14 @@ export function selectInventoryShelfRows<Row extends FacetItem>(
             label: `All ${label}`,
             count: all.count,
             quantity: all.quantity,
+            hex: null,
           },
           ...[...options.values()]
             .sort((a, b) => a.label.localeCompare(b.label))
-            .map(({ unit: _unit, ...choice }) => choice),
+            .map(({ unit: _unit, ...choice }) => ({
+              ...choice,
+              hex: field === "color" ? familySwatch(choice.value) : null,
+            })),
         ],
       ] as const;
     },
@@ -213,13 +213,6 @@ const categoryTypes = garmentType.options.map((type) => ({
   keys: garmentTermForms(type).map(categoryKey),
 }));
 
-export function legacyInventoryShelfColor(colorway: string | null) {
-  const name = canonicalName(colorway ?? "");
-  return productColorFamily.options.find(
-    (family) => canonicalName(family) === name,
-  );
-}
-
 export function legacyInventoryShelfType(category: string | undefined) {
   const key = categoryKey(category ?? "");
   const matches = categoryTypes.filter(({ keys }) => keys.includes(key));
@@ -243,7 +236,10 @@ function descriptorPattern(terms: readonly string[]) {
   );
 }
 
-const colorDescriptors = descriptorPattern(productColorFamily.options);
+const colorDescriptors = descriptorPattern([
+  ...productColorFamily.options,
+  "Grey",
+]);
 const typeTermsByGarment = garmentType.options.map(
   (type) => [type, garmentSearchTerms(type).flatMap(garmentTermForms)] as const,
 );
@@ -300,6 +296,7 @@ type SearchableItem = Pick<
   | "secondaryColorFamily"
   | "colorway"
 > & {
+  color?: Pick<InventoryShelfItem["color"], "families">;
   categoryNames: string[];
   catalog?: {
     isApparel: boolean;
@@ -322,30 +319,38 @@ export function inventoryShelfSearchIdentity(text: string | undefined) {
     : null;
 }
 
+type ShelfFallback = Partial<
+  Pick<SearchableItem, "colorFamily" | "secondaryColorFamily" | "type">
+>;
+
+const decidesColor = (
+  row: SearchableItem,
+  decisions?: InventoryShelfDescriptorDecisions,
+  fallback?: ShelfFallback,
+) =>
+  (row.colorFamily !== null && !fallback?.colorFamily) ||
+  (row.secondaryColorFamily !== null && !fallback?.secondaryColorFamily) ||
+  decisions?.primaryColor ||
+  decisions?.secondaryColor;
+
 export function inventoryShelfTextFilter(text: string | undefined) {
   const query = normalizedWords(text ?? "");
   const identity = inventoryShelfSearchIdentity(text);
   return (
     row: SearchableItem,
     decisions?: InventoryShelfDescriptorDecisions,
-    fallback?: Partial<Pick<SearchableItem, "colorFamily" | "type">>,
+    /** Values the color name or category supplied, not a decision. */
+    fallback?: ShelfFallback,
   ) => {
     if (query.length === 0) return true;
     if (identity) return row.catalog?.identifiers.includes(identity) ?? false;
-
-    const hasPrimaryColorDecision =
-      (row.colorFamily !== null && !fallback?.colorFamily) ||
-      decisions?.primaryColor;
 
     const isApparel = row.catalog?.isApparel ?? true;
     const hasTypeDecision =
       isApparel && ((row.type !== null && !fallback?.type) || decisions?.type);
     // Catalog text can predate a correction. Let the current structured
     // fields supply descriptors while retaining the rest of the catalog text.
-    const hasColorDecision =
-      hasPrimaryColorDecision ||
-      row.secondaryColorFamily !== null ||
-      decisions?.secondaryColor;
+    const hasColorDecision = decidesColor(row, decisions, fallback);
     const currentDescription = (text: string) => {
       const normalized = normalize(text);
       const withoutColor = hasColorDecision
@@ -376,7 +381,10 @@ export function inventoryShelfTextFilter(text: string | undefined) {
         row.size,
         row.colorFamily,
         row.secondaryColorFamily,
-        hasPrimaryColorDecision ? null : row.colorway,
+        // The maker's own name stays searchable; only a family word in it that
+        // a decision overrode does not.
+        currentDescription(row.colorway ?? ""),
+        ...(row.color?.families ?? []),
         ...(isApparel && row.type ? (typeSearchKeys.get(row.type) ?? []) : []),
         ...(hasTypeDecision ? [] : row.categoryNames),
         ...(row.catalog?.descriptions.map(currentDescription) ?? []),

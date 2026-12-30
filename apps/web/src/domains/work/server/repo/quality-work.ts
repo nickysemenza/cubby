@@ -77,6 +77,7 @@ const visibility = {
   shopOrder: "owner",
   ledgerTransfer: "parties",
   wishlistItem: "shared",
+  price: "shared",
   artist: "shared",
   place: "shared",
   outing: "shared",

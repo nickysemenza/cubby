@@ -349,13 +349,16 @@ describe("calendar overview, detail and timeline reads", () => {
       getCalendarSchedule(ctx.db, input),
     ]);
     expect(timeline.tasks).toEqual(
-      schedule.tasks.map(({ id, name, due, status, projectName }) => ({
-        id,
-        name,
-        due,
-        status,
-        projectName,
-      })),
+      schedule.tasks.map(
+        ({ id, name, due, status, projectId, projectName }) => ({
+          id,
+          name,
+          due,
+          status,
+          projectId,
+          projectName,
+        }),
+      ),
     );
     const scheduleIds = [undated, planned.id, inside, finishedUnknown];
     expect(schedule.plantings.map((row) => row.id).sort()).toEqual(
@@ -383,6 +386,7 @@ describe("calendar overview, detail and timeline reads", () => {
         id: rich.id,
         finished: rich.status === "finished",
         displayName: rich.displayName,
+        locationId: rich.locationId,
         locationName: rich.locationName,
         plannedWindow: rich.plannedWindow,
         plannedTransplantOn: rich.plannedTransplantOn,

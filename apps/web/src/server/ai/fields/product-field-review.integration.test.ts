@@ -211,37 +211,27 @@ describe("Product field review and correction", () => {
       return row;
     };
 
-    await updateProduct(ctx.db, cleared.id, { colorFamily: null }, ctx.actor);
+    await updateProduct(ctx.db, cleared.id, { garmentType: null }, ctx.actor);
     await fill(subject.id);
     await fill(cleared.id);
     await fill(unrelated.id);
+    // The photos agree on a color too, which is never the product's own.
     expect(await read(subject.id)).toEqual({
       color: "Synthetic Midnight",
-      colorFamily: "Black",
-      secondaryColorFamily: "White",
-      garmentType: "Sweater",
-    });
-    expect(await read(cleared.id)).toMatchObject({
       colorFamily: null,
       secondaryColorFamily: null,
       garmentType: "Sweater",
     });
-    expect(await read(unrelated.id)).toMatchObject({
-      colorFamily: null,
-      secondaryColorFamily: null,
-      garmentType: null,
-    });
+    expect(await read(cleared.id)).toMatchObject({ garmentType: null });
+    expect(await read(unrelated.id)).toMatchObject({ garmentType: null });
     await updateProduct(
       ctx.db,
       subject.id,
-      { colorFamily: "Navy", secondaryColorFamily: null },
+      { garmentType: "Shirt" },
       ctx.actor,
     );
     await fill(subject.id);
-    expect(await read(subject.id)).toMatchObject({
-      colorFamily: "Navy",
-      secondaryColorFamily: null,
-    });
+    expect(await read(subject.id)).toMatchObject({ garmentType: "Shirt" });
     expect(propose).not.toHaveBeenCalled();
   });
 

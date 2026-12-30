@@ -52,6 +52,7 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  *    - `blob6`:    routine flag (`"routine"` or `""`)
  *    - `blob7`:    slowestQueryId (fixed category with optional shape hash for queries >= 250ms, or `""`)
  *    - `blob8`:    slowestQueryPhase (`"pending_emails"`, `"control"`, ..., or `""`)
+ *    - `blob9`:    worker (`"cubby"`, `"cubby-background"`, or `""`)
  *    - `double1`:  durationMs (request/invocation wall time ms)
  *    - `double2`:  queryCount (SQL statements executed)
  *    - `double3`:  queryActiveWallMs
@@ -282,6 +283,7 @@ export interface DbOpMetricInput {
   routine?: boolean;
   operations?: string;
   release: string;
+  worker?: string;
   durationMs: number;
   metrics: Pick<
     DatabaseOperationMetrics,

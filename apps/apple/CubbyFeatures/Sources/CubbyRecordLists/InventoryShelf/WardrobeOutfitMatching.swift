@@ -11,6 +11,8 @@ struct WardrobeOutfitPiece: Identifiable, Hashable {
     let secondaryColor: String?
     let imageURL: URL?
     let availableQuantity: Double
+    /// How the piece's color is drawn and named. Matching reads the families above.
+    var shade: ProductColorFact? = nil
 
     var kind: String { (type ?? "").lowercased().replacingOccurrences(of: "_", with: "-") }
 

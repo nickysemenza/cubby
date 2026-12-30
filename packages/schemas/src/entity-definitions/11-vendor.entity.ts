@@ -87,6 +87,59 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "Color.brandId",
+      from: "row:Color",
+      to: "vendor",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "A name's shade for this brand; products reach it through their own brand and color text.",
+      },
+      toEnd: {
+        role: "metadata",
+        label: "brand colors",
+        description: "What this brand's color names look like.",
+      },
+      order: 16,
+      onDelete: {
+        code: "soft-delete-brand-colors",
+        effect: "soft-delete",
+        description: "A brand's colors are deleted with it.",
+      },
+      onMerge: {
+        code: "fold-brand-colors",
+        effect: "move-dedupe",
+        description:
+          "Colors move to the surviving brand; when both name one, the better-sourced shade stays.",
+        handler: {
+          module: "~/domains/vendor/server/repo/vendor",
+          export: "vendorMergeEdgeHandlers",
+          member: "foldColors",
+        },
+      },
+    }),
+    fkEdge({
+      column: "Price.vendorId",
+      from: "price",
+      to: "vendor",
+      toEnd: {
+        role: "reference",
+        label: "prices",
+        description: "Prices this seller asked for Products.",
+      },
+      order: 9,
+      onDelete: {
+        code: "block-prices",
+        effect: "block",
+        description: "Recorded prices keep the seller who asked them.",
+      },
+      onMerge: {
+        code: "repoint-prices",
+        effect: "repoint",
+        description: "Recorded prices name the surviving seller.",
+      },
+    }),
+    fkEdge({
       column: "Purchase.vendorId",
       from: "purchase",
       to: "vendor",
@@ -547,6 +600,15 @@ const { definition, readSchemas } = defineEntityModel({
         id: "frequent-products",
         title: "Bought most often",
         report: "vendor.frequent-products",
+      },
+      {
+        kind: "relation",
+        id: "prices",
+        title: "Prices",
+        relation: "prices",
+        filter: { descriptor: "vendorId" },
+        columns: ["seenOn", "price", "amount", "unitPrice"],
+        sort: { field: "seenOn", direction: "desc" },
       },
       {
         kind: "relation",
@@ -1688,7 +1750,7 @@ const { definition, readSchemas } = defineEntityModel({
           {
             table: "SourceOrderObservation",
             match: { purchaseId: "id" },
-            columns: ["purchaseId", "sourceKind", "deletedAt"],
+            columns: ["purchaseId", "sourceKind"],
             path: [{ table: "Purchase", from: "id", to: "vendorId" }],
           },
           {

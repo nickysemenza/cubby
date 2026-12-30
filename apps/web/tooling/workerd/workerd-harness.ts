@@ -196,6 +196,7 @@ async function compiledWebWorkerConfig(
     images: _images,
     browser: _browser,
     vectorize: _vectorize,
+    secrets_store_secrets: _storeSecrets,
     ...config
   } = compiled;
 
@@ -330,6 +331,7 @@ async function workerdHarnessOptions(
           ALLOW_SIGNUP: "true",
           INSECURE_AUTH_COOKIES: "true",
           E2E_AUTH_TEST_MODE: "true",
+          // The single-worker harness omits BACKGROUND_WORKER and serves MCP in place.
 
           DATABASE_URL: options.databaseUrl,
           R2_PUBLIC_URL: options.objectStorage?.publicUrl ?? UNREACHABLE,

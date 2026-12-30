@@ -49,6 +49,7 @@ import {
   purchase,
   run,
   sourceOrderObservation,
+  vendor,
 } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
@@ -101,7 +102,7 @@ describe("unattended public Product research", () => {
       trade: "other",
     });
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
-    return { home, good, line };
+    return { home, good, line, order };
   }
 
   async function complete(id: Awaited<ReturnType<typeof load>>["id"]) {
@@ -739,6 +740,89 @@ describe("unattended public Product research", () => {
         .where(eq(product.id, good.id));
       await recordProductResearchEvidenceKey(tx, good.id, home.primary.member);
     });
+    expect(await admit()).toBeNull();
+  });
+
+  it("reopens once for a URL-less issuer receipt and once for its newly proven regional host", async () => {
+    const { home, good, line, order } = await item();
+    const orderId = "SYN-CATALOG-1";
+    const admit = () => admitPurchaseGap(ctx.db, home.primary);
+    const original = await load(await admit());
+    await complete(original.id);
+    await q().insert(externalSource).values({
+      slug: "synthetic-store-issuer",
+      label: "Synthetic store",
+      vendorId: home.vendor.id,
+      issuer: true,
+    });
+    await q()
+      .insert(sourceOrderObservation)
+      .values({
+        ledgerPartyId: home.party.id,
+        purchaseId: order.id,
+        vendorId: home.vendor.id,
+        orderKey: orderId,
+        sourceKind: "vendor_export",
+        sourceExternalKey: orderId,
+        checksum: await sha256Hex("URL-less synthetic receipt"),
+        contentFingerprint: await sha256Hex(
+          "URL-less synthetic receipt candidate",
+        ),
+        productBindings: [
+          {
+            lineIndex: 0,
+            stableLineId: "synthetic-kettle-line",
+            productId: good.id,
+            legacyExpenseId: line.id,
+          },
+        ],
+        extraction: {
+          status: "ready",
+          candidate: {
+            orderId,
+            orderedAt: order.date,
+            merchant: "Synthetic store",
+            currency: "USD",
+            printedGrandTotal: 20,
+            lines: [
+              {
+                title: good.name,
+                amount: 20,
+                lineKind: "principal",
+                costType: "materials",
+              },
+            ],
+            payments: [],
+          },
+        },
+      });
+    const setTemplate = (orderUrlTemplate: string) =>
+      q()
+        .update(vendor)
+        .set({ orderUrlTemplate })
+        .where(eq(vendor.id, home.vendor.id));
+    const root = await load(await admit());
+    expect(root.clientKey).not.toBe(original.clientKey);
+    await complete(root.id);
+    expect(await admit()).toBeNull();
+    await q()
+      .update(vendor)
+      .set({ browserDomains: ["store.example", "account.store.example"] })
+      .where(eq(vendor.id, home.vendor.id));
+    expect(await admit()).toBeNull();
+    await setTemplate("https://foreign-store.example/orders/{orderId}");
+    expect(await admit()).toBeNull();
+    await setTemplate("https://store.example/account/orders/{orderId}");
+    expect(await admit()).toBeNull();
+
+    await setTemplate("https://us.store.example/orders/{orderId}");
+    const reopened = await load(await admit());
+    expect(reopened.clientKey).not.toBe(root.clientKey);
+    expect(JSON.stringify(reopened.input)).not.toContain("us.store.example");
+    expect(JSON.stringify(reopened.input)).not.toContain(orderId);
+    await complete(reopened.id);
+
+    await setTemplate("https://us.store.example/account/orders/{orderId}");
     expect(await admit()).toBeNull();
   });
 

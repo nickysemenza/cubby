@@ -651,6 +651,11 @@ describe("MCP catalog schemas", () => {
       "machinery.approve.id",
       "machinery.delete.id",
       "machinery.update.id",
+      // A Color is a lookup table, not a kernel entity; its public `CLR-…`
+      // code is validated by `colorShortcode`.
+      "machinery.delete_color.id",
+      "machinery.undo_color_change.id",
+      "machinery.undo_color_fill.colorIds",
       // An Ask row has no public shortcode; activity_read.diagnostics returns
       // this opaque handle for activity.retry.
       "activity.retry.id",

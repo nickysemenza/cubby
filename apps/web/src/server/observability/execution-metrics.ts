@@ -30,12 +30,7 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const QUIET_NO_PROGRESS_CLAIMS =
   "SUM(IF(blob4='quiet' AND (double2>0 OR blob2='waiting'),_sample_interval,0))";
-const QUEUE_WORKLOADS = [
-  "queue",
-  "queue.placed",
-  "scheduled",
-  "scheduled.placed",
-];
+const QUEUE_WORKLOADS = ["queue", "queue.placed", "scheduled"];
 
 const isQuietPacificHour = (hour: number) =>
   hour >= QUIET_HOURS_START || hour < QUIET_HOURS_END;

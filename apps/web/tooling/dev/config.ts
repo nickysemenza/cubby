@@ -39,7 +39,11 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
   ])
     delete env[key];
   for (const [key, value] of Object.entries(env)) {
-    if (value && value.type === "secret") delete env[key];
+    if (
+      value &&
+      (value.type === "secret" || value.type === "secrets-store-secret")
+    )
+      delete env[key];
     if (value && value.type === "durable-object")
       env[key] = bindings.durableObject({ ...value, worker: name });
   }
@@ -77,6 +81,7 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
     }),
     env: {
       ...env,
+      CUBBY_WORKER_NAME: bindings.text(name),
       // Values come from the launching process (devProcessEnvironment), so a
       // preview build holds no origin, port, migration, release or auth value
       // and serves any port without recompiling.

@@ -244,6 +244,9 @@ async function start(
               "public",
               locked.recent,
             );
+          // Mailbox itemization doesn't compete for a browser discovery turn.
+          if ("grantId" in by)
+            await recordProductResearchTurn(tx, by.member, "capture", true);
         },
       },
     );

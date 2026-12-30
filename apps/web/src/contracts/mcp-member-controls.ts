@@ -7,8 +7,6 @@ const memberControls = new Set<string>([
   "shop_read.search_live_orders",
   "shop_read.get_live_order",
   "run.retry_step",
-  "run.queue_manual",
-  "run.hand_back_manual",
   "purchase_import.discover_mail",
   "purchase_import.crawl_mail_history",
   "run.commit_prepared",
