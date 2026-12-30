@@ -127,6 +127,19 @@ const sharedWorkerEnv = {
     storeId: secretsStoreId,
     secretName: "cubby_apns_private_key",
   }),
+  // The helper that looks up missing Product manuals.
+  MANUAL_RUNNER_TOKEN: bindings.secretsStoreSecret({
+    storeId: secretsStoreId,
+    secretName: "cubby_public_manual_runner_token",
+  }),
+  MANUAL_CATALOG_BASE: bindings.secretsStoreSecret({
+    storeId: secretsStoreId,
+    secretName: "cubby_public_manual_catalog_base",
+  }),
+  MANUAL_CATALOG_KEY: bindings.secretsStoreSecret({
+    storeId: secretsStoreId,
+    secretName: "cubby_public_manual_catalog_key",
+  }),
   // Release identity: deploy uploads these with each Worker version
   // (`cf deploy --secrets-file`), so the build output stays commit-free.
   CUBBY_SOURCE_COMMIT: bindings.secret(),
@@ -268,10 +281,9 @@ export const productionWorker = defineWorker({
   env: {
     ...sharedWorkerEnv,
     CUBBY_WORKER_NAME: bindings.text(webWorkerName),
-    // "true" sends `/api/mcp` to `cubby-background`, which first needs the
-    // PUBLIC_MANUAL_* secrets that only `cubby` has today.
-    FORWARD_MCP_TO_BACKGROUND: bindings.text("false"),
-    // Placed background events run on `cubby-background`.
+    // Set to "false" to serve `/api/mcp` on `cubby` instead.
+    FORWARD_MCP_TO_BACKGROUND: bindings.text("true"),
+    // Placed background events and MCP requests run on `cubby-background`.
     BACKGROUND_WORKER: bindings.worker({ worker: backgroundWorkerName }),
   },
   exports: {

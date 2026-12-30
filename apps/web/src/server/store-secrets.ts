@@ -9,6 +9,9 @@ const fields = {
   APNS_KEY: "APNS_KEY_ID",
   APNS_TEAM: "APNS_TEAM_ID",
   APNS_SIGNING_KEY: "APNS_PRIVATE_KEY",
+  MANUAL_RUNNER_TOKEN: "PUBLIC_MANUAL_RUNNER_TOKEN",
+  MANUAL_CATALOG_BASE: "PUBLIC_MANUAL_CATALOG_BASE",
+  MANUAL_CATALOG_KEY: "PUBLIC_MANUAL_CATALOG_KEY",
 } as const;
 type StoreBinding = keyof typeof fields;
 type StoreValues = Record<(typeof fields)[StoreBinding], string>;
