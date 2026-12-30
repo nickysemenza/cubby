@@ -1,5 +1,4 @@
 import { prepareWebArtifacts } from "../../tools/ensure.ts";
-import { totalmem } from "node:os";
 import { join } from "node:path";
 import { defineConfig, type TestProjectConfiguration } from "vite-plus";
 import { configDefaults } from "vite-plus/test/config";
@@ -96,10 +95,8 @@ const integrationTests = [
 // workerd: one CI retry, reported as flaky, fixed or deleted on repeat. Node unit,
 // tooling and package suites never retry, so their flakes fail.
 const serviceRetry = process.env.CI ? 1 : 0;
-// Parallel worktrees each start this many, so a small Mac gets fewer.
-const isSmallMac = !process.env.CI && totalmem() < 32 * 1024 ** 3;
 const nodeMaxWorkers = Number.parseInt(
-  process.env.VITEST_MAX_WORKERS ?? (isSmallMac ? "2" : "4"),
+  process.env.VITEST_MAX_WORKERS ?? "4",
   10,
 );
 const webSrcDir = join(import.meta.dirname, "src");
