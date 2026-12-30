@@ -35,6 +35,7 @@ import { CronGateDurableObjectImpl } from "~/server/machinery/cron-gate/durable-
 import { parseBackgroundJobMessage } from "~/server/worker/background-jobs";
 import { reconcileOrphanedHostedRuns } from "~/server/workflows/catch-up";
 
+import * as coordinatorHost from "./hosted-coordinator";
 import {
   MailDiscoveryBackpressureError,
   resumeClaimedWorkflowRun,
@@ -1061,5 +1062,126 @@ it("runs a routine Run overnight after Run now, page after page, for its origina
       trigger: owner.trigger,
       routine: true,
     });
+  });
+});
+
+it.each(["daylight", "waiting"] as const)(
+  "does not put a coordinator's %s deadline on the generation that replaced it",
+  async (state) => {
+    await createMember();
+    await atHouseholdTime(ONE_AM, async () => {
+      const step = async (restart: boolean) => {
+        const id = await ensureRun(ctx.db, ctx.actor, {
+          purpose: "mail_import",
+          trigger: "manual",
+          cause: "member_request",
+          execution: false,
+          status: "running",
+        });
+        const started = crypto.randomUUID();
+        const replacement = crypto.randomUUID();
+        await getDb(ctx.db)
+          .update(run)
+          .set({ dispatchEventId: started, coordinatorStartedAt: new Date() })
+          .where(eq(run.id, id));
+        const work = vi.fn(async () => {
+          if (restart)
+            await getDb(ctx.db)
+              .update(run)
+              .set({ dispatchEventId: replacement })
+              .where(eq(run.id, id));
+          return state === "waiting"
+            ? { state, at: Date.now() + 60 * 60_000 }
+            : { state };
+        });
+        vi.spyOn(coordinatorHost, "loadCoordinatorRuntime").mockResolvedValue(
+          fromPartial({
+            deliverPurchaseDispatch: async () => undefined,
+            coordinatorEnvironment: () => ({ coordinator: () => ({ work }) }),
+          }),
+        );
+        const { env } = makeQueue();
+        const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+        await expect(
+          withCfEnv(
+            {
+              ...env,
+              CRON_GATE: fromPartial({
+                idFromName: () => fromPartial({}),
+                get: () => gate,
+              }),
+            },
+            () =>
+              executeRunStepJob(ctx.db, { runId: id, purpose: "mail_import" }),
+          ),
+        ).resolves.toMatchObject({ status: "waiting", detail: state });
+        expect(work).toHaveBeenCalledOnce();
+        const row = await read(id);
+        expect(row.dispatchEventId).toBe(restart ? replacement : started);
+        await getDb(ctx.db)
+          .update(run)
+          .set({ status: "completed", endedAt: new Date() })
+          .where(eq(run.id, id));
+        return row.progress;
+      };
+      expect(await step(false)).toHaveProperty("deferredUntil");
+      expect(await step(true)).not.toHaveProperty("deferredUntil");
+    });
+  },
+);
+
+it("does not let a quiet-hours delivery park a Run its member promoted meanwhile", async () => {
+  await createMember();
+  await atHouseholdTime(ONE_AM, async () => {
+    const id = await mailRun();
+    await getDb(ctx.db)
+      .update(run)
+      .set({ routine: true })
+      .where(eq(run.id, id));
+    const { shortcode } = await read(id);
+    advanceHostedMailDiscoveryPage.mockResolvedValue({ done: false, cursor });
+    const promotion = makeQueue();
+    const promote = async () => {
+      const view = await readBackgroundWork(ctx.db, ctx.actor, {});
+      const item = view.items.find((entry) => entry.run?.id === shortcode);
+      return withCfEnv(promotion.env, () =>
+        runBackgroundWorkNow(ctx.db, ctx.actor, item!.id),
+      );
+    };
+
+    // This delivery read the Run as routine. The member promotes it between
+    // the delivery's send and its record of the deadline.
+    const promotions: unknown[] = [];
+    const stale = makeQueue(
+      vi.fn(async (message: unknown) => {
+        if (parseBackgroundJobMessage(message)?.kind === "run_step")
+          promotions.push(await promote());
+      }),
+    );
+    const step = (env: Env, reason?: string) =>
+      withCfEnv(env, () =>
+        executeRunStepJob(ctx.db, {
+          runId: id,
+          purpose: "mail_discovery",
+          reason,
+        }),
+      );
+    await expect(step(stale.env)).resolves.toMatchObject({
+      detail: "quiet_hours",
+    });
+    expect(promotions).toEqual([{ started: true }]);
+    const { progress } = await read(id);
+    expect(progress).toHaveProperty("memberRequestedAt");
+    expect(progress).not.toHaveProperty("deferredUntil");
+
+    // One delivered after the promotion runs the page as member work.
+    const { env, send } = makeQueue();
+    for (const reason of ["quiet_hours", "member_run_now"])
+      await expect(step(env, reason)).resolves.toMatchObject({
+        status: "continued",
+      });
+    for (const [, options] of stepSends(send)) expect(options).toBeUndefined();
+    expect(advanceHostedMailDiscoveryPage).toHaveBeenCalledTimes(2);
+    expect((await read(id)).progress).not.toHaveProperty("deferredUntil");
   });
 });

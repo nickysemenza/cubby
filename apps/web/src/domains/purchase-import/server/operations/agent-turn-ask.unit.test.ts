@@ -566,6 +566,21 @@ it.each([
     `${delta}data: {"type":"response.comp`,
     "text/event-stream",
   ],
+  [
+    "a Gemini delta closed only by [DONE]",
+    'data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}\n\ndata: [DONE]\n\n',
+    "text/event-stream",
+  ],
+  [
+    "a Responses delta closed by an Anthropic event",
+    `${delta}event: message_stop\ndata: {"type":"message_stop"}\n\n`,
+    "text/event-stream",
+  ],
+  [
+    "a completion event with malformed JSON",
+    `${delta}event: response.completed\ndata: {"type":"response.completed",\n\n`,
+    "text/event-stream",
+  ],
   ["an empty stream", "", "text/event-stream"],
   ["an empty body with no MIME type", "", null],
   ["only comments", ": keep-alive\n\n", "text/event-stream"],

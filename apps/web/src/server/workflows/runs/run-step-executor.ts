@@ -59,6 +59,7 @@ import {
   withHostedRunInputSnapshot,
 } from "~/domains/run/server/repo/run-step";
 import { queueRunSummary } from "~/domains/run/server/repo/run-summary-job";
+import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
 import { checkpointRunWorkProgress } from "~/domains/run/server/repo/work-progress";
 import {
   mapShopOrder,
@@ -308,6 +309,15 @@ function deferredUntilOf(progress: unknown): string | null {
   return deferredUntilSchema.safeParse(progress).data?.deferredUntil ?? null;
 }
 
+const memberRequestedAtSchema = z.object({ [PASS_MEMBER_KEY]: z.string() });
+
+/** When a member last asked for this Run to run now, or null. */
+function memberRequestedAtOf(progress: unknown): string | null {
+  return (
+    memberRequestedAtSchema.safeParse(progress).data?.[PASS_MEMBER_KEY] ?? null
+  );
+}
+
 /**
  * Orphan recovery ignores a Run that moved in the last two minutes, so a
  * shorter wait needs no recorded deadline.
@@ -389,7 +399,9 @@ async function requeueRunStep(
  * recovery, the reaper and `Stuck` leave the waiting Run alone and an early
  * duplicate is dropped. The message goes first: a failed send records nothing
  * and the queue redelivers this step. The record applies only while the Run is
- * still in the generation that waits. Returns the delay used.
+ * still in the generation that waits, and never over a member's request made
+ * since. So `row` is the Run as this step claimed it, not a later read. Returns
+ * the delay used.
  */
 async function deferRunStep(
   db: Database,
@@ -424,6 +436,7 @@ async function deferRunStep(
           ]),
           sql`coalesce((${runTable.progress}->>'attempt')::int, 1) = ${attemptFromProgress(row.progress)}`,
           sql`${runTable.dispatchEventId} IS NOT DISTINCT FROM ${row.dispatchEventId}`,
+          sql`${runTable.progress}->>${PASS_MEMBER_KEY} IS NOT DISTINCT FROM ${memberRequestedAtOf(row.progress)}`,
           notDeleted(runTable),
           isNull(runTable.retiredAt),
         ),
@@ -916,14 +929,14 @@ async function executeCoordinatorStep(
     }
     if (outcome.state === "daylight") {
       const quietEnd = quietHoursEndAt(Date.now());
-      const delaySeconds = await deferRunStep(db, latest, parsedPurpose, {
+      const delaySeconds = await deferRunStep(db, row, parsedPurpose, {
         delaySeconds: quietEnd ? secondsUntil(quietEnd, 60) : 60,
         reason: "daylight",
       });
       return { status: "waiting", delaySeconds, detail: "daylight" };
     }
     if (outcome.state === "waiting") {
-      const delaySeconds = await deferRunStep(db, latest, parsedPurpose, {
+      const delaySeconds = await deferRunStep(db, row, parsedPurpose, {
         delaySeconds: secondsUntil(outcome.at, 5),
         reason: "waiting",
       });

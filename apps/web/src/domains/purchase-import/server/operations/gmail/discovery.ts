@@ -15,6 +15,7 @@ import {
   mailboxDiscoveryProgress,
   type MailboxDiscoveryProgress,
   type MailboxCoverage,
+  type MailboxPage,
   type MailboxDiscoveryScope,
   type MailboxDiscoveryStartOutput,
   MAIL_DISCOVERY_ADMISSION_WAIT,
@@ -585,11 +586,6 @@ const patchProgress = (
   clear: readonly (keyof MailboxDiscoveryProgress)[] = [],
 ) =>
   sql`(coalesce(${runTable.progress}, '{}'::jsonb) - ${textArrayParam(clear)}::text[]) || ${JSON.stringify(patch)}::jsonb`;
-/** No other delivery of this attempt has moved past batch `offset` of page `index`. */
-const batchUnclaimed = (index: number, offset: number) =>
-  sql`(coalesce((${runTable.progress}->>'pagesDone')::int, 0) = ${index}
-    AND jsonb_typeof(${runTable.progress}->'page') = 'object'
-    AND coalesce((${runTable.progress} #>> '{page,messageOffset}')::int, 0) = ${offset})`;
 const claimDiscovery = async (db: Database, params: WorkflowRunParams) => {
   let row;
   try {
@@ -1156,6 +1152,53 @@ export async function listMailDiscovery(
   }
 }
 
+/**
+ * What a delivery claimed: the listing its page froze and the batch it is on.
+ * The rest of the page is what its batches accumulate.
+ */
+const claimedBatchIdentity = (page: MailboxPage) =>
+  canonicalJson({
+    ...page,
+    messageOffset: page.messageOffset ?? 0,
+    retainedOrderMailIds: null,
+    unrelatedCount: null,
+  });
+
+/**
+ * Locks the Run for a write to the batch this delivery claimed. Queue delivery
+ * is at least once: a twin of this attempt may have saved the batch, or relisted
+ * its page under the same index and offset, while this delivery fetched it.
+ */
+async function lockClaimedBatch(
+  tx: Database,
+  params: WorkflowRunParams,
+  index: number,
+  page: MailboxPage,
+) {
+  const [locked] = await getDb(tx)
+    .select({ id: runTable.id, progress: runTable.progress })
+    .from(runTable)
+    .where(
+      and(
+        eligibleAttempt(params),
+        isNull(runTable.deletedAt),
+        isNull(runTable.retiredAt),
+      ),
+    )
+    .for("update")
+    .limit(1);
+  if (!locked) return null;
+  await assertWorkflowEffect(tx);
+  const current = mailboxDiscoveryProgress.parse(locked.progress);
+  if (
+    current.pagesDone !== index ||
+    !current.page ||
+    claimedBatchIdentity(current.page) !== claimedBatchIdentity(page)
+  )
+    return null;
+  return { id: locked.id, current };
+}
+
 /** Bound acquisition per Pass claim; coverage moves only after the entire frozen page. */
 export async function saveMailDiscoveryBatch(
   db: Database,
@@ -1298,46 +1341,28 @@ export async function saveMailDiscoveryBatch(
       ...new Set([...(page.retainedOrderMailIds ?? []), ...pageImportMailIds]),
     ];
     if (retained.length !== (page.retainedOrderMailIds?.length ?? 0)) {
-      const [saved] = await getDb(db)
-        .update(runTable)
-        .set({
-          progress: patchProgress({
-            page: { ...page, retainedOrderMailIds: retained },
-          }),
-        })
-        .where(and(eligibleAttempt(params), batchUnclaimed(index, offset)))
-        .returning({ id: runTable.id });
+      const saved = await withTransactionDatabase(db, async (tx) => {
+        const locked = await lockClaimedBatch(tx, params, index, page);
+        if (!locked) return false;
+        await getDb(tx)
+          .update(runTable)
+          .set({
+            progress: patchProgress({
+              page: { ...page, retainedOrderMailIds: retained },
+            }),
+          })
+          .where(eq(runTable.id, locked.id));
+        return true;
+      });
       if (!saved) return { kind: "stopped" };
     }
     const importing = claimed.input.executionPolicy === "import";
     if (importing && !more)
       await admitDiscoveryOriginals(db, params, claimed, retained, ports);
     checkpoint = withTransactionDatabase(db, async (tx) => {
-      const [locked] = await getDb(tx)
-        .select({ id: runTable.id, progress: runTable.progress })
-        .from(runTable)
-        .where(
-          and(
-            eligibleAttempt(params),
-            isNull(runTable.deletedAt),
-            isNull(runTable.retiredAt),
-          ),
-        )
-        .for("update")
-        .limit(1);
+      const locked = await lockClaimedBatch(tx, params, index, page);
       if (!locked) return { kind: "stopped" as const };
-      await assertWorkflowEffect(tx);
-      const current = mailboxDiscoveryProgress.parse(locked.progress);
-      // Queue delivery is at least once: a twin of this attempt may have saved
-      // this batch, or relisted its page, while this delivery fetched it.
-      if (
-        current.pagesDone !== index ||
-        !current.page ||
-        (current.page.messageOffset ?? 0) !== offset ||
-        canonicalJson(current.page.messageIds) !==
-          canonicalJson(page.messageIds)
-      )
-        return { kind: "stopped" as const };
+      const { current } = locked;
       const counted = {
         saved: current.saved + ingested.saved.length,
         deleted: current.deleted + ingested.deleted.length,

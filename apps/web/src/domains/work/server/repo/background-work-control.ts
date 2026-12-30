@@ -9,7 +9,10 @@ import { readBackgroundWork } from "~/domains/work/server/repo/background-work-r
 import type { Database } from "~/server/db/database";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryAfterCommit,
+  repositoryQueries,
+} from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/schema";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -85,12 +88,19 @@ export async function runBackgroundWorkNow(
     )
     .returning({ id: runTable.id });
   if (!promoted) return refused;
-  const started = await enqueueBackgroundJob({
-    version: BACKGROUND_JOB_MESSAGE_VERSION,
-    kind: "run_step",
-    runId: promoted.id,
-    purpose: purpose.data,
-    reason: "member_run_now",
+  // With an operation key this runs inside the receipt's transaction. A step
+  // delivered before that commits would read the Run as still routine and park
+  // it again. There the send comes after this returns; if it is lost, orphan
+  // recovery wakes the promoted Run.
+  let started = true;
+  await repositoryAfterCommit(db, async () => {
+    started = await enqueueBackgroundJob({
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "run_step",
+      runId: promoted.id,
+      purpose: purpose.data,
+      reason: "member_run_now",
+    });
   });
   return { started };
 }

@@ -283,7 +283,7 @@ function classifyStreamEvent(event: EventSourceMessage, maxData = 16_384) {
       envelope.data.error == null &&
       envelope.data.response?.error == null)
   )
-    return { type, valid: envelope.success };
+    return { type, valid: envelope.success, payload: envelope.data };
   // A failed Response may contain output; only its error is diagnostic.
   return {
     type,
@@ -301,12 +301,13 @@ function classifyStreamEvent(event: EventSourceMessage, maxData = 16_384) {
   };
 }
 
-/** Event types that end an OpenAI Responses, ChatGPT plan or Anthropic Messages stream. */
-const TERMINAL_STREAM_EVENTS = new Set([
+type StreamProtocol = "responses" | "chat" | "anthropic" | "gemini";
+
+/** Event types that end an OpenAI Responses or ChatGPT plan stream. */
+const RESPONSES_END: ReadonlySet<string> = new Set([
   "response.completed",
   "response.incomplete",
   "response.done",
-  "message_stop",
 ]);
 
 /** Gemini sends no closing event: its last chunk names a finish reason. */
@@ -316,54 +317,64 @@ const geminiFinish = z.looseObject({
     .min(1),
 });
 
-/** Whether this event is the one its typed protocol ends a finished stream with. */
-function endsStream(event: EventSourceMessage): boolean {
-  if (event.event && TERMINAL_STREAM_EVENTS.has(event.event)) return true;
-  // Most events are deltas, so parse only one that could end the stream.
-  if (
-    !event.data.includes('"finishReason"') &&
-    ![...TERMINAL_STREAM_EVENTS].some((type) => event.data.includes(type))
-  )
-    return false;
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(event.data);
-  } catch {
-    return false;
+/** The protocol an event belongs to, or undefined for one that names none. */
+function streamProtocol(
+  type: string,
+  payload: Record<string, unknown> | undefined,
+): StreamProtocol | undefined {
+  if (type.startsWith("response.")) return "responses";
+  if (/^(?:message_|content_block_)/u.test(type)) return "anthropic";
+  if (Array.isArray(payload?.candidates)) return "gemini";
+  if (Array.isArray(payload?.choices)) return "chat";
+  return undefined;
+}
+
+/**
+ * The protocol whose finished answer this payload closes. An event name alone
+ * closes nothing: the SDKs read the type from the JSON.
+ */
+function closedProtocol(
+  payload: Record<string, unknown>,
+): StreamProtocol | undefined {
+  if (typeof payload.type === "string") {
+    if (RESPONSES_END.has(payload.type)) return "responses";
+    if (payload.type === "message_stop") return "anthropic";
   }
-  const type = z.looseObject({ type: z.string() }).safeParse(decoded)
-    .data?.type;
-  return (
-    (type !== undefined && TERMINAL_STREAM_EVENTS.has(type)) ||
-    Boolean(
-      geminiFinish
-        .safeParse(decoded)
-        .data?.candidates.some((candidate) => candidate.finishReason),
-    )
-  );
+  return geminiFinish
+    .safeParse(payload)
+    .data?.candidates.some((candidate) => candidate.finishReason)
+    ? "gemini"
+    : undefined;
 }
 
 /**
  * How a stream, read to its end, turned out after its HTTP 200. A transport
- * can close cleanly in the middle of an answer, so only the protocol's own
- * closing event, in a whole SSE frame, makes it `complete`.
+ * can close cleanly in the middle of an answer, so only the closing event of the
+ * one protocol the stream spoke, in a whole SSE frame, makes it `complete`.
  */
 export function streamOutcome(
   body: string,
 ): "complete" | "failed" | "truncated" {
   let failed = false;
-  let closed = false;
-  let doneMarker = false;
-  let typedProtocol = false;
+  const spoken = new Set<StreamProtocol>();
+  const closed = new Set<StreamProtocol>();
   let ended = false;
   const feed = sseEventFeed(
     (event) => {
       const seen = classifyStreamEvent(event, Infinity);
       failed ||= "error" in seen || seen.type === "error";
-      typedProtocol ||= /^(?:response\.|message_)/u.test(seen.type);
       if (ended) return;
-      doneMarker ||= event.data === "[DONE]";
-      closed ||= endsStream(event);
+      // Only Chat Completions end with `[DONE]`. After another protocol's events
+      // it proves nothing: a relay may append it to an unfinished stream.
+      if (event.data === "[DONE]") {
+        closed.add("chat");
+        return;
+      }
+      const payload = "payload" in seen ? seen.payload : undefined;
+      const protocol = streamProtocol(payload?.type ?? seen.type, payload);
+      if (protocol) spoken.add(protocol);
+      const closing = payload && closedProtocol(payload);
+      if (closing) closed.add(closing);
     },
     () => undefined,
     Infinity,
@@ -373,9 +384,9 @@ export function streamOutcome(
   // An error in an unfinished last frame still counts; a completion does not.
   ended = true;
   feed(encoder.encode("\n\n"));
-  // Chat Completions end with `[DONE]`. After typed events it proves nothing:
-  // a relay may append it to a stream that never completed.
-  const complete = closed || (doneMarker && !typedProtocol);
+  const [protocol, ...others] = spoken;
+  const complete =
+    protocol !== undefined && others.length === 0 && closed.has(protocol);
   return failed ? "failed" : complete ? "complete" : "truncated";
 }
 

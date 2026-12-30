@@ -16,14 +16,20 @@ import {
   it,
   vi,
 } from "vite-plus/test";
+import { z } from "zod";
 
 import { householdDateTime } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
-import { getDb } from "~/server/db/helpers/core";
-import { run as runTable } from "~/server/db/schema";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { run as runTable, runOperation } from "~/server/db/schema";
+import { systemPrincipal } from "~/server/http/authenticate";
+import { requireActor } from "~/server/http/request-context";
 import { memberSessionAgent } from "~/server/lib/member-actor";
+import { executeOperation } from "~/server/operation-runtime/operation.server";
+import { createTestRequestContext } from "~/server/testing/request-context";
+import { parseBackgroundJobMessage } from "~/server/worker/background-jobs";
 
 import { runBackgroundWorkNow } from "./background-work-control";
 import { readBackgroundWork } from "./background-work-read";
@@ -156,6 +162,105 @@ describe("cross-member Background Work control", () => {
         routine: true,
         progress: { memberRequestedAt: expect.any(String) },
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("wakes a promoted Run only after its operation receipt commits", async () => {
+    const { owner } = await setupHousehold();
+    const run = await insertRun(owner, {
+      purpose: "mail_import",
+      status: "running",
+      routine: true,
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(householdDateTime("2026-12-08", 23 * 60 + 30));
+    try {
+      const view = await readBackgroundWork(ctx.db, ctx.actor, {});
+      const item = view.items.find((entry) => entry.run?.id === run.shortcode);
+      // What a consumer on another connection reads as each step arrives.
+      const seen: unknown[] = [];
+      queueSend.mockImplementation(async (message) => {
+        if (parseBackgroundJobMessage(message)?.kind !== "run_step") return;
+        const [row] = await getDb(ctx.db)
+          .select({ progress: runTable.progress })
+          .from(runTable)
+          .where(eq(runTable.id, run.id));
+        const receipts = await getDb(ctx.db)
+          .select({ state: runOperation.state })
+          .from(runOperation);
+        seen.push({ progress: row?.progress, receipts });
+      });
+      const context = requireActor(
+        createTestRequestContext(ctx.db, {
+          auth: { userId: ctx.actor.userId },
+        }),
+      );
+      const runNow = () =>
+        executeOperation({
+          operation: "machinery.runNow",
+          type: "mutation",
+          input: { itemId: item!.id },
+          inputSchema: z.object({ itemId: z.string() }),
+          outputSchema: z.object({ started: z.boolean() }),
+          request: {
+            headers: new Headers({ "idempotency-key": "synthetic-run-now" }),
+            signal: new AbortController().signal,
+            principal: systemPrincipal(context, {
+              channel: "browser",
+              credential: "cookie",
+            }),
+          },
+          run: (selected, input) =>
+            runBackgroundWorkNow(
+              selected.db,
+              selected.actorContext,
+              input.itemId,
+            ),
+        });
+      expect(await runNow()).toMatchObject({
+        ok: true,
+        data: { started: true },
+      });
+      const committed = {
+        progress: { memberRequestedAt: expect.any(String) },
+        receipts: [{ state: "completed" }],
+      };
+      expect(seen).toEqual([committed]);
+
+      // A replay answers from the receipt and sends nothing.
+      expect(await runNow()).toMatchObject({
+        ok: true,
+        data: { started: true },
+      });
+      expect(seen).toHaveLength(1);
+    } finally {
+      queueSend.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends no wake when the promotion rolls back", async () => {
+    const { owner } = await setupHousehold();
+    const run = await insertRun(owner, {
+      purpose: "mail_import",
+      status: "running",
+      routine: true,
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(householdDateTime("2026-12-08", 23 * 60 + 30));
+    try {
+      const view = await readBackgroundWork(ctx.db, ctx.actor, {});
+      const item = view.items.find((entry) => entry.run?.id === run.shortcode);
+      queueSend.mockClear();
+      await expect(
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await runBackgroundWorkNow(tx, ctx.actor, item!.id);
+          throw new Error("Synthetic receipt failure");
+        }),
+      ).rejects.toThrow("Synthetic receipt failure");
+      expect(queueSend).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

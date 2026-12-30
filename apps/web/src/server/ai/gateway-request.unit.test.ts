@@ -1119,6 +1119,44 @@ describe("streamOutcome", () => {
       responses + frame("[DONE]"),
     ],
     [
+      "a relay's [DONE] after a Gemini delta without a finish reason",
+      gemini + frame("[DONE]"),
+    ],
+    ["a relay's [DONE] after Anthropic events", anthropic + frame("[DONE]")],
+    ["a [DONE] that answers nothing", frame("[DONE]")],
+    [
+      "an Anthropic close on an OpenAI Responses stream",
+      responses + frame({ type: "message_stop" }, "message_stop"),
+    ],
+    [
+      "an Anthropic close on a Gemini stream",
+      gemini + frame({ type: "message_stop" }, "message_stop"),
+    ],
+    [
+      "an Anthropic close on a Chat Completions stream",
+      chat + frame({ type: "message_stop" }, "message_stop"),
+    ],
+    [
+      "a Responses close on an Anthropic stream",
+      anthropic + frame({ type: "response.completed", response: {} }),
+    ],
+    [
+      "a Responses close with malformed JSON",
+      responses + frame('{"type":"response.completed",', "response.completed"),
+    ],
+    [
+      "an Anthropic close with malformed JSON",
+      anthropic + frame('{"type":"message_stop"', "message_stop"),
+    ],
+    [
+      "a close named only by its event line",
+      responses + frame({}, "response.completed"),
+    ],
+    [
+      "an empty Gemini finish reason",
+      gemini + frame({ candidates: [{ content: {}, finishReason: "" }] }),
+    ],
+    [
       "text that quotes a closing event",
       frame({
         type: "response.output_text.delta",
@@ -1127,6 +1165,25 @@ describe("streamOutcome", () => {
     ],
   ])("treats %s as truncated", (_label, body) => {
     expect(streamOutcome(body)).toBe("truncated");
+  });
+
+  it("reads the protocol from the JSON when every event has a generic name", () => {
+    const named = (data: unknown) => frame(data, "message");
+    const partial = named({ type: "response.output_text.delta", delta: "a" });
+    expect(streamOutcome(partial)).toBe("truncated");
+    expect(streamOutcome(partial + named({ type: "response.completed" }))).toBe(
+      "complete",
+    );
+  });
+
+  it("ignores a relay's [DONE] after a finished typed stream", () => {
+    const closed = [
+      responses + frame({ type: "response.completed", response: {} }),
+      anthropic + frame({ type: "message_stop" }, "message_stop"),
+      gemini + frame({ candidates: [{ finishReason: "STOP" }] }),
+    ];
+    for (const body of closed)
+      expect(streamOutcome(body + frame("[DONE]"))).toBe("complete");
   });
 
   it("reports a failure even when its frame is unfinished", () => {

@@ -721,6 +721,56 @@ describe("scheduled Gmail discovery", () => {
     expect(finished).toMatchObject({ ...metadata, pagesDone: 1 });
     expect(finished.page).toBeUndefined();
   });
+
+  it.each([
+    ["other messages", "{page,messageIds}", ["relisted-one"]],
+    [
+      "the same messages at another position",
+      "{page,nextCoverage,scoped,0,pageToken}",
+      "relisted-page",
+    ],
+  ])(
+    "never lets a stale delivery replace a page relisted with %s",
+    async (_label, path, value) => {
+      const { params } = await seed();
+      await listMailDiscovery(ctx.db, params, ports(gmail()));
+      const progress = async () => (await readRun(params.runId)).progress;
+      const before = mailboxDiscoveryProgress.parse(await progress());
+      const [cursorBefore] = await getDb(ctx.db).select().from(mailboxCursor);
+
+      let relisted: unknown;
+      const stale = ports(
+        gmail({
+          getMessage: async (id) => {
+            // A twin relists the page under the same index and offset.
+            await getDb(ctx.db)
+              .update(run)
+              .set({
+                progress: sql`jsonb_set(${run.progress}, ${path}::text[], ${JSON.stringify(value)}::jsonb)`,
+              })
+              .where(eq(run.id, runEntityId.parse(params.runId)));
+            relisted = await progress();
+            return gmail().getMessage(id);
+          },
+        }),
+      );
+      expect(await saveMailDiscoveryBatch(ctx.db, params, 0, stale)).toEqual({
+        kind: "stopped",
+      });
+
+      // The delivery had an original to save, which is what replaced the page.
+      expect(await getDb(ctx.db).select().from(orderMail)).toHaveLength(1);
+      const after = mailboxDiscoveryProgress.parse(await progress());
+      expect(after.pagesDone).toBe(before.pagesDone);
+      expect(after.page?.messageOffset).toBe(before.page?.messageOffset);
+      expect(after.page).not.toEqual(before.page);
+      expect(await progress()).toEqual(relisted);
+      expect((await getDb(ctx.db).select().from(mailboxCursor))[0]).toEqual(
+        cursorBefore,
+      );
+    },
+  );
+
   // A classifier's uncertainty must remain actionable after the page checkpoint;
   // otherwise an unfamiliar acquisition is lost without a Mail import owner.
   it("retains uncertain discovery mail and its attachment and admits it once across replay", async () => {
