@@ -26,7 +26,7 @@ import { retryWithBackoff } from "../../src/lib/retry.ts";
 import { z } from "zod";
 
 import { savedCategorySuggestionsSql } from "../../src/domains/expense/server/repo/expense-category-suggestion-sql";
-import lexicalSearch from "../../lexical-search.json";
+import lexicalSearch from "../../lexical-search.json" with { type: "json" };
 import { derivedWriteOpSchema } from "../../src/server/db/derived-write-schema";
 import { ensureDbExtensions } from "./db-extensions";
 import { isLockContention } from "./lock-contention";
