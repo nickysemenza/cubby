@@ -639,28 +639,14 @@ export async function openCommandPalette(page: Page): Promise<Locator> {
   return palette;
 }
 
-/**
- * Find a just-created record through the global command palette and land on
- * its detail page. List create dialogs do not navigate to the new record (the
- * dialog just closes and the list refreshes in place — see
- * `EntityEditDialog`), so this is the addressable way back to a detail URL
- * without depending on list sort order, pagination, or the active list view.
- */
-async function findViaCommandPalette(page: Page, query: string, name: string) {
-  const palette = await openCommandPalette(page);
-  await palette.getByPlaceholder("Search, go, or add\u2026").fill(query);
-  const result = palette
-    .locator("div.truncate.text-sm", { hasText: name })
-    .first();
-  await expect(result).toBeVisible({ timeout: 10000 });
-  await result.click();
-}
+const createInput = z.object({ action: z.literal("create") });
+const createdItem = z.object({ item: z.object({ id: z.string() }) });
 
 /**
  * Products are created in the list's dialog (`?create=true`, see
  * `CreateDialogAction`) — the `/products/new` page is gone. The dialog closes
- * on success without navigating, so the new product is reached through the
- * command palette.
+ * on success without navigating, so the new page's id comes from the save's own
+ * answer: search catches up with a write later (ADR 0025).
  */
 export async function createProduct(
   page: Page,
@@ -678,23 +664,26 @@ export async function createProduct(
       .getByRole("textbox", { name: "Manufacturer", exact: true })
       .fill(opts.brandName);
   }
-  await dialog.getByRole("button", { name: /^Create$/ }).click();
+  const isCreate = (operation: DispatchedOperation) =>
+    createInput.safeParse(operation.input).success;
+  const [response] = await Promise.all([
+    page.waitForResponse((candidate) =>
+      dispatchesOperation(candidate.request(), "entity.mutate", isCreate),
+    ),
+    dialog.getByRole("button", { name: /^Create$/ }).click(),
+  ]);
+  const { item } = await operationResult(
+    response,
+    "entity.mutate",
+    createdItem,
+    isCreate,
+  );
   await expect(dialog).not.toBeVisible({ timeout: 15000 });
-  await openProductFromPalette(page, name);
+  await gotoAuthenticatedPage(page, `/products/${item.id}`);
+  await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Identity", exact: true }),
   ).toBeVisible();
-}
-
-/** Reach a product's detail page by name and assert its URL and heading. */
-export async function openProductFromPalette(page: Page, name: string) {
-  await findViaCommandPalette(page, `products:${name}`, name);
-  await expect(page).toHaveURL(new RegExp(`/products/PRD-${SHORTCODE}`), {
-    timeout: 15000,
-  });
-  await expect(page.getByRole("heading", { level: 1, name })).toBeVisible({
-    timeout: 10000,
-  });
 }
 
 /** The two `inspectFeed` fields a mutation leaves a trace in. */
