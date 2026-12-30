@@ -2,7 +2,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { and, eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
-import { withTestDb } from "tooling/test/test-setup";
+import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import {
   afterEach,
   beforeEach,
@@ -16,9 +16,9 @@ import { updateProject } from "~/domains/project/server/repo/crud";
 import { updateTask } from "~/domains/task/server/repo/crud";
 import { reorderTasks } from "~/domains/task/server/repo/reorder";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { auditLog, task } from "~/server/db/schema";
+import { auditLog, ledgerParty, task } from "~/server/db/schema";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
@@ -103,6 +103,54 @@ describe("task repository — concurrent writes", () => {
     expect(
       results.find((result) => result.status === "rejected"),
     ).toMatchObject({ reason: { reason: "DEPENDENCY_CYCLE" } });
+  });
+
+  it("refuses an assignee or a parent deleted while the update runs", async () => {
+    const { output: member } = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic leaving member",
+      kind: "member",
+    });
+    const { output: parent } = await createRepoEntity(ctx, "task", {
+      trade: "other",
+      name: "Synthetic leaving parent",
+    });
+    const { output } = await createRepoEntity(ctx, "task", {
+      trade: "other",
+      name: "Synthetic staying task",
+    });
+
+    const { loser } = await raceUniqueInsert(ctx, {
+      winner: ({ releaseSignal, markWinnerReady }) =>
+        withTransaction(ctx.db, async (tx) => {
+          const row = eq(ledgerParty.shortcode, member.id);
+          await tx.select().from(ledgerParty).where(row).for("update");
+          await tx
+            .update(ledgerParty)
+            .set({ deletedAt: new Date() })
+            .where(row);
+          markWinnerReady();
+          await releaseSignal;
+        }),
+      loser: () =>
+        updateTask(
+          ctx.db,
+          output.id,
+          { assigneeId: member.id },
+          ctx.actor,
+        ).catch((error: unknown) => error),
+    });
+    expect(loser).toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+
+    await expect(
+      updateTask(ctx.db, output.id, { parentTaskId: parent.id }, ctx.actor, {
+        beforeUpdate: async (tx) => {
+          await tx
+            .update(task)
+            .set({ deletedAt: new Date() })
+            .where(eq(task.shortcode, parent.id));
+        },
+      }),
+    ).rejects.toMatchObject({ reason: "TASK_NOT_FOUND" });
   });
 });
 

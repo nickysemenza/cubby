@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { createAppError } from "~/server/errors/app-error";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import {
@@ -226,7 +227,8 @@ const resolveReference = async (
 ): Promise<unknown> => {
   const id = await resolveOrThrow(db, reference, code);
   if (!where?.length) return id;
-  const table: PgTable & { id: AnyPgColumn } = SHORTCODE_TABLE[reference];
+  const table: PgTable & { id: AnyPgColumn; deletedAt: AnyPgColumn } =
+    SHORTCODE_TABLE[reference];
   const columns = getTableColumns(table);
   const [held] = await unwrapDb(db)
     .select({ id: table.id })
@@ -234,6 +236,8 @@ const resolveReference = async (
     .where(
       and(
         eq(table.id, id),
+        // It can be deleted between the lookup above and this lock.
+        notDeleted(table),
         ...where.map(({ field, values }) =>
           inArray(columns[field]!, [...values]),
         ),

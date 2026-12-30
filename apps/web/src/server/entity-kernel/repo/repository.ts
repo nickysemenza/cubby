@@ -577,11 +577,14 @@ export function createEntityCrud<
       // Money entities take the money lock before locking rows.
       await enterKernelWrite(tx, config.entity);
       await config.prepare?.(tx, id, data);
-      // Photo positions follow the saved ones, so photo edits take turns.
+      // Photo positions follow the saved ones, and links change before the
+      // row does, so those edits take turns with each other and with a delete.
       const before = await fetchStoredRow(
         tx,
         id,
-        config.lock === true || saveGallery !== undefined,
+        config.lock === true ||
+          config.relations !== undefined ||
+          saveGallery !== undefined,
       );
       if (!before) {
         throw createAppError(

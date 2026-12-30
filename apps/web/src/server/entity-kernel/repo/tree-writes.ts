@@ -3,7 +3,10 @@
  * the inherited values a record keeps when it leaves its parent.
  */
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
-import { ENTITY_LABEL } from "@cubby/schemas/identifiers";
+import {
+  ENTITY_LABEL,
+  ENTITY_NOT_FOUND_REASON,
+} from "@cubby/schemas/identifiers";
 import type { AppErrorReason } from "@cubby/schemas/values/error-utils";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -62,6 +65,12 @@ export async function assertTreeMove(
       hasChildren: z.boolean(),
     })
     .parse(facts);
+  // Level 0 is no live record: the parent was deleted after it was looked up.
+  if (level === 0)
+    throw createAppError(
+      ENTITY_NOT_FOUND_REASON[entity],
+      `That parent ${label} was not found.`,
+    );
   if (cycle)
     throw createAppError(
       policy.cycle,
