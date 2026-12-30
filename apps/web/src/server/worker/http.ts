@@ -60,6 +60,7 @@ import {
   PLACED_PATH,
   placedEventCorrelation,
   placedEventSchema,
+  withPlacedInvocation,
   withPlacement,
 } from "~/server/worker/placed";
 import { runPlacedQueue } from "~/server/worker/queue";
@@ -448,7 +449,9 @@ export async function handleHttpRequest(
 ): Promise<Response> {
   if (new URL(request.url).pathname === PLACED_PATH)
     return isPlacedRequest(request, env)
-      ? withPlacedRunServices(ctx, () => runPlacedEvent(request, env))
+      ? withPlacedInvocation(() =>
+          withPlacedRunServices(ctx, () => runPlacedEvent(request, env)),
+        )
       : new Response("Not found", { status: 404 });
   const startedAt = performance.now();
   const invocationOrdinal = ++fetchInvocationOrdinal;

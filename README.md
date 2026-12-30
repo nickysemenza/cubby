@@ -36,7 +36,7 @@ A standing answer applies to records with the same evidence. The same permission
 
 ### Awesome without overkill
 
-Two Cloudflare Workers built from the same code run Cubby: `cubby` serves the web app, API, Durable Objects, and triggers, and `cubby-background` isolates background jobs and MCP requests. Neon PostgreSQL sleeps overnight from 23:00 to 07:00 Pacific. AI calls run on a funding-first ladder across free credits and plans before paid billing. Native Cloudflare bindings replace extra services, and daily screens never require knowing the underlying schema.
+One Cloudflare Worker (`cubby`) serves the web app, API, MCP endpoint, Durable Objects, crons, and placed background queue batches from a single isolate pool. Neon PostgreSQL sleeps overnight from 23:00 to 07:00 Pacific. AI calls run on a funding-first ladder across free credits and plans before paid billing. Native Cloudflare bindings replace extra services, and daily screens never require knowing the underlying schema.
 
 ### Recover quietly
 
