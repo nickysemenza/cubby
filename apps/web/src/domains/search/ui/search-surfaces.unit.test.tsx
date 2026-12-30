@@ -167,16 +167,24 @@ it.each([
       countsByKind: { product: count },
       cappedKinds: [],
     });
-    client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 6 }), {
+    client.setQueryData(
+      search.relatedGrouped.queryKey({ query, limit: 6, rerank: false }),
+      {
+        status: "ready",
+        groups: [],
+      },
+    );
+    client.setQueryData(search.photos.queryKey({ query, limit: 5 }), {
       status: "ready",
-      groups: [],
+      results: [],
     });
-    for (const operation of [search.photos, search.documents]) {
-      client.setQueryData(operation.queryKey({ query, limit: 5 }), {
+    client.setQueryData(
+      search.documents.queryKey({ query, limit: 5, mode: "keyword" }),
+      {
         status: "ready",
         results: [],
-      });
-    }
+      },
+    );
     const hook = renderHook(() => useGlobalSearch(query), {
       wrapper: ({ children }) => (
         <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -483,6 +491,106 @@ it("loads image-scoped matches when Photos overrides another type scope", async 
     ).toBeNull();
   } finally {
     ui.unmount();
+    client.clear();
+  }
+});
+
+it("batches Command-K related, photos and keyword documents into one streaming request", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  client.setQueryData(lexicalSearch.grouped.queryKey({ query, limit: 12 }), {
+    groups: [product],
+    diagnostics,
+    countsByKind: { product: 1 },
+    cappedKinds: [],
+  });
+  const encoder = new TextEncoder();
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const requests: Array<{ url: string; body: unknown }> = [];
+  const fetchSpy = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      requests.push({ url, body });
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+          },
+        }),
+        {
+          status: 200,
+          headers: { "content-type": "application/x-ndjson; charset=utf-8" },
+        },
+      );
+    });
+  const hook = renderHook(() => useGlobalSearch(query), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  try {
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]?.url).toBe(
+      "/api/operations/batch~search.photos,search.documents,search.relatedGrouped",
+    );
+    expect(requests[0]?.body).toEqual({
+      batch: [
+        { operation: "search.photos", input: { query, limit: 5 } },
+        {
+          operation: "search.documents",
+          input: { query, limit: 5, mode: "keyword" },
+        },
+        {
+          operation: "search.relatedGrouped",
+          input: { query, limit: 6, rerank: false },
+        },
+      ],
+    });
+    // Related arrives first on the NDJSON stream while Photos and Documents stay open.
+    streamController?.enqueue(
+      encoder.encode(
+        `${JSON.stringify({
+          i: 2,
+          r: {
+            ok: true,
+            value: { ok: true, data: { status: "ready", groups: [recipe] } },
+          },
+        })}\n`,
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(hook.result.current.relatedResults).toEqual([recipe]),
+    );
+    expect(hook.result.current.media.photosPending).toBe(true);
+    expect(hook.result.current.media.documentsPending).toBe(true);
+
+    streamController?.enqueue(
+      encoder.encode(
+        `${JSON.stringify({
+          i: 0,
+          r: {
+            ok: true,
+            value: { ok: true, data: { status: "ready", results: [] } },
+          },
+        })}\n${JSON.stringify({
+          i: 1,
+          r: {
+            ok: true,
+            value: { ok: true, data: { status: "ready", results: [] } },
+          },
+        })}\n`,
+      ),
+    );
+    streamController?.close();
+    await vi.waitFor(() =>
+      expect(hook.result.current.media.pending).toBe(false),
+    );
+  } finally {
+    hook.unmount();
+    fetchSpy.mockRestore();
     client.clear();
   }
 });

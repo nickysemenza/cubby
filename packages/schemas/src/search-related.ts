@@ -11,6 +11,7 @@ import {
   searchableEntityRefSchema,
   groupedSearchOutSchema,
   searchHitSchema,
+  searchQueryInputSchema,
 } from "./search";
 
 /*
@@ -44,6 +45,13 @@ export const relatedSearchOutSchema = z.object({
   results: z.array(searchHitSchema),
 });
 export type RelatedSearchOut = z.infer<typeof relatedSearchOutSchema>;
+
+export const relatedSearchGroupsInputSchema = searchQueryInputSchema.extend({
+  rerank: z.boolean().optional(),
+});
+export type RelatedSearchGroupsInput = z.infer<
+  typeof relatedSearchGroupsInputSchema
+>;
 
 export const relatedSearchGroupsOutSchema = relatedSearchOutSchema
   .omit({ results: true })

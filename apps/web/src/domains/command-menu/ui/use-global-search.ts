@@ -117,14 +117,11 @@ export function useGlobalSearch(
     searchQuery,
     LEXICAL_DEBOUNCE_MS,
   );
-  const { settled: relatedSettled } = useSettledQuery(
-    searchQuery,
-    RELATED_FALLBACK_DEBOUNCE_MS,
-  );
-  const { debounced: mediaQuery, settled: mediaSettled } = useSettledQuery(
-    searchQuery,
-    450,
-  );
+  // Share one fallback debounce across Related, Photos and Documents so the
+  // browser batches them into one streaming request and Photos reuses
+  // Related's in-flight query embedding in the same isolate.
+  const { debounced: fallbackQuery, settled: fallbackSettled } =
+    useSettledQuery(searchQuery, RELATED_FALLBACK_DEBOUNCE_MS);
   const mediaScope = !entityKind || entityKind === "image";
   const trimmedSearch = searchQuery.trim();
   const { query: lexical, metrics: lexicalMetrics } = useSearchLaneQuery(
@@ -153,9 +150,9 @@ export function useGlobalSearch(
     !entityKind && (currentLexical?.groups.length ?? 0) >= 4;
   const skipFallback = trimmedSearch.length < 3 || enoughMatches;
   const mediaExpected = mediaScope && !skipFallback;
-  const mediaDebouncing = !mediaSettled;
+  const mediaDebouncing = !fallbackSettled;
   const media = useMediaSearch(
-    mediaQuery,
+    fallbackQuery,
     fallbackGate(
       trimmedSearch,
       mediaExpected && !mediaDebouncing,
@@ -163,16 +160,18 @@ export function useGlobalSearch(
     ),
     5,
     timeline,
+    { documentsMode: "keyword" },
   );
-  const shouldSearchRelated = relatedSettled && !skipFallback;
+  const shouldSearchRelated = fallbackSettled && !skipFallback;
   const { query: related, metrics: semanticMetrics } = useSearchLaneQuery(
     timeline,
     "semantic",
     fallbackGate(trimmedSearch, shouldSearchRelated, skipFallback),
     {
-      ...search.relatedGrouped.queryOptions(
-        searchRequest(searchQuery, shouldSearchRelated, entityKind, 6),
-      ),
+      ...search.relatedGrouped.queryOptions({
+        ...searchRequest(searchQuery, shouldSearchRelated, entityKind, 6),
+        rerank: false,
+      }),
       enabled: shouldSearchRelated,
       staleTime: 60_000,
     },
@@ -198,7 +197,7 @@ export function useGlobalSearch(
     return withoutShownResults(related.data.groups, results ?? []);
   }, [related.data, results, shouldSearchRelated]);
 
-  const isRelatedPendingDebounce = !skipFallback && !relatedSettled;
+  const isRelatedPendingDebounce = !skipFallback && !fallbackSettled;
   const isRelatedLoading =
     isRelatedPendingDebounce || (shouldSearchRelated && related.isFetching);
 

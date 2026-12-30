@@ -340,6 +340,9 @@ export const mediaSearchInputSchema = z.object({
 });
 export type MediaSearchInput = z.infer<typeof mediaSearchInputSchema>;
 
+const documentSearchModeSchema = z.enum(["hybrid", "keyword"]);
+export type DocumentSearchMode = z.infer<typeof documentSearchModeSchema>;
+
 export const documentSearchInputSchema = mediaSearchInputSchema.extend({
   contextExpansion: z
     .number()
@@ -349,6 +352,11 @@ export const documentSearchInputSchema = mediaSearchInputSchema.extend({
     .optional()
     .describe(
       "Number of surrounding chunks (0-3) to include around each matching chunk for richer context.",
+    ),
+  mode: documentSearchModeSchema
+    .optional()
+    .describe(
+      "Retrieval mode: hybrid (default) uses vector + keyword search with reranking; keyword uses keyword-only retrieval without reranking.",
     ),
 });
 export type DocumentSearchInput = z.infer<typeof documentSearchInputSchema>;
