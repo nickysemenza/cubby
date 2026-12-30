@@ -18,7 +18,7 @@ import {
 import { formatDuration } from "~/lib/format-duration";
 import { formatCount } from "~/lib/number-format";
 import { LivelineCard } from "~/ui/data-ink/liveline-chart";
-import { EChartSparkBars } from "~/ui/data-ink/spark-echarts";
+import { SparkStrip } from "~/ui/data-ink/spark-echarts";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Row } from "~/ui/surfaces/row";
 
@@ -83,28 +83,7 @@ export const isStalledSince = (at: string | null | undefined, now: number) =>
 const LEDGER_GRID =
   "@xl/sync:grid @xl/sync:grid-cols-[1.2fr_0.8fr_1.1fr_1fr_1.3fr] @xl/sync:gap-x-3";
 
-/** A history strip under its job: the caption, then the plot. */
-function JobHistory({
-  caption,
-  detail,
-  children,
-}: {
-  caption: string;
-  detail?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <div className={LEDGER_GRID}>
-      <div className="flex flex-wrap gap-x-2 text-xs text-muted-foreground @xl/sync:block">
-        <p>{caption}</p>
-        {detail ? <p>{detail}</p> : null}
-      </div>
-      <div className="min-w-0 @xl/sync:col-span-4">{children}</div>
-    </div>
-  );
-}
-
-/** Daily work as slim bars; hidden until there are two days to compare. */
+/** Daily work as a labeled bar strip; hidden until there are two days to compare. */
 export function SyncDayStrip({
   caption,
   days,
@@ -116,24 +95,28 @@ export function SyncDayStrip({
 }) {
   if (days.length < 2) return null;
   const total = days.reduce((sum, day) => sum + day.count, 0);
+  const lastIndex = days.length - 1;
   return (
-    <JobHistory caption={caption} detail={`Last ${days.length} days`}>
-      <EChartSparkBars
-        values={days.map((day) => day.count)}
-        periods={days.map((day) => day.day)}
-        label={`${caption}, last ${days.length} days, ${formatCount(total)} in total`}
-        describe={(index) => {
-          const day = days[index];
-          return day
-            ? `${formatCalendarDay(day.day, "monthDay")}: ${formatCount(day.count)} ${unit}`
-            : "";
-        }}
-        width="100%"
-        height={28}
-        partialLast
-        color="var(--brand-work-running)"
-      />
-    </JobHistory>
+    <SparkStrip
+      caption={caption}
+      values={days.map((day) => day.count)}
+      periods={days.map((day) => day.day)}
+      label={`${caption}, last ${days.length} days, ${formatCount(total)} in total`}
+      summary={`${formatCount(total)} ${unit} in ${days.length}d`}
+      formatValue={formatCount}
+      averageSuffix="/d"
+      describe={(index) => {
+        const day = days[index];
+        return day
+          ? `${formatCalendarDay(day.day, "monthDay")}: ${formatCount(day.count)} ${unit}${index === lastIndex ? " · partial" : ""}`
+          : "";
+      }}
+      formatAxisLabel={(day) => formatCalendarDay(day, "monthDay")}
+      partialLast
+      partialEndLabel="Today"
+      height={32}
+      color="var(--brand-work-running)"
+    />
   );
 }
 
@@ -203,54 +186,50 @@ export function SyncLiveLine({
   const first = points[0];
   if (!first || activity.length === 0)
     return (
-      <JobHistory caption={label}>
-        <p className="text-xs text-muted-foreground">
-          The line starts with the next page this Run reads.
-        </p>
-      </JobHistory>
+      <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
+        <span>{label}</span>
+        <span aria-hidden="true">·</span>
+        <span>The line starts with the next page this Run reads.</span>
+      </div>
     );
   const since = new Date(first.time * 1_000).toISOString();
   const spanSecs = Math.max(600, now / 1_000 - first.time);
   const longGap = gap && gap.ms >= HOUR_MS ? gap : null;
   return (
-    <JobHistory
-      caption={label}
+    <LivelineCard
+      title={label}
       detail={
-        <>
-          Since {formatInstant(since, "monthDayTime")}
+        <span className="flex flex-wrap items-baseline gap-x-2">
+          <span>Since {formatInstant(since, "monthDayTime")}</span>
           {longGap ? (
             <span
               className={cn(
-                "block",
                 longGap.ms > STALLED_AFTER_MS && "font-medium text-warning-ink",
               )}
             >
-              Longest pause {formatDuration(longGap.ms)}, from{" "}
+              · Longest pause {formatDuration(longGap.ms)}, from{" "}
               {formatInstant(
                 new Date(longGap.from).toISOString(),
                 "monthDayTime",
               )}
             </span>
           ) : null}
-        </>
+        </span>
       }
-    >
-      <LivelineCard
-        data={points}
-        value={total}
-        window={spanSecs}
-        height={96}
-        color="var(--brand-work-running)"
-        ariaLabel={label}
-        formatValue={formatCount}
-        formatTime={(time) =>
-          formatInstant(
-            new Date(time * 1_000).toISOString(),
-            spanSecs > 86_400 ? "monthDay" : "clock",
-          )
-        }
-      />
-    </JobHistory>
+      data={points}
+      value={total}
+      window={spanSecs}
+      height={96}
+      color="var(--brand-work-running)"
+      ariaLabel={label}
+      formatValue={formatCount}
+      formatTime={(time) =>
+        formatInstant(
+          new Date(time * 1_000).toISOString(),
+          spanSecs > 86_400 ? "monthDay" : "clock",
+        )
+      }
+    />
   );
 }
 

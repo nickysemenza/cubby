@@ -88,6 +88,7 @@ import {
   PeriodBars,
   SparkBars,
   SparkLine,
+  SparkStrip,
 } from "~/ui/data-ink/spark-echarts";
 import { StackedValue } from "~/ui/data-ink/stacked-value";
 import { BulkActionBar } from "~/ui/data-ink/table/bulk/bulk-action-bar";
@@ -981,6 +982,30 @@ function SparkBarsSpecimen() {
         partialLast
         p50={4.5}
       />
+      <div className="w-full max-w-md">
+        <SparkStrip
+          caption="Syncs a day"
+          values={[3, 7, 1, 10, 7, 8, 3, 1, 9, 2]}
+          periods={[
+            "Dec 21",
+            "Dec 22",
+            "Dec 23",
+            "Dec 24",
+            "Dec 25",
+            "Dec 26",
+            "Dec 27",
+            "Dec 28",
+            "Dec 29",
+            "Dec 30",
+          ]}
+          label="Syncs a day, last 10 days"
+          summary="51 syncs in 10d"
+          averageSuffix="/d"
+          partialLast
+          partialEndLabel="Today"
+          color="var(--brand-work-running)"
+        />
+      </div>
       <EChartBulletBar
         actual={56}
         committed={12}
@@ -1085,6 +1110,8 @@ function LivelineSpecimen() {
   }, []);
   return (
     <LivelineCard
+      title="Tool latency"
+      allowPauseToggle
       ariaLabel="Tool latency in milliseconds, simulated stream"
       formatValue={(value) => Math.round(value) + " ms"}
       data={data}

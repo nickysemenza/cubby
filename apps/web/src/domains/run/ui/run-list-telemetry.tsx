@@ -115,6 +115,9 @@ function RunsTelemetry() {
                     periods={periods}
                     label="Hourly volume for your runs and unassigned runs"
                     formatValue={formatCount}
+                    describe={(index) =>
+                      `${periods[index] ?? ""}: ${formatCount(hourly[index] ?? 0)} runs`
+                    }
                   />
                 ) : undefined,
               },

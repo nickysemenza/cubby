@@ -19,7 +19,7 @@ import { cn } from "cn";
 import { useMemo, useRef, useState } from "react";
 
 import { formatCount, formatPercent } from "~/lib/number-format";
-import { EChartSparkLine } from "~/ui/data-ink/spark-echarts";
+import { SparkStrip } from "~/ui/data-ink/spark-echarts";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -781,15 +781,28 @@ function FormulaResultItem({
 
         {/* Compact trend chart */}
         {result && hasObservedValues && buckets.length > 0 && (
-          <div className="rounded-well border border-border bg-well px-2.5 py-2">
-            <EChartSparkLine
+          <div className="rounded-well border border-border bg-well px-3 py-2">
+            <SparkStrip
+              kind="line"
+              caption="Trend"
               values={result.values}
               periods={bucketPeriods}
               label={`${label} trend`}
-              width="100%"
               height={52}
               partialIndex={partialBucketIndex}
               formatValue={(v) => formatPlotValue(v, result.unit)}
+              describe={(index) => {
+                const bucket = buckets[index];
+                const v = result.values[index];
+                const shown =
+                  v == null
+                    ? "no observation"
+                    : formatPlotValue(v, result.unit);
+                return `${bucket?.label ?? bucketPeriods[index] ?? ""}: ${shown}${bucket?.isPartial ? " · partial" : ""}`;
+              }}
+              formatAxisLabel={(_period, index) =>
+                buckets[index]?.label ?? bucketPeriods[index] ?? ""
+              }
             />
           </div>
         )}

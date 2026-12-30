@@ -133,10 +133,18 @@ function DurationSpark({
   return (
     <EChartSparkBars
       values={durations.map(({ ms }) => ms)}
+      periods={durations.map(({ at }, index) => `${at}#${index}`)}
       width={66}
       height={19}
       p50={p50}
       label={label}
+      formatValue={formatDuration}
+      describe={(index) => {
+        const entry = durations[index];
+        return entry
+          ? `${formatInstant(entry.at, "clock")}: ${formatDuration(entry.ms)}`
+          : "";
+      }}
     />
   );
 }
