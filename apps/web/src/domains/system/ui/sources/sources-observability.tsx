@@ -17,14 +17,10 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { FreshnessStrip, wakeTime } from "../freshness-strip";
-import { CoverageCalendar } from "./coverage-calendar";
-import { GoogleCalendarSyncPanel } from "./google-calendar-sync";
-import { AttachmentSearch, BankBalanceSheet } from "./intake-ledgers";
-import { MessageIntakePanel } from "./message-intake";
-import { ParcelSyncPanel } from "./parcel-sync";
+import { HistoryView } from "./history-view";
+import { BankBalanceSheet } from "./intake-ledgers";
 import { isBlockedGate } from "./provider-gate-model";
 import { OrderRecoveryInbox, PurchaseConvergence } from "./reconciliation";
-import { ShopSyncTimeline } from "./shop-sync";
 import {
   sourceIdForDiagnosticKind,
   sourceIdForFocusKey,
@@ -32,7 +28,11 @@ import {
   type WorkDiagnosticsData,
 } from "./source-recovery-model";
 import { SourceTelemetry, sourceTelemetryPeriods } from "./source-telemetry";
-import type { SourcesView } from "./sources-search";
+import {
+  type HistorySource,
+  resolveHistorySource,
+  type SourcesView,
+} from "./sources-search";
 import { UnifiedSourcesList } from "./unified-sources-list";
 
 type Meta = SourcesOverview["meta"];
@@ -274,6 +274,8 @@ export function SourcesObservability({
   onSelectSource,
   onFocusChange,
   onViewChange,
+  historySource = resolveHistorySource({}),
+  onHistorySourceChange,
   mailCoverage,
 }: {
   view?: SourcesView;
@@ -282,6 +284,8 @@ export function SourcesObservability({
   onSelectSource?: (next: SourceId | null) => void;
   onFocusChange?: (next: string | null) => void;
   onViewChange?: (view: SourcesView) => void;
+  historySource?: HistorySource;
+  onHistorySourceChange?: (next: HistorySource) => void;
   mailCoverage: ReactNode;
 }) {
   const queryClient = useQueryClient();
@@ -358,14 +362,11 @@ export function SourcesObservability({
       ) : null}
 
       {view === "history" && data ? (
-        <Stack gap="lg">
-          <CoverageCalendar months={data.coverageCalendar} />
-          <ShopSyncTimeline timeline={data.shopTimeline} />
-          <ParcelSyncPanel timeline={data.parcelTimeline} />
-          <GoogleCalendarSyncPanel timeline={data.googleCalendarTimeline} />
-          <MessageIntakePanel timeline={data.messageIntakeTimeline} />
-          <AttachmentSearch attachments={data.attachmentSearch} />
-        </Stack>
+        <HistoryView
+          data={data}
+          source={historySource}
+          onSourceChange={onHistorySourceChange}
+        />
       ) : null}
     </Stack>
   );

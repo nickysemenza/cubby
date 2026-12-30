@@ -821,18 +821,18 @@ describe("SourcesObservability", () => {
     expect(
       await screen.findByRole("link", { name: "Fixture Hardware · May 1" }),
     ).toHaveAttribute("href", "/purchases/PUR-AAAA");
-    expect(screen.getByText("≈ Email mirror")).toBeInTheDocument();
+    expect(screen.getByText("From email")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Review charges" }),
     ).toHaveAttribute("href", "/financial-transactions?filters=none");
     expect(
       screen.getByRole("table", { name: "Bank import balance sheet" }),
-    ).toHaveTextContent("Declared CSV rows");
+    ).toHaveTextContent("Rows in the files");
   });
 
-  it("renders historical coverage calendar, Shop/Parcel syncs, and attachment search in history view", async () => {
+  it("renders one source's syncs at a time above the coverage calendar in history view", async () => {
     serve(populated);
-    renderConsole("history");
+    const { unmount } = renderConsole("history");
 
     expect(
       await screen.findByText(
@@ -842,21 +842,30 @@ describe("SourcesObservability", () => {
     expect(
       screen.getByRole("table", { name: "Recent Shop sync windows" }),
     ).toBeInTheDocument();
-    const parcelSyncs = screen.getByRole("table", {
+    expect(
+      screen.queryByRole("table", { name: "Recent Parcel syncs" }),
+    ).toBeNull();
+    unmount();
+
+    const history = renderConsole("history", { historySource: "parcel" });
+    const parcelSyncs = await screen.findByRole("table", {
       name: "Recent Parcel syncs",
     });
-    expect(parcelSyncs).toHaveTextContent("Burst");
-    expect(parcelSyncs).toHaveTextContent("Cap");
+    expect(parcelSyncs).toHaveTextContent("Delivery due");
+    expect(parcelSyncs).toHaveTextContent("Nearly full");
     const parcel = screen
-      .getByRole("heading", { name: /^Parcel sync/u })
+      .getByRole("heading", { name: /^Parcel syncs/u })
       .closest("section");
     expect(parcel).toHaveTextContent("4/18 reads · 3/15 adds");
     expect(parcel).toHaveTextContent("holds 172 of 200 deliveries");
-    const attachmentSearch = screen
-      .getByRole("heading", { name: "Attachment search" })
-      .closest("section");
-    expect(attachmentSearch).toHaveTextContent("40 of 50 photos embedded");
-    expect(attachmentSearch).not.toHaveTextContent("of 60 photos embedded");
+    history.unmount();
+
+    renderConsole("history", { historySource: "attachments" });
+    const attachmentSearch = (
+      await screen.findByRole("heading", { name: "Attachment search" })
+    ).closest("section");
+    expect(attachmentSearch).toHaveTextContent("40 of 50 photos searchable");
+    expect(attachmentSearch).not.toHaveTextContent("of 60 photos");
   });
 
   it("keeps Mail coverage and explains the cold night without querying diagnostics", async () => {

@@ -7,6 +7,7 @@ import {
 } from "~/domains/ledger-party/ui/member-scope";
 import { SourcesObservability } from "~/domains/system/ui/sources/sources-observability";
 import {
+  resolveHistorySource,
   resolveSourcesView,
   type SourcesView,
 } from "~/domains/system/ui/sources/sources-search";
@@ -34,6 +35,10 @@ export function SourcesPage() {
       search: (previous) => ({
         ...previous,
         view: next === "overview" ? undefined : next,
+        // The row open in Overview is the source History opens on.
+        ...(next === "history"
+          ? { historySource: resolveHistorySource(previous) }
+          : {}),
         ...(next !== "overview"
           ? {
               source: undefined,
@@ -44,6 +49,7 @@ export function SourcesPage() {
               mailbox: undefined,
               account: undefined,
               mailView: undefined,
+              historySource: undefined,
             }),
       }),
     });
@@ -103,6 +109,13 @@ export function SourcesPage() {
             })
           }
           onViewChange={setView}
+          historySource={resolveHistorySource(search)}
+          onHistorySourceChange={(next) =>
+            void navigate({
+              replace: true,
+              search: (previous) => ({ ...previous, historySource: next }),
+            })
+          }
           mailCoverage={
             <MailCoveragePage
               vendorId={search.vendor}

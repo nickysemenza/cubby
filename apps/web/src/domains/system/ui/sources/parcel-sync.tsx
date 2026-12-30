@@ -1,37 +1,47 @@
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { PARCEL_STORED_DELIVERY_CAP } from "@cubby/schemas/parcel";
+import { useMemo } from "react";
 
+import {
+  type MemberScope,
+  useMemberScope,
+} from "~/domains/ledger-party/ui/member-scope";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-ink/table/static-table";
-import { Facts } from "~/ui/domain/facts";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-type Timeline = NonNullable<SourcesOverview["data"]>["parcelTimeline"];
+import { HouseholdFacts, inScope, OwnedValue, PagedTable } from "./paged-table";
+import { SourceDaysChart } from "./source-days-chart";
+
+type Data = NonNullable<SourcesOverview["data"]>;
+type Timeline = Data["parcelTimeline"];
 type Receipt = Timeline["recentReceipts"][number];
 
-const MONO = "font-mono tabular-nums whitespace-nowrap";
-const NUM = `${MONO} text-right`;
-
 const MODE_LABEL = {
-  hourly: "Hourly",
-  burst: "Burst",
-  manual: "Manual",
+  hourly: "Scheduled",
+  burst: "Delivery due",
+  manual: "By hand",
 } as const satisfies Record<Receipt["mode"], string>;
 
+/** Painted label, then the full meaning the header keeps as its name and tooltip. */
 const COUNTS = [
-  ["deliveriesSeen", "Seen"],
-  ["registeredCount", "Registered"],
-  ["updatedShipments", "Updated"],
-  ["standaloneShipments", "Standalone"],
-  ["upstream429Count", "429s"],
-  ["localDeferralCount", "Deferred"],
-] as const satisfies readonly (readonly [keyof Receipt, string])[];
+  ["deliveriesSeen", "Deliveries", "Deliveries read from Parcel"],
+  ["registeredCount", "Added", "Packages Cubby added to Parcel"],
+  ["updatedShipments", "Updated", "Shipments updated"],
+  ["standaloneShipments", "Unmatched", "Shipments without a Purchase"],
+  ["upstream429Count", "Refused", "Calls Parcel refused as too many requests"],
+  ["localDeferralCount", "Held back", "Calls Cubby held back to pace itself"],
+] as const satisfies readonly (readonly [keyof Receipt, string, string])[];
 
 export function SyncRetryState({ at }: { at: string | null }) {
   const now = useDisplayNow();
@@ -58,28 +68,117 @@ function ReceiptStatus({ row }: { row: Receipt }) {
         Error
       </StatusText>
     );
-  if (row.capWarning) return <StatusText tone="warning">Cap</StatusText>;
+  if (row.capWarning)
+    return (
+      <StatusText tone="warning" title="Parcel is nearly full">
+        Nearly full
+      </StatusText>
+    );
   if (row.warning)
     return (
       <StatusText tone="warning" title={row.warning}>
-        Unplaced
+        Check
       </StatusText>
     );
   return <StatusText tone="positive">OK</StatusText>;
 }
 
-export function ParcelSyncPanel({ timeline }: { timeline: Timeline }) {
+const helper = createCubbyColumnHelper<Receipt>();
+
+const parcelColumns = (scope: MemberScope) =>
+  createCubbyColumnCollection<Receipt>((add) => {
+    add(
+      helper.accessor("completedAt", {
+        id: "completed",
+        header: "Finished",
+        size: 140,
+        meta: attachCubbyColumnMeta<Receipt>({
+          entityColumnRole: "identity",
+          valueKind: "date",
+          mono: true,
+        }),
+        cell: ({ row }) => (
+          <span
+            title={formatInstant(row.original.completedAt, "timestampExact")}
+          >
+            {formatInstant(row.original.completedAt, "monthDayTime")}
+          </span>
+        ),
+      }),
+    );
+    add(
+      helper.accessor((row) => MODE_LABEL[row.mode], {
+        id: "mode",
+        header: "Why it ran",
+        size: 120,
+        meta: attachCubbyColumnMeta<Receipt>({ valueKind: "enum" }),
+        cell: ({ row, getValue }) => (
+          <OwnedValue scope={scope} owners={row.original.ledgerPartyId}>
+            {getValue()}
+          </OwnedValue>
+        ),
+      }),
+    );
+    for (const [key, shortHeader, header] of COUNTS)
+      add(
+        helper.accessor(key, {
+          id: key,
+          header,
+          size: 100,
+          sortDescFirst: true,
+          meta: attachCubbyColumnMeta<Receipt>({ numeric: true, shortHeader }),
+          cell: ({ getValue }) => formatCount(getValue()),
+        }),
+      );
+    add(
+      helper.display({
+        id: "status",
+        header: "Result",
+        size: 110,
+        cell: ({ row }) => <ReceiptStatus row={row.original} />,
+      }),
+    );
+    add(
+      helper.display({
+        id: "run",
+        header: "Run",
+        size: 160,
+        cell: ({ row }) =>
+          row.original.runId ? (
+            <EntityRefLink entity="run" id={row.original.runId} />
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          ),
+      }),
+    );
+  });
+
+const ownerOf = (row: Receipt) => row.ledgerPartyId;
+// Receipts expose no id; one member completes one sync per instant.
+const rowId = (row: Receipt) =>
+  [row.ledgerPartyId, row.runId, row.mode, row.completedAt].join(":");
+
+export function ParcelSyncPanel({
+  timeline,
+  days,
+}: {
+  timeline: Timeline;
+  /** Draws the daily chart; omit where only the receipts fit. */
+  days?: Data["sourceDaysByMember"];
+}) {
+  const scope = useMemberScope();
   const quota = timeline.activeQuota;
+  const columns = useMemo(() => parcelColumns(scope), [scope]);
   return (
-    <Section
-      headingAs="h2"
-      title="Parcel sync"
-      count={timeline.recentReceipts.length}
-      caption="Parcel's detail for the gates above. 429s are Parcel refusing a call; deferrals are Cubby pacing itself under Parcel's quota limits."
-    >
+    <Section headingAs="h2" title="Parcel syncs">
       <Stack gap="md">
-        <Facts
-          layout="inline"
+        <SourceDaysChart
+          entries={days}
+          source="parcel"
+          noun={{ one: "sync", many: "syncs" }}
+          scope={scope}
+        />
+        <HouseholdFacts
           facts={[
             {
               label: "Connected accounts",
@@ -97,89 +196,54 @@ export function ParcelSyncPanel({ timeline }: { timeline: Timeline }) {
                 ]
               : []),
             {
-              label: "Upstream 429s",
+              label: "Refused by Parcel",
+              title: "Calls Parcel refused as too many requests",
               value: formatCount(timeline.totalUpstream429s),
               className: "font-mono tabular-nums",
               tone: timeline.totalUpstream429s ? "warning" : undefined,
             },
             {
-              label: "Local deferrals",
+              label: "Held back by Cubby",
+              title: "Calls Cubby held back to pace itself",
               value: formatCount(timeline.totalLocalDeferrals),
               className: "font-mono tabular-nums",
             },
             {
-              label: "Cap warnings",
-              value: formatCount(timeline.capWarningAccounts.length),
-              className: "font-mono tabular-nums",
-              tone: timeline.capWarningAccounts.length ? "warning" : undefined,
-            },
-            {
-              label: "Quota",
+              label: "Parcel allowance used",
               value: `${formatCount(quota.readUsed)}/${formatCount(quota.readLimit)} reads · ${formatCount(quota.addUsed)}/${formatCount(quota.addLimit)} adds`,
               className: "font-mono tabular-nums",
             },
             {
-              label: "Active retry",
+              label: "Next retry",
               value: <SyncRetryState at={timeline.activeRetryAt} />,
             },
           ]}
         />
-        {timeline.capWarningAccounts.map((account) => (
-          <StatusText
-            key={account.ledgerPartyId}
-            as="p"
-            tone={account.capReachedAt ? "destructive" : "warning"}
-          >
-            <EntityRefLink entity="ledgerParty" id={account.ledgerPartyId} />
-            {account.capReachedAt
-              ? `'s Parcel store is full; automatic adds are paused. `
-              : `'s Parcel holds ${formatCount(account.recentDeliveryCount ?? 0)} of ${PARCEL_STORED_DELIVERY_CAP} deliveries. `}
-            Clear completed deliveries in Parcel (web.parcelapp.net).
-          </StatusText>
-        ))}
-        <StaticTable
+        {timeline.capWarningAccounts
+          .filter((account) => inScope(scope, account.ledgerPartyId))
+          .map((account) => (
+            <StatusText
+              key={account.ledgerPartyId}
+              as="p"
+              tone={account.capReachedAt ? "destructive" : "warning"}
+            >
+              <EntityRefLink entity="ledgerParty" id={account.ledgerPartyId} />
+              {account.capReachedAt
+                ? `'s Parcel store is full; automatic adds are paused. `
+                : `'s Parcel holds ${formatCount(account.recentDeliveryCount ?? 0)} of ${PARCEL_STORED_DELIVERY_CAP} deliveries. `}
+              Clear completed deliveries in Parcel (web.parcelapp.net).
+            </StatusText>
+          ))}
+        <PagedTable
           rows={timeline.recentReceipts}
-          // Receipts expose no id; one member completes one sync per instant.
-          rowKey={(row) =>
-            [row.ledgerPartyId, row.runId, row.mode, row.completedAt].join(":")
-          }
-          aria-label="Recent Parcel syncs"
-          className="min-w-3xl"
-          emptyMessage="No Parcel sync has finished yet."
-          columns={(col) => [
-            {
-              id: "completed",
-              header: "Completed",
-              rowHeader: true,
-              cellClassName: MONO,
-              cell: (row) => (
-                <span title={formatInstant(row.completedAt, "timestampExact")}>
-                  {formatInstant(row.completedAt, "monthDayTime")}
-                </span>
-              ),
-            },
-            col.text("Member", (row) => (
-              <EntityRefLink entity="ledgerParty" id={row.ledgerPartyId} />
-            )),
-            col.text("Run", (row) =>
-              row.runId ? (
-                <EntityRefLink entity="run" id={row.runId} />
-              ) : (
-                <span className="text-muted-foreground">—</span>
-              ),
-            ),
-            col.text("Mode", (row) => MODE_LABEL[row.mode], {
-              cellClassName: "text-muted-foreground",
-            }),
-            ...COUNTS.map(([key, header]) => ({
-              id: key,
-              header,
-              headClassName: "text-right",
-              cellClassName: NUM,
-              cell: (row: Receipt) => formatCount(row[key]),
-            })),
-            col.text("Status", (row) => <ReceiptStatus row={row} />),
-          ]}
+          columns={columns}
+          scope={scope}
+          ownersOf={ownerOf}
+          getRowId={rowId}
+          initialSorting={[{ id: "completed", desc: true }]}
+          ariaLabel="Recent Parcel syncs"
+          emptyState="No Parcel sync has finished yet."
+          withoutImages="Rows are sync receipts, not records."
         />
       </Stack>
     </Section>
