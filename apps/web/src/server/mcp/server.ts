@@ -51,6 +51,7 @@ import {
   mcpServerIcons,
   mcpServerVersion,
 } from "./server-card";
+import { type McpServerSurface, mcpServerSurface } from "./static-results";
 import { cubbyTasksExtension } from "./tasks";
 import { installToolCallTelemetryHandler } from "./tools/tool-call-telemetry";
 import { installMockStrippedListToolsHandler } from "./tools/tool-catalog";
@@ -226,8 +227,6 @@ function registerEntityPreviewResource(server: McpServer) {
   );
 }
 
-export type McpServerSurface = "full" | "apps";
-
 export function createMcpServer(surface: McpServerSurface = "full") {
   const appsOnly = surface === "apps";
   const server = new McpServer(
@@ -269,7 +268,7 @@ export function createMcpServer(surface: McpServerSurface = "full") {
   }
   registerEntityPreviewResource(server);
   installToolCallTelemetryHandler(server);
-  installMockStrippedListToolsHandler(server, { onlyRegistered: appsOnly });
+  installMockStrippedListToolsHandler(server, surface);
   return server;
 }
 
@@ -336,9 +335,7 @@ export function handleMcpRequest(
   if (scope === "purchase_repair")
     return Promise.resolve(new Response(null, { status: 401 }));
   const handler =
-    new URL(request.url).searchParams.get("surface") === "apps"
-      ? appsHttpHandler
-      : httpHandler;
+    mcpServerSurface(request) === "apps" ? appsHttpHandler : httpHandler;
   // An undefined `parsedBody` makes the SDK read the body itself.
   const principal: unknown = authInfo.extra?.principal;
   const dispatch = () => handler.fetch(request, { authInfo, parsedBody });

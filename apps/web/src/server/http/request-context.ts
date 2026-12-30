@@ -9,7 +9,6 @@ import {
   parseEntityId,
   type RunId,
   type UserId,
-  userId,
 } from "@cubby/schemas/identifiers";
 import { sql } from "drizzle-orm";
 
@@ -35,9 +34,6 @@ import {
   type ReadConsistencyDecision,
 } from "~/server/db/read-consistency";
 import { createAppError } from "~/server/errors/app-error";
-// Static on purpose: importing auth lazily inside a Worker request left the
-// purchase agent's MCP tool calls unanswered (#2536).
-import { getAuth } from "~/server/http/auth";
 import { deferredService } from "~/server/http/deferred-service";
 import { memoizeInRequest } from "~/server/http/request-memo";
 import type { RequestOrigin } from "~/server/http/workload";
@@ -326,12 +322,13 @@ export const actorSpanAttributes = (
     "cubby.device.install_id": actor.deviceInstallId ?? undefined,
   }) satisfies Record<string, SpanAttr>;
 
+/** Services and attribution for one request by an actor its adapter verified. */
 export const createRequestContext = async ({
   preferDoorbellDeviceCache,
   ...opts
 }: {
   headers: Headers;
-  actor?: RequestActor;
+  actor: RequestActor;
   preferDoorbellDeviceCache?: boolean;
 }) => {
   const crudServices = buildCrudServices(db);
@@ -339,91 +336,61 @@ export const createRequestContext = async ({
     consistency: "strong",
     reason: "authoritative-operation",
   };
-
-  if (opts.actor) {
-    const { deviceId, deviceInstallId } = await resolveRequestDevice(
-      crudServices.db,
-      opts.headers,
-      {
-        preferDoorbellDeviceCache,
-        bumpLastSeen: !preferDoorbellDeviceCache,
-      },
-    );
-    const {
-      userId,
-      sessionId,
-      channel,
-      oauthClientId,
-      clientName,
-      runId,
-      agentId,
-      generation,
-    } = opts.actor;
-    const requestOrigin: RequestOrigin =
-      channel === "mcp" ? "mcp" : channel === "web" ? "ui" : "api";
-    const actorContext = buildActorContext(userId, channel, {
-      writeSource: opts.actor.writeSource,
-      agentId,
-      generation,
-      oauthClientId,
-      clientName,
-      deviceId,
-      deviceInstallId,
-      runId,
-    });
-    crudServices.upcLookupClient.bindActorContext(actorContext);
-    annotateActiveSpan(actorSpanAttributes(sessionId, actorContext));
-    return {
-      ...crudServices,
-      readConsistency,
-      auth: { userId, sessionId },
-      currentParty: () => currentParty(crudServices.db, userId),
-      actorContext,
-      requestOrigin,
-      ...opts,
-    };
-  }
-
-  const betterSession = await getAuth().api.getSession({
-    headers: opts.headers,
-  });
-  const authenticatedUserId = betterSession?.user?.id
-    ? userId.parse(betterSession.user.id)
-    : null;
   const { deviceId, deviceInstallId } = await resolveRequestDevice(
     crudServices.db,
     opts.headers,
     {
       preferDoorbellDeviceCache,
-      bumpLastSeen: authenticatedUserId !== null && !preferDoorbellDeviceCache,
+      bumpLastSeen: !preferDoorbellDeviceCache,
     },
   );
-
-  const requestOrigin: RequestOrigin = "ui";
-  const sessionId = betterSession?.session?.id ?? null;
-  const actorContext = authenticatedUserId
-    ? buildActorContext(authenticatedUserId, "web", {
-        deviceId,
-        deviceInstallId,
-      })
-    : null;
-  if (actorContext) crudServices.upcLookupClient.bindActorContext(actorContext);
-  if (actorContext)
-    annotateActiveSpan(actorSpanAttributes(sessionId, actorContext));
+  const {
+    userId,
+    sessionId,
+    channel,
+    oauthClientId,
+    clientName,
+    runId,
+    agentId,
+    generation,
+  } = opts.actor;
+  const requestOrigin: RequestOrigin =
+    channel === "mcp" ? "mcp" : channel === "web" ? "ui" : "api";
+  const actorContext = buildActorContext(userId, channel, {
+    writeSource: opts.actor.writeSource,
+    agentId,
+    generation,
+    oauthClientId,
+    clientName,
+    deviceId,
+    deviceInstallId,
+    runId,
+  });
+  crudServices.upcLookupClient.bindActorContext(actorContext);
+  annotateActiveSpan(actorSpanAttributes(sessionId, actorContext));
   return {
     ...crudServices,
     readConsistency,
-    auth: { userId: authenticatedUserId, sessionId },
-    currentParty: authenticatedUserId
-      ? () => currentParty(crudServices.db, authenticatedUserId)
-      : null,
+    auth: { userId, sessionId },
+    currentParty: () => currentParty(crudServices.db, userId),
     actorContext,
     requestOrigin,
     ...opts,
   };
 };
 
-type RequestContext = Awaited<ReturnType<typeof createRequestContext>>;
+type ActorRequestContext = Omit<
+  Awaited<ReturnType<typeof createRequestContext>>,
+  "actor"
+>;
+type RequestContext = Omit<
+  ActorRequestContext,
+  "auth" | "actorContext" | "currentParty"
+> & {
+  auth: { userId: UserId | null; sessionId: string | null };
+  actorContext: ActorContext | null;
+  currentParty: ActorRequestContext["currentParty"] | null;
+};
 
 export function requireActor(context: RequestContext) {
   if (!context.auth.userId || !context.actorContext || !context.currentParty) {

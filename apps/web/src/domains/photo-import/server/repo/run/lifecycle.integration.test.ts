@@ -27,10 +27,7 @@ import {
   startPhotoInventoryRun,
 } from "~/domains/photo-import/server/repo/run/photo-run";
 import { retireSettledCoordinatorsPage } from "~/domains/purchase-import/server/repo/run-retirement";
-import {
-  ensurePurchaseAgentOAuthClient,
-  PURCHASE_AGENT_OAUTH_CLIENT_ID,
-} from "~/domains/run/server/repo/agent-auth";
+import { ensurePurchaseAgentOAuthClient } from "~/domains/run/server/repo/agent-auth";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { readRun as readRunRecord } from "~/domains/run/server/repo/run";
 import { controlRun } from "~/domains/run/server/repo/run-control";
@@ -56,6 +53,7 @@ import {
   runPushRegistration,
 } from "~/server/db/schema";
 import { buildCrudServices, requireActor } from "~/server/http/request-context";
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/purchase-agent-delegation";
 import { createMcpServer } from "~/server/mcp/server";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { callMcpTool } from "~/server/testing/mcp-test-utils";

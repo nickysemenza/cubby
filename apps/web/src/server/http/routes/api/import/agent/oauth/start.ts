@@ -6,20 +6,15 @@ import {
   purchaseAgentConnectionRedirect,
 } from "~/domains/run/server/repo/agent-auth";
 import { APP_ORIGIN } from "~/lib/auth-constants";
-import {
-  createRequestContext,
-  requireActor,
-} from "~/server/http/request-context";
 import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
+import { requireSessionContext } from "~/server/http/session-request-context";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
 import { createPkcePair } from "~/server/lib/external-oauth-session";
 
 export const handlers: ServerRouteHandlers<"/api/import/agent/oauth/start"> = {
   GET: async ({ request }) => {
     try {
-      const context = requireActor(
-        await createRequestContext({ headers: request.headers }),
-      );
+      const context = await requireSessionContext(request.headers);
       await ensurePurchaseAgentOAuthClient(context.db);
 
       const state = crypto.randomUUID();

@@ -2,7 +2,6 @@ import type { UserId } from "@cubby/schemas/identifiers";
 import type { ConnectedApp } from "@cubby/schemas/oauth";
 import { and, count, desc, eq, isNull, lt, sql } from "drizzle-orm";
 
-import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/domains/run/server/repo/agent-auth";
 import type { Database } from "~/server/db";
 import {
   oauthAccessToken,
@@ -11,6 +10,7 @@ import {
   oauthRefreshToken,
 } from "~/server/db/auth.schema";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "~/server/lib/purchase-agent-delegation";
 
 /**
  * OAuth clients the user has granted access to — the MCP connectors

@@ -2,15 +2,17 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { MCP_RESOURCE } from "~/lib/auth-constants";
 import { createPkcePair } from "~/server/lib/external-oauth-session";
+import {
+  issuePurchaseAgentDelegation,
+  verifyPurchaseAgentDelegation,
+} from "~/server/lib/purchase-agent-delegation";
 
 import {
   clearPurchaseAgentOAuthCookie,
   createPurchaseAgentOAuthState,
-  issuePurchaseAgentDelegation,
   purchaseAgentAuthorizeURL,
   purchaseAgentConnectionRedirect,
   purchaseAgentOAuthCookie,
-  verifyPurchaseAgentDelegation,
   verifyPurchaseAgentOAuthState,
 } from "./agent-auth";
 

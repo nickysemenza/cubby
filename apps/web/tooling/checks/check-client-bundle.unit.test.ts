@@ -137,6 +137,15 @@ describe("client bundle boundary", () => {
       root,
       ".cloudflare/output/v1/workers/default/bundle",
     );
+    const mcpCatalogChunks = [
+      "assets/server/mcp/http-handler.js",
+      "assets/server/mcp/auth.js",
+      "assets/server/mcp/authenticate.js",
+      "assets/server/http/authenticate.js",
+    ];
+    const mcpCatalog = mcpCatalogChunks
+      .map((file) => `import("./${file}")`)
+      .join(", ");
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {
       unhandled.push(reason);
@@ -160,9 +169,10 @@ describe("client bundle boundary", () => {
       // already-rejected mapSourcesPromise, and propagates its error cleanly.
       await writeFile(
         path.join(bundleDir, "index.js"),
-        'export const load = () => [import("./assets/server/operation-runtime/browser-operation-dispatch.js"), import("./assets/router.js")];\n',
+        `export const load = () => [import("./assets/server/operation-runtime/browser-operation-dispatch.js"), import("./assets/router.js"), ${mcpCatalog}];\n`,
       );
       for (const rel of [
+        ...mcpCatalogChunks,
         "assets/server/operation-runtime/browser-operation-dispatch.js",
         "assets/router.js",
         "assets/domains/purchase-import/server/operations/agent-services.js",
@@ -185,7 +195,7 @@ describe("client bundle boundary", () => {
       // The same adapter reached statically belongs to both closures.
       await writeFile(
         path.join(bundleDir, "index.js"),
-        'import "./assets/server/operation-runtime/browser-operation-dispatch.js";\n',
+        `import "./assets/server/operation-runtime/browser-operation-dispatch.js"; export const load = () => [${mcpCatalog}];\n`,
       );
       await expect(
         checkServerClosure(root, false, {

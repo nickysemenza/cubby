@@ -11,7 +11,6 @@ import {
 import { getCaptureCommandPort } from "~/server/db/freshness/client";
 import {
   type AuthPolicy,
-  authenticate,
   BROWSER_AUTH,
   CAPTURE_COMMAND_AUTH,
   crossSiteCookieRequest,
@@ -27,6 +26,7 @@ import {
   rememberDoorbellSession,
   sessionTokenHash,
 } from "~/server/http/doorbell-session-cache";
+import { authenticate } from "~/server/http/member-authenticate";
 
 /** Non-Capture topics' credential policy and the Durable Object that owns subscribers. */
 const topics = {

@@ -91,10 +91,7 @@ import { findSearchHits } from "~/server/generic/search/service/search.service";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { getAuth } from "~/server/http/auth";
 import { authenticateHttpSession } from "~/server/http/http-session-cache";
-import {
-  createRequestContext,
-  requireActor,
-} from "~/server/http/request-context";
+import { createRequestContext } from "~/server/http/request-context";
 import { createLogger } from "~/server/observability/log";
 
 import { positiveDollarPrice } from "../policy/ai-receipt-extraction";
@@ -686,17 +683,15 @@ function clipPorts(
         return true;
       }),
     importRecipe: async ({ html, text, url, hasStagedImages }) => {
-      const operation = requireActor(
-        await createRequestContext({
-          headers: new Headers(),
-          actor: {
-            userId: member.userId,
-            sessionId: null,
-            channel: "api",
-            writeSource: actor.writeSource,
-          },
-        }),
-      );
+      const operation = await createRequestContext({
+        headers: new Headers(),
+        actor: {
+          userId: member.userId,
+          sessionId: null,
+          channel: "api",
+          writeSource: actor.writeSource,
+        },
+      });
       const parsed = html
         ? await parseHtmlWorkflow(operation, { html, url })
         : await extractFromTextWorkflow(operation, { text: text ?? "", url });

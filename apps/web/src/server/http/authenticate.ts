@@ -6,7 +6,6 @@ import { quietHoursEnd } from "~/lib/household-date";
 import { DECISION_DEADLINE_MS } from "~/server/ai/policy/decision-deadline";
 import { AppError } from "~/server/errors/app-error";
 import { appleClientUpdateRequired } from "~/server/http/apple-client-gate";
-import { getAuth } from "~/server/http/auth";
 import {
   presentedSessionToken,
   readDoorbellSession,
@@ -19,17 +18,13 @@ import {
 } from "~/server/http/http-session-cache";
 import {
   type AuthenticatedRequestContext,
-  createRequestContext,
   type CurrentParty,
   type RequestActor,
-  requireActor,
 } from "~/server/http/request-context";
 import { memberSessionAgent } from "~/server/lib/member-actor";
 import type { McpActor } from "~/server/mcp/auth-verifier";
 import { withTrace } from "~/server/observability/tracing";
 
-// Static on purpose, like request-context: a lazy auth import inside a Worker
-// request left the purchase agent's MCP tool calls unanswered (#2536).
 import { isCaptureExtensionOrigin } from "./capture-origin";
 
 /**
@@ -713,42 +708,38 @@ export const delegatedRunHolds = (
   (party.id === scope.ledgerPartyId ||
     scope.public.purpose === "photo_inventory");
 
-export const authenticate = createAuthenticator({
-  getSession: (options) => getAuth().api.getSession(options),
-  verifyApiKey: (options) => getAuth().api.verifyApiKey(options),
-  // Lazy: the JWS verifier and the delegation secret serve only `/api/mcp`.
-  verifyMcpToken: async (request) =>
-    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the JWS verifier and delegation secret serve only `/api/mcp`.
-    (await import("~/server/mcp/auth")).verifyMcpToken(request),
-  context: async (options) => requireActor(await createRequestContext(options)),
-  delegationHolds: async (context, delegation, resolvedParty) => {
-    const [{ findActivePurchaseAgentGrant }, { loadRunScope }] =
-      await Promise.all([
-        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Run delegation repos load only for a delegated MCP request.
-        import("~/domains/run/server/repo/agent-auth"),
-        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Run delegation repos load only for a delegated MCP request.
-        import("~/domains/run/server/repo/run-control"),
-      ]);
-    const actorUserId = context.actorContext.userId;
-    const grant = await findActivePurchaseAgentGrant(
-      context.db,
-      actorUserId,
-      delegation.grantId,
-    );
-    if (!grant) return false;
-    const [scope, party] = await Promise.all([
-      loadRunScope(context.db, runEntityId.parse(delegation.runId)),
-      resolvedParty !== undefined ? resolvedParty : context.currentParty(),
+/** The delegation's grant is live and its Run still belongs to the actor. */
+export const delegationHolds: AuthPorts["delegationHolds"] = async (
+  context,
+  delegation,
+  resolvedParty,
+) => {
+  const [{ findActivePurchaseAgentGrant }, { loadRunScope }] =
+    await Promise.all([
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Run delegation repos load only for a delegated MCP request.
+      import("~/domains/run/server/repo/agent-auth"),
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Run delegation repos load only for a delegated MCP request.
+      import("~/domains/run/server/repo/run-control"),
     ]);
-    if (
-      scope.public.status !== "running" ||
-      scope.deletedAt !== null ||
-      scope.retiredAt !== null ||
-      !delegation.generation ||
-      scope.public.dispatchEventId !== delegation.generation ||
-      !delegatedRunHolds(scope, actorUserId, party)
-    )
-      return false;
-    return true;
-  },
-});
+  const actorUserId = context.actorContext.userId;
+  const grant = await findActivePurchaseAgentGrant(
+    context.db,
+    actorUserId,
+    delegation.grantId,
+  );
+  if (!grant) return false;
+  const [scope, party] = await Promise.all([
+    loadRunScope(context.db, runEntityId.parse(delegation.runId)),
+    resolvedParty !== undefined ? resolvedParty : context.currentParty(),
+  ]);
+  if (
+    scope.public.status !== "running" ||
+    scope.deletedAt !== null ||
+    scope.retiredAt !== null ||
+    !delegation.generation ||
+    scope.public.dispatchEventId !== delegation.generation ||
+    !delegatedRunHolds(scope, actorUserId, party)
+  )
+    return false;
+  return true;
+};

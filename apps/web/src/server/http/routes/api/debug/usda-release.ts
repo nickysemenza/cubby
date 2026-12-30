@@ -4,11 +4,8 @@ import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rp
 import { activeUsdaRelease } from "~/domains/usda-release/server/service/client";
 import { getUsdaReleaseEnv } from "~/server/cf-env";
 import { db } from "~/server/db";
-import {
-  API_AUTH,
-  authenticate,
-  isChallenge,
-} from "~/server/http/authenticate";
+import { API_AUTH, isChallenge } from "~/server/http/authenticate";
+import { authenticate } from "~/server/http/member-authenticate";
 import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 const headers = { "Cache-Control": "private, no-store" };
