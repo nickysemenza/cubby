@@ -3853,9 +3853,8 @@ mod tests {
             }),
             ..Default::default()
         };
-        let cases: [(&str, f64, fn() -> WFoodInput); 2] =
-            [("whole", 110.0, medium), ("serving", 50.0, serving)];
-        for (unit, grams, food) in cases {
+        for (unit, grams) in [("whole", 110.0), ("serving", 50.0)] {
+            let food = if unit == "whole" { medium } else { serving };
             let base = || WProductInput {
                 id: "p1".into(),
                 food: Some(food()),
