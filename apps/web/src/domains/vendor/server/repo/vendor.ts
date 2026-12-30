@@ -177,6 +177,7 @@ import {
 import { applyMergePolicy } from "~/server/generic/removal/repo/dispositions";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { isDirectMember } from "~/server/lib/member-actor";
 import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 import { loadVendorCategoryEvidence } from "./vendor-suggestion-context";
@@ -1043,10 +1044,7 @@ export async function decideVendorIdentity(
   kind: "same" | "distinct" = "distinct",
   fromFirstOnly = false,
 ) {
-  if (
-    kind === "same" &&
-    (actor.runId || actor.agentId || actor.channel === "system")
-  )
+  if (kind === "same" && !isDirectMember(actor))
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "A member must confirm Same Vendor.",

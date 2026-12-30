@@ -1,4 +1,3 @@
-import { isDirectMemberSession } from "~/domains/ledger-party/server/repo/target-member";
 import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
 import {
   commitPurchaseImport,
@@ -46,6 +45,7 @@ import {
 import { sweepImportedProductCategories } from "~/domains/purchase-import/server/service/import-category-sweep";
 import { resolveVendorNames } from "~/domains/vendor/server/repo/vendor";
 import { runAfterCommit } from "~/server/db/helpers/core";
+import { isDirectMember } from "~/server/lib/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 import { classifySessionMail } from "./gmail/session-classification";
@@ -132,7 +132,7 @@ export const purchaseImportHandlers = implementOperationDomain(
       resolveMail(context.db, input, context.actorContext),
     mailCoverage: async (context, input) => {
       const canControlOtherMembers =
-        isDirectMemberSession(context) &&
+        isDirectMember(context.actorContext) &&
         (await context.currentParty()) !== null;
       return readMailCoverage(
         context.db,

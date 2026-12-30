@@ -19,12 +19,10 @@ import {
   syncGoogleCalendars,
   updateGoogleCalendar,
 } from "~/domains/calendar/server/repo/google-calendar-sync";
-import {
-  isDirectMemberSession,
-  resolveTargetMemberLogin,
-} from "~/domains/ledger-party/server/repo/target-member";
+import { resolveTargetMemberLogin } from "~/domains/ledger-party/server/repo/target-member";
 import { createAppError } from "~/server/errors/app-error";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
+import { isDirectMember } from "~/server/lib/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 /** The Durable Object retains protocol state and owns each awaited write's
@@ -105,7 +103,7 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
     listGoogleCalendars(context.db, context.actorContext.userId),
   listEditableGoogleCalendars: (context) =>
     listGoogleCalendars(context.db, context.actorContext.userId, {
-      allowCrossMemberManage: isDirectMemberSession(context),
+      allowCrossMemberManage: isDirectMember(context.actorContext),
     }),
   discoverGoogleCalendars: async (context, input) => {
     const targetUserId = input?.member
@@ -115,12 +113,12 @@ export const calendarHandlers = implementOperationDomain(calendarContract, {
       context.db,
       targetUserId,
       context.actorContext.userId,
-      { allowCrossMemberManage: isDirectMemberSession(context) },
+      { allowCrossMemberManage: isDirectMember(context.actorContext) },
     );
   },
   updateGoogleCalendar: (context, input) =>
     updateGoogleCalendar(context.db, context.actorContext.userId, input, {
-      allowCrossMemberManage: isDirectMemberSession(context),
+      allowCrossMemberManage: isDirectMember(context.actorContext),
     }),
   refreshStale: async (context, input) => {
     const { changed } = await syncGoogleCalendars(context.db, {

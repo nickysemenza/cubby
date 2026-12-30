@@ -60,6 +60,7 @@ import {
   ledgerParty,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { isDirectMember } from "~/server/lib/member-actor";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import {
@@ -75,14 +76,6 @@ function denied(): never {
     "This action requires an authorized Health connection.",
   );
 }
-function direct(actor: ActorContext) {
-  return (
-    (actor.channel === "web" || actor.channel === "api") &&
-    !actor.oauthClientId &&
-    !actor.agentId &&
-    !actor.runId
-  );
-}
 export async function requireHealthAccess(
   db: Database,
   actor: ActorContext,
@@ -95,15 +88,7 @@ export async function requireHealthAccess(
 }
 
 function assertHealthReader(actor: ActorContext) {
-  if (direct(actor)) return;
-  if (
-    (actor.channel === "mcp" || actor.channel === "api") &&
-    !actor.runId &&
-    !actor.generation &&
-    (!actor.agentId || actor.agentId.startsWith("member-session:"))
-  )
-    return;
-  denied();
+  if (!isDirectMember(actor)) denied();
 }
 export async function archiveMember(
   context: AuthenticatedOperationContext,
@@ -140,7 +125,7 @@ async function ownerWrite<T>(
   lock: "update" | "share" = "update",
 ) {
   const actor = context.actorContext;
-  if (!direct(actor) || !context.auth.sessionId) denied();
+  if (!isDirectMember(actor)) denied();
   return withTransactionDatabase(context.db, async (db) => {
     const [owner] = await getDb(db)
       .select({ id: ledgerParty.id })
@@ -1030,7 +1015,7 @@ export async function healthStatus(
   context: AuthenticatedOperationContext,
   member?: LedgerPartyShortcode,
 ) {
-  if (!direct(context.actorContext) || !context.auth.sessionId) denied();
+  if (!isDirectMember(context.actorContext)) denied();
   const target = await archiveMember(context, member);
   const client = getDb(context.db);
   const me = target.owner;

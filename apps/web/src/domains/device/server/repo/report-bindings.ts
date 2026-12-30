@@ -3,16 +3,11 @@ import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "~/server/db/helpers/core";
 import { deviceInstall, healthConnection } from "~/server/db/schema";
 import { reportBuilder } from "~/server/generic/entity-report/repo/dependency";
+import { isDirectMember } from "~/server/lib/member-actor";
 
 export const reportBindings = {
   "deviceInstall.operator": reportBuilder(async (db, code, viewer, actor) => {
-    if (
-      actor.agentId ||
-      actor.oauthClientId ||
-      actor.runId ||
-      actor.channel === "mcp"
-    )
-      return [];
+    if (!isDirectMember(actor)) return [];
     const owner = await viewer();
     if (!owner) return [];
     const [session] = await getDb(db)

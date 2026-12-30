@@ -64,6 +64,7 @@ import {
 } from "~/server/db/schema";
 import { parseInput } from "~/server/errors/parse-input";
 import { lookupEntityLabels } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { isDirectMember } from "~/server/lib/member-actor";
 import { usageModelTier } from "~/server/observability/execution-tier";
 
 import { loadRunReportedWork } from "./import-review-gaps";
@@ -552,7 +553,7 @@ export async function loadRunDetail(
       .from(runStep)
       .where(eq(runStep.runId, run.id)),
     viewer ? readRunCommands(db, [run.id], viewer) : undefined,
-    captureResearch && viewer && !viewer.agentId && memberPartyId
+    captureResearch && viewer && isDirectMember(viewer) && memberPartyId
       ? database
           .select({ code: browserAgentCommand.errorCode })
           .from(browserAgentCommand)

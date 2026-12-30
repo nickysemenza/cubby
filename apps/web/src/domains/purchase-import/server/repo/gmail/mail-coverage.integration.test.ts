@@ -483,7 +483,7 @@ describe("mail coverage bounding, pagination and filtering", () => {
       canControl: true,
     });
 
-    // Non-direct callers (e.g. MCP) stay own-only for canControl.
+    // A Run, a Cubby agent and the system stay own-only for canControl.
     const nonDirectCoverage = await readMailCoverage(
       ctx.db,
       ctx.actor.userId,

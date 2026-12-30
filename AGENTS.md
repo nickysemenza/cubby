@@ -6,11 +6,11 @@
 - Quiet hours (23:00–07:00 PT): unattended crons only.
 - Read [Ethos](README.md#ethos) and [Gold standards](docs/guide/gold-standards.md). Trace clients. Justify machinery by failures or deduplication.
 - Pi changes require [measurements or proof gaps](docs/guide/pi-acceptance.md).
-- Developers share member setup, recovery and permissions; never log out, clear sessions or revoke access.
-- Apple: one builder per checkout; use `pnpm apple` to lock builds. Test targets. Report gaps.
+- Members, agents and developers share permissions (`isDirectMember`), setup and recovery; never log out, clear sessions or revoke access.
+- Apple: one builder per checkout; `pnpm apple` locks builds. Test targets. Report gaps.
 - Break contracts alongside generated clients and callers.
 - Shared rules have [one owner](docs/adr/0040-where-shared-rules-live.md).
-- Synthetic tests only for high-risk logic or by request.
+- Synthetic tests only for high-risk logic or requests.
 - Issues only for deferred code (`kind` + `area:*`). Keep household cleanup private.
 - Public content/commits: synthetic only; omit household amounts, counts, merchants, names, accounts or shortcodes.
 - Use bounded `rg`/reads, absolute paths, `git -C`, `pnpm --dir`; never `cd`.

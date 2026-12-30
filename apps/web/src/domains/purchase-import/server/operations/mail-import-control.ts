@@ -79,9 +79,8 @@ export async function mailImportStatusFor(
 /**
  * Resolves the owning household member for a mailbox through the single
  * Settings authorization path (`resolveTargetMemberLogin`). When `member` is
- * omitted, looks up the connected mailbox's owner so direct household-member
- * sessions can act on another member's mailbox while API keys, MCP, agents,
- * Runs and system callers stay own-only.
+ * omitted, looks up the connected mailbox's owner so a member can act on
+ * another member's mailbox. Runs, Cubby agents and the system stay own-only.
  */
 async function resolveMailboxTargetMember(
   context: AuthenticatedRequestContext,

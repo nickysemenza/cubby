@@ -356,7 +356,7 @@ async function verifyCredential(
     return {
       actor: {
         userId: userId.parse(verification.key.referenceId),
-        agentId: `member-session:${verification.key.id}`,
+        agentId: memberSessionAgent(verification.key.id),
         sessionId: null,
         channel,
       },

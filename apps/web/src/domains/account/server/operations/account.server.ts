@@ -2,7 +2,7 @@ import { and, desc, eq, gt, ne } from "drizzle-orm";
 
 import { accountContract } from "~/domains/account/account.contract";
 import {
-  assertDirectMemberSession,
+  assertDirectMember,
   resolveTargetMemberLogin,
 } from "~/domains/ledger-party/server/repo/target-member";
 import {
@@ -74,7 +74,7 @@ export const accountHandlers = implementOperationDomain(accountContract, {
   },
 
   updateProfileName: async (context, input) => {
-    assertDirectMemberSession(context);
+    assertDirectMember(context.actorContext);
     const target = await resolveTargetMemberLogin(context, input.member);
     const [updated] = await getDb(context.db)
       .update(user)
@@ -122,7 +122,7 @@ export const accountHandlers = implementOperationDomain(accountContract, {
   },
 
   revokeSession: async (context, input) => {
-    assertDirectMemberSession(context);
+    assertDirectMember(context.actorContext);
     const target = await resolveTargetMemberLogin(context, input.member);
     const deleted = await getDb(context.db)
       .delete(session)
@@ -136,8 +136,14 @@ export const accountHandlers = implementOperationDomain(accountContract, {
   },
 
   revokeOtherSessions: async (context, input) => {
-    assertDirectMemberSession(context);
+    assertDirectMember(context.actorContext);
     const target = await resolveTargetMemberLogin(context, input?.member);
+    // An API key or agent has no session to keep, so "other" would mean all.
+    if (target.isSelf && !context.auth.sessionId)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This would sign you out everywhere. Revoke sessions one at a time instead.",
+      );
     const predicate =
       target.isSelf && context.auth.sessionId
         ? and(
@@ -178,7 +184,7 @@ export const accountHandlers = implementOperationDomain(accountContract, {
   },
 
   createApiKey: async (context, input) => {
-    assertDirectMemberSession(context);
+    assertDirectMember(context.actorContext);
     const target = await resolveTargetMemberLogin(context, input.member);
     const created = await getAuth().api.createApiKey({
       body: {
@@ -200,7 +206,7 @@ export const accountHandlers = implementOperationDomain(accountContract, {
   },
 
   deleteApiKey: async (context, input) => {
-    assertDirectMemberSession(context);
+    assertDirectMember(context.actorContext);
     const target = await resolveTargetMemberLogin(context, input.member);
     const deleted = await getDb(context.db)
       .delete(apikey)

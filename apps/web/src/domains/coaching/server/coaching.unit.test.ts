@@ -777,12 +777,17 @@ describe("coaching service, check-ins, access control, and historical MCP replay
       "history",
     );
 
-    // MCP client CANNOT call interactive UI program mutation
+    // Owner A's connected agent changes the program as Owner A; a Cubby agent cannot
+    const viaAgent = await service.saveProgram(mcpOwnerA, {
+      memberId: MEMBER_A_CODE,
+      ...MAINTAIN_PROGRAM,
+    });
+    expect(viaAgent.program.memberId).toBe(MEMBER_A_CODE);
     await expect(
-      service.saveProgram(mcpOwnerA, {
-        memberId: MEMBER_A_CODE,
-        ...MAINTAIN_PROGRAM,
-      }),
+      service.saveProgram(
+        { ...ownerA, agentId: "pi:synthetic" },
+        { memberId: MEMBER_A_CODE, ...MAINTAIN_PROGRAM },
+      ),
     ).rejects.toBeInstanceOf(AppError);
   });
 

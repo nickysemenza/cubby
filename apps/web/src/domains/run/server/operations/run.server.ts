@@ -147,11 +147,6 @@ async function memberParty(context: AuthenticatedRequestContext) {
   return party;
 }
 
-const isDirectMemberChannel = (
-  actor: AuthenticatedRequestContext["actorContext"],
-) =>
-  isDirectMember(actor) && (actor.channel === "web" || actor.channel === "mcp");
-
 async function withPrivateRepair<T>(
   context: AuthenticatedRequestContext,
   shortcode: z.output<typeof runShortcode> | undefined,
@@ -168,7 +163,7 @@ async function withPrivateRepair<T>(
   if (
     delegated
       ? shortcode || !actor.runId || !actor.generation
-      : !shortcode || !isDirectMemberChannel(actor)
+      : !shortcode || !isDirectMember(actor)
   ) {
     throw createAppError(
       "RUN_CONTROL_REFUSED",
@@ -383,7 +378,7 @@ export const runHandlers = implementOperationDomain(runContract, {
   },
   startInvestigation: async (context, input) => {
     const actor = context.actorContext;
-    if (!isDirectMemberChannel(actor))
+    if (!isDirectMember(actor))
       throw createAppError(
         "RUN_CONTROL_REFUSED",
         "Start an investigation from the member's session.",
@@ -602,7 +597,7 @@ export const runHandlers = implementOperationDomain(runContract, {
         input.accountRevision ||
         input.orderNumbers ||
         input.afterPurchase ||
-        !isDirectMemberChannel(actor)
+        !isDirectMember(actor)
       )
         throw createAppError(
           "RUN_CONTROL_REFUSED",
