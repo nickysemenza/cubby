@@ -53,6 +53,7 @@ fn priced(slug: &str, price: f64, edges: &[Edge]) -> Value {
         "products": [{
             "id": format!("prd-{slug}"),
             "price": price,
+            "measured_prices": [],
             "food": null,
             "unit_mappings": mappings
         }]
@@ -770,7 +771,7 @@ fn additive_weight_conversion_warns_about_routes_on_other_products() {
     ]}]);
     let products: Vec<_> = [("normal", 8.0), ("implausible", 150.0)]
         .into_iter()
-        .map(|(id, grams)| json!({"id":id,"unit_mappings":[mapping((1.0, "tbsp"), (grams, "g"))]}))
+        .map(|(id, grams)| json!({"id":id,"measured_prices":[],"unit_mappings":[mapping((1.0, "tbsp"), (grams, "g"))]}))
         .collect();
     let result = cost(
         "root",
@@ -791,7 +792,7 @@ fn conserved_nutrition_with_every_resolved_target_opted_out_is_missing() {
         "root_ids":["root"],"explain":false,
         "nutrient_targets":[{"code":"204","unit":"g fat"}],
         "ingredients":[
-            {"id":"source","products":[{"id":"source-item","unit_mappings":[mapping((100.0, "g"), (5.0, "g fat"))]}]},
+            {"id":"source","products":[{"id":"source-item","measured_prices":[],"unit_mappings":[mapping((100.0, "g"), (5.0, "g fat"))]}]},
             {"id":"derived","products":[],"nutrient_opt_out_codes":["204"],
              "derived_from":{"source_ingredient_id":"source","yield_factor":1.0,"nutrition_mode":"conserved"}}
         ],
@@ -843,14 +844,14 @@ fn alternate_only_additive_part_does_not_increase_the_active_ingredient() {
                 {"amount": wire[1]["amount"], "line_index": 0}
             ],
             "products": [{
-                "product": {"id": "flour", "unit_mappings": []},
+                "product": {"id": "flour", "measured_prices": [], "unit_mappings": []},
                 "on_hand": [amount(180.0, "g")]
             }],
             "alternates": [{
                 "ingredient_id": "starch",
                 "option_index": 1,
                 "products": [{
-                    "product": {"id": "starch", "unit_mappings": [mapping((1.0, "tbsp"), (10.0, "g"))]},
+                    "product": {"id": "starch", "measured_prices": [], "unit_mappings": [mapping((1.0, "tbsp"), (10.0, "g"))]},
                     "on_hand": [amount(starch_stock, "g")]
                 }],
                 "need_indices": [0, 1],

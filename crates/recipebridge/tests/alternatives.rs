@@ -22,7 +22,7 @@ fn inferred_zero(unit: &str) -> Value {
 }
 
 fn product(id: &str, mappings: Vec<Value>) -> Value {
-    json!({"id": id, "price": null, "food": null, "unit_mappings": mappings})
+    json!({"id": id, "price": null, "measured_prices": [], "food": null, "unit_mappings": mappings})
 }
 
 fn with_usda(mut product: Value, data_type: &str, nutrients: &[(&str, f64)]) -> Value {

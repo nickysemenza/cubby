@@ -12,8 +12,8 @@ use std::assert_matches;
 use common::{amount, ingredient, mapping, multi_product, product, recipe, sub_line};
 use recipebridge::{
     ComponentSource, WAmount, WCostingIngredient, WCostingInput, WMeasureEstimate, WMeasureResult,
-    WNutrientTarget, WNutrientsResult, WRecipe, WRecipeCosting, WRecipeRow, WRowKind, WUnitMapping,
-    cost_recipes_impl,
+    WMeasuredPrice, WNutrientTarget, WNutrientsResult, WProductInput, WRecipe, WRecipeCosting,
+    WRecipeRow, WRowKind, WUnitMapping, cost_recipes_impl, parse_ingredient,
 };
 
 // ─── Fixture builders (mirror the TS test builders) ─────────────────────────
@@ -1857,4 +1857,652 @@ fn zero_weight_sub_recipe_referenced_by_weight_is_missing_not_astronomical() {
 
     assert_close(r.price, 0.0, 1e-9, "price");
     assert_eq!(r.missing_by_type.price, vec!["sub"]);
+}
+
+// ─── Measured prices ────────────────────────────────────────────────────────
+
+fn measured(value: f64, unit: &str, price: f64) -> WMeasuredPrice {
+    WMeasuredPrice {
+        amount: amount(value, unit),
+        price,
+    }
+}
+
+fn product_with_measured(
+    id: &str,
+    price: Option<f64>,
+    mappings: Vec<WUnitMapping>,
+    measured_prices: Vec<WMeasuredPrice>,
+) -> WProductInput {
+    WProductInput {
+        id: id.to_string(),
+        price,
+        measured_prices,
+        unit_mappings: mappings,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn measured_price_parity_across_units() {
+    struct ParityCase {
+        label: &'static str,
+        priced: (f64, &'static str, f64),
+        base_mappings: Vec<WUnitMapping>,
+        recipe_amount: (f64, &'static str),
+    }
+
+    let cases = [
+        ParityCase {
+            label: "lb->lb",
+            priced: (1.0, "lb", 6.99),
+            base_mappings: vec![],
+            recipe_amount: (1.5, "lb"),
+        },
+        ParityCase {
+            label: "lb->g",
+            priced: (1.0, "lb", 6.99),
+            base_mappings: vec![],
+            recipe_amount: (200.0, "g"),
+        },
+        ParityCase {
+            label: "oz->g",
+            priced: (8.0, "oz", 3.50),
+            base_mappings: vec![],
+            recipe_amount: (100.0, "g"),
+        },
+        ParityCase {
+            label: "g->oz",
+            priced: (500.0, "g", 4.25),
+            base_mappings: vec![],
+            recipe_amount: (4.0, "oz"),
+        },
+        ParityCase {
+            label: "cup->tbsp",
+            priced: (1.0, "cup", 4.00),
+            base_mappings: vec![],
+            recipe_amount: (2.0, "tbsp"),
+        },
+        ParityCase {
+            label: "cup->ml",
+            priced: (1.0, "cup", 4.00),
+            base_mappings: vec![],
+            recipe_amount: (120.0, "ml"),
+        },
+        ParityCase {
+            label: "ml->cup",
+            priced: (500.0, "ml", 3.20),
+            base_mappings: vec![],
+            recipe_amount: (1.0, "cup"),
+        },
+        ParityCase {
+            label: "stick->tbsp",
+            priced: (1.0, "stick", 1.25),
+            base_mappings: vec![],
+            recipe_amount: (2.0, "tbsp"),
+        },
+        ParityCase {
+            label: "stick->g",
+            priced: (1.0, "stick", 1.25),
+            base_mappings: vec![mapping((1.0, "cup"), (227.0, "g"))],
+            recipe_amount: (113.5, "g"),
+        },
+        ParityCase {
+            label: "medium->g",
+            priced: (1.0, "medium", 0.75),
+            base_mappings: vec![mapping((1.0, "medium"), (110.0, "g"))],
+            recipe_amount: (220.0, "g"),
+        },
+        ParityCase {
+            label: "bag->bag",
+            priced: (1.0, "bag", 3.99),
+            base_mappings: vec![],
+            recipe_amount: (2.0, "bag"),
+        },
+        ParityCase {
+            label: "bunch->bunch",
+            priced: (1.0, "bunch", 2.50),
+            base_mappings: vec![],
+            recipe_amount: (0.5, "bunch"),
+        },
+    ];
+
+    for case in &cases {
+        let (pv, pu, price) = case.priced;
+        let (rv, ru) = case.recipe_amount;
+        let mut stored_mappings = case.base_mappings.clone();
+        stored_mappings.push(mapping((pv, pu), (price, "dollar")));
+        let stored_ing = multi_product("item", vec![product("p", None, stored_mappings)]);
+        let measured_ing = multi_product(
+            "item",
+            vec![product_with_measured(
+                "p",
+                None,
+                case.base_mappings.clone(),
+                vec![measured(pv, pu, price)],
+            )],
+        );
+
+        let stored_res = cost(
+            vec![row("item", "synthetic item", Some((rv, ru)), None, None)],
+            vec![stored_ing],
+            vec![],
+        );
+        let measured_res = cost(
+            vec![row("item", "synthetic item", Some((rv, ru)), None, None)],
+            vec![measured_ing],
+            vec![],
+        );
+
+        assert!(
+            stored_res.missing_by_type.price.is_empty(),
+            "{}: stored missing",
+            case.label
+        );
+        assert!(
+            measured_res.missing_by_type.price.is_empty(),
+            "{}: measured missing",
+            case.label
+        );
+        assert_close(measured_res.price, stored_res.price, 1e-4, case.label);
+    }
+}
+
+#[test]
+fn measured_price_parity_with_ranges_qualifiers_containers_and_additive_parts() {
+    // 1. Ranged recipe amount (1-2 lb) and ranged measured price (1-2 lb = $6).
+    let mut ranged_row = row("item", "synthetic veg", None, None, None);
+    ranged_row.amounts = vec![WAmount {
+        unit: "lb".to_string(),
+        value: 1.0,
+        upper_value: Some(2.0),
+    }];
+    let stored = cost(
+        vec![WRecipeRow {
+            amounts: ranged_row.amounts.clone(),
+            ..row("item", "synthetic veg", None, None, None)
+        }],
+        vec![multi_product(
+            "item",
+            vec![product(
+                "p",
+                None,
+                vec![mapping((1.0, "lb"), (5.0, "dollar"))],
+            )],
+        )],
+        vec![],
+    );
+    let via_measured = cost(
+        vec![ranged_row],
+        vec![multi_product(
+            "item",
+            vec![product_with_measured(
+                "p",
+                None,
+                vec![],
+                vec![measured(1.0, "lb", 5.0)],
+            )],
+        )],
+        vec![],
+    );
+    assert_close(via_measured.price, stored.price, 1e-5, "ranged lower");
+    assert_close(
+        via_measured.price_upper.expect("ranged upper"),
+        stored.price_upper.expect("stored ranged upper"),
+        1e-5,
+        "ranged upper",
+    );
+
+    // 2. Density qualifier (`1 cup`, chopped) with `1 cup = 120 g`, `1 cup chopped = 150 g`.
+    let base_density = vec![
+        mapping((1.0, "cup"), (120.0, "g")),
+        mapping((1.0, "cup chopped"), (150.0, "g")),
+    ];
+    let mut qual_row = row("item", "synthetic veg", Some((1.0, "cup")), None, None);
+    qual_row.density_qualifier = Some(ingredient::DensityQualifier::Chopped);
+    for (pv, pu, p_dollars) in [(1.0, "lb", 5.0), (1.0, "cup", 4.0)] {
+        let mut stored_m = base_density.clone();
+        stored_m.push(mapping((pv, pu), (p_dollars, "dollar")));
+        let stored_q = cost(
+            vec![WRecipeRow {
+                density_qualifier: qual_row.density_qualifier,
+                ..row("item", "synthetic veg", Some((1.0, "cup")), None, None)
+            }],
+            vec![multi_product("item", vec![product("p", None, stored_m)])],
+            vec![],
+        );
+        let measured_q = cost(
+            vec![WRecipeRow {
+                density_qualifier: qual_row.density_qualifier,
+                ..row("item", "synthetic veg", Some((1.0, "cup")), None, None)
+            }],
+            vec![multi_product(
+                "item",
+                vec![product_with_measured(
+                    "p",
+                    None,
+                    base_density.clone(),
+                    vec![measured(pv, pu, p_dollars)],
+                )],
+            )],
+            vec![],
+        );
+        assert_close(measured_q.price, stored_q.price, 1e-4, pu);
+    }
+
+    // 3. Container amount (`1 box`) bridged via `1 each = 500 g` to `$/lb`.
+    let stored_box = cost(
+        vec![row(
+            "item",
+            "synthetic pasta",
+            Some((1.0, "box")),
+            None,
+            None,
+        )],
+        vec![multi_product(
+            "item",
+            vec![product(
+                "p",
+                None,
+                vec![
+                    mapping((1.0, "each"), (500.0, "g")),
+                    mapping((1.0, "lb"), (4.50, "dollar")),
+                ],
+            )],
+        )],
+        vec![],
+    );
+    let measured_box = cost(
+        vec![row(
+            "item",
+            "synthetic pasta",
+            Some((1.0, "box")),
+            None,
+            None,
+        )],
+        vec![multi_product(
+            "item",
+            vec![product_with_measured(
+                "p",
+                None,
+                vec![mapping((1.0, "each"), (500.0, "g"))],
+                vec![measured(1.0, "lb", 4.50)],
+            )],
+        )],
+        vec![],
+    );
+    assert_close(measured_box.price, stored_box.price, 1e-4, "box->lb");
+
+    // 4. Additive parts (`200 g flour, plus 2 tbsp`).
+    let parsed = parse_ingredient("200 g flour, plus 2 tbsp");
+    let additive_row = || WRecipeRow {
+        id: "flour".to_string(),
+        kind: WRowKind::Ingredient,
+        target_id: "flour".to_string(),
+        name: "flour".to_string(),
+        quantity: Some(parsed.quantity.clone()),
+        ..Default::default()
+    };
+    let stored_add = cost(
+        vec![additive_row()],
+        vec![multi_product(
+            "flour",
+            vec![product(
+                "p",
+                None,
+                vec![
+                    mapping((1.0, "cup"), (120.0, "g")),
+                    mapping((1.0, "lb"), (3.0, "dollar")),
+                ],
+            )],
+        )],
+        vec![],
+    );
+    let measured_add = cost(
+        vec![additive_row()],
+        vec![multi_product(
+            "flour",
+            vec![product_with_measured(
+                "p",
+                None,
+                vec![mapping((1.0, "cup"), (120.0, "g"))],
+                vec![measured(1.0, "lb", 3.0)],
+            )],
+        )],
+        vec![],
+    );
+    assert_close(measured_add.price, stored_add.price, 1e-4, "additive parts");
+}
+
+#[test]
+fn measured_price_and_scalar_each_pick_cheaper_route() {
+    // 1 each = 2 lb: $10/each = $5/lb beats $6/lb measured.
+    let each_cheaper = product_with_measured(
+        "p",
+        Some(10.0),
+        vec![mapping((1.0, "each"), (2.0, "lb"))],
+        vec![measured(1.0, "lb", 6.0)],
+    );
+    let r = cost(
+        vec![row(
+            "item",
+            "synthetic produce",
+            Some((1.0, "lb")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![each_cheaper])],
+        vec![],
+    );
+    assert_close(r.price, 5.0, 1e-6, "per-each cheaper");
+
+    // 1 each = 2 lb: $14/each = $7/lb loses to $6/lb measured.
+    let measured_cheaper = product_with_measured(
+        "p",
+        Some(14.0),
+        vec![mapping((1.0, "each"), (2.0, "lb"))],
+        vec![measured(1.0, "lb", 6.0)],
+    );
+    let r = cost(
+        vec![row(
+            "item",
+            "synthetic produce",
+            Some((1.0, "lb")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![measured_cheaper])],
+        vec![],
+    );
+    assert_close(r.price, 6.0, 1e-6, "measured cheaper");
+}
+
+#[test]
+fn measured_prices_use_first_convertible_and_fall_through_on_miss() {
+    // Paid $/lb first, saved $/bunch second: `1 bunch` cannot reach lb so it falls to $/bunch.
+    let p = product_with_measured(
+        "p",
+        None,
+        vec![],
+        vec![measured(1.0, "lb", 6.0), measured(1.0, "bunch", 2.5)],
+    );
+    let r_bunch = cost(
+        vec![row(
+            "item",
+            "synthetic herb",
+            Some((1.0, "bunch")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![p])],
+        vec![],
+    );
+    assert_close(
+        r_bunch.price,
+        2.5,
+        1e-6,
+        "fallback to second measured price",
+    );
+
+    // Paid $/lb ($6/lb -> $3 for 8 oz) beats saved $/oz ($0.25/oz -> $2 for 8 oz) because order wins.
+    let ordered = product_with_measured(
+        "p",
+        None,
+        vec![],
+        vec![measured(1.0, "lb", 6.0), measured(1.0, "oz", 0.25)],
+    );
+    let r_oz = cost(
+        vec![row(
+            "item",
+            "synthetic cheese",
+            Some((8.0, "oz")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![ordered])],
+        vec![],
+    );
+    assert_close(
+        r_oz.price,
+        3.0,
+        1e-5,
+        "first convertible measured price wins",
+    );
+}
+
+#[test]
+fn measured_price_beats_stored_money_conversion_on_same_product() {
+    let p = product_with_measured(
+        "p",
+        None,
+        vec![
+            mapping((1.0, "lb"), (2.0, "dollar")),
+            mapping((1.0, "bunch"), (1.75, "dollar")),
+        ],
+        vec![measured(1.0, "lb", 6.0)],
+    );
+    let r_lb = cost(
+        vec![row("item", "synthetic item", Some((1.0, "lb")), None, None)],
+        vec![multi_product("item", vec![p])],
+        vec![],
+    );
+    assert_close(r_lb.price, 6.0, 1e-6, "measured beats cheaper stored edge");
+
+    // A unit no measured price covers still falls back to a legacy stored money edge.
+    let p2 = product_with_measured(
+        "p",
+        None,
+        vec![
+            mapping((1.0, "lb"), (2.0, "dollar")),
+            mapping((1.0, "bunch"), (1.75, "dollar")),
+        ],
+        vec![measured(1.0, "lb", 6.0)],
+    );
+    let r_bunch = cost(
+        vec![row(
+            "item",
+            "synthetic item",
+            Some((1.0, "bunch")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![p2])],
+        vec![],
+    );
+    assert_close(r_bunch.price, 1.75, 1e-6, "fallback to stored edge");
+}
+
+#[test]
+fn sibling_products_with_different_weight_prices_stay_isolated_and_do_not_bridge_weight() {
+    // Sibling A has density + $5/lb; Sibling B has $2/lb without cup density.
+    let make_siblings = || {
+        vec![
+            product_with_measured(
+                "p-dense",
+                None,
+                vec![mapping((1.0, "cup"), (200.0, "g"))],
+                vec![measured(1.0, "lb", 5.0)],
+            ),
+            product_with_measured("p-cheap", None, vec![], vec![measured(1.0, "lb", 2.0)]),
+        ]
+    };
+
+    // 1 cup only converts on p-dense (never borrows p-dense's density onto p-cheap).
+    let r_cup = cost(
+        vec![row(
+            "item",
+            "synthetic grain",
+            Some((1.0, "cup")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", make_siblings())],
+        vec![],
+    );
+    assert_close(
+        r_cup.price,
+        200.0 / 453.592 * 5.0,
+        1e-4,
+        "cup priced on p-dense only",
+    );
+
+    // 1 lb converts on both and picks the cheaper sibling ($2/lb).
+    let r_lb = cost(
+        vec![row(
+            "item",
+            "synthetic grain",
+            Some((1.0, "lb")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", make_siblings())],
+        vec![],
+    );
+    assert_close(r_lb.price, 2.0, 1e-6, "lb picks cheaper sibling");
+
+    // Two measured prices (cup and lb) must NOT bridge cup to weight through money.
+    let two_rates = product_with_measured(
+        "p-rates",
+        None,
+        vec![],
+        vec![measured(1.0, "cup", 2.0), measured(1.0, "lb", 4.0)],
+    );
+    let r_no_bridge = cost(
+        vec![row(
+            "item",
+            "synthetic grain",
+            Some((1.0, "cup")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![two_rates])],
+        vec![],
+    );
+    assert_close(r_no_bridge.price, 2.0, 1e-6, "cup priced");
+    assert_eq!(r_no_bridge.missing_by_type.weight, vec!["synthetic grain"]);
+}
+
+#[test]
+fn price_per_bag_keeps_existing_bag_to_each_bridge() {
+    let p = product_with_measured(
+        "p-bag",
+        None,
+        vec![mapping((1.0, "each"), (500.0, "g"))],
+        vec![measured(1.0, "bag", 4.0)],
+    );
+    let r = cost(
+        vec![row(
+            "item",
+            "synthetic greens",
+            Some((1.0, "bag")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![p])],
+        vec![],
+    );
+    assert_close(r.weight, 500.0, 1e-6, "bag still bridges to 1 each = 500 g");
+    assert_close(r.price, 4.0, 1e-6, "bag priced by measured price");
+
+    // With a cheaper per-each price, the bag bridge also lets per-each compete.
+    let p_with_each = product_with_measured(
+        "p-bag",
+        Some(3.0),
+        vec![mapping((1.0, "each"), (500.0, "g"))],
+        vec![measured(1.0, "bag", 4.0)],
+    );
+    let r2 = cost(
+        vec![row(
+            "item",
+            "synthetic greens",
+            Some((1.0, "bag")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![p_with_each])],
+        vec![],
+    );
+    assert_close(r2.weight, 500.0, 1e-6, "weight preserved");
+    assert_close(r2.price, 3.0, 1e-6, "cheaper per-each wins via bag bridge");
+}
+
+#[test]
+fn zero_measured_price_is_valid_and_non_finite_or_invalid_inputs_are_ignored() {
+    let free = product_with_measured("p-free", None, vec![], vec![measured(1.0, "lb", 0.0)]);
+    let r_free = cost(
+        vec![row(
+            "item",
+            "synthetic sample",
+            Some((2.0, "lb")),
+            None,
+            None,
+        )],
+        vec![multi_product("item", vec![free])],
+        vec![],
+    );
+    assert_close(r_free.price, 0.0, 1e-9, "$0 measured price");
+    assert!(r_free.missing_by_type.price.is_empty());
+
+    // Invalid entries before a valid entry are silently skipped.
+    let dirty = product_with_measured(
+        "p-dirty",
+        None,
+        vec![],
+        vec![
+            measured(1.0, "lb", f64::NAN),
+            measured(1.0, "lb", f64::INFINITY),
+            measured(1.0, "lb", -2.0),
+            measured(0.0, "lb", 5.0),
+            measured(-1.0, "lb", 5.0),
+            measured(f64::NAN, "lb", 5.0),
+            measured(f64::INFINITY, "lb", 5.0),
+            measured(1.0, "", 5.0),
+            measured(1.0, "dollar", 5.0),
+            measured(1.0, "lb", 4.0),
+        ],
+    );
+    let r_dirty = cost(
+        vec![row("item", "synthetic item", Some((1.0, "lb")), None, None)],
+        vec![multi_product("item", vec![dirty])],
+        vec![],
+    );
+    assert_close(
+        r_dirty.price,
+        4.0,
+        1e-6,
+        "valid entry after invalid entries",
+    );
+
+    // Only invalid entries leave the row unpriced.
+    let only_bad = product_with_measured(
+        "p-bad",
+        None,
+        vec![],
+        vec![measured(1.0, "lb", f64::NAN), measured(0.0, "lb", 3.0)],
+    );
+    let r_bad = cost_with(
+        vec![row("item", "synthetic item", Some((1.0, "lb")), None, None)],
+        vec![multi_product("item", vec![only_bad])],
+        vec![],
+        true,
+    );
+    assert_eq!(r_bad.missing_by_type.price, vec!["synthetic item"]);
+    assert!(r_bad.rows[0].paths.is_none());
+
+    // A valid measured-price-only product counts as `has_price` and emits explain paths.
+    let priced_only = product_with_measured("p-only", None, vec![], vec![measured(1.0, "lb", 5.0)]);
+    let r_explain = cost_with(
+        vec![row("item", "synthetic item", Some((2.0, "lb")), None, None)],
+        vec![multi_product("item", vec![priced_only])],
+        vec![],
+        true,
+    );
+    assert_close(r_explain.price, 10.0, 1e-6, "explain measured price");
+    let money_path = r_explain.rows[0]
+        .paths
+        .as_ref()
+        .and_then(|paths| paths.money.as_ref())
+        .expect("money explain path present");
+    assert_eq!(money_path.last().unwrap().from_unit, "g");
+    assert_eq!(money_path.last().unwrap().to_unit, "cent");
 }
