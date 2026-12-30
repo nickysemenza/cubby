@@ -23,9 +23,16 @@ import {
   type ImportImageRow,
 } from "~/domains/photo-import/server/repo/photo-import";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
-import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
+import {
+  ENTITY_KERNEL_ENTITIES,
+  type EntityKernelEntity,
+} from "~/server/entity-kernel/contracts";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
-import { loadEntityBinding } from "~/server/entity-kernel/plugins";
+import {
+  isEntityKernelEntity,
+  loadEntityBinding,
+  preloadEntityRuntime,
+} from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { jsonWire } from "~/server/lib/json-wire";
@@ -736,7 +743,25 @@ const applyPlan = async (
   return { createdDestinations, changes: uniqueEvents };
 };
 
+const preloadPlan = async (input: PhotoImportCommitInput): Promise<void> => {
+  const entities: EntityKernelEntity[] = [];
+  const collect = (routeId: string) => {
+    const route = routesByID.get(routeId);
+    if (!route) return;
+    if (isEntityKernelEntity(route.targetEntity))
+      entities.push(route.targetEntity);
+    if (isEntityKernelEntity(route.sourceEntity))
+      entities.push(route.sourceEntity);
+  };
+  for (const draft of input.creates) collect(draft.routeId);
+  for (const item of input.images) {
+    if (item.routeId !== undefined) collect(item.routeId);
+  }
+  if (entities.length > 0) await preloadEntityRuntime(entities);
+};
+
 export const manifestPhotoImportRouteAdapter: PhotoImportRouteAdapter = {
+  preload: (input) => preloadPlan(input),
   validate: (
     context,
     input,

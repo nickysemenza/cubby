@@ -56,6 +56,8 @@ import {
   generatedMcpEntityRelationCommandSchema,
 } from "~/server/generated/entity-relation-contracts.gen";
 
+import { lazySchema } from "./lazy-schema";
+
 export const ENTITY_KERNEL_ENTITIES = generatedEntityKernelEntities;
 
 const entityKernelEntitySchema = z.enum(ENTITY_KERNEL_ENTITIES);
@@ -112,34 +114,6 @@ const listFields = {
     ),
   foldGroups: z.boolean().optional(),
   foldGroupLeaderId: z.string().min(1).optional(),
-};
-
-const lazySchema = <T extends z.ZodType>(build: () => T): T => {
-  let cached: T | undefined;
-  const resolve = (): T => (cached ??= build());
-  // SAFETY: Proxy defers building heavy multi-entity Zod unions until first
-  // access while preserving `instanceof`, `.options`, `.def`, `z.clone`, and
-  // MCP schema walkers (`omitKernelVerbAction`, `pagedRead`, `toWire`).
-  return new Proxy({} as T, {
-    get(_target, prop) {
-      const target = resolve();
-      const value: unknown = Reflect.get(target, prop, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-    has(_target, prop) {
-      return Reflect.has(resolve(), prop);
-    },
-    ownKeys() {
-      return Reflect.ownKeys(resolve());
-    },
-    getOwnPropertyDescriptor(_target, prop) {
-      const descriptor = Reflect.getOwnPropertyDescriptor(resolve(), prop);
-      return descriptor ? { ...descriptor, configurable: true } : undefined;
-    },
-    getPrototypeOf() {
-      return Reflect.getPrototypeOf(resolve());
-    },
-  });
 };
 
 const resultDetail = mcpResultDetail;

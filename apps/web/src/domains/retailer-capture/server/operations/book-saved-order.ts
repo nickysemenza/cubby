@@ -39,6 +39,7 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense, product, sourceOrderObservation } from "~/server/db/schema";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import { AppError } from "~/server/errors/app-error";
 import {
@@ -344,6 +345,7 @@ export async function matchSavedOrder(
   grant: SavingBrowser,
   saved: SavedOrder,
 ): Promise<MatchedOrder> {
+  await preloadEntityRuntime("vendorAccount");
   return withMoneyLock(db, async (tx) => {
     await fenceGrant(tx, grant);
     const { member } = grant;
@@ -779,6 +781,7 @@ async function enrichLines(
   const { vendorId, vendorIds } = input.vendor;
   const purchaseId = parseEntityId("purchase", input.purchase.id);
   const page = new URL(input.pageUrl);
+  await preloadEntityRuntime(["expense", "product"]);
 
   const open = async (
     tx: Database,

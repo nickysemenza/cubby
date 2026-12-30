@@ -40,7 +40,10 @@ import { storedDerived } from "~/server/db/derived-declarations";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
-import { loadEntityBinding } from "~/server/entity-kernel/plugins";
+import {
+  loadEntityBinding,
+  preloadEntityRuntime,
+} from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import {
   buildQualityBreakdown,
@@ -754,10 +757,9 @@ async function loadExplanationSnapshot(
       currentQualityValues: undefined,
     };
   }
-  // Preload this entity's kernel binding before opening the MVCC snapshot
-  // transaction so no dynamic import runs while holding a database connection.
-  const kernelEntity = z.enum(ENTITY_KERNEL_ENTITIES).safeParse(entity);
-  if (kernelEntity.success) await loadEntityBinding(kernelEntity.data);
+  // Preload this entity's kernel binding and operations before opening the MVCC
+  // snapshot transaction so no dynamic import runs while holding a DB connection.
+  await preloadEntityRuntime(entity);
   return withFieldExplanationSnapshot(context.db, async (snapshotDb) => {
     const snapshotContext: EntityKernelContext = {
       ...context,

@@ -37,6 +37,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, sourceOrderObservation } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { AppError, constraintViolation } from "~/server/errors/app-error";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 
@@ -93,6 +94,7 @@ export async function saveOrderPage(
   enter: EnterRepair,
   request: SaveOrderPageRequest,
 ): Promise<SaveOrderPageResult> {
+  await preloadEntityRuntime("purchase");
   return enterToWrite(db, enter, async (tx, dispatch) => {
     try {
       return await withTransactionDatabase(tx, (inner) =>
@@ -324,13 +326,14 @@ async function fillOrderNumber(
 }
 
 /** Undo one repair receipt, all of it or nothing. */
-const undoRepairReceipt = (
+const undoRepairReceipt = async (
   db: Database,
   actor: ActorContext,
   ledgerPartyId: LedgerPartyId,
   receipt: RepairWrite,
-) =>
-  withTransaction(db, async (tx) => {
+) => {
+  await preloadEntityRuntime(["purchase", "expense", "product"]);
+  return withTransaction(db, async (tx) => {
     const txDb = databaseForTransaction(tx);
     const { kind, line, undo, receiptProductBooking: booking } = receipt;
     if (line && booking) {
@@ -371,6 +374,7 @@ const undoRepairReceipt = (
     }
     await recordRepairUndo(txDb, actor, receipt);
   });
+};
 
 /** Undo what an itemization's page added to its Products, newest first. A
  * listing or cover that changed since is no longer the page's, and stays. */
@@ -410,6 +414,7 @@ export async function undoRepairWrite(
   input: { purchaseShortcode: string; receiptRef: string },
 ): Promise<{ replayed: boolean }> {
   const { receiptRef } = input;
+  await preloadEntityRuntime(["purchase", "expense", "product"]);
   return withMoneyLock(db, async (locked) => {
     const isItemization = itemizationRef.safeParse(receiptRef).success;
     // A one-off receipt also linked the record it was found for, and may have

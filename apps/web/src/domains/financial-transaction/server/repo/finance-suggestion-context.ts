@@ -51,6 +51,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import { generatedEntityUpdateCommandSchema } from "~/server/generated/entity-bindings.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -656,6 +657,7 @@ export async function applyFinanceCategorySuggestion(
     );
   const financeEntity = review.entity;
   const spendingCategoryId = input.spendingCategoryId;
+  await preloadEntityRuntime(financeEntity);
   return withMoneyLock(context.db, async (db) => {
     const current = await loadFinanceSuggestionContext(
       db,

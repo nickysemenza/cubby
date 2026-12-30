@@ -20,6 +20,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense, product, purchase } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import {
   appErrorFromUnknown,
   constraintViolation,
@@ -196,6 +197,7 @@ export async function fillFromBilling(
     );
     if (checked.replay) return checked.replay;
     const answers = await readOnce(db, checked, request, read);
+    await preloadEntityRuntime("expense");
     return await enterToWrite(db, enter, async (tx, dispatch) => {
       const again = await checkFill(tx, actor, dispatch, request);
       return again.replay ?? writeFill(tx, actor, again, request, answers);

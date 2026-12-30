@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vite-plus/test";
+import { entityManifest } from "@cubby/schemas/entity-manifest";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { z } from "zod";
 
 import { mock } from "~/lib/test/mock-schema";
+import { effectiveIncomingEdgePolicy } from "~/server/db/entity-incoming-edges";
+import { lazySchema } from "~/server/entity-kernel/lazy-schema";
 import {
   loadAllEntityBindings,
   loadEntityBinding,
@@ -20,7 +24,10 @@ import {
   ENTITY_SCHEMA_BINDINGS,
   ENTITY_REPOSITORY_READ_SCHEMAS,
 } from "~/server/generated/entity-bindings.gen";
-import { generatedEntityKernelContractCases } from "~/server/generated/entity-kernel-entities.gen";
+import {
+  generatedEntityKernelContractCases,
+  generatedEntityKernelEntities,
+} from "~/server/generated/entity-kernel-entities.gen";
 
 import {
   entityDeleteResultSchema,
@@ -121,7 +128,7 @@ describe("entity kernel bindings", () => {
     expect(await loadEntityTimeline("task")).toBeUndefined();
   });
 
-  it("derives entity lifecycle policies from manifest without loading repositories", async () => {
+  it("derives entity lifecycle policies matching every real binding without loading repositories", async () => {
     const bindings = await loadAllEntityBindings();
     const registry = getEntityLifecycleRegistry();
     expect(registry.length).toBeGreaterThan(0);
@@ -129,12 +136,81 @@ describe("entity kernel bindings", () => {
     expect(getEntityLifecyclePolicy("email", "delete")).toBeUndefined();
     expect(getEntityLifecyclePolicy("plant", "merge")).toBeDefined();
     expect(getEntityLifecyclePolicy("deviceInstall", "merge")).toBeUndefined();
-    for (const entry of registry) {
-      expect(getEntityLifecyclePolicy(entry.entity, entry.operation)).toEqual(
-        entry.policy,
-      );
-      expect(bindings).toHaveProperty(entry.entity);
-    }
+
+    const expectedRegistry = generatedEntityKernelEntities.flatMap((entity) => {
+      const binding = bindings[entity];
+      const expectedDelete =
+        entityManifest[entity].lifecycle.delete !== null
+          ? effectiveIncomingEdgePolicy(entity, binding.lifecycle.delete)
+          : undefined;
+      const expectedMerge = binding.lifecycle.merge
+        ? effectiveIncomingEdgePolicy(entity, binding.lifecycle.merge)
+        : undefined;
+
+      expect(
+        getEntityLifecyclePolicy(entity, "delete"),
+        `${entity}.delete`,
+      ).toEqual(expectedDelete);
+      expect(
+        getEntityLifecyclePolicy(entity, "merge"),
+        `${entity}.merge`,
+      ).toEqual(expectedMerge);
+
+      return [
+        ...(expectedDelete
+          ? [{ entity, operation: "delete" as const, policy: expectedDelete }]
+          : []),
+        ...(expectedMerge
+          ? [{ entity, operation: "merge" as const, policy: expectedMerge }]
+          : []),
+      ];
+    });
+
+    expect(registry).toEqual(expectedRegistry);
+  });
+
+  it("preserves parsing, instanceof, constructor, JSON Schema, and cloning on lazySchema", () => {
+    const buildInner = () =>
+      z
+        .union([
+          z.object({
+            kind: z.literal("a"),
+            count: z.number().int().describe("Item count"),
+          }),
+          z.object({
+            kind: z.literal("b"),
+            label: z.string().min(1).describe("Display label"),
+          }),
+        ])
+        .describe("Tagged union payload");
+    const eager = buildInner();
+    const builder = vi.fn(buildInner);
+    const lazy = lazySchema(builder);
+
+    expect(builder).not.toHaveBeenCalled();
+
+    expect(lazy instanceof z.ZodType).toBe(true);
+    expect(lazy instanceof z.ZodUnion).toBe(true);
+    expect(lazy.constructor).toBe(z.ZodUnion);
+    expect(builder).toHaveBeenCalledTimes(1);
+
+    expect(lazy.parse({ kind: "a", count: 3 })).toEqual({
+      kind: "a",
+      count: 3,
+    });
+    expect(lazy.safeParse({ kind: "b", label: "" }).success).toBe(false);
+
+    const jsonSchema = z.toJSONSchema(lazy);
+    expect(jsonSchema).toEqual(z.toJSONSchema(eager));
+    expect(jsonSchema.description).toBe("Tagged union payload");
+
+    const cloned = z.clone(lazy);
+    expect(cloned instanceof z.ZodUnion).toBe(true);
+    expect(cloned.parse({ kind: "b", label: "ok" })).toEqual({
+      kind: "b",
+      label: "ok",
+    });
+    expect(builder).toHaveBeenCalledTimes(1);
   });
 
   it("requires concrete affected-edge counts on every delete result", () => {

@@ -381,6 +381,7 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
     lastStartedAt = now;
     return true;
   };
+  const piControlHooks = trusted ? await loadMcpPiControlHooks() : null;
   const runItem = async (
     item: z.output<TItemInput>,
     index: number,
@@ -409,8 +410,7 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
                 run: async (transactional) => {
                   const raw = z.record(z.string(), z.unknown()).parse(item);
                   const action = config.operation?.(item) ?? config.name;
-                  const { assertPiControl } = await loadMcpPiControlHooks();
-                  assertPiControl(action, raw);
+                  piControlHooks!.assertPiControl(action, raw);
                   await checkPiWriteScope(transactional.context.db, {
                     action,
                     args: raw,

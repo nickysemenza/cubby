@@ -521,7 +521,6 @@ export const renderEntitySchemaArtifacts = (
       source: rawSource(
         generatedHeader +
           [
-            'import { z } from "zod";',
             ...[...schemaEntitySpecs]
               .sort((a, b) => a.key.localeCompare(b.key))
               .map(
@@ -530,25 +529,7 @@ export const renderEntitySchemaArtifacts = (
               ),
             'import { buildBulkUpdateCommandFactory, buildCreateCommandSchema, buildEntityCrudBindings, buildGetResultSchema, buildListResultSchema, buildMergeResultSchema, buildMutationResultSchema, buildUpdateCommandSchema } from "~/entity/model/binding-contracts";',
             'import type { EntitySchemaBindingKey, ExactType } from "~/entity/model/binding-contracts";',
-            "const lazySchema = <T extends z.ZodType>(build: () => T): T => {",
-            "  let cached: T | undefined;",
-            "  const resolve = (): T => (cached ??= build());",
-            "  // SAFETY: Proxy defers building heavy multi-entity Zod unions until first access while preserving instanceof, .options, .def, z.clone, and MCP walkers.",
-            "  return new Proxy({} as T, {",
-            "    get(_target, prop) {",
-            "      const target = resolve();",
-            "      const value: unknown = Reflect.get(target, prop, target);",
-            '      return typeof value === "function" ? value.bind(target) : value;',
-            "    },",
-            "    has(_target, prop) { return Reflect.has(resolve(), prop); },",
-            "    ownKeys() { return Reflect.ownKeys(resolve()); },",
-            "    getOwnPropertyDescriptor(_target, prop) {",
-            "      const descriptor = Reflect.getOwnPropertyDescriptor(resolve(), prop);",
-            "      return descriptor ? { ...descriptor, configurable: true } : undefined;",
-            "    },",
-            "    getPrototypeOf() { return Reflect.getPrototypeOf(resolve()); },",
-            "  });",
-            "};",
+            'import { lazySchema } from "~/server/entity-kernel/lazy-schema";',
             `export const ENTITY_SCHEMA_BINDINGS = {${schemaEntitySpecs.map(({ key }) => `${JSON.stringify(key)}:${key}SchemaBindings`).join(",")}} as const;`,
             `export const ENTITY_REPOSITORY_READ_SCHEMAS = {${schemaEntitySpecs.map(({ key }) => `${JSON.stringify(key)}:${key}RepositoryReadSchema`).join(",")}} as const;`,
             `const shortcodeEntities = ${JSON.stringify(entities.filter((entity) => entity.shortcode !== null).map(({ key }) => key))} as const;`,

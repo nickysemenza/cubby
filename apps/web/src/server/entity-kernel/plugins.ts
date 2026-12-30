@@ -23,12 +23,26 @@ import type {
   ResolvedEntityBinding,
 } from "./plugin-types";
 
+// SAFETY: `repositoryLoaders` satisfies `EntityRepositoryLoaders` whose keys are `EntityKernelEntity`.
+const PLUGIN_ENTITIES = Object.keys(repositoryLoaders) as EntityKernelEntity[];
+const kernelEntitySet = new Set<string>(PLUGIN_ENTITIES);
+
 const bindings = new Map<EntityKernelEntity, Promise<LoadedKernelBinding>>();
 const operations = new Map<EntityKernelEntity, Promise<EntityOperations>>();
 const timelines = new Map<
   TimelineEntity,
   Promise<EntityTimelineImplementation<TimelineEntity> | undefined>
 >();
+let relationBindings:
+  | Promise<typeof import("~/server/generated/entity-relation-bindings.gen")>
+  | undefined;
+
+/** Type guard for kernel-managed entity keys. */
+export function isEntityKernelEntity(
+  entity: string,
+): entity is EntityKernelEntity {
+  return kernelEntitySet.has(entity);
+}
 
 /** Lazily load one entity's repository binding (memoized per entity). */
 export function loadEntityBinding<E extends EntityKernelEntity>(
@@ -111,18 +125,52 @@ export async function loadAllEntityBindings(): Promise<
   >;
 }
 
-/** Lazily load generated relation list/mutation adapters on first relation command. */
-export async function loadEntityRelationBindings() {
-  return import("~/server/generated/entity-relation-bindings.gen");
+/** Lazily load generated relation list/mutation adapters on first relation command (memoized). */
+export function loadEntityRelationBindings() {
+  if (!relationBindings) {
+    relationBindings =
+      import("~/server/generated/entity-relation-bindings.gen").catch(
+        (error) => {
+          relationBindings = undefined;
+          throw error;
+        },
+      );
+  }
+  return relationBindings;
+}
+
+/**
+ * Warm lazy repository bindings and kernel operations (and optionally relation
+ * bindings) for one or more entities BEFORE opening a database transaction or
+ * acquiring a lock, so no first-time dynamic import runs while holding a pool
+ * connection or lock. Non-kernel entity keys (such as `usda-food`) are ignored.
+ */
+export async function preloadEntityRuntime(
+  entities: Entity | readonly Entity[],
+  options: { relations?: boolean } = {},
+): Promise<void> {
+  const list = Array.isArray(entities) ? entities : [entities];
+  const kernelTargets = [
+    ...new Set(
+      list.filter((entity): entity is EntityKernelEntity =>
+        kernelEntitySet.has(entity),
+      ),
+    ),
+  ];
+  if (kernelTargets.length === 0 && !options.relations) return;
+  await Promise.all([
+    ...kernelTargets.flatMap((entity) => [
+      loadEntityBinding(entity),
+      loadEntityOperations(entity),
+    ]),
+    ...(options.relations ? [loadEntityRelationBindings()] : []),
+  ]);
 }
 
 /** Lazily load one entity's list scaffold without loading sibling repositories. */
 export async function loadEntityScaffold(entity: EntityKernelEntity) {
   return (await loadEntityBinding(entity)).repository.scaffold;
 }
-
-// SAFETY: `repositoryLoaders` satisfies `EntityRepositoryLoaders` whose keys are `EntityKernelEntity`.
-const PLUGIN_ENTITIES = Object.keys(repositoryLoaders) as EntityKernelEntity[];
 
 const readBindingEntries = new Map<string, EntityReadBindingEntry>(
   PLUGIN_ENTITIES.map((entity) => {
