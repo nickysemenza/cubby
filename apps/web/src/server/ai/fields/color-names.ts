@@ -432,7 +432,8 @@ export async function savePhotoShade(
   // A photo of a "Red Handle" does not show what the brand calls Red.
   if (
     own?.nameKey !== colorNameKey(name) &&
-    colorNameKey(plainColorName(name)) !== colorNameKey(withoutFinish(name))
+    colorNameKey(plainColorName(name)) !==
+      colorNameKey(withoutFinish(name) || name)
   )
     return false;
 

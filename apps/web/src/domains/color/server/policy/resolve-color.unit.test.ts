@@ -565,6 +565,7 @@ describe("unknownColorNames", () => {
     ["Matte Playa (11100)", ["Playa"]],
     ["Black / Playa", ["Playa"]],
     ["Salt & Pepper", ["Salt & Pepper"]],
+    ["Matte Salt & Pepper", ["Salt & Pepper"]],
     ["Fog / Ember", ["Fog", "Ember"]],
     ["Black / Gold", []],
     ["Clear", []],

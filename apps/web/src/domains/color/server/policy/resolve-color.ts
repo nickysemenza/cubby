@@ -476,7 +476,8 @@ const maySayOneColor = (text: string) => {
         canAskAbout(piece) &&
         // "(Fog) and (Ember)" lists two notes.
         !/^[([]/u.test(piece) &&
-        (index === pieces.length - 1 || plainColorName(piece) === withoutFinish(piece)),
+        (index === pieces.length - 1 ||
+          plainColorName(piece) === withoutFinish(piece)),
     )
   );
 };
