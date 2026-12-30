@@ -5,7 +5,6 @@ import {
 } from "./schema-template";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrateDatabase } from "./db-migrate";
-import { refreshSearchTags } from "./search-tags-refresh";
 import { assertDevDatabaseUrl } from "../dev/state";
 import type { DevProfile } from "../dev-services/dev-profile";
 
@@ -36,6 +35,5 @@ export async function migrateLocal(adminUrl: string, name: string) {
     await client.query("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
     const db = drizzle({ client, paramsInErrors: true });
     await migrateDatabase(db);
-    await refreshSearchTags(db);
   });
 }
