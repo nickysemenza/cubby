@@ -1,6 +1,5 @@
 import {
   BROWSER_COMPANION_CONFIG_VERSION,
-  browserHostMatchesDomain,
   normalizeBrowserDomain,
 } from "@cubby/schemas/browser-companion";
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
@@ -151,7 +150,6 @@ import {
   collectSubmittedStagedMediaKeys,
   handleClip,
   type ClipPorts,
-  type ClipStoreVendor,
 } from "./clip-handler";
 import { findProductMatch, lookupContext } from "./context-lookup";
 import { fillCharges } from "./fill-charges";
@@ -443,62 +441,29 @@ function clipPorts(
         await fenceGrant(tx, grant);
         const result = await findOrCreateStoreVendor(tx, actor, store);
         if (!result) return null;
-        const [vendorRow] = await repositoryQueries(tx)
-          .select({
-            shortcode: vendor.shortcode,
-            name: vendor.name,
-            website: vendor.website,
-          })
-          .from(vendor)
-          .where(and(eq(vendor.id, result.id), notDeleted(vendor)))
-          .limit(1);
-        if (!vendorRow) return null;
-        const vendorShortcode = parseShortcodeFor(
-          "vendor",
-          vendorRow.shortcode,
-        );
+        // A same-named Vendor on a sibling host is not this page's store: only
+        // the resolver's answer, which seller filling also asks, may be used.
+        const found = await resolveStoreVendor(tx, member, store.domain);
+        if (found.kind !== "resolved" || found.vendor.vendorId !== result.id)
+          return null;
         const logos = await singularAttachmentImageIds(tx, [result.id], "logo");
-        const websiteHost = vendorRow.website
-          ? normalizeBrowserDomain(vendorRow.website)
-          : null;
-        const storeHost = normalizeBrowserDomain(store.domain);
-        const websiteFilled =
-          websiteHost !== null &&
-          storeHost !== null &&
-          browserHostMatchesDomain(storeHost, websiteHost);
-        const shouldFetchLogo =
-          !logos.has(result.id) &&
-          vendorRow.website !== null &&
-          (result.created || websiteFilled);
-        const resolved = await resolveStoreVendor(tx, member, store.domain);
-        const clipVendor: ClipStoreVendor =
-          resolved.kind === "resolved"
-            ? resolved.vendor
-            : {
-                vendorId: result.id,
-                vendorShortcode,
-                vendorName: vendorRow.name,
-                domains: [store.domain],
-                vendorIds: [result.id],
-              };
         return {
-          vendor: { ...clipVendor, created: result.created },
-          vendorShortcode,
-          shouldFetchLogo,
+          vendor: { ...found.vendor, created: result.created },
+          needsLogo: !logos.has(result.id),
         };
       });
       if (!outcome) return null;
-      if (outcome.shouldFetchLogo) {
+      if (outcome.needsLogo) {
         await afterResponse(async () => {
           try {
-            await fetchVendorLogo(db, outcome.vendorShortcode, actor, {
+            await fetchVendorLogo(db, outcome.vendor.vendorShortcode, actor, {
               beforeWrite: (tx) => fenceGrant(tx, grant),
               skipIfPresent: true,
             });
           } catch (error) {
             if (error instanceof GrantFenceError) return;
             gapLog.warn("Failed to fetch logo for clipped store vendor", {
-              vendorShortcode: outcome.vendorShortcode,
+              vendorShortcode: outcome.vendor.vendorShortcode,
               error,
             });
           }

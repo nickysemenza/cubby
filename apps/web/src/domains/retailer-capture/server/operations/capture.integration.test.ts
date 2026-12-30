@@ -2212,6 +2212,39 @@ describe("Seller healing, one Price at a time", () => {
     expect(await lacksSeller(mug, { url: first })).toBe(false);
   });
 
+  it.each(["sibling-works.test", "outlet.sibling-works.test"])(
+    "leaves a same-named store on a sibling host out of a clip from %s",
+    async (host) => {
+      const { db } = ctx;
+      const { clip } = await browser();
+      await insert(db, "vendor", {
+        name: "Sibling Works",
+        website: "https://shop.sibling-works.test",
+      });
+      const mug = await insert(db, "product", { name: "Synthetic Mug" });
+      const page = { pageUrl: `https://${host}/p/mug` };
+      const listing = { brand: "Sibling Works" };
+      const seen = await insert(db, "price", {
+        ...each,
+        productId: mug.id,
+        seenOn: "2026-06-01",
+        price: 2000n,
+        estimated: false,
+        sourceUrl: page.pageUrl,
+      });
+      await clip(mug, "20.00", page, listing);
+      await clip(mug, "20.00", page, listing);
+      expect(await sellerOf(seen.id)).toBeNull();
+      expect(await pricesOf(mug.id)).toHaveLength(1);
+      expect(
+        await repositoryQueries(db)
+          .select({ id: vendor.id })
+          .from(vendor)
+          .where(eq(vendor.name, "Sibling Works")),
+      ).toHaveLength(1);
+    },
+  );
+
   it("keeps a bare-domain clip off a shop host's canonical URL and seller", async () => {
     const { db } = ctx;
     const { clip, clipNew, lacksSeller } = await browser();
