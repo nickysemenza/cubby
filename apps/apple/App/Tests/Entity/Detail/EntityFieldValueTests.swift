@@ -19,6 +19,21 @@ struct EntityFieldValueTests {
         #expect(FieldsSectionView(descriptor: product, row: row, keys: keys, summary: true).hasVisibleRows)
     }
 
+    /// The color row is the only place a product shows its family, so a shade without a name keeps it.
+    @Test func aProductWithAShadeButNoColorNameStillShowsItsColorRow() {
+        let product = EntityCatalog[.product]
+        func visibleKeys(_ raw: JSONValue) -> [String] {
+            let row = EntityRow(id: "PRD-2345", title: "Tee", subtitle: nil, imageURL: nil, raw: raw)
+            return FieldsSectionView(
+                descriptor: product, row: row, keys: ["color", "colorSwatchHex"], exactKeys: true
+            ).visibleFields.map(\.key)
+        }
+        #expect(visibleKeys(["id": "PRD-2345", "color": "Fern"]) == ["color"])
+        #expect(visibleKeys(["id": "PRD-2345", "colorFamily": "Green"]) == ["color"])
+        #expect(visibleKeys(["id": "PRD-2345", "colorSwatchHex": "#3F6B45"]) == ["color"])
+        #expect(visibleKeys(["id": "PRD-2345"]).isEmpty)
+    }
+
     /// A `yyyy-MM-dd` column keeps its calendar day regardless of the device zone.
     @Test func dateOnlyValueKeepsItsCalendarDay() {
         let rendered = EntityFieldValue.formattedDate("2039-05-10")

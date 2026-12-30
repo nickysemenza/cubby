@@ -40,6 +40,13 @@
             publish(message, source: request.inventoryId, destination: result.inventoryId, app: app)
         }
 
+        /// The color editor writes the brand's color or the product's own, which stock undo cannot
+        /// reverse. An older undo no longer matches what is on screen, so it goes too.
+        func colorSaved(for item: InventoryEntryCode, app: AppModel) {
+            undo = nil
+            publish("Color saved", source: item, destination: item, app: app)
+        }
+
         func undoLast(app: AppModel) async {
             guard let undo, !isWriting else { return }
             isWriting = true

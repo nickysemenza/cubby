@@ -7,6 +7,8 @@ import Foundation
 public enum CatalogSortKey: Hashable, Sendable {
     case name
     case brand
+    case color
+    case finish
     case size
     case lastPrice
     case spec(String)
@@ -43,18 +45,22 @@ public struct CatalogSortState: Hashable, Sendable {
     }
 }
 
-/// Active filter chips per spec column (OR within a column, AND across columns).
+/// Active filter chips per spec column and color family (OR within a column, AND across columns).
 public struct CatalogFilterState: Hashable, Sendable {
     public private(set) var selections: [String: Set<String>]
+    public private(set) var colorFamilies: Set<ProductColorFamily>
 
-    public init(_ selections: [String: Set<String>] = [:]) {
+    public init(
+        _ selections: [String: Set<String>] = [:], colorFamilies: Set<ProductColorFamily> = []
+    ) {
         self.selections = selections.filter { !$0.value.isEmpty }
+        self.colorFamilies = colorFamilies
     }
 
-    public var isEmpty: Bool { selections.isEmpty }
+    public var isEmpty: Bool { selections.isEmpty && colorFamilies.isEmpty }
 
     public var activeCount: Int {
-        selections.values.reduce(0) { $0 + $1.count }
+        selections.values.reduce(colorFamilies.count) { $0 + $1.count }
     }
 
     public func isSelected(_ value: String, in columnKey: String) -> Bool {
@@ -73,12 +79,19 @@ public struct CatalogFilterState: Hashable, Sendable {
         }
     }
 
+    public mutating func toggle(colorFamily: ProductColorFamily) {
+        if colorFamilies.remove(colorFamily) == nil {
+            colorFamilies.insert(colorFamily)
+        }
+    }
+
     public mutating func clear() {
         selections = [:]
+        colorFamilies = []
     }
 }
 
-/// One visual item in a processed catalog table: either a sibling group header band or a product row.
+/// One visual item in a processed catalog table: a sibling group or color band, or a product row.
 public enum CatalogDisplayEntry: Identifiable, Hashable, Sendable {
     case group(id: String, title: String, rowCount: Int)
     case row(
@@ -241,12 +254,25 @@ public enum CatalogTableModel {
 
     /// Filter and sort one catalog table section using server-supplied `filterOption` and
     /// `sortValue` fields. Emits group bands only when unsorted and >= 2 matching rows share a group.
+    /// Grouping by color replaces sibling groups with one band per main color family, and sorts
+    /// within each band.
     public static func filterAndSort(
         table: ProductCatalogOutTablesItem,
         filters: CatalogFilterState,
-        sort: CatalogSortState?
+        sort: CatalogSortState?,
+        groupByColor: Bool = false
     ) -> CatalogProcessedTable {
         let filtered = table.rows.filter { rowMatchesFilters($0, filters: filters) }
+
+        if groupByColor {
+            let sorted =
+                sort.map { sort in filtered.sorted { compareRows($0, $1, sort: sort) } } ?? filtered
+            return CatalogProcessedTable(
+                totalRowCount: table.rows.count,
+                matchingRowCount: filtered.count,
+                entries: colorGroupedEntries(sorted, table: table)
+            )
+        }
 
         if let sort {
             let sorted =
@@ -315,6 +341,49 @@ public enum CatalogTableModel {
             matchingRowCount: filtered.count,
             entries: entries
         )
+    }
+
+    /// True when color bands would bring at least two rows together.
+    public static func canGroupByColor(_ table: ProductCatalogOutTablesItem) -> Bool {
+        guard table.showColorColumn else { return false }
+        let families = table.rows.compactMap(mainColorFamily)
+        let distinct = Set(families).count
+        return distinct > 1 && distinct < families.count
+    }
+
+    /// Bands in the order the server lists the table's families, else the palette's, so they stay
+    /// put while filters and sorting change. Rows without a family come last.
+    private static func colorGroupedEntries(
+        _ rows: [ProductCatalogOutTablesItemRowsItem],
+        table: ProductCatalogOutTablesItem
+    ) -> [CatalogDisplayEntry] {
+        var families: [ProductColorFamily] = []
+        var seen = Set<ProductColorFamily>()
+        let listed = table.colorFilter.map(\.family) + ProductColorFamily.allCases
+        for family in listed + table.rows.compactMap(mainColorFamily)
+        where seen.insert(family).inserted {
+            families.append(family)
+        }
+        let byFamily = Dictionary(grouping: rows, by: mainColorFamily)
+        let bands: [(id: String, title: String, rows: [ProductCatalogOutTablesItemRowsItem])] =
+            families.map { ("color:\($0.rawValue)", $0.rawValue, byFamily[$0] ?? []) }
+            + [("color:", "Other", byFamily[nil] ?? [])]
+        let filled = bands.filter { !$0.rows.isEmpty }
+
+        return filled.flatMap { band -> [CatalogDisplayEntry] in
+            [.group(id: band.id, title: band.title, rowCount: band.rows.count)]
+                + band.rows.enumerated().map { index, row in
+                    .row(
+                        row: row, inGroup: true, isLastInGroup: index == band.rows.count - 1,
+                        groupEndsBeforeUngrouped: false)
+                }
+        }
+    }
+
+    private static func mainColorFamily(
+        _ row: ProductCatalogOutTablesItemRowsItem
+    ) -> ProductColorFamily? {
+        row.color?.families.first
     }
 
     /// Leading spec pills for a compact Stacked Spec List row: promotes active filtered and
@@ -471,7 +540,8 @@ public enum CatalogTableModel {
             guard let matchValue, !matchValue.isEmpty else { return false }
             if !selected.contains(matchValue) { return false }
         }
-        return true
+        guard !filters.colorFamilies.isEmpty else { return true }
+        return row.color.map { !filters.colorFamilies.isDisjoint(with: $0.families) } ?? false
     }
 
     private enum SortComparable {
@@ -489,6 +559,16 @@ public enum CatalogTableModel {
             return trimmed.isEmpty ? .empty : .value(numeric: nil, text: trimmed)
         case .brand:
             let trimmed = row.brand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? .empty : .value(numeric: nil, text: trimmed)
+        case .color:
+            guard let color = row.color else { return .empty }
+            let named = color.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let text = named.isEmpty ? color.families.map(\.rawValue).joined(separator: ", ") : named
+            // Shades of one family stay together, in the palette's own order.
+            let palette = color.families.first.flatMap(ProductColorFamily.allCases.firstIndex)
+            return text.isEmpty ? .empty : .value(numeric: palette.map(Double.init), text: text)
+        case .finish:
+            let trimmed = row.finish?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty ? .empty : .value(numeric: nil, text: trimmed)
         case .size:
             let trimmed = row.size?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

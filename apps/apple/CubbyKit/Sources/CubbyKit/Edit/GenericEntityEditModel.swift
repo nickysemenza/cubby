@@ -1,3 +1,4 @@
+import CubbyAPI
 import Foundation
 import Observation
 
@@ -127,6 +128,7 @@ public final class GenericEntityEditModel {
     private func editableFields(in record: JSONValue) -> [FieldDescriptor] {
         let fields = descriptor.fields.filter { field in
             field.controlKind != nil && participates(field)
+                && !(descriptor.key == .product && ProductColorOut.storedKeys.contains(field.key))
                 && field.applicabilityRefusal(in: record) == nil
         }
         let hasCollectionControl = fields.contains { $0.collection?.primary != nil }

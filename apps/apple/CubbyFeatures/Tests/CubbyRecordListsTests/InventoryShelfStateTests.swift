@@ -227,7 +227,7 @@ struct InventoryShelfStateTests {
                   "id": "INV-SAMPLE", "canEdit": true, "isPieceStock": true, "isApparel": true,
                   "productId": "PRD-SAMPLE", "version": "sample", "title": "Example garment",
                   "category": null, "type": null, "maker": null, "size": null, "colorway": null,
-                  "colorFamily": null, "secondaryColorFamily": null, "colorSwatchHex": null, "cover": null,
+                  "colorFamily": null, "secondaryColorFamily": null, "color": { "name": null, "families": [], "pattern": "unknown", "hexes": [], "from": null }, "cover": null,
                   "location": { "id": "LOC-SAMPLE", "name": "Example shelf" },
                   "owner": { "id": "PTY-SAMPLE", "name": "Example owner" },
                   "sharedImpact": { "otherOwners": [], "otherOwnerQuantity": 0 },

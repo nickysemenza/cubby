@@ -96,7 +96,7 @@
         private var canEditColor: Bool { item.isApparel && item.canEdit && item.owner != nil }
 
         private var showsColor: Bool {
-            fields.contains("color") && (canEditColor || item.colorFamily != nil)
+            fields.contains("color") && (canEditColor || item.color.displayName != nil)
         }
 
         @ViewBuilder
@@ -118,17 +118,17 @@
                 if canEditColor {
                     Button(action: editColor) {
                         InventoryShelfPill(
-                            title: item.colorFamily?.rawValue ?? "Color",
-                            swatchHex: item.colorSwatchHex,
+                            title: item.color.displayName ?? "Color",
+                            color: item.color,
                             icon: .edit,
                             maxLines: 2
                         )
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Edit color for \(item.title)")
-                    .accessibilityValue(item.colorFamily?.rawValue ?? "Unknown")
-                } else if let color = item.colorFamily?.rawValue {
-                    InventoryShelfPill(title: color, swatchHex: item.colorSwatchHex, maxLines: 2)
+                    .accessibilityValue(item.color.displayName ?? "Unknown")
+                } else if let name = item.color.displayName {
+                    InventoryShelfPill(title: name, color: item.color, maxLines: 2)
                 }
             }
         }
@@ -189,15 +189,13 @@
     struct InventoryShelfPill: View {
         let title: String
         var selected = false
-        var swatchHex: String?
+        var color: ProductColorFact?
         var icon: CubbyIcon?
         var maxLines = 1
 
         var body: some View {
             HStack(spacing: CubbyTokens.Space.xs) {
-                if let swatchHex {
-                    InventoryShelfSwatch(hex: swatchHex)
-                }
+                if let color { ColorSwatch(color, size: .small) }
                 Text(title)
                     .lineLimit(maxLines)
                     .fixedSize(horizontal: false, vertical: true)
@@ -215,26 +213,6 @@
             .background(selected ? CubbyTokens.linkSurface : CubbyTokens.well, in: .capsule)
             .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
             .contentShape(.rect)
-        }
-    }
-
-    struct InventoryShelfSwatch: View {
-        let hex: String
-
-        var body: some View {
-            if let rgb = UInt32(hex.dropFirst(), radix: 16) {
-                Circle()
-                    .fill(
-                        Color(
-                            red: Double((rgb >> 16) & 255) / 255,
-                            green: Double((rgb >> 8) & 255) / 255,
-                            blue: Double(rgb & 255) / 255
-                        )
-                    )
-                    .overlay { Circle().strokeBorder(CubbyTokens.hairline) }
-                    .frame(width: 9, height: 9)
-                    .accessibilityHidden(true)
-            }
         }
     }
 
