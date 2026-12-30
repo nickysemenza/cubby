@@ -18,7 +18,6 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { FreshnessStrip, wakeTime } from "../freshness-strip";
 import { CoverageCalendar } from "./coverage-calendar";
-import { EmailFunnelSummary } from "./email-funnel";
 import { GoogleCalendarSyncPanel } from "./google-calendar-sync";
 import { AttachmentSearch, BankBalanceSheet } from "./intake-ledgers";
 import { MessageIntakePanel } from "./message-intake";
@@ -348,12 +347,7 @@ export function SourcesObservability({
         <CalendarFeedInspectorCard />
       ) : null}
 
-      {view === "mail" ? (
-        <Stack gap="lg">
-          {data ? <EmailFunnelSummary data={data} /> : null}
-          {mailCoverage}
-        </Stack>
-      ) : null}
+      {view === "mail" ? mailCoverage : null}
 
       {view === "reconciliation" && data ? (
         <Stack gap="lg">

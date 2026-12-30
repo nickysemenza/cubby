@@ -799,25 +799,17 @@ describe("SourcesObservability", () => {
     expect(markup).not.toContain("newest");
   });
 
-  it("renders the mail intake funnel, import queue, and coverage slot", async () => {
+  it("renders only the mail coverage slot on the mail view without fetching live diagnostics", async () => {
     const { operations } = serve(populated);
     renderConsole("mail");
 
+    expect(await screen.findByText("Mail coverage slot")).toBeInTheDocument();
     expect(
-      await screen.findByRole("heading", { name: "Email intake" }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Mail coverage slot")).toBeInTheDocument();
-    const importQueue = screen
-      .getByRole("heading", { name: "Import queue" })
-      .closest("section");
-    expect(importQueue).toHaveTextContent(
-      "14 (newest 5 min ago · oldest 3d ago)",
-    );
-    expect(importQueue).toHaveTextContent("Waiting classification3");
-    expect(importQueue).toHaveTextContent("4 / 4");
-    expect(importQueue).toHaveTextContent(
-      "30 emails · 3 runs · 10/run · 2m 5s median",
-    );
+      screen.queryByRole("heading", { name: "Email intake" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Import queue" }),
+    ).not.toBeInTheDocument();
     // Non-overview tabs do not fetch live diagnostics.
     expect(operations).not.toContain("workQueue.diagnostics");
   });

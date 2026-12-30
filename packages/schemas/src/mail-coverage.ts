@@ -16,16 +16,21 @@ import { syncActivityDay } from "./sync-activity";
 
 /**
  * Mail coverage views, one per gap the member can act on: charges with no
- * order, order mail with no order, Vendors that can't be searched, and Runs.
+ * order, order emails with no Purchase, Shop orders with no Purchase,
+ * unknown senders, Vendors that can't be searched, and all Vendors.
  */
 export const mailCoverageView = z.enum([
-  "all",
   "charges",
   "order_mail",
+  "shop_orders",
+  "unknown_senders",
   "cant_search",
-  "runs",
+  "all",
 ]);
 export type MailCoverageView = z.infer<typeof mailCoverageView>;
+
+/** Trailing household weeks covered by each row's `weeklyMail` sparkline. */
+export const MAIL_COVERAGE_WEEKLY_WEEKS = 12;
 
 const count = z.number().int().nonnegative();
 
@@ -168,7 +173,7 @@ export const mailCoverageRow = z.strictObject({
    * Emails received per week for this Vendor and mailbox across the last 12
    * trailing household weeks, oldest first. Omitted when all 12 counts are zero.
    */
-  weeklyMail: z.array(count).length(12).optional(),
+  weeklyMail: z.array(count).length(MAIL_COVERAGE_WEEKLY_WEEKS).optional(),
 });
 
 export const orderCoverageLead = z.strictObject({
@@ -338,12 +343,9 @@ export function mailCoverageRowInView(
       return row.unlinkedOrderEmails > 0;
     case "cant_search":
       return row.state === "no_search_identity";
-    case "runs":
-      return (
-        row.queue.state === "running" ||
-        row.queue.state === "queued" ||
-        row.controlledRun !== null
-      );
+    case "shop_orders":
+    case "unknown_senders":
+      return false;
   }
 }
 
