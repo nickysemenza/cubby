@@ -790,14 +790,13 @@ describe("Colors", () => {
         }),
       ]),
     );
-    expect(group("Storm")).toMatchObject({
-      record: null,
-      wordId: word.id,
-      shade: { hexes: ["#707070"], from: "word" },
-    });
+    // The brand has no Storm of its own, so its product joins the shared one.
+    expect(group("Storm")).toBeUndefined();
     expect(group("Storm", null)).toMatchObject({
       record: { id: word.id },
-      productCount: 1,
+      wordId: word.id,
+      productCount: 2,
+      shade: { hexes: ["#707070"], from: "word" },
     });
     expect(group("Unheard Of")).toMatchObject({
       record: null,

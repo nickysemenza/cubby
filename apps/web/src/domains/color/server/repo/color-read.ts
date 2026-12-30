@@ -20,7 +20,7 @@ import {
   type ProductColorFamily,
 } from "@cubby/schemas/product-color";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
-import { groupBy, uniqBy } from "es-toolkit";
+import { groupBy, isEqual, uniqBy } from "es-toolkit";
 
 import { withoutFinish } from "~/domains/color/server/policy/finish";
 import {
@@ -151,7 +151,28 @@ async function loadTreeProducts(db: Database, book: ColorBook<ColorRow>) {
   }));
 }
 
-/** One group per brand and color name in use, plus entries nothing uses. */
+/**
+ * Whether this name is a color of the brand's own. "Black" from a brand that
+ * never described its black is everybody's black; a name nobody can place
+ * stays with the brand that made it up.
+ */
+function brandsOwnColor(
+  book: ColorBook<ColorRow>,
+  brandId: VendorId,
+  color: string,
+): boolean {
+  const mine = resolveNamedColor(book, { brandId, color });
+  return (
+    mine.families.length === 0 ||
+    colorRowOf(book, brandId, color)?.brandId === brandId ||
+    !isEqual(mine, resolveNamedColor(book, { brandId: null, color }))
+  );
+}
+
+/**
+ * One group per brand's own color and one per name brands share, plus entries
+ * nothing uses.
+ */
 function treeGroups(
   book: ColorBook<ColorRow>,
   products: readonly TreeProduct[],
@@ -169,7 +190,8 @@ function treeGroups(
   for (const item of products) {
     const name = item.color?.trim();
     if (!name || !colorNameKey(name)) continue;
-    const brand = (item.brandId && brands.get(item.brandId)) || null;
+    const maker = item.brandId ? brands.get(item.brandId) : undefined;
+    const brand = maker && brandsOwnColor(book, maker.id, name) ? maker : null;
     const brandId = brand?.id ?? null;
     const key = groupKey(brand, sharedNameKey(book, brandId, name));
     const group = groups.get(key);

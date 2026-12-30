@@ -1,6 +1,7 @@
 import type { ProductColorFact } from "@cubby/schemas/color";
 import { cn } from "cn";
 
+import { ColorLink } from "~/domains/color/ui/color-link";
 import { ColorLabel } from "~/domains/color/ui/color-swatch";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCurrency, formatUnits } from "~/lib/number-format";
@@ -44,10 +45,12 @@ export function ComparisonFact({
   color: ProductColorFact | null;
   size?: "sm" | "md";
 }) {
-  return color && /^colou?rs?$/iu.test(label) ? (
+  if (!color || !/^colou?rs?$/iu.test(label)) return value;
+  // The small one sits inside a chip, where a second target would not fit.
+  return size === "sm" ? (
     <ColorLabel color={color} size={size} />
   ) : (
-    value
+    <ColorLink color={color} />
   );
 }
 

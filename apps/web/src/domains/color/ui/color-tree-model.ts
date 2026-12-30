@@ -48,8 +48,8 @@ export function defaultFamily(tree: ColorTreeOut): FamilyChoice {
 }
 
 /**
- * One family as rows, a row per brand color: shared words first with their
- * brands together, then names that hang straight from the family. A brand
+ * One family as rows, a row per color: shared words first with the brands that
+ * have their own version, then names that hang straight from the family. A brand
  * color that disagrees with its word about the family leaves the word.
  */
 function familyTree(
@@ -71,6 +71,13 @@ function familyTree(
   const branches: TreeBranch[] = [];
   for (const word of words) {
     const colors = byWord.get(word.id) ?? [];
+    const [only] = colors;
+    // With no brand's own shade beside it, the word is the color.
+    if (only && colors.length === 1 && !only.brand) {
+      branches.push({ kind: "color", color: only, row, rows: 1 });
+      row += 1;
+      continue;
+    }
     const rows = Math.max(1, colors.length);
     branches.push({ kind: "word", word, colors, row, rows });
     row += rows;
