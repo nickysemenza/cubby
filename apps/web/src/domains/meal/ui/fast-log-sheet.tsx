@@ -1,7 +1,6 @@
 import { RECENT_FOOD_WINDOW_DAYS } from "@cubby/schemas/diary";
 import type {
   DiaryFoodDraft,
-  DiaryLogInput,
   DiaryRecentFood,
   DiaryRecipeSuggestion,
 } from "@cubby/schemas/diary";
@@ -68,7 +67,7 @@ import {
   getAllUnitMappingsFromProduct,
   getIngredientMappings,
 } from "~/lib/unit-mapping-utils";
-import { draftNumber, numberDraft, NumberInput } from "~/ui/forms/number-input";
+import { NumberInput } from "~/ui/forms/number-input";
 import { ActivityIcon } from "~/ui/icons/activity.gen";
 import { AddPhotoIcon } from "~/ui/icons/add-photo.gen";
 import { AddIcon } from "~/ui/icons/add.gen";
@@ -118,6 +117,17 @@ import {
   nutritionDisplaySource,
   productFoodDefault,
 } from "./food-amount-editor";
+import {
+  diaryFoodWrite,
+  manualFoodEntry,
+  type LogFood,
+} from "./food-entry-save";
+import {
+  DRAFT_MACROS,
+  FoodNameField,
+  ManualFoodMacroFields,
+  QUICK_MACROS,
+} from "./manual-food-fields";
 import { BudgetImpactValue, SpokenMeasure } from "./meal-contributions";
 import {
   amountRange,
@@ -157,7 +167,6 @@ type ProductLookupUpcOut = z.output<typeof productLookupUpcOut>;
 type MealDayOption = MealNutritionFood["meal"];
 
 type WhoSelection = LedgerPartyShortcode | "both";
-type LogFood = DiaryLogInput["entries"][number];
 
 type BrowserBarcodeResult = { rawValue?: string };
 type BrowserBarcodeDetector = {
@@ -433,25 +442,20 @@ function FastLogSheetContent({
           const payload = buildInput(eater.id, i === 0 ? 1 : partnerScale);
           return Array.isArray(payload) ? payload : [payload];
         });
-        if (
-          selectedMealId === "new" ||
-          (selectedMealType &&
-            entries.some((entry) => entry.sourceKind === "usda"))
-        ) {
-          const result = await logSlot.mutateAsync({
+        const write = diaryFoodWrite(
+          {
+            mealId: selectedMealId,
+            newSlotType,
+            selectedMealType,
             date,
-            mealType: selectedMealType ?? newSlotType,
-            targetMealId: selectedMealId === "new" ? undefined : selectedMealId,
-            entries,
-          });
+          },
+          entries,
+        );
+        if (write.kind === "slot") {
+          const result = await logSlot.mutateAsync(write.input);
           setSelectedMealId(result.mealId);
         } else {
-          await saveFood.mutateAsync({
-            entries: entries.map((entry) => ({
-              ...entry,
-              mealId: selectedMealId,
-            })),
-          });
+          await saveFood.mutateAsync(write.input);
         }
         invalidate();
         toast.success(
@@ -846,14 +850,8 @@ function FastLogSheetContent({
             isSubmitting={isSubmitting}
             onSave={(draft) => {
               void saveForSelectedEaters(
-                (eaterId, scale) => ({
-                  ledgerPartyId: eaterId,
-                  sourceKind: "manual",
-                  name: draft.name,
-                  amount: null,
-                  nutrients: scaleManualNutrients(draft.nutrients, scale),
-                  isEstimate: draft.isEstimate,
-                }),
+                (eaterId, scale) =>
+                  manualFoodEntry({ ...draft, amount: null }, eaterId, scale),
                 draft.name,
               ).then((saved) => {
                 if (saved) onClose();
@@ -929,20 +927,6 @@ function FastLogSheetContent({
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
 
-function scaleManualNutrients(
-  nutrients: MealFoodNutrients,
-  scale: number,
-): MealFoodNutrients {
-  if (scale === 1) return nutrients;
-  const out: MealFoodNutrients = {};
-  for (const [key, value] of Object.entries(nutrients)) {
-    if (typeof value === "number" && Number.isFinite(value)) {
-      out[key as keyof MealFoodNutrients] = Math.round(value * scale * 10) / 10;
-    }
-  }
-  return out;
-}
-
 function buildNutrientsFromDraft(draft: ParsedFoodDraft): MealFoodNutrients {
   const out: MealFoodNutrients = {};
   const assign = (
@@ -1008,19 +992,18 @@ async function saveMultipleDrafts(
 ) {
   return saveForSelectedEaters(
     (eaterId, scale) =>
-      items.map((item): DiaryFoodDraft => ({
-        ledgerPartyId: eaterId,
-        sourceKind: "manual",
-        name: item.name.trim(),
-        amount: item.amount
-          ? {
-              value: item.amount.value * scale,
-              unit: item.amount.unit,
-            }
-          : null,
-        nutrients: scaleManualNutrients(buildNutrientsFromDraft(item), scale),
-        isEstimate: item.isEstimate,
-      })),
+      items.map((item) =>
+        manualFoodEntry(
+          {
+            name: item.name,
+            amount: item.amount,
+            nutrients: buildNutrientsFromDraft(item),
+            isEstimate: item.isEstimate,
+          },
+          eaterId,
+          scale,
+        ),
+      ),
     items.length === 1 ? items[0]!.name.trim() || "Estimate" : "Foods",
   );
 }
@@ -1811,18 +1794,6 @@ function ManualRepeatAmounts({
 
 // ── 2. Quick Calories & Macros ───────────────────────────────────────────────
 
-const DRAFT_MACROS = [
-  { key: "kcal", label: "kcal" },
-  { key: "protein", label: "Protein (g)" },
-  { key: "carbs", label: "Carbs (g)" },
-  { key: "fat", label: "Fat (g)" },
-] as const;
-const QUICK_MACROS = [
-  { ...DRAFT_MACROS[0], label: "Calories (kcal)", placeholder: "e.g. 520" },
-  ...DRAFT_MACROS.slice(1),
-  { key: "fiber", label: "Fiber (g)", placeholder: "Optional" },
-] as const;
-
 const blankDraft = (
   id: string,
   amount: ParsedFoodDraft["amount"] = null,
@@ -1843,60 +1814,6 @@ type DraftEditorProps = {
   draft: ParsedFoodDraft;
   onChange: (patch: Partial<ParsedFoodDraft>) => void;
 };
-
-/** One number field per macro; `led` puts its glyph first, so a quick entry scans by shape. */
-function MacroFields({
-  draft,
-  onChange,
-  fields,
-  led = false,
-}: DraftEditorProps & {
-  fields: readonly {
-    key: (typeof QUICK_MACROS)[number]["key"];
-    label: string;
-    placeholder?: string;
-  }[];
-  led?: boolean;
-}) {
-  return fields.map(({ key, label, placeholder = led ? "0" : "—" }) => {
-    const MacroIcon = MEAL_MEASURE_ICONS[key];
-    const wide = led && key === "kcal";
-    return (
-      <div
-        key={key}
-        className={cn(
-          wide && "col-span-2",
-          "grid",
-          led ? "gap-1.5" : "gap-1",
-          wide && "sm:col-span-3",
-        )}
-      >
-        <Label
-          htmlFor={`${draft.id}-${key}`}
-          className={led ? "gap-1.5" : "text-2xs text-muted-foreground"}
-        >
-          {led ? (
-            <MacroIcon
-              className="size-3.5 shrink-0 text-muted-foreground"
-              aria-hidden
-            />
-          ) : null}
-          {label}
-        </Label>
-        <NumberInput
-          id={`${draft.id}-${key}`}
-          size={led ? undefined : "sm"}
-          min={0}
-          step="any"
-          placeholder={placeholder}
-          inputClassName={wide ? "text-base" : undefined}
-          value={draftNumber(draft[key])}
-          onValueChange={(next) => onChange({ [key]: numberDraft(next) })}
-        />
-      </div>
-    );
-  });
-}
 
 function EstimateCheck({
   draft,
@@ -1959,21 +1876,19 @@ function QuickMacrosPanel({
     <form onSubmit={handleSubmit}>
       <Stack gap="md">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <MacroFields
-            led
-            draft={draft}
+          <ManualFoodMacroFields
+            variant="quick"
+            values={draft}
             onChange={update}
             fields={QUICK_MACROS}
           />
-          <div className="col-span-2 grid gap-1.5">
-            <Label htmlFor={`${id}-label`}>Note / food name</Label>
-            <Input
-              id={`${id}-label`}
-              placeholder={defaultLabel}
-              value={draft.name}
-              onChange={(event) => update({ name: event.target.value })}
-            />
-          </div>
+          <FoodNameField
+            label="Note / food name"
+            placeholder={defaultLabel}
+            value={draft.name}
+            onChange={(name) => update({ name })}
+            className="col-span-2"
+          />
         </div>
 
         {implied != null ? (
@@ -2865,8 +2780,9 @@ function DraftEstimateEditorList({
             </Row>
 
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <MacroFields
-                draft={draft}
+              <ManualFoodMacroFields
+                variant="capture"
+                values={draft}
                 onChange={(patch) => updateRow(index, patch)}
                 fields={DRAFT_MACROS}
               />
