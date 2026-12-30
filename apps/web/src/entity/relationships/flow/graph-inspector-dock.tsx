@@ -948,7 +948,7 @@ export function GraphInspectorDock({
         className="flex min-h-0 flex-1 flex-col gap-0"
       >
         <div className="shrink-0 border-b border-border px-3 py-2">
-          <TabsList className="w-full">
+          <TabsList className="grid w-full auto-cols-[minmax(max-content,1fr)] grid-flow-col">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="connections">Links</TabsTrigger>
             <TabsTrigger value="paths">Paths</TabsTrigger>

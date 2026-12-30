@@ -1455,25 +1455,17 @@ export function SpendingWorkbench({
               });
             }}
           >
-            <div className="max-w-full overflow-x-auto pb-0.5">
-              <TabsList
-                variant="pill"
-                aria-label="Spending views"
-                className="w-fit justify-start [&>[data-slot=tabs-trigger]]:flex-none [&>[data-slot=tabs-trigger]]:shrink-0"
-              >
-                <TabsTrigger value="categories">
-                  Categories over time
-                </TabsTrigger>
-                <TabsTrigger value="vendors">Vendors</TabsTrigger>
-                <TabsTrigger value="projects">Projects</TabsTrigger>
-                <TabsTrigger value="ytd">YTD pace</TabsTrigger>
-                <TabsTrigger value="distribution">Distribution</TabsTrigger>
-                <TabsTrigger value="flow">Money flow</TabsTrigger>
-                <TabsTrigger value="anomalies">
-                  Anomalies &amp; recurring
-                </TabsTrigger>
-              </TabsList>
-            </div>
+            <TabsList variant="pill" aria-label="Spending views">
+              <TabsTrigger value="categories">Categories over time</TabsTrigger>
+              <TabsTrigger value="vendors">Vendors</TabsTrigger>
+              <TabsTrigger value="projects">Projects</TabsTrigger>
+              <TabsTrigger value="ytd">YTD pace</TabsTrigger>
+              <TabsTrigger value="distribution">Distribution</TabsTrigger>
+              <TabsTrigger value="flow">Money flow</TabsTrigger>
+              <TabsTrigger value="anomalies">
+                Anomalies &amp; recurring
+              </TabsTrigger>
+            </TabsList>
 
             <TabsContent value="categories" className="mt-4">
               <SpendingCategoriesTab
