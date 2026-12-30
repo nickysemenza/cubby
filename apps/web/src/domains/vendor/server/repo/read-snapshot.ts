@@ -150,9 +150,18 @@ export const vendorReadSnapshotSink = derivedSink({
 });
 
 const DIRTY_VENDOR_LIVE_OVERLAY_LIMIT = 250;
-
-const UUID_TEXT_REGEX =
-  "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+const DIRTY_VENDOR_LIVE_OVERLAY_LIMIT_SQL = sql.raw(
+  String(DIRTY_VENDOR_LIVE_OVERLAY_LIMIT),
+);
+const DIRTY_VENDOR_LIVE_OVERLAY_PROBE_LIMIT_SQL = sql.raw(
+  String(DIRTY_VENDOR_LIVE_OVERLAY_LIMIT + 1),
+);
+const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
+  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
+);
+const UUID_TEXT_REGEX_SQL = sql.raw(
+  "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'",
+);
 
 /**
  * Bounded set of Vendor IDs invalidated by narrow pending child writes in
@@ -177,8 +186,8 @@ const narrowDirtyChildVendorIdsSql = (): SQL => sql`
       SELECT d."entityId", d.previous
       FROM "DerivedDirtyTarget" d
       WHERE d.compute = c.compute
-        AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid
-      LIMIT ${DIRTY_VENDOR_LIVE_OVERLAY_LIMIT + 1}
+        AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID_SQL}
+      LIMIT ${DIRTY_VENDOR_LIVE_OVERLAY_PROBE_LIMIT_SQL}
     ) t
   ), narrow_dirty AS MATERIALIZED (
     SELECT ct.compute, ct."entityId", ct.previous
@@ -187,7 +196,7 @@ const narrowDirtyChildVendorIdsSql = (): SQL => sql`
       SELECT compute
       FROM child_targets
       GROUP BY compute
-      HAVING count(*) <= ${DIRTY_VENDOR_LIVE_OVERLAY_LIMIT}
+      HAVING count(*) <= ${DIRTY_VENDOR_LIVE_OVERLAY_LIMIT_SQL}
     )
   ), resolved_ids AS MATERIALIZED (
     (
@@ -204,7 +213,7 @@ const narrowDirtyChildVendorIdsSql = (): SQL => sql`
           AND jsonb_typeof(d.previous->'vendorId') = 'array'
       ) prev
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
-      WHERE val ~* ${UUID_TEXT_REGEX}
+      WHERE val ~* ${UUID_TEXT_REGEX_SQL}
       UNION
       SELECT p."brandId" AS id
       FROM narrow_dirty d
@@ -219,7 +228,7 @@ const narrowDirtyChildVendorIdsSql = (): SQL => sql`
           AND jsonb_typeof(d.previous->'brandId') = 'array'
       ) prev
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
-      WHERE val ~* ${UUID_TEXT_REGEX}
+      WHERE val ~* ${UUID_TEXT_REGEX_SQL}
       UNION
       SELECT p."brandId" AS id
       FROM narrow_dirty d
@@ -242,7 +251,7 @@ const narrowDirtyChildVendorIdsSql = (): SQL => sql`
       ) prev
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS prior(id)
       JOIN "Product" p ON p.id = CASE
-        WHEN prior.id ~* ${UUID_TEXT_REGEX}
+        WHEN prior.id ~* ${UUID_TEXT_REGEX_SQL}
         THEN prior.id::uuid END
       WHERE p."brandId" IS NOT NULL
       UNION
@@ -263,7 +272,7 @@ const narrowDirtyChildVendorIdsSql = (): SQL => sql`
       ) prev
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS prior(id)
       JOIN "Purchase" p ON p.id = CASE
-        WHEN prior.id ~* ${UUID_TEXT_REGEX}
+        WHEN prior.id ~* ${UUID_TEXT_REGEX_SQL}
         THEN prior.id::uuid END
       WHERE p."vendorId" IS NOT NULL
       UNION
@@ -284,7 +293,7 @@ const narrowDirtyChildVendorIdsSql = (): SQL => sql`
       ) prev
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS prior(id)
       JOIN "Purchase" p ON p.id = CASE
-        WHEN prior.id ~* ${UUID_TEXT_REGEX}
+        WHEN prior.id ~* ${UUID_TEXT_REGEX_SQL}
         THEN prior.id::uuid END
       WHERE p."vendorId" IS NOT NULL
       UNION
@@ -315,15 +324,15 @@ const narrowDirtyChildVendorIdsSql = (): SQL => sql`
       ) prev
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS prior(id)
       JOIN "Purchase" p ON p.id = CASE
-        WHEN prior.id ~* ${UUID_TEXT_REGEX}
+        WHEN prior.id ~* ${UUID_TEXT_REGEX_SQL}
         THEN prior.id::uuid END
       WHERE p."vendorId" IS NOT NULL
     )
-    LIMIT ${DIRTY_VENDOR_LIVE_OVERLAY_LIMIT + 1}
+    LIMIT ${DIRTY_VENDOR_LIVE_OVERLAY_PROBE_LIMIT_SQL}
   )
   SELECT id
   FROM resolved_ids
-  WHERE (SELECT count(*) <= ${DIRTY_VENDOR_LIVE_OVERLAY_LIMIT} FROM resolved_ids)
+  WHERE (SELECT count(*) <= ${DIRTY_VENDOR_LIVE_OVERLAY_LIMIT_SQL} FROM resolved_ids)
 `;
 
 /**

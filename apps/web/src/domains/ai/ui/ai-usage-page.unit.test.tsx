@@ -21,7 +21,7 @@ import { formatCompactAiCost } from "~/lib/number-format";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import * as echart from "~/ui/data-ink/echarts";
 
-import { extrapolateModelCost, modelCosts } from "./ai-models-page";
+import { extrapolateModelCost, modelCosts } from "./ai-ladders-model";
 import { AiUsageChart } from "./ai-usage-chart";
 import { aiUsageSummaryRowId, UsageEntityLink } from "./ai-usage-page";
 

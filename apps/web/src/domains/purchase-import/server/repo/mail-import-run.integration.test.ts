@@ -31,7 +31,7 @@ import { recordEmailClassificationObservation } from "~/domains/purchase-import/
 import { saveMailboxMetadata } from "~/domains/purchase-import/server/repo/gmail/persistence";
 import { reviewEmailEvidence } from "~/domains/purchase-import/server/repo/mail-decision-review";
 import { promoteHistoricalAcceptedObservation } from "~/domains/purchase-import/server/repo/reconciliation-observations";
-import { paidRunPreflight } from "~/domains/purchase-import/server/service/execution-transport";
+import { runRequestPreflight } from "~/domains/purchase-import/server/service/execution-transport";
 import { reviewOrderTarget } from "~/domains/purchase-money/server/repo/order-purchase-review";
 import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
@@ -2882,7 +2882,7 @@ describe("mail research admission", () => {
       const paidGateway = (runId: string) =>
         gatewayFetchThrough({
           provider,
-          beforePaidRequest: paidRunPreflight(
+          beforeRequest: runRequestPreflight(
             ctx.db,
             parseEntityId("run", runId),
           ),

@@ -100,7 +100,7 @@ export async function produceFieldAnswer(
   input: FieldAskInput,
   runId: string | null,
   options?: {
-    beforeIncludedRequest?: SuggestFieldsPorts["beforeIncludedRequest"];
+    beforeRequest?: SuggestFieldsPorts["beforeRequest"];
   },
 ): Promise<Produced<FieldAnswer>> {
   if (!input.questions)
@@ -122,7 +122,7 @@ export async function produceFieldAnswer(
     );
   return evaluateField(db, input, runId, prepared, {
     prepareOnly: false,
-    beforeIncludedRequest: options?.beforeIncludedRequest,
+    beforeRequest: options?.beforeRequest,
   });
 }
 
@@ -198,13 +198,13 @@ async function evaluateField(
     resolveLabels,
     classification,
     categoryOptions,
-    beforeIncludedRequest,
+    beforeRequest,
   }: {
     prepareOnly: boolean;
     resolveLabels?: SuggestFieldsPorts["resolveLabels"];
     classification?: SuggestFieldsPorts["classification"];
     categoryOptions?: SuggestFieldsPorts["categoryOptions"];
-    beforeIncludedRequest?: SuggestFieldsPorts["beforeIncludedRequest"];
+    beforeRequest?: SuggestFieldsPorts["beforeRequest"];
   },
 ): Promise<Produced<FieldAnswer & Partial<PreparedFieldQuestions>>> {
   const plan = fieldPlan(input.entity, input.field);
@@ -240,7 +240,7 @@ async function evaluateField(
           applicationCache: false,
           decisionModel: input.includedModel,
           funding: "included",
-          beforeIncludedRequest,
+          beforeRequest,
           onAnswered: (answered) => {
             overflowModel = answered;
           },

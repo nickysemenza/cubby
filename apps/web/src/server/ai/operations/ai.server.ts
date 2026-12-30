@@ -3,6 +3,7 @@ import {
   detectedProductMatchSchema,
 } from "@cubby/schemas/ai";
 import type { FieldSuggestionsInput } from "@cubby/schemas/ai";
+import { AI_USAGE_RAW_RETENTION_DAYS } from "@cubby/schemas/ai-cost";
 
 import { aiContract, aiStreamsContract } from "~/domains/ai/ai.contract";
 import { applyFinanceCategorySuggestion } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
@@ -25,12 +26,18 @@ import { suggestExternalIdKind } from "~/server/ai/external-id-kind";
 import { readDecisionCoverage } from "~/server/ai/fields/repo/decision-coverage";
 import { readDecisionRedundancy } from "~/server/ai/fields/repo/decision-redundancy";
 import { suggestFields } from "~/server/ai/fields/suggest";
+import {
+  readAiFundingStatus,
+  readWorkersAiDailyNeurons,
+} from "~/server/ai/funding";
 import { readFundingWaits } from "~/server/ai/funding-wait";
 import { listAiModelPricing } from "~/server/ai/model-pricing";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import {
+  buildHouseholdDayBuckets,
   listAiUsageFilterOptions,
   listRecentAiUsage,
+  summarizeAiLadderHealth,
   summarizeAiUsage,
   summarizeRunUsageBenchmarks,
 } from "~/server/ai/repo/ai-usage";
@@ -215,6 +222,33 @@ export const aiHandlers = implementOperationDomain(aiContract, {
   runUsageBenchmarks: async (context, input) => ({
     items: await summarizeRunUsageBenchmarks(context.db, input.days),
   }),
+  ladderOverview: async (context, input) => {
+    const now = new Date();
+    const [funding, workersAi, pricing, benchmarks, summary, health] =
+      await Promise.all([
+        readAiFundingStatus(context.db, { now }),
+        readWorkersAiDailyNeurons(now),
+        listAiModelPricing(),
+        summarizeRunUsageBenchmarks(context.db, input.days),
+        summarizeAiUsage(context.db, input.days, "by_feature"),
+        summarizeAiLadderHealth(context.db, input.days, now),
+      ]);
+    const observedDays = [
+      ...summary.map((row) => row.day),
+      ...health.flatMap((row) => Object.keys(row.dailyFailedCalls)),
+    ];
+    return {
+      days: input.days,
+      rawRetentionDays: AI_USAGE_RAW_RETENTION_DAYS,
+      buckets: buildHouseholdDayBuckets(input.days, observedDays, now),
+      funding,
+      workersAi,
+      pricing,
+      benchmarks,
+      summary,
+      health,
+    };
+  },
 });
 
 export const aiStreamHandlers = implementSubscriptionDomain(aiStreamsContract, {

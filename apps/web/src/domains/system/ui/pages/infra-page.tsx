@@ -1,7 +1,5 @@
 import { getRouteApi } from "@tanstack/react-router";
 
-import { AiFundingSettings } from "~/domains/account/ui/ai-funding";
-import { AiModelsPage } from "~/domains/ai/ui/ai-models-page";
 import { AiUsagePage } from "~/domains/ai/ui/ai-usage-page";
 import { DbMetrics } from "~/domains/ai/ui/db-metrics";
 import { DecisionsCatalog } from "~/domains/ai/ui/decisions-catalog";
@@ -14,7 +12,6 @@ import { FetchesContent } from "~/domains/system/ui/pages/fetches-page";
 import { Page } from "~/entity/page/page";
 import { useTabParam } from "~/lib/hooks/use-tab-param";
 import { Picker } from "~/ui/forms/picker";
-import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 const route = getRouteApi("/_authenticated/system/infra");
@@ -23,8 +20,7 @@ const INFRA_VIEWS = [
   { value: "execution", label: "Execution" },
   { value: "database", label: "Database" },
   { value: "decisions", label: "AI decisions" },
-  { value: "models", label: "Models" },
-  { value: "usage", label: "AI usage" },
+  { value: "usage", label: "AI" },
   { value: "fetches", label: "Fetches" },
 ] as const satisfies readonly { value: InfraView; label: string }[];
 
@@ -32,7 +28,7 @@ export function InfraPage() {
   const search = route.useSearch();
   const navigate = route.useNavigate();
   const viewTab = useTabParam(
-    search.view,
+    search.view === "models" ? "usage" : search.view,
     "execution",
     infraViewSchema,
     (next) =>
@@ -40,7 +36,7 @@ export function InfraPage() {
         search: (previous) => ({ ...previous, view: next }),
       }),
   );
-  const activeView = viewTab.value;
+  const activeView = viewTab.value === "models" ? "usage" : viewTab.value;
 
   return (
     <Page
@@ -87,15 +83,7 @@ export function InfraPage() {
             }
           />
         ) : null}
-        {activeView === "models" ? <AiModelsPage /> : null}
-        {activeView === "usage" ? (
-          <Stack gap="lg">
-            <Section id="ai-funding" headingAs="h2" title="AI funding">
-              <AiFundingSettings />
-            </Section>
-            <AiUsagePage />
-          </Stack>
-        ) : null}
+        {activeView === "usage" ? <AiUsagePage /> : null}
         {activeView === "fetches" ? <FetchesContent /> : null}
       </Stack>
     </Page>

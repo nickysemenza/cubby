@@ -29,6 +29,7 @@ import {
 import {
   listAiUsageForRun,
   listRecentAiUsage,
+  summarizeAiLadderHealth,
   summarizeAiUsage,
 } from "./ai-usage";
 import { seedImageAnswerCost } from "./image-answer-cost.fixtures";
@@ -617,5 +618,108 @@ describe("independent persisted cost totals", () => {
     expect(run).toMatchObject(expected);
     expect(run.billingReasons?.sort()).toEqual(["discount", "plan", "unknown"]);
     expect((await summarizeAiUsage(ctx.db, 7))[0]).toMatchObject(expected);
+  });
+});
+
+describe("summarizeAiLadderHealth", () => {
+  const ctx = withTestDb();
+  it("partitions plan vs credit rows cleanly and computes exact raw p95 and failure counts", async () => {
+    const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
+    const now = new Date();
+    const durations = [100, 200, 300, 400, 1000];
+    await getDb(ctx.db)
+      .insert(aiUsage)
+      .values([
+        ...durations.map((durationMs, index) => ({
+          runId,
+          feature: "synthetic-health",
+          operation: "chat",
+          provider: "openai",
+          model: QUALITY_MODEL,
+          transport: "chatgpt" as const,
+          status: index === 4 ? ("failed" as const) : ("succeeded" as const),
+          durationMs,
+          costEvidence: {
+            standard: { source: "estimate" as const },
+            charged: { source: "estimate" as const },
+            billingReason: "plan" as const,
+          },
+          createdAt: now,
+        })),
+        {
+          runId,
+          feature: "synthetic-health",
+          operation: "chat",
+          provider: "openai",
+          model: QUALITY_MODEL,
+          transport: "gateway" as const,
+          status: "succeeded" as const,
+          durationMs: 250,
+          costEvidence: {
+            standard: { source: "estimate" as const },
+            charged: { source: "estimate" as const },
+            billingReason: "subscriber_credit" as const,
+          },
+          createdAt: now,
+        },
+        {
+          runId,
+          feature: "synthetic-health",
+          operation: "legacy",
+          provider: "legacy-vendor",
+          model: "legacy-model-v1",
+          transport: "gateway" as const,
+          status: "failed" as const,
+          durationMs: 500,
+          createdAt: now,
+        },
+      ]);
+
+    const rows = await summarizeAiLadderHealth(ctx.db, 7, now);
+    const byRung = new Map(rows.map((row) => [row.rungId, row]));
+
+    expect(byRung.get("chat:plan")).toMatchObject({
+      ladderId: "chat",
+      observedCalls: 5,
+      failedCalls: 1,
+      p95DurationMs: 880,
+    });
+    expect(
+      Object.values(byRung.get("chat:plan")?.dailyFailedCalls ?? {}).reduce(
+        (sum, n) => sum + n,
+        0,
+      ),
+    ).toBe(1);
+
+    expect(byRung.get("chat:openaiCredit")).toMatchObject({
+      ladderId: "chat",
+      observedCalls: 1,
+      failedCalls: 0,
+      p95DurationMs: 250,
+      dailyFailedCalls: {},
+    });
+
+    expect(
+      byRung.get("historical:legacy-vendor:legacy-model-v1"),
+    ).toMatchObject({
+      ladderId: "historical",
+      observedCalls: 1,
+      failedCalls: 1,
+      p95DurationMs: 500,
+    });
+
+    // Server-side rung filter applies before SQL LIMIT so newer rows on
+    // another rung never hide earlier rows on the selected rung.
+    const creditRecent = await listRecentAiUsage(ctx.db, {
+      limit: 1,
+      filters: { rung: "chat:openaiCredit" },
+    });
+    expect(creditRecent).toHaveLength(1);
+    expect(creditRecent[0]).toMatchObject({
+      provider: "openai",
+      model: QUALITY_MODEL,
+      transport: "gateway",
+      durationMs: 250,
+    });
   });
 });

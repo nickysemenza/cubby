@@ -5,13 +5,13 @@ import type {
   AiUsageTransport,
 } from "@cubby/schemas/ai";
 import { AI_USAGE_TRANSPORT_LABELS as transportLabels } from "@cubby/schemas/telemetry";
-import { mapRecord, recordKeys } from "@cubby/schemas/values/record";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { hashKey, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import type { CellData, RowData } from "@tanstack/react-table";
 import { type ReactNode, useId, useMemo, useState } from "react";
 
+import { AiLaddersMatrix } from "~/domains/ai/ui/ai-ladders-matrix";
 import {
   AiUsageChart,
   AiUsageChartPlaceholder,
@@ -25,11 +25,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import RTable from "~/entity/table/table";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { formatDuration } from "~/lib/format-duration";
-import {
-  formatCount,
-  formatCurrency,
-  formatAiCost as formatUsageCost,
-} from "~/lib/number-format";
+import { formatCount } from "~/lib/number-format";
 import { AiCost } from "~/ui/data-ink/ai-cost";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
@@ -44,11 +40,6 @@ import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { RecordList } from "~/ui/domain/record-list";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
-import { AiIcon } from "~/ui/icons/ai.gen";
-import { MoneyIcon } from "~/ui/icons/money.gen";
-import { PendingIcon } from "~/ui/icons/pending.gen";
-import { ProductCategoryIcon } from "~/ui/icons/product-category.gen";
-import { TrendIcon } from "~/ui/icons/trend.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -72,30 +63,6 @@ const statusLabels = {
   succeeded: "Succeeded",
   failed: "Failed",
 } satisfies Record<AiUsageStatus, string>;
-
-type UsageTotals = Pick<
-  AiUsageSummaryRow,
-  | "inputTokens"
-  | "outputTokens"
-  | "cacheReadTokens"
-  | "cacheWriteTokens"
-  | "chargedCost"
-  | "standardCost"
-  | "chargedUnpricedCount"
-  | "standardUnpricedCount"
-  | "failedWithoutUsageCount"
-  | "savings"
-  | "savingsByReason"
-  | "comparedCalls"
-  | "durationMs"
-> & { calls: number };
-
-const SAVINGS_REASON_LABELS = {
-  plan: "plan",
-  subscriberCredit: "credits",
-  cache: "cache",
-  discount: "discount",
-} satisfies Record<keyof AiUsageSummaryRow["savingsByReason"], string>;
 
 function isSupportedEntityKind(
   value: string | null,
@@ -126,85 +93,6 @@ const STATUS_OPTIONS: readonly PickerOption[] = [
 
 function formatTokens(value: number | null | undefined): string {
   return formatCount(value ?? 0);
-}
-
-export function usageTotals(rows: AiUsageSummaryRow[]): UsageTotals {
-  return rows.reduce<UsageTotals>(
-    (totals, row) => ({
-      calls: totals.calls + row.count,
-      inputTokens: totals.inputTokens + row.inputTokens,
-      outputTokens: totals.outputTokens + row.outputTokens,
-      cacheReadTokens: totals.cacheReadTokens + row.cacheReadTokens,
-      cacheWriteTokens: totals.cacheWriteTokens + row.cacheWriteTokens,
-      chargedCost: totals.chargedCost + row.chargedCost,
-      standardCost: totals.standardCost + row.standardCost,
-      chargedUnpricedCount:
-        totals.chargedUnpricedCount + row.chargedUnpricedCount,
-      standardUnpricedCount:
-        totals.standardUnpricedCount + row.standardUnpricedCount,
-      failedWithoutUsageCount:
-        totals.failedWithoutUsageCount + row.failedWithoutUsageCount,
-      savings: totals.savings + row.savings,
-      savingsByReason: mapRecord(
-        recordKeys(SAVINGS_REASON_LABELS),
-        (reason) =>
-          totals.savingsByReason[reason] + row.savingsByReason[reason],
-      ),
-      comparedCalls: totals.comparedCalls + row.comparedCalls,
-      durationMs: totals.durationMs + row.durationMs,
-    }),
-    {
-      calls: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      chargedCost: 0,
-      standardCost: 0,
-      chargedUnpricedCount: 0,
-      standardUnpricedCount: 0,
-      failedWithoutUsageCount: 0,
-      savings: 0,
-      savingsByReason: { plan: 0, subscriberCredit: 0, cache: 0, discount: 0 },
-      comparedCalls: 0,
-      durationMs: 0,
-    },
-  );
-}
-
-function formatUsageKpiCost(value: number | null | undefined): ReactNode {
-  if (value == null) return "unpriced";
-  return (
-    <span title={`Exact: ${formatUsageCost(value)}`}>
-      {formatCurrency(value, 2, { fixedCents: true })}
-    </span>
-  );
-}
-
-function savingsBreakdown(totals: UsageTotals): string {
-  const parts = recordKeys(SAVINGS_REASON_LABELS)
-    .filter((reason) => totals.savingsByReason[reason] !== 0)
-    .map(
-      (reason) =>
-        `${SAVINGS_REASON_LABELS[reason]} ${formatCurrency(totals.savingsByReason[reason], 2, { fixedCents: true })}`,
-    );
-  return [
-    ...parts,
-    `${formatCount(totals.comparedCalls)} of ${formatCount(totals.calls)} calls compared`,
-  ].join(" · ");
-}
-
-function unpricedDetail(unpriced: number, totals: UsageTotals): string {
-  const known =
-    unpriced > 0 && unpriced < totals.calls - totals.failedWithoutUsageCount
-      ? "Known subtotal · "
-      : "";
-  return (
-    known +
-    (totals.failedWithoutUsageCount > 0
-      ? `${formatCount(unpriced)} calls unpriced · ${formatCount(totals.failedWithoutUsageCount)} failed without usage`
-      : `${formatCount(unpriced)} calls unpriced`)
-  );
 }
 
 /** Exported for the UUID-boundary regression test; not part of the page's public surface. */
@@ -614,7 +502,7 @@ function DimensionSelect({
   );
 }
 
-export const USAGE_WINDOW_OPTIONS: readonly PickerOption[] = [
+const USAGE_WINDOW_OPTIONS: readonly PickerOption[] = [
   AI_USAGE_DEFAULT_DAYS,
   30,
   90,
@@ -626,9 +514,9 @@ const RECENT_LIMIT_OPTIONS: readonly PickerOption[] = [25, 50, 100, 200].map(
 const USAGE_METRICS = [
   "Calls",
   "Charged cost",
-  "Standard cost",
+  "Standard API equiv",
   "Savings",
-  "Provider time",
+  "Error rate",
 ] as const;
 
 export function AiUsagePage() {
@@ -778,8 +666,8 @@ export function AiUsagePage() {
       {/* A new window mounts a fresh boundary, so the previous window's
           figures never stand in for the selected one. */}
       <QuerySection
-        key={hashKey(ai.usageSummary.queryKey({ days }))}
-        title="AI usage summary"
+        key={hashKey(ai.ladderOverview.queryKey({ days }))}
+        title="AI ladders and spend"
         fallback={<UsageSummaryPlaceholder />}
       >
         <UsageSummary
@@ -815,7 +703,7 @@ export function AiUsagePage() {
   );
 }
 
-/** The window's figures, daily chart and grouped table, from one summary read. */
+/** The window's routing ladders, funding state, daily chart and grouped table, from one overview read. */
 function UsageSummary({
   days,
   dimension,
@@ -833,10 +721,13 @@ function UsageSummary({
   selection: UsageChartSelection | null;
   onSelect: (selection: UsageChartSelection | null) => void;
 }) {
-  const summaryQuery = useSuspenseQuery(ai.usageSummary.queryOptions({ days }));
-  const summaryRows = summaryQuery.error ? undefined : summaryQuery.data.items;
-  const totals = useMemo(() => usageTotals(summaryRows ?? []), [summaryRows]);
-  const pricedEligibleCalls = totals.calls - totals.failedWithoutUsageCount;
+  const overviewQuery = useSuspenseQuery({
+    ...ai.ladderOverview.queryOptions({ days }),
+    refetchOnMount: true,
+    refetchOnWindowFocus: true,
+  });
+  const overview = overviewQuery.data;
+  const summaryRows = overviewQuery.error ? undefined : overview.summary;
   const selectedSummaryRows = useMemo(
     () =>
       selection
@@ -848,73 +739,16 @@ function UsageSummary({
   );
   return (
     <>
-      {!summaryQuery.error ? (
-        <KeyNumbers
-          layout="strip"
-          label="AI usage totals"
-          items={[
-            {
-              id: "calls",
-              label: "Calls",
-              icon: AiIcon,
-              value: formatTokens(totals.calls),
-              context: `${formatTokens(totals.inputTokens)} in / ${formatTokens(totals.outputTokens)} out`,
-            },
-            {
-              id: "charged-cost",
-              label: "Charged cost",
-              icon: MoneyIcon,
-              money: true,
-              value: formatUsageKpiCost(
-                pricedEligibleCalls > 0 &&
-                  totals.chargedUnpricedCount === pricedEligibleCalls
-                  ? null
-                  : totals.chargedCost,
-              ),
-              context: unpricedDetail(totals.chargedUnpricedCount, totals),
-            },
-            {
-              id: "standard-cost",
-              label: "Standard cost",
-              icon: ProductCategoryIcon,
-              money: true,
-              value: formatUsageKpiCost(
-                pricedEligibleCalls > 0 &&
-                  totals.standardUnpricedCount === pricedEligibleCalls
-                  ? null
-                  : totals.standardCost,
-              ),
-              context: unpricedDetail(totals.standardUnpricedCount, totals),
-            },
-            {
-              id: "savings",
-              label: "Savings",
-              icon: TrendIcon,
-              money: true,
-              tone: totals.savings > 0 ? "positive" : undefined,
-              value:
-                totals.comparedCalls > 0
-                  ? formatUsageKpiCost(totals.savings)
-                  : "—",
-              context: savingsBreakdown(totals),
-            },
-            {
-              id: "provider-time",
-              label: "Provider time",
-              icon: PendingIcon,
-              value: formatDuration(totals.durationMs),
-              context: `${formatTokens(totals.inputTokens + totals.outputTokens)} total tokens`,
-            },
-          ]}
-        />
-      ) : null}
+      <section id="ai-funding" aria-label="AI routing ladders and funding">
+        <AiLaddersMatrix overview={overview} />
+      </section>
 
       <UsageSection title="Cost by day">
-        {summaryQuery.error ? (
+        {overviewQuery.error ? (
           <ErrorDisplay
-            error={summaryQuery.error}
+            error={overviewQuery.error}
             onRetry={async () => {
-              await summaryQuery.refetch();
+              await overviewQuery.refetch();
             }}
           />
         ) : (
@@ -949,9 +783,9 @@ function UsageSummary({
         ) : null}
         <SummaryTable
           rows={selectedSummaryRows}
-          error={summaryQuery.error}
+          error={overviewQuery.error}
           onRetry={async () => {
-            await summaryQuery.refetch();
+            await overviewQuery.refetch();
           }}
         />
       </UsageSection>

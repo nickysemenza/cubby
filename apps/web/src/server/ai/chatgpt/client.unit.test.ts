@@ -139,7 +139,9 @@ const sendThroughPlan = (
     provider: "openai",
     funding,
     chatGpt: (body, options) => connectedChatGptInference(plan, body, options),
-    beforePaidRequest: admission,
+    beforeRequest: async ({ metered }) => {
+      if (metered) await admission();
+    },
     gateway,
   });
   return {

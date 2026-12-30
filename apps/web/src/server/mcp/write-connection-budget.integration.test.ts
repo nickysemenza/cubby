@@ -7,6 +7,7 @@ import { retainedMailFixture } from "~/domains/purchase-import/server/operations
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { readResearchBasis } from "~/server/ai/fields/research-record";
 import { withConnection } from "~/server/db";
+import { INTERACTIVE_CONNECTIONS } from "~/server/db/db-runtime-resolver";
 import { getDb } from "~/server/db/helpers/core";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { run as runTable } from "~/server/db/schema";
@@ -55,8 +56,15 @@ describe("MCP write connection budget", () => {
     const request = requireActor(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
-    // Occupy both strong leases inside this request. The failed dispatch must
-    // have a definite outcome before a caller retries it.
+    // Occupy all interactive leases inside this request. The failed dispatch
+    // must have a definite outcome before a caller retries it.
+    const holdConnections = <T>(
+      count: number,
+      fn: () => Promise<T>,
+    ): Promise<T> =>
+      count <= 0
+        ? fn()
+        : withConnection(ctx.db, () => holdConnections(count - 1, fn));
     const stopped = await callMcpTool(
       createMcpServer(),
       "run",
@@ -64,9 +72,7 @@ describe("MCP write connection budget", () => {
       {
         ...request,
         currentParty: () =>
-          withConnection(ctx.db, () =>
-            withConnection(ctx.db, request.currentParty),
-          ),
+          holdConnections(INTERACTIVE_CONNECTIONS, request.currentParty),
       },
     );
     expect(stopped.isError).toBe(true);

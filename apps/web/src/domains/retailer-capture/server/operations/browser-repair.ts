@@ -2612,7 +2612,7 @@ async function classifyStagedImage(
     runId: options.runId,
     feature: "purchase_import_agent" as const,
     operation: "browser_repair.verify_staged_image",
-    beforePaidRequest: () =>
+    beforeRequest: () =>
       assertCoordinatorSend(options.db, options.runId, "paid"),
   };
   if (options.includedOnly) {
@@ -2628,7 +2628,7 @@ async function classifyStagedImage(
         ...usage,
         funding: "included",
         softFundingFailure: true,
-        beforeIncludedRequest: admit,
+        beforeRequest: admit,
         interactive: true,
         minTier: "standard",
         // verifyCoverOnce owns the durable verdict for these exact bytes.
