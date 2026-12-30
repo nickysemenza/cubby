@@ -67,7 +67,10 @@ export function ChatGptPlanSettings({
   const connected = status.data?.connected === true;
   const dismiss = useMutation({
     mutationFn: () => request(chatGptStatus, memberQuery, "PATCH"),
-    onSuccess: (data) => client.setQueryData(statusKey, data),
+    onSuccess: async (data) => {
+      client.setQueryData(statusKey, data);
+      await client.refetchQueries({ queryKey: ["chatgpt", "status"] });
+    },
   });
   const models = useQuery({
     queryKey: modelKey,
@@ -156,9 +159,11 @@ export function ChatGptPlanSettings({
                   {status.data?.email}
                 </p>
               </div>
-              <Button variant="outline" onClick={() => setSetup(true)}>
-                Reconnect ChatGPT
-              </Button>
+              {!isOther ? (
+                <Button variant="outline" onClick={() => setSetup(true)}>
+                  Reconnect ChatGPT
+                </Button>
+              ) : null}
               <Button
                 variant="outline"
                 disabled={disconnect.isPending}
@@ -169,7 +174,9 @@ export function ChatGptPlanSettings({
             </Row>
             {status.data?.needsReauthorization ? (
               <p className="text-xs text-muted-foreground">
-                Skipped until reconnected. Subscription-only tasks stay paused.
+                {isOther && target
+                  ? `Skipped until ${target.name} reconnects from their own login. Subscription-only tasks stay paused.`
+                  : "Skipped until reconnected. Subscription-only tasks stay paused."}
               </p>
             ) : null}
             {!status.data?.needsReauthorization ? (
@@ -208,6 +215,11 @@ export function ChatGptPlanSettings({
               </>
             ) : null}
           </>
+        ) : isOther && target ? (
+          <StatusText>
+            Not connected. Sign in as {target.name} to connect their ChatGPT
+            plan.
+          </StatusText>
         ) : (
           <Row align="center" justify="between" gap="sm" wrap>
             <StatusText>Not connected.</StatusText>
@@ -216,7 +228,7 @@ export function ChatGptPlanSettings({
             </Button>
           </Row>
         )}
-        {setup ? (
+        {setup && !isOther ? (
           <Stack gap="sm">
             <p className="text-sm">
               From your local Cubby checkout on your Mac, run the command below.

@@ -131,7 +131,10 @@ export function useSettingsHouseholdMembers(): {
   return {
     members,
     selfMember,
-    showToggle: members.length >= 2,
+    // Require the signed-in user to be resolved and linked to a household
+    // member before showing the split toggle so own controls never flash as
+    // another member's during initial session load.
+    showToggle: selfMember !== null && members.length >= 2,
   };
 }
 
@@ -329,16 +332,17 @@ export function SettingsSplitSections({
               </header>
               <div className="settings-split-cells">
                 {members.map((member) => (
-                  <div
+                  <fieldset
                     key={member.shortcode}
-                    className="settings-split-cell"
+                    className="settings-split-cell m-0 min-w-0 border-0 p-0"
                     data-settings-member={member.shortcode}
                   >
+                    <legend className="sr-only">{member.name}</legend>
                     <div className="settings-split-cell-member">
                       <MemberHeading member={member} />
                     </div>
                     {band.renderMember(member)}
-                  </div>
+                  </fieldset>
                 ))}
               </div>
             </section>

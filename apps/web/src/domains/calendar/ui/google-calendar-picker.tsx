@@ -149,12 +149,21 @@ export function GoogleCalendarPicker({
       (connection) => connection.ledgerPartyShortcode === member,
     );
   }, [query.data, member]);
+  const canEditConnection = (connection: {
+    canManage: boolean;
+    canEdit?: boolean;
+  }) =>
+    member
+      ? (connection.canEdit ?? connection.canManage)
+      : connection.canManage;
   const autoDiscovered = useRef<string | null>(null);
   const needsInitialDiscovery =
     memberConnections
       .filter(
-        ({ canManage, calendarScopeGranted, sources }) =>
-          canManage && calendarScopeGranted && sources.length === 0,
+        (connection) =>
+          canEditConnection(connection) &&
+          connection.calendarScopeGranted &&
+          connection.sources.length === 0,
       )
       .map(({ accountId }) => accountId)
       .join(",") ?? "";
@@ -184,8 +193,8 @@ export function GoogleCalendarPicker({
   const connected =
     calendarAccess ||
     memberConnections.some(
-      ({ canManage, calendarScopeGranted }) =>
-        canManage && calendarScopeGranted,
+      (connection) =>
+        canEditConnection(connection) && connection.calendarScopeGranted,
     );
   const accessReady =
     (memberName ? true : accounts.isSuccess) && query.isSuccess;
@@ -193,18 +202,29 @@ export function GoogleCalendarPicker({
 
   const visibleConnections = useMemo(
     () =>
-      memberConnections.filter(
-        (connection) =>
-          connection.calendarScopeGranted || connection.sources.length > 0,
-      ),
-    [memberConnections],
+      memberConnections.filter((connection) => {
+        if (member) {
+          return (
+            connection.calendarScopeGranted || connection.sources.length > 0
+          );
+        }
+        return (
+          (connection.canManage && connection.calendarScopeGranted) ||
+          connection.sources.some((source) =>
+            connection.canManage ? true : source.enabled,
+          )
+        );
+      }),
+    [member, memberConnections],
   );
   const allRows = useMemo<CalendarRow[]>(() => {
+    // Compute duplicate-import hints across all household connections so split
+    // member columns still warn when the same calendar is enabled elsewhere.
     const enabledByRemoteId = new Map<
       string,
       Array<{ accountId: string; label: string }>
     >();
-    for (const connection of visibleConnections) {
+    for (const connection of query.data?.connections ?? []) {
       for (const source of connection.sources) {
         // Birthdays calendars share one Google ID across accounts but hold
         // each person's own contacts, so they are distinct calendars.
@@ -217,8 +237,16 @@ export function GoogleCalendarPicker({
         enabledByRemoteId.set(source.remoteCalendarId, list);
       }
     }
-    return visibleConnections.flatMap((connection) =>
-      connection.sources.map((source) => {
+    return visibleConnections.flatMap((connection) => {
+      const editable = member
+        ? (connection.canEdit ?? connection.canManage)
+        : connection.canManage;
+      const visibleSources = member
+        ? connection.sources
+        : connection.canManage
+          ? connection.sources
+          : connection.sources.filter((source) => source.enabled);
+      return visibleSources.map((source) => {
         const other =
           source.kind === "birthdays"
             ? undefined
@@ -227,14 +255,14 @@ export function GoogleCalendarPicker({
                 ?.find((entry) => entry.accountId !== connection.accountId);
         return {
           source,
-          editable: connection.canManage,
+          editable,
           accountEmail: connection.email,
           blocked: source.isCubbySubscription || Boolean(source.unavailableAt),
           importedElsewhere: other?.label ?? null,
         };
-      }),
-    );
-  }, [visibleConnections]);
+      });
+    });
+  }, [member, query.data, visibleConnections]);
   const normalizedFilter = filter.trim().toLowerCase();
   const rows = useMemo(
     () =>

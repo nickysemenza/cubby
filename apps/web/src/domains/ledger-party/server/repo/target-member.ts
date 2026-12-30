@@ -34,15 +34,31 @@ export type TargetMemberContext = Pick<
 >;
 
 /**
- * Only a direct human member session (never an Agent, Run or system task) may
- * inspect or modify another household member's settings.
+ * Whether the request comes from a direct signed-in human member session
+ * (cookie or native bearer session), never an API key, OAuth/MCP connector,
+ * Agent, Run or system task.
+ */
+export function isDirectMemberSession(
+  context: Pick<TargetMemberContext, "auth" | "actorContext">,
+): boolean {
+  if (context.auth.sessionId === null) return false;
+  const { runId, agentId, channel } = context.actorContext;
+  if (runId || agentId || channel === "system" || channel === "mcp") {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Only a direct human member session (never an API key, OAuth/MCP connector,
+ * Agent, Run or system task) may inspect or modify another household member's
+ * settings.
  */
 export function assertDirectMemberSession(
-  context: Pick<TargetMemberContext, "actorContext">,
+  context: Pick<TargetMemberContext, "auth" | "actorContext">,
 ) {
   requireMemberControl(context.actorContext);
-  const { runId, agentId, channel } = context.actorContext;
-  if (runId || agentId || channel === "system") {
+  if (!isDirectMemberSession(context)) {
     throw createAppError(
       "HOUSEHOLD_MEMBER_REQUIRED",
       "A household member must make this change directly.",

@@ -284,7 +284,7 @@ export const purchaseImportContract = defineContract(
     }),
     mailImport: query({
       description:
-        "The member's connected Gmail mailboxes with their automatic Mail import switch and targeted-search progress. AI funding for the imports is household-wide: ai_funding_read.status.",
+        "A household member's connected Gmail mailboxes with their automatic Mail import switch and targeted-search progress (member is optional and direct-session only; omitted defaults to the calling member). AI funding for the imports is household-wide: ai_funding_read.status.",
       input: z.strictObject({
         member: setMailImportInput.shape.member,
       }),

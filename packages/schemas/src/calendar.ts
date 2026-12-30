@@ -1219,10 +1219,14 @@ export const googleCalendarConnectionOut = z
     /** Linked household member owning this Google account, when linked. */
     ledgerPartyShortcode: ledgerPartyShortcode.nullable().optional(),
     /**
-     * Whether the viewer may manage calendars on this connection. Linked
-     * household members can manage every household member's Google account.
+     * The viewer owns this connection and may sync or manage its calendars.
      */
     canManage: z.boolean(),
+    /**
+     * True when a direct household member session may edit/enable calendars on
+     * this connection (including another household member's account).
+     */
+    canEdit: z.boolean().optional(),
     /** The account granted `calendar.readonly`; false means reconnect. */
     calendarScopeGranted: z.boolean(),
     sources: z.array(googleCalendarSourceOut),

@@ -5,6 +5,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { accountHandlers } from "~/domains/account/server/operations/account.server";
+import { calendarHandlers } from "~/domains/calendar/server/operations/calendar.server";
 import {
   listGoogleCalendars,
   updateGoogleCalendar,
@@ -163,31 +164,51 @@ describe("cross-member household settings operations", () => {
     ).toEqual({ ok: true, data: [] });
   });
 
-  it("blocks agent or system sessions from reading or editing another member's settings", async () => {
+  it("blocks agent, API-key, and system sessions from reading or editing another member's settings", async () => {
     const { otherShortcode } = await seedTwoLinkedMembers();
     const base = memberContext();
-    const agentContext = {
-      ...base,
-      actorContext: {
-        ...base.actorContext,
-        agentId: "pi:test",
-        channel: "mcp" as const,
+    const blockedContexts = [
+      {
+        ...base,
+        actorContext: {
+          ...base.actorContext,
+          agentId: "pi:test",
+          channel: "mcp" as const,
+        },
       },
-    };
+      {
+        ...base,
+        auth: { ...base.auth, sessionId: null },
+        actorContext: {
+          ...base.actorContext,
+          channel: "api" as const,
+        },
+      },
+      {
+        ...base,
+        auth: { ...base.auth, sessionId: null },
+        actorContext: {
+          ...base.actorContext,
+          channel: "system" as const,
+        },
+      },
+    ];
 
-    const readBlocked = await accountHandlers.operations.memberSettings(
-      opReq({ member: otherShortcode }, agentContext),
-    );
-    expect(readBlocked.ok).toBe(false);
-    if (readBlocked.ok) throw new Error("expected failure");
-    expect(readBlocked.error.message).toMatch(/session|directly/u);
+    for (const blocked of blockedContexts) {
+      const readBlocked = await accountHandlers.operations.memberSettings(
+        opReq({ member: otherShortcode }, blocked),
+      );
+      expect(readBlocked.ok).toBe(false);
+      if (readBlocked.ok) throw new Error("expected failure");
+      expect(readBlocked.error.message).toMatch(/session|directly/u);
 
-    const writeBlocked = await accountHandlers.operations.updateProfileName(
-      opReq({ member: otherShortcode, name: "Blocked" }, agentContext),
-    );
-    expect(writeBlocked.ok).toBe(false);
-    if (writeBlocked.ok) throw new Error("expected failure");
-    expect(writeBlocked.error.message).toMatch(/session|directly/u);
+      const writeBlocked = await accountHandlers.operations.updateProfileName(
+        opReq({ member: otherShortcode, name: "Blocked" }, blocked),
+      );
+      expect(writeBlocked.ok).toBe(false);
+      if (writeBlocked.ok) throw new Error("expected failure");
+      expect(writeBlocked.error.message).toMatch(/session|directly/u);
+    }
   });
 
   it("lets one household member manage another member's Google calendars and mail import switch", async () => {
@@ -223,24 +244,72 @@ describe("cross-member household settings operations", () => {
       })
       .returning();
 
-    const listed = await listGoogleCalendars(ctx.db, ctx.actor.userId);
-    const samConnection = listed.connections.find(
+    // Direct household member session sees other member's disabled calendar as editable
+    // while keeping canManage strictly false (not own account).
+    const listedDirect = await calendarHandlers.operations.listGoogleCalendars(
+      opReq(undefined),
+    );
+    expect(listedDirect.ok).toBe(true);
+    if (!listedDirect.ok) throw new Error("expected ok");
+    const samConnection = listedDirect.data.connections.find(
       (c) => c.accountId === googleAccountId,
     );
     expect(samConnection).toBeDefined();
-    expect(samConnection?.canManage).toBe(true);
+    expect(samConnection?.canManage).toBe(false);
+    expect(samConnection?.canEdit).toBe(true);
     expect(samConnection?.ledgerPartyShortcode).toBe(otherShortcode);
     expect(samConnection?.sources.map((s) => s.id)).toContain(calSource!.id);
 
-    await updateGoogleCalendar(ctx.db, ctx.actor.userId, {
-      id: calSource!.id,
-      memberId: selfShortcode,
-    });
+    // Non-direct API key session does NOT see the other member's disabled calendar
+    // and cannot update it.
+    const apiKeyContext = {
+      ...memberContext(),
+      auth: { ...memberContext().auth, sessionId: null },
+      actorContext: {
+        ...memberContext().actorContext,
+        channel: "api" as const,
+      },
+    };
+    const listedApiKey = await calendarHandlers.operations.listGoogleCalendars(
+      opReq(undefined, apiKeyContext),
+    );
+    expect(listedApiKey.ok).toBe(true);
+    if (!listedApiKey.ok) throw new Error("expected ok");
+    expect(
+      listedApiKey.data.connections.find(
+        (c) => c.accountId === googleAccountId,
+      ),
+    ).toBeUndefined();
+
+    const blockedCalUpdate =
+      await calendarHandlers.operations.updateGoogleCalendar(
+        opReq({ id: calSource!.id, memberId: selfShortcode }, apiKeyContext),
+      );
+    expect(blockedCalUpdate.ok).toBe(false);
+
+    // Direct household member session updates the other member's calendar.
+    const directCalUpdate =
+      await calendarHandlers.operations.updateGoogleCalendar(
+        opReq({ id: calSource!.id, memberId: selfShortcode }),
+      );
+    expect(directCalUpdate.ok).toBe(true);
     const [updatedCal] = await db
       .select({ memberId: googleCalendarSource.memberId })
       .from(googleCalendarSource)
       .where(eq(googleCalendarSource.id, calSource!.id));
     expect(updatedCal?.memberId).not.toBeNull();
+
+    // Verify repo defaults remain safe when allowCrossMemberManage is omitted.
+    const repoDefaultList = await listGoogleCalendars(ctx.db, ctx.actor.userId);
+    expect(
+      repoDefaultList.connections.find((c) => c.accountId === googleAccountId),
+    ).toBeUndefined();
+    await expect(
+      updateGoogleCalendar(ctx.db, ctx.actor.userId, {
+        id: calSource!.id,
+        memberId: null,
+      }),
+    ).rejects.toThrow(/direct household member/u);
 
     const req = memberContext();
     const mailBefore = await mailImportStatusFor(req, otherShortcode);

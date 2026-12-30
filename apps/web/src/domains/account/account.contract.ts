@@ -108,7 +108,7 @@ export const accountContract = defineContract(
       exposure: "internal",
       input: z.strictObject({
         member: ledgerPartyShortcode.optional(),
-        name: z.string().trim().min(1).max(120),
+        name: z.string().trim().min(1).max(32),
       }),
       output: memberApiKeyOut.extend({
         key: z.string(),

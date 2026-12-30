@@ -1,5 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 
+import { isDirectMemberSession } from "~/domains/ledger-party/server/repo/target-member";
 import { parcelContract } from "~/domains/shipment/parcel.contract";
 import { createAppError } from "~/server/errors/app-error";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -77,6 +78,8 @@ export const parcelHandlers = implementOperationDomain(parcelContract, {
     const [summary] = await runParcelSync(context.db, "manual", {
       ledgerPartyId: member.id,
     });
+    const returnTargetStatus =
+      member.id === party.id || isDirectMemberSession(context);
     return {
       summary: summary
         ? parcelSummaryOut(
@@ -84,7 +87,9 @@ export const parcelHandlers = implementOperationDomain(parcelContract, {
             parseShortcodeFor("ledgerParty", member.shortcode),
           )
         : null,
-      status: await memberParcelStatus(target, member.id),
+      status: returnTargetStatus
+        ? await memberParcelStatus(target, member.id)
+        : await memberParcelStatus(account, party.id),
     };
   },
   clearRateLimit: async (context, input) => {

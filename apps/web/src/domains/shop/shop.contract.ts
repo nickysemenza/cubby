@@ -157,7 +157,7 @@ export const shopContract = defineContract(
     status: query({
       exposure: "capability",
       description:
-        "Read the calling member's Shop connection state and member-scoped sync health: connected, account email, current issue, rate-limit retryAfterMs, rate-limit counters, latest incremental and dated backfill windows, and active/paused/completed backfill progress including oldest order seen.",
+        "Read a household member's Shop connection state and member-scoped sync health (member is optional and direct-session only; omitted defaults to the calling member): connected, account email, current issue, rate-limit retryAfterMs, rate-limit counters, latest incremental and dated backfill windows, and active/paused/completed backfill progress including oldest order seen.",
       input: targetMemberInput,
       output: shopConnectionStatus,
       cache: { profile: "live-status" },
@@ -166,7 +166,7 @@ export const shopContract = defineContract(
       exposure: "capability",
       openWorld: true,
       description:
-        "Start or join a shop_sync Run for incremental sync, full-history backfill (mode backfill without from), or dated historical backfill (mode backfill with from) for the connected member's Shop account. Returns the Run shortcode.",
+        "Start or join a shop_sync Run for incremental sync, full-history backfill (mode backfill without from), or dated historical backfill (mode backfill with from) for a connected member's Shop account (member is optional and direct-session only; omitted defaults to the calling member). Returns the Run shortcode.",
       command: {
         label: "Sync Shop now",
         confirmation: null,

@@ -872,6 +872,7 @@ export function NewApiKeyAction({
           <Input
             id={inputId}
             required
+            maxLength={32}
             placeholder="e.g. Pantry sync script"
             value={name}
             onChange={(event) => setName(event.target.value)}

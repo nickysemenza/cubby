@@ -25,7 +25,7 @@
   );
 }
 
-.settings-split-band:first-child {
+.settings-split-band:first-of-type {
   border-top: 0;
 }
 

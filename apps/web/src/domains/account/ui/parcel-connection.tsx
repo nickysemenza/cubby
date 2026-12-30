@@ -15,9 +15,7 @@ import {
   formatCountdown,
   useSecondClock,
 } from "~/domains/run/ui/run-health-model";
-import { exactRippleTags } from "~/integrations/tanstack-query/cache-tags";
 import { parcel } from "~/integrations/tanstack-query/generated/domains/parcel.gen";
-import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatCompactRelative, formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
@@ -172,11 +170,15 @@ export function ParcelConnection({
   };
   const onHouseholdDefaultChanged = (data: ParcelStatusOut) => {
     onSuccess(data);
-    // Household default is mutually exclusive across members; refresh sibling columns.
-    void invalidateOperationTags(
-      client,
-      exactRippleTags([["parcel", "status"]]),
-    );
+    // Household default is mutually exclusive across members; refresh only sibling columns.
+    const [prefix, operation] = options.queryKey;
+    const ownKey = JSON.stringify(options.queryKey);
+    void client.refetchQueries({
+      predicate: (query) =>
+        query.queryKey[0] === prefix &&
+        query.queryKey[1] === operation &&
+        JSON.stringify(query.queryKey) !== ownKey,
+    });
   };
   const sync = useMutation(
     parcel.syncNow.mutationOptions({

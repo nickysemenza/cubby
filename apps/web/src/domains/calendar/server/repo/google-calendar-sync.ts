@@ -1035,7 +1035,9 @@ async function readSourceRows(db: Database) {
 export async function listGoogleCalendars(
   db: Database,
   actorUserId: string,
+  options: { allowCrossMemberManage?: boolean } = {},
 ): Promise<ListGoogleCalendarsOut> {
+  const allowCrossMemberManage = options.allowCrossMemberManage === true;
   const now = new Date();
   const q = getDb(db);
   const [accounts, sources, callerMemberId] = await Promise.all([
@@ -1060,21 +1062,24 @@ export async function listGoogleCalendars(
       .where(eq(account.providerId, "google"))
       .orderBy(account.createdAt),
     readSourceRows(db),
-    memberIdForUser(db, actorUserId),
+    allowCrossMemberManage ? memberIdForUser(db, actorUserId) : null,
   ]);
   const isHouseholdMember = callerMemberId !== null;
   const connections = accounts.flatMap((row) => {
     const own = row.userId === actorUserId;
-    const canManage =
-      own || (isHouseholdMember && row.ledgerPartyShortcode !== null);
+    const canEdit =
+      own ||
+      (allowCrossMemberManage &&
+        isHouseholdMember &&
+        row.ledgerPartyShortcode !== null);
     const accountSources = sources.filter(
       (entry) =>
         entry.source.accountId === row.id &&
-        (canManage
+        (canEdit
           ? entry.source.enabled || entry.source.unavailableAt === null
           : entry.source.enabled),
     );
-    if (!canManage && !accountSources.length) return [];
+    if (!canEdit && !accountSources.length) return [];
     return [
       {
         own,
@@ -1084,7 +1089,8 @@ export async function listGoogleCalendars(
           ledgerPartyShortcode: row.ledgerPartyShortcode
             ? parseShortcodeFor("ledgerParty", row.ledgerPartyShortcode)
             : null,
-          canManage,
+          canManage: own,
+          canEdit,
           calendarScopeGranted: hasGoogleCalendarReadonlyScope(
             (row.scope ?? "").split(/[,\s]+/).filter(Boolean),
           ),
@@ -1128,6 +1134,7 @@ export async function discoverGoogleCalendars(
   db: Database,
   targetUserId: string,
   viewerUserId: string = targetUserId,
+  options: { allowCrossMemberManage?: boolean } = {},
 ): Promise<ListGoogleCalendarsOut> {
   const accounts = await getDb(db)
     .select({ id: account.id, scope: account.scope })
@@ -1238,7 +1245,7 @@ export async function discoverGoogleCalendars(
       lastFailure.message,
     );
   }
-  return listGoogleCalendars(db, viewerUserId);
+  return listGoogleCalendars(db, viewerUserId, options);
 }
 
 /** Bump a source's revision so readers see the settings change. */
@@ -1262,6 +1269,7 @@ export async function updateGoogleCalendar(
   db: Database,
   actorUserId: string,
   input: UpdateGoogleCalendarInput,
+  options: { allowCrossMemberManage?: boolean } = {},
 ): Promise<ListGoogleCalendarsOut> {
   const [row] = await getDb(db)
     .select({ source: googleCalendarSource, ownerUserId: account.userId })
@@ -1278,6 +1286,12 @@ export async function updateGoogleCalendar(
     throw createAppError("CONSTRAINT_VIOLATION", "Google calendar not found.");
   const { source } = row;
   if (row.ownerUserId !== actorUserId) {
+    if (!options.allowCrossMemberManage) {
+      throw createAppError(
+        "HOUSEHOLD_MEMBER_REQUIRED",
+        "A direct household member session is required to change another member's Google calendar.",
+      );
+    }
     const [callerMemberId, ownerMemberId] = await Promise.all([
       memberIdForUser(db, actorUserId),
       row.ownerUserId ? memberIdForUser(db, row.ownerUserId) : null,
@@ -1315,7 +1329,7 @@ export async function updateGoogleCalendar(
     await getDb(db)
       .delete(googleCalendarSource)
       .where(eq(googleCalendarSource.id, source.id));
-    return listGoogleCalendars(db, actorUserId);
+    return listGoogleCalendars(db, actorUserId, options);
   }
   await withTransactionDatabase(db, async (tx) => {
     await getDb(tx)
@@ -1348,5 +1362,5 @@ export async function updateGoogleCalendar(
       );
     }
   }
-  return listGoogleCalendars(db, actorUserId);
+  return listGoogleCalendars(db, actorUserId, options);
 }
