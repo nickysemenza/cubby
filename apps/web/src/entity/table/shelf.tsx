@@ -41,10 +41,13 @@ function ShelfIdentityFallback({
   entity,
   compact,
   record,
+  loading = false,
 }: {
   entity: Entity;
   compact: boolean;
   record?: unknown;
+  /** Its photo is still decoding: the record's mark, without "No photo". */
+  loading?: boolean;
 }) {
   return (
     <div
@@ -57,7 +60,7 @@ function ShelfIdentityFallback({
         size={compact ? 18 : 26}
         className={compact ? "size-4.5 opacity-45" : "size-6.5 opacity-45"}
       />
-      {!compact && (
+      {!compact && !loading && (
         <span className="text-2xs font-medium tracking-[0.01em] text-muted-foreground/55">
           No photo
         </span>
@@ -171,6 +174,14 @@ export function ShelfCard({
                 entity={entity}
                 compact={compact}
                 record={record}
+              />
+            }
+            loadingFallback={
+              <ShelfIdentityFallback
+                entity={entity}
+                compact={compact}
+                record={record}
+                loading
               />
             }
           />
