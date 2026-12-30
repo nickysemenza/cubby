@@ -70,9 +70,9 @@ record retains its original direct grant.
 After the first successful connection, Settings shows a dismissible note:
 “Cubby can use this plan for your AI work. Manage usage in ChatGPT
 settings.” Got it persists on the connection, including across reconnects.
-While connected with usable authorization, the card says that when the plan
-usage limit is reached, work continues on paid billing until the limit resets.
-Cubby sets no plan or paid cap of its own. A plan quota refusal without an OpenAI reset hint says that the
+While connected with usable authorization, when the plan usage limit is reached,
+work continues on the next included funding source or pauses until a funding
+window resets. Cubby sets no plan cap of its own. A plan quota refusal without an OpenAI reset hint says that the
 reset is unknown and offers Manage usage. Cubby may re-probe at its own window
 boundary; that boundary is never presented as OpenAI’s reset time.
 

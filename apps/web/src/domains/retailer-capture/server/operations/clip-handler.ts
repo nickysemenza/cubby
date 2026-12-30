@@ -103,7 +103,7 @@ export type ClipPorts = {
   classifyPage?(
     input: BrowserClipInput,
   ): Promise<{ pageKind: BrowserClipPageClass; confidence: number } | null>;
-  /** Optional Clef-flash hero-photo selector picking the best cover photo from staged candidates. */
+  /** Optional Clef-2 hero-photo selector picking the best cover photo from staged candidates. */
   pickHeroMedia?(input: {
     stagedMediaKeys: readonly ImageShortcode[];
     expectedTitle: string;

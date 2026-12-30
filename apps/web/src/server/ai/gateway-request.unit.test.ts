@@ -1,7 +1,6 @@
 import {
   CHAT_PROVIDERS,
   DECISION_MODEL,
-  getChatModelConfig,
   QUALITY_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -240,12 +239,11 @@ describe("gateway required subscription", () => {
     },
   );
 
-  it("does not transmit if paid admission completes after cancellation", async () => {
+  it("does not transmit if admission completes after cancellation", async () => {
     const controller = new AbortController();
     const gateway = vi.fn(async () => new Response("must not transmit"));
     const send = gatewayFetchThrough({
-      provider: "openai",
-      funding: "paid",
+      provider: "workers-ai",
       beforePaidRequest: async () => {
         controller.abort(new Error("Synthetic caller cancelled"));
       },
@@ -892,36 +890,31 @@ describe("flex service tier", () => {
     },
   );
 
-  it.each(["paid", "openai_credit"] as const)(
-    "rechecks %s admission before a flex resend",
-    async (funding) => {
-      const refusal = new Error("Synthetic Run no longer executable");
-      const admission = vi
-        .fn<() => Promise<void>>()
-        .mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(refusal);
-      const gateway = vi.fn(async () =>
-        sse({ type: "error", error: { code: "resource_unavailable" } }),
-      );
-      const send = gatewayFetchThrough({
-        provider: "openai",
-        funding,
-        flex: true,
-        gateway,
-        ...(funding === "paid"
-          ? { beforePaidRequest: admission }
-          : { beforeCreditRequest: admission }),
-      });
-      await expect(
-        send(`${gatewayBaseURL("openai")}/responses`, {
-          method: "POST",
-          body: '{"stream":true}',
-        }),
-      ).rejects.toBe(refusal);
-      expect(admission).toHaveBeenCalledTimes(2);
-      expect(gateway).toHaveBeenCalledOnce();
-    },
-  );
+  it("rechecks openai_credit admission before a flex resend", async () => {
+    const refusal = new Error("Synthetic Run no longer executable");
+    const admission = vi
+      .fn<() => Promise<void>>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(refusal);
+    const gateway = vi.fn(async () =>
+      sse({ type: "error", error: { code: "resource_unavailable" } }),
+    );
+    const send = gatewayFetchThrough({
+      provider: "openai",
+      funding: "openai_credit",
+      flex: true,
+      gateway,
+      beforeCreditRequest: admission,
+    });
+    await expect(
+      send(`${gatewayBaseURL("openai")}/responses`, {
+        method: "POST",
+        body: '{"stream":true}',
+      }),
+    ).rejects.toBe(refusal);
+    expect(admission).toHaveBeenCalledTimes(2);
+    expect(gateway).toHaveBeenCalledOnce();
+  });
 
   it("does not resend when a flex refusal arrives after cancellation", async () => {
     const controller = new AbortController();
@@ -993,22 +986,21 @@ describe("runProviderGateway paid chat routing", () => {
     });
 
   it.each([
-    ["openai", "responses", QUALITY_MODEL, "responses"],
+    ["openai", "responses", QUALITY_MODEL],
     [
       "anthropic",
       "v1/messages?beta=true",
       CHAT_PROVIDERS.anthropic.models.standard,
-      "messages?beta=true",
     ],
   ])(
-    "translates %s %s to its registered paid path",
-    async (provider, endpoint, model, path) => {
+    "sends %s %s directly to the native gateway provider URL without Unified Billing translation",
+    async (provider, endpoint, model) => {
       expect(await (await dispatch(provider, endpoint, model)).json()).toEqual({
-        url: `https://api.cloudflare.com/client/v4/accounts/example/ai/v1/${path}`,
-        auth: "Bearer example-token",
-        gatewayAuth: null,
+        url: `https://gateway.ai.cloudflare.com/v1/example/cubby/${provider}/${endpoint}`,
+        auth: null,
+        gatewayAuth: "Bearer example-token",
         body: {
-          model: getChatModelConfig(model).unifiedModelId,
+          model,
           messages: [],
         },
       });
@@ -1031,13 +1023,5 @@ describe("runProviderGateway paid chat routing", () => {
       gatewayAuth: "Bearer example-token",
       body: { model: QUALITY_MODEL, messages: [] },
     });
-  });
-
-  it("rejects a paid route whose model belongs to another provider", async () => {
-    await expect(
-      dispatch("openai", "responses", CHAT_PROVIDERS.anthropic.models.standard),
-    ).rejects.toThrow(
-      "Paid gateway model does not match its declared provider",
-    );
   });
 });

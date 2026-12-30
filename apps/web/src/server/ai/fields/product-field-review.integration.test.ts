@@ -1,6 +1,5 @@
 import {
   supportedChatModelSchema,
-  CHAT_CLASSIFIER_MODEL,
   INCLUDED_DECISION_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { eq, sql } from "drizzle-orm";
@@ -487,7 +486,7 @@ describe("Product field review and correction", () => {
       recordId: show.id,
       fields: ["categoryId"],
     };
-    const models: string[] = [];
+    const attempts: number[] = [];
     const enqueue = vi.fn(async () => true);
     const run = () =>
       runFieldFillJob(ctx.db, job, {
@@ -496,10 +495,12 @@ describe("Product field review and correction", () => {
           const [prepared] = await prepareFieldQuestions(ctx.db, [input]);
           expect(prepared?.questions.length).toBeGreaterThan(0);
           expect(
-            prepared?.questions.every((q) => q.model === input.includedModel),
+            prepared?.questions.every(
+              (q) => q.model === INCLUDED_DECISION_MODEL,
+            ),
           ).toBe(true);
-          models.push(input.includedModel ?? "paid");
-          if (models.length < 4)
+          attempts.push(attempts.length + 1);
+          if (attempts.length === 1)
             throw new GatewayProviderStopError("funding", 402, "Exhausted");
           return {
             proposal: {
@@ -523,12 +524,7 @@ describe("Product field review and correction", () => {
     const [retry] = await run();
     expect(retry?.result).toBe("review");
     expect(await run()).toEqual([retry]);
-    expect(models).toEqual([
-      INCLUDED_DECISION_MODEL,
-      CHAT_CLASSIFIER_MODEL,
-      INCLUDED_DECISION_MODEL,
-      CHAT_CLASSIFIER_MODEL,
-    ]);
+    expect(attempts).toEqual([1, 2]);
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect(
       await readFieldGuess(ctx.db, "product", show.id, "categoryId"),
@@ -553,22 +549,14 @@ describe("Product field review and correction", () => {
       runId,
     };
     const enqueue = vi.fn(async () => true);
-    const attempts: string[] = [];
+    const attempts: number[] = [];
     const run = () =>
       runFieldFillJob(ctx.db, job, {
         enqueue,
-        produce: async ({ includedModel }) => {
-          attempts.push(includedModel ?? "paid");
+        produce: async () => {
+          attempts.push(attempts.length + 1);
           if (attempts.length === 1)
             throw new GatewayProviderStopError("funding", 402, "Exhausted");
-          if (attempts.length === 2)
-            throw new Error("Fallback failed", {
-              cause: new GatewayProviderStopError(
-                "configuration",
-                401,
-                "Invalid credential",
-              ),
-            });
           return {
             proposal: {
               value: category.id,
@@ -589,11 +577,7 @@ describe("Product field review and correction", () => {
       await readFieldGuess(ctx.db, "product", show.id, "categoryId"),
     ).toBeNull();
     expect(await run()).toMatchObject([{ result: "review" }]);
-    expect(attempts).toEqual([
-      INCLUDED_DECISION_MODEL,
-      CHAT_CLASSIFIER_MODEL,
-      INCLUDED_DECISION_MODEL,
-    ]);
+    expect(attempts).toEqual([1, 2]);
     expect(enqueue).toHaveBeenCalledTimes(1);
   });
 

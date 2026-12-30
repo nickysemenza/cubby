@@ -3,6 +3,7 @@ import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 
 import { readCandidateOwnerEmail } from "~/domains/purchase-import/server/repo/gmail/candidate-source";
 import { paidRunPreflight } from "~/domains/purchase-import/server/service/execution-transport";
+import { assertRunExecutable } from "~/domains/run/server/repo/execution-context";
 import {
   decisionChoiceFitsContext,
   decisionModelFor,
@@ -48,11 +49,19 @@ export async function productionCandidateChoice(
         db,
         runId: executionRunId,
         operation: "mailbox-order-candidate",
+        beforeIncludedRequest: async () => {
+          await assertRunExecutable(db, executionRunId);
+        },
         beforePaidRequest: paidRunPreflight(db, executionRunId),
       },
     };
     model = decisionModelFor(question);
-    const result = await runDecisionChoice(question);
+    const result = await runDecisionChoice({
+      ...question,
+      onAnswered: (answered) => {
+        model = answered;
+      },
+    });
     if (result.probability === null) {
       return {
         selectedIndex: null,

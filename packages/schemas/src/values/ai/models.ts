@@ -22,8 +22,6 @@ interface ChatProviderDeclaration {
   protocol: "responses" | "messages" | "generate-content";
   models: Readonly<Record<ChatTier, string>>;
   catalogProvider?: string;
-  paidEndpoint?: readonly [native: string, unified: string];
-  unifiedModelAliases?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -42,7 +40,6 @@ export const CHAT_PROVIDERS = {
       standard: "gpt-6.1-terra",
       quality: "gpt-6.2-sol",
     },
-    paidEndpoint: ["responses", "responses"],
   },
   anthropic: {
     name: "Anthropic",
@@ -51,11 +48,6 @@ export const CHAT_PROVIDERS = {
       fast: "claude-haiku-5-5",
       standard: "claude-sonnet-5-6",
       quality: "claude-sonnet-5-6",
-    },
-    paidEndpoint: ["v1/messages", "messages"],
-    unifiedModelAliases: {
-      "claude-haiku-5-5": "claude-haiku-5.5",
-      "claude-sonnet-5-6": "claude-sonnet-5.6",
     },
   },
   "google-ai-studio": {
@@ -98,16 +90,6 @@ export function getChatProvider(
   return CHAT_PROVIDERS[route];
 }
 
-export function paidChatEndpoint(
-  provider: string,
-  path: string,
-): string | undefined {
-  const endpoint = isChatGatewayProvider(provider)
-    ? getChatProvider(provider).paidEndpoint
-    : undefined;
-  return endpoint?.[0] === path ? endpoint[1] : undefined;
-}
-
 interface ModelDeclaration {
   provider: AiProvider;
   /** The pricing snapshot's provider id this model is priced under. */
@@ -122,8 +104,6 @@ interface ModelDeclaration {
 interface ChatModelDeclaration extends ModelDeclaration {
   role: "chat";
   gatewayProvider: ChatGatewayProvider;
-  /** Explicit Cloudflare catalog id for the dedicated paid REST API. */
-  unifiedModelId: string;
 }
 
 interface EmbeddingModelDeclaration extends ModelDeclaration {
@@ -217,7 +197,6 @@ const chatModels = Object.fromEntries(
         provider: route,
         catalogProvider: provider.catalogProvider ?? route,
         gatewayProvider: route,
-        unifiedModelId: `${route}/${provider.unifiedModelAliases?.[model] ?? model}`,
       },
     ]);
   }),
@@ -300,6 +279,7 @@ export const AI_MODELS = {
     vision: true,
     neuronsPerMillionInputTokens: 21_818,
   },
+  // Retired from production routing; stored answers and usage rows still name it.
   "@cf/cloudflare/clef-flash": {
     role: "decision",
     provider: "cloudflare",
@@ -477,16 +457,45 @@ export function tiersForChatModel(model: SupportedChatModel): ChatTier[] {
   );
 }
 
+/** Text decisions paid by included Google credit (first rung of the text decision ladder). */
+export const INCLUDED_DECISION_MODEL =
+  "gemini-decision-2" as const satisfies SupportedDecisionModel;
+
+/** The model before {@link INCLUDED_DECISION_MODEL}; only stored rows name it. */
+export const RETIRED_INCLUDED_DECISION_MODEL =
+  "gemini-decision-1" as const satisfies SupportedDecisionModel;
+
+/** The fast chat tier answering closed-set questions via OpenAI Decisions. */
+export const CHAT_CLASSIFIER_MODEL =
+  "classifier:gpt-6-luna" as const satisfies SupportedDecisionModel;
+
 /**
- * The decision tier's baseline model: TypeSafe's Jev, a closed-set decision model
- * served through AI Gateway with TypeSafe BYOK rather than a chat endpoint, so it
- * is not a {@link SupportedChatModel} and takes no chat adapter.
+ * TypeSafe's Jev, a closed-set text decision model served through AI Gateway
+ * with TypeSafe BYOK as the final fallback rung of the text decision ladder
+ * when prepaid/BYOK inference is permitted.
  */
-export const DECISION_MODEL =
+export const TYPESAFE_DECISION_MODEL =
   "typesafe/jev" as const satisfies SupportedDecisionModel;
+
+/** Included-only text decision ladder: Google credit, then OpenAI credit. */
+export const INCLUDED_TEXT_DECISION_MODELS = [
+  INCLUDED_DECISION_MODEL,
+  CHAT_CLASSIFIER_MODEL,
+] as const satisfies readonly SupportedDecisionModel[];
+
+/** Shared text decision ladder: included credits first, TypeSafe BYOK last. */
+export const TEXT_DECISION_MODELS = [
+  ...INCLUDED_TEXT_DECISION_MODELS,
+  TYPESAFE_DECISION_MODEL,
+] as const satisfies readonly SupportedDecisionModel[];
+
+/** The decision tier's default primary model (first rung of {@link TEXT_DECISION_MODELS}). */
+export const DECISION_MODEL: (typeof INCLUDED_TEXT_DECISION_MODELS)[0] =
+  INCLUDED_TEXT_DECISION_MODELS[0];
+
 /**
- * Media decisions need a vision model, which Jev is not. Clef serves only
- * questions that carry images; text decisions always use {@link DECISION_MODEL}.
+ * The sole active vision decision model: Clef-2 on postpaid Workers AI.
+ * Serves all closed-set visual decisions; text decisions use {@link TEXT_DECISION_MODELS}.
  */
 export const VISION_DECISION_MODEL =
   "@cf/cloudflare/clef-2" as const satisfies SupportedDecisionModel;
@@ -495,20 +504,8 @@ export const VISION_DECISION_MODEL =
 export const RETIRED_VISION_DECISION_MODEL =
   "@cf/cloudflare/clef" as const satisfies SupportedDecisionModel;
 
-/** The fast chat tier answering closed-set questions, images included. */
-export const CHAT_CLASSIFIER_MODEL =
-  "classifier:gpt-6-luna" as const satisfies SupportedDecisionModel;
-
-/** Text decisions paid by included Google credit. */
-export const INCLUDED_DECISION_MODEL =
-  "gemini-decision-2" as const satisfies SupportedDecisionModel;
-
-/** The model before {@link INCLUDED_DECISION_MODEL}; only stored rows name it. */
-export const RETIRED_INCLUDED_DECISION_MODEL =
-  "gemini-decision-1" as const satisfies SupportedDecisionModel;
-
-/** Fast low-cost Workers AI vision classifier. */
-export const FAST_VISION_DECISION_MODEL =
+/** Retired Workers AI fast vision classifier; stored answers and usage rows stay readable. */
+export const RETIRED_FAST_VISION_DECISION_MODEL =
   "@cf/cloudflare/clef-flash" as const satisfies SupportedDecisionModel;
 
 /** Default Workers AI typed slot-extraction model. */

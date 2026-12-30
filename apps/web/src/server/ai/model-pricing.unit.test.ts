@@ -3,13 +3,13 @@ import {
   AI_MODELS,
   CHAT_CLASSIFIER_MODEL,
   CHAT_PROVIDERS,
-  DECISION_MODEL,
   FAST_MODEL,
-  FAST_VISION_DECISION_MODEL,
   INCLUDED_DECISION_MODEL,
   QUALITY_MODEL,
   RETIRED_EMBEDDING_MODEL,
+  RETIRED_FAST_VISION_DECISION_MODEL,
   RETIRED_INCLUDED_DECISION_MODEL,
+  TYPESAFE_DECISION_MODEL,
   VISION_DECISION_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { projectAiModelPricing } from "@cubby/schemas/values/ai/pricing";
@@ -25,7 +25,11 @@ describe("ai.modelPricing", () => {
 
   it("includes every active declared model with telemetry ids and excludes retired models", () => {
     const pricing = projectAiModelPricing({});
-    pricing[DECISION_MODEL].cost = { input: 0.042, output: 0, cache_read: 0 };
+    pricing[TYPESAFE_DECISION_MODEL].cost = {
+      input: 0.042,
+      output: 0,
+      cache_read: 0,
+    };
     pricing[VISION_DECISION_MODEL].cost = { input: 0.24, output: 0 };
 
     const result = aiModelPricingOut.parse(buildAiModelPricingOut(pricing));
@@ -61,14 +65,14 @@ describe("ai.modelPricing", () => {
     expect(
       byModel.get(CHAT_PROVIDERS.anthropic.models.standard)?.chatTiers,
     ).toEqual(["standard", "quality"]);
-    expect(byModel.get(DECISION_MODEL)).toMatchObject({
+    expect(byModel.get(TYPESAFE_DECISION_MODEL)).toMatchObject({
       provider: "typesafe",
       role: "decision",
       inputPerMillion: 0.042,
       outputPerMillion: 0,
       pricingSource: "models.dev",
     });
-    expect(byModel.get(FAST_VISION_DECISION_MODEL)).toMatchObject({
+    expect(byModel.get(RETIRED_FAST_VISION_DECISION_MODEL)).toMatchObject({
       provider: "cloudflare",
       role: "decision",
       inputPerMillion: 0.038,
@@ -94,12 +98,12 @@ describe("ai.modelPricing", () => {
     expect(byModel.get(QUALITY_MODEL)?.tiers[0]).toMatchObject({
       inputTokensAbove: 272_000,
     });
-    expect(byModel.get(DECISION_MODEL)).toMatchObject({
+    expect(byModel.get(TYPESAFE_DECISION_MODEL)).toMatchObject({
       inputPerMillion: null,
       outputPerMillion: null,
       pricingSource: null,
     });
-    expect(byModel.get(FAST_VISION_DECISION_MODEL)).toMatchObject({
+    expect(byModel.get(RETIRED_FAST_VISION_DECISION_MODEL)).toMatchObject({
       inputPerMillion: null,
       outputPerMillion: null,
       pricingSource: null,
@@ -108,7 +112,7 @@ describe("ai.modelPricing", () => {
 
   it("sanitizes invalid or negative rates to null rather than zero", () => {
     const pricing = projectAiModelPricing({});
-    pricing[DECISION_MODEL].cost = { input: Number.NaN, output: -1 };
+    pricing[TYPESAFE_DECISION_MODEL].cost = { input: Number.NaN, output: -1 };
     delete pricing[INCLUDED_DECISION_MODEL].fallback;
     pricing[INCLUDED_DECISION_MODEL].cost = {
       input: 0.5,
@@ -129,7 +133,7 @@ describe("ai.modelPricing", () => {
 
     const result = buildAiModelPricingOut(pricing, () => null);
     const byModel = new Map(result.items.map((item) => [item.model, item]));
-    expect(byModel.get(DECISION_MODEL)).toMatchObject({
+    expect(byModel.get(TYPESAFE_DECISION_MODEL)).toMatchObject({
       inputPerMillion: null,
       outputPerMillion: null,
       pricingSource: null,

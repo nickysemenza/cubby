@@ -9,10 +9,7 @@ import type {
   startCookbookExtractionRunOut,
 } from "@cubby/schemas/import-recipe";
 import {
-  CHAT_CLASSIFIER_MODEL,
-  DECISION_MODEL,
   FAST_MODEL,
-  FAST_VISION_DECISION_MODEL,
   type OpenAiEffort,
   type SupportedChatModel,
   type SupportedDecisionModel,
@@ -62,28 +59,13 @@ import { createLogger } from "~/server/observability/log";
 
 const log = createLogger("cookbook.ai-transport");
 
-/** Probabilities inside `[0.40, 0.85]` escalate text decisions from Jev to Clef. */
+/** Probabilities inside `[0.40, 0.85]` escalate text decisions semantically to Clef-2. */
 const COOKBOOK_TEXT_ESCALATION_MIN_PROBABILITY = 0.4;
 const COOKBOOK_TEXT_ESCALATION_MAX_PROBABILITY = 0.85;
 
-/** Primary vision classifier for cookbook image triage (never `DECISION_MODEL`). */
+/** Vision classifier for cookbook image triage (Clef-2 only). */
 export const COOKBOOK_IMAGE_PRIMARY_MODEL: SupportedDecisionModel =
-  CHAT_CLASSIFIER_MODEL;
-
-const COOKBOOK_IMAGE_DECISION_LADDER: readonly {
-  readonly model: SupportedDecisionModel;
-  readonly operation: string;
-}[] = [
-  { model: COOKBOOK_IMAGE_PRIMARY_MODEL, operation: "cookbook.triage_image" },
-  {
-    model: FAST_VISION_DECISION_MODEL,
-    operation: "cookbook.triage_image.fallback_clef_flash",
-  },
-  {
-    model: VISION_DECISION_MODEL,
-    operation: "cookbook.triage_image.fallback_clef",
-  },
-];
+  VISION_DECISION_MODEL;
 
 const SUPPORTED_VISION_MIMES = new Set([
   "image/png",
@@ -221,7 +203,7 @@ async function runCookbookTextDecision(
   warning: string,
   diagnostic: { docPath: string } | { chunkId: string },
 ): Promise<DecisionChoiceResult> {
-  const primary = await runChoice({ ...args, decisionModel: DECISION_MODEL });
+  const primary = await runChoice(args);
   if (!shouldEscalateTextDecision(primary)) return primary;
 
   try {
@@ -287,7 +269,8 @@ export async function runCookbookDecision(
     return { kind: "qa", verdict };
   }
 
-  // `triage_image`: vision-capable decision models ONLY (NEVER `DECISION_MODEL`).
+  // `triage_image`: Clef-2 vision classifier only (even when image bytes are
+  // omitted, malformed, or oversized and triage falls back to metadata).
   const prompt = cookbookImageTriagePrompt(input);
   const images = buildDecisionImages(
     input.imageBase64,
@@ -295,37 +278,20 @@ export async function runCookbookDecision(
     input.mime,
     input.path,
   );
-  let lastError: unknown;
-  for (const rung of COOKBOOK_IMAGE_DECISION_LADDER) {
-    try {
-      const result = await ports.runDecisionChoice({
-        feature: COOKBOOK_IMAGE_TRIAGE_FEATURE,
-        ...prompt,
-        ...(images ? { images } : {}),
-        decisionModel: rung.model,
-        usage: { ...baseUsage, operation: rung.operation },
-      });
-      const imageClass =
-        result.selectedIndex === null
-          ? undefined
-          : COOKBOOK_IMAGE_CLASSES[result.selectedIndex];
-      if (!imageClass)
-        throw new Error("Vision decision did not select an image class");
-      return { kind: "image", class: imageClass };
-    } catch (error) {
-      lastError = error;
-      log.warn("Cookbook image triage model failed", {
-        model: rung.model,
-        path: input.path,
-        error: getErrorMessage(error),
-      });
-    }
-  }
-  throw lastError instanceof Error
-    ? lastError
-    : new Error(
-        "Cookbook image triage failed across all vision decision rungs",
-      );
+  const result = await ports.runDecisionChoice({
+    feature: COOKBOOK_IMAGE_TRIAGE_FEATURE,
+    ...prompt,
+    ...(images ? { images } : {}),
+    decisionModel: COOKBOOK_IMAGE_PRIMARY_MODEL,
+    usage: { ...baseUsage, operation: "cookbook.triage_image" },
+  });
+  const imageClass =
+    result.selectedIndex === null
+      ? undefined
+      : COOKBOOK_IMAGE_CLASSES[result.selectedIndex];
+  if (!imageClass)
+    throw new Error("Vision decision did not select an image class");
+  return { kind: "image", class: imageClass };
 }
 
 export async function runCookbookStructuredExtraction(

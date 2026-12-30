@@ -5,11 +5,7 @@ import {
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
-import {
-  getChatModelConfig,
-  paidChatEndpoint,
-  supportedChatModelSchema,
-} from "@cubby/schemas/values/ai/models";
+import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
 
 import { scheduledProductResearchAllowed } from "~/domains/product/server/repo/unattended-product-research";
 import {
@@ -50,11 +46,7 @@ async function selectedCoordinatorExecution(
   const model = supportedChatModelSchema.safeParse(
     (await request.query()).model,
   );
-  const path = request.endpoint.split("?")[0] ?? "";
-  if (
-    model.success &&
-    paidChatEndpoint(getChatModelConfig(model.data).gatewayProvider, path)
-  ) {
+  if (model.success) {
     const selected = await readMailImportLineage(db, runId);
     if (!selected?.ledgerPartyId) return false;
     if (selected.status !== "running" || selected.retiredAt)

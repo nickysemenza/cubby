@@ -89,8 +89,6 @@ function fundingVerdict(budget: AiFundingStatus, id: SourceId): Verdict {
       return { tone: "destructive", label: "Disconnected" };
     case "needs_reauthorization":
       return { tone: "destructive", label: "Needs reauthorization" };
-    case "gateway_balance_empty":
-      return { tone: "destructive", label: "Gateway balance empty" };
   }
 }
 
@@ -98,8 +96,6 @@ function fundingVerdict(budget: AiFundingStatus, id: SourceId): Verdict {
 function detailSentence(budget: AiFundingStatus, id: SourceId) {
   const { until } = budget[id].availability;
   const at = until ? when(until) : "the next window";
-  if (id === "paid")
-    return `The AI Gateway account has no balance, so paid models stop until ${at}, trying one call each six-hour window. Add balance in Cloudflare, then retry.`;
   if (id === "plan") return null;
   return `${AI_FUNDING_SOURCES[id].label} was refused. Cubby skips it until ${at}, trying one call each six-hour window.`;
 }
@@ -223,9 +219,6 @@ function FundingSources() {
         ? retryButton(id, `Retry ${AI_FUNDING_SOURCES[id].label} now`)
         : null,
     ),
-    ...(data.paid.state === "refused" && {
-      paid: retryButton("paid", "Retry paid now"),
-    }),
     ...(data.plan.state === "paused" && {
       plan: (
         <Button

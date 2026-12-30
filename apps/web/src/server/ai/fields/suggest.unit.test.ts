@@ -10,6 +10,7 @@ import {
   DECISION_MODEL,
   EXTRACTION_ESCALATION_MODEL,
   EXTRACTION_MODEL,
+  TYPESAFE_DECISION_MODEL,
   VISION_DECISION_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -17,6 +18,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { aiContract } from "~/domains/ai/ai.contract";
+import * as decisionModelModule from "~/server/ai/decision-model";
 import type { DecisionPort } from "~/server/ai/decision-model";
 import { decisionInputFitsContext } from "~/server/ai/decision-request-batch";
 import { gatewayEgressInput } from "~/server/ai/gateway-egress-contract";
@@ -2175,5 +2177,69 @@ describe("bestGuess spending category fallback", () => {
     expect(vendorProfileHash).toBe(
       await legacyHashFor("vendor", "spendingProfile"),
     );
+  });
+
+  it("defaults unpinned interactive field suggestions to included funding while keeping explicit decisionModel overrides", async () => {
+    const spy = vi
+      .spyOn(decisionModelModule, "runDecisionChoice")
+      .mockResolvedValue({
+        selectedIndex: 0,
+        confidence: "high",
+        probability: 0.95,
+        ranked: [{ index: 0, probability: 0.95 }],
+      });
+    const categories = [
+      {
+        id: "CAT-AAAA",
+        name: "Groceries",
+        path: "Food > Groceries",
+        parentId: null,
+        groupOnly: false,
+      },
+      {
+        id: "CAT-BBBB",
+        name: "Dining",
+        path: "Food > Dining",
+        parentId: null,
+        groupOnly: false,
+      },
+    ];
+    const baseInput: FieldSuggestionsInput = {
+      basisMode: "provided",
+      entity: "expense",
+      targets: ["spendingCategoryId"],
+      basis: { name: "Synthetic market receipt", lineKind: "principal" },
+    };
+    const registry = {
+      "expense.spendingCategoryId": {
+        ...FIELD_SUGGEST_REGISTRY["expense.spendingCategoryId"],
+        roster: async () => categories,
+      },
+    };
+    try {
+      await suggestFields(fakeDb, { runId: fixtureRunId }, baseInput, {
+        applicationCache: false,
+        recordUsage: false,
+        resolveInheritance: async () => ({}),
+        classification: async () => true,
+        registry,
+      });
+      expect(spy.mock.calls[0]?.[0]?.usage.funding).toBe("included");
+
+      await suggestFields(fakeDb, { runId: fixtureRunId }, baseInput, {
+        applicationCache: false,
+        recordUsage: false,
+        decisionModel: TYPESAFE_DECISION_MODEL,
+        resolveInheritance: async () => ({}),
+        classification: async () => true,
+        registry,
+      });
+      expect(spy.mock.calls[1]?.[0]?.usage.funding).toBeUndefined();
+      expect(spy.mock.calls[1]?.[0]?.decisionModel).toBe(
+        TYPESAFE_DECISION_MODEL,
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

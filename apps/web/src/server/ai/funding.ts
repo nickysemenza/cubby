@@ -40,6 +40,5 @@ export async function readAiFundingStatus(
       ...sources[id],
     })),
     plan: { ...budget.plan, ...sources.plan },
-    paid: { ...budget.paid, ...sources.paid },
   };
 }

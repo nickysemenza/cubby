@@ -238,26 +238,26 @@ describe("Mail import switch and discovery through MCP", () => {
   const mailboxId = "synthetic-mcp-approval-mailbox";
   const CONSOLE_LIMIT =
     '{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2099-11-01 at 00:00 UTC."}}';
-  // The egress Durable Object's credit refusal, as funding reads see it.
+  // The egress Durable Object's credit refusals, as funding reads see them.
   let creditRefusal: { until: number; reason: string } | null = null;
-  let paidRefusal: { until: number; reason: string } | null = null;
-  const GATEWAY_EMPTY =
-    '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}';
+  let openaiCreditRefusal: { until: number; reason: string } | null = null;
+  const OPENAI_EMPTY = '{"error":{"code":"credit_balance_exhausted"}}';
 
   beforeEach(() => {
     creditRefusal = null;
-    paidRefusal = null;
+    openaiCreditRefusal = null;
     setCfEnv(
       fromPartial<Env>({
         AI_GATEWAY_EGRESS: {
           getByName: () => ({
             fundingRefusals: async () => ({
               credit: creditRefusal,
-              paid: paidRefusal,
+              openaiCredit: openaiCreditRefusal,
             }),
             resetFundingRefusal: async (source?: string) => {
               if (!source || source === "credit") creditRefusal = null;
-              if (!source || source === "paid") paidRefusal = null;
+              if (!source || source === "openaiCredit")
+                openaiCreditRefusal = null;
             },
           }),
         },
@@ -392,7 +392,7 @@ describe("Mail import switch and discovery through MCP", () => {
     });
     const until = Date.parse("2099-11-01T00:00:00Z");
     creditRefusal = { until, reason: CONSOLE_LIMIT };
-    paidRefusal = { until, reason: GATEWAY_EMPTY };
+    openaiCreditRefusal = { until, reason: OPENAI_EMPTY };
     expect(
       (await call("ai_funding_read", { action: "status" })).structuredContent,
     ).toMatchObject({
@@ -403,11 +403,11 @@ describe("Mail import switch and discovery through MCP", () => {
         reason: CONSOLE_LIMIT,
         availability: { usable: false, blocker: "provider_refused" },
       },
-      paid: {
+      openaiCredit: {
         spentUsd: 0,
         state: "refused",
-        reason: GATEWAY_EMPTY,
-        availability: { usable: false, blocker: "gateway_balance_empty" },
+        reason: OPENAI_EMPTY,
+        availability: { usable: false, blocker: "provider_refused" },
       },
       plan: {
         spentUsd: 0,
@@ -432,7 +432,7 @@ describe("Mail import switch and discovery through MCP", () => {
         reason: null,
         availability: { usable: true, blocker: null },
       },
-      paid: { state: "refused" },
+      openaiCredit: { state: "refused" },
     });
     expect((await call("purchase_import", enable())).isError).not.toBe(true);
     const discovered = await call("purchase_import", {

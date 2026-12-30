@@ -22,8 +22,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import * as imageIntegrity from "~/domains/image/server/repo/image-integrity";
+import { findErrorCause } from "~/lib/error-diagnostics";
 import * as fundingWait from "~/server/ai/funding-wait";
 import type { GatewayCallOptions } from "~/server/ai/gateway";
+import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import { creditRefusedResponse } from "~/server/ai/gateway-request";
 import { cubbyPiProviders } from "~/server/ai/pi-providers";
 import type { AiChatRequest } from "~/server/ai/policy/feature-identity";
@@ -1017,22 +1019,14 @@ describe("runStructuredFeature repair", () => {
                   { error: { type: "cubby_plan_budget_reached" } },
                   { status: 429 },
                 );
-              if (funding === "google_credit")
-                return creditRefusedResponse(
-                  {
-                    until: Date.parse("2099-01-01T00:00:00Z"),
-                    reason: "recorded local gemini credit hold",
-                  },
-                  "google_credit",
-                );
               call.onErrorResponse?.({
                 status: 500,
                 statusText: "Internal Server Error",
-                body: '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
+                body: '{"error":{"message":"Your prepayment credits are depleted."}}',
                 retryAfter: null,
               });
               return new Response(
-                '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
+                '{"error":{"message":"Your prepayment credits are depleted."}}',
                 {
                   status: 500,
                   headers: { "content-type": "application/json" },
@@ -1063,20 +1057,153 @@ describe("runStructuredFeature repair", () => {
         ),
       ).rejects.toThrow(/500/);
 
-      // All 4 recovered refusals were local (suppressed inside recordFeatureUsage);
-      // only the remote paid HTTP 500 reached the usage recorder as 1 failed
+      // All 3 recovered refusals were local (suppressed inside recordFeatureUsage);
+      // only the remote final-rung HTTP 500 reached the usage recorder as 1 failed
       // remote request, and HTTP 500 balance prose never triggered stopForFunding.
       const outcomes = usageSpy.mock.calls.map(([, , outcome]) => outcome);
       expect(outcomes.filter((outcome) => outcome.refusal?.local)).toHaveLength(
-        4,
+        3,
       );
       const remote = outcomes.filter((outcome) => !outcome.refusal?.local);
       expect(remote).toHaveLength(1);
       expect(remote[0]).toMatchObject({
-        funding: "paid",
+        funding: "google_credit",
         httpStatus: 500,
         status: "failed",
       });
+      expect(stopSpy).not.toHaveBeenCalled();
+    } finally {
+      usageSpy.mockRestore();
+      stopSpy.mockRestore();
+    }
+  });
+
+  // Regression: a caller that selects one funding source per attempt (e.g.,
+  // image descriptions retrying another provider) must see the refusal instead
+  // of having the Run paused before other sources are tried.
+  it("does not pause the Run on a single pinned funding source refusal", async () => {
+    const usageSpy = vi
+      .spyOn(usageModule, "recordFeatureUsage")
+      .mockResolvedValue(undefined);
+    const stopSpy = vi
+      .spyOn(fundingWait, "stopForFunding")
+      .mockRejectedValue(new Error("unexpected stopForFunding"));
+    try {
+      const ports: StructuredRunPorts = {
+        callTarget: (model, call, policy, onRefusedAttempt) => {
+          const models = createModels();
+          for (const provider of cubbyPiProviders(
+            () => async () => {
+              call.onErrorResponse?.({
+                status: 429,
+                statusText: "Too Many Requests",
+                body: '{"error":{"code":"credit_balance_exhausted"}}',
+                retryAfter: null,
+              });
+              return new Response(
+                '{"error":{"code":"credit_balance_exhausted"}}',
+                {
+                  status: 429,
+                  headers: { "content-type": "application/json" },
+                },
+              );
+            },
+            { policy, onRefusedAttempt },
+          ))
+            models.setProvider(provider);
+          const resolved = models.getModel(
+            getChatModelConfig(model).gatewayProvider,
+            model,
+          )!;
+          return {
+            model: resolved,
+            complete: (context, options) =>
+              models.complete(resolved, context, { ...options, maxRetries: 0 }),
+          };
+        },
+      };
+
+      await expect(
+        runStructuredFeature(
+          RECIPE_FLOW_PRIMARY_FEATURE,
+          request,
+          {
+            db,
+            runId,
+            ownAsk: true,
+            operation: "recipeFlow",
+            funding: "openai_credit",
+          },
+          ports,
+        ),
+      ).rejects.toThrow(/429|credit/i);
+      expect(stopSpy).not.toHaveBeenCalled();
+    } finally {
+      usageSpy.mockRestore();
+      stopSpy.mockRestore();
+    }
+  });
+
+  // Regression: Cloudflare AI Gateway returns HTTP 400 when BYOK-only rejects
+  // an unconfigured credit alias. Preserve GatewayProviderStopError("configuration")
+  // in the terminal error chain so Run executors and fill jobs recognize it.
+  it("preserves GatewayProviderStopError('configuration') on a structured HTTP 400 missing-BYOK response", async () => {
+    const usageSpy = vi
+      .spyOn(usageModule, "recordFeatureUsage")
+      .mockResolvedValue(undefined);
+    const stopSpy = vi
+      .spyOn(fundingWait, "stopForFunding")
+      .mockRejectedValue(new Error("unexpected stopForFunding"));
+    try {
+      const missingByokBody =
+        "Provider 'openai' has no BYOK credential named 'subscriber-credit'.";
+      const ports: StructuredRunPorts = {
+        callTarget: (model, call, policy, onRefusedAttempt) => {
+          const models = createModels();
+          for (const provider of cubbyPiProviders(
+            () => async () => {
+              call.onErrorResponse?.({
+                status: 400,
+                statusText: "Bad Request",
+                body: missingByokBody,
+                retryAfter: null,
+              });
+              return new Response(missingByokBody, { status: 400 });
+            },
+            { policy, onRefusedAttempt },
+          ))
+            models.setProvider(provider);
+          const resolved = models.getModel(
+            getChatModelConfig(model).gatewayProvider,
+            model,
+          )!;
+          return {
+            model: resolved,
+            complete: (context, options) =>
+              models.complete(resolved, context, { ...options, maxRetries: 0 }),
+          };
+        },
+      };
+
+      let caught: unknown;
+      try {
+        await runStructuredFeature(
+          RECIPE_FLOW_PRIMARY_FEATURE,
+          request,
+          { db, runId, ownAsk: true, operation: "recipeFlow" },
+          ports,
+        );
+      } catch (error) {
+        caught = error;
+      }
+      const configStop = findErrorCause(
+        caught,
+        (cause): cause is GatewayProviderStopError =>
+          cause instanceof GatewayProviderStopError,
+      );
+      expect(configStop).toBeInstanceOf(GatewayProviderStopError);
+      expect(configStop?.kind).toBe("configuration");
+      expect(configStop?.status).toBe(400);
       expect(stopSpy).not.toHaveBeenCalled();
     } finally {
       usageSpy.mockRestore();

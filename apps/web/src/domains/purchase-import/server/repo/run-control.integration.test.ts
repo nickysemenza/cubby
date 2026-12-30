@@ -680,7 +680,7 @@ describe("purchase import run admission", () => {
         .from(runTable)
         .where(eq(runTable.id, runEntityId.parse(run.id)));
       expect(paused?.dispatchError).toMatch(
-        /^Paid models unavailable: AI Gateway balance empty \(.*Insufficient balance; add money to your gateway.*\); retrying at /u,
+        /^AI funding unavailable: every eligible funding source refused \(.*Insufficient balance; add money to your gateway.*\); retrying at /u,
       );
       expect(paused?.progress).toMatchObject({
         fundingWaitUntil: expect.any(String),

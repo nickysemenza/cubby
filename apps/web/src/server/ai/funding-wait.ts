@@ -8,10 +8,7 @@ import {
 import * as discovery from "~/domains/run/server/repo/execution-context";
 import { pauseForFunding } from "~/domains/run/server/repo/execution-context";
 import * as imports from "~/domains/run/server/repo/run-control";
-import {
-  AiBudgetExhaustedError,
-  paidFundingStopMessage,
-} from "~/server/ai/budget";
+import { AiBudgetExhaustedError, fundingStopMessage } from "~/server/ai/budget";
 import type { Database } from "~/server/db";
 import {
   clearCronProviderGate,
@@ -30,10 +27,7 @@ export async function stopForFunding(
   generation?: string | null,
 ) {
   const { end } = aiBudgetWindow();
-  const stop = new AiBudgetExhaustedError(
-    end,
-    paidFundingStopMessage(raw, end),
-  );
+  const stop = new AiBudgetExhaustedError(end, fundingStopMessage(raw, end));
   if (runId) {
     await pauseForFunding(db, runId, stop, generation);
   }
@@ -99,9 +93,9 @@ export async function readFundingWaits(db: Database, now = new Date()) {
 export async function fundingWakeOptions(now: Date) {
   const sources = await readAiFundingSources({ now });
   const includedAvailable = FUNDING_SOURCE_IDS.some(
-    (id) => id !== "paid" && sources[id].availability.usable,
+    (id) => sources[id].availability.usable,
   );
-  if (!includedAvailable && !sources.paid.availability.usable) return null;
+  if (!includedAvailable) return null;
   return { includedAvailable };
 }
 

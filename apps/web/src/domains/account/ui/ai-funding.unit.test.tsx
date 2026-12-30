@@ -14,8 +14,6 @@ const AVAILABLE = {
   reason: null,
   availability: USABLE,
 } as const;
-const GATEWAY_EMPTY =
-  '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}';
 const CONSOLE_LIMIT =
   '{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2026-11-01 at 00:00 UTC."}}';
 const budget = (overrides: Partial<AiFundingStatus> = {}): AiFundingStatus => ({
@@ -25,7 +23,6 @@ const budget = (overrides: Partial<AiFundingStatus> = {}): AiFundingStatus => ({
   credit: { spentUsd: 2.5, ...AVAILABLE },
   openaiCredit: { spentUsd: 0.25, ...AVAILABLE },
   googleCredit: { spentUsd: 0, ...AVAILABLE },
-  paid: { spentUsd: 0.4, ...AVAILABLE },
   plan: { spentUsd: 0.75, ...AVAILABLE },
   ...overrides,
 });
@@ -73,11 +70,11 @@ describe("AI funding controls", () => {
       screen.getByRole("button", { name: "Claude credit details" }),
     );
     expect(screen.getByText(CONSOLE_LIMIT)).toBeVisible();
-    expect(screen.getByText("$0.40 spent")).toBeVisible();
+    expect(screen.getByText("$0.25 spent")).toBeVisible();
     fireEvent.click(
       screen.getByRole("button", { name: "Retry Claude credit now" }),
     );
-    await waitFor(() => expect(screen.getAllByText("Usable")).toHaveLength(5));
+    await waitFor(() => expect(screen.getAllByText("Usable")).toHaveLength(4));
     expect(calls).toEqual([{ source: "credit" }]);
     expect(
       screen.queryByRole("button", { name: "Retry Claude credit now" }),
@@ -95,9 +92,8 @@ describe("AI funding controls", () => {
     );
   });
 
-  // Unknown quota reset must still offer the provider's usage controls, and
-  // the paid row must say when the gateway has no balance.
-  it("offers row actions for a plan limit and an empty gateway balance", async () => {
+  // Unknown quota reset must still offer the provider's usage controls.
+  it("offers row actions for a plan limit", async () => {
     harness = createBrowserTestHarness();
     restore = overrideOperationDispatch(async () => ({
       ok: true,
@@ -109,17 +105,6 @@ describe("AI funding controls", () => {
           reason: "synthetic quota refusal",
           availability: { usable: false, blocker: "plan_limit", until: null },
         },
-        paid: {
-          spentUsd: 0,
-          state: "refused",
-          until: "2026-10-01T06:00:00.000Z",
-          reason: GATEWAY_EMPTY,
-          availability: {
-            usable: false,
-            blocker: "gateway_balance_empty",
-            until: "2026-10-01T06:00:00.000Z",
-          },
-        },
       }),
     }));
     render(<AiFundingSettings />, { wrapper: harness.wrapper });
@@ -129,9 +114,5 @@ describe("AI funding controls", () => {
     expect(
       screen.getByRole("button", { name: "Manage usage" }),
     ).toHaveAttribute("href", "https://chatgpt.com/settings/usage");
-    expect(screen.getByText("Gateway balance empty")).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: "Retry paid now" }),
-    ).toBeVisible();
   });
 });

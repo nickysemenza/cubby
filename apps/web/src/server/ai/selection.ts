@@ -90,6 +90,7 @@ export async function runAiSelection<C>(
     usage: AiRunContext;
     decisionPort?: DecisionPort;
     decisionModel?: SupportedDecisionModel;
+    onDecisionAnswered?: (model: SupportedDecisionModel) => void;
     ai?: AiSelectionPort;
   },
 ): Promise<AiSelectionOutcome<C>> {
@@ -115,6 +116,7 @@ export async function runAiSelection<C>(
         ...prompt,
         feature: spec.feature,
         decisionModel: args.decisionModel,
+        usage: args.usage,
       }),
     },
     args.usage.operation,
@@ -153,6 +155,7 @@ export async function runAiSelection<C>(
     usage: args.usage,
     port: args.decisionPort,
     decisionModel: args.decisionModel,
+    onAnswered: args.onDecisionAnswered,
   });
   const distribution = result.ranked.flatMap((entry) => {
     const candidate = shown[entry.index];

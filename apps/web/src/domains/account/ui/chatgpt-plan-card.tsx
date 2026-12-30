@@ -94,8 +94,8 @@ export function ChatGptPlanSettings({
     <div className="space-y-3">
       {!compact ? (
         <Description size="xs">
-          Use your ChatGPT plan for OpenAI tasks and purchase imports. Falls
-          back to paid billing when plan limits are reached.
+          Use your ChatGPT plan for OpenAI tasks and purchase imports in the
+          included AI funding ladder.
         </Description>
       ) : null}
 

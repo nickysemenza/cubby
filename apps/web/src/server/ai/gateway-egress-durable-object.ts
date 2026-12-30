@@ -10,7 +10,18 @@ import {
   creditProvider,
 } from "@cubby/schemas/values/ai/funding";
 import { mapRecord } from "@cubby/schemas/values/record";
-import { count, eq, gt, inArray, lt, lte, max, min, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  eq,
+  gt,
+  inArray,
+  lt,
+  lte,
+  max,
+  min,
+  sql,
+} from "drizzle-orm";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 
 import { retryAfterMs } from "~/lib/retry";
@@ -33,7 +44,6 @@ import {
   creditRefusedResponse,
   isGatewayEventStream,
   subscriberCreditSource,
-  paidRefusedResponse,
   runProviderGateway,
   terminalStreamError,
   workersAiModel,
@@ -62,13 +72,12 @@ const {
 } = GATEWAY_EGRESS_LIMITS;
 
 const TYPESAFE_BUCKET = "byok:typesafe";
+const WORKERS_AI_BUCKET = "workers-ai";
 const creditBucket = (provider: string) => `subscriber-credit:${provider}`;
-/** Paid Unified Billing's refusal: the gateway account has no balance. */
-const PAID_BUCKET = "paid:gateway";
 const CREDIT_BUCKETS = mapRecord(CREDIT_SOURCE_IDS, (id) =>
   creditBucket(creditProvider(id)),
 );
-const REFUSAL_BUCKETS = { ...CREDIT_BUCKETS, paid: PAID_BUCKET };
+const REFUSAL_BUCKETS = CREDIT_BUCKETS;
 const isCreditBucket = (bucket: string) =>
   Object.values(CREDIT_BUCKETS).includes(bucket);
 // Enough of a stream's end to hold its terminal error frame.
@@ -158,7 +167,12 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     const activeRefusals = this.db
       .select()
       .from(creditRefusals)
-      .where(gt(creditRefusals.untilMs, now))
+      .where(
+        and(
+          gt(creditRefusals.untilMs, now),
+          inArray(creditRefusals.bucket, Object.values(REFUSAL_BUCKETS)),
+        ),
+      )
       .all();
     const activeCooldowns = this.db
       .select()
@@ -233,15 +247,8 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       { status, text: body, funding: AI_FUNDING_SOURCES[source].funding },
       now,
     );
-    // A missing paid BYOK key must not hold every paid provider.
-    if (!refusal || refusal.kind === "byok_missing") return;
-    const reason = !privatePayload
-      ? body
-      : refusal.kind === "gateway_balance_empty"
-        ? JSON.stringify({
-            error: { message: "Insufficient unified billing balance" },
-          })
-        : "Provider credit is unavailable.";
+    if (!refusal) return;
+    const reason = !privatePayload ? body : "Provider credit is unavailable.";
     this.bumpCreditEpoch(bucket);
     const held = {
       untilMs: refusalUntil(refusal, now),
@@ -256,8 +263,8 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
   }
 
   /**
-   * `refusalBucket` is the funding refusal that gates this admission: the
-   * credit bucket itself, or paid Unified Billing's gateway refusal.
+   * `refusalBucket` is the credit funding refusal bucket that gates this
+   * admission, if any.
    */
   async admit(
     bucket: string,
@@ -297,7 +304,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
         .get()?.untilMs ?? 0;
     if (cooldown > now)
       return { kind: "wait", until: cooldown, providerRateLimit: true };
-    if (bucket === "unified") {
+    if (bucket === WORKERS_AI_BUCKET) {
       const active = this.db
         .select({ count: count(), earliest: min(permits.deadline) })
         .from(permits)
@@ -324,7 +331,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
         .set({ probeWindow: windowStart(now) })
         .where(eq(creditRefusals.bucket, refusalBucket ?? bucket))
         .run();
-    if (bucket === "unified")
+    if (bucket === WORKERS_AI_BUCKET)
       this.db.insert(starts).values({ bucket, started: now }).run();
     this.db
       .insert(permits)
@@ -351,11 +358,10 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     if (status === 429) {
       const until =
         now + Math.max(1_000, retryAfterMs(retryAfter, now) ?? 1_000);
-      // Unified responses have unknown limit scope; credit refusals must leave paid fallback available.
       this.db
         .insert(cooldowns)
         .values({
-          bucket: permit.bucket === "unified" ? "all" : permit.bucket,
+          bucket: permit.bucket,
           untilMs: until,
         })
         .onConflictDoUpdate({
@@ -439,18 +445,35 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       return new Response("Subscriber credit requires gateway authentication", {
         status: 401,
       });
-    const source =
-      credit ?? (input.provider === "workers-ai" ? undefined : "paid");
+    if (!credit && input.provider !== "workers-ai")
+      return Response.json(
+        {
+          error: {
+            message:
+              "Third-party AI requests require an included provider credit BYOK route; Unified Billing is disabled.",
+          },
+        },
+        { status: 400 },
+      );
+    const source = credit;
     const refusalBucket = source && REFUSAL_BUCKETS[source];
     const admitted = await this.admit(
-      byokJev ? TYPESAFE_BUCKET : credit ? REFUSAL_BUCKETS[credit] : "unified",
+      byokJev
+        ? TYPESAFE_BUCKET
+        : credit
+          ? REFUSAL_BUCKETS[credit]
+          : WORKERS_AI_BUCKET,
       Date.now(),
       refusalBucket,
     );
-    if (admitted.kind === "refused")
-      return credit
-        ? creditRefusedResponse(admitted, AI_FUNDING_SOURCES[credit].funding)
-        : paidRefusedResponse(admitted);
+    if (admitted.kind === "refused") {
+      if (!credit)
+        throw new Error("Unexpected funding refusal on non-credit route");
+      return creditRefusedResponse(
+        admitted,
+        AI_FUNDING_SOURCES[credit].funding,
+      );
+    }
     if (admitted.kind === "wait")
       return new Response(
         "AI Gateway admission is waiting for shared capacity",
@@ -532,7 +555,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       };
       if (provider !== "workers-ai" && !gatewayToken)
         throw new Error(
-          "Paid third-party AI requires the AI Gateway token for gateway authentication",
+          "Third-party AI requires the AI Gateway token for gateway authentication",
         );
       const byokRequest = byokJev
         ? workersAiRunRequest({
@@ -546,7 +569,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
         : null;
       // Require stored TypeSafe credentials; never spend Unified Billing credits.
       byokRequest?.init.headers.set("cf-aig-no-wholesale", "true");
-      // The shared transport preserves credit aliases and selects dedicated paid REST.
+      // The shared transport preserves credit aliases over native BYOK routes.
       const response = byokRequest
         ? await fetch(byokRequest.url, byokRequest.init)
         : provider === "workers-ai"

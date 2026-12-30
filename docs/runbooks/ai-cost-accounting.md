@@ -6,14 +6,15 @@ Subscriber-credit inference records billing reason `subscriber_credit`, zero
 incremental charge and the standard API comparison; its nominal comparison
 tracks credit consumption separately from paid inference.
 Subscription fees remain separate.
-[ADR 0027](../adr/0027-tier-routed-models-on-a-funding-first-ladder.md) owns the
-funding ladder, and `server/ai/budget.ts` owns the spend read. No source has a
-household spend limit; each runs until its provider refuses. The funding status
-reads frontier chat-model rows per fixed six-hour UTC window: the standard cost
-of `subscriber_credit` rows per provider, the standard cost of `plan` rows, and
-every other row’s charged cost as paid, falling back to the standard cost.
-Credit rows never count as paid. The read uses the asynchronously written
-ledger and admits nothing. AI Usage reports charges from the usage ledger.
+[ADR 0045](../adr/0045-included-only-funding-and-unified-decision-ladders.md) owns the
+included-only frontier funding ladder and unified decision ladders, and
+`server/ai/budget.ts` owns the spend read. No source has a household spend
+limit; each runs until its provider refuses. The funding status reads frontier
+chat-model rows per fixed six-hour UTC window: the standard cost of
+`subscriber_credit` rows per provider and the standard cost of `plan` rows.
+Cloudflare-hosted Workers AI models run postpaid against the shared 10,000-neuron
+daily allowance before overage. The read uses the asynchronously written ledger
+and admits nothing. AI Usage reports charges from the usage ledger.
 
 Every call retains independent nullable `standardCost` and `chargedCost`, plus
 `costEvidence` identifying price provenance and the billing adjustment. Pricing
