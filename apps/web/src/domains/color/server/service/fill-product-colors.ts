@@ -27,6 +27,7 @@ import {
   createColor,
   loadColorProducts,
   planColors,
+  shownColorText,
   type ColorPlan,
   type ColorPorts,
 } from "~/server/ai/fields/color-names";
@@ -100,7 +101,7 @@ export async function fillProductColors(
         return { ...result, error: "Out of time. Run this product again." };
       try {
         const titled = await askTitleColor(db, book, item, options);
-        const color = titled?.color ?? item.color;
+        const color = titled?.color ?? shownColorText(item);
         const { plans, left } = await planColors(
           db,
           book,

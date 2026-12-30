@@ -84,7 +84,7 @@ import {
 } from "./product-group-facts";
 import { loadProductGroupFamilies } from "./product-group-read";
 import { groupDisplayTitle } from "./product-group-title";
-import { groupWrite, inputsHashSql } from "./product-groups";
+import { groupWrite, inputsHashSql, wakeColorNames } from "./product-groups";
 import { loadProductPurchased } from "./product-purchased";
 
 const productCategoryId = entityIdSchema("productCategory");
@@ -378,6 +378,16 @@ export async function writeCatalogEntries(
     };
   });
   await upsertEntries(tx, next);
+  await wakeColorNames(
+    tx,
+    placements.flatMap(({ row, cells }) =>
+      !row.color?.trim() &&
+      cells.color &&
+      cells.color.value !== row.catalogEntry?.cells.color?.value
+        ? [row.id]
+        : [],
+    ),
+  );
   return next.filter((n) => n.changed).length;
 }
 

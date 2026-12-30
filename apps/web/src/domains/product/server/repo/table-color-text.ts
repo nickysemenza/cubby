@@ -1,0 +1,76 @@
+import {
+  catalogCellsSchema,
+  catalogTableColumnSchema,
+} from "@cubby/schemas/catalog-table";
+import { productId, type ProductId } from "@cubby/schemas/identifiers";
+import { productGroupFacts } from "@cubby/schemas/product-group";
+import {
+  productRatingProfileKey,
+  ratingProfileFor,
+} from "@cubby/schemas/product-rating-profiles";
+import { sql } from "drizzle-orm";
+import { z } from "zod";
+
+import type { Database } from "~/server/db";
+import { effectiveFieldSql } from "~/server/db/computed/effective-field";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+
+import {
+  catalogCellText,
+  catalogColumnsWithAttributes,
+  currentCatalogCellsSql,
+} from "./catalog-table-cells";
+import { isColorColumn } from "./catalog-table-finalize";
+import { readProductGroupFacts } from "./product-group-facts";
+
+const tableRow = z.object({
+  id: productId,
+  name: z.string(),
+  size: z.string().nullable(),
+  color: z.string().nullable(),
+  facts: productGroupFacts,
+  cells: catalogCellsSchema,
+  columns: z.array(catalogTableColumnSchema),
+  ratingProfile: productRatingProfileKey.nullable(),
+});
+
+/**
+ * The color text a product table shows for Products whose own color is blank:
+ * the one their name states, then their table's Color cell.
+ */
+export async function loadTableColorText(
+  db: Database,
+  ids: readonly ProductId[],
+): Promise<Map<ProductId, string>> {
+  if (!ids.length) return new Map();
+  const { rows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT p.id, p.name, p.size, p.color, coalesce(entry.facts, '{}'::jsonb) AS facts,
+      ${currentCatalogCellsSql} AS cells, coalesce(tbl.columns, '[]'::jsonb) AS columns,
+      ${effectiveFieldSql("productCategory", "ratingProfile", "cat")} AS "ratingProfile"
+    FROM "Product" p
+    LEFT JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
+    LEFT JOIN "ProductCategory" cat ON cat.id = p."categoryId" AND ${notDeleted("cat")}
+    LEFT JOIN "CatalogTable" tbl ON tbl.id = entry."tableId" AND tbl."categoryId" = cat.id
+    WHERE p.id = ANY(${uuidArrayParam([...ids])}) AND ${notDeleted("p")}
+      AND btrim(coalesce(p.color, '')) = ''`);
+  return new Map(
+    z
+      .array(tableRow)
+      .parse(rows)
+      .flatMap((row) => {
+        const column = catalogColumnsWithAttributes(
+          row.columns,
+          [row],
+          ratingProfileFor(row.ratingProfile),
+        ).find(isColorColumn);
+        const text =
+          readProductGroupFacts(row).color?.value ||
+          (column && catalogCellText(row, column.key));
+        return text ? [[row.id, text] as const] : [];
+      }),
+  );
+}

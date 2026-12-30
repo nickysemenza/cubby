@@ -10,6 +10,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
+import { resolveNamedColor } from "~/domains/color/server/policy/resolve-color";
 import {
   fillProductColors,
   undoColorFill,
@@ -33,6 +34,7 @@ import {
 import {
   auditLog,
   product,
+  productCatalogEntry,
   productCategory,
   vendor,
   run,
@@ -41,7 +43,7 @@ import { color } from "~/server/db/tables/color";
 import { decision } from "~/server/db/tables/field-provenance";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 
-import { deleteColor, setColor, undoColorChange } from "./color";
+import { deleteColor, loadColorBook, setColor, undoColorChange } from "./color";
 import { readColorTree, readProductColor, setProductColor } from "./color-read";
 import * as colorWrites from "./product-color-write";
 import { fillTitleColor } from "./product-color-write";
@@ -372,6 +374,40 @@ describe("Colors", () => {
         pattern: "unknown",
       });
       expect(meaning).toHaveBeenCalledTimes(2);
+    });
+
+    it("describes the color a table shows for a product without its own", async () => {
+      const brand = await brandNamed("Synthetic Table Color");
+      const item = await insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Crate in Black with Yellow Lid",
+        brandId: brand.id,
+      });
+      await getDb(ctx.db)
+        .insert(productCatalogEntry)
+        .values({
+          productId: item.id,
+          factsHash: "synthetic",
+          facts: { color: { value: "Black with Yellow Lid", from: "name" } },
+        });
+      const meaning = vi.fn<ColorPorts["meaning"]>(async () => ({
+        family: "Yellow",
+        common: true,
+        hex: null,
+      }));
+      await learnProductColor(ctx.db, item.id, {
+        actor: systemActor(),
+        ports: ports({ meaning }),
+      });
+      expect(meaning.mock.calls.map(([, { name }]) => name)).toEqual([
+        "Yellow Lid",
+      ]);
+      expect(
+        resolveNamedColor(await loadColorBook(ctx.db), {
+          brandId: brand.id,
+          color: "Black with Yellow Lid",
+        }),
+      ).toMatchObject({ pattern: "split", families: ["Black", "Yellow"] });
+      expect((await productRow(item.id)).color).toBeNull();
     });
 
     it("learns a name again after an undo or a merge, not after a delete", async () => {

@@ -49,6 +49,7 @@ import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
+  enqueueBackgroundJobs,
 } from "~/server/worker/background-jobs";
 
 import { sharedMeasures, verifiedFacts } from "./product-group-facts";
@@ -352,6 +353,15 @@ export async function writePlacements(
     tx,
     next.map(({ row, entry }) => ({ productId: row.id, ...entry })),
   );
+  await wakeColorNames(
+    tx,
+    next.flatMap(({ row, entry: { facts } }) =>
+      facts.color?.from === "name" &&
+      facts.color.value !== row.entry?.facts.color?.value
+        ? [row.id]
+        : [],
+    ),
+  );
   const changed = next.filter((placement) => placement.changed);
   await logAuditEntries(
     tx,
@@ -382,6 +392,32 @@ async function wakePlacement(db: RepositoryQueryInput, id: ProductId) {
       });
     } catch (error) {
       log.error("placement_wake_failed", { error: getErrorMessage(error) });
+    }
+  });
+}
+
+/**
+ * Tables show these Products a color their own column does not state: describe
+ * any name nobody has yet. Best-effort, like every color fill.
+ */
+export async function wakeColorNames(
+  db: RepositoryQueryInput,
+  ids: readonly ProductId[],
+) {
+  if (!ids.length) return;
+  await repositoryAfterCommit(db, async () => {
+    try {
+      await enqueueBackgroundJobs(
+        ids.map((recordId) => ({
+          version: BACKGROUND_JOB_MESSAGE_VERSION,
+          kind: "field_fill",
+          entity: "product",
+          recordId,
+          fields: ["color"],
+        })),
+      );
+    } catch (error) {
+      log.error("color_name_wake_failed", { error: getErrorMessage(error) });
     }
   });
 }
