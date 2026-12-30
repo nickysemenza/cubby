@@ -2653,7 +2653,7 @@ Rules:
               table: "Expense",
               match: { productId: "id" },
               columns: [
-                "cost",
+                "costMinor",
                 "productQuantity",
                 "lineKind",
                 "future",
@@ -2675,7 +2675,7 @@ Rules:
               table: "Expense",
               match: { productId: "id" },
               columns: [
-                "cost",
+                "costMinor",
                 "productQuantity",
                 "lineKind",
                 "future",
@@ -2723,7 +2723,7 @@ Rules:
               columns: [
                 "productId",
                 "purchaseId",
-                "cost",
+                "costMinor",
                 "productQuantity",
                 "lineKind",
                 "date",

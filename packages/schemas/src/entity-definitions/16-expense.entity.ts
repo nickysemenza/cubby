@@ -1458,7 +1458,7 @@ Rules:
         table: "Expense",
         match: { purchaseId: "purchaseId" },
         columns: [
-          "cost",
+          "costMinor",
           "lineKind",
           "productId",
           "projectId",
