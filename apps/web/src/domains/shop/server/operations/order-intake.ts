@@ -122,6 +122,8 @@ import { loadVariantOwners } from "../repo/variant-owners";
 import { shopIdentityConflict } from "./order-identity";
 import {
   legacyMailPurchase,
+  linesAccountForTotal,
+  printedNumber,
   orderVendor,
   resolveEmailShopPurchase,
 } from "./order-relink";
@@ -921,6 +923,55 @@ async function upsertShopOrder(
   return insertWithShortcode(tx, "shopOrder", values);
 }
 
+/**
+ * Book Shop's own lines, or null when they conflict with an existing booking.
+ * An order matched by its total keeps the Purchase's lines when they already
+ * account for that total: they carry what was paid, so Shop's list prices
+ * never replace them.
+ */
+async function linkOrBookShopLines(
+  tx: Database,
+  actor: ActorContext,
+  runId: RunId,
+  order: Parameters<typeof bookConnectedOrder>[3],
+  match: {
+    row: MappedShopOrder["row"];
+    ledgerPartyId: LedgerPartyId;
+    purchaseId: PurchaseId | null | undefined;
+  },
+): Promise<PurchaseId | null> {
+  const { row, ledgerPartyId, purchaseId } = match;
+  // An order that prints its number books by it, never by a matching total.
+  if (
+    !printedNumber(row) &&
+    purchaseId &&
+    row.total !== null &&
+    row.currency === "USD"
+  ) {
+    const [kept] = await getDb(tx)
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(and(eq(purchase.id, purchaseId), linesAccountForTotal(row.total)));
+    if (
+      kept &&
+      !(await hasHeldShopFinancialReview(
+        tx,
+        ledgerPartyId,
+        row.shopOrderId,
+        kept.id,
+        order.source.checksum,
+      ))
+    ) {
+      await assertActiveShopRun(tx, actor, ledgerPartyId, runId);
+      return kept.id;
+    }
+  }
+  const booking = await bookConnectedOrder(tx, actor, runId, order);
+  return booking?.purchaseId && booking.outcome !== "conflict"
+    ? resolveOrThrow(tx, "purchase", booking.purchaseId)
+    : null;
+}
+
 export function intakeShopOrder(
   db: Database,
   actor: ActorContext,
@@ -1055,24 +1106,36 @@ export function intakeShopOrder(
             ]),
           )
         ).slice(0, 16);
-        const booking = await bookConnectedOrder(tx, actor, runId, {
-          stableOrderId: `${id}:${bookingHintDigest}`,
-          itemOperationId: `${id}:${checksum}:${bookingHintDigest}`,
-          vendorId: parseShortcodeFor("vendor", seller.shortcode),
-          ...(targetPurchaseId ? { targetPurchaseId } : {}),
-          source: {
-            kind: "shop_order",
-            externalKey: row.shopOrderId,
-            checksum,
+        const bookedId = await linkOrBookShopLines(
+          tx,
+          actor,
+          runId,
+          {
+            stableOrderId: `${id}:${bookingHintDigest}`,
+            itemOperationId: `${id}:${checksum}:${bookingHintDigest}`,
+            vendorId: parseShortcodeFor("vendor", seller.shortcode),
+            ...(targetPurchaseId ? { targetPurchaseId } : {}),
+            source: {
+              kind: "shop_order",
+              externalKey: row.shopOrderId,
+              checksum,
+            },
+            evidenceChecksum: checksum,
+            extraction: { status: "ready", candidate: effectiveCandidate },
+            extractionRevision: "shop@1",
+            lineIds: effectiveCandidate.lines.map((_, i) => id + ":" + i),
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
           },
-          evidenceChecksum: checksum,
-          extraction: { status: "ready", candidate: effectiveCandidate },
-          extractionRevision: "shop@1",
-          lineIds: effectiveCandidate.lines.map((_, i) => id + ":" + i),
-          primaryDocumentImageId: null,
-          screenshotImageId: null,
-        });
-        if (booking?.outcome === "conflict" || !booking?.purchaseId) {
+          {
+            row,
+            ledgerPartyId,
+            purchaseId: existingTarget
+              ? previous?.linkedPurchaseId
+              : legacyMatch?.id,
+          },
+        );
+        if (!bookedId) {
           await q
             .update(shopOrder)
             .set({
@@ -1092,11 +1155,7 @@ export function intakeShopOrder(
             )),
           };
         }
-        shipmentPurchaseId = await resolveOrThrow(
-          tx,
-          "purchase",
-          booking.purchaseId,
-        );
+        shipmentPurchaseId = bookedId;
         await q
           .update(shopOrder)
           .set({ linkedPurchaseId: shipmentPurchaseId })
