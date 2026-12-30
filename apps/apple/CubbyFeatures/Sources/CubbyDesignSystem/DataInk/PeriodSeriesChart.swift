@@ -93,11 +93,51 @@ package enum PeriodSeries {
         return settled
     }
 
+    /// Edge axis labels for a compact strip: start, an optional midpoint once there are enough
+    /// buckets to breathe, and end (or `partialEndLabel` when the trailing bucket is still filling).
+    nonisolated package struct AxisEdgeLabels: Equatable, Sendable {
+        package let start: String
+        package let mid: String?
+        package let end: String
+
+        package nonisolated init(start: String, mid: String?, end: String) {
+            self.start = start
+            self.mid = mid
+            self.end = end
+        }
+    }
+
+    package nonisolated static func axisEdgeLabels(
+        _ points: [PeriodPoint], partialEndLabel: String? = nil
+    ) -> AxisEdgeLabels? {
+        guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
+        let mid = points.count >= 7 ? points[(points.count - 1) / 2].label : nil
+        return AxisEdgeLabels(start: first.label, mid: mid, end: partialEndLabel ?? last.label)
+    }
+
+    /// The highest finite observation, or nil when nothing was observed.
+    package nonisolated static func peak(_ points: [PeriodPoint]) -> PeriodPoint? {
+        points
+            .filter { $0.value?.isFinite == true }
+            .max { ($0.value ?? -.infinity) < ($1.value ?? -.infinity) }
+    }
+
     /// The mean of the observed buckets; nil with fewer than two, where it says nothing.
     package nonisolated static func average(_ points: [PeriodPoint]) -> Double? {
-        let values = points.compactMap(\.value)
+        let values = points.compactMap(\.value).filter(\.isFinite)
         guard values.count > 1 else { return nil }
         return values.reduce(0, +) / Double(values.count)
+    }
+
+    /// Mean of settled buckets, excluding a still-filling trailing bucket when at least two
+    /// settled buckets exist so an incomplete period does not drag the average down.
+    package nonisolated static func settledAverage(
+        _ points: [PeriodPoint], excludeLast: Bool
+    ) -> Double? {
+        if excludeLast, points.count > 2, let settled = average(Array(points.dropLast())) {
+            return settled
+        }
+        return average(points)
     }
 }
 
@@ -266,31 +306,158 @@ private struct PeriodAudioGraph: AXChartDescriptorRepresentable {
 package struct PeriodReadout: View {
     private let point: PeriodPoint?
     private let resting: String
+    private let meta: String?
     private let locked: Bool
+    private let onUnlock: (() -> Void)?
 
-    package init(points: [PeriodPoint], selection: MarkSelection, resting: String) {
+    package init(
+        points: [PeriodPoint], selection: MarkSelection, resting: String, meta: String? = nil
+    ) {
         point = points.first { $0.id == selection.active }
         self.resting = resting
+        self.meta = meta
         locked = selection.isLocked
+        onUnlock = nil
+    }
+
+    package init(
+        points: [PeriodPoint], selection: Binding<MarkSelection>, resting: String, meta: String? = nil
+    ) {
+        let current = selection.wrappedValue
+        point = points.first { $0.id == current.active }
+        self.resting = resting
+        self.meta = meta
+        locked = current.isLocked
+        onUnlock = { selection.wrappedValue.release() }
     }
 
     package var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
             if let point {
                 Text(point.label).foregroundStyle(CubbyTokens.graphiteSecondary)
-                Text(point.valueText).foregroundStyle(CubbyTokens.foreground)
+                Text(point.valueText)
+                    .fontWeight(.medium)
+                    .foregroundStyle(CubbyTokens.foreground)
                 if locked {
-                    Image(.lock).imageScale(.small).foregroundStyle(CubbyTokens.graphiteSecondary)
-                        .help("Locked. Press Escape or click the bar again to release.")
+                    if let onUnlock {
+                        Button(action: onUnlock) {
+                            HStack(spacing: CubbyTokens.Space.xs) {
+                                Image(.lock).imageScale(.small)
+                                Text("Locked")
+                            }
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.info)
+                            .padding(.horizontal, CubbyTokens.Space.xs)
+                            // token-ok: 2pt micro-padding inside compact inline lock chip
+                            .padding(.vertical, 2)
+                            .background(
+                                CubbyTokens.infoSurface,
+                                in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.chip)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Locked. Tap or press Escape to release.")
+                        .accessibilityLabel("Unlock selected period")
+                    } else {
+                        Image(.lock).imageScale(.small).foregroundStyle(CubbyTokens.graphiteSecondary)
+                            .help("Locked. Press Escape or click the bar again to release.")
+                    }
                 }
             } else {
                 Text(resting).foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            if let meta, !meta.isEmpty {
+                Spacer(minLength: CubbyTokens.Space.xs)
+                Text(meta)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
         }
         .font(.caption.monospacedDigit())
         .lineLimit(1)
         .minimumScaleFactor(0.85)
-        // The chart already speaks the active bucket.
-        .accessibilityHidden(point != nil)
+        // The chart already speaks the active bucket unless an unlock button is shown.
+        .accessibilityHidden(point != nil && !(locked && onUnlock != nil))
+    }
+}
+
+/// Full-width sparkbar or sparkline strip with an inline readout header (resting summary -> live
+/// hovered/locked period with tappable unlock chip, plus trailing scale metadata) and quiet edge
+/// axis ticks beneath the plot. Mirrors web's `SparkStrip`.
+package struct PeriodSeriesStrip: View {
+    private let points: [PeriodPoint]
+    private let mark: PeriodSeriesChart.Mark
+    private let label: String
+    private let resting: String
+    private let meta: String?
+    private let reference: PeriodReference?
+    private let height: CGFloat
+    private let tint: Color
+    private let isPartialLastBucket: Bool
+    private let partialEndLabel: String?
+    private let showAxisLabels: Bool
+    private let externalSelection: Binding<MarkSelection>?
+    @State private var localSelection = MarkSelection()
+
+    package init(
+        points: [PeriodPoint],
+        mark: PeriodSeriesChart.Mark,
+        label: String,
+        resting: String,
+        meta: String? = nil,
+        selection: Binding<MarkSelection>? = nil,
+        reference: PeriodReference? = nil,
+        height: CGFloat = 32,
+        tint: Color = CubbyTokens.interaction,
+        isPartialLastBucket: Bool = false,
+        partialEndLabel: String? = nil,
+        showAxisLabels: Bool = true
+    ) {
+        self.points = points
+        self.mark = mark
+        self.label = label
+        self.resting = resting
+        self.meta = meta
+        externalSelection = selection
+        self.reference = reference
+        self.height = height
+        self.tint = tint
+        self.isPartialLastBucket = isPartialLastBucket
+        self.partialEndLabel = partialEndLabel
+        self.showAxisLabels = showAxisLabels
+    }
+
+    private var activeSelection: Binding<MarkSelection> {
+        externalSelection ?? $localSelection
+    }
+
+    package var body: some View {
+        let edges =
+            showAxisLabels
+            ? PeriodSeries.axisEdgeLabels(
+                points, partialEndLabel: isPartialLastBucket ? partialEndLabel : nil)
+            : nil
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            PeriodReadout(points: points, selection: activeSelection, resting: resting, meta: meta)
+            PeriodSeriesChart(
+                points: points, mark: mark, label: label, selection: activeSelection,
+                reference: reference, height: height, tint: tint,
+                isPartialLastBucket: isPartialLastBucket)
+            if let edges {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    Text(edges.start)
+                    Spacer(minLength: CubbyTokens.Space.xs)
+                    if let mid = edges.mid {
+                        Text(mid)
+                        Spacer(minLength: CubbyTokens.Space.xs)
+                    }
+                    Text(edges.end)
+                }
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .lineLimit(1)
+                .accessibilityHidden(true)
+            }
+        }
     }
 }

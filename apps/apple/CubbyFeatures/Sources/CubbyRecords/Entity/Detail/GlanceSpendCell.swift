@@ -100,7 +100,7 @@ struct GlanceSpendCell: View {
     /// The reading and one action in a fixed place: the locked month's Expenses, or the full trend.
     private func footer(_ points: [PeriodPoint]) -> some View {
         HStack(spacing: CubbyTokens.Space.sm) {
-            PeriodReadout(points: points, selection: selection, resting: SpendTrendView.average(points))
+            PeriodReadout(points: points, selection: $selection, resting: SpendTrendView.average(points))
             if let month = points.first(where: { $0.id == selection.locked }),
                 let route = SpendSource(source: source, viewKey: viewKey).expenses(in: month.id)
             {
@@ -208,15 +208,19 @@ private struct SpendTrendView: View {
                     Text(Self.average(shown)).font(.callout.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
-                PeriodSeriesChart(
-                    points: shown, mark: .bar, label: title, selection: $selection,
+                PeriodSeriesStrip(
+                    points: shown,
+                    mark: .bar,
+                    label: title,
+                    resting: "Dashed line is the average, this month so far included",
+                    meta: PeriodSeries.peak(shown).map { "peak \($0.valueText)" },
+                    selection: $selection,
                     reference: average.map {
                         PeriodReference(label: "Average", value: $0)
                     },
-                    height: 120)
-                PeriodReadout(
-                    points: shown, selection: selection,
-                    resting: "Dashed line is the average, this month so far included")
+                    height: 120,
+                    isPartialLastBucket: true
+                )
                 VStack(spacing: 0) {
                     ForEach(shown.reversed()) { point in
                         row(point, domain: domain)
