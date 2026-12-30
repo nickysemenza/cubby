@@ -1,3 +1,4 @@
+import { spendingCategoryCreateInput } from "@cubby/schemas/entity-contracts/spendingCategory";
 import { testUserId } from "@cubby/schemas/testing";
 import { eq } from "drizzle-orm";
 import { buildKernelContext } from "tooling/scenarios/context";
@@ -6,8 +7,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { inventoryRepository } from "~/domains/inventory/server/repo/repository";
 import { recipeRepository } from "~/domains/recipe/server/repo/repository";
+import { spendingCategoryRepository } from "~/domains/spending-category/server/repo/spending-category";
 import { getDb } from "~/server/db/helpers/core";
-import { recipe } from "~/server/db/schema";
+import { decision, recipe } from "~/server/db/schema";
 import {
   createLocationFixture,
   createProductFixture,
@@ -56,6 +58,29 @@ describe("repository write receipts", () => {
     expect(donor.entityId).not.toBe(keeper.entityId);
     expect(result.entityId).toBe(keeper.entityId);
     expect(result.output).toEqual({ id: keeper.output.id });
+  });
+
+  it("records a member's choice for a suggested field that history leaves out", async () => {
+    const context = buildKernelContext(ctx.db, testUserId(TEST_USER_ID));
+    const { create, update } = spendingCategoryRepository.repository;
+    if (!create || !update) throw new Error("Category writers are missing");
+    const created = await create(
+      context,
+      ["id"],
+      spendingCategoryCreateInput.parse({ name: "Synthetic garden supplies" }),
+    );
+    await update(
+      context,
+      ["id"],
+      spendingCategoryRepository.schemas.id.parse(created.output.id),
+      { emoji: "🌱" },
+    );
+    expect(
+      await getDb(ctx.db)
+        .select({ kind: decision.kind, value: decision.value })
+        .from(decision)
+        .where(eq(decision.slot, "emoji")),
+    ).toEqual([{ kind: "set", value: "🌱" }]);
   });
 
   it("invalidates Recipe costing on update using the receipt's internal ID", async () => {

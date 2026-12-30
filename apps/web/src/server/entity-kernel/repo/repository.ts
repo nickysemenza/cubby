@@ -558,14 +558,12 @@ export function createEntityCrud<
               ]),
           ),
         });
-        const changes = computeChanges(
-          snapshot({ ...before, ...relationsBefore }),
-          snapshot({ ...before, ...updated, ...relationsAfter }),
-          [
-            ...(config.auditUpdateFields ??
-              entityFieldModels[config.entity].audit),
-          ],
-        );
+        const from = snapshot({ ...before, ...relationsBefore });
+        const to = snapshot({ ...before, ...updated, ...relationsAfter });
+        const changes = computeChanges(from, to, [
+          ...(config.auditUpdateFields ??
+            entityFieldModels[config.entity].audit),
+        ]);
         if (changes)
           await logAuditEntry(tx, actor, {
             entityKind: config.entity,
@@ -578,7 +576,12 @@ export function createEntityCrud<
           actor,
           fieldsPlan,
           id,
-          changes,
+          // Suggestions also follow fields that history leaves out.
+          computeChanges<Record<string, unknown>>(
+            from,
+            to,
+            fieldsPlan ? [...fieldsPlan.reads] : [],
+          ),
         );
       }
       // Re-read on `tx`: the new state is uncommitted, so another pool

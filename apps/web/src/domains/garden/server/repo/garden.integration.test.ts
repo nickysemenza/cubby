@@ -13,6 +13,7 @@ import {
   executeEntity,
   executeEntityMutationRead,
 } from "~/server/entity-kernel/execute";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   createImageFixture,
   createLocationFixture,
@@ -27,12 +28,16 @@ describe("garden entry writes", () => {
     entityKernelContextSchema.parse(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
-  const update = (id: string, data: Record<string, unknown>) =>
+  const update = (
+    id: string,
+    data: Record<string, unknown>,
+    entity: "gardenEntry" | "planting" = "gardenEntry",
+  ) =>
     executeEntity(
       context(),
       entityCommandSchema.parse({
         action: "update",
-        entity: "gardenEntry",
+        entity,
         id,
         data,
       }),
@@ -117,5 +122,31 @@ describe("garden entry writes", () => {
         changes: { plantingIds: { from: [], to: [planting.item.id] } },
       },
     ]);
+  });
+
+  it("asks for a new status suggestion when a planting's dates move", async () => {
+    const crop = await createPlantFixture(
+      ctx.db,
+      { name: "Synthetic thyme" },
+      ctx.actor,
+    );
+    const { item } = await executeEntityMutationRead(
+      context(),
+      {
+        action: "create",
+        entity: "planting",
+        data: plantingCreateInput.parse({ plantId: crop.id }),
+      },
+      ["id"],
+    );
+    const queue = captureBackgroundQueue();
+    try {
+      await update(item.id, { transplantedOn: "2026-05-02" }, "planting");
+      expect(queue.messages).toContainEqual(
+        expect.objectContaining({ kind: "field_fill", entity: "planting" }),
+      );
+    } finally {
+      queue.restore();
+    }
   });
 });
