@@ -138,6 +138,12 @@ export const accountHandlers = implementOperationDomain(accountContract, {
   revokeOtherSessions: async (context, input) => {
     assertDirectMember(context.actorContext);
     const target = await resolveTargetMemberLogin(context, input?.member);
+    // An API key or agent has no session to keep, so "other" would mean all.
+    if (target.isSelf && !context.auth.sessionId)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This would sign you out everywhere. Revoke sessions one at a time instead.",
+      );
     const predicate =
       target.isSelf && context.auth.sessionId
         ? and(

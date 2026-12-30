@@ -34,6 +34,8 @@ same change in the app.
 
 ## Consequences
 
-A connected agent or an API key is as powerful as a sign-in. A leaked API key
-can manage either member's settings, sessions and keys. Remove unused ones under
-Settings.
+A connected agent or an API key is as trusted as a sign-in. Treat a leaked API
+key like a leaked password, and remove unused ones under Settings.
+
+Account settings, sessions and API keys are offered only to the web app so far,
+so no agent tool or API route reaches them yet.

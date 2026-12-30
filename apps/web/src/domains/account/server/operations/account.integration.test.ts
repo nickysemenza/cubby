@@ -240,6 +240,14 @@ describe("cross-member household settings operations", () => {
         opReq({ member: otherShortcode, name: `Sam ${channel}` }, asMember),
       );
       expect(write).toMatchObject({ ok: true, data: { isSelf: false } });
+      // With no session of its own to keep, "other sessions" would be all.
+      const revoked = await accountHandlers.operations.revokeOtherSessions(
+        opReq(undefined, asMember),
+      );
+      expect(revoked).toMatchObject({
+        ok: false,
+        error: { message: expect.stringMatching(/everywhere/u) },
+      });
     }
   });
 

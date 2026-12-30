@@ -14,9 +14,8 @@ export const memberSessionAgent = (credential: string) =>
 export function isDirectMember(actor: ActorContext) {
   if (actor.runId || actor.generation || actor.channel === "system")
     return false;
-  if (!actor.agentId) return true;
   // A connected agent acts only as the client its token was issued to.
-  return actor.oauthClientId
-    ? actor.agentId === memberSessionAgent(actor.oauthClientId)
-    : actor.agentId.startsWith(MEMBER_SESSION);
+  if (actor.oauthClientId)
+    return actor.agentId === memberSessionAgent(actor.oauthClientId);
+  return !actor.agentId || actor.agentId.startsWith(MEMBER_SESSION);
 }
