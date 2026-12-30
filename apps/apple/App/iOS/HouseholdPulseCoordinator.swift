@@ -250,6 +250,10 @@ final class HouseholdPulseCoordinator {
             let readEpoch = registry.dismissalEpoch
             let running = await Self.runningActivities()
             guard isCurrent(session) else { return nil }
+            // Discard a stale ActivityKit snapshot taken before an ambiguous dismissal and re-read.
+            if registry.hasPendingAmbiguousDismissal, readEpoch < registry.dismissalEpoch {
+                continue
+            }
             let reported = registry.pendingReport
             let wasDismissed = registry.hasPendingDismissal
             let wasAmbiguous = registry.hasPendingAmbiguousDismissal
@@ -270,9 +274,6 @@ final class HouseholdPulseCoordinator {
             }
             for duplicate in running where duplicate.id != primaryID {
                 await DeliveryActivityAttributes.end(duplicate.id)
-            }
-            if registry.hasPendingAmbiguousDismissal, readEpoch < registry.dismissalEpoch {
-                continue
             }
             return primary
         }
@@ -979,7 +980,11 @@ nonisolated struct DeliveryActivityRegistry {
         attachedBefore: Set<String>? = nil,
         readEpoch: UInt64? = nil
     ) -> String? {
-        let canResolveAmbiguousDismissal = (readEpoch ?? dismissalEpoch) >= dismissalEpoch
+        // Discard any snapshot started before the latest ambiguous dismissal so stale reads
+        // cannot mutate live/vanished/dismissed state before a fresh read runs.
+        if let readEpoch, readEpoch < dismissalEpoch {
+            return activeActivityID
+        }
         let candidates = running.filter { !retired.contains($0.activityID) }
         let listed = Set(candidates.map(\.activityID))
         let known = attachedBefore ?? attachedActivityIDs
@@ -1006,20 +1011,14 @@ nonisolated struct DeliveryActivityRegistry {
                     vanished += missing
                 }
             } else {
-                if let candidate {
-                    if canResolveAmbiguousDismissal {
-                        endedSessionIDs.append(candidate)
-                    } else {
-                        pendingAmbiguousDismissal = candidate
-                    }
-                }
+                if let candidate { endedSessionIDs.append(candidate) }
                 for entry in missing {
                     retire(activityID: entry.activityID, sessionID: entry.sessionID)
                 }
             }
             return nil
         }
-        if canResolveAmbiguousDismissal { demoteAmbiguousDismissal() }
+        demoteAmbiguousDismissal()
         attach(activityID: survivor.activityID, sessionID: survivor.sessionID)
         activate(survivor.activityID)
         let others =

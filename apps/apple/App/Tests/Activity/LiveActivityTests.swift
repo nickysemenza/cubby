@@ -425,11 +425,14 @@ struct LiveActivityTests {
             _ = registry.end("a2", dismissed: true)
             #expect(registry.hasPendingAmbiguousDismissal)
 
-            // Stale read returns a1 (which actually already vanished); must NOT demote s2.
+            // Stale reads returning either a1 or an unseen a3 must be discarded without mutating state.
             _ = registry.settle(
                 running: [("a1", "s1")], attachedBefore: staleAttached, readEpoch: staleEpoch)
+            _ = registry.settle(
+                running: [("a3", "s3")], attachedBefore: staleAttached, readEpoch: staleEpoch)
             #expect(registry.hasPendingAmbiguousDismissal)
             #expect(registry.pendingReport == nil)
+            #expect(!registry.attachedActivityIDs.contains("a3"))
 
             // Fresh read started after the dismissal sees empty and promotes s2 after retiring s1.
             let freshAttached = registry.attachedActivityIDs
