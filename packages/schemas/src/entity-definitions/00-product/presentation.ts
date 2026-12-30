@@ -755,8 +755,6 @@ export const productPresentation = defineEntityPresentation({
           "sizeSystem",
           "size",
           "color",
-          "colorFamily",
-          "secondaryColorFamily",
           "garmentType",
           "fit",
           "materialComposition",
