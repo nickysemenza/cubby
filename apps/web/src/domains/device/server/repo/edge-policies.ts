@@ -7,6 +7,7 @@ import { deriveAndStoreImageCapture } from "~/domains/image/server/repo/image-ca
 import type { DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  deliveryLiveActivityRegistration,
   deviceAlertDelivery,
   deviceInstall,
   imageSighting,
@@ -39,6 +40,9 @@ export const deleteDeviceInstallPushRegistrations = async (
   await tx
     .delete(runPushRegistration)
     .where(inArray(runPushRegistration.deviceId, ids));
+  await tx
+    .delete(deliveryLiveActivityRegistration)
+    .where(inArray(deliveryLiveActivityRegistration.deviceId, ids));
 };
 
 /** Retiring an install revokes its credential and pending result deliveries. */

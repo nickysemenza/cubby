@@ -1,0 +1,441 @@
+import { randomUUID } from "node:crypto";
+
+import type { ActorContext } from "@cubby/schemas/context";
+import { parseShortcodeFor, userId } from "@cubby/schemas/identifiers";
+import { eq } from "drizzle-orm";
+import { withTestDb } from "tooling/test/test-setup";
+import { expect, it } from "vite-plus/test";
+
+import { registerDeliveryLiveActivity } from "~/domains/device/server/repo/device-push";
+import { householdDateTime } from "~/lib/household-date";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { session, user } from "~/server/db/auth.schema";
+import { getDb } from "~/server/db/helpers/core";
+import {
+  deliveryLiveActivityRegistration,
+  shipmentObservation,
+  shipmentSourceCapture,
+  shipmentSourcePackage,
+  vendor,
+} from "~/server/db/schema";
+import type { ApnsTransport } from "~/server/generic/push/repo/apns";
+import { syntheticApnsCredentials } from "~/server/generic/push/repo/delivery.fixtures";
+
+import { syncDeliveryLiveActivities } from "./delivery-live-activity";
+
+const ctx = withTestDb();
+
+type SentLiveActivityPush = {
+  token: string;
+  pushType: string | undefined;
+  topic: string | undefined;
+  body: Record<string, unknown>;
+};
+
+const DAY = "2026-12-30";
+const MIDDAY = householdDateTime(DAY, 12 * 60 + 25); // 12:25 PM PT
+const QUIET_NIGHT = householdDateTime(DAY, 23 * 60 + 30); // 11:30 PM PT
+
+async function createMemberInstall(name: string) {
+  const uid = userId.parse(randomUUID());
+  await getDb(ctx.db)
+    .insert(user)
+    .values({
+      id: uid,
+      name,
+      email: `${name.toLowerCase()}-${uid.slice(0, 6)}@synthetic.test`,
+      emailVerified: true,
+    });
+  const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+    name,
+    kind: "member",
+    userId: uid,
+  });
+  const sessionId = randomUUID();
+  await getDb(ctx.db)
+    .insert(session)
+    .values({
+      id: sessionId,
+      token: randomUUID(),
+      userId: uid,
+      expiresAt: new Date(Date.now() + 86_400_000),
+      updatedAt: new Date(),
+    });
+  const phone = await insertFieldsFixture(ctx.db, "device", {
+    name: `${name} phone`,
+    platform: "ios",
+    ledgerPartyId: party.id,
+  });
+  const install = await insertFieldsFixture(ctx.db, "deviceInstall", {
+    deviceId: phone.id,
+    installationId: randomUUID(),
+  });
+  const actor: ActorContext = {
+    userId: uid,
+    deviceId: phone.id,
+    deviceInstallId: install.id,
+    oauthClientId: null,
+    runId: null,
+    channel: "api",
+  };
+  return { userId: uid, party, sessionId, phone, install, actor };
+}
+
+async function addShopShipment(params: {
+  owner: Awaited<ReturnType<typeof createMemberInstall>>;
+  vendorName: string;
+  trackingNumber: string;
+  carrierName: string;
+  status: "out_for_delivery" | "delivered";
+  eventTime: Date;
+}) {
+  const seller = await insertFieldsFixture(ctx.db, "vendor", {
+    name: params.vendorName,
+  });
+  const [existingCarrier] = await getDb(ctx.db)
+    .select()
+    .from(vendor)
+    .where(eq(vendor.name, params.carrierName))
+    .limit(1);
+  const carrier =
+    existingCarrier ??
+    (await insertFieldsFixture(ctx.db, "vendor", {
+      name: params.carrierName,
+    }));
+  const shipment = await insertFieldsFixture(ctx.db, "shipment", {
+    name: `${params.vendorName} package`,
+    carrierId: carrier.id,
+    resolvedSellerVendorId: seller.id,
+  });
+  const shopOrder = await insertFieldsFixture(ctx.db, "shopOrder", {
+    ledgerPartyId: params.owner.party.id,
+    shopOrderId: `syn-order-${randomUUID().slice(0, 8)}`,
+    source: "shopify",
+    displayName: `${params.vendorName} order`,
+    rawPayload: {},
+  });
+  const sourceKey = `shop_order:${shopOrder.shortcode}`;
+  const [capture] = await getDb(ctx.db)
+    .insert(shipmentSourceCapture)
+    .values({
+      sourceKey,
+      checksum: randomUUID().replaceAll("-", "").repeat(2),
+      source: {
+        kind: "shop_order",
+        shopOrderId: parseShortcodeFor("shopOrder", shopOrder.shortcode),
+        capturedAt: params.eventTime.toISOString(),
+        trackingNumber: params.trackingNumber,
+        carrierName: params.carrierName,
+        content: "{}",
+      },
+      shopOrderId: shopOrder.id,
+      actorUserId: params.owner.userId,
+    })
+    .returning();
+  const [pkg] = await getDb(ctx.db)
+    .insert(shipmentSourcePackage)
+    .values({
+      shipmentId: shipment.id,
+      sourceKey,
+      packageKey: `pkg-${randomUUID().slice(0, 8)}`,
+    })
+    .returning();
+  await getDb(ctx.db)
+    .insert(shipmentObservation)
+    .values({
+      shipmentId: shipment.id,
+      sourceCaptureId: capture!.id,
+      sourceKey,
+      sourcePackageId: pkg!.id,
+      occurrenceKey: `occ-${randomUUID()}`,
+      fingerprint: randomUUID(),
+      event: {
+        sourceEventKey: null,
+        kind: params.status,
+        time: { kind: "instant", value: params.eventTime.toISOString() },
+        timeBasis: "stated_event",
+        rawStatus:
+          params.status === "delivered" ? "Delivered" : "Out for delivery",
+        location: "Portland, OR",
+        carrierName: params.carrierName,
+        carrierId: null,
+        trackingNumber: params.trackingNumber,
+      },
+      firstSeenAt: params.eventTime,
+      lastSeenAt: params.eventTime,
+    });
+  return { shipment, capture: capture!, pkg: pkg!, carrier };
+}
+
+function captureTransport(
+  responder?: (
+    pushToken: string,
+    body: Record<string, unknown>,
+  ) => { status: number; reason: string | null },
+) {
+  const sent: SentLiveActivityPush[] = [];
+  const transport: ApnsTransport = async (request) => {
+    const body = JSON.parse(request.body) as Record<string, unknown>;
+    sent.push({
+      token: request.pushToken,
+      pushType: request.headers["apns-push-type"],
+      topic: request.headers["apns-topic"],
+      body,
+    });
+    return (
+      responder?.(request.pushToken, body) ?? { status: 200, reason: null }
+    );
+  };
+  return { sent, transport };
+}
+
+it("starts via push-to-start with input-push-token, reconciles updates with dedupe, anonymizes household deliveries, ends on delivered, and respects dismissal", async () => {
+  const alex = await createMemberInstall("Alex Rivera");
+  const sam = await createMemberInstall("Sam Patel");
+  const credentials = await syntheticApnsCredentials();
+
+  const startToken = "a".repeat(64);
+  const updateToken = "b".repeat(64);
+
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    pushToStartToken: startToken,
+    environment: "development",
+    appIdentity: "production",
+  });
+
+  // 1. Out-for-delivery shipment for Alex + unlinked out-for-delivery shipment for Sam (must NOT leak to Alex).
+  const alexShip = await addShopShipment({
+    owner: alex,
+    vendorName: "Synthetic Lantern Co",
+    trackingNumber: "SYNTRACKALEX1",
+    carrierName: "UPS",
+    status: "out_for_delivery",
+    eventTime: householdDateTime(DAY, 9 * 60),
+  });
+  await addShopShipment({
+    owner: sam,
+    vendorName: "Secret Boutique",
+    trackingNumber: "SYNTRACKSAM01",
+    carrierName: "FedEx",
+    status: "out_for_delivery",
+    eventTime: householdDateTime(DAY, 9 * 60 + 15),
+  });
+
+  const { sent, transport } = captureTransport();
+
+  // First sync starts the Activity with input-push-token: 1 and claims a session.
+  const first = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: MIDDAY,
+  });
+  expect(first.sent).toBe(1);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.token).toBe(startToken);
+  expect(sent[0]!.pushType).toBe("liveactivity");
+  expect(sent[0]!.topic).toBe("com.nickysemenza.cubby.push-type.liveactivity");
+  const startAps = sent[0]!.body.aps as Record<string, unknown>;
+  expect(startAps.event).toBe("start");
+  expect(startAps["input-push-token"]).toBe(1);
+  expect(startAps["attributes-type"]).toBe("DeliveryActivityAttributes");
+  const claimedSession = (startAps.attributes as { sessionID: string })
+    .sessionID;
+  expect(claimedSession).toBeTruthy();
+  const startSerialized = JSON.stringify(sent[0]!.body);
+  expect(startSerialized).toContain("Synthetic Lantern Co");
+  expect(startSerialized).not.toContain("Secret Boutique");
+  expect(startSerialized).not.toContain("Sam");
+
+  // Second sync 10 seconds later must NOT send a duplicate start while waiting for token.
+  const duplicateGuard = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: new Date(MIDDAY.getTime() + 10_000),
+  });
+  expect(duplicateGuard.sent).toBe(0);
+  expect(sent).toHaveLength(1);
+
+  // 2. Sam's package is delivered today + Alex's phone reports its update push token.
+  await addShopShipment({
+    owner: sam,
+    vendorName: "Secret Watchmaker",
+    trackingNumber: "SYNTRACKSAM02",
+    carrierName: "UPS",
+    status: "delivered",
+    eventTime: householdDateTime(DAY, 12 * 60 + 12),
+  });
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    activityToken: updateToken,
+    activitySessionId: claimedSession,
+    environment: "development",
+    appIdentity: "production",
+  });
+
+  // Sync reconciles immediately via updateToken and includes anonymized row for Sam.
+  const updated = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: new Date(MIDDAY.getTime() + 60_000),
+  });
+  expect(updated.sent).toBe(1);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]!.token).toBe(updateToken);
+  const updateAps = sent[1]!.body.aps as Record<string, unknown>;
+  expect(updateAps.event).toBe("update");
+  const updateSerialized = JSON.stringify(updateAps["content-state"]);
+  expect(updateSerialized).toContain("Package for Sam");
+  expect(updateSerialized).toContain("cubby://today");
+  expect(updateSerialized).not.toContain("Secret Watchmaker");
+  expect(updateSerialized).not.toContain("SYNTRACKSAM02");
+
+  // 3. Re-sync 2 minutes later with no semantic change: 0 pushes (updatedAtEpoch excluded from dedupe).
+  const deduped = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: new Date(MIDDAY.getTime() + 180_000),
+  });
+  expect(deduped.sent).toBe(0);
+  expect(sent).toHaveLength(2);
+
+  // 4. Alex's shipment is delivered -> ends the Live Activity with 15-minute dismissal.
+  const deliveredAt = householdDateTime(DAY, 12 * 60 + 30);
+  await getDb(ctx.db)
+    .insert(shipmentObservation)
+    .values({
+      shipmentId: alexShip.shipment.id,
+      sourceCaptureId: alexShip.capture.id,
+      sourceKey: alexShip.capture.sourceKey,
+      sourcePackageId: alexShip.pkg.id,
+      occurrenceKey: `occ-${randomUUID()}`,
+      fingerprint: randomUUID(),
+      event: {
+        sourceEventKey: null,
+        kind: "delivered",
+        time: { kind: "instant", value: deliveredAt.toISOString() },
+        timeBasis: "stated_event",
+        rawStatus: "Delivered at front door",
+        location: "Portland, OR",
+        carrierName: "UPS",
+        carrierId: null,
+        trackingNumber: "SYNTRACKALEX1",
+      },
+      firstSeenAt: deliveredAt,
+      lastSeenAt: deliveredAt,
+    });
+
+  const ended = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: new Date(deliveredAt.getTime() + 30_000),
+  });
+  expect(ended.sent).toBe(1);
+  expect(sent).toHaveLength(3);
+  const endAps = sent[2]!.body.aps as Record<string, unknown>;
+  expect(endAps.event).toBe("end");
+  expect(endAps["dismissal-date"]).toBe((endAps.timestamp as number) + 15 * 60);
+  expect(
+    (endAps["content-state"] as { allDelivered: boolean }).allDelivered,
+  ).toBe(true);
+
+  const [afterEnd] = await getDb(ctx.db)
+    .select()
+    .from(deliveryLiveActivityRegistration)
+    .where(eq(deliveryLiveActivityRegistration.deviceId, alex.install.id));
+  expect(afterEnd?.activityToken).toBeNull();
+  expect(afterEnd?.pushToStartToken).toBe(startToken);
+  expect(afterEnd?.activityState).toBe("idle");
+
+  // 5. Delivered-only state must NOT re-start a fresh Activity.
+  const noResurrect = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: new Date(deliveredAt.getTime() + 60_000),
+  });
+  expect(noResurrect.sent).toBe(0);
+  expect(sent).toHaveLength(3);
+
+  // 6. A new out-for-delivery shipment starts again, then user dismissal suppresses restart until state changes.
+  await addShopShipment({
+    owner: alex,
+    vendorName: "Synthetic Tea House",
+    trackingNumber: "SYNTRACKALEX2",
+    carrierName: "USPS",
+    status: "out_for_delivery",
+    eventTime: householdDateTime(DAY, 13 * 60),
+  });
+  const secondStart = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: householdDateTime(DAY, 13 * 60 + 5),
+  });
+  expect(secondStart.sent).toBe(1);
+  const secondSession = (
+    (sent[3]!.body.aps as Record<string, unknown>).attributes as {
+      sessionID: string;
+    }
+  ).sessionID;
+
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    dismissedSessionId: secondSession,
+    environment: "development",
+    appIdentity: "production",
+  });
+  const afterDismiss = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: householdDateTime(DAY, 13 * 60 + 10),
+  });
+  expect(afterDismiss.sent).toBe(0);
+});
+
+it("defers during quiet hours and isolates dead update tokens from push-to-start tokens", async () => {
+  const alex = await createMemberInstall("Alex Quiet");
+  const credentials = await syntheticApnsCredentials();
+  const startToken = "c".repeat(64);
+  const deadUpdateToken = "d".repeat(64);
+
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    pushToStartToken: startToken,
+    activityToken: deadUpdateToken,
+    activitySessionId: randomUUID(),
+    environment: "development",
+    appIdentity: "production",
+  });
+  await addShopShipment({
+    owner: alex,
+    vendorName: "Synthetic Bakery",
+    trackingNumber: "SYNTRACKQUIET1",
+    carrierName: "UPS",
+    status: "out_for_delivery",
+    eventTime: householdDateTime(DAY, 10 * 60),
+  });
+
+  // Quiet hours: sends nothing and returns a wake time at morning.
+  const quiet = captureTransport();
+  const quietResult = await syncDeliveryLiveActivities(ctx.db, {
+    transport: quiet.transport,
+    credentials,
+    now: QUIET_NIGHT,
+  });
+  expect(quietResult.sent).toBe(0);
+  expect(quietResult.nextWakeAt).not.toBeNull();
+  expect(quiet.sent).toHaveLength(0);
+
+  // Dead update token: clears ONLY activityToken while retaining pushToStartToken.
+  const dead = captureTransport(() => ({
+    status: 410,
+    reason: "Unregistered",
+  }));
+  const deadResult = await syncDeliveryLiveActivities(ctx.db, {
+    transport: dead.transport,
+    credentials,
+    now: MIDDAY,
+  });
+  expect(deadResult.sent).toBe(0);
+  const [row] = await getDb(ctx.db)
+    .select()
+    .from(deliveryLiveActivityRegistration)
+    .where(eq(deliveryLiveActivityRegistration.deviceId, alex.install.id));
+  expect(row?.activityToken).toBeNull();
+  expect(row?.pushToStartToken).toBe(startToken);
+});

@@ -111,10 +111,11 @@ struct LiveActivityTests {
             #expect(state.items.map(\.title) == ["Synthetic Item 1", "Synthetic Item 2", "Synthetic Item 3"])
             #expect(state.items.allSatisfy { $0.thumbnailKey != nil })
             #expect(state.items.map { $0.isLogoThumbnail == true } == [false, true, false])
-            #expect(state.items[0].subtitle == "Synthetic Vendor 1 · Carrier")
+            #expect(state.items[0].subtitle == "Synthetic Vendor 1 · Out for delivery")
             #expect(state.items[0].statusText == "Out for delivery")
+            #expect(state.items[0].statusPill == "Out today")
             #expect(state.items[0].outForDelivery == true)
-            #expect(state.items[1].subtitle == "Synthetic Vendor 2")
+            #expect(state.items[1].subtitle == "Synthetic Vendor 2 · Out for delivery")
             #expect(state.items[1].statusText == "Out for delivery")
             #expect(state.outForDeliveryCount == 3)
             #expect(state.overflowCount == 4)
@@ -147,7 +148,7 @@ struct LiveActivityTests {
             #expect(updatedState.items[0].thumbnailKey != state.items[0].thumbnailKey)
             #expect(updatedState.items[1].thumbnailKey == nil)
             #expect(updatedState.items[1].isLogoThumbnail == false)
-            #expect(updatedState.items[1].subtitle == "Synthetic Vendor 2 · Carrier")
+            #expect(updatedState.items[1].subtitle == "Synthetic Vendor 2 · Out for delivery")
             #expect(updatedState.items[1].statusText == "Out for delivery")
 
             let seenMainThread = Mutex(false)
@@ -191,6 +192,63 @@ struct LiveActivityTests {
                 Issue.record("A granted request reports its id: \(started)")
                 return
             }
+        }
+
+        @Test func deliveryApnsPayloadDecodesWithDefaultJsonDecoder() throws {
+            let payload = Data(
+                """
+                {
+                  "items": [
+                    {
+                      "shipmentShortcode": "SHIP-0001",
+                      "title": "Synthetic Item",
+                      "subtitle": "UPS · Out for delivery · San Francisco",
+                      "statusText": "Out for delivery",
+                      "statusPill": "10:45–12:45",
+                      "statusTone": "active",
+                      "carrierCode": "ups",
+                      "delivered": false,
+                      "outForDelivery": true,
+                      "delayed": false,
+                      "anonymized": false,
+                      "windowStartEpoch": 1798656300,
+                      "windowEndEpoch": 1798663500,
+                      "thumbnailKey": null,
+                      "isLogoThumbnail": false,
+                      "destination": "cubby://entity/shipment/SHIP-0001"
+                    },
+                    {
+                      "shipmentShortcode": "household-a1b2c3",
+                      "title": "Package for Alex",
+                      "subtitle": "Delivered · UPS",
+                      "statusText": "Delivered",
+                      "statusPill": "12:12 PM",
+                      "statusTone": "delivered",
+                      "carrierCode": "ups",
+                      "delivered": true,
+                      "outForDelivery": false,
+                      "delayed": false,
+                      "anonymized": true,
+                      "thumbnailKey": null,
+                      "isLogoThumbnail": false,
+                      "destination": "cubby://today"
+                    }
+                  ],
+                  "totalCount": 2,
+                  "outForDeliveryCount": 1,
+                  "deliveredCount": 1,
+                  "delayedCount": 0,
+                  "allDelivered": false,
+                  "updatedAtEpoch": 1798662120
+                }
+                """.utf8)
+            // ActivityKit uses Swift's default JSONDecoder strategy (no custom date decoding).
+            let state = try JSONDecoder().decode(DeliveryActivityAttributes.ContentState.self, from: payload)
+            #expect(state.headline == "1 out · 1 delivered")
+            #expect(state.items[0].liveWindowInterval != nil)
+            #expect(state.items[1].anonymized == true)
+            #expect(state.items[1].destination == "cubby://today")
+            #expect(state.updatedDate == Date(timeIntervalSince1970: 1_798_662_120))
         }
 
         @Test func startBackoffBoundsRetriesAndResetsOnSuccess() {

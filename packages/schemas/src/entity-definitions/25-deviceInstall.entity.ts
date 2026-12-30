@@ -156,6 +156,44 @@ const { definition, readSchemas } = defineEntityModel({
         "Child rows have no independently exposed lifecycle operation.",
       ),
     }),
+    fkEdge({
+      column: "DeliveryLiveActivityRegistration.deviceId",
+      from: "row:DeliveryLiveActivityRegistration",
+      to: "deviceInstall",
+      inverse: "deviceInstall.DeliveryLiveActivityRegistration",
+      ownership: {
+        kind: "excluded",
+        reason:
+          "ActivityKit push delivery state for an install's delivery Live Activity, not a relationship.",
+      },
+      fromEnd: {
+        role: "metadata",
+        label: "install references",
+        description:
+          "A row naming the install associated with its delivery Live Activity push registration.",
+      },
+      toEnd: {
+        role: "owned-child",
+        label: "delivery Live Activity registrations",
+        description:
+          "The ActivityKit push-to-start and update tokens this install registered for delivery Live Activities.",
+      },
+      order: 2,
+      onDelete: {
+        code: "cascade-delivery-live-activity-registrations",
+        effect: "hard-delete",
+        description:
+          "A removed install receives no more delivery Live Activity pushes; its registration goes with it.",
+        handler: {
+          module: "~/domains/device/server/repo/edge-policies",
+          export: "deleteDeviceInstallPushRegistrations",
+        },
+      },
+      onMerge: unsupported("Device installs cannot be merged."),
+      fromPolicies: unsupported(
+        "Child rows have no independently exposed lifecycle operation.",
+      ),
+    }),
   ],
   names: { singular: "Device install", plural: "Device installs" },
   route: {

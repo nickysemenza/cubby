@@ -480,7 +480,17 @@ export const householdPulseData = pulseSummary.extend({
       etaFrom: z.iso.date().nullable(),
       /** Displayable delivery date or time window, when known. */
       etaWindow: textOrNull,
+      /** Timezone-resolved start of a same-day delivery window, when both bounds are known. */
+      etaWindowStart: stamp.optional(),
+      /** Timezone-resolved end of a same-day delivery window, strictly after `etaWindowStart`. */
+      etaWindowEnd: stamp.optional(),
       etaBounds: shipmentEstimateBounds.nullable().optional(),
+      /** Latest non-estimate scan city/location, when reported by the carrier. */
+      latestLocation: textOrNull.optional(),
+      /** Short delay reason extracted from the latest delayed/exception scan, when known. */
+      delayReason: textOrNull.optional(),
+      /** Confirmed delivery timestamp from the winning stated delivered scan, when it carries a clock. */
+      deliveredAt: stamp.optional(),
       itemSummary: textOrNull,
       itemCount: count,
       /** What this box holds (its ShipmentItems), first few; empty when only the order is known. */
@@ -515,6 +525,21 @@ export const householdPulseData = pulseSummary.extend({
       }),
     }),
   ),
+  /**
+   * Anonymized same-day deliveries belonging to other household members: opaque id,
+   * recipient first name, carrier, and confirmed delivery clock—never seller, items, or shortcode.
+   */
+  householdDeliveredToday: z
+    .array(
+      z.object({
+        id: z.string(),
+        recipientFirstName: z.string(),
+        carrier: textOrNull,
+        deliveredAt: stamp,
+        statusDay: z.iso.date(),
+      }),
+    )
+    .default([]),
   whereIsMyUpdate: z.object({
     photoRun: z
       .object({

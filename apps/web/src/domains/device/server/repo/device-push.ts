@@ -1,16 +1,33 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import { devicePushRegistration } from "@cubby/schemas/device-fields";
+import {
+  deliveryLiveActivityRegisterInput,
+  devicePushRegistration,
+  type DeliveryLiveActivityRegisterInput,
+} from "@cubby/schemas/device-fields";
 import { and, eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import type { Database } from "~/server/db";
-import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  getDb,
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { device, deviceAlertDelivery, deviceInstall } from "~/server/db/schema";
+import {
+  deliveryLiveActivityRegistration,
+  device,
+  deviceAlertDelivery,
+  deviceInstall,
+} from "~/server/db/schema";
 import { withTokensScrubbed } from "~/server/generic/push/repo/apns";
 import { sendDeviceAlert } from "~/server/generic/push/repo/delivery";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 type Registration = z.infer<typeof devicePushRegistration>;
 
@@ -149,4 +166,240 @@ export async function testDevicePush(db: Database, code: string) {
     },
     crypto.randomUUID(),
   );
+}
+
+/**
+ * Register or update an install's ActivityKit tokens and lifecycle for the
+ * consolidated delivery Live Activity. Independent of `UNUserNotificationCenter`
+ * alert permission.
+ */
+export async function registerDeliveryLiveActivity(
+  db: Database,
+  actor: ActorContext,
+  sessionId: string | null,
+  rawInput: DeliveryLiveActivityRegisterInput,
+) {
+  const input = deliveryLiveActivityRegisterInput.parse(rawInput);
+  if (!actor.deviceInstallId || !actor.deviceId || !sessionId)
+    throw new Error(
+      "Delivery Live Activity registration requires this install and an active app login.",
+    );
+  const owner = await currentMemberLedgerParty(db, actor);
+  if (!owner)
+    throw new Error(
+      "Link this login to a household member before enabling delivery Live Activities.",
+    );
+  const secrets = [input.pushToStartToken, input.activityToken].filter(
+    (token): token is string => typeof token === "string" && token.length > 0,
+  );
+  return withTokensScrubbed(secrets, () =>
+    withTransactionDatabase(db, async (tx) => {
+      const [install] = await getDb(tx)
+        .select({ id: deviceInstall.id, deviceId: deviceInstall.deviceId })
+        .from(deviceInstall)
+        .where(
+          and(
+            eq(deviceInstall.id, actor.deviceInstallId!),
+            notDeleted(deviceInstall),
+          ),
+        )
+        .for("update");
+      if (!install)
+        throw new Error("This install must belong to the signed-in member.");
+      const [parent] = await getDb(tx)
+        .select({ id: device.id })
+        .from(device)
+        .where(
+          and(
+            eq(device.id, install.deviceId),
+            eq(device.ledgerPartyId, owner.id),
+            notDeleted(device),
+          ),
+        )
+        .limit(1);
+      if (!parent)
+        throw new Error("This install must belong to the signed-in member.");
+
+      const [existing] = await getDb(tx)
+        .select()
+        .from(deliveryLiveActivityRegistration)
+        .where(eq(deliveryLiveActivityRegistration.deviceId, install.id))
+        .for("update");
+
+      const sameOwner =
+        existing &&
+        existing.userId === actor.userId &&
+        existing.apnsEnvironment === input.environment &&
+        existing.appIdentity === input.appIdentity;
+
+      const nextPushToStart =
+        input.pushToStartToken ??
+        (sameOwner ? existing.pushToStartToken : null);
+
+      let nextActivityToken = sameOwner ? existing.activityToken : null;
+      let nextSessionId = sameOwner ? existing.activitySessionId : null;
+      let nextState = sameOwner ? existing.activityState : ("idle" as const);
+      let nextStartRequestedAt = sameOwner ? existing.startRequestedAt : null;
+      let nextDismissedStateKey = sameOwner ? existing.dismissedStateKey : null;
+      let nextLastStateKey = sameOwner ? existing.lastStateKey : null;
+      let shouldReconcile = false;
+
+      if (input.dismissedSessionId) {
+        if (
+          !nextSessionId ||
+          nextSessionId === input.dismissedSessionId ||
+          nextState === "starting"
+        ) {
+          nextActivityToken = null;
+          nextSessionId = null;
+          nextState = "dismissed";
+          nextStartRequestedAt = null;
+          nextDismissedStateKey = nextLastStateKey ?? input.dismissedSessionId;
+        }
+      } else if (input.activityToken === null) {
+        if (
+          !input.activitySessionId ||
+          !nextSessionId ||
+          nextSessionId === input.activitySessionId
+        ) {
+          nextActivityToken = null;
+          nextSessionId = null;
+          nextState = "idle";
+          nextStartRequestedAt = null;
+        }
+      } else if (typeof input.activityToken === "string") {
+        const incomingSession =
+          input.activitySessionId ?? nextSessionId ?? crypto.randomUUID();
+        const tokenChanged =
+          nextActivityToken !== input.activityToken ||
+          nextSessionId !== incomingSession ||
+          nextState !== "active";
+        nextActivityToken = input.activityToken;
+        nextSessionId = incomingSession;
+        nextState = "active";
+        nextStartRequestedAt = null;
+        nextDismissedStateKey = null;
+        if (tokenChanged) {
+          // Force a reconciliation pass so any state change while starting or rotating delivers now.
+          nextLastStateKey = null;
+          shouldReconcile = true;
+        }
+      } else if (
+        input.pushToStartToken &&
+        (!sameOwner || existing.pushToStartToken !== input.pushToStartToken)
+      ) {
+        shouldReconcile = true;
+      }
+
+      const sameGeneration =
+        sameOwner &&
+        existing.sessionId === sessionId &&
+        existing.pushToStartToken === nextPushToStart &&
+        existing.activityToken === nextActivityToken &&
+        existing.activitySessionId === nextSessionId;
+      const generation = sameGeneration
+        ? existing.generation
+        : crypto.randomUUID();
+      const now = new Date();
+
+      if (existing) {
+        await getDb(tx)
+          .update(deliveryLiveActivityRegistration)
+          .set({
+            userId: actor.userId,
+            sessionId,
+            generation,
+            apnsEnvironment: input.environment,
+            appIdentity: input.appIdentity,
+            pushToStartToken: nextPushToStart,
+            activityToken: nextActivityToken,
+            activitySessionId: nextSessionId,
+            activityState: nextState,
+            startRequestedAt: nextStartRequestedAt,
+            dismissedStateKey: nextDismissedStateKey,
+            lastStateKey: nextLastStateKey,
+            lastError: null,
+            nextAttemptAt: null,
+            updatedAt: now,
+          })
+          .where(eq(deliveryLiveActivityRegistration.id, existing.id));
+      } else {
+        await getDb(tx).insert(deliveryLiveActivityRegistration).values({
+          deviceId: install.id,
+          userId: actor.userId,
+          sessionId,
+          generation,
+          apnsEnvironment: input.environment,
+          appIdentity: input.appIdentity,
+          pushToStartToken: nextPushToStart,
+          activityToken: nextActivityToken,
+          activitySessionId: nextSessionId,
+          activityState: nextState,
+          startRequestedAt: nextStartRequestedAt,
+          dismissedStateKey: nextDismissedStateKey,
+          lastStateKey: nextLastStateKey,
+        });
+      }
+
+      if (shouldReconcile) {
+        await runAfterCommit(tx, async () => {
+          await enqueueBackgroundJob({
+            version: BACKGROUND_JOB_MESSAGE_VERSION,
+            kind: "push_deliver",
+          });
+        });
+      }
+
+      return { registered: Boolean(nextPushToStart || nextActivityToken) };
+    }),
+  );
+}
+
+/**
+ * Clear an install's delivery Live Activity tokens. Passing `sessionId` clears
+ * only that ended Activity's update token while retaining `pushToStartToken`;
+ * omitting it (sign-out) deletes the whole registration row.
+ */
+export async function clearDeliveryLiveActivity(
+  db: Database,
+  actor: ActorContext,
+  input: { sessionId?: string } | null,
+) {
+  if (!actor.deviceInstallId) return { registered: false };
+  await withTransactionDatabase(db, async (tx) => {
+    if (input?.sessionId) {
+      await getDb(tx)
+        .update(deliveryLiveActivityRegistration)
+        .set({
+          activityToken: null,
+          activitySessionId: null,
+          activityState: "idle",
+          startRequestedAt: null,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(
+              deliveryLiveActivityRegistration.deviceId,
+              actor.deviceInstallId!,
+            ),
+            eq(deliveryLiveActivityRegistration.userId, actor.userId),
+            eq(
+              deliveryLiveActivityRegistration.activitySessionId,
+              input.sessionId,
+            ),
+          ),
+        );
+      return;
+    }
+    await getDb(tx)
+      .delete(deliveryLiveActivityRegistration)
+      .where(
+        and(
+          eq(deliveryLiveActivityRegistration.deviceId, actor.deviceInstallId!),
+          eq(deliveryLiveActivityRegistration.userId, actor.userId),
+        ),
+      );
+  });
+  return { registered: false };
 }

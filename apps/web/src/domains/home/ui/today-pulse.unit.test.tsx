@@ -103,6 +103,7 @@ const pulseData = (overrides: Partial<PulseData> = {}): PulseData => ({
       },
     },
   ],
+  householdDeliveredToday: [],
   whereIsMyUpdate: {
     photoRun: {
       shortcode: "RUN-7M4K",

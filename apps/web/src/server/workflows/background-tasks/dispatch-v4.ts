@@ -350,6 +350,10 @@ const dispatchBackgroundAlerts = lazyJob(
   () => import("~/server/generic/push/repo/delivery"),
   "dispatchBackgroundAlerts",
 );
+const syncDeliveryLiveActivities = lazyJob(
+  () => import("~/domains/observability/server/repo/delivery-live-activity"),
+  "syncDeliveryLiveActivities",
+);
 const pruneOrphanedOAuthClients = lazyJob(
   () => import("~/server/http/oauth/oauth-consent"),
   "pruneOrphanedOAuthClients",
@@ -1786,9 +1790,24 @@ async function runBackgroundJobV4(
     case "device_ring":
       await ringDueDeviceWork(db);
       return;
-    case "push_deliver":
+    case "push_deliver": {
       await dispatchBackgroundAlerts(db);
+      const liveActivity = await syncDeliveryLiveActivities(db);
+      if (liveActivity.nextWakeAt) {
+        const delaySeconds = Math.min(
+          43_200,
+          Math.max(
+            5,
+            Math.ceil((liveActivity.nextWakeAt.getTime() - Date.now()) / 1000),
+          ),
+        );
+        await enqueueBackgroundJob(
+          { version: 4, kind: "push_deliver" },
+          { delaySeconds },
+        );
+      }
       return;
+    }
     case "drain_statement_history":
       await executeDrainStatementHistoryPage(db, message);
       return;

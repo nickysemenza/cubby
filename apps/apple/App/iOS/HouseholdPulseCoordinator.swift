@@ -14,6 +14,10 @@ import WidgetKit
 /// read in `HouseholdPulseSnapshotStore` and small delivery thumbnails in
 /// `HouseholdPulseThumbnailStore`, then reloads the widget.
 ///
+/// ActivityKit push tokens (`pushToStartTokenUpdates` + per-activity `pushTokenUpdates`) are
+/// observed from process launch so push-to-start wakes can register update tokens and refresh
+/// thumbnails even before the UI appears.
+///
 /// Overnight the server serves only its retained snapshot: a cold snapshot (`data == nil`) or a
 /// 503 keeps the stored pulse, and only a fresh pulse may start or end the delivery Activity, so a
 /// quiet night never ends an Activity for a parcel that is still on the truck.
@@ -31,6 +35,7 @@ final class HouseholdPulseCoordinator {
     private weak var model: AppModel?
     private var foreground = false
     private var observing = false
+    private var backgroundObserversInstalled = false
     private var refreshing: Task<Void, Never>?
     private var applying: Task<Void, Never>?
     private var clearing: Task<Void, Never>?
@@ -43,6 +48,19 @@ final class HouseholdPulseCoordinator {
     private var queuedSnapshot: HouseholdPulseSnapshot?
     private var startBackoff = LiveActivityRequestPolicy.Backoff()
 
+    // Buffered ActivityKit token & lifecycle events (populated from process launch before sign-in).
+    private var pushToStartTask: Task<Void, Never>?
+    private var activityUpdatesTask: Task<Void, Never>?
+    private var activityObserverTasks: [String: Task<Void, Never>] = [:]
+    private var locallyStartedSessions: Set<String> = []
+    private var locallyEndedSessions: Set<String> = []
+    private var pendingPushToStartToken: String?
+    private var lastRegisteredPushToStartToken: String?
+    private var pendingActivityToken: (sessionID: String, token: String)?
+    private var lastRegisteredActivityToken: (sessionID: String, token: String)?
+    private var pendingDismissedSessionID: String?
+    private var registrationFlushTask: Task<Void, Never>?
+
     init(
         store: HouseholdPulseSnapshotStore = .shared,
         thumbnailStore: HouseholdPulseThumbnailStore = .shared
@@ -51,13 +69,52 @@ final class HouseholdPulseCoordinator {
         self.thumbnailStore = thumbnailStore
     }
 
+    /// Install ActivityKit push-to-start and lifecycle observers at process launch (before
+    /// `RootView.onAppear`) so iOS background wakes from push-to-start immediately capture tokens.
+    func installBackgroundObservers() {
+        guard !backgroundObserversInstalled else { return }
+        backgroundObserversInstalled = true
+
+        pushToStartTask = Task {
+            await Self.observePushToStartTokens { [weak self] tokenHex in
+                Task { @MainActor [weak self] in
+                    self?.handlePushToStartToken(tokenHex)
+                }
+            }
+        }
+
+        activityUpdatesTask = Task {
+            // Enumerate any Activity already running when the process launched.
+            for existing in await Self.runningActivities() {
+                await MainActor.run {
+                    self.attachActivityObserver(
+                        activityID: existing.id, sessionID: existing.sessionID, fromPushStart: false)
+                }
+            }
+            await Self.observeActivityUpdates { [weak self] activityID, sessionID in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let pushStarted = !self.locallyStartedSessions.contains(sessionID)
+                    self.attachActivityObserver(
+                        activityID: activityID, sessionID: sessionID, fromPushStart: pushStarted)
+                    if pushStarted {
+                        // A push-to-start wake gives brief background runtime to cache thumbnails.
+                        self.refresh()
+                    }
+                }
+            }
+        }
+    }
+
     func start(model: AppModel, foreground: Bool) {
+        installBackgroundObservers()
         self.model = model
         self.foreground = foreground
         if !observing {
             observing = true
             armObservation()
         }
+        flushPendingRegistrations()
         refresh()
     }
 
@@ -65,6 +122,7 @@ final class HouseholdPulseCoordinator {
         self.foreground = foreground
         synchronizeSession()
         guard foreground, clearing == nil else { return }
+        flushPendingRegistrations()
         if let pending = pendingDeliverySnapshot, model?.phase == .signedIn {
             pendingDeliverySnapshot = nil
             scheduleReconcile(pending)
@@ -111,6 +169,126 @@ final class HouseholdPulseCoordinator {
         await apply(result, now: now, readStartedAt: readStartedAt, session: session, reportErrors: false)
     }
 
+    private func handlePushToStartToken(_ tokenHex: String) {
+        pendingPushToStartToken = tokenHex
+        flushPendingRegistrations()
+    }
+
+    private func handleActivityToken(_ tokenHex: String, sessionID: String) {
+        pendingActivityToken = (sessionID: sessionID, token: tokenHex)
+        if pendingDismissedSessionID == sessionID {
+            pendingDismissedSessionID = nil
+        }
+        flushPendingRegistrations()
+    }
+
+    private func handleActivityEnded(activityID: String, sessionID: String, dismissed: Bool) {
+        activityObserverTasks.removeValue(forKey: activityID)?.cancel()
+        if pendingActivityToken?.sessionID == sessionID {
+            pendingActivityToken = nil
+        }
+        if lastRegisteredActivityToken?.sessionID == sessionID {
+            lastRegisteredActivityToken = nil
+        }
+        let wasLocalEnd = locallyEndedSessions.remove(sessionID) != nil
+        locallyStartedSessions.remove(sessionID)
+        if dismissed && !wasLocalEnd {
+            pendingDismissedSessionID = sessionID
+            flushPendingRegistrations()
+        }
+    }
+
+    private func attachActivityObserver(activityID: String, sessionID: String, fromPushStart _: Bool) {
+        guard activityObserverTasks[activityID] == nil else { return }
+        activityObserverTasks[activityID] = Task {
+            await Self.observeActivityLifecycle(
+                activityID: activityID,
+                onToken: { [weak self] tokenHex in
+                    Task { @MainActor [weak self] in
+                        self?.handleActivityToken(tokenHex, sessionID: sessionID)
+                    }
+                },
+                onEnded: { [weak self] dismissed in
+                    Task { @MainActor [weak self] in
+                        self?.handleActivityEnded(
+                            activityID: activityID, sessionID: sessionID, dismissed: dismissed)
+                    }
+                }
+            )
+        }
+    }
+
+    private static var currentApnsEnvironment: ApnsEnvironment {
+        #if DEBUG
+            return .development
+        #else
+            return .production
+        #endif
+    }
+
+    private func flushPendingRegistrations() {
+        guard let model, model.phase == .signedIn, clearing == nil else { return }
+        let needsStartToken =
+            pendingPushToStartToken != nil && pendingPushToStartToken != lastRegisteredPushToStartToken
+        let needsActivityToken =
+            pendingActivityToken != nil
+            && (pendingActivityToken?.token != lastRegisteredActivityToken?.token
+                || pendingActivityToken?.sessionID != lastRegisteredActivityToken?.sessionID)
+        let needsDismissal = pendingDismissedSessionID != nil
+        guard needsStartToken || needsActivityToken || needsDismissal else { return }
+        guard registrationFlushTask == nil else { return }
+
+        let client = model.client
+        let session = model.sessionGeneration
+        registrationFlushTask = Task {
+            defer {
+                registrationFlushTask = nil
+                // Re-check in case a newer token arrived while this request was in flight.
+                if isCurrent(session) {
+                    let moreStart =
+                        pendingPushToStartToken != nil
+                        && pendingPushToStartToken != lastRegisteredPushToStartToken
+                    let moreActivity =
+                        pendingActivityToken != nil
+                        && (pendingActivityToken?.token != lastRegisteredActivityToken?.token
+                            || pendingActivityToken?.sessionID != lastRegisteredActivityToken?.sessionID)
+                    if moreStart || moreActivity || pendingDismissedSessionID != nil {
+                        flushPendingRegistrations()
+                    }
+                }
+            }
+            let startToken =
+                pendingPushToStartToken != lastRegisteredPushToStartToken ? pendingPushToStartToken : nil
+            let activityPair =
+                pendingActivityToken != nil
+                    && (pendingActivityToken?.token != lastRegisteredActivityToken?.token
+                        || pendingActivityToken?.sessionID != lastRegisteredActivityToken?.sessionID)
+                ? pendingActivityToken : nil
+            let dismissed = pendingDismissedSessionID
+
+            let input = DeliveryLiveActivityRegisterInput(
+                pushToStartToken: startToken,
+                activityToken: activityPair.map { .value($0.token) } ?? .absent,
+                activitySessionId: activityPair.map { .value($0.sessionID) } ?? .absent,
+                dismissedSessionId: dismissed,
+                environment: Self.currentApnsEnvironment,
+                appIdentity: AppleAppIdentity.current == .development ? .development : .production)
+            do {
+                _ = try await client.registerDeliveryLiveActivity(input)
+                guard isCurrent(session) else { return }
+                if let startToken { lastRegisteredPushToStartToken = startToken }
+                if let activityPair { lastRegisteredActivityToken = activityPair }
+                if let dismissed, pendingDismissedSessionID == dismissed {
+                    pendingDismissedSessionID = nil
+                }
+            } catch {
+                if !error.isCancellation {
+                    Diagnostics.report(error, context: "shipments.liveActivity.register")
+                }
+            }
+        }
+    }
+
     private func armObservation() {
         withObservationTracking {
             _ = model?.phase
@@ -119,6 +297,8 @@ final class HouseholdPulseCoordinator {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 armObservation()
+                synchronizeSession()
+                flushPendingRegistrations()
                 refresh()
             }
         }
@@ -145,28 +325,43 @@ final class HouseholdPulseCoordinator {
         let read = refreshing
         let apply = applying
         let reconcile = reconciling
+        let flush = registrationFlushTask
         read?.cancel()
         apply?.cancel()
         reconcile?.cancel()
+        flush?.cancel()
         refreshing = nil
         applying = nil
         reconciling = nil
+        registrationFlushTask = nil
         pendingDeliverySnapshot = nil
         queuedSnapshot = nil
+        lastRegisteredPushToStartToken = nil
+        lastRegisteredActivityToken = nil
+        pendingDismissedSessionID = nil
         startBackoff.succeeded()
         lastRead = .distantPast
         latestAppliedRead = nil
+        let clearClient = previousSession != nil ? model.client : nil
         clearing = Task {
             await previousClear?.value
             await read?.value
             await apply?.value
             await reconcile?.value
+            await flush?.value
             await Self.saveSnapshot(nil, to: store)
             await Self.saveThumbnails([:], to: thumbnailStore)
             await Self.reloadWidget()
-            for id in await Self.runningActivities().map(\.id) { await DeliveryActivityAttributes.end(id) }
+            for active in await Self.runningActivities() {
+                locallyEndedSessions.insert(active.sessionID)
+                await DeliveryActivityAttributes.end(active.id)
+            }
+            if let clearClient {
+                _ = try? await clearClient.clearDeliveryLiveActivity(nil)
+            }
             if self.session == generation {
                 clearing = nil
+                flushPendingRegistrations()
                 refresh()
             }
         }
@@ -228,6 +423,7 @@ final class HouseholdPulseCoordinator {
         guard isCurrent(session) else { return }
         // Always collapse any duplicate activities so deliveries occupy at most one slot.
         for duplicate in running.dropFirst() {
+            locallyEndedSessions.insert(duplicate.sessionID)
             await DeliveryActivityAttributes.end(duplicate.id)
             guard isCurrent(session) else { return }
         }
@@ -241,7 +437,13 @@ final class HouseholdPulseCoordinator {
             await Self.clearThumbnailsIfNeeded(in: thumbnailStore)
         case .endImmediate:
             pendingDeliverySnapshot = nil
-            if let primary { await DeliveryActivityAttributes.end(primary.id) }
+            if let primary {
+                locallyEndedSessions.insert(primary.sessionID)
+                await DeliveryActivityAttributes.end(primary.id)
+                if let client = model?.client {
+                    _ = try? await client.clearDeliveryLiveActivity(.init(sessionId: primary.sessionID))
+                }
+            }
             await Self.clearThumbnailsIfNeeded(in: thumbnailStore)
         case .endDelivered(let summary):
             pendingDeliverySnapshot = nil
@@ -252,9 +454,13 @@ final class HouseholdPulseCoordinator {
             if let primary {
                 let state = DeliveryActivityAttributes.ContentState(
                     summary, thumbnailKeys: cached.keys, now: now)
+                locallyEndedSessions.insert(primary.sessionID)
                 // A delivered summary stays on the Lock Screen briefly; cleared deliveries leave at once.
                 await DeliveryActivityAttributes.end(
                     primary.id, state: state, until: state.dismissalDate(at: .now))
+                if let client = model?.client {
+                    _ = try? await client.clearDeliveryLiveActivity(.init(sessionId: primary.sessionID))
+                }
             }
         case .update(let summary):
             pendingDeliverySnapshot = nil
@@ -282,22 +488,30 @@ final class HouseholdPulseCoordinator {
                 return
             }
             pendingDeliverySnapshot = nil
+            let sessionID = UUID().uuidString
+            locallyStartedSessions.insert(sessionID)
             let state = DeliveryActivityAttributes.ContentState(
                 summary, thumbnailKeys: cached.keys, now: now)
-            let outcome = await Self.startActivity(state: state, now: now)
+            let outcome = await Self.startActivity(sessionID: sessionID, state: state, now: now)
             guard isCurrent(session) else {
-                if case .started(let id) = outcome { await DeliveryActivityAttributes.end(id) }
+                if case .started(let id) = outcome {
+                    locallyEndedSessions.insert(sessionID)
+                    await DeliveryActivityAttributes.end(id)
+                }
                 return
             }
             switch outcome {
-            case .started:
+            case .started(let id):
                 startBackoff.succeeded()
+                attachActivityObserver(activityID: id, sessionID: sessionID, fromPushStart: false)
             case .disabled:
-                break
+                locallyStartedSessions.remove(sessionID)
             case .refused:
+                locallyStartedSessions.remove(sessionID)
                 startBackoff.refused(at: .now)
                 pendingDeliverySnapshot = snapshot
             case .failed(let error):
+                locallyStartedSessions.remove(sessionID)
                 startBackoff.refused(at: .now)
                 Diagnostics.report(error, context: "shipments.liveActivity.start")
             }
@@ -365,7 +579,14 @@ final class HouseholdPulseCoordinator {
         guard !Task.isCancelled else { return ([:], false) }
         let changed = next != existing
         if changed, !store.save(next) {
-            // If Keychain refused the write, do not advertise keys the widget extension cannot read.
+            // If Keychain refused the write, report once and do not advertise unread keys.
+            Diagnostics.report(
+                NSError(
+                    domain: "Cubby.LiveActivity", code: 1,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "Failed to persist delivery thumbnails to shared Keychain."
+                    ]),
+                context: "shipments.liveActivity.thumbnails")
             return ([:], false)
         }
         return (keysByShipment, changed)
@@ -412,97 +633,278 @@ final class HouseholdPulseCoordinator {
     // ActivityKit's Activity handles are not Sendable. Resolve each handle in the concurrent
     // operation instead of sending an actor-owned handle across executors.
     @concurrent private static func runningActivities() async -> [(
-        id: String, state: DeliveryActivityAttributes.ContentState
+        id: String, sessionID: String, state: DeliveryActivityAttributes.ContentState
     )] {
         Activity<DeliveryActivityAttributes>.activities
             .filter { $0.activityState == .active || $0.activityState == .stale }
-            .map { ($0.id, $0.content.state) }
+            .map { ($0.id, $0.attributes.sessionID, $0.content.state) }
     }
 
-    /// Starts the consolidated delivery Activity off the main actor. Quota and visibility
-    /// refusals come back as `.refused` (the caller backs off), never as reportable failures.
+    @concurrent private static func observePushToStartTokens(
+        onToken: @Sendable @escaping (String) -> Void
+    ) async {
+        for await token in Activity<DeliveryActivityAttributes>.pushToStartTokenUpdates {
+            guard !Task.isCancelled else { break }
+            onToken(token.map { String(format: "%02x", $0) }.joined())
+        }
+    }
+
+    @concurrent private static func observeActivityUpdates(
+        onActivity: @Sendable @escaping (_ activityID: String, _ sessionID: String) -> Void
+    ) async {
+        for await activity in Activity<DeliveryActivityAttributes>.activityUpdates {
+            guard !Task.isCancelled else { break }
+            if activity.activityState == .active || activity.activityState == .stale {
+                onActivity(activity.id, activity.attributes.sessionID)
+            }
+        }
+    }
+
+    @concurrent private static func observeActivityLifecycle(
+        activityID: String,
+        onToken: @Sendable @escaping (String) -> Void,
+        onEnded: @Sendable @escaping (_ dismissed: Bool) -> Void
+    ) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await observeActivityTokens(activityID: activityID, onToken: onToken)
+            }
+            group.addTask {
+                await observeActivityState(activityID: activityID, onEnded: onEnded)
+            }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    @concurrent private static func observeActivityTokens(
+        activityID: String,
+        onToken: @Sendable @escaping (String) -> Void
+    ) async {
+        guard
+            let activity = Activity<DeliveryActivityAttributes>.activities.first(where: {
+                $0.id == activityID
+            })
+        else { return }
+        if let existingToken = activity.pushToken {
+            onToken(existingToken.map { String(format: "%02x", $0) }.joined())
+        }
+        for await token in activity.pushTokenUpdates {
+            guard !Task.isCancelled else { break }
+            onToken(token.map { String(format: "%02x", $0) }.joined())
+        }
+    }
+
+    @concurrent private static func observeActivityState(
+        activityID: String,
+        onEnded: @Sendable @escaping (_ dismissed: Bool) -> Void
+    ) async {
+        guard
+            let activity = Activity<DeliveryActivityAttributes>.activities.first(where: {
+                $0.id == activityID
+            })
+        else { return }
+        for await state in activity.activityStateUpdates {
+            guard !Task.isCancelled else { break }
+            if state == .dismissed || state == .ended {
+                onEnded(state == .dismissed)
+                break
+            }
+        }
+    }
+
+    /// Starts the consolidated delivery Activity off the main actor with `pushType: .token` so
+    /// APNs can deliver background updates and ends. Quota and visibility refusals come back as
+    /// `.refused` (the caller backs off), never as reportable failures.
     @concurrent static func startActivity(
+        sessionID: String = UUID().uuidString,
         state: DeliveryActivityAttributes.ContentState, now: Date,
         areEnabled: @Sendable () -> Bool = { ActivityAuthorizationInfo().areActivitiesEnabled },
-        request: @Sendable (DeliveryActivityAttributes.ContentState, Date) throws -> String = {
-            state, now in
-            try Activity.request(
-                attributes: DeliveryActivityAttributes(sessionID: UUID().uuidString),
+        request: (@Sendable (DeliveryActivityAttributes.ContentState, Date) throws -> String)? = nil
+    ) async -> LiveActivityStartOutcome {
+        LiveActivityStartOutcome.run(areEnabled: areEnabled()) {
+            if let request {
+                return try request(state, now)
+            }
+            return try Activity.request(
+                attributes: DeliveryActivityAttributes(sessionID: sessionID),
                 content: ActivityContent(
                     state: state, staleDate: now.addingTimeInterval(4 * 60 * 60)),
-                pushType: nil
+                pushType: .token
             ).id
         }
-    ) async -> LiveActivityStartOutcome {
-        LiveActivityStartOutcome.run(areEnabled: areEnabled()) { try request(state, now) }
     }
 }
 
 nonisolated extension DeliveryActivityAttributes.ContentState {
     init(_ summary: DeliveryActivityPlan.Summary, thumbnailKeys: [String: String], now: Date) {
+        let ownRows: [DeliveryActivityAttributes.Item] = summary.items.map { item in
+            var row = DeliveryActivityAttributes.Item(
+                item, thumbnailKey: thumbnailKeys[item.shipmentShortcode], now: now)
+            if summary.items.contains(where: { $0.id != item.id && $0.displayTitle == item.displayTitle }) {
+                row.trackingSuffix = item.trackingSuffix
+            }
+            return row
+        }
+        let householdRows = summary.householdDelivered.map {
+            DeliveryActivityAttributes.Item(household: $0)
+        }
+        // Preserve canonical Crisp Ledger order: out -> own delivered -> household delivered -> delayed -> due.
+        let outAndDelivered = ownRows.filter { $0.outForDelivery == true || $0.delivered }
+        let delayedAndDue = ownRows.filter { $0.outForDelivery != true && !$0.delivered }
+        let combined = Array(
+            (outAndDelivered + householdRows + delayedAndDue).prefix(DeliveryActivityPlan.maxVisible))
         self.init(
-            items: summary.items.map { item in
-                var row = DeliveryActivityAttributes.Item(
-                    item, thumbnailKey: thumbnailKeys[item.shipmentShortcode], now: now)
-                if summary.items.contains(where: { $0.id != item.id && $0.displayTitle == item.displayTitle })
-                {
-                    row.trackingSuffix = item.trackingSuffix
-                }
-                return row
-            },
+            items: combined,
             totalCount: summary.totalCount,
             outForDeliveryCount: summary.outForDeliveryCount,
-            allDelivered: summary.allDelivered)
+            deliveredCount: summary.deliveredCount,
+            delayedCount: summary.delayedCount,
+            allDelivered: summary.allDelivered,
+            updatedAtEpoch: floor(now.timeIntervalSince1970))
     }
 }
 
 nonisolated extension DeliveryActivityAttributes.Item {
-    /// Secondary line: vendor (when distinct from title), compact ETA window (or carrier when no
-    /// window is known and the carrier's logo isn't already drawn), followed by `statusText`
-    /// ("Out for delivery", "In transit", "Label created", "Delayed", or the ETA day).
+    private static func householdClock(_ date: Date?) -> String? {
+        guard let date else { return nil }
+        var style = Date.FormatStyle(date: .omitted, time: .shortened)  // display-format-ok: household clock
+        style.timeZone = TimeZone(identifier: SharedConstants.householdTimeZoneIdentifier) ?? .current
+        return date.formatted(style)
+    }
+
+    init(household item: HouseholdPulseSnapshot.HouseholdDelivery) {
+        let clock = Self.householdClock(item.deliveredAt)
+        let carrier = item.carrier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCarrier = carrier?.isEmpty == false ? carrier : nil
+        let subtitle = ["Delivered", cleanCarrier].compactMap { $0 }.joined(separator: " · ")
+        self.init(
+            shipmentShortcode: item.id,
+            title: "Package for \(item.recipientFirstName)",
+            trackingSuffix: nil,
+            subtitle: subtitle,
+            statusText: "Delivered",
+            statusPill: clock ?? "Delivered",
+            statusTone: "delivered",
+            carrierCode: HouseholdPulseSnapshot.Delivery.normalizeCarrierCode(cleanCarrier),
+            delivered: true,
+            outForDelivery: false,
+            delayed: false,
+            anonymized: true,
+            contents: nil,
+            windowStartEpoch: nil,
+            windowEndEpoch: nil,
+            thumbnailKey: nil,
+            isLogoThumbnail: false,
+            destination: "cubby://today")
+    }
+
+    /// Crisp Ledger row projection mirroring `buildOwnActivityItem` on the server.
     init(_ item: HouseholdPulseSnapshot.Delivery, thumbnailKey: String?, now: Date) {
         let day = { (value: String) in DatePresentation.format(day: value, as: .weekdayMonthDay) }
         let today = HouseholdDay.string(for: now)
-        let eta: String? =
-            if !item.delivered, !item.delayed, !item.outForDelivery,
-                let until = item.etaDate, until != today, let last = day(until)
-            {
-                if let from = item.etaFrom, let first = day(from) {
-                    "Due \(first) – \(last)"
-                } else {
-                    "Due \(last)"
-                }
-            } else {
-                nil
-            }
         let isLogo = thumbnailKey != nil && item.thumbnailIsLogo
-        let isCarrierLogo = thumbnailKey != nil && item.thumbnailIsCarrierLogo
         let vendor = item.displayVendorContext
-        let window = item.delivered ? nil : item.compactEtaWindow
-        let carrier: String? =
-            if window != nil || isCarrierLogo {
-                nil
-            } else if let rawCarrier = item.carrier?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !rawCarrier.isEmpty,
-                rawCarrier.caseInsensitiveCompare(item.displayTitle) != .orderedSame,
-                vendor.map({ rawCarrier.caseInsensitiveCompare($0) != .orderedSame }) ?? true
+        let rawCarrier = item.carrier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let carrierName: String? =
+            if let rawCarrier, !rawCarrier.isEmpty,
+                rawCarrier.caseInsensitiveCompare(item.displayTitle) != .orderedSame
             {
                 rawCarrier
             } else {
                 nil
             }
-        let contextParts = [vendor, window, carrier]
-            .compactMap { $0 }.filter { !$0.isEmpty }
-        let statusText = eta ?? item.statusDisplayLabel
+        let window = item.delivered ? nil : item.compactEtaWindow
+        let deliveredClock = item.delivered ? Self.householdClock(item.deliveredAt) : nil
+        let location = item.latestLocation?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLocation = location?.isEmpty == false ? location : nil
+
+        let statusPill: String
+        let statusTone: String
+        let subtitleCandidates: [String?]
+
+        if item.delivered {
+            statusPill =
+                item.receivableCount > 0
+                ? "Receive \(item.receivableCount)" : (deliveredClock ?? "Delivered")
+            statusTone = "delivered"
+            subtitleCandidates = [
+                vendor,
+                item.receivableCount > 0 && deliveredClock != nil
+                    ? "Delivered \(deliveredClock!)" : "Delivered",
+                vendor == nil ? carrierName : nil,
+            ]
+        } else if item.delayed {
+            let delayDay =
+                if let until = item.etaDate, until != today, let formatted = day(until) {
+                    formatted
+                } else {
+                    String?.none
+                }
+            statusPill = delayDay ?? "Delayed"
+            statusTone = "delayed"
+            subtitleCandidates = [
+                vendor ?? carrierName,
+                item.delayReason ?? "Delayed",
+            ]
+        } else if item.outForDelivery {
+            statusPill = window ?? "Out today"
+            statusTone = "active"
+            subtitleCandidates = [
+                vendor ?? carrierName,
+                "Out for delivery",
+                cleanLocation,
+            ]
+        } else {
+            let etaDay =
+                if let until = item.etaDate, until != today, let formatted = day(until) {
+                    formatted
+                } else {
+                    String?.none
+                }
+            statusPill = window ?? etaDay ?? item.statusDisplayLabel
+            statusTone = "muted"
+            subtitleCandidates = [
+                vendor ?? carrierName,
+                item.statusDisplayLabel,
+                cleanLocation,
+            ]
+        }
+
+        var subtitleParts: [String] = []
+        for candidate in subtitleCandidates {
+            guard let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+                text.caseInsensitiveCompare(item.displayTitle) != .orderedSame,
+                !subtitleParts.contains(where: { $0.caseInsensitiveCompare(text) == .orderedSame })
+            else { continue }
+            subtitleParts.append(text)
+        }
+
+        let validWindow: (Double, Double)? =
+            if !item.delivered, !item.delayed,
+                let start = item.etaWindowStart, let end = item.etaWindowEnd,
+                start < end
+            {
+                (floor(start.timeIntervalSince1970), floor(end.timeIntervalSince1970))
+            } else {
+                nil
+            }
+
         self.init(
             shipmentShortcode: item.shipmentShortcode,
             title: item.displayTitle,
-            subtitle: contextParts.isEmpty ? nil : contextParts.joined(separator: " · "),
-            statusText: statusText,
+            subtitle: subtitleParts.isEmpty ? nil : subtitleParts.joined(separator: " · "),
+            statusText: item.statusDisplayLabel,
+            statusPill: statusPill,
+            statusTone: statusTone,
+            carrierCode: item.carrierCode,
             delivered: item.delivered,
             outForDelivery: item.outForDelivery,
             delayed: item.delayed,
+            anonymized: false,
             contents: item.boxContentsLine,
+            windowStartEpoch: validWindow?.0,
+            windowEndEpoch: validWindow?.1,
             thumbnailKey: thumbnailKey,
             isLogoThumbnail: isLogo,
             destination: CubbyLink.entity(.shipment, id: item.shipmentShortcode).url.absoluteString)
