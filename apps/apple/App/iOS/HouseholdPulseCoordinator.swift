@@ -212,6 +212,11 @@ final class HouseholdPulseCoordinator {
         if registry.end(activityID, dismissed: dismissed) {
             dismissedSemanticState = lastActiveSemanticState
         }
+        if registry.hasPendingAmbiguousDismissal, let session = model?.sessionGeneration {
+            Task { [weak self] in
+                _ = await self?.settlePrimaryActivity(session: session)
+            }
+        }
         flushNewRegistration()
     }
 
@@ -899,17 +904,21 @@ nonisolated struct DeliveryActivityRegistry {
     private var acknowledged: Registration?
     private var endedSessionIDs: [String] = []
     private var dismissedSessionID: String?
-    /// A dismissal observed while another entry was still in `live`, promoted if settlement finds
-    /// those other entries had already vanished from ActivityKit.
-    private var dismissedWhileNonEmpty: String?
+    /// A dismissal observed while another entry was still in `live`. Held out of `endedSessionIDs`
+    /// until settlement confirms whether those other entries are actually running (demotes to
+    /// `.ended`) or had already vanished (promotes to `.dismissed`).
+    private var pendingAmbiguousDismissal: String?
     private(set) var activeActivityID: String?
 
     private var active: Entry? { live.first { $0.activityID == activeActivityID } }
     var attachedActivityIDs: Set<String> { Set(live.map(\.activityID)) }
     var hasPendingDismissal: Bool { dismissedSessionID != nil }
+    var hasPendingAmbiguousDismissal: Bool { pendingAmbiguousDismissal != nil }
 
-    /// The one thing to tell the server next. A pending dismissal never travels with a token.
+    /// The one thing to tell the server next. A pending dismissal never travels with a token, and
+    /// an ambiguous dismissal holds back reports until settlement confirms what is still running.
     var pendingReport: Report? {
+        if pendingAmbiguousDismissal != nil { return nil }
         if let ended = endedSessionIDs.first { return .ended(sessionID: ended) }
         if let active, let token = active.token {
             let registration = Registration(sessionID: active.sessionID, token: token)
@@ -926,7 +935,7 @@ nonisolated struct DeliveryActivityRegistry {
         else { return false }
         if !live.contains(where: { $0.activityID == activityID }) {
             live.append(Entry(activityID: activityID, sessionID: sessionID))
-            dismissedWhileNonEmpty = nil
+            demoteAmbiguousDismissal()
             for entry in vanished {
                 retire(activityID: entry.activityID, sessionID: entry.sessionID)
             }
@@ -961,27 +970,30 @@ nonisolated struct DeliveryActivityRegistry {
             let survivor = candidates.first(where: { $0.activityID == activeActivityID })
                 ?? candidates.first
         else {
+            // Capture before bulk removal so promoting another missing entry never clears it.
+            let candidate = pendingAmbiguousDismissal
+            pendingAmbiguousDismissal = nil
             for entry in missing { remove(entry.activityID) }
             if live.isEmpty {
-                if let pending = dismissedWhileNonEmpty {
-                    dismissedWhileNonEmpty = nil
+                if let candidate {
                     for entry in missing {
                         retire(activityID: entry.activityID, sessionID: entry.sessionID)
                     }
-                    endedSessionIDs.removeAll { $0 == pending }
                     supersedeDismissal()
-                    dismissedSessionID = pending
+                    dismissedSessionID = candidate
                 } else {
                     // Nothing replaced them, so their end events may still turn out to be a dismissal.
                     vanished += missing
                 }
             } else {
+                if let candidate { endedSessionIDs.append(candidate) }
                 for entry in missing {
                     retire(activityID: entry.activityID, sessionID: entry.sessionID)
                 }
             }
             return nil
         }
+        demoteAmbiguousDismissal()
         attach(activityID: survivor.activityID, sessionID: survivor.sessionID)
         activate(survivor.activityID)
         let others =
@@ -1016,11 +1028,22 @@ nonisolated struct DeliveryActivityRegistry {
         }
         discard(activityID)
         guard dismissed, live.isEmpty else {
-            if dismissed { dismissedWhileNonEmpty = entry.sessionID }
+            if dismissed {
+                // Defer sending `.ended` until settlement confirms another Activity is truly live.
+                demoteAmbiguousDismissal()
+                pendingAmbiguousDismissal = entry.sessionID
+                return false
+            }
             endedSessionIDs.append(entry.sessionID)
+            if live.isEmpty, let candidate = pendingAmbiguousDismissal {
+                pendingAmbiguousDismissal = nil
+                supersedeDismissal()
+                dismissedSessionID = candidate
+                return true
+            }
             return false
         }
-        dismissedWhileNonEmpty = nil
+        demoteAmbiguousDismissal()
         supersedeDismissal()
         dismissedSessionID = entry.sessionID
         return true
@@ -1032,7 +1055,6 @@ nonisolated struct DeliveryActivityRegistry {
         switch report {
         case .ended(let sessionID):
             endedSessionIDs.removeAll { $0 == sessionID }
-            if dismissedWhileNonEmpty == sessionID { dismissedWhileNonEmpty = nil }
         case .active(let registration):
             if live.contains(where: { $0.sessionID == registration.sessionID }) {
                 acknowledged = registration
@@ -1048,12 +1070,17 @@ nonisolated struct DeliveryActivityRegistry {
         acknowledged = nil
         endedSessionIDs = []
         dismissedSessionID = nil
-        dismissedWhileNonEmpty = nil
+        pendingAmbiguousDismissal = nil
+    }
+
+    private mutating func demoteAmbiguousDismissal() {
+        guard let candidate = pendingAmbiguousDismissal else { return }
+        pendingAmbiguousDismissal = nil
+        endedSessionIDs.append(candidate)
     }
 
     private mutating func activate(_ activityID: String) {
         activeActivityID = activityID
-        dismissedWhileNonEmpty = nil
         if active?.token != nil { supersedeDismissal() }
     }
 

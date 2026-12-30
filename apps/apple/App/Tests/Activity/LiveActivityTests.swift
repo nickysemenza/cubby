@@ -319,9 +319,11 @@ struct LiveActivityTests {
             registry.recordToken("t2", for: "a2")
             registry.acknowledge(.active(.init(sessionID: "s1", token: "t1")))
 
-            // ActivityKit will not emit t2 again, so the remembered token is registered.
+            // ActivityKit will not emit t2 again, so settlement confirms a2 and retires s1 first.
             let dismissed = registry.end("a1", dismissed: true)
             #expect(!dismissed)
+            #expect(registry.hasPendingAmbiguousDismissal)
+            _ = registry.settle(running: [("a2", "s2")])
             #expect(registry.pendingReport == .ended(sessionID: "s1"))
             registry.acknowledge(.ended(sessionID: "s1"))
             #expect(registry.pendingReport == .active(.init(sessionID: "s2", token: "t2")))
@@ -393,17 +395,22 @@ struct LiveActivityTests {
         @Test func aSuccessorDismissedDuringAnEmptyReadKeepsItsDismissal() {
             var registry = DeliveryActivityRegistry()
             registry.attach(activityID: "a1", sessionID: "s1")
-            let attached = registry.attachedActivityIDs
             registry.attach(activityID: "a2", sessionID: "s2")
-            let dismissedEarly = registry.end("a2", dismissed: true)
+            let attached = registry.attachedActivityIDs
+            registry.attach(activityID: "a3", sessionID: "s3")
+            let dismissedEarly = registry.end("a3", dismissed: true)
             #expect(!dismissedEarly)
+            // Must NOT emit `.ended("s3")` before settlement resolves whether a1/a2 vanished.
+            #expect(registry.pendingReport == nil)
 
             let kept = registry.settle(running: [], attachedBefore: attached)
             #expect(kept == nil)
             #expect(registry.pendingReport == .ended(sessionID: "s1"))
             registry.acknowledge(.ended(sessionID: "s1"))
-            #expect(registry.pendingReport == .dismissed(sessionID: "s2"))
-            registry.acknowledge(.dismissed(sessionID: "s2"))
+            #expect(registry.pendingReport == .ended(sessionID: "s2"))
+            registry.acknowledge(.ended(sessionID: "s2"))
+            #expect(registry.pendingReport == .dismissed(sessionID: "s3"))
+            registry.acknowledge(.dismissed(sessionID: "s3"))
             #expect(registry.pendingReport == nil)
         }
 
