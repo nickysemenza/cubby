@@ -613,6 +613,14 @@ const SPECIMEN_SPECS = {
       "GardenWorkbench (Timing and Practice)",
       { sourceFiles: ["domains/garden/ui/garden-workbench.tsx"] },
     ],
+    [
+      "product-color",
+      "ColorSwatch and ColorLabel",
+      {
+        sourceFiles: ["domains/color/ui/color-swatch.tsx"],
+        note: "The server resolves every shade; these only draw it. The name always sits beside the swatch.",
+      },
+    ],
   ],
 } as const satisfies Record<UiCatalogLayer, readonly SpecimenSpec[]>;
 

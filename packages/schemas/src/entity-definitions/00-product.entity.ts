@@ -94,9 +94,8 @@ const captureFields = [
   "model",
   "sizeSystem",
   "size",
+  // Families and shades are edited beside the color, through the color tools.
   "color",
-  "colorFamily",
-  "secondaryColorFamily",
   "garmentType",
   "fit",
   "materialComposition",
@@ -1210,7 +1209,12 @@ Rules:
           kind: "text",
           nullable: true,
           control: { kind: "text", width: "half" },
-          display: { columnGroup: "Apparel", width: "sm", listHidden: true },
+          display: {
+            columnGroup: "Apparel",
+            width: "sm",
+            listHidden: true,
+            renderer: { detail: "product-color" },
+          },
           validation: clearableText,
         },
         {
