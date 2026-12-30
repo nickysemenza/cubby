@@ -21,12 +21,15 @@ const Toaster = ({
       closeButton={closeButton}
       className="toaster group"
       // Toasts (an Undo among them) clear an open floating inspector: left of
-      // its card on desktop, above its sheet on phones.
+      // its card on desktop, above its sheet on phones. They also clear the
+      // phone tab bar, which stays up to `md`, past sonner's own phone width.
       offset={{
         right: "calc(24px + var(--floating-inspector-toast-inset, 0px))",
+        bottom: "calc(24px + var(--app-chrome-bottom, 0px))",
       }}
       mobileOffset={{
-        bottom: "calc(16px + var(--floating-inspector-sheet-inset, 0px))",
+        bottom:
+          "calc(16px + max(var(--app-chrome-bottom, 0px), var(--floating-inspector-sheet-inset, 0px)))",
       }}
       icons={{
         success: <SuccessIcon className="size-4" />,
