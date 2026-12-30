@@ -1,9 +1,7 @@
 import { useState } from "react";
 
-import {
-  type SettingsMemberTarget,
-  UnlinkedMemberNotice,
-} from "~/domains/account/ui/settings-member-scope";
+import { UnlinkedMemberNotice } from "~/domains/account/ui/settings-member-scope";
+import type { MemberTarget } from "~/domains/ledger-party/ui/member-scope";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
@@ -29,7 +27,7 @@ export function BrowserCompanionSettings({
   target,
   compact = false,
 }: {
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
   compact?: boolean;
 } = {}) {
   const isOther = Boolean(target && !target.isSelf);
@@ -43,7 +41,7 @@ function BrowserCompanionSettingsBody({
   target,
   compact,
 }: {
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
   compact: boolean;
 }) {
   const isOther = Boolean(target && !target.isSelf);

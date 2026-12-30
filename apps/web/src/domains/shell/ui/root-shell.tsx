@@ -33,34 +33,13 @@ import {
   notifyShellBadgeActorScope,
   setShellBadgeActorScope,
 } from "~/lib/read-consistency";
-import { seedClientSession, type SessionSeed } from "~/lib/session-seed";
+import { parseSeededUserId, seedClientSession } from "~/lib/session-seed";
 import { useNavAuthed } from "~/lib/use-nav-authed";
 import { ErrorDetailsDialogHost } from "~/ui/primitives/error-details-dialog";
 import { Toaster } from "~/ui/primitives/sonner";
 import { TooltipProvider } from "~/ui/primitives/tooltip";
 
 const rootRoute = getRouteApi("__root__");
-
-function parseSeededUserId(sessionSeed: SessionSeed | null): string | null {
-  if (!sessionSeed) return null;
-  try {
-    const parsed: unknown = JSON.parse(sessionSeed);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "user" in parsed &&
-      typeof parsed.user === "object" &&
-      parsed.user !== null &&
-      "id" in parsed.user &&
-      typeof parsed.user.id === "string"
-    ) {
-      return parsed.user.id;
-    }
-  } catch {
-    // SILENT: malformed seed falls back to the live session hook below.
-  }
-  return null;
-}
 
 // Keep production devtools out of the initial client path. The `devtools`
 // flag still controls whether this lazy chunk is requested and mounted.

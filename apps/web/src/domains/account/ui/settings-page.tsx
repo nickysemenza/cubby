@@ -26,13 +26,9 @@ import { ChatGptPlanSettings } from "~/domains/account/ui/chatgpt-plan-card";
 import { ParcelConnection } from "~/domains/account/ui/parcel-connection";
 import { PurchaseImportAgentConnection } from "~/domains/account/ui/purchase-import-agent-connection";
 import {
-  type SettingsMemberTarget,
-  SettingsMemberViewToggle,
   type SettingsSplitBand,
   SettingsSplitSections,
   UnlinkedMemberNotice,
-  useSettingsHouseholdMembers,
-  useSettingsMemberView,
 } from "~/domains/account/ui/settings-member-scope";
 import { ShopConnection } from "~/domains/account/ui/shop-connection";
 import { BrowserCompanionSettings } from "~/domains/browser-companion/ui/browser-companion-settings";
@@ -45,6 +41,12 @@ import {
   HouseholdHistoryCrawlSettings,
   MailImportSettings,
 } from "~/domains/email/ui/mail-import-card";
+import {
+  type MemberTarget,
+  MemberViewToggle,
+  useHouseholdMembers,
+  useMemberView,
+} from "~/domains/ledger-party/ui/member-scope";
 import { MaintenanceSettings } from "~/domains/maintenance/ui/maintenance-settings";
 import { useEntityMetadata } from "~/entity/metadata";
 import { Page } from "~/entity/page/page";
@@ -109,8 +111,8 @@ export function SettingsPage({
   purchaseAgent?: PurchaseAgentConnectionStatus;
 }) {
   const memberScoped = isMemberScopedSection(section);
-  const [memberView, setMemberView] = useSettingsMemberView();
-  const { members, showToggle } = useSettingsHouseholdMembers();
+  const [memberView, setMemberView] = useMemberView();
+  const { members, showToggle } = useHouseholdMembers();
   const splitActive = memberScoped && showToggle && memberView === "both";
 
   return (
@@ -119,10 +121,7 @@ export function SettingsPage({
       title={sectionTitles[section]}
       actions={
         memberScoped && showToggle ? (
-          <SettingsMemberViewToggle
-            view={memberView}
-            onChange={setMemberView}
-          />
+          <MemberViewToggle view={memberView} onChange={setMemberView} />
         ) : undefined
       }
       canvas
@@ -515,7 +514,7 @@ function MemberLoginPicker({
 export function GmailAccessSettings({
   target,
 }: {
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
 } = {}) {
   if (target && !target.isSelf) {
     return <OtherMemberGmailAccessSettings target={target} />;
@@ -523,11 +522,7 @@ export function GmailAccessSettings({
   return <SelfGmailAccessSettings />;
 }
 
-function OtherMemberGmailAccessSettings({
-  target,
-}: {
-  target: SettingsMemberTarget;
-}) {
+function OtherMemberGmailAccessSettings({ target }: { target: MemberTarget }) {
   const details = useQuery({
     ...accountOps.memberSettings.queryOptions({ member: target.shortcode }),
     enabled: target.userId !== null,

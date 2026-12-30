@@ -2,10 +2,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
-import {
-  type SettingsMemberTarget,
-  UnlinkedMemberNotice,
-} from "~/domains/account/ui/settings-member-scope";
+import { UnlinkedMemberNotice } from "~/domains/account/ui/settings-member-scope";
 import {
   instantFigure,
   SourceSyncCard,
@@ -13,6 +10,7 @@ import {
   type SyncJob,
   type SyncJobState,
 } from "~/domains/account/ui/source-sync-card";
+import type { MemberTarget } from "~/domains/ledger-party/ui/member-scope";
 import { entityListHref } from "~/entity/entity-list-href";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
@@ -92,7 +90,7 @@ export function MailImportSettings({
   showHistoryCrawl = true,
   showFooterLinks = true,
 }: {
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
   showHistoryCrawl?: boolean;
   showFooterLinks?: boolean;
 } = {}) {
@@ -114,7 +112,7 @@ function MailImportSettingsBody({
   showHistoryCrawl,
   showFooterLinks,
 }: {
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
   showHistoryCrawl: boolean;
   showFooterLinks: boolean;
 }) {

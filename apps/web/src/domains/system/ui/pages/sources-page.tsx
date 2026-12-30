@@ -1,6 +1,10 @@
 import { getRouteApi } from "@tanstack/react-router";
 
 import { MailCoveragePage } from "~/domains/email/ui/mail-coverage";
+import {
+  MemberViewToggle,
+  useMemberScope,
+} from "~/domains/ledger-party/ui/member-scope";
 import { SourcesObservability } from "~/domains/system/ui/sources/sources-observability";
 import {
   resolveSourcesView,
@@ -23,6 +27,7 @@ export function SourcesPage() {
   const navigate = route.useNavigate();
   const search = route.useSearch();
   const activeView = resolveSourcesView(search);
+  const memberScope = useMemberScope();
 
   const setView = (next: SourcesView) => {
     void navigate({
@@ -67,6 +72,12 @@ export function SourcesPage() {
               if (next) setView(next);
             }}
           />
+          {memberScope.showToggle ? (
+            <MemberViewToggle
+              view={memberScope.view}
+              onChange={memberScope.setView}
+            />
+          ) : null}
         </div>
         <SourcesObservability
           view={activeView}

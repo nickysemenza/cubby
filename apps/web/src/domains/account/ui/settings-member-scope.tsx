@@ -1,182 +1,19 @@
-import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
-import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "@tanstack/react-router";
-import {
-  type CSSProperties,
-  type ReactNode,
-  useEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+import { type CSSProperties, type ReactNode, useEffect, useRef } from "react";
 
+import {
+  HouseholdTag,
+  type MemberTarget,
+} from "~/domains/ledger-party/ui/member-scope";
 import { MemberAvatar } from "~/entity/components/member-avatar";
-import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
-import { authClient } from "~/lib/auth-client";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { landOn } from "~/ui/data-ink/table/indexed-sections";
-import { Picker } from "~/ui/forms/picker";
-import { PeopleIcon } from "~/ui/icons/people.gen";
-import { PersonIcon } from "~/ui/icons/person.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { StatusText } from "~/ui/primitives/status-text";
 
 import "./settings-split.css";
 
-export type SettingsMemberView = "mine" | "both";
-
-export interface SettingsMemberTarget {
-  shortcode: LedgerPartyShortcode;
-  name: string;
-  email: string | null;
-  userId: string | null;
-  image: string | null;
-  isSelf: boolean;
-}
-
-const STORAGE_KEY = "cubby:settings-member-view";
-const listeners = new Set<() => void>();
-let cachedView: SettingsMemberView = "mine";
-
-function readStoredView(): SettingsMemberView {
-  if (typeof window === "undefined") return "mine";
-  try {
-    return window.localStorage.getItem(STORAGE_KEY) === "both"
-      ? "both"
-      : "mine";
-  } catch {
-    return cachedView;
-  }
-}
-
-function subscribeView(listener: () => void) {
-  listeners.add(listener);
-  if (typeof window === "undefined") return () => listeners.delete(listener);
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === STORAGE_KEY) {
-      cachedView = readStoredView();
-      listener();
-    }
-  };
-  window.addEventListener("storage", onStorage);
-  return () => {
-    listeners.delete(listener);
-    window.removeEventListener("storage", onStorage);
-  };
-}
-
-function setSettingsMemberView(next: SettingsMemberView) {
-  cachedView = next;
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, next);
-    } catch {
-      // SILENT: storage unavailable (private mode or quota) — keep in-memory state.
-    }
-  }
-  for (const listener of listeners) listener();
-}
-
-export function useSettingsMemberView(): [
-  SettingsMemberView,
-  (next: SettingsMemberView) => void,
-] {
-  const hydrated = useHydrated();
-  const stored = useSyncExternalStore<SettingsMemberView>(
-    subscribeView,
-    readStoredView,
-    () => "mine",
-  );
-  return [hydrated ? stored : "mine", setSettingsMemberView];
-}
-
-export function useSettingsHouseholdMembers(): {
-  members: SettingsMemberTarget[];
-  selfMember: SettingsMemberTarget | null;
-  showToggle: boolean;
-} {
-  const session = authClient.useSession();
-  const currentUserId = session.data?.user?.id ?? null;
-  const roster = useQuery({
-    ...ledgerParty.memberLogins.queryOptions(null),
-    // Settings pages render even when a synthetic test only mocks auth + one domain.
-    retry: false,
-  });
-
-  const members = useMemo<SettingsMemberTarget[]>(() => {
-    const data = roster.data;
-    if (!data) return [];
-    const userById = new Map(data.users.map((u) => [u.id, u]));
-    const list: SettingsMemberTarget[] = data.parties.map((party) => {
-      const authUser = party.userId
-        ? (userById.get(party.userId) ?? null)
-        : null;
-      return {
-        shortcode: party.shortcode,
-        name: party.name,
-        email: authUser?.email ?? null,
-        userId: party.userId,
-        image: authUser?.image ?? null,
-        isSelf: currentUserId !== null && party.userId === currentUserId,
-      };
-    });
-    list.sort(
-      (a, b) =>
-        Number(b.isSelf) - Number(a.isSelf) || a.name.localeCompare(b.name),
-    );
-    return list;
-  }, [roster.data, currentUserId]);
-
-  const selfMember = members.find((m) => m.isSelf) ?? null;
-  return {
-    members,
-    selfMember,
-    // Require the signed-in user to be resolved and linked to a household
-    // member before showing the split toggle so own controls never flash as
-    // another member's during initial session load.
-    showToggle: selfMember !== null && members.length >= 2,
-  };
-}
-
-const VIEW_OPTIONS = [
-  {
-    value: "mine",
-    label: "Mine",
-    icon: <PersonIcon className="size-3.5" aria-hidden />,
-  },
-  {
-    value: "both",
-    label: "Both members",
-    icon: <PeopleIcon className="size-3.5" aria-hidden />,
-  },
-] as const;
-
-export function SettingsMemberViewToggle({
-  view,
-  onChange,
-}: {
-  view: SettingsMemberView;
-  onChange: (next: SettingsMemberView) => void;
-}) {
-  return (
-    <Picker
-      mode="segmented"
-      compact
-      label="Settings member view"
-      options={VIEW_OPTIONS}
-      value={view}
-      onValueChange={(value) => {
-        if (value === "mine" || value === "both") onChange(value);
-      }}
-    />
-  );
-}
-
-export function UnlinkedMemberNotice({
-  member,
-}: {
-  member: SettingsMemberTarget;
-}) {
+export function UnlinkedMemberNotice({ member }: { member: MemberTarget }) {
   return (
     <StatusText>
       {member.name} is not linked to a login yet.{" "}
@@ -196,7 +33,7 @@ interface SettingsSplitMemberBand {
   id: string;
   title: string;
   description?: ReactNode;
-  renderMember: (member: SettingsMemberTarget) => ReactNode;
+  renderMember: (member: MemberTarget) => ReactNode;
 }
 
 interface SettingsSplitSharedBand {
@@ -211,7 +48,7 @@ export type SettingsSplitBand =
   | SettingsSplitMemberBand
   | SettingsSplitSharedBand;
 
-function MemberHeading({ member }: { member: SettingsMemberTarget }) {
+function MemberHeading({ member }: { member: MemberTarget }) {
   return (
     <>
       <MemberAvatar
@@ -247,7 +84,7 @@ export function SettingsSplitSections({
   members,
   bands,
 }: {
-  members: readonly SettingsMemberTarget[];
+  members: readonly MemberTarget[];
   bands: readonly SettingsSplitBand[];
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -297,9 +134,7 @@ export function SettingsSplitSections({
                     {band.title}
                   </h2>
                   <div className="mt-1">
-                    <Badge variant="outline" size="sm">
-                      Household
-                    </Badge>
+                    <HouseholdTag />
                   </div>
                 </header>
                 <div className="settings-split-shared-body">
