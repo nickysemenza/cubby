@@ -1,0 +1,130 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "d91fc633-c637-447b-a088-126b379b018d",
+  "prevIds": [
+    "bd9be0b1-64f0-45d6-9152-076c049fccf2"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ImageEvidence"
+      ],
+      "writes": [
+        "s|tbl|public.ImageEvidence",
+        "n|tbl|public.ImageEvidence",
+        "e|tbl|public.ImageEvidence",
+        "n|rel|public.ImageEvidence",
+        "n|type|public.ImageEvidence"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "SearchDocument",
+        "SearchDocument_vector_gin_idx"
+      ],
+      "writes": [
+        "s|idx|public.SearchDocument_vector_gin_idx",
+        "n|idx|public.SearchDocument_vector_gin_idx",
+        "e|idx|public.SearchDocument_vector_gin_idx",
+        "n|rel|public.SearchDocument_vector_gin_idx"
+      ],
+      "reads": [
+        "e|tbl|public.SearchDocument",
+        "n|sch|public",
+        "e|col|public.SearchDocument.searchVector"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "drop_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "SearchDocument",
+        "searchVector"
+      ],
+      "writes": [
+        "s|col|public.SearchDocument.searchVector",
+        "n|col|public.SearchDocument.searchVector",
+        "e|col|public.SearchDocument.searchVector"
+      ],
+      "reads": [
+        "n|tbl|public.SearchDocument",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"ImageEvidence\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ImageEvidence\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ImageEvidence\",\"entityId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ImageEvidence\",\"entityKind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ImageEvidence\",\"inputHash\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ImageEvidence\",\"kind\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ImageEvidence\",\"value\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ImageEvidence\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ImageEvidence\",\"updatedAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"SearchDocument\",\"searchVector\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ImageEvidence_entity_fk_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"SearchDocument_vector_gin_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"ImageEvidence\",\"ImageEvidence_entity_fk\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"ImageEvidence\",\"ImageEvidence_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "uniques\u0000[\"public\",\"ImageEvidence\",\"ImageEvidence_inputHash_key\"]"
+    }
+  ]
+}

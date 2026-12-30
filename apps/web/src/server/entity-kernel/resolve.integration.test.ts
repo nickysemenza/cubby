@@ -4,7 +4,9 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { findLexicalIngredientCandidatesBatch } from "~/domains/ingredient/server/repo/search";
 import { resolveOrCreatePlants } from "~/domains/plant/server/repo/plant";
+import { findLexicalRecipeCandidatesBatch } from "~/domains/recipe/server/repo/crud";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import { ingredient, product, searchDocument } from "~/server/db/schema";
@@ -12,7 +14,7 @@ import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity, resolveEntity } from "~/server/entity-kernel/execute";
 import { resolveNames } from "~/server/entity-kernel/resolve";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
-import { buildAnyPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
+import { anyTokenTagQueries } from "~/server/generic/search/repo/search-lexical";
 import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { textArraySomeSql } from "~/server/lib/name-alias-match";
 import {
@@ -274,6 +276,16 @@ describe("entity kernel resolve", () => {
       limit = 3,
     ) => {
       const entityKind = searchableEntitySchema.parse("product");
+      const tagQueries = lowered.map((key) =>
+        anyTokenTagQueries(entityKind, key),
+      );
+      const tsQueryList = (
+        queries: ReadonlyArray<ReturnType<typeof sql> | null | undefined>,
+      ) =>
+        sql.join(
+          queries.map((q) => q ?? sql`NULL::tsquery`),
+          sql`, `,
+        );
       const contains = (alias: string) =>
         sql`(${sql.raw(alias)}."name" ILIKE m.pattern OR ${textArraySomeSql(
           sql.raw(`${alias}."aliases"`),
@@ -281,16 +293,16 @@ describe("entity kernel resolve", () => {
         )})`;
       const contained = (alias: string) =>
         sql`(char_length(${sql.raw(alias)}."name") >= 3 AND strpos(m.key, lower(${sql.raw(alias)}."name")) > 0)`;
-      const tokenQuery = sql`to_tsquery('simple', NULLIF(m.tsq, ''))`;
-      const tokenMatch = sql`sd."searchVector" @@ ${tokenQuery}`;
+      const tokenMatch = sql`(sd."nameTags" @@ m.name_tsq OR sd."noteTags" @@ m.note_tsq)`;
       const rows = await unwrapDb(ctx.db).execute(
         sql`
         SELECT m.key AS key, cand.shortcode AS shortcode, cand.name AS name
         FROM unnest(
           ARRAY[${textList(lowered)}]::text[],
-          ARRAY[${textList(lowered.map(buildAnyPrefixTsQuery))}]::text[],
+          ARRAY[${tsQueryList(tagQueries.map((q) => q?.nameTsQuery))}]::tsquery[],
+          ARRAY[${tsQueryList(tagQueries.map((q) => q?.noteTsQuery))}]::tsquery[],
           ARRAY[${textList(lowered.map(ilikeContains))}]::text[]
-        ) AS m(key, tsq, pattern)
+        ) AS m(key, name_tsq, note_tsq, pattern)
         CROSS JOIN LATERAL (
           SELECT t."shortcode" AS shortcode, t."name" AS name
           FROM (
@@ -300,7 +312,7 @@ describe("entity kernel resolve", () => {
             UNION
             SELECT ts."entityId" FROM "SearchDocument" ts
             WHERE ts."entityKind" = ${entityKind} AND ${notDeleted("ts")}
-              AND ts."searchVector" @@ ${tokenQuery}
+              AND (ts."nameTags" @@ m.name_tsq OR ts."noteTags" @@ m.note_tsq)
             UNION
             SELECT tg."entityId" FROM "SearchDocument" tg
             WHERE tg."entityKind" = ${entityKind} AND ${notDeleted("tg")}
@@ -326,7 +338,10 @@ describe("entity kernel resolve", () => {
               ELSE 3
             END,
             similarity(t."name", m.key) DESC,
-            COALESCE(ts_rank_cd(sd."searchVector", ${tokenQuery}), 0) DESC,
+            (
+              COALESCE(ts_rank_cd(sd."nameTags", m.name_tsq), 0)
+              + COALESCE(ts_rank_cd(sd."noteTags", m.note_tsq), 0)
+            ) DESC,
             COALESCE(similarity(sd."normalizedText", m.key), 0) DESC,
             t."name" ASC, t."shortcode" ASC, t."id" ASC
           LIMIT ${limit}
@@ -395,7 +410,7 @@ describe("entity kernel resolve", () => {
     // and test ts_rank_cd tie-breaking when > 32 non-stored products exist.
     await seed({
       name: "Alpha Vessel One",
-      notes: "quasarflux quasarflux quasarflux",
+      notes: "quasarflux nebula",
     });
     await seed({
       name: "Alpha Vessel Two",
@@ -403,11 +418,11 @@ describe("entity kernel resolve", () => {
     });
     await seed({
       name: "Alpha Vessel Three",
-      notes: "quasarflux quasarflux",
+      notes: "quasarflux",
     });
     await seed({
       name: "Alpha Vessel Four",
-      notes: "quasarflux quasarflux",
+      notes: "quasarflux",
     });
 
     // Exact-similarity Tier 0 ties broken by ts_rank_cd, normalizedText similarity, name, shortcode.
@@ -493,6 +508,8 @@ describe("entity kernel resolve", () => {
       "Ox Cart",
       "cobalt kettle",
       "quasarflux",
+      "quasarflux nebula",
+      "quasar",
       "shared-tie-token",
       "deleted phantom",
       "orphanedtoken",
@@ -527,7 +544,10 @@ describe("entity kernel resolve", () => {
     expect(
       mainResults.get("donor bath")?.candidates.map((c) => c.id),
     ).not.toContain(donor.id);
-    expect(mainResults.get("quasarflux")?.candidates[0]?.name).toBe(
+    expect(mainResults.get("quasarflux nebula")?.candidates[0]?.name).toBe(
+      "Alpha Vessel One",
+    );
+    expect(mainResults.get("quasar")?.candidates.map((c) => c.name)).toContain(
       "Alpha Vessel One",
     );
     expect(mainResults.get("kombuhca ginger")?.candidates[0]?.name).toBe(
@@ -536,5 +556,91 @@ describe("entity kernel resolve", () => {
 
     // Small trigram batch (<= 2 trigram keys): exercises the GiST branch in Pass 2b.
     await assertBatchMatchesLegacy(["kombuhca ginger", "espresos tamper"]);
+  });
+
+  it("returns the oldest row and surfaces remaining exact matches as ambiguous candidates", async () => {
+    const first = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Ambiguous Tea Tin A",
+        aliases: ["daily-matcha"],
+      }),
+      ctx.actor,
+    );
+    const second = await createProductFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Ambiguous Tea Tin B",
+        aliases: ["daily-matcha"],
+      }),
+      ctx.actor,
+    );
+    const resolved = await resolveEntity(context(), {
+      action: "resolve",
+      entity: "product",
+      names: ["daily-matcha"],
+    });
+    expect(resolved.items).toEqual([
+      {
+        name: "daily-matcha",
+        id: first.id,
+        matched: true,
+        created: false,
+        matchValues: [first.name, "daily-matcha"],
+        candidates: [{ id: second.id, name: second.name }],
+      },
+    ]);
+  });
+
+  it("finds lexical ingredient candidates through SearchDocument nameTags and noteTags", async () => {
+    const [ing] = await insertManyWithShortcode(ctx.db, "ingredient", [
+      {
+        name: "Synthetic Citrus Zest",
+        aliases: ["Yuzu Peel Shavings", "Bergamot Infusions"],
+      },
+    ]);
+    if (!ing) throw new Error("expected inserted ingredient");
+    await refreshSearchDocument(ctx.db, "ingredient", ing.id);
+
+    const hits = await findLexicalIngredientCandidatesBatch(ctx.db, [
+      "yuzu shav",
+      "bergam",
+      "infusion",
+      "---",
+      "unmatchedxyz",
+    ]);
+    expect(hits.get("yuzu shav")?.map((c) => c.id)).toEqual([ing.id]);
+    expect(hits.get("bergam")?.map((c) => c.id)).toEqual([ing.id]);
+    expect(hits.get("infusion")?.map((c) => c.id)).toEqual([ing.id]);
+    expect(hits.get("---")).toBeUndefined();
+    expect(hits.get("unmatchedxyz")).toBeUndefined();
+  });
+
+  it("finds lexical recipe candidates through SearchDocument nameTags and noteTags", async () => {
+    const [first, excluded] = await insertManyWithShortcode(ctx.db, "recipe", [
+      {
+        name: "Synthetic Veloute Base",
+        notes: "Silky chervil reduction with tarragon",
+      },
+      {
+        name: "Synthetic Veloute Excluded",
+        notes: "Silky chervil reduction",
+      },
+    ]);
+    if (!first || !excluded) throw new Error("expected inserted recipes");
+    await refreshSearchDocument(ctx.db, "recipe", first.id);
+    await refreshSearchDocument(ctx.db, "recipe", excluded.id);
+
+    const hits = await findLexicalRecipeCandidatesBatch(
+      ctx.db,
+      ["velou", "cherv", "reductions", "---", "unmatchedxyz"],
+      10,
+      excluded.id,
+    );
+    expect(hits.get("velou")?.map((c) => c.id)).toEqual([first.id]);
+    expect(hits.get("cherv")?.map((c) => c.id)).toEqual([first.id]);
+    expect(hits.get("reductions")?.map((c) => c.id)).toEqual([first.id]);
+    expect(hits.get("---")).toBeUndefined();
+    expect(hits.get("unmatchedxyz")).toBeUndefined();
   });
 });

@@ -146,7 +146,7 @@ import { listScaffold } from "~/server/generic/list/repo/list";
 import { recipeListLabels } from "~/server/generic/list/repo/list-display-labels";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
-import { buildAnyPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
+import { anyTokenTagMatchSql } from "~/server/generic/search/repo/search-lexical";
 import {
   resolveAllOrThrow,
   resolveAllPresent,
@@ -791,12 +791,16 @@ export const findLexicalRecipeCandidatesBatch = async (
     const arms = chunk.flatMap((query) => {
       const normalized = normalizeSearchText(query);
       if (!normalized) return [];
-      const anyPrefix = buildAnyPrefixTsQuery(query);
+      const tagMatch = anyTokenTagMatchSql(
+        "sd",
+        searchableEntitySchema.enum.recipe,
+        query,
+      );
       const predicates = [
         ilike(recipe.name, ilikeContains(normalized)),
         sql`to_tsvector('english', ${recipe.name}) @@ plainto_tsquery('english', ${normalized})`,
         sql`similarity(lower(${recipe.name}), ${normalized}) >= 0.3`,
-        ...(anyPrefix
+        ...(tagMatch
           ? [
               sql`EXISTS (
                 SELECT 1
@@ -804,7 +808,7 @@ export const findLexicalRecipeCandidatesBatch = async (
                 WHERE ${notDeleted("sd")}
                   AND sd."entityKind" = ${searchableEntitySchema.enum.recipe}
                   AND sd."entityId" = ${recipe.id}
-                  AND sd."searchVector" @@ to_tsquery('simple', ${anyPrefix})
+                  AND ${tagMatch}
               )`,
             ]
           : []),

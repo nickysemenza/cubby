@@ -558,17 +558,7 @@ export function describeLexicalMatch(
 }
 
 const SEARCH_VECTOR_PART_CHARS = 24_000;
-
-function dualSearchVector(value: SQL): SQL {
-  const part = sql`left(${value}, ${SEARCH_VECTOR_PART_CHARS})`;
-  return sql`(to_tsvector('simple', ${part}) || to_tsvector('english', ${part}))`;
-}
-
-/** Title is weight A, other names B, body C and photo captions D. */
-export const weightedSearchVector = (
-  value: SQL,
-  weight: "A" | "B" | "C" | "D",
-): SQL => sql`setweight(${dualSearchVector(value)}, ${weight}::"char")`;
+const ANY_TOKEN_WORD_CHARS = 64;
 
 export function cleanSnippet(raw: string | null | undefined): string | null {
   return (
@@ -593,16 +583,83 @@ export const matchSnippetSql = ({ words }: LexicalQuery): SQL => {
   END`;
 };
 
+interface AnyTokenTagQueries {
+  nameTsQuery: SQL;
+  noteTsQuery: SQL | null;
+}
+
 /**
- * Any-token prefix query over `searchVector`. Command search needs every word,
- * so a longer requested name ("Organic Example Fruit") never matches a shorter
- * stored one ("Example Fruit"); name resolution wants the ranked OR instead,
- * where `ts_rank_cd` puts the rows covering most tokens first.
+ * Kind-scoped any-token prefix/stem queries over `SearchDocument.nameTags` and
+ * `SearchDocument.noteTags`. Command search needs every word, so a longer
+ * requested name ("Organic Example Fruit") never matches a shorter stored one
+ * ("Example Fruit"); name resolution and lexical shortlists want the ranked OR
+ * instead, where `ts_rank_cd` puts rows covering more tokens and higher-weight
+ * fields first.
+ *
+ * All expressions are immutable so PostgreSQL constant-folds each `tsquery`
+ * for GIN index planning.
  */
-export const buildAnyPrefixTsQuery = (query: string): string =>
-  searchTerms(query)
-    .map((term) => `${term}:*`)
-    .join(" | ");
+export function anyTokenTagQueries(
+  entityKind: SearchableEntity,
+  query: string,
+): AnyTokenTagQueries | undefined {
+  const rawTerms = [
+    ...new Set(
+      searchTerms(query).map((term) =>
+        Array.from(term).slice(0, ANY_TOKEN_WORD_CHARS).join(""),
+      ),
+    ),
+  ];
+  if (rawTerms.length === 0) return undefined;
+  const content = rawTerms.filter((term) => !isStopword(term));
+  const nameWords = content.length > 0 ? content : rawTerms;
+  const noteWords = content;
+  const tag = `z${entityKind.toLowerCase()}`;
+  const joined = (parts: readonly SQL[], separator: string) =>
+    sql.join([...parts], sql` || ${separator}::text || `);
+
+  const nameParts = nameWords.flatMap((word) => {
+    const prefix = Array.from(word).slice(0, TAG_PREFIX_CHARS).join("");
+    return [
+      sql`${`${tag}z${prefix}`}::text`,
+      sql`${`${tag}s`}::text || coalesce(${englishStemSql(sql`${word}::text`)}, ${word}::text)`,
+    ];
+  });
+  const nameTsQuery = sql`(${joined(nameParts, " | ")})::tsquery`;
+
+  let noteTsQuery: SQL | null = null;
+  if (noteWords.length > 0) {
+    const noteParts = noteWords.map((word) => {
+      const stem = englishStemSql(sql`${word}::text`);
+      return sql`CASE
+        WHEN ${stem} IS NOT NULL AND ${stem} <> ${word}::text
+        THEN ${`${tag}n${word}:* | ${tag}n`}::text || ${stem}
+        ELSE ${`${tag}n${word}:*`}::text
+      END`;
+    });
+    noteTsQuery = sql`(${joined(noteParts, " | ")})::tsquery`;
+  }
+
+  return { nameTsQuery, noteTsQuery };
+}
+
+/**
+ * Boolean any-token match predicate against a `SearchDocument` alias using its
+ * `nameTags` and `noteTags` GIN indexes. Returns `undefined` when the query
+ * holds no searchable tokens.
+ */
+export function anyTokenTagMatchSql(
+  alias: string,
+  entityKind: SearchableEntity,
+  query: string,
+): SQL | undefined {
+  const queries = anyTokenTagQueries(entityKind, query);
+  if (!queries) return undefined;
+  const doc = sql.identifier(alias);
+  return queries.noteTsQuery
+    ? sql`(${doc}."nameTags" @@ ${queries.nameTsQuery} OR ${doc}."noteTags" @@ ${queries.noteTsQuery})`
+    : sql`${doc}."nameTags" @@ ${queries.nameTsQuery}`;
+}
 
 /**
  * Whether a list row matches. Unlike command search this reads every match,

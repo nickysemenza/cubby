@@ -43,7 +43,7 @@ import {
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 import {
-  buildAnyPrefixTsQuery,
+  anyTokenTagQueries,
   fuzzyEntityKindSql,
 } from "~/server/generic/search/repo/search-lexical";
 import {
@@ -438,6 +438,14 @@ const candidatesFor = async <E extends ResolvableEntity>(
     else byKey.set(row.key, [entry]);
   };
 
+  const tagQueriesFor = (keys: readonly string[]) =>
+    keys.map((key) => anyTokenTagQueries(entityKind, key));
+  const tsQueryList = (queries: ReadonlyArray<SQL | null | undefined>): SQL =>
+    sql.join(
+      queries.map((query) => query ?? sql`NULL::tsquery`),
+      sql`, `,
+    );
+
   const searchDocsCte = (source: "shortlist" | "surviving") => sql`
     unique_ids AS MATERIALIZED (
       SELECT DISTINCT id FROM ${sql.raw(source)}
@@ -445,11 +453,12 @@ const candidatesFor = async <E extends ResolvableEntity>(
     docs AS MATERIALIZED (
       SELECT
         u.id,
-        sd."searchVector" AS search_vector,
+        sd."nameTags" AS name_tags,
+        sd."noteTags" AS note_tags,
         sd."normalizedText" AS normalized_text
       FROM unique_ids u
       JOIN LATERAL (
-        SELECT sd."searchVector", sd."normalizedText"
+        SELECT sd."nameTags", sd."noteTags", sd."normalizedText"
         FROM "SearchDocument" sd
         WHERE sd."entityKind" = ${entityKind}
           AND sd."entityId" = u.id
@@ -459,24 +468,28 @@ const candidatesFor = async <E extends ResolvableEntity>(
     )`;
 
   // Pass 1: single scan of the entity table + targeted SearchDocument lookups.
+  const loweredTagQueries = tagQueriesFor(lowered);
   const probeResult = await unwrapDb(db).execute(
     sql`
     WITH reqs AS MATERIALIZED (
       SELECT
         m.key,
-        to_tsquery('simple', NULLIF(m.tsq, '')) AS tsquery,
+        m.name_tsq,
+        m.note_tsq,
         m.pattern
       FROM unnest(
         ARRAY[${textList(lowered)}]::text[],
-        ARRAY[${textList(lowered.map(buildAnyPrefixTsQuery))}]::text[],
+        ARRAY[${tsQueryList(loweredTagQueries.map((q) => q?.nameTsQuery))}]::tsquery[],
+        ARRAY[${tsQueryList(loweredTagQueries.map((q) => q?.noteTsQuery))}]::tsquery[],
         ARRAY[${textList(lowered.map(ilikeContains))}]::text[]
-      ) AS m(key, tsq, pattern)
+      ) AS m(key, name_tsq, note_tsq, pattern)
     ),
     pool AS MATERIALIZED (${poolCte}),
     shortlist AS MATERIALIZED (
       SELECT
         m.key,
-        m.tsquery,
+        m.name_tsq,
+        m.note_tsq,
         s.id,
         s.shortcode,
         s.name,
@@ -553,11 +566,14 @@ const candidatesFor = async <E extends ResolvableEntity>(
         s.rest_overflow,
         CASE
           WHEN s.stored_tier < 2 THEN s.stored_tier
-          WHEN d.search_vector @@ s.tsquery THEN 2
+          WHEN d.name_tags @@ s.name_tsq OR d.note_tags @@ s.note_tsq THEN 2
           WHEN char_length(s.key) >= 3 AND d.normalized_text % s.key THEN 3
           ELSE NULL
         END AS final_tier,
-        COALESCE(ts_rank_cd(d.search_vector, s.tsquery), 0) AS ts_rank,
+        (
+          COALESCE(ts_rank_cd(d.name_tags, s.name_tsq), 0)
+          + COALESCE(ts_rank_cd(d.note_tags, s.note_tsq), 0)
+        ) AS ts_rank,
         COALESCE(similarity(d.normalized_text, s.key), 0) AS norm_sim
       FROM shortlist s
       LEFT JOIN docs d ON d.id = s.id
@@ -630,23 +646,32 @@ const candidatesFor = async <E extends ResolvableEntity>(
   const incomplete = lowered.filter((key) => incompleteSet.has(key));
   if (incomplete.length === 0) return byKey;
 
-  // Pass 2a: Tiers 0-2 for incomplete keys. Each non-empty token query runs as
-  // its own UNION ALL branch so Postgres can plan BitmapAnd against
-  // SearchDocument without touching non-matching kinds or TOASTed vectors,
-  // then `rank() <= limit` prunes before loading SearchDocument for tie-breaks.
-  const incompleteTsQueries = incomplete.map(buildAnyPrefixTsQuery);
+  // Pass 2a: Tiers 0-2 for incomplete keys. Each non-empty tag query runs as
+  // its own UNION ALL branch so Postgres can scan the kind-scoped nameTags and
+  // noteTags GIN indexes without touching other kinds, then `rank() <= limit`
+  // prunes before loading SearchDocument for tie-breaks.
+  const incompleteTagQueries = tagQueriesFor(incomplete);
   const tier2Arms = incomplete.flatMap((key, index) => {
-    const tsq = incompleteTsQueries[index];
-    return tsq
-      ? [
-          sql`
-            SELECT ${key}::text AS key, ts."entityId" AS id
-            FROM "SearchDocument" ts
-            WHERE ts."entityKind" = ${entityKind}
-              AND ${notDeleted("ts")}
-              AND ts."searchVector" @@ to_tsquery('simple', ${tsq})`,
-        ]
-      : [];
+    const query = incompleteTagQueries[index];
+    if (!query) return [];
+    return [
+      sql`
+        SELECT ${key}::text AS key, ts."entityId" AS id
+        FROM "SearchDocument" ts
+        WHERE ts."entityKind" = ${entityKind}
+          AND ${notDeleted("ts")}
+          AND ts."nameTags" @@ ${query.nameTsQuery}`,
+      ...(query.noteTsQuery
+        ? [
+            sql`
+              SELECT ${key}::text AS key, ts."entityId" AS id
+              FROM "SearchDocument" ts
+              WHERE ts."entityKind" = ${entityKind}
+                AND ${notDeleted("ts")}
+                AND ts."noteTags" @@ ${query.noteTsQuery}`,
+          ]
+        : []),
+    ];
   });
   const tier2Union =
     tier2Arms.length > 0
@@ -661,13 +686,15 @@ const candidatesFor = async <E extends ResolvableEntity>(
     WITH reqs AS MATERIALIZED (
       SELECT
         m.key,
-        to_tsquery('simple', NULLIF(m.tsq, '')) AS tsquery,
+        m.name_tsq,
+        m.note_tsq,
         m.pattern
       FROM unnest(
         ARRAY[${textList(incomplete)}]::text[],
-        ARRAY[${textList(incompleteTsQueries)}]::text[],
+        ARRAY[${tsQueryList(incompleteTagQueries.map((q) => q?.nameTsQuery))}]::tsquery[],
+        ARRAY[${tsQueryList(incompleteTagQueries.map((q) => q?.noteTsQuery))}]::tsquery[],
         ARRAY[${textList(incomplete.map(ilikeContains))}]::text[]
-      ) AS m(key, tsq, pattern)
+      ) AS m(key, name_tsq, note_tsq, pattern)
     ),
     pool AS MATERIALIZED (${poolCte}),
     tier01 AS (
@@ -717,7 +744,10 @@ const candidatesFor = async <E extends ResolvableEntity>(
           ORDER BY
             s.tier ASC,
             s.name_sim DESC,
-            COALESCE(ts_rank_cd(d.search_vector, r.tsquery), 0) DESC,
+            (
+              COALESCE(ts_rank_cd(d.name_tags, r.name_tsq), 0)
+              + COALESCE(ts_rank_cd(d.note_tags, r.note_tsq), 0)
+            ) DESC,
             COALESCE(similarity(d.normalized_text, s.key), 0) DESC,
             s.name ASC,
             s.shortcode ASC,
@@ -741,7 +771,7 @@ const candidatesFor = async <E extends ResolvableEntity>(
   // Pass 2b: Tier 3 (`normalizedText % key`) only for incomplete keys that
   // still have fewer than `limit` hits and at least 3 characters. Because
   // every tier 0-2 hit sorts strictly ahead of tier 3 (and tier 3 rows have
-  // `ts_rank_cd = 0` since `searchVector @@ tsquery` is false), we fetch the
+  // `ts_rank_cd = 0` since `nameTags`/`noteTags` did not match), we fetch the
   // top `limit` trigram matches per key and append the first non-duplicate
   // ones until `limit` is filled.
   const trigramKeys = incomplete.filter(

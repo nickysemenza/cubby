@@ -68,7 +68,7 @@ import {
 } from "~/server/db/schema";
 import { loadIngredientRecipeEvidence } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
 import { listScaffold } from "~/server/generic/list/repo/list";
-import { buildAnyPrefixTsQuery } from "~/server/generic/search/repo/search-lexical";
+import { anyTokenTagMatchSql } from "~/server/generic/search/repo/search-lexical";
 import { liveAliasSqlText } from "~/server/lib/live-row";
 import { nameOrAliasSql } from "~/server/lib/name-alias-match";
 
@@ -258,12 +258,16 @@ export const findLexicalIngredientCandidatesBatch = async (
     const arms = chunk.flatMap((query) => {
       const normalized = normalizeSearchText(query);
       if (!normalized) return [];
-      const anyPrefix = buildAnyPrefixTsQuery(query);
+      const tagMatch = anyTokenTagMatchSql(
+        "sd",
+        searchableEntitySchema.enum.ingredient,
+        query,
+      );
       const predicates = [
         ilike(ingredient.name, ilikeContains(normalized)),
         sql`to_tsvector('english', ${ingredient.name}) @@ plainto_tsquery('english', ${normalized})`,
         sql`similarity(lower(${ingredient.name}), ${normalized}) >= 0.25`,
-        ...(anyPrefix
+        ...(tagMatch
           ? [
               sql`EXISTS (
                 SELECT 1
@@ -271,7 +275,7 @@ export const findLexicalIngredientCandidatesBatch = async (
                 WHERE ${notDeleted("sd")}
                   AND sd."entityKind" = ${searchableEntitySchema.enum.ingredient}
                   AND sd."entityId" = ${ingredient.id}
-                  AND sd."searchVector" @@ to_tsquery('simple', ${anyPrefix})
+                  AND ${tagMatch}
               )`,
             ]
           : []),
