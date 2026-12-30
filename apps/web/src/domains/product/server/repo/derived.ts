@@ -15,7 +15,7 @@ import { loadProductPriceFacts } from "./pricing";
 
 const computeProductPrice: DerivedCompute = async (db, ids) => {
   const rows = await unwrapDb(db)
-    .select({ id: product.id, price: product.price })
+    .select({ id: product.id })
     .from(product)
     .where(
       and(
@@ -41,23 +41,16 @@ const computeProductPrice: DerivedCompute = async (db, ids) => {
                 }
               : { kind: "value" as const },
           provenance:
-            evidence.manualPrice !== null && !evidence.service
+            evidence.recordedPrice && value !== null && !evidence.knownUnitCount
               ? fieldProvenance.parse({
-                  kind: "own",
-                  ownership: { kind: "record" },
+                  kind: "inherited",
+                  source: {
+                    entityKind: "price",
+                    entityId: evidence.recordedPrice.id,
+                    name: evidence.recordedPrice.seller,
+                  },
                 })
-              : evidence.recordedPrice &&
-                  value !== null &&
-                  !evidence.knownUnitCount
-                ? fieldProvenance.parse({
-                    kind: "inherited",
-                    source: {
-                      entityKind: "price",
-                      entityId: evidence.recordedPrice.id,
-                      name: evidence.recordedPrice.seller,
-                    },
-                  })
-                : fieldProvenance.parse({ kind: "computed" }),
+              : fieldProvenance.parse({ kind: "computed" }),
           evidence,
         },
       },

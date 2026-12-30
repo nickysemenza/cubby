@@ -568,7 +568,6 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
               "expenseInheritance",
               "inventoryOwnership",
               "inventoryAcquisitionPurchase",
-              "productPrice",
               "recipeYield",
             ])
             .optional(),

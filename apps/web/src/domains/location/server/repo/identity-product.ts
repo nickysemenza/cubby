@@ -26,6 +26,6 @@ export const mapLocationIdentityProduct = (
     model: product.model ?? null,
     category: product.category ?? null,
     categoryFeature: product.category?.feature ?? null,
-    price: product.price ?? null,
+    price: product.effectivePrice ?? null,
   };
 };

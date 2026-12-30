@@ -3,6 +3,7 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
@@ -33,15 +34,28 @@ describe("product picker search", () => {
       makeProductInput({
         name: "Synthetic picker widget",
         aliases: ["synthetic gizmo"],
-        price: 5,
         brandId: await findOrCreateVendor(ctx.db, "Synthetic Picker Brand"),
         categoryId: child.output.id,
       }),
       ctx.actor,
     );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: branded.id,
+        vendorId: null,
+        seenOn: "2026-01-01",
+        price: 5,
+        amount: { value: 1, unit: "each" },
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
+      ctx.actor,
+    );
     const other = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Synthetic picker widget plain", price: null }),
+      makeProductInput({ name: "Synthetic picker widget plain" }),
       ctx.actor,
     );
     const codes = async (

@@ -178,7 +178,6 @@ export async function listProductComponents(
       productId: product.id,
       productCode: product.shortcode,
       productName: product.name,
-      price: product.price,
       brandName: productBrandNameSql(product.brandId),
       quantity: entityLink.quantity,
       attachedAt: entityLink.createdAt,
@@ -213,7 +212,6 @@ export async function listProductComponents(
       quantity: linkQuantity(row.quantity),
       price: storedProductPrice(display.stored, {
         id: row.productId,
-        price: row.price,
         service: row.service,
       }),
       displayFacts: {
@@ -343,7 +341,6 @@ export async function listKitMembership(
       parentId: parent.id,
       parentCode: parent.shortcode,
       parentName: parent.name,
-      price: parent.price,
       service: serviceCategorySql(sql`${parent.categoryId}`),
       brandName: productBrandNameSql(parent.brandId),
       quantity: entityLink.quantity,
@@ -381,7 +378,6 @@ export async function listKitMembership(
     attachedAt: row.attachedAt,
     price: storedProductPrice(display.stored, {
       id: row.parentId,
-      price: row.price,
       service: row.service,
     }),
     displayFacts: {

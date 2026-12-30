@@ -9,6 +9,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import { createIngredient } from "~/domains/ingredient/server/repo/crud";
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { attachProductComponents } from "~/domains/product/server/repo/product-components";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -115,13 +116,13 @@ describe("product list id filters", () => {
 describe("product list price footer", () => {
   const ctx = withTestDb();
 
-  it("sums the full filtered set with explicit prices and projected kit prices", async () => {
+  it("sums the full filtered set with saved prices and projected kit prices", async () => {
     const kit = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Example kit" }),
       ctx.actor,
     );
-    const [single, doubled, explicit, unpriced] = await Promise.all([
+    const [single, doubled, recorded, unpriced] = await Promise.all([
       createProductFixture(
         ctx.db,
         makeProductInput({ name: "Single part" }),
@@ -134,7 +135,7 @@ describe("product list price footer", () => {
       ),
       createProductFixture(
         ctx.db,
-        makeProductInput({ name: "Explicit item", price: 9.99 }),
+        makeProductInput({ name: "Saved price item" }),
         ctx.actor,
       ),
       createProductFixture(
@@ -143,6 +144,20 @@ describe("product list price footer", () => {
         ctx.actor,
       ),
     ]);
+    await recordPrice(
+      ctx.db,
+      {
+        productId: recorded.id,
+        vendorId: null,
+        seenOn: "2026-04-01",
+        price: 9.99,
+        amount: { value: 1, unit: "each" },
+        estimated: false,
+        sourceUrl: null,
+        note: "Shelf tag",
+      },
+      ctx.actor,
+    );
     await attachProductComponents(
       ctx.db,
       kit.entityId,
@@ -170,7 +185,7 @@ describe("product list price footer", () => {
         inArray(product.id, [
           single.entityId,
           doubled.entityId,
-          explicit.entityId,
+          recorded.entityId,
           unpriced.entityId,
         ]),
         notDeleted(product),
@@ -189,7 +204,7 @@ describe("product list price footer", () => {
     );
   });
 
-  it("keeps nested kit shares, own counts, overrides, refunds, and live siblings aligned across batch reads and the footer", async () => {
+  it("keeps nested kit shares, own counts, refunds, and live siblings aligned across batch reads and the footer", async () => {
     const [outer, inner, leaf, other, sibling] = await Promise.all([
       createProductFixture(
         ctx.db,
@@ -208,7 +223,7 @@ describe("product list price footer", () => {
       ),
       createProductFixture(
         ctx.db,
-        makeProductInput({ name: "Other leaf", price: 2.25 }),
+        makeProductInput({ name: "Other leaf" }),
         ctx.actor,
       ),
       createProductFixture(
@@ -254,10 +269,7 @@ describe("product list price footer", () => {
     }
 
     const products = [outer, inner, leaf, other, sibling].map(
-      ({ entityId, id }) => ({
-        id: entityId,
-        price: id === other.id ? 2.25 : null,
-      }),
+      ({ entityId }) => ({ id: entityId }),
     );
     const before = await loadProductPricing(ctx.db, products);
     const ledger = await loadProductQuantityLedgers(
@@ -273,8 +285,8 @@ describe("product list price footer", () => {
     });
     expect(before.get(other.entityId)).toMatchObject({
       derivedPrice: 7.5,
-      effectivePrice: 2.25,
-      source: "explicit",
+      effectivePrice: 7.5,
+      source: "derived",
     });
     expect(ledger.get(leaf.entityId)?.expectedQuantity).toBe(8);
 
@@ -283,7 +295,7 @@ describe("product list price footer", () => {
       notDeleted(product),
     );
     await drainStoredDerived(ctx.db);
-    expect(await loadProductPriceSum(ctx.db, filtered)).toBeCloseTo(9.75, 2);
+    expect(await loadProductPriceSum(ctx.db, filtered)).toBeCloseTo(15, 2);
 
     await getDb(ctx.db).execute(sql`UPDATE "EntityLink"
       SET "deletedAt" = now()
@@ -292,10 +304,10 @@ describe("product list price footer", () => {
         AND "toEntityId" = ${sibling.entityId}`);
     const after = await loadProductPricing(ctx.db, products);
     expect(after.get(leaf.entityId)?.derivedPrice).toBe(10);
-    expect(after.get(other.entityId)?.effectivePrice).toBe(2.25);
-    expect(await loadProductPriceSum(ctx.db, filtered)).toBeCloseTo(9.75, 2);
+    expect(after.get(other.entityId)?.effectivePrice).toBe(10);
+    expect(await loadProductPriceSum(ctx.db, filtered)).toBeCloseTo(15, 2);
     await drainStoredDerived(ctx.db);
-    expect(await loadProductPriceSum(ctx.db, filtered)).toBeCloseTo(12.25, 2);
+    expect(await loadProductPriceSum(ctx.db, filtered)).toBeCloseTo(20, 2);
   });
 });
 
@@ -309,12 +321,12 @@ describe("product list staged projections", () => {
   it("restricts derived patches through existing filters and preserves full price and ledger arithmetic", async () => {
     const included = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Staged derived", price: 17 }),
+      makeProductInput({ name: "Staged derived" }),
       ctx.actor,
     );
     const excluded = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Other derived", price: 31 }),
+      makeProductInput({ name: "Other derived" }),
       ctx.actor,
     );
     await createRepoEntity(
@@ -365,7 +377,7 @@ describe("product list staged projections", () => {
       expenseTotal: 20,
     });
     expect(enrichment.data[0]?.pricing).toMatchObject({
-      effectivePrice: 17,
+      effectivePrice: 10,
       derivedPrice: 10,
       knownUnitCount: 3,
     });

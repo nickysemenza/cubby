@@ -184,14 +184,13 @@ export const mapProductUnitMappings = (
 
 /** Every Product read derives its resolutions here, list and detail alike. */
 export const productFieldResolutions = (
-  productData: Pick<typeof product.$inferSelect, "price" | "stockTracked"> & {
+  productData: Pick<typeof product.$inferSelect, "stockTracked"> & {
     category: RawProductCategorySummary | null;
     categoryStockTracking: CategoryDecision | null;
   },
   pricing: ProductPricing,
 ): FieldResolutions => ({
   price: resolveProductPriceField(
-    productData.price,
     pricing,
     isServiceProductCategory(productData.category),
   ),

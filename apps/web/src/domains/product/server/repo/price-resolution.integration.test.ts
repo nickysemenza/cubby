@@ -5,8 +5,10 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
+import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { loadEntityProvenanceGraph } from "~/server/generic/field-explanation/operations/entity-provenance-graph";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
@@ -141,25 +143,27 @@ describe("Product valuation price resolution on canonical reads", () => {
     expect(list.data.map((row) => row.pricing.knownUnitCount)).toEqual([0.41]);
   });
 
-  it("preserves stored overrides, expense-derived fallback and explicit reset without changing ledger cost", async () => {
+  it("derives from expenses over saved prices, falls back to saved prices, and ignores retired price edits", async () => {
     const product = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({
         name: "Synthetic resolution clamp",
-        price: 8,
       }),
       ctx.actor,
     );
-    await createRepoEntity(
-      ctx,
-      "expense",
-      makeExpenseInput({
-        name: "Synthetic quantified clamp purchase",
-        date: "2026-04-12",
-        cost: 20,
+    const saved = await recordPrice(
+      ctx.db,
+      {
         productId: product.id,
-        productQuantity: 4,
-      }),
+        vendorId: null,
+        seenOn: "2026-04-10",
+        price: 8,
+        amount: { value: 1, unit: "each" },
+        estimated: false,
+        sourceUrl: null,
+        note: "Shelf tag",
+      },
+      ctx.actor,
     );
     const context = entityKernelContextSchema.parse(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
@@ -173,7 +177,6 @@ describe("Product valuation price resolution on canonical reads", () => {
       });
       const row = list.data.find((candidate) => candidate.id === product.id);
       expect(priceRead.parse(row)).toEqual(detail);
-      expect(row?.expenseTotal).toBe(20);
       const deferred = await productScaffold.read(ctx.db, {
         filters: { ids: [product.id] },
         sorts: [],
@@ -184,63 +187,68 @@ describe("Product valuation price resolution on canonical reads", () => {
       expect(priceRead.parse(deferred.data[0])).toEqual(detail);
       return detail;
     };
-    const override = await read();
-    expect(override.price).toBe(8);
-    const explanation = await explainField(context, {
+    const fromSaved = await read();
+    expect(fromSaved.price).toBeNull();
+    expect(fromSaved.pricing.effectivePrice).toBe(8);
+    expect(fromSaved.fieldResolutions.price).toEqual({
+      mode: "inherit",
+      storedValue: null,
+      value: 8,
+      fallbackValue: 8,
+      source: "saved price",
+      sourceEntity: {
+        entityKind: "price",
+        entityId: saved.output.id,
+        name: null,
+      },
+      fallbackSource: {
+        entityKind: "price",
+        entityId: saved.output.id,
+        name: null,
+      },
+      matchesFallback: false,
+      canReset: false,
+      assignmentAllowed: true,
+    });
+    const savedExplanation = await explainField(context, {
       entityKind: "product",
       entityId: product.id,
       field: "price",
       surface: "list",
     });
-    expect(explanation.resolutionEvidence?.steps).toMatchObject([
-      { rowIndex: 0, effect: "used" },
-      { rowIndex: 1, effect: "overridden" },
-      { rowIndex: 2, effect: "fallback" },
-    ]);
-    expect(
-      explanation.resolutionEvidence?.contributors?.[0]?.chain.rows,
-    ).toMatchObject([
-      {
-        time: { kind: "date", value: "2026-04-12" },
-        lines: [{ text: "$20 ÷ 4 units" }],
-        trailing: "$5",
+    expect(savedExplanation.envelope.result).toMatchObject({
+      kind: "cached",
+      decision: {
+        outcome: { kind: "value", value: 8 },
+        provenance: {
+          kind: "inherited",
+          source: { entityKind: "price", entityId: saved.output.id },
+        },
       },
-    ]);
-    expect(override.fieldResolutions.price).toEqual({
-      mode: "explicit",
-      storedValue: 8,
-      value: 8,
-      fallbackValue: 5,
-      source: "manual valuation price",
-      sourceEntity: null,
-      fallbackSource: null,
-      matchesFallback: false,
-      canReset: true,
-      assignmentAllowed: true,
     });
-    await executeEntity(context, {
-      action: "update",
-      entity: "product",
-      id: product.id,
-      data: { price: 5 },
-    });
-    expect((await read()).fieldResolutions.price).toMatchObject({
-      mode: "explicit",
-      storedValue: 5,
-      value: 5,
-      fallbackValue: 5,
-      matchesFallback: true,
-      canReset: true,
-    });
-    await executeEntity(context, {
-      action: "update",
-      entity: "product",
-      id: product.id,
-      data: { price: null },
-    });
-    const inherited = await read();
-    expect(inherited.price).toBeNull();
-    expect(inherited.fieldResolutions.price).toEqual({
+    expect(savedExplanation.sources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: "Saved price",
+          value: expect.objectContaining({ id: saved.output.id, price: 8 }),
+        }),
+      ]),
+    );
+
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic quantified clamp purchase",
+        date: "2026-04-12",
+        cost: 20,
+        productId: product.id,
+        productQuantity: 4,
+      }),
+    );
+    const derived = await read();
+    expect(derived.pricing.effectivePrice).toBe(5);
+    expect(derived.fieldResolutions.price).toEqual({
       mode: "inherit",
       storedValue: null,
       value: 5,
@@ -252,9 +260,47 @@ describe("Product valuation price resolution on canonical reads", () => {
       canReset: false,
       assignmentAllowed: true,
     });
+    const explanation = await explainField(context, {
+      entityKind: "product",
+      entityId: product.id,
+      field: "price",
+      surface: "list",
+    });
+    expect(explanation.envelope.result).toMatchObject({
+      kind: "cached",
+      decision: {
+        outcome: { kind: "value", value: 5 },
+        provenance: { kind: "computed" },
+      },
+    });
+    expect(explanation.sources).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: "Weighted acquisition cost",
+          value: 20,
+        }),
+        expect.objectContaining({
+          label: "Weighted acquired units",
+          value: 4,
+        }),
+      ]),
+    );
+
+    // An older client still sending `price` in an update is a safe no-op.
+    await executeEntity(
+      context,
+      entityBrowserMutationCommandSchema.parse({
+        action: "update",
+        entity: "product",
+        id: product.id,
+        data: { price: 99 },
+      }),
+    );
+    expect((await read()).pricing.effectivePrice).toBe(5);
+
     const missing = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Synthetic unpriced clamp", price: null }),
+      makeProductInput({ name: "Synthetic unpriced clamp" }),
       ctx.actor,
     );
     expect(
@@ -272,36 +318,9 @@ describe("Product valuation price resolution on canonical reads", () => {
       canReset: false,
       assignmentAllowed: true,
     });
-    await executeEntity(context, {
-      action: "update",
-      entity: "product",
-      id: missing.id,
-      data: { price: 7 },
-    });
-    expect(
-      priceRead.parse(await readProduct(ctx.db, missing.id)).fieldResolutions
-        .price,
-    ).toMatchObject({
-      mode: "explicit",
-      storedValue: 7,
-      value: 7,
-      fallbackValue: null,
-      matchesFallback: false,
-      canReset: true,
-    });
-    await executeEntity(context, {
-      action: "update",
-      entity: "product",
-      id: missing.id,
-      data: { price: null },
-    });
-    expect(
-      priceRead.parse(await readProduct(ctx.db, missing.id)).fieldResolutions
-        .price.value,
-    ).toBeNull();
   });
 
-  it("falls back to the best saved Price (including $0), lets purchases and typed-in price win, and names the Price in explanation and provenance", async () => {
+  it("falls back to the best saved Price (including $0), lets purchases win, and names the Price in explanation and provenance", async () => {
     const context = entityKernelContextSchema.parse(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
@@ -474,42 +493,6 @@ describe("Product valuation price resolution on canonical reads", () => {
       },
     });
 
-    // When a typed-in override is present, live field-explanation evidence also
-    // lists the saved Price on step 2 (overridden by the manual price).
-    await executeEntity(context, {
-      action: "update",
-      entity: "product",
-      id: item.id,
-      data: { price: 25 },
-    });
-    const manualOverSavedExplanation = await explainField(context, {
-      entityKind: "product",
-      entityId: item.id,
-      field: "price",
-      surface: "list",
-    });
-    expect(
-      manualOverSavedExplanation.resolutionEvidence?.chain.rows[2],
-    ).toMatchObject({
-      entity: "price",
-      id: newerRealId,
-      title: "Saved price",
-      trailing: "$18",
-      state: { kind: "skipped", label: "Evaluated · overridden" },
-    });
-    expect(manualOverSavedExplanation.resolutionEvidence?.steps).toMatchObject([
-      { rowIndex: 0, effect: "used" },
-      { rowIndex: 1, effect: "fallback" },
-      { rowIndex: 2, effect: "overridden" },
-    ]);
-    await executeEntity(context, {
-      action: "update",
-      entity: "product",
-      id: item.id,
-      data: { price: null },
-    });
-    await drainFixtureDerivedWrites(ctx.db);
-
     const savedGraph = await loadEntityProvenanceGraph(context, {
       entity: "product",
       id: parseShortcodeFor("product", item.id),
@@ -584,20 +567,6 @@ describe("Product valuation price resolution on canonical reads", () => {
         status: "overridden",
       }),
     );
-
-    // Typed-in Product.price still beats both purchases and saved Prices.
-    await executeEntity(context, {
-      action: "update",
-      entity: "product",
-      id: item.id,
-      data: { price: 15 },
-    });
-    await drainFixtureDerivedWrites(ctx.db);
-    expect((await readProduct(ctx.db, item.id))?.pricing).toMatchObject({
-      derivedPrice: 12,
-      effectivePrice: 15,
-      source: "explicit",
-    });
 
     // A $0 saved Price gives effectivePrice 0 (free) and counts as priced.
     const freeItem = await createProductIdentityFixture(

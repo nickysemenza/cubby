@@ -1,7 +1,7 @@
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import { productReadFacts } from "@cubby/schemas/product-read-fields";
 import { foodSummary } from "@cubby/schemas/usda-food";
-import { and, getTableColumns, sql } from "drizzle-orm";
+import { and, sql } from "drizzle-orm";
 
 import { loadPrimaryGtins } from "~/domains/product/server/repo/gtin";
 import { foodLookupParamFromProduct } from "~/domains/product/server/repo/helpers";
@@ -21,7 +21,7 @@ export const computeProductReadFacts: DerivedCompute = async (db, ids) => {
   if (ids.length === 0) return new Map();
   const rows = await unwrapDb(db)
     .select({
-      ...getTableColumns(product),
+      id: product.id,
       category: categorySummarySql(sql`${product.categoryId}`),
     })
     .from(product)

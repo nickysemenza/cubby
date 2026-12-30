@@ -249,16 +249,16 @@ describe("inventory valuation and replacement value with saved Prices", () => {
     });
   });
 
-  it("falls back through estimated Price, kit share, and manual Product.price", async () => {
+  it("falls back through estimated Price and kit share", async () => {
     const shelf = await createLocationFixture(
       ctx.db,
       makeLocationInput({ name: "Synthetic fallback shelf" }),
       ctx.actor,
     );
-    const makeStock = async (name: string, price: number | null = null) => {
+    const makeStock = async (name: string) => {
       const prod = await createProductIdentityFixture(
         ctx.db,
-        makeProductInput({ name, price }),
+        makeProductInput({ name }),
         ctx.actor,
       );
       const inv = await createInventoryFixture(
@@ -274,13 +274,13 @@ describe("inventory valuation and replacement value with saved Prices", () => {
       return { prod, inv };
     };
 
-    // Estimated saved Price beats kit share and manual price, while paid value uses kit share.
+    // Estimated saved Price beats kit share, while paid value uses kit share.
     const kitA = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Synthetic kit A" }),
       ctx.actor,
     );
-    const estimatedPart = await makeStock("Synthetic estimated kit part", 90);
+    const estimatedPart = await makeStock("Synthetic estimated kit part");
     await attachProductComponents(
       ctx.db,
       kitA.entityId,
@@ -308,13 +308,13 @@ describe("inventory valuation and replacement value with saved Prices", () => {
       replacementValue: 35,
     });
 
-    // Kit share beats manual price, even alongside a $0 free receipt (which keeps paid value at 0).
+    // Kit share applies even alongside a $0 free receipt (which keeps paid value at 0).
     const kitB = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Synthetic kit B" }),
       ctx.actor,
     );
-    const freePlusKitPart = await makeStock("Synthetic kit-share part", 90);
+    const freePlusKitPart = await makeStock("Synthetic kit-share part");
     await attachProductComponents(
       ctx.db,
       kitB.entityId,
@@ -347,14 +347,6 @@ describe("inventory valuation and replacement value with saved Prices", () => {
       value: 0,
       valuationBasis: "average_paid",
       replacementValue: 15,
-    });
-
-    // Typed-in Product.price is the last fallback only, and never sets paid value.
-    const manualOnly = await makeStock("Synthetic manual-only item", 42);
-    expect(await readPublished(manualOnly.inv.entityId)).toEqual({
-      value: null,
-      valuationBasis: null,
-      replacementValue: 42,
     });
   });
 });

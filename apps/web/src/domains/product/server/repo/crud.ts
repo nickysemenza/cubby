@@ -593,10 +593,10 @@ export const productScaffold = listScaffold<
     },
     columns: {
       // Derived `brandId`, `categoryId`, `price` and `cost` are sort values;
-      // the read keeps the stored reference and manual price, and `cost` is
-      // published from the stored derived value, never from this row.
+      // the read keeps the stored brand reference, and `price`/`cost` are
+      // published from stored derived values, never from the retired column.
       brandId: product.brandId,
-      price: product.price,
+      price: sql<null>`NULL`,
       cost: sql<null>`NULL`,
       expenseCount: sql<number>`(${productListFactsOrLiveSql(
         sql`"Product"."id"`,
@@ -738,21 +738,16 @@ export const productScaffold = listScaffold<
         return new Map(
           page.rows.map((row) => {
             const saved =
-              snapshots.get(row.id)?.pricing ?? resolveProductPricing(null);
+              snapshots.get(row.id)?.pricing ?? resolveProductPricing();
             requireStoredRead(published, row.id, "price");
             const effectivePrice = storedEffectivePrice(published, {
-              ...row,
+              id: row.id,
               category: row.categorySummary,
             });
             const selected = {
               ...saved,
               effectivePrice,
-              source:
-                effectivePrice === null
-                  ? "none"
-                  : row.price !== null
-                    ? "explicit"
-                    : "derived",
+              source: effectivePrice === null ? "none" : "derived",
             } satisfies typeof saved;
             return [row.id, selected];
           }),
@@ -818,7 +813,7 @@ export const productScaffold = listScaffold<
             id,
             primaryGtin: primaryGtinOf(identities.get(row.id)),
             fdc_id: row.fdc_id,
-            price: row.price,
+            price: price.effectivePrice,
             pricing: price,
             labelNutrition: row.labelNutrition,
             unitMappings: mapProductUnitMappings(
@@ -1121,7 +1116,6 @@ export const productScaffold = listScaffold<
             const quantityLedger = snapshot.quantityLedger;
             const fieldResolutions = productFieldResolutions(
               {
-                price: row.price,
                 stockTracked: row.stockTracked,
                 category: row.categorySummary,
                 categoryStockTracking: row.categoryStockTrackingValue,
@@ -1412,7 +1406,6 @@ const hydrateProductPickerItems = async (
     brandName: string | null;
     brandCode: VendorShortcode | null;
     categoryId: ProductCategoryId | null;
-    price: number | null;
   }>,
 ): Promise<RawProductPickerItem[]> => {
   if (!rows.length) return [];
@@ -1436,7 +1429,7 @@ const hydrateProductPickerItems = async (
         available: fact?.value != null,
         stale: fact?.stale ?? false,
       },
-      price: storedEffectivePrice(display.stored, { ...row, category }),
+      price: storedEffectivePrice(display.stored, { id: row.id, category }),
       coverImageUrl: coverImageUrls.get(row.id) ?? null,
     });
   });
@@ -1519,7 +1512,6 @@ export const getProductPickerItemsByIds = async (
       name: true,
       brandId: true,
       categoryId: true,
-      price: true,
     },
   });
   const items = await hydrateProductPickerItems(db, rows);

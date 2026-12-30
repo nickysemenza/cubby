@@ -14,7 +14,7 @@ const CONTAINING_KIT = {
   to: "fromEntityId",
   where: { kind: "productComponent" },
 };
-const PRICE_COLUMNS = ["price", "categoryId", "deletedAt"];
+const PRICE_COLUMNS = ["categoryId", "deletedAt"];
 // Triggers report physical column names, so money is `costMinor`.
 const EXPENSE_COLUMNS = [
   "costMinor",

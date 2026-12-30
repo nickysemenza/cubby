@@ -550,9 +550,9 @@ describe("incomplete itemized purchase identity", () => {
         (await lines()).reduce((sum, row) => sum + (row.cost ?? 0), 0),
       ).toBe(61);
       expect(
-        (
-          await loadProductPricing(ctx.db, [{ id: item.entityId, price: null }])
-        ).get(item.entityId),
+        (await loadProductPricing(ctx.db, [{ id: item.entityId }])).get(
+          item.entityId,
+        ),
       ).toMatchObject({ knownUnitCount: 0, derivedPrice: null });
       const [accepted] = await getDb(ctx.db)
         .select()
@@ -819,11 +819,9 @@ describe("incomplete itemized purchase identity", () => {
         priced.find((row) => row.id === original[2]!.id)?.productQuantity,
       ).toBe(3);
       expect(
-        (
-          await loadProductPricing(ctx.db, [
-            { id: corrected.entityId, price: null },
-          ])
-        ).get(corrected.entityId),
+        (await loadProductPricing(ctx.db, [{ id: corrected.entityId }])).get(
+          corrected.entityId,
+        ),
       ).toMatchObject({ knownUnitCount: 2, derivedPrice: 14 });
       expect(await coverage()).toMatchObject({
         booking: "recorded",
@@ -857,9 +855,9 @@ describe("incomplete itemized purchase identity", () => {
         mergedHistory.groups.flatMap((group) => group.movements),
       ).toHaveLength(3);
       expect(
-        (
-          await loadProductPricing(ctx.db, [{ id: item.entityId, price: null }])
-        ).get(item.entityId),
+        (await loadProductPricing(ctx.db, [{ id: item.entityId }])).get(
+          item.entityId,
+        ),
       ).toMatchObject({ knownUnitCount: 4, derivedPrice: 14 });
       expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual([]);
     },

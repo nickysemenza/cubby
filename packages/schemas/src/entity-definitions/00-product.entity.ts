@@ -56,7 +56,6 @@ import { productColorFamily, productSwatchHex } from "../product-color";
 import { productLabelNutrition } from "@cubby/schemas/nutrition";
 import {
   moneyNullable,
-  positiveMoneyNullable,
   productPricingOut,
   productPricingEvidence,
   productCost,
@@ -177,7 +176,6 @@ const captureFields = [
   "barcode",
   "fdc_id",
   "expectedQuantity",
-  "price",
   "stockTracked",
   "kind",
   "packageForm",
@@ -1577,37 +1575,34 @@ Rules:
         },
         {
           key: "price",
+          // Kept until a follow-up PR drops Product.price; nothing reads or writes it.
           column: { specialized: "real" },
           kind: "number",
           nullable: true,
-          // The detail distinguishes effective valuation from an entered price.
           label: "Valuation price",
-          control: { kind: "number", renderer: "money", width: "half" },
           display: {
             columnGroup: "Purchasing",
             listHidden: true,
             format: "currency",
           },
-          resolution: {
-            reset: { price: null },
-            resetSource: "productPrice",
-            redundancy: "eligible",
+          provenance: {
+            kind: "derived",
+            sources: [
+              { entity: "expense", relation: "expenses" },
+              { entity: "price", relation: "prices" },
+            ],
           },
           explanation: {
             evidence: { kind: "price" },
             ruleId: "product.effective-valuation-price",
             description:
-              "Valuation price uses an eligible manual item-price override, the Expense-derived item price, or the best saved Price. It is not applicable to services; their descriptive charge average is a separate Cost result.",
+              "Valuation price uses the Expense-derived item price (including any share of a purchased kit), else the best saved Price. It is not applicable to services; their descriptive charge average is a separate Cost result.",
             projections: {
               list: "price",
               detail: "price",
               summary: "price",
             },
             sourceDependencies: [
-              {
-                path: "storedEvidence.manualPrice",
-                label: "Manual valuation price",
-              },
               {
                 path: "storedEvidence.knownCost",
                 label: "Weighted acquisition cost",
@@ -1630,13 +1625,11 @@ Rules:
               },
             ],
           },
-          validation: {
-            read: moneyNullable.describe(
-              "Manual per-item valuation/replacement-price override; null resumes the Expense-derived fallback.",
+          validation: readOnly(
+            moneyNullable.describe(
+              "Derived valuation price: weighted average paid (including kit shares), else the best saved Price, else null. To record a price without a purchase, create a Price entity for this Product.",
             ),
-            create: positiveMoneyNullable.optional(),
-            update: positiveMoneyNullable.optional(),
-          },
+          ),
         },
         {
           key: "cost",
@@ -2633,7 +2626,7 @@ Rules:
             {
               table: "Product",
               match: { id: "id" },
-              columns: ["price", "categoryId", "deletedAt"],
+              columns: ["categoryId", "deletedAt"],
               path: [kitComponentHop],
             },
 
@@ -2780,8 +2773,9 @@ Rules:
         ingredient: { via: "ingredient" },
         // Orders by the category's full path, as its section headers read.
         categoryId: { type: "text" },
-        // The effective price: the stored price, else the derived one. Stored
-        // (ADR 0021): the kit walk is too slow to sort a page by.
+        // The effective price: paid average (with kit shares), else the best
+        // saved Price. Stored (ADR 0021): the kit walk is too slow to sort a
+        // page by.
         price: {
           type: "number",
           stored: {
@@ -2930,11 +2924,10 @@ Rules:
             "unitMappings",
           ],
           identity: ["name", "aliases", "brandId", "model", "categoryId"],
-          price: ["price"],
           stock: ["stockTracked"],
         },
         create: ["capture", "full"],
-        update: ["full", "identity", "price", "stock"],
+        update: ["full", "identity", "stock"],
       },
     },
     fields: {
@@ -3083,7 +3076,7 @@ Rules:
           {
             table: "Product",
             match: { id: "id" },
-            columns: ["price", "categoryId", "deletedAt"],
+            columns: ["categoryId", "deletedAt"],
             path: [KIT_COMPONENTS],
           },
 

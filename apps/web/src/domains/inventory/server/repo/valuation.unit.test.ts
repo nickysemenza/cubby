@@ -206,7 +206,6 @@ describe("replacementUnitPrice", () => {
           paid(45, 3, "2026-03-10", "newer"),
         ],
         kitShare: 8,
-        manualPrice: 99,
       }),
     ).toBe(15);
 
@@ -216,7 +215,6 @@ describe("replacementUnitPrice", () => {
         savedPrice: realPrice(18, "2026-04-01"),
         paidLines: [paid(45, 3, "2026-03-10")],
         kitShare: 8,
-        manualPrice: 99,
       }),
     ).toBe(18);
 
@@ -226,7 +224,6 @@ describe("replacementUnitPrice", () => {
         savedPrice: realPrice(22, "2026-03-10"),
         paidLines: [paid(45, 3, "2026-03-10")],
         kitShare: 8,
-        manualPrice: 99,
       }),
     ).toBe(22);
     expect(
@@ -234,7 +231,6 @@ describe("replacementUnitPrice", () => {
         savedPrice: realPrice(0, "2026-03-10"),
         paidLines: [paid(45, 3, "2026-03-10")],
         kitShare: 8,
-        manualPrice: 99,
       }),
     ).toBe(0);
   });
@@ -251,19 +247,17 @@ describe("replacementUnitPrice", () => {
           paid(18, 2, "2026-02-01", "valid"),
         ],
         kitShare: 7,
-        manualPrice: 50,
       }),
     ).toBe(9);
   });
 
-  it("falls back through estimated Price, kit share, manual price, and null", () => {
-    // estimated saved Price beats kit share and manual price, including $0.
+  it("falls back through estimated Price, kit share, and null", () => {
+    // estimated saved Price beats kit share, including $0.
     expect(
       replacementUnitPrice({
         savedPrice: estimatedPrice(30),
         paidLines: [paid(0, 1, "2026-04-01")],
         kitShare: 8,
-        manualPrice: 99,
       }),
     ).toBe(30);
     expect(
@@ -271,29 +265,17 @@ describe("replacementUnitPrice", () => {
         savedPrice: estimatedPrice(0),
         paidLines: [],
         kitShare: 8,
-        manualPrice: 99,
       }),
     ).toBe(0);
 
-    // kit share beats manual price.
+    // kit share is the last fallback.
     expect(
       replacementUnitPrice({
         savedPrice: null,
         paidLines: [],
         kitShare: 8.5,
-        manualPrice: 99,
       }),
     ).toBe(8.5);
-
-    // legacy typed-in Product.price as last fallback.
-    expect(
-      replacementUnitPrice({
-        savedPrice: null,
-        paidLines: [],
-        kitShare: null,
-        manualPrice: 99,
-      }),
-    ).toBe(99);
 
     // Nothing available.
     expect(
@@ -301,7 +283,6 @@ describe("replacementUnitPrice", () => {
         savedPrice: null,
         paidLines: [],
         kitShare: null,
-        manualPrice: null,
       }),
     ).toBeNull();
   });

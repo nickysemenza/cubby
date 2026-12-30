@@ -40,17 +40,17 @@ the whole file.
   `mobileimages.lowes.com`, `images.thdstatic.com`, Zoro's `og:image` and Shopify
   CDNs all fetch server-side fine.
 - **`entity.merge product` carries fields.** The survivor's empty
-  `price` and `expectedQuantity` are filled from the loser, and the loser's
-  image can take cover — so folding a scan-created duplicate onto a clean
-  record installs the catalog price as an override that beats the
-  Expense-derived value. Check `pricing.source` and the cover after every merge.
+  `expectedQuantity` is filled from the loser, saved `Price` records move onto
+  the survivor, and the loser's image can take cover. Check the cover after
+  every merge.
   Merge dedupes images by id, not content hash, so byte-identical files both
   survive; check the product's gallery, not `Image.targetId`. Identifier rows
   move to the survivor; a conflicting source/kind primary is retained as a
   secondary and named in the response and audit trail. Check every intended
   identifier after merging.
-- **Scan-created Products take the UPC provider's name and price, and resolve
-  its brand/manufacturer claim to a Vendor reference.** That price is often the multipack/case listing (5.7× on a foam
+- **Scan-created Products take the UPC provider's name, save its offer as an
+  estimated `Price`, and resolve its brand/manufacturer claim to a Vendor
+  reference.** That price is often the multipack/case listing (5.7× on a foam
   brush, 2.6× on a spray can); it is not uniformly high, so verify per item
   rather than blanket-clearing. The name is often a retailer SEO title too.
 - The `product_image` gap requires live inventory and an applicable Product.

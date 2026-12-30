@@ -1050,7 +1050,7 @@ const productLabelNutritionValidate: NonNullable<
 };
 
 /**
- * "1 each = $X" duplicates `product.price` (the scalar valuation column) —
+ * "1 each = $X" duplicates per-each pricing (Expenses and saved Price records) —
  * forbidden as a conversion edge, same guard the retired `product-form.tsx`
  * ran through its zod resolver's `superRefine`. Other money mappings
  * ("1 quart = $4") stay legitimate conversion edges.
@@ -1065,8 +1065,7 @@ const productUnitMappingsValidate: NonNullable<
     return [
       {
         field: `unitMappings.${index}.${moneySide}.unit`,
-        message:
-          "Use the Price per item field for the per-each price, not a conversion.",
+        message: "Record a Price for the per-each price, not a conversion.",
         source: "client" as const,
       },
     ];

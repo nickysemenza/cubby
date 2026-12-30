@@ -34,7 +34,7 @@ import { hasFdcLink, productRefOut } from "./product-fields";
 import { dateBound, dateRangeFields, numericRangeFields } from "./base-entity";
 import { amount } from "./codec";
 import { requiredName } from "./common";
-import { moneyNullable } from "./money";
+import { moneyNullable, positiveMoneyNullable } from "./money";
 import { externalIdKind, externalIdSource } from "./external-id";
 import {
   expenseShortcode,
@@ -123,7 +123,7 @@ export type ProductFindOrCreateByCodeInput = z.infer<
   typeof productFindOrCreateByCodeInput
 >;
 
-/** Dated receipt facts, independent of the editable valuation price. */
+/** Dated receipt facts, independent of the derived valuation price. */
 export const productPaidPriceInput = z.object({
   ids: z.array(productShortcode).min(1).max(100),
 });
@@ -615,7 +615,8 @@ export const productQuickCreatePayload = z.object({
   barcode: generatedProductFieldSchemas.create.barcode,
   model: generatedProductFieldSchemas.create.model,
   notes: generatedProductFieldSchemas.create.notes,
-  price: generatedProductFieldSchemas.create.price,
+  // Quick-create records an entered price as an estimated Price entity, never on Product.
+  price: positiveMoneyNullable.optional(),
   categoryId: generatedProductFieldSchemas.create.categoryId,
 });
 

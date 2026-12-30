@@ -50,7 +50,6 @@ export async function seedNativeQa(
     model: null,
     categoryId: taxonomyShortcode("food"),
     ingredientId: ingredient.id,
-    price: 4.5,
     unitMappings: [
       {
         a: { value: 1, unit: "cup" },
@@ -63,6 +62,13 @@ export async function seedNativeQa(
         source: "Synthetic label",
       },
     ],
+  });
+  await createEntity(context, "price", {
+    productId: product.id,
+    vendorId: null,
+    seenOn: "2026-04-01",
+    price: 4.5,
+    amount: { value: 1, unit: "each" },
   });
   const inventory = await createEntity(context, "inventory", {
     productId: product.id,

@@ -86,7 +86,6 @@ export async function loadProductProvenance(
       materialComposition: product.materialComposition,
       careInstructions: product.careInstructions,
       season: product.season,
-      price: product.price,
       brandShortcode: vendor.shortcode,
       brandName: vendor.name,
       categoryShortcode: productCategory.shortcode,
@@ -228,13 +227,9 @@ export async function loadProductProvenance(
       ),
       buildProductPriceFact(
         canonicalShortcode,
-        subject,
-        productRow.price,
-        (
-          await loadProductPricing(context.db, [
-            { id: productUuid, price: productRow.price },
-          ])
-        ).get(productUuid),
+        (await loadProductPricing(context.db, [{ id: productUuid }])).get(
+          productUuid,
+        ),
         expenseRows,
         settlements,
       ),
@@ -598,8 +593,6 @@ function buildProductCategoryFact(
 
 function buildProductPriceFact(
   code: string,
-  subject: EntityRef,
-  catalogPrice: number | null,
   pricing: ProductPricing | undefined,
   expenseRows: ReadonlyArray<{
     shortcode: string;
@@ -628,22 +621,9 @@ function buildProductPriceFact(
           ? `Purchase ${pricedExpense.purchaseShortcode}`
           : `Expense ${pricedExpense.shortcode}`,
         value: netSpend ? `${unitPrice} (${netSpend})` : unitPrice,
-        status: catalogPrice === null ? "won" : "overridden",
+        status: "won",
         entityRef: { entityKind: "expense", entityId: pricedExpense.shortcode },
         observedAt: pricedExpense.date ?? null,
-      }),
-    );
-  }
-  if (catalogPrice !== null) {
-    candidates.push(
-      makeCandidate({
-        idSeed: `${code}:price:manual`,
-        layerKey: "manual",
-        sourceLabel: "Catalog reference price",
-        value: formatDecimalDollars(catalogPrice),
-        status: "won",
-        reason: "Manual valuation price",
-        entityRef: subject,
       }),
     );
   }
@@ -655,7 +635,7 @@ function buildProductPriceFact(
         layerKey: "order",
         sourceLabel: "Share of purchased kits",
         value: formatDecimalDollars(pricing.derivedPrice),
-        status: catalogPrice === null ? "won" : "overridden",
+        status: "won",
       }),
     );
   }

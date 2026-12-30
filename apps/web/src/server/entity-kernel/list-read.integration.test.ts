@@ -10,6 +10,7 @@ import { z } from "zod";
 import { createInventoryEntry } from "~/domains/inventory/server/repo/crud";
 import { setInventoryOwnership } from "~/domains/inventory/server/repo/ownership-mutations";
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { listOperations } from "~/server/entity-kernel/list-operations";
@@ -195,9 +196,24 @@ describe("complete list composition", () => {
     ) => {
       const product = await createProductIdentityFixture(
         ctx.db,
-        makeProductInput({ name, price }),
+        makeProductInput({ name }),
         TEST_ACTOR,
       );
+      if (price !== null)
+        await recordPrice(
+          ctx.db,
+          {
+            productId: product.id,
+            vendorId: null,
+            seenOn: "2026-04-01",
+            price,
+            amount: { value: 1, unit: "each" },
+            estimated: false,
+            sourceUrl: null,
+            note: null,
+          },
+          TEST_ACTOR,
+        );
       await refreshSearchDocument(ctx.db, "product", product.entityId);
       const entry = await createInventoryEntry(
         ctx.db,
@@ -272,7 +288,9 @@ describe("complete list composition", () => {
     expect(partial.meta.unresolvedCount).toBeUndefined();
     expect(partial.meta.incompleteSums).toEqual(["price"]);
     expect(partial.meta.sums).not.toHaveProperty("price");
-    expect(partial.meta.totalLabels?.price).toBe("Incomplete · $10 known");
+    // Saved Prices publish asynchronously into `product.price`, so nothing is
+    // known in the sum before the derived frontier drains.
+    expect(partial.meta.totalLabels?.price).toBe("Incomplete · $0 known");
     const known = await operation.listFields(
       context,
       { ...uncounted, filters: views[0]?.filters },

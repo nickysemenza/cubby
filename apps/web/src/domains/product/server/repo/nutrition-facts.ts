@@ -38,7 +38,6 @@ export async function loadStoredNutritionProducts(
       rowId: product.id,
       shortcode: product.shortcode,
       ingredientRowId: product.ingredientId,
-      price: product.price,
       labelNutrition: product.labelNutrition,
     })
     .from(product)
@@ -70,6 +69,7 @@ export async function loadStoredNutritionProducts(
     return {
       ...row,
       id,
+      price: null,
       food: foodSummary
         .nullable()
         .parse(stored.get(row.rowId)?.get("food")?.value ?? null),

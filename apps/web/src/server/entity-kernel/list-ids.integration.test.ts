@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { createExpense } from "~/domains/expense/server/repo/crud";
 import { findOrCreateIngredient } from "~/domains/ingredient/server/repo/crud";
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { getDb } from "~/server/db/helpers/core";
 import { location, ingredient } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
@@ -71,17 +72,46 @@ describe("kernel list restricted to ids", () => {
 
   it("preserves full-intersection totals on every requested page", async () => {
     const wanted = await Promise.all(
-      [10, 20].map((price, index) =>
-        createProductFixture(
+      [10, 20].map(async (amount, index) => {
+        const created = await createProductFixture(
           ctx.db,
-          makeProductInput({ name: `Totals item ${index}`, price }),
+          makeProductInput({ name: `Totals item ${index}` }),
           ctx.actor,
-        ),
-      ),
+        );
+        await recordPrice(
+          ctx.db,
+          {
+            productId: created.id,
+            vendorId: null,
+            seenOn: "2026-04-01",
+            price: amount,
+            amount: { value: 1, unit: "each" },
+            estimated: false,
+            sourceUrl: null,
+            note: null,
+          },
+          ctx.actor,
+        );
+        return created;
+      }),
     );
-    await createProductIdentityFixture(
+    const unselected = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Unselected item", price: 999 }),
+      makeProductInput({ name: "Unselected item" }),
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: unselected.id,
+        vendorId: null,
+        seenOn: "2026-04-01",
+        price: 999,
+        amount: { value: 1, unit: "each" },
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
       ctx.actor,
     );
     await drainStoredDerived(ctx.db);
@@ -103,7 +133,7 @@ describe("kernel list restricted to ids", () => {
   it("intersects hand-built inventory predicates before pagination and valuation totals", async () => {
     const item = await createProductIdentityFixture(
       ctx.db,
-      makeProductInput({ name: "Ids stock", price: 10 }),
+      makeProductInput({ name: "Ids stock" }),
       ctx.actor,
     );
     await createExpense(

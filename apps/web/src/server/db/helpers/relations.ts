@@ -1,10 +1,7 @@
 import { type AnyColumn, asc, eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
-import {
-  storedSortNumberSql,
-  storedValueOrSql,
-} from "~/server/db/computed/derived-value-sql";
+import { storedSortNumberSql } from "~/server/db/computed/derived-value-sql";
 /**
  * Predefined relation loaders for common query patterns.
  * Reduces verbosity when fetching entities with their related data.
@@ -211,7 +208,14 @@ const productCategoryProjection = {
 
 /** A Location's identity SKU; canonical media is resolved separately. */
 const locationIdentityProduct = {
-  extras: productIdentityProjection,
+  extras: {
+    ...productIdentityProjection,
+    effectivePrice: (table: PgTable) =>
+      relationalSql(
+        table,
+        storedSortNumberSql(product.id, "price").as("effectivePrice"),
+      ),
+  },
 } as const;
 
 /**
@@ -321,11 +325,9 @@ export const relations = {
                 effectivePrice: (table: PgTable) =>
                   relationalSql(
                     table,
-                    storedValueOrSql(
-                      product.id,
-                      "price",
-                      sql`${product.price}`,
-                    ).as("effectivePrice"),
+                    storedSortNumberSql(product.id, "price").as(
+                      "effectivePrice",
+                    ),
                   ),
               },
               with: {

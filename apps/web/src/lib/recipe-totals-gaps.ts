@@ -324,7 +324,7 @@ export const suggestionFor = (
       // A count line could be a discrete item (priced per each) or something
       // sold by weight ("1 clove" of a head of garlic) — so offer both rather
       // than assert it's sold individually.
-      lead: "Set a per-item price (if sold individually) or add a purchase mapping.",
+      lead: "Record a Price (if sold individually) or add a purchase mapping.",
       cta: "Add price",
     }))
     .with({ kind: "add-purchase-mapping" }, (gap) => ({

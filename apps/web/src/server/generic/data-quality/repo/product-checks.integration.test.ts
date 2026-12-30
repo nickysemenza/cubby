@@ -15,6 +15,7 @@ import {
   attachExistingImageToEntity,
   updateImageIntegrity,
 } from "~/domains/image/server/repo/image";
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { updateProduct } from "~/domains/product/server/repo/crud";
 import {
   attachProductComponents,
@@ -636,9 +637,22 @@ describe("stored Product quality", () => {
           imageOptionalCategory.shortcode,
         ),
         acquisitionOrigin: "gift",
-        price: 10,
         commodity: false,
       }),
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: stockedOnlyImageMissing.id,
+        vendorId: null,
+        seenOn: "2026-01-01",
+        price: 10,
+        amount: { value: 1, unit: "each" },
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
       ctx.actor,
     );
     await createInventoryFixture(

@@ -1,7 +1,6 @@
 import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { ID_CHUNK_SIZE } from "@cubby/schemas/entity-media";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { FIELD_RESET_LABEL } from "@cubby/schemas/field-envelope-presentation";
 import { type ProductFilters } from "@cubby/schemas/product";
 import type { KitComponentRowOut } from "@cubby/schemas/product-components";
 import {
@@ -366,34 +365,9 @@ export const productListOverride = defineListOverride<
                     </span>
                   ) : null;
                 },
-                cell: (info) => {
-                  const product = info.row.original;
-                  const price = product.fields.price;
-                  if (price.current.controls.kind === "readonly")
-                    return <ProductCostValue envelope={product.fields.cost} />;
-                  return (
-                    <EditableCell
-                      value={
-                        price.current.assignment?.kind === "value"
-                          ? price.current.assignment.value
-                          : null
-                      }
-                      onSave={async (price) => {
-                        await updateProduct({
-                          id: product.id,
-                          data: { price },
-                        });
-                      }}
-                      config={{
-                        type: "currency",
-                        clearable: { label: FIELD_RESET_LABEL },
-                      }}
-                      renderValue={() => (
-                        <ProductCostValue envelope={product.fields.cost} />
-                      )}
-                    />
-                  );
-                },
+                cell: (info) => (
+                  <ProductCostValue envelope={info.row.original.fields.cost} />
+                ),
               },
             ),
           );

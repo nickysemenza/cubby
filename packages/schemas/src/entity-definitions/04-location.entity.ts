@@ -698,7 +698,7 @@ Rules:
               {
                 table: "Product",
                 match: { id: "id" },
-                columns: ["price", "deletedAt"],
+                columns: ["deletedAt"],
                 path: [{ table: "Location", from: "productId", to: "id" }],
               },
 

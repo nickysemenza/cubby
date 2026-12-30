@@ -8,6 +8,7 @@ import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createExpense } from "~/domains/expense/server/repo/crud";
+import { recordPrice } from "~/domains/price/server/repo/price";
 import { createProductCategory } from "~/domains/product-category/server/repo/product-category";
 import { purchaseScaffold } from "~/domains/purchase/server/repo/purchase";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
@@ -426,9 +427,22 @@ describe("data quality: list filters, sort and hydration agree", () => {
       makeProductInput({
         name: "DQ middling",
         brandId: await findOrCreateVendor(ctx.db, "Acme"),
-        price: 4,
         model: null,
       }),
+      TEST_ACTOR,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: middling.id,
+        vendorId: null,
+        seenOn: "2026-04-01",
+        price: 4,
+        amount: { value: 1, unit: "each" },
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
       TEST_ACTOR,
     );
     // Neither stocked nor purchased: still scored on catalog identity (only

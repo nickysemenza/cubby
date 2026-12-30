@@ -182,7 +182,7 @@ const loadLocationValuationInputs = async (
       .where(notDeleted(location));
     // A second small query rather than a correlated price subquery in the
     // select: locations number in the low hundreds, and
-    // `effectiveProductPriceSql` is raw SQL that has to be handed the enclosing
+    // a raw price subquery has to be handed the enclosing
     // query's exact alias — a mismatch is a runtime `missing FROM-clause
     // entry`, invisible to typecheck and to every tier below integration. The
     // loader has no alias to get wrong. (It silently broke this compute; see

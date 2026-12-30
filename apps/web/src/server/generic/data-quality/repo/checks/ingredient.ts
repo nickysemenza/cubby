@@ -87,7 +87,6 @@ async function loadSiblingPriceVerdicts(
       id: product.id,
       shortcode: product.shortcode,
       ingredientId: product.ingredientId,
-      price: product.price,
       labelNutrition: product.labelNutrition,
     })
     .from(product)

@@ -900,7 +900,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           table: "Product",
           match: { ingredientId: "id" },
-          columns: ["labelNutrition", "fdc_id", "price", "deletedAt"],
+          columns: ["labelNutrition", "fdc_id", "deletedAt"],
         },
         {
           table: "EntityExternalId",
@@ -919,7 +919,7 @@ const { definition, readSchemas } = defineEntityModel(
         {
           table: "Product",
           match: { ingredientId: "id" },
-          columns: ["labelNutrition", "fdc_id", "price", "deletedAt"],
+          columns: ["labelNutrition", "fdc_id", "deletedAt"],
           path: [
             { table: "Ingredient", from: "derivedFromIngredientId", to: "id" },
           ],

@@ -279,7 +279,7 @@ describe("canonical field reads", () => {
     expect(snapshot.value).toBe(12);
   });
 
-  it("projects physical Cost from selected price when price is omitted, including reset", () => {
+  it("projects physical Cost from selected price when price is omitted", () => {
     const schema = withFieldEnvelopes(
       z.object({
         id: z.string(),
@@ -304,16 +304,8 @@ describe("canonical field reads", () => {
         },
       );
     const snapshot = cached({ value: 8 });
-    const own = costOnly(12, snapshot);
-    expect(own.fields.cost.result).toMatchObject({
-      kind: "live",
-      decision: {
-        outcome: { kind: "value", value: { kind: "item", amount: 12 } },
-        provenance: { kind: "own" },
-      },
-    });
-    expect(own.fields).not.toHaveProperty("price");
     const inherited = costOnly(null, snapshot);
+    expect(inherited.fields).not.toHaveProperty("price");
     expect(inherited.fields.cost.result).toMatchObject({
       kind: "cached",
       freshness: "stale",
@@ -323,17 +315,6 @@ describe("canonical field reads", () => {
         provenance: { kind: "computed" },
       },
     });
-    const reset = costOnly(
-      null,
-      cached({
-        value: 99,
-        decision: {
-          outcome: { kind: "value", value: 99 },
-          provenance: { kind: "own", ownership: { kind: "record" } },
-        },
-      }),
-    );
-    expect(reset.fields.cost.result).toEqual({ kind: "missing" });
   });
 
   it("withholds unknown historical provenance after reset without inventing work", () => {

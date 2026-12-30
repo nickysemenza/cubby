@@ -251,7 +251,6 @@ export async function listPurchaseProducts(
     productCode: product.shortcode,
     productName: product.name,
     brandName: productBrandNameSql(product.brandId),
-    price: product.price,
     service: serviceCategorySql(sql`${product.categoryId}`),
   };
 
@@ -332,7 +331,6 @@ export async function listPurchaseProducts(
     brandName: row.brandName,
     price: storedProductPrice(display.stored, {
       id: row.productId,
-      price: row.price,
       service: row.service,
     }),
     displayFacts: {

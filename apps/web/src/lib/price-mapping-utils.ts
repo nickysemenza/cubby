@@ -13,7 +13,8 @@ const isSingleEach = (a: Amount): boolean => a.value === 1 && a.unit === "each";
 /**
  * A canonical price mapping is "1 each <-> $X" (in either direction).
  *
- * This is the ONE form that duplicates the `product.price` column (per-each
+ * This is the ONE form that duplicates per-each pricing (Expenses and saved
+ * Price records) — a canonical `1 each = $X` mapping is forbidden on write.
  * price), so it's forbidden in unit mappings and migrated to the column. Other
  * money mappings — per-measure prices like "1 quart = $4" for generic
  * ingredients that have no discrete "each" — are allowed: the scalar column

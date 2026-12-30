@@ -31,6 +31,7 @@ type ProductSelect = typeof product.$inferSelect & { brandName: string | null };
  */
 export type LocationIdentityProductRow = ProductSelect & {
   category: RawProductCategorySummary | null;
+  effectivePrice: number | null;
 };
 
 export type LocationListDB = LocationSelect & {
@@ -43,8 +44,8 @@ export type LocationListDB = LocationSelect & {
       valuation: number | null;
       product: ProductSelect & {
         category: RawProductCategorySummary | null;
-        /** The stored effective price JSON, or the explicit price before publication. */
-        effectivePrice: unknown;
+        /** The stored effective price from ProductReadSnapshot. */
+        effectivePrice: number | null;
         externalIds?: MappableProductExternalId[];
       };
     }

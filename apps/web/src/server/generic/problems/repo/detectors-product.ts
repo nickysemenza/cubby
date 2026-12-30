@@ -317,7 +317,6 @@ export const findProductsWithUpcGaps = async (
       shortcode: product.shortcode,
       name: product.name,
       brandName: productBrandNameSql(product.brandId),
-      price: product.price,
       // The shared displayable-image definition: a PDF-only or label-only
       // product still needs the UPC lookup that would fetch a real photo.
       // Qualified by hand: a single-table select renders its column list
@@ -385,7 +384,6 @@ export const loadProductsForCoverage = async (
       shortcode: true,
       fdc_id: true,
       labelNutrition: true,
-      price: true,
       usdaUnavailable: true,
       ingredientId: true,
       categoryId: true,
