@@ -5,7 +5,9 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { entityDetailFor } from "~/entity/entity-detail";
+import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { diary } from "~/integrations/tanstack-query/generated/domains/diary.gen";
+import { entityFilterOptions } from "~/integrations/tanstack-query/generated/domains/entityFilterOptions.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { manualFoodTotals } from "~/lib/meal-food-nutrition";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
@@ -15,12 +17,6 @@ import { AddFoodDialog } from "./add-food-dialog";
 const EATER = testShortcode("ledgerParty", "PTY-2AAA");
 const MEAL = testShortcode("meal", "MEL-2AAA");
 
-vi.mock("~/entity/hooks/use-entity-options", () => ({
-  useEntityOptions: () => ({
-    items: [{ id: EATER, label: "Sample diner", kind: "person" }],
-  }),
-}));
-
 afterEach(() => vi.restoreAllMocks());
 
 it("updates the selected meal entry with its revision and scaled nutrients", async () => {
@@ -29,7 +25,21 @@ it("updates the selected meal entry with its revision and scaled nutrients", asy
   const food = {
     id,
     sourceKind: "manual",
-    meal: { id: MEAL, date: "2026-06-15", displayName: "Lunch", name: null },
+    meal: {
+      id: MEAL,
+      date: "2026-06-15",
+      displayName: "Lunch",
+      name: null,
+      fields: {
+        mealType: {
+          current: {
+            assignment: null,
+            controls: { kind: "readonly", reason: "not_allowed" },
+          },
+          result: { kind: "missing" },
+        },
+      },
+    },
     name: "Synthetic bowl",
     nutrients: { kcal: 200, protein: 10, fiber: 3 },
     totals: manualFoodTotals({ kcal: 200, protein: 10, fiber: 3 }),
@@ -52,6 +62,23 @@ it("updates the selected meal entry with its revision and scaled nutrients", asy
   }));
   const onOpenChange = vi.fn();
   const harness = createBrowserTestHarness();
+  const eaterOptions = cursorQueryOptions(entityFilterOptions.filterOptions, {
+    source: "entity",
+    entity: "ledgerParty",
+    search: "",
+    selectedIds: [],
+    include: ["kind"],
+    limit: 1000,
+  });
+  harness.queryClient.setQueryData(eaterOptions.queryKey, {
+    pages: [
+      {
+        items: [{ id: EATER, label: "Sample diner", kind: "person" }],
+        nextCursor: null,
+      },
+    ],
+    pageParams: [null],
+  });
   harness.queryClient.setQueryDefaults(
     entityDetailFor("ledgerParty").queryKey(EATER),
     {

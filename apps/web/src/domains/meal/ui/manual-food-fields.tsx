@@ -95,29 +95,16 @@ export function ManualFoodMacroFields({
           ) : null}
           {label}
         </Label>
-        {variant === "meal" ? (
-          <Input
-            id={`${id}-${key}`}
-            className="min-h-11"
-            type="number"
-            inputMode="decimal"
-            min={0}
-            step="any"
-            value={values[key] ?? ""}
-            onChange={(event) => onChange({ [key]: event.target.value })}
-          />
-        ) : (
-          <NumberInput
-            id={`${id}-${key}`}
-            size={led ? undefined : "sm"}
-            min={0}
-            step="any"
-            placeholder={placeholder}
-            inputClassName={wide ? "text-base" : undefined}
-            value={draftNumber(values[key] ?? "")}
-            onValueChange={(next) => onChange({ [key]: numberDraft(next) })}
-          />
-        )}
+        <NumberInput
+          id={`${id}-${key}`}
+          size={led ? undefined : "sm"}
+          min={0}
+          step="any"
+          placeholder={variant === "meal" ? undefined : placeholder}
+          inputClassName={wide ? "text-base" : undefined}
+          value={draftNumber(values[key] ?? "")}
+          onValueChange={(next) => onChange({ [key]: numberDraft(next) })}
+        />
       </div>
     );
   });
