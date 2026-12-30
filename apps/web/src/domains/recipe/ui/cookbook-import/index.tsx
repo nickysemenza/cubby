@@ -713,116 +713,97 @@ export function CookbookImport({
           };
         },
         decide: async (req, image) => {
-          if (req.kind === "triage_section") {
+          const runTriageStep = async <T,>(
+            stage: "triage" | "images",
+            phase: "triage" | "triage_images",
+            label: string,
+            unit: "sections" | "images",
+            nextTotal: (state: typeof liveState.triage) => number,
+            run: () => Promise<T>,
+          ): Promise<T> => {
+            const state = liveState[stage];
             const now = Date.now();
             liveState.startingRun = false;
-            liveState.activeStage = "triage";
-            liveState.triage.startedAtMs ??= now;
-            liveState.triage.inFlight += 1;
-            liveState.triage.total = Math.max(
-              liveState.triage.total,
-              sectionCount,
-              req.doc_index + 1,
-            );
+            liveState.activeStage = stage;
+            state.startedAtMs ??= now;
+            state.inFlight += 1;
+            state.total = nextTotal(state);
             syncLive();
             reportExtractRunProgress({
-              phase: "triage",
-              label: "Triaging sections",
-              unit: "sections",
-              processed: liveState.triage.done,
-              total: liveState.triage.total || null,
+              phase,
+              label,
+              unit,
+              processed: state.done,
+              total: state.total || null,
             });
             try {
-              return await cookbookDecide.mutateAsync({
-                kind: "triage_section",
-                runId,
-                doc_index: req.doc_index,
-                doc_path: req.doc_path,
-                first_line: req.first_line,
-                line_count: req.line_count,
-                char_count: req.char_count,
-                quantity_lines: req.quantity_lines,
-                has_yield: req.has_yield,
-                headings: req.headings,
-                preview: req.preview,
-              });
+              return await run();
             } finally {
-              liveState.triage.inFlight = Math.max(
-                0,
-                liveState.triage.inFlight - 1,
-              );
-              liveState.triage.done += 1;
-              liveState.triage.updatedAtMs = Date.now();
-              liveState.triage.total = Math.max(
-                liveState.triage.total,
-                liveState.triage.done,
-              );
+              state.inFlight = Math.max(0, state.inFlight - 1);
+              state.done += 1;
+              state.updatedAtMs = Date.now();
+              state.total = Math.max(state.total, state.done);
               syncLive();
               reportExtractRunProgress({
-                phase: "triage",
-                label: "Triaging sections",
-                unit: "sections",
-                processed: liveState.triage.done,
-                total: liveState.triage.total || null,
+                phase,
+                label,
+                unit,
+                processed: state.done,
+                total: state.total || null,
               });
             }
+          };
+
+          if (req.kind === "triage_section") {
+            return runTriageStep(
+              "triage",
+              "triage",
+              "Triaging sections",
+              "sections",
+              (state) => Math.max(state.total, sectionCount, req.doc_index + 1),
+              () =>
+                cookbookDecide.mutateAsync({
+                  kind: "triage_section",
+                  runId,
+                  doc_index: req.doc_index,
+                  doc_path: req.doc_path,
+                  first_line: req.first_line,
+                  line_count: req.line_count,
+                  char_count: req.char_count,
+                  quantity_lines: req.quantity_lines,
+                  has_yield: req.has_yield,
+                  headings: req.headings,
+                  preview: req.preview,
+                }),
+            );
           }
           if (req.kind === "triage_image") {
-            const now = Date.now();
-            liveState.startingRun = false;
-            liveState.activeStage = "images";
-            liveState.images.startedAtMs ??= now;
-            liveState.images.inFlight += 1;
-            liveState.images.total = Math.max(
-              liveState.images.total,
-              liveState.images.done + liveState.images.inFlight,
+            return runTriageStep(
+              "images",
+              "triage_images",
+              "Triaging images",
+              "images",
+              (state) => Math.max(state.total, state.done + state.inFlight),
+              () => {
+                const preparedImage =
+                  image && triageImagePayload(image.bytes, image.mime);
+                return cookbookDecide.mutateAsync({
+                  kind: "triage_image",
+                  runId,
+                  path: req.path,
+                  mime: req.mime,
+                  alt: req.alt,
+                  caption: req.caption,
+                  item_title: req.item_title,
+                  ...(preparedImage && preparedImage.bytes.byteLength > 0
+                    ? {
+                        imageBase64: encodeBase64(preparedImage.bytes),
+                        imageMime: preparedImage.mime,
+                      }
+                    : {}),
+                });
+              },
             );
-            syncLive();
-            reportExtractRunProgress({
-              phase: "triage_images",
-              label: "Triaging images",
-              unit: "images",
-              processed: liveState.images.done,
-              total: liveState.images.total || null,
-            });
-            try {
-              const preparedImage =
-                image && triageImagePayload(image.bytes, image.mime);
-              return await cookbookDecide.mutateAsync({
-                kind: "triage_image",
-                runId,
-                path: req.path,
-                mime: req.mime,
-                alt: req.alt,
-                caption: req.caption,
-                item_title: req.item_title,
-                ...(preparedImage && preparedImage.bytes.byteLength > 0
-                  ? {
-                      imageBase64: encodeBase64(preparedImage.bytes),
-                      imageMime: preparedImage.mime,
-                    }
-                  : {}),
-              });
-            } finally {
-              liveState.images.inFlight = Math.max(
-                0,
-                liveState.images.inFlight - 1,
-              );
-              liveState.images.done += 1;
-              liveState.images.updatedAtMs = Date.now();
-              liveState.images.total = Math.max(
-                liveState.images.total,
-                liveState.images.done,
-              );
-              syncLive();
-              reportExtractRunProgress({
-                phase: "triage_images",
-                label: "Triaging images",
-                unit: "images",
-                processed: liveState.images.done,
-                total: liveState.images.total || null,
-              });
-            }
           }
           return cookbookDecide.mutateAsync({
             kind: "qa_chunk",
@@ -1559,8 +1540,7 @@ export function CookbookImport({
           stageOne(photo, index === 0),
         );
         const [stagedHero, ...stagedRest] = staged;
-        if (!stagedHero) return true;
-        const heroResult = await attachStaged(stagedHero);
+        const heroResult = await attachStaged(stagedHero!);
         if (heroResult.photoUrl) {
           const heroUrl = heroResult.photoUrl;
           updateBook(book.source, (current) => ({

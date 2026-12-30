@@ -70,7 +70,7 @@ package enum PhotoSweepScheduler {
         visibleMonthIDs: Set<Date>,
         windowBound: Date?,
         alreadyClassified: Set<String>
-    ) -> [String] {
+    ) -> [Candidate] {
         candidates
             .filter { candidate in
                 guard !alreadyClassified.contains(candidate.localIdentifier) else { return false }
@@ -83,7 +83,6 @@ package enum PhotoSweepScheduler {
                 if lhsVisible != rhsVisible { return lhsVisible }
                 return (lhs.creationDate ?? .distantPast) > (rhs.creationDate ?? .distantPast)
             }
-            .map(\.localIdentifier)
     }
 }
 
@@ -216,7 +215,7 @@ package final class PhotoClassificationSweep {
     }
 
     package static func shouldRun(
-        isTabActive: Bool, isSceneActive: Bool, isPaused: Bool, isParticipating: Bool = true,
+        isTabActive: Bool, isSceneActive: Bool, isPaused: Bool, isParticipating: Bool,
         thermalState: ProcessInfo.ThermalState, isLowPowerModeEnabled: Bool
     ) -> Bool {
         isTabActive && isSceneActive && !isPaused && isParticipating && !isLowPowerModeEnabled
@@ -297,7 +296,6 @@ package final class PhotoClassificationSweep {
         let ordered = PhotoSweepScheduler.order(
             candidates: all, visibleMonthIDs: visibleMonthIDs, windowBound: window.bound(),
             alreadyClassified: alreadyClassified.union(carriedIDs))
-        let candidatesByID = Dictionary(uniqueKeysWithValues: all.map { ($0.localIdentifier, $0) })
         analysedCount = all.count - ordered.count
         lastRecordFlush = .now
         guard !ordered.isEmpty else { return }
@@ -316,8 +314,7 @@ package final class PhotoClassificationSweep {
             // not guaranteed to run on).
             func enqueue() {
                 guard !Task.isCancelled,
-                    let id = iterator.next(),
-                    let candidate = candidatesByID[id]
+                    let candidate = iterator.next()
                 else { return }
                 group.addTask {
                     let outcome = try? await classifyFn(candidate)

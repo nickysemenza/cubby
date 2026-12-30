@@ -163,7 +163,7 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
 
     const workReason = async (target: { shortcode: string }) =>
       (
-        await readRecordWorkQueueWith(ctx.db, await workQueueComposition(), {
+        await readRecordWorkQueueWith(ctx.db, workQueueComposition(), {
           memberPartyId: party.id,
           memberOnly: true,
           id: target.shortcode,

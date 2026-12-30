@@ -19,8 +19,10 @@ use crate::{WAmount, WAmounts};
 pub(crate) fn canonical_w_amount(amounts: &[WAmount]) -> Option<WAmount> {
     let measures: Vec<Measure> = amounts.iter().map(WAmount::to_measure).collect();
     let chosen = canonical_measure(&measures)?;
-    let idx = measures.iter().position(|m| m == chosen)?;
-    amounts.get(idx).cloned()
+    measures
+        .iter()
+        .zip(amounts)
+        .find_map(|(m, amount)| std::ptr::eq(m, chosen).then(|| amount.clone()))
 }
 
 /// Resolve structured `quantity` (or flat `fallback_amounts`) into primary

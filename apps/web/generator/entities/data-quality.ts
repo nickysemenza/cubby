@@ -1,4 +1,5 @@
 import { dataQualityLabel } from "@cubby/schemas/field-envelope-presentation";
+import { filterExcludeField } from "@cubby/schemas/filter-sentinel-fields";
 import { displayImageQualityCheck } from "@cubby/schemas/compiler/entity-definitions/data-quality-image";
 import {
   dataQuality,
@@ -285,48 +286,49 @@ export const compileDataQuality = (
     exclusiveGroup: null,
     aliasOf: null,
   } as const;
-  const statusDescriptor: FilterDescriptor = {
+  const multiselectDescriptor = (
+    columnId: string,
+    field: string,
+    placeholder: string,
+    options: FilterDescriptor["options"],
+  ): FilterDescriptor => ({
     ...descriptorBase,
-    columnId: DATA_QUALITY_FIELD,
-    field: "dataStatus",
-    urlKey: DATA_QUALITY_FIELD,
+    columnId,
+    field,
+    urlKey: columnId,
     kind: "multiselect",
-    placeholder: "Filter data quality...",
-    options: [...STATUS_OPTIONS],
-    exclude: { field: `${DATA_QUALITY_FIELD}Exclude` },
-    wire: { kind: "param", name: "dataStatus" },
-  };
-  const gapDescriptor: FilterDescriptor = {
-    ...descriptorBase,
-    columnId: DATA_GAPS_FIELD,
-    field: "dataGap",
-    urlKey: DATA_GAPS_FIELD,
-    kind: "multiselect",
-    placeholder: "Filter data gaps...",
-    // Own checks only here; related checks are appended once every entity is
-    // compiled (`validateDataQualityDeclarations`), because a related
-    // entity's ids are not known while compiling this one.
-    options: checks.map((check) => ({
+    placeholder,
+    options,
+    exclude: { field: filterExcludeField(columnId) },
+    wire: { kind: "param", name: field },
+  });
+  const statusDescriptor = multiselectDescriptor(
+    DATA_QUALITY_FIELD,
+    "dataStatus",
+    "Filter data quality...",
+    [...STATUS_OPTIONS],
+  );
+  // Own checks only here; related checks are appended once every entity is
+  // compiled (`validateDataQualityDeclarations`), because a related
+  // entity's ids are not known while compiling this one.
+  const gapDescriptor = multiselectDescriptor(
+    DATA_GAPS_FIELD,
+    "dataGap",
+    "Filter data gaps...",
+    checks.map((check) => ({
       value: check.id,
       label: check.label,
     })),
-    exclude: { field: `${DATA_GAPS_FIELD}Exclude` },
-    wire: { kind: "param", name: "dataGap" },
-  };
-  const bandDescriptor: FilterDescriptor = {
-    ...descriptorBase,
-    columnId: DATA_SCORE_FIELD,
-    field: "dataScoreBand",
-    urlKey: DATA_SCORE_FIELD,
-    kind: "multiselect",
-    placeholder: "Filter score band...",
-    options: dataQualityScoreBand.options.map((value) => ({
+  );
+  const bandDescriptor = multiselectDescriptor(
+    DATA_SCORE_FIELD,
+    "dataScoreBand",
+    "Filter score band...",
+    dataQualityScoreBand.options.map((value) => ({
       value,
       label: dataQualityScoreBandLabel[value],
     })),
-    exclude: { field: `${DATA_SCORE_FIELD}Exclude` },
-    wire: { kind: "param", name: "dataScoreBand" },
-  };
+  );
   const sort = fieldModel.sort;
   return {
     dataQuality: {

@@ -142,14 +142,14 @@ function ScrapeImportPanel({
   urlValue,
   scrapePending,
   isResolving,
-  progress,
+  pendingCount,
   onScrape,
 }: {
   open: boolean;
   urlValue: string | null | undefined;
   scrapePending: boolean;
   isResolving: boolean;
-  progress: { done: number; total: number };
+  pendingCount: number;
   onScrape: () => void;
 }) {
   return (
@@ -187,9 +187,10 @@ function ScrapeImportPanel({
             disabled={scrapePending || isResolving}
           />
         </Row>
-        {isResolving && progress.total > 0 ? (
+        {isResolving && pendingCount > 0 ? (
           <Description size="xs">
-            Resolving ingredients {progress.done}/{progress.total}…
+            Resolving {pendingCount}{" "}
+            {pendingCount === 1 ? "ingredient" : "ingredients"}…
           </Description>
         ) : null}
       </Stack>
@@ -415,7 +416,7 @@ export function ImportToolsPanel({
   ingredientImport,
   linePreviewIsCurrent,
   isResolving,
-  progress,
+  pendingCount,
   scrapePending,
   parseHtmlPending,
   extractTextPending,
@@ -457,7 +458,7 @@ export function ImportToolsPanel({
   ingredientImport: ReturnType<typeof useIngredientImport>;
   linePreviewIsCurrent: boolean;
   isResolving: boolean;
-  progress: { done: number; total: number };
+  pendingCount: number;
   scrapePending: boolean;
   parseHtmlPending: boolean;
   extractTextPending: boolean;
@@ -484,7 +485,7 @@ export function ImportToolsPanel({
         urlValue={urlValue}
         scrapePending={scrapePending}
         isResolving={isResolving}
-        progress={progress}
+        pendingCount={pendingCount}
         onScrape={onScrape}
       />
 
@@ -702,8 +703,8 @@ export function ImportToolsPanel({
                 <span className="truncate font-medium">
                   {parseHtmlPending
                     ? `Pasted ${html.size} of HTML — parsing…`
-                    : isResolving && progress.total > 0
-                      ? `Pasted ${html.size} of HTML — resolving ingredients ${progress.done}/${progress.total}…`
+                    : isResolving && pendingCount > 0
+                      ? `Pasted ${html.size} of HTML — resolving ${pendingCount} ${pendingCount === 1 ? "ingredient" : "ingredients"}…`
                       : isResolving
                         ? `Pasted ${html.size} of HTML — resolving ingredients…`
                         : `Pasted ${html.size} of HTML`}

@@ -34,15 +34,16 @@ private let split = image { ctx, size in
 struct FeaturePrintIndexTests {
     @Test(.requiresVisionHardware) func identicalImageRanksFirstAndCacheRoundTrips() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "fp-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
         let index = FeaturePrintIndex(cacheDirectory: dir)
         let url = URL(string: "https://example.invalid/cover.png")!
         try await index.add(productID: ProductCode("PRD-2345"), name: "Red", imageURL: url, image: red)
         try await index.add(productID: ProductCode("PRD-3456"), name: "Split", imageURL: url, image: split)
 
         let ranked = try await index.rank(split, limit: 2)
-        #expect(ranked.first?.productID == ProductCode("PRD-3456"))
-        #expect(ranked.first!.distance < ranked.last!.distance)
-        #expect(ranked.first!.distance < 0.001)
+        try #require(ranked.map(\.productID) == [ProductCode("PRD-3456"), ProductCode("PRD-2345")])
+        #expect(ranked[0].distance < ranked[1].distance)
+        #expect(ranked[0].distance < 0.001)
 
         try await index.saveCache()
         let reloaded = FeaturePrintIndex(cacheDirectory: dir)

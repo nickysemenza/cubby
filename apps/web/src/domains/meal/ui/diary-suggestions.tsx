@@ -308,37 +308,35 @@ export function DiaryRecipeSuggestions({
     >
       <h3 className="text-sm font-semibold">Recipes</h3>
       <ul className="grid gap-1.5 sm:grid-cols-2">
-        {[...recipeGroups].map(([baseId, recipes]) => {
-          return (
-            <li key={baseId} className="min-w-0">
-              {recipes.length === 1 ? (
-                <RecipeSuggestionButton
-                  recipe={recipes[0]!}
-                  isSubmitting={isSubmitting}
-                  onPickRecipe={onPickRecipe}
-                />
-              ) : (
-                <div className="grid gap-1">
-                  <h4 className="text-xs font-medium text-muted-foreground">
-                    {recipes.find((recipe) => recipe.recipeId === baseId)
-                      ?.name ?? "Recipe variations"}
-                  </h4>
-                  <ul className="grid gap-1.5">
-                    {recipes.map((recipe) => (
-                      <li key={recipe.recipeId}>
-                        <RecipeSuggestionButton
-                          recipe={recipe}
-                          isSubmitting={isSubmitting}
-                          onPickRecipe={onPickRecipe}
-                        />
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </li>
-          );
-        })}
+        {[...recipeGroups].map(([baseId, recipes]) => (
+          <li key={baseId} className="min-w-0">
+            {recipes.length === 1 ? (
+              <RecipeSuggestionButton
+                recipe={recipes[0]!}
+                isSubmitting={isSubmitting}
+                onPickRecipe={onPickRecipe}
+              />
+            ) : (
+              <div className="grid gap-1">
+                <h4 className="text-xs font-medium text-muted-foreground">
+                  {recipes.find((recipe) => recipe.recipeId === baseId)?.name ??
+                    "Recipe variations"}
+                </h4>
+                <ul className="grid gap-1.5">
+                  {recipes.map((recipe) => (
+                    <li key={recipe.recipeId}>
+                      <RecipeSuggestionButton
+                        recipe={recipe}
+                        isSubmitting={isSubmitting}
+                        onPickRecipe={onPickRecipe}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </li>
+        ))}
       </ul>
     </section>
   );

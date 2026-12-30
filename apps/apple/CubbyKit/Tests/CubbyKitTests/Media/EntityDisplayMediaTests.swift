@@ -54,22 +54,23 @@ struct EntityDisplayMediaTests {
     }
 
     @Test func pinnedCoverMarksOnlyMatchingGalleryItemAndRespectsUseOriginal() throws {
+        let pinnedImage: JSONValue = [
+            "id": "IMG-2B2B",
+            "url": "https://images.example/grinder-2.jpg",
+            "representations": [
+                "original": "https://images.example/grinder-2.jpg",
+                "transparent": "https://images.example/grinder-2-cutout.png",
+                "preferred": "https://images.example/grinder-2.jpg",
+                "preferredKind": "original",
+            ],
+            "sourceClass": "own",
+            "pinned": true,
+        ]
         let raw: JSONValue = [
             "id": "PRD-5555",
             "name": "Synthetic Grinder",
             "displayCover": [
-                "image": [
-                    "id": "IMG-2B2B",
-                    "url": "https://images.example/grinder-2.jpg",
-                    "representations": [
-                        "original": "https://images.example/grinder-2.jpg",
-                        "transparent": "https://images.example/grinder-2-cutout.png",
-                        "preferred": "https://images.example/grinder-2.jpg",
-                        "preferredKind": "original",
-                    ],
-                    "sourceClass": "own",
-                    "pinned": true,
-                ],
+                "image": pinnedImage,
                 "count": 2,
                 "coverMode": "pinned",
             ],
@@ -79,18 +80,7 @@ struct EntityDisplayMediaTests {
                     "url": "https://images.example/grinder-1.jpg",
                     "sourceClass": "own",
                 ],
-                [
-                    "id": "IMG-2B2B",
-                    "url": "https://images.example/grinder-2.jpg",
-                    "representations": [
-                        "original": "https://images.example/grinder-2.jpg",
-                        "transparent": "https://images.example/grinder-2-cutout.png",
-                        "preferred": "https://images.example/grinder-2.jpg",
-                        "preferredKind": "original",
-                    ],
-                    "sourceClass": "own",
-                    "pinned": true,
-                ],
+                pinnedImage,
             ],
         ]
 

@@ -228,29 +228,41 @@ function LineDefaultActionsMenu({
     ingredientId: IngredientShortcode | null,
   ) => void;
 }) {
-  const canToggleScope = Boolean(
-    onToggleSingleOnly && occurrenceCount != null && occurrenceCount > 1,
-  );
-  const canPromote =
-    Boolean(ownerRecipeId && onPromoteOption) &&
+  const toggleScopeAction =
+    onToggleSingleOnly && occurrenceCount != null && occurrenceCount > 1
+      ? {
+          onClick: onToggleSingleOnly,
+          label: singleOnly
+            ? `This line only (switch to all ${occurrenceCount})`
+            : `Apply to this line only (${occurrenceCount} occurrences)`,
+        }
+      : null;
+  const promoteAction =
+    ownerRecipeId &&
+    onPromoteOption &&
     !excluded &&
     activeOptionIndex != null &&
-    activeOptionIndex > 0;
-  const canAlwaysStoreBought =
-    Boolean(onSetSubRecipeDefault) &&
-    subDefault.subRecipeId !== null &&
-    subDefault.candidateStoreBoughtId !== null &&
-    subDefault.candidateStoreBoughtId !== subDefault.defaultSubId;
-  const canClearStoreBought =
-    Boolean(onSetSubRecipeDefault) &&
-    subDefault.subRecipeId !== null &&
-    subDefault.defaultSubId !== null;
+    activeOptionIndex > 0
+      ? () => onPromoteOption(ownerRecipeId, lineId, activeOptionIndex)
+      : null;
+  const { subRecipeId, candidateStoreBoughtId, defaultSubId } = subDefault;
+  const alwaysStoreBoughtAction =
+    onSetSubRecipeDefault &&
+    subRecipeId !== null &&
+    candidateStoreBoughtId !== null &&
+    candidateStoreBoughtId !== defaultSubId
+      ? () => onSetSubRecipeDefault(subRecipeId, candidateStoreBoughtId)
+      : null;
+  const clearStoreBoughtAction =
+    onSetSubRecipeDefault && subRecipeId !== null && defaultSubId !== null
+      ? () => onSetSubRecipeDefault(subRecipeId, null)
+      : null;
 
   if (
-    !canToggleScope &&
-    !canPromote &&
-    !canAlwaysStoreBought &&
-    !canClearStoreBought
+    !toggleScopeAction &&
+    !promoteAction &&
+    !alwaysStoreBoughtAction &&
+    !clearStoreBoughtAction
   )
     return null;
 
@@ -275,47 +287,31 @@ function LineDefaultActionsMenu({
         <MoreIcon className="size-3.5" weight="bold" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        {canToggleScope && onToggleSingleOnly && (
-          <DropdownMenuItem onClick={onToggleSingleOnly}>
+        {toggleScopeAction && (
+          <DropdownMenuItem onClick={toggleScopeAction.onClick}>
             <span className="flex items-center gap-1.5">
               {singleOnly && <CheckIcon className="size-3 text-primary" />}
-              {singleOnly
-                ? `This line only (switch to all ${occurrenceCount})`
-                : `Apply to this line only (${occurrenceCount} occurrences)`}
+              {toggleScopeAction.label}
             </span>
           </DropdownMenuItem>
         )}
-        {canPromote && ownerRecipeId && activeOptionIndex != null && (
-          <DropdownMenuItem
-            disabled={isMutating}
-            onClick={() =>
-              onPromoteOption?.(ownerRecipeId, lineId, activeOptionIndex)
-            }
-          >
+        {promoteAction && (
+          <DropdownMenuItem disabled={isMutating} onClick={promoteAction}>
             Set as recipe default
           </DropdownMenuItem>
         )}
-        {canAlwaysStoreBought &&
-          subDefault.subRecipeId &&
-          subDefault.candidateStoreBoughtId && (
-            <DropdownMenuItem
-              disabled={isMutating}
-              onClick={() =>
-                onSetSubRecipeDefault?.(
-                  subDefault.subRecipeId!,
-                  subDefault.candidateStoreBoughtId,
-                )
-              }
-            >
-              Default to store-bought everywhere
-            </DropdownMenuItem>
-          )}
-        {canClearStoreBought && subDefault.subRecipeId && (
+        {alwaysStoreBoughtAction && (
           <DropdownMenuItem
             disabled={isMutating}
-            onClick={() =>
-              onSetSubRecipeDefault?.(subDefault.subRecipeId!, null)
-            }
+            onClick={alwaysStoreBoughtAction}
+          >
+            Default to store-bought everywhere
+          </DropdownMenuItem>
+        )}
+        {clearStoreBoughtAction && (
+          <DropdownMenuItem
+            disabled={isMutating}
+            onClick={clearStoreBoughtAction}
           >
             Clear store-bought default
           </DropdownMenuItem>

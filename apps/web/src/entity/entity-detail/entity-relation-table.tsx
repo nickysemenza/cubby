@@ -1,4 +1,6 @@
 import type { ConnectedRecordsOutput } from "@cubby/schemas/connected-records";
+import { buildFiltersFromManifest } from "@cubby/schemas/entity-definitions/list-filters";
+import { isAdditiveForRecord } from "@cubby/schemas/entity-fields";
 import { type BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -39,7 +41,6 @@ import {
 import { recordCardMetadata } from "~/entity/entity-list/record-caption";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
 import { getEntityFilters } from "~/entity/filter-manifest";
-import { buildFiltersFromManifest } from "~/entity/filters";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import {
   listEntities,
@@ -59,7 +60,6 @@ import { entityGraph } from "~/integrations/tanstack-query/generated/domains/ent
 import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCurrency } from "~/lib/number-format";
-import { additiveForRecord } from "~/ui/data-ink/table/bulk/table-money";
 import {
   createCubbyColumnHelper,
   createCubbyColumnCollection,
@@ -392,7 +392,7 @@ function relationMoneyTotal(table: CubbyTable<BaseListRow>) {
     .find(
       (column) =>
         column.columnDef.meta?.valueKind === "money" &&
-        additiveForRecord(column) &&
+        isAdditiveForRecord(column.columnDef.meta?.provenance) &&
         sums?.[column.id] !== undefined,
     );
   return money ? sums?.[money.id] : undefined;

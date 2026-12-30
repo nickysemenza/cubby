@@ -90,6 +90,78 @@ export function TemplateDriftAlerts({
 const vendorHelper = createCubbyColumnHelper<VendorFunnel>();
 
 const unlinkedOf = (row: VendorFunnel) => Math.max(0, row.related - row.linked);
+const hasVendorIssue = (row: VendorFunnel) =>
+  row.failed > 0 || unlinkedOf(row) > 0;
+const hasRelatedOrFailed = (row: VendorFunnel) =>
+  row.related > 0 || row.failed > 0;
+
+const NUMERIC_FUNNEL_COLUMNS = [
+  ["linked", "Linked", 80],
+  ["related", "Related", 85],
+  ["known", "Known", 80],
+  ["previewReady", "Preview", 80],
+  ["accepted", "Accepted", 85],
+  ["unattributedCount", "Unattributed", 100],
+] as const satisfies readonly (readonly [
+  (
+    | "linked"
+    | "related"
+    | "known"
+    | "previewReady"
+    | "accepted"
+    | "unattributedCount"
+  ),
+  string,
+  number,
+])[];
+
+function LinkedEmailsMeter({
+  linked,
+  failed,
+  related,
+  pending,
+  variant,
+  unit,
+  relatedNoun,
+  linkedSuffix,
+}: {
+  linked: number;
+  failed: number;
+  related: number;
+  pending?: number;
+  variant?: "row";
+  unit: string;
+  relatedNoun: string;
+  linkedSuffix?: string;
+}) {
+  const exceeds = linked > related;
+  return (
+    <ProgressMeter
+      variant={variant}
+      value={countedProgress({
+        done: exceeds ? related : linked,
+        failed,
+        ...(pending !== undefined ? { active: pending } : {}),
+        total: related,
+        unit,
+      })}
+      label={
+        exceeds ? (
+          <>
+            <b className="font-medium text-foreground">{formatCount(linked)}</b>{" "}
+            linked across {formatCount(related)} {relatedNoun}
+          </>
+        ) : (
+          <>
+            <b className="font-medium text-foreground">{formatCount(linked)}</b>{" "}
+            of {formatCount(related)} {relatedNoun}
+            {linkedSuffix ? ` ${linkedSuffix}` : ""}
+          </>
+        )
+      }
+    />
+  );
+}
 
 const vendorFunnelColumns = createCubbyColumnCollection<VendorFunnel>((add) => {
   add(
@@ -129,7 +201,7 @@ const vendorFunnelColumns = createCubbyColumnCollection<VendorFunnel>((add) => {
     }),
   );
   add(
-    vendorHelper.accessor((row) => unlinkedOf(row), {
+    vendorHelper.accessor(unlinkedOf, {
       id: "unlinked",
       header: "Unlinked",
       size: 90,
@@ -145,66 +217,18 @@ const vendorFunnelColumns = createCubbyColumnCollection<VendorFunnel>((add) => {
       },
     }),
   );
-  add(
-    vendorHelper.accessor("linked", {
-      id: "linked",
-      header: "Linked",
-      size: 80,
-      sortDescFirst: true,
-      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
-      cell: ({ getValue }) => formatCount(getValue()),
-    }),
-  );
-  add(
-    vendorHelper.accessor("related", {
-      id: "related",
-      header: "Related",
-      size: 85,
-      sortDescFirst: true,
-      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
-      cell: ({ getValue }) => formatCount(getValue()),
-    }),
-  );
-  add(
-    vendorHelper.accessor("known", {
-      id: "known",
-      header: "Known",
-      size: 80,
-      sortDescFirst: true,
-      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
-      cell: ({ getValue }) => formatCount(getValue()),
-    }),
-  );
-  add(
-    vendorHelper.accessor("previewReady", {
-      id: "previewReady",
-      header: "Preview",
-      size: 80,
-      sortDescFirst: true,
-      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
-      cell: ({ getValue }) => formatCount(getValue()),
-    }),
-  );
-  add(
-    vendorHelper.accessor("accepted", {
-      id: "accepted",
-      header: "Accepted",
-      size: 85,
-      sortDescFirst: true,
-      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
-      cell: ({ getValue }) => formatCount(getValue()),
-    }),
-  );
-  add(
-    vendorHelper.accessor("unattributedCount", {
-      id: "unattributedCount",
-      header: "Unattributed",
-      size: 100,
-      sortDescFirst: true,
-      meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
-      cell: ({ getValue }) => formatCount(getValue()),
-    }),
-  );
+  for (const [key, header, size] of NUMERIC_FUNNEL_COLUMNS) {
+    add(
+      vendorHelper.accessor(key, {
+        id: key,
+        header,
+        size,
+        sortDescFirst: true,
+        meta: attachCubbyColumnMeta<VendorFunnel>({ numeric: true }),
+        cell: ({ getValue }) => formatCount(getValue()),
+      }),
+    );
+  }
   add(
     vendorHelper.accessor(
       (row) => (row.related > 0 ? row.linked / row.related : -1),
@@ -215,33 +239,14 @@ const vendorFunnelColumns = createCubbyColumnCollection<VendorFunnel>((add) => {
         sortDescFirst: true,
         cell: ({ row }) => {
           const { linked, failed, related } = row.original;
-          const exceeds = linked > related;
           return (
-            <ProgressMeter
+            <LinkedEmailsMeter
               variant="row"
-              value={countedProgress({
-                done: exceeds ? related : linked,
-                failed,
-                total: related,
-                unit: "emails",
-              })}
-              label={
-                exceeds ? (
-                  <>
-                    <b className="font-medium text-foreground">
-                      {formatCount(linked)}
-                    </b>{" "}
-                    linked across {formatCount(related)} related
-                  </>
-                ) : (
-                  <>
-                    <b className="font-medium text-foreground">
-                      {formatCount(linked)}
-                    </b>{" "}
-                    of {formatCount(related)} emails
-                  </>
-                )
-              }
+              linked={linked}
+              failed={failed}
+              related={related}
+              unit="emails"
+              relatedNoun="emails"
             />
           );
         },
@@ -255,7 +260,7 @@ const vendorFunnelSearch = {
   placeholder: "Search vendors…",
 };
 
-/** Sortable, filterable RTable of per-vendor email intake, hiding zero-email vendors by default. */
+/** Sortable, filterable RTable of per-vendor email intake, hiding vendors with no related or failed emails by default. */
 export function VendorFunnelTable({
   vendors,
   overlapNote,
@@ -267,18 +272,18 @@ export function VendorFunnelTable({
   const [issuesOnly, setIssuesOnly] = useState(false);
 
   const zeroCount = useMemo(
-    () => vendors.filter((row) => row.related === 0 && row.failed === 0).length,
+    () => vendors.filter((row) => !hasRelatedOrFailed(row)).length,
     [vendors],
   );
   const issueCount = useMemo(
-    () => vendors.filter((row) => row.failed > 0 || unlinkedOf(row) > 0).length,
+    () => vendors.filter(hasVendorIssue).length,
     [vendors],
   );
 
   const rows = useMemo(() => {
     return vendors.filter((row) => {
-      if (issuesOnly) return row.failed > 0 || unlinkedOf(row) > 0;
-      if (!showZero) return row.related > 0 || row.failed > 0;
+      if (issuesOnly) return hasVendorIssue(row);
+      if (!showZero) return hasRelatedOrFailed(row);
       return true;
     });
   }, [vendors, showZero, issuesOnly]);
@@ -329,8 +334,8 @@ export function VendorFunnelTable({
                 onClick={() => setShowZero((prev) => !prev)}
               >
                 {showZero
-                  ? `Showing ${formatCount(zeroCount)} zero-email`
-                  : `+ ${formatCount(zeroCount)} zero-email`}
+                  ? `Showing ${formatCount(zeroCount)} with no related or failed`
+                  : `+ ${formatCount(zeroCount)} with no related or failed`}
               </Button>
             ) : null}
           </div>
@@ -415,10 +420,8 @@ function ImportQueue({ queue }: { queue: MailImportQueue }) {
   );
 }
 
-/** Global Email stage counts and import queue (without the 3,995-row vendor table). */
 export function EmailFunnelSummary({ data }: { data: Data }) {
   const funnel = data.globalEmailFunnel;
-  const linkedExceedsRelated = funnel.linked > funnel.related;
   return (
     <Section
       headingAs="h2"
@@ -426,31 +429,14 @@ export function EmailFunnelSummary({ data }: { data: Data }) {
       caption={funnel.approximateInboxNote}
     >
       <Stack gap="md">
-        <ProgressMeter
-          value={countedProgress({
-            done: linkedExceedsRelated ? funnel.related : funnel.linked,
-            failed: funnel.failed,
-            active: funnel.pending,
-            total: funnel.related,
-            unit: "order-related emails linked",
-          })}
-          label={
-            linkedExceedsRelated ? (
-              <>
-                <b className="font-medium text-foreground">
-                  {formatCount(funnel.linked)}
-                </b>{" "}
-                linked across {formatCount(funnel.related)} order-related emails
-              </>
-            ) : (
-              <>
-                <b className="font-medium text-foreground">
-                  {formatCount(funnel.linked)}
-                </b>{" "}
-                of {formatCount(funnel.related)} order-related emails linked
-              </>
-            )
-          }
+        <LinkedEmailsMeter
+          linked={funnel.linked}
+          failed={funnel.failed}
+          pending={funnel.pending}
+          related={funnel.related}
+          unit="order-related emails linked"
+          relatedNoun="order-related emails"
+          linkedSuffix="linked"
         />
         <Facts
           layout="inline"

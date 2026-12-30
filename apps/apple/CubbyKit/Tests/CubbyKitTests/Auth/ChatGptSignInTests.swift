@@ -8,13 +8,15 @@
     @Suite("ChatGPT local sign-in", .timeLimit(.minutes(1)))
     struct ChatGptSignInTests {
         private func host(
-            hostId: String, clientId: String?, loginHint: String? = nil
+            hostId: String, clientId: String?, loginHint: String? = nil,
+            permissionRecovery: Bool? = nil
         ) throws -> ChatGptAuthorizationHost {
             var payload: [String: JSONValue] = [
                 "hostId": .string(hostId),
                 "clientId": clientId.map(JSONValue.string) ?? .null,
             ]
             if let loginHint { payload["loginHint"] = .string(loginHint) }
+            if let permissionRecovery { payload["permissionRecovery"] = .bool(permissionRecovery) }
             return try JSONValue.object(payload).decoded()
         }
 
@@ -87,12 +89,10 @@
         // Consent must be requested only when the saved direct permission was removed.
         @Test("Only permission recovery requests consent", arguments: [false, true])
         func permissionRecovery(_ recovery: Bool) throws {
-            let host = try JSONDecoder().decode(
-                ChatGptAuthorizationHost.self,
-                from: Data(
-                    "{\"hostId\":\"urn:uuid:example\",\"clientId\":\"oaiapp_example\",\"permissionRecovery\":\(recovery)}"
-                        .utf8))
-            let attempt = ChatGptAuthorizationAttempt(host: host)
+            let attempt = ChatGptAuthorizationAttempt(
+                host: try host(
+                    hostId: "urn:uuid:example", clientId: "oaiapp_example",
+                    permissionRecovery: recovery))
             let url = try attempt.authorizationURL(
                 redirect: URL(string: "http://127.0.0.1:12345/auth/callback")!)
             let prompt = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!.first {

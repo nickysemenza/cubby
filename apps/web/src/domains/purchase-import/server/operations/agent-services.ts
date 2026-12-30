@@ -233,7 +233,6 @@ export function wakeWaitingDispatch(
     await startOrResumeRunActor({
       runId: current.id,
       purpose: parsedPurpose.data,
-      preferStart: true,
       reason,
     });
     if (options.memberRequested)

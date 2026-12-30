@@ -119,7 +119,7 @@ async function renderListPage(
   });
   onHarness?.();
   await harness.loadRouter();
-  const wrapper = harness.routerWrapper;
+  const wrapper = harness.wrapper;
   return act(async () => render(<div />, { wrapper }));
 }
 

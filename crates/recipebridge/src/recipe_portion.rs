@@ -4,7 +4,7 @@ use ingredient::unit::{
     ConversionTarget, MeasureConversions, MeasureKind, Unit, convert_measure_with_graph, make_graph,
 };
 
-use crate::needs::{yield_ratio_measure, yield_ratio_measure_multi};
+use crate::needs::yield_ratio_measure_multi;
 use crate::{WAmount, WFoodYieldBasis, WFoodYieldBasisKind, WUnavailableReason};
 
 /// Convert a recipe amount through the built-in unit graph, retaining both range bounds.
@@ -99,12 +99,7 @@ pub fn recipe_factor(
     }
 
     let amounts = std::slice::from_ref(amount);
-    let one_batch = WAmount {
-        value: 1.0,
-        upper_value: None,
-        unit: "batch".into(),
-    };
-    if let Some(ratio) = yield_ratio_measure(&one_batch, amounts) {
+    if let Some(ratio) = yield_ratio_measure_multi(&[], amounts) {
         return Ok((ratio.value(), ratio.upper_value()));
     }
 

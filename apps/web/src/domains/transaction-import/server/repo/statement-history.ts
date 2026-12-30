@@ -445,7 +445,6 @@ async function selectStatementHistoryPage(
         providerAmountMinor: BigInt(row.providerAmount),
         description: row.rawDescription,
         merchant: row.merchant,
-        sourceCategory: row.sourceCategory,
         loan: statementLoanInput(
           {
             source: row.source,

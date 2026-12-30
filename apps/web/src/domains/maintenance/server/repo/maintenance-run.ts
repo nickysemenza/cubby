@@ -69,11 +69,7 @@ async function reapStaleRunsAndOrphanedEmails(db: Database): Promise<void> {
       ledgerPartyId: run.ledgerPartyId,
     });
 
-  for (const reaped of reapedRuns)
-    await stopHostedRunWork(db, reaped, {
-      kind: "cancel",
-      reason: "stale_run_reaped",
-    });
+  for (const reaped of reapedRuns) await stopHostedRunWork(db, reaped);
 
   const endedStatusesSql = sql.join(
     ENDED_RUN_STATUSES.map((status) => sql`${status}`),

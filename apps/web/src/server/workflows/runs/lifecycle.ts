@@ -32,10 +32,7 @@ import {
   mailDiscoveryAdmission,
   retainedMailDiscoveryScope,
 } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
-import {
-  runPassMemberRequested,
-  type PassRunPurpose,
-} from "~/domains/run/server/repo/run-execution";
+import { runPassMemberRequested } from "~/domains/run/server/repo/run-execution";
 import { recordRunProgress as recordProgress } from "~/domains/run/server/repo/run-progress";
 import { queueRunSummary } from "~/domains/run/server/repo/run-summary-job";
 import {
@@ -322,7 +319,6 @@ async function launchMailDiscoveryRunActor(
     await startOrResumeRunActor({
       runId: input.runId,
       purpose: "mail_discovery",
-      preferStart: currentAttempt === 0 || actorLive,
       reason: input.automatic ? "launch" : "member_launch",
     });
   });
@@ -534,7 +530,6 @@ async function launchHostedPassRunActor(
     await startOrResumeRunActor({
       runId: input.runId,
       purpose: input.purpose,
-      preferStart: currentAttempt === 0 || actorLive,
       reason: input.automatic ? "launch" : "member_launch",
     });
   });
@@ -549,7 +544,7 @@ async function launchHostedPassRunActor(
  */
 async function launchPassRun(
   db: Database,
-  input: LaunchWorkflowRunInput & { purpose: PassRunPurpose },
+  input: LaunchWorkflowRunInput & { purpose: ExecutedRunPurpose },
 ): Promise<LaunchedWorkflowRun | null> {
   return withTransactionDatabase(db, async (tx) => {
     const [owner] = await getDb(tx)

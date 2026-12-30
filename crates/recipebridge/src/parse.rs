@@ -523,11 +523,10 @@ pub fn format_display_quantity(value: f64, unit: String) -> String {
             };
             (number, metric.to_str().into_owned())
         }
-        Unit::Kilogram => (short(value), "kg".to_string()),
+        unit @ (Unit::Kilogram | Unit::Pound | Unit::Ounce | Unit::FluidOunce) => {
+            (short(value), unit.to_str().into_owned())
+        }
         Unit::Liter => (short(value), "L".to_string()),
-        Unit::Pound => (short(value), "lb".to_string()),
-        Unit::Ounce => (short(value), "oz".to_string()),
-        Unit::FluidOunce => (short(value), "fl oz".to_string()),
         Unit::Quart => (short(value), "qt".to_string()),
         Unit::Gallon => (short(value), "gal".to_string()),
         kitchen @ (Unit::Cup | Unit::Tablespoon | Unit::Teaspoon) => {
@@ -965,12 +964,7 @@ mod tests {
             value: 1000.0,
             upper_value: Some(2000.0),
         };
-        let formatted = format_amount_shopper(ranged);
-        assert!(formatted.contains("lb"), "expected pounds, got {formatted}");
-        assert!(
-            !formatted.contains('g'),
-            "range should not mix units: {formatted}"
-        );
+        assert_eq!(format_amount_shopper(ranged), "2.2 - 4.41 lb");
     }
 
     #[rstest]

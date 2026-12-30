@@ -96,7 +96,7 @@ describe("detailPage", () => {
       await browserHarness.loadRouter();
     });
 
-    render(<div />, { wrapper: browserHarness.routerWrapper });
+    render(<div />, { wrapper: browserHarness.wrapper });
 
     expect(screen.getByText("Record not found")).toBeVisible();
   });

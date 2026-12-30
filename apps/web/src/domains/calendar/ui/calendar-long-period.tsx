@@ -1,5 +1,4 @@
 import {
-  CALENDAR_OVERVIEW_SPEND_FLOOR,
   calendarItemKey,
   calendarItemLateDays,
   calendarOverviewDrawsShipments,
@@ -412,20 +411,6 @@ function longPeriodLayout({
       if (item.kind === "planting") continue;
       if (item.kind === "shipment" && !drawsShipments) continue;
       const onRolledDay = rolled.keys.has(key);
-      const planned = item.kind === "expense" && item.future;
-      if (!onRolledDay && !planned) {
-        const amount = Math.abs(overviewSpendOf(item));
-        if (
-          item.kind === "expense" &&
-          amount < CALENDAR_OVERVIEW_SPEND_FLOOR[period].expense
-        )
-          continue;
-        if (
-          item.kind === "purchase" &&
-          amount < CALENDAR_OVERVIEW_SPEND_FLOOR[period].purchase
-        )
-          continue;
-      }
       const day = onRolledDay ? rolled.date : item.startDate;
       const cell = placement.position.get(epochDayOf(day));
       if (!cell) continue;

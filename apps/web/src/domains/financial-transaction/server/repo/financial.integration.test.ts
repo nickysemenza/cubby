@@ -469,6 +469,7 @@ describe("financial repositories — critical invariants", () => {
       ctx.actor,
     );
     expect(split.output.purchaseId).toBeNull();
+    expect(split.output.purchasePresence).toBe(true);
     expect(await unmatched()).toEqual({ count: 1, netCents: -215 });
     await updateFinancialTransaction(
       ctx.db,
@@ -502,7 +503,10 @@ describe("financial repositories — critical invariants", () => {
       sorts: [],
       pagination: { pageIndex: 0, pageSize: 100 },
     });
-    expect(txs.data.some((row) => row.purchaseId === null)).toBe(true);
+    expect(
+      txs.data.find((row) => row.id === transaction.output.id)
+        ?.purchasePresence,
+    ).toBe(false);
   });
 
   it("reports unknown, pending, and mismatch in cents while excluding void and deleted evidence", async () => {

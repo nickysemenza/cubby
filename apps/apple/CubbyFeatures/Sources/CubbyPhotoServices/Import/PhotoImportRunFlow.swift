@@ -214,32 +214,34 @@ package final class PhotoImportRunFlow {
 
     private func materialize(_ item: PhotoSelectionItem) async throws -> PhotoImportRunPhoto {
         try Task.checkCancellation()
+        let file: PhotoFile
+        let analysis: PhotoLocalAnalysis?
+        let staged: PhotoImportRunPhoto.Staged?
         if let seeded = seededPhotos[item.id] {
-            return PhotoImportRunPhoto(
-                id: item.id, file: seeded.file,
-                provenance: PhotoAnalysisProvenance(
-                    source: item.provenanceSource,
-                    localIdentifier: item.localIdentifier, filename: seeded.file.filename),
-                library: item.importLibraryFields(file: seeded.file), analysis: seeded.analysis,
-                staged: seededStaging[item.id].map {
-                    PhotoImportRunPhoto.Staged(imageID: $0.imageID, sha256: seeded.analysis.sha256)
-                })
-        }
-        preparingWaitingReason = PhotoImportConditions.shared.waitingReason(for: policy.current)
-        do {
-            defer { preparingWaitingReason = nil }
-            try await waitForPreparationConditions { reason in
-                await MainActor.run { self.preparingWaitingReason = reason }
+            file = seeded.file
+            analysis = seeded.analysis
+            staged = seededStaging[item.id].map {
+                PhotoImportRunPhoto.Staged(imageID: $0.imageID, sha256: seeded.analysis.sha256)
             }
+        } else {
+            preparingWaitingReason = PhotoImportConditions.shared.waitingReason(for: policy.current)
+            do {
+                defer { preparingWaitingReason = nil }
+                try await waitForPreparationConditions { reason in
+                    await MainActor.run { self.preparingWaitingReason = reason }
+                }
+            }
+            file = try await materializePhoto(item)
+            try Task.checkCancellation()
+            analysis = nil
+            staged = nil
         }
-        let file = try await materializePhoto(item)
-        try Task.checkCancellation()
         return PhotoImportRunPhoto(
             id: item.id, file: file,
             provenance: PhotoAnalysisProvenance(
                 source: item.provenanceSource,
                 localIdentifier: item.localIdentifier, filename: file.filename),
-            library: item.importLibraryFields(file: file))
+            library: item.importLibraryFields(file: file), analysis: analysis, staged: staged)
     }
 
     package func retryPreparation(_ id: String? = nil) {
@@ -482,15 +484,9 @@ package final class PhotoImportRunFlow {
             failedPreparationItems = []
             preparationErrors = [:]
             for (index, item) in items.enumerated() {
-                if Task.isCancelled {
-                    preparedPhotos = prepared
-                    failedPreparationItems = items.filter { item in !prepared.contains { $0.id == item.id } }
-                    step = .preparationNeedsAttention
-                    flowTask = nil
-                    return
-                }
-                if prepared.contains(where: { $0.id == item.id }) { continue }
                 do {
+                    try Task.checkCancellation()
+                    if prepared.contains(where: { $0.id == item.id }) { continue }
                     prepared.append(try await materialize(item))
                     step = .preparing(completed: index + 1, total: items.count)
                 } catch is CancellationError {

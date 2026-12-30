@@ -255,7 +255,7 @@ function formatReceiptReason(
   isBillingFill: boolean,
 ): string | null {
   if (!meta) return null;
-  if (!isBillingFill && (meta.admissionEmailId || meta.hasAdmission)) {
+  if (!isBillingFill && meta.hasAdmission) {
     return "Scheduled repair";
   }
   if (meta.cause === runCause.enum.member_request) return "Requested by member";

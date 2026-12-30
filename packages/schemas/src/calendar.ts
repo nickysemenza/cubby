@@ -12,9 +12,7 @@ import {
   type GoogleCalendarSyncMode,
   type GoogleCalendarSyncTrigger,
 } from "./calendar-kinds";
-import { type MealOut } from "@cubby/schemas/entities/meal";
-import { type ExpenseOut } from "@cubby/schemas/entities/expense";
-import { type TaskOut, taskOut } from "@cubby/schemas/entities/task";
+import { taskOut } from "@cubby/schemas/entities/task";
 import { expenseBeneficiaryResult } from "./expense-beneficiaries";
 import { fieldResolutionsSchema } from "./field-resolution";
 import {
@@ -727,27 +725,6 @@ const calendarFilterFields = {
     })
     .strict()
     .optional(),
-};
-
-/** The combined calendar's declared sources and date projections. */
-export const calendarSources = {
-  meal: { dates: ["date"] },
-  task: { dates: ["due"] },
-  spending: { dates: ["date"] },
-  project: { projection: "subtree-date-windows" },
-  planting: { dates: ["season", "transplantedOn"] },
-  shipment: { projection: "delivery-and-eta" },
-  outing: { projection: "date-span" },
-  event: { projection: "google-calendar" },
-} as const satisfies {
-  meal: { dates: readonly (keyof MealOut)[] };
-  task: { dates: readonly (keyof TaskOut)[] };
-  spending: { dates: readonly (keyof ExpenseOut)[] };
-  project: { projection: "subtree-date-windows" };
-  planting: { dates: readonly (keyof z.infer<typeof plantingOut>)[] };
-  shipment: { projection: "delivery-and-eta" };
-  outing: { projection: "date-span" };
-  event: { projection: "google-calendar" };
 };
 
 const calendarFiltersInput = z

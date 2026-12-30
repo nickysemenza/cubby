@@ -24,7 +24,7 @@ import {
 
 import { imageJobDisplayStateSql } from "~/domains/image-processing/server/repo/image-job-state";
 import { IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
-import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy";
+import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy-rules";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";

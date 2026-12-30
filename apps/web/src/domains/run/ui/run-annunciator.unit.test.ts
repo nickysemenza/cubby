@@ -76,7 +76,6 @@ describe("buildAnnunciatorTiles", () => {
       messages: [],
       now: NOW,
     });
-    expect(result.firstOutId).toBeNull();
     expect(result.staleHeartbeat).toBe(false);
     expect(result.tiles).toHaveLength(8);
     expect(result.tiles.filter((tile) => tile.firstOut)).toHaveLength(0);
@@ -111,7 +110,7 @@ describe("buildAnnunciatorTiles", () => {
       value: "1 timed",
       severity: "quiet",
     });
-    expect(result.firstOutId).toBeNull();
+    expect(result.tiles.filter((tile) => tile.firstOut)).toEqual([]);
   });
 
   it("assigns ISA-18.2 first-out priority to a closed external gate over downstream lease/heartbeat faults", () => {
@@ -157,7 +156,6 @@ describe("buildAnnunciatorTiles", () => {
       now: NOW,
     });
 
-    expect(result.firstOutId).toBe("gate");
     expect(result.tiles.filter((t) => t.firstOut).map((t) => t.id)).toEqual([
       "gate",
     ]);
@@ -191,7 +189,9 @@ describe("buildAnnunciatorTiles", () => {
       messages: [],
       now: NOW,
     });
-    expect(stuckPasses.firstOutId).toBe("passes");
+    expect(
+      stuckPasses.tiles.filter((t) => t.firstOut).map((t) => t.id),
+    ).toEqual(["passes"]);
 
     const expiredLease = buildAnnunciatorTiles({
       run: makeRun({
@@ -201,7 +201,9 @@ describe("buildAnnunciatorTiles", () => {
       messages: [],
       now: NOW,
     });
-    expect(expiredLease.firstOutId).toBe("lease");
+    expect(
+      expiredLease.tiles.filter((t) => t.firstOut).map((t) => t.id),
+    ).toEqual(["lease"]);
 
     const staleBeat = buildAnnunciatorTiles({
       run: makeRun({
@@ -210,7 +212,9 @@ describe("buildAnnunciatorTiles", () => {
       messages: [],
       now: NOW,
     });
-    expect(staleBeat.firstOutId).toBe("heartbeat");
+    expect(staleBeat.tiles.filter((t) => t.firstOut).map((t) => t.id)).toEqual([
+      "heartbeat",
+    ]);
     expect(staleBeat.staleHeartbeat).toBe(true);
   });
 
@@ -257,10 +261,9 @@ describe("buildAnnunciatorTiles", () => {
       messages,
       now: NOW,
     });
-    expect(result.context.fillPercent).toBe(90);
-    expect(result.context.cacheHitPercent).toBe(89);
     const contextTile = result.tiles.find((t) => t.id === "context");
     expect(contextTile?.value).toBe("90%");
+    expect(contextTile?.ratio).toBe(0.9);
     expect(contextTile?.severity).toBe("warning");
     expect(result.tiles.find((t) => t.id === "cost")?.detail).toBe(
       "89% cached",

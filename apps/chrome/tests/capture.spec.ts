@@ -378,12 +378,31 @@ test("an order list never opens background tabs or calls the server passively", 
   const harness = await launch("consented");
   try {
     await connect(harness);
+    await expect
+      .poll(() => harness.mock.callsTo("commands/next").length)
+      .toBe(1);
+    const callsBefore = harness.mock.calls.length;
     const opened: string[] = [];
     harness.context.on("page", (page) => opened.push(page.url()));
     await visit(harness, LIST_URL);
     await quiet(3_000);
     expect(harness.mock.clips).toHaveLength(0);
-    expect(harness.mock.callsTo("missing-orders")).toHaveLength(0);
+    const unexpectedCalls = harness.mock.calls
+      .slice(callsBefore)
+      .filter((call) => {
+        if (call.path !== "/api/capture/commands/next") return true;
+        expect(call).toEqual({
+          path: "/api/capture/commands/next",
+          method: "POST",
+          body: {
+            evidence: { version: 1, action: "claim" },
+            skipImages: true,
+            productResearch: true,
+          },
+        });
+        return false;
+      });
+    expect(unexpectedCalls).toEqual([]);
     // Only the page this test opened itself.
     expect(opened).toHaveLength(1);
   } finally {
@@ -409,22 +428,11 @@ test("knownIndex lights up a green checkmark badge offline with zero network cal
       .poll(() => harness.mock.callsTo("commands/next").length)
       .toBe(1);
     const callsBefore = harness.mock.calls.length;
-    await visit(harness, `${knownUrl}?utm_source=newsletter&ref=home`);
-    await expect
-      .poll(async () =>
-        harness.worker.evaluate(async () => {
-          const tabs = await chrome.tabs.query({});
-          const tab = tabs.find((candidate) =>
-            candidate.url?.startsWith(
-              "https://catalog.example/products/known-mug",
-            ),
-          );
-          return tab?.id !== undefined
-            ? chrome.action.getBadgeText({ tabId: tab.id })
-            : "";
-        }),
-      )
-      .toBe("✓");
+    const tab = await visit(
+      harness,
+      `${knownUrl}?utm_source=newsletter&ref=home`,
+    );
+    await expect.poll(() => badgeText(harness, tab)).toBe("✓");
     await quiet();
     // Zero network requests to Cubby for browsing a known product page!
     expect(harness.mock.calls.length).toBe(callsBefore);

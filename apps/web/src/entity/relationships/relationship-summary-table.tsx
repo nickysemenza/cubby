@@ -306,7 +306,7 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
     onSortingChange,
   });
 
-  const infiniteScroll = useMemo<InfiniteScrollControls<SummaryTableRow>>(
+  const infiniteScroll = useMemo<InfiniteScrollControls>(
     () => ({
       fetchNextPage: () => {
         if (query.isFetchingNextPage || query.isFetchNextPageError) return;
@@ -324,8 +324,6 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
         void query.fetchNextPage({ cancelRefetch: false });
       },
       isTransitioning: query.isPlaceholderData,
-      // No select-all on an aggregate table; the loaded set is the whole answer.
-      loadAllPages: async () => rows,
     }),
     // oxlint-disable-next-line react/exhaustive-deps -- The fresh wrapper is intentionally excluded; stable semantic members and scalar keys govern this hook.
     [
@@ -334,7 +332,6 @@ export const RelationshipSummaryTable: FC<RelationshipSummaryTableProps> = ({
       query.isFetchingNextPage,
       query.isFetchNextPageError,
       query.isPlaceholderData,
-      rows,
     ],
   );
 

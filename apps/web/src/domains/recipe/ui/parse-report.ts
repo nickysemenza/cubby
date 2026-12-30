@@ -3,8 +3,8 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { getIngredientName } from "~/entity/presentation/recipe-utils";
 import { formatYield } from "~/entity/presentation/recipe-yield";
+import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { wasm } from "~/lib/wasm";
 
 import type { ParsedLineRow } from "./parsed-ingredient-table";
@@ -109,7 +109,7 @@ export const buildRecipeParseReport = (recipe: RecipeOut): string => {
       blocks: section.ingredients.map((ingredient) =>
         buildParseBlock({
           rawLine: ingredient.rawLine ?? "(none)",
-          name: getIngredientName(ingredient),
+          name: getRecipeIngredientName(ingredient),
           amounts: ingredient.amounts,
           modifier: ingredient.modifier,
         }),

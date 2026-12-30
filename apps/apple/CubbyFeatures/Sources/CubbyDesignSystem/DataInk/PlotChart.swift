@@ -38,31 +38,29 @@ nonisolated package struct PlotReading: Hashable, Sendable {
 /// A multi-series `plot.query` chart in the shared reading grammar: the whole plot reads by bucket
 /// key through `markReading` (pointer, drag with haptics, tap to lock, keys, VoiceOver), and the
 /// header above it always says which bucket and how much. Mark taps are never the only way to the
-/// records: `accessory` gets the locked reading for a drill link, and `PlotLegend` lists each lane.
-package struct PlotChart<Accessory: View>: View {
+/// records: `PlotLegend` lists each lane.
+package struct PlotChart: View {
     private let frame: PlotFrame
     private let mode: PlotChartMode
     private let title: String
     private let height: CGFloat
     @Binding private var selection: MarkSelection
-    private let accessory: (PlotReading) -> Accessory
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     package init(
         frame: PlotFrame, mode: PlotChartMode, title: String, selection: Binding<MarkSelection>,
-        height: CGFloat = 160, @ViewBuilder accessory: @escaping (PlotReading) -> Accessory
+        height: CGFloat = 160
     ) {
         self.frame = frame
         self.mode = mode
         self.title = title
         _selection = selection
         self.height = height
-        self.accessory = accessory
     }
 
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            PlotReadoutHeader(frame: frame, reading: reading, accessory: accessory)
+            PlotReadoutHeader(frame: frame, reading: reading)
             if mode == .donut { donut } else { timeChart }
         }
     }
@@ -309,23 +307,11 @@ package struct PlotChart<Accessory: View>: View {
     }
 }
 
-extension PlotChart where Accessory == EmptyView {
-    package init(
-        frame: PlotFrame, mode: PlotChartMode, title: String, selection: Binding<MarkSelection>,
-        height: CGFloat = 160
-    ) {
-        self.init(frame: frame, mode: mode, title: title, selection: selection, height: height) { _ in
-            EmptyView()
-        }
-    }
-}
-
 /// The fixed-height line over a `PlotChart`: the window at rest; the read bucket's label, total
-/// and leading lanes while reading; and the caller's drill once a reading is locked.
-private struct PlotReadoutHeader<Accessory: View>: View {
+/// and leading lanes while reading; and the lock glyph once a reading is locked.
+private struct PlotReadoutHeader: View {
     let frame: PlotFrame
     let reading: PlotReading
-    let accessory: (PlotReading) -> Accessory
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
@@ -337,7 +323,6 @@ private struct PlotReadoutHeader<Accessory: View>: View {
                 Image(.lock).imageScale(.small).foregroundStyle(CubbyTokens.graphiteSecondary)
                     .help("Locked. Press Escape or click again to release.")
                     .accessibilityHidden(true)
-                accessory(reading)
             }
         }
         .font(.caption.monospacedDigit())
@@ -361,8 +346,6 @@ private struct PlotReadoutHeader<Accessory: View>: View {
                         Text(lane.points.first { $0.id == bucket.key }?.valueText ?? "—")
                             .foregroundStyle(CubbyTokens.foreground)
                     }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(lane.label)
                 }
                 if let delta = frame.compareDelta(at: bucket.key) {
                     Text("\(delta) vs prior").foregroundStyle(CubbyTokens.graphiteSecondary)

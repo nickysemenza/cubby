@@ -1077,36 +1077,23 @@ Rules:
         publishes: "ownTable",
         rebuildPhase: "facts",
         inputs: [
-          {
-            table: "Expense",
-            match: { id: "id" },
-            columns: [
-              "purchaseId",
-              "projectId",
-              "productId",
-              "spendingCategoryId",
-              "lineKind",
-              "trade",
-              "costType",
-              "costMinor",
-              "deletedAt",
-            ],
-          },
-          {
-            table: "Expense",
-            match: { purchaseId: "purchaseId" },
-            columns: [
-              "purchaseId",
-              "projectId",
-              "productId",
-              "spendingCategoryId",
-              "lineKind",
-              "trade",
-              "costType",
-              "costMinor",
-              "deletedAt",
-            ],
-          },
+          ...([{ id: "id" }, { purchaseId: "purchaseId" }] as const).map(
+            (match) => ({
+              table: "Expense",
+              match,
+              columns: [
+                "purchaseId",
+                "projectId",
+                "productId",
+                "spendingCategoryId",
+                "lineKind",
+                "trade",
+                "costType",
+                "costMinor",
+                "deletedAt",
+              ],
+            }),
+          ),
           {
             table: "Purchase",
             match: { id: "purchaseId" },
@@ -1624,12 +1611,6 @@ Rules:
           { table: "Expense", from: "purchaseId", to: "id" },
         ]),
         {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [{ table: "Expense", from: "productId", to: "id" }],
-        },
-        {
           table: "Vendor",
           match: { id: "id" },
           columns: ["deletedAt", "id"],
@@ -1661,7 +1642,7 @@ Rules:
         {
           table: "Product",
           match: { id: "id" },
-          columns: ["deletedAt", "id"],
+          columns: ["deletedAt", "id", "brandId"],
           path: [
             { table: "Expense", from: "productId", to: "purchaseId" },
             { table: "Purchase", from: "id", to: "id" },
@@ -1674,12 +1655,6 @@ Rules:
           { table: "Purchase", from: "id", to: "id" },
           { table: "Expense", from: "purchaseId", to: "id" },
         ]),
-        {
-          table: "Purchase",
-          match: { id: "id" },
-          columns: ["deletedAt", "vendorId"],
-          path: [{ table: "Expense", from: "purchaseId", to: "id" }],
-        },
         {
           table: "Vendor",
           match: { id: "id" },
@@ -1694,16 +1669,6 @@ Rules:
           { table: "Purchase", from: "vendorId", to: "id" },
           { table: "Expense", from: "purchaseId", to: "id" },
         ]),
-        {
-          table: "Product",
-          match: { id: "id" },
-          columns: ["deletedAt", "brandId"],
-          path: [
-            { table: "Expense", from: "productId", to: "purchaseId" },
-            { table: "Purchase", from: "id", to: "id" },
-            { table: "Expense", from: "purchaseId", to: "id" },
-          ],
-        },
         {
           table: "Vendor",
           match: { id: "id" },

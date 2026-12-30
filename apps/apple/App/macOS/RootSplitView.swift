@@ -42,7 +42,6 @@ struct RootSplitView: View {
             sidebar
                 .background {
                     SplitColumnCollapse(
-                        contentCollapsed: false,
                         detailCollapsed: !usesContentColumn || !detailVisible)
                 }
         } content: {
@@ -342,7 +341,6 @@ final class NativeBrowserSession {
 /// to its 180pt floor; the probe remembers the content width from before the collapse and puts
 /// it back, never past what leaves Detail its minimum.
 private struct SplitColumnCollapse: NSViewRepresentable {
-    var contentCollapsed: Bool
     var detailCollapsed: Bool
 
     /// The narrowest a record detail column may be beside a list.
@@ -353,13 +351,11 @@ private struct SplitColumnCollapse: NSViewRepresentable {
     func makeNSView(context: Context) -> ColumnProbe { ColumnProbe() }
 
     func updateNSView(_ view: ColumnProbe, context: Context) {
-        view.contentCollapsed = contentCollapsed
         view.detailCollapsed = detailCollapsed
         view.apply()
     }
 
     final class ColumnProbe: NSView {
-        var contentCollapsed = false
         var detailCollapsed = false
         /// The content column's width while detail was last visible beside it.
         private var savedContentWidth: CGFloat?
@@ -388,11 +384,10 @@ private struct SplitColumnCollapse: NSViewRepresentable {
                             self.savedContentWidth = content.viewController.view.frame.width
                         }
                         // Expand the destination before collapsing the old column.
-                        if !self.contentCollapsed { content.isCollapsed = false }
+                        content.isCollapsed = false
                         if !self.detailCollapsed { detail.isCollapsed = false }
-                        if self.contentCollapsed { content.isCollapsed = true }
                         if self.detailCollapsed { detail.isCollapsed = true }
-                        if reopensDetail && !self.contentCollapsed {
+                        if reopensDetail {
                             self.restoreContentWidth(split: split, content: content)
                         }
                         return

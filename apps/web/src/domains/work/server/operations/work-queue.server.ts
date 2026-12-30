@@ -82,8 +82,7 @@ export const workQueueHandlers = implementOperationDomain(workQueueContract, {
   },
   diagnostics: (context) =>
     readKernelDiagnostics(context.db, context.actorContext),
-  retry: (context, input) =>
-    retryKernelWork(context.db, input, context.actorContext),
+  retry: (_context, input) => retryKernelWork(input),
   status: async (context) =>
     readWorkStatus(
       context.db,

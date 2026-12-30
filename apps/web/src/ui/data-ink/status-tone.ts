@@ -115,6 +115,14 @@ type StatusDomain = keyof typeof statusLookups;
  * Falls back to a neutral chip when the value is unknown.
  */
 export function getStatusBadgeProps(
+  domain: "project",
+  value: string | null | undefined,
+): StatusBadgeProps & { icon: Icon };
+export function getStatusBadgeProps(
+  domain: StatusDomain,
+  value: string | null | undefined,
+): StatusBadgeProps;
+export function getStatusBadgeProps(
   domain: StatusDomain,
   value: string | null | undefined,
 ): StatusBadgeProps {

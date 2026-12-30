@@ -230,13 +230,7 @@ package struct EntityListView: View {
                             id: density.rawValue, label: density.label, symbol: density.symbol,
                             view: view, density: density, browsePresentation: nil)
                     }
-                case .timeline:
-                    [
-                        PresentationChoice(
-                            id: view.id, label: view.label, symbol: .calendar,
-                            view: view, density: nil, browsePresentation: nil)
-                    ]
-                case .board, .slot:
+                case .timeline, .board, .slot:
                     [
                         PresentationChoice(
                             id: view.id, label: view.label, symbol: Self.symbol(for: view), view: view,
@@ -440,12 +434,10 @@ package struct EntityListView: View {
                 normalToolbar
             }
         #else
-            if let model, presentationChoices.count > 1 {
+            if let model {
                 ToolbarItem(placement: .primaryAction) {
                     presentationPicker(model)
                 }
-            }
-            if let model {
                 ToolbarItem(placement: .primaryAction) {
                     macViewMenu(model)
                 }
@@ -567,7 +559,7 @@ package struct EntityListView: View {
     }
 
     private var hasControls: Bool {
-        (model != nil && presentationChoices.count > 1) || !descriptor.filters.isEmpty
+        model != nil || !descriptor.filters.isEmpty
             || descriptor.primarySearch != nil || !descriptor.presentation.savedViews.isEmpty
             || !descriptor.sortFields.isEmpty || supportsSelection
     }
@@ -593,7 +585,7 @@ package struct EntityListView: View {
                 Button("Clear search", systemImage: CubbyIcon.clear.systemName) { clearSearch() }
             }
         }
-        if let model, presentationChoices.count > 1 {
+        if let model {
             Menu("View") {
                 ForEach(presentationChoices) { choice in
                     Button {
@@ -881,7 +873,7 @@ package struct EntityListView: View {
                     }
                 }
             }
-            if choice.levels > 0 {
+            if index > 0, choice.levels > 0 {
                 Section("Level") {
                     let levels: [Int?] = [nil] + (1...choice.levels).map { $0 }
                     ForEach(levels, id: \.self) { level in
@@ -1861,14 +1853,13 @@ package struct EntityListView: View {
     @ViewBuilder
     private func tableView(_ model: GenericEntityListModel) -> some View {
         let visibleRows = model.visibleRows
-        let selectableTableRows = visibleListRows
-        let visibleMeta = model.visibleSummary
         let sections = model.visibleSections
         let actions = sectionActions(model)
         let hasMore = model.visibleHasMore
-        let tree = treeIndex(model, sections: sections, rows: visibleRows)
-        let folded = foldedTableIndex(model, sections: sections, rows: visibleRows)
         #if os(macOS)
+            let selectableTableRows = visibleListRows
+            let tree = treeIndex(model, sections: sections, rows: visibleRows)
+            let folded = foldedTableIndex(model, sections: sections, rows: visibleRows)
             // Every column is declared so hides persist; manifest `listHidden` sets the default.
             let fields = allTableFields
             let defaultHidden = hiddenTableColumns
@@ -1876,6 +1867,7 @@ package struct EntityListView: View {
             // owning model before that boundary for their reference actions.
             let cellAppModel = appModel
         #else
+            let visibleMeta = model.visibleSummary
             let fields = tableFields
         #endif
         VStack(spacing: 0) {
@@ -1986,12 +1978,7 @@ package struct EntityListView: View {
                                             batches: model.rootBatches(in: section))
                                 ) { TableRow($0) }
                             } header: {
-                                EntityListSectionHeader(
-                                    section: section, entity: key,
-                                    icon: groupIcon(for: section, model: model),
-                                    actions: actions(section),
-                                    totals: EntityRowPresentation.railTotals(
-                                        descriptor: descriptor, sums: section.sums))
+                                sectionHeader(section, model: model, actions: actions(section))
                             }
                         }
                     } else {
@@ -2096,12 +2083,7 @@ package struct EntityListView: View {
                                             batches: model.rootBatches(in: section), fields: fields)
                                     }
                                 } header: {
-                                    EntityListSectionHeader(
-                                        section: section, entity: key,
-                                        icon: groupIcon(for: section, model: model),
-                                        actions: actions(section),
-                                        totals: EntityRowPresentation.railTotals(
-                                            descriptor: descriptor, sums: section.sums))
+                                    sectionHeader(section, model: model, actions: actions(section))
                                 }
                             }
                         } else {
@@ -2172,20 +2154,7 @@ package struct EntityListView: View {
                         }
                     case .foldedStatus(let leaderID, let load):
                         VStack(spacing: 0) {
-                            switch load {
-                            case .loading:
-                                FoldedProductGroupStatusRow(state: .loading)
-                            case .failed(let message):
-                                FoldedProductGroupStatusRow(
-                                    state: .failed(
-                                        message,
-                                        retry: {
-                                            await model.retryFoldedGroup(leaderID: leaderID)
-                                        })
-                                )
-                            case .loaded:
-                                EmptyView()
-                            }
+                            foldedGroupStatusRow(leaderID: leaderID, load: load, model: model)
                             Divider()
                         }
                     case .foldedMember(let member):
@@ -2470,18 +2439,46 @@ package struct EntityListView: View {
                         sectionRows(model, roots: section.rows, batches: model.rootBatches(in: section))
                     }
                 } header: {
-                    EntityListSectionHeader(
-                        section: section, entity: key, icon: groupIcon(for: section, model: model),
-                        actions: actions(section),
-                        totals: EntityRowPresentation.railTotals(descriptor: descriptor, sums: section.sums)
-                    )
-                    .listRowInsets(EdgeInsets())
+                    sectionHeader(section, model: model, actions: actions(section))
+                        .listRowInsets(EdgeInsets())
                 }
             }
         } else {
             sectionRows(model, roots: model.visibleRows, batches: model.rootBatches(in: nil))
         }
         loadMore(model)
+    }
+
+    private func sectionHeader(
+        _ section: EntityListSection, model: GenericEntityListModel,
+        actions: EntityListSectionHeader.Actions
+    ) -> some View {
+        EntityListSectionHeader(
+            section: section, entity: key, icon: groupIcon(for: section, model: model),
+            actions: actions,
+            totals: EntityRowPresentation.railTotals(descriptor: descriptor, sums: section.sums)
+        )
+    }
+
+    @ViewBuilder
+    private func foldedGroupStatusRow(
+        leaderID: String, load: GenericEntityListModel.FoldedMembersLoad,
+        model: GenericEntityListModel
+    ) -> some View {
+        switch load {
+        case .loading:
+            FoldedProductGroupStatusRow(state: .loading)
+        case .failed(let message):
+            FoldedProductGroupStatusRow(
+                state: .failed(
+                    message,
+                    retry: {
+                        await model.retryFoldedGroup(leaderID: leaderID)
+                    })
+            )
+        case .loaded:
+            EmptyView()
+        }
     }
 
     private func groupIcon(for section: EntityListSection, model: GenericEntityListModel) -> CubbyIcon? {
@@ -2540,22 +2537,8 @@ package struct EntityListView: View {
                     .recordListRowInsets()
                     .selectionDisabled()
                 case .foldedStatus(let leaderID, let load):
-                    switch load {
-                    case .loading:
-                        FoldedProductGroupStatusRow(state: .loading)
-                            .selectionDisabled()
-                    case .failed(let message):
-                        FoldedProductGroupStatusRow(
-                            state: .failed(
-                                message,
-                                retry: {
-                                    await model.retryFoldedGroup(leaderID: leaderID)
-                                })
-                        )
+                    foldedGroupStatusRow(leaderID: leaderID, load: load, model: model)
                         .selectionDisabled()
-                    case .loaded:
-                        EmptyView()
-                    }
                 case .foldedMember(let member):
                     FoldedGroupMemberChrome(diff: member.groupDiff) {
                         listRow(member, columns: columns, contextFields: contextFields, model: model)

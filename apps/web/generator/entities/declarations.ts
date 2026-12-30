@@ -10,7 +10,10 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { validatePredicateBaseline } from "./predicate-baseline.ts";
 import { EntityDeclarationError, SPEC_DIRECTORY } from "./source.ts";
-import { DERIVED_GALLERY_EDGE_NOTE } from "@cubby/schemas/entity-definitions/definition";
+import {
+  DERIVED_GALLERY_EDGE_NOTE,
+  publicReadFieldSchemas,
+} from "@cubby/schemas/entity-definitions/definition";
 import {
   declarationModules,
   declaredGalleryEntities,
@@ -44,33 +47,6 @@ export const loadEntityDeclarationBundle = async (): Promise<{
         throw new EntityDeclarationError(
           `${entry.name} exports filterSchemas; declare filters as descriptors with deriveSchema instead.`,
         );
-      const publicReadSchemas: Record<string, z.ZodType> = {};
-      if (
-        typeof raw.model === "object" &&
-        raw.model !== null &&
-        "fields" in raw.model &&
-        Array.isArray(raw.model.fields)
-      ) {
-        for (const field of raw.model.fields) {
-          if (
-            typeof field === "object" &&
-            field !== null &&
-            "key" in field &&
-            typeof field.key === "string" &&
-            "validation" in field &&
-            typeof field.validation === "object" &&
-            field.validation !== null &&
-            "publicRead" in field.validation &&
-            field.validation.publicRead instanceof z.ZodType
-          ) {
-            const readKey =
-              "readKey" in field && typeof field.readKey === "string"
-                ? field.readKey
-                : field.key;
-            publicReadSchemas[readKey] = field.validation.publicRead;
-          }
-        }
-      }
       declarationModules.set(String(raw.key), {
         path: `../entity-definitions/${entry.name.replace(/\.ts$/, "")}`,
         readSchemas: z
@@ -80,7 +56,7 @@ export const loadEntityDeclarationBundle = async (): Promise<{
             detail: z.instanceof(z.ZodObject),
           })
           .parse(raw.readSchemas),
-        publicReadSchemas,
+        publicReadSchemas: {},
         enumExports: Object.keys(module).filter((key) =>
           key.startsWith("generated"),
         ),
@@ -153,10 +129,20 @@ export const loadEntityDeclarationBundle = async (): Promise<{
   );
   validateEntityIdentitiesParity(entities);
   validatePredicateBaseline(entities);
+  const edges = loaded.flatMap((raw, index) => {
+    const parsed = parsedEntity(raw, index);
+    const mod = declarationModules.get(parsed.key);
+    if (mod && parsed.model) {
+      mod.publicReadSchemas = publicReadFieldSchemas({
+        model: parsed.model,
+      }) as Record<string, z.ZodType>;
+    }
+    return parsed.edges;
+  });
   return {
     entities,
     declarations: loaded,
-    edges: loaded.flatMap((raw, index) => parsedEntity(raw, index).edges),
+    edges,
   };
 };
 

@@ -24,7 +24,7 @@ import {
   type RetainedMail,
   type RetainedMailProvider,
 } from "~/domains/mail/server/repo/retained-mail";
-import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy";
+import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy-rules";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";

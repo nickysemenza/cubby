@@ -136,7 +136,7 @@ struct EntityRowPresentationTests {
         let presentation = EntityRowPresentation.resolve(descriptor: EntityCatalog[.product], row: row)
         #expect(presentation.facts.first?.id == "dataQuality")
         #expect(presentation.facts.first?.value == "Needs you")
-        #expect(EntityRowPresentation.needsData(in: row))
+        #expect(EntityRowPresentation.needsData(in: row.raw))
         let category = EntityRow(
             id: "SPC-1001", title: "Synthetic tools", subtitle: nil, imageURL: nil,
             raw: [
@@ -146,7 +146,7 @@ struct EntityRowPresentationTests {
         let unassessed = EntityRowPresentation.resolve(
             descriptor: EntityCatalog[.spendingCategory], row: category)
         #expect(unassessed.facts.first?.value == "Waiting")
-        #expect(!EntityRowPresentation.needsData(in: category))
+        #expect(!EntityRowPresentation.needsData(in: category.raw))
     }
 
     /// A Product's owners read comma-joined; only the inherited item carries the marker.
@@ -403,14 +403,23 @@ struct EntityRowPresentationTests {
         #expect(fact.value == "Credit card")
     }
 
-    /// A `presence` field reads its declared yes/no label, never the linked shortcode.
+    /// A `presence` field reads its declared yes/no label, never the linked shortcode,
+    /// and stays linked for split charges whose single-purchase `purchaseId` is null.
     @Test func presenceFormatReadsItsLabel() {
         let field = EntityCatalog[.financialTransaction].fields.first { $0.key == "purchasePresence" }!
         let linked = EntityFieldValue.text(
-            in: ["id": "FTX-1001", "purchaseId": "PUR-1001"], field: field, surface: "list")
-        let unlinked = EntityFieldValue.text(in: ["id": "FTX-1001"], field: field, surface: "list")
+            in: ["id": "FTX-1001", "purchaseId": "PUR-1001", "purchasePresence": true],
+            field: field, surface: "list")
+        let splitLinked = EntityFieldValue.text(
+            in: ["id": "FTX-1002", "purchaseId": .null, "purchasePresence": true],
+            field: field, surface: "list")
+        let unlinked = EntityFieldValue.text(
+            in: ["id": "FTX-1003", "purchasePresence": false], field: field, surface: "list")
+        let absent = EntityFieldValue.text(in: ["id": "FTX-1004"], field: field, surface: "list")
         #expect(linked == "Has purchase")
-        #expect(unlinked != nil && unlinked != linked)
+        #expect(splitLinked == "Has purchase")
+        #expect(unlinked == "No purchase")
+        #expect(absent == "No purchase")
     }
     @Test func unavailableQualityNeverRevivesATopLevelNeedsDataStatus() {
         let results: [JSONValue] = [
@@ -423,7 +432,7 @@ struct EntityRowPresentationTests {
                 raw: [
                     "dataQuality": ["status": "needs_data"], "fields": ["dataQuality": ["result": result]],
                 ])
-            #expect(!EntityRowPresentation.needsData(in: row))
+            #expect(!EntityRowPresentation.needsData(in: row.raw))
             let fact = EntityRowPresentation.resolve(descriptor: EntityCatalog[.product], row: row).facts
                 .first { $0.id == "dataQuality" }
             #expect(fact?.value == "Unavailable")

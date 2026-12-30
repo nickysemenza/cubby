@@ -62,11 +62,11 @@ ALTER TABLE "Decision" ADD CONSTRAINT "Decision_retired_link_shape_check" CHECK 
 
 /**
  * Desired-state DDL for the database catalog check beyond the Drizzle schema:
- * retired business triggers, suggestion projection indexes and mail view,
- * plus classification constraints. db:check applies it only to its scratch
- * model database and compares that catalog with a migration-built database.
- * Changes require targeted SQL in an unmerged migration, not another copy of
- * this whole script.
+ * product brand, classification constraints, email link decision fence,
+ * decision current-state, and derived capture DDL. db:check applies it only
+ * to its scratch model database and compares that catalog with a
+ * migration-built database. Changes require targeted SQL in an unmerged
+ * migration, not another copy of this whole script.
  */
 export function renderDerivedDdl(): string {
   return `${productBrandDdl()}\n\n${classificationConstraintSql()}\n\n${emailLinkDecisionFenceDdl()}\n\n${decisionCurrentStateDdl()}\n\n${derivedCaptureDdl()}\n`;

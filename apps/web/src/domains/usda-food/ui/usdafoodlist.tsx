@@ -1,3 +1,7 @@
+import {
+  buildFiltersFromManifest,
+  filterGetterFromColumnFilters,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type { UsdaFoodListRow, USDAFoodSortField } from "@cubby/schemas/usda";
 import { usdaListInput } from "@cubby/schemas/usda";
 import { type DataType, dataTypeLabel } from "@cubby/schemas/usda-food";
@@ -14,10 +18,6 @@ import {
 } from "~/entity/entity-list/list-search";
 import { resolveListView } from "~/entity/entity-list/resolve-list-view";
 import { getEntityFilters } from "~/entity/filter-manifest";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromColumnFilters,
-} from "~/entity/filters";
 import { useEntityList } from "~/entity/hooks/use-entity-list";
 import { useEntityMetadata } from "~/entity/metadata";
 import { KEY_NUTRIENTS } from "~/entity/presentation/nutrients-summary";

@@ -1455,14 +1455,13 @@ export function compactPageBundle(
      */
     const ARRIVAL =
       /^_(?:pos|psq|ss|sid|fid|v|gl|ga|kx)$|^(?:utm|cm|mc|sc|pf|pd|pr|hsa|ga|ref)_|^(?:ref|from|pos|position|via|th|fpw|srsltid|(?:alm)?brand_?id)$/iu;
-    const namesProduct = (raw: string, href: string) => {
-      const loss = inspectQueryLoss(raw, href);
-      return (
-        !!loss &&
-        PRODUCT_HREF_PATH.test(new URL(href).pathname) &&
-        loss.dropped.every(({ name }) => ARRIVAL.test(name))
-      );
-    };
+    const namesProduct = (
+      loss: ReturnType<typeof inspectQueryLoss>,
+      pathname: string,
+    ) =>
+      !!loss &&
+      PRODUCT_HREF_PATH.test(pathname) &&
+      loss.dropped.every(({ name }) => ARRIVAL.test(name));
     /** An unnamed link can still be a card's photo, or cover the whole card. */
     const hasRoom = (anchor: HTMLAnchorElement) =>
       [anchor, ...anchor.querySelectorAll("img")].some((element) => {
@@ -1472,6 +1471,22 @@ export function compactPageBundle(
     const photoName = (anchor: HTMLAnchorElement) => {
       const [image, ...others] = anchor.querySelectorAll("img");
       return image && !others.length && visible(image) ? clean(image.alt) : "";
+    };
+    let namedDestinations: Set<string> | null = null;
+    const hasNamedDestination = (href: string) => {
+      if (!namedDestinations) {
+        namedDestinations = new Set();
+        for (const link of anchors) {
+          if (
+            !visible(link) ||
+            !(clean(link.ariaLabel) || photoName(link) || visibleRowText(link))
+          )
+            continue;
+          const target = losslessUrl(printedHref(link));
+          if (target) namedDestinations.add(target);
+        }
+      }
+      return namedDestinations.has(href);
     };
     const navigationCandidate = (anchor: HTMLAnchorElement, menu: boolean) => {
       if (!visible(anchor)) return null;
@@ -1493,9 +1508,10 @@ export function compactPageBundle(
         !(!menu && listing(parsed, anchor))
       )
         return null;
+      const loss = inspectQueryLoss(rawHref!, href);
       if (
-        losslessUrl(rawHref) !== href &&
-        (menu || !namesProduct(rawHref!, href)) &&
+        (!loss || loss.dropped.length > 0) &&
+        (menu || !namesProduct(loss, parsed.pathname)) &&
         !(normalizedDetails.get(anchor) === href && pairedDetails.has(href))
       )
         return null;
@@ -1503,12 +1519,8 @@ export function compactPageBundle(
       const path = linkPath(parsed, anchor);
       if (!path) return null;
       // An address names an icon, unless a link to it has a name of its own.
-      const named = (link: HTMLAnchorElement) =>
-        losslessUrl(printedHref(link)) === href &&
-        visible(link) &&
-        (clean(link.ariaLabel) || photoName(link) || visibleRowText(link));
       let printed = visibleRowText(anchor);
-      if (!printed && path === "index" && !anchors.some(named))
+      if (!printed && path === "index" && !hasNamedDestination(href))
         printed =
           clean(anchor.querySelector("img")?.alt) ||
           clean(decodeURI(parsed.pathname).replace(/.*\/(?=.)|[-/]/gu, " "));
@@ -1772,10 +1784,10 @@ export function compactPageBundle(
     return ldTexts(record["text"] ?? record["name"], depth + 1);
   };
   /**
-   * The page's Recipe JSON-LD as a script block plus readable markup, so
-   * Cubby's recipe parser has something to read without a recipe card.
+   * Readable markup built from the page's Recipe JSON-LD when no recipe card
+   * is present; the worker injects the WASM-scrubbed JSON-LD script once.
    */
-  const recipeFromJsonLd = (): { script: string; readable: string } | null => {
+  const recipeFromJsonLd = (): string | null => {
     let recipe;
     for (const record of ldRecords(jsonLd, ["@graph", "mainEntity"], 6)) {
       if (ldTypes(record).includes("recipe")) {
@@ -1784,30 +1796,24 @@ export function compactPageBundle(
       }
     }
     if (!recipe) return null;
-    const script = `<script type="application/ld+json">${JSON.stringify({
-      "@context": "https://schema.org",
-      ...recipe,
-    }).replaceAll("<", "\\u003c")}</script>`;
     const list = (tag: "ul" | "ol", items: string[]) =>
       items.length
         ? `<${tag}>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</${tag}>`
         : "";
     const name = ldTexts(recipe["name"])[0] ?? title;
     const description = ldTexts(recipe["description"])[0];
-    const readable = [
+    return [
       name ? `<h1>${escapeHtml(name)}</h1>` : "",
       description ? `<p>${escapeHtml(description)}</p>` : "",
       list("ul", ldTexts(recipe["recipeIngredient"])),
       list("ol", ldTexts(recipe["recipeInstructions"])),
     ].join("");
-    return { script, readable };
   };
 
   const readRecipe = (): string | undefined => {
-    // Recipes keep a cleaned copy of their card markup for Cubby's recipe
-    // parser, with the page's scrubbed Recipe JSON-LD alongside it.
+    // Recipes keep a cleaned copy of their card markup (or JSON-LD readable
+    // fallback) for Cubby's recipe parser; the worker injects scrubbed JSON-LD.
     let recipeHtml: string | undefined;
-    const fromLd = recipeFromJsonLd();
     if (recipeRoot) {
       const allowed = new Set([
         "href",
@@ -1844,17 +1850,14 @@ export function compactPageBundle(
       const copy = cloneVisible(recipeRoot);
       if (copy) {
         const html = copy.outerHTML;
-        const withLd = fromLd ? `<div>${fromLd.script}${html}</div>` : html;
-        if (withLd.length <= limits.recipeHtml) recipeHtml = withLd;
-        else if (html.length <= limits.recipeHtml) recipeHtml = html;
+        if (html.length <= limits.recipeHtml) recipeHtml = html;
       }
     }
-    if (!recipeHtml && fromLd) {
-      const html = `<article>${fromLd.script}${fromLd.readable}</article>`;
-      if (html.length <= limits.recipeHtml) recipeHtml = html;
-      else {
-        const readable = `<article>${fromLd.readable}</article>`;
-        if (readable.length <= limits.recipeHtml) recipeHtml = readable;
+    if (!recipeHtml) {
+      const readable = recipeFromJsonLd();
+      if (readable) {
+        const html = `<article>${readable}</article>`;
+        if (html.length <= limits.recipeHtml) recipeHtml = html;
       }
     }
     return recipeHtml;
@@ -3077,11 +3080,11 @@ export function compactPageBundle(
     const orderByUrl = new Map<string, string>();
     const conflicts = new Set<string>();
     for (const [row, { orderId, links }] of byRow) {
-      if (ambiguous.has(row) || orderId.length > 64) continue;
+      if (ambiguous.has(row)) continue;
       const chosen =
         links.length === 1 ? links : links.filter((link) => link.strong);
       // Match browserOrderKey. Hyphens distinguish AB-123 from AB123.
-      const key = orderId.trim().replace(/^#\s*/u, "").toUpperCase();
+      const key = orderId.toUpperCase();
       // A card with competing detail links cannot prove a match, but it
       // can contradict both an order and a URL claimed on other cards.
       if (chosen.length > 1) conflicts.add(key);

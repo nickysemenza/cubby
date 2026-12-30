@@ -34,6 +34,7 @@ interface ShowSetRow {
   outingShortcode: string;
   /** Set place override name, else the outing's place name; null when neither is live. */
   placeName: string | null;
+  rating: number | null;
 }
 
 const ratingNumber = (value: string | null): number | null =>
@@ -42,12 +43,11 @@ const ratingNumber = (value: string | null): number | null =>
 export function buildShowTargets(
   sets: readonly ShowSetRow[],
   artistNamesBySet: ReadonlyMap<string, readonly string[]>,
-  ratingBySet: ReadonlyMap<string, number | null>,
 ): RankingTarget<"outing">[] {
   return sets
     .map((set): RankingTarget<"outing"> => {
       const names = artistNamesBySet.get(set.setId) ?? [];
-      const seedRating = ratingBySet.get(set.setId) ?? null;
+      const seedRating = set.rating;
       return {
         id: set.setId,
         internalId: set.setId,
@@ -161,10 +161,6 @@ export async function loadShowTargets(
     names.push(credit.name);
     artistNamesBySet.set(credit.outingSetId, names);
   }
-  const ratingBySet = new Map<string, number | null>(
-    sets.map((set) => [set.setId, ratingNumber(set.rating)]),
-  );
-
   return buildShowTargets(
     sets.map((set) => ({
       setId: set.setId,
@@ -177,8 +173,8 @@ export async function loadShowTargets(
         (set.placeOverrideId && placeNames.get(set.placeOverrideId)) ??
         (set.outingPlaceId && placeNames.get(set.outingPlaceId)) ??
         null,
+      rating: ratingNumber(set.rating),
     })),
     artistNamesBySet,
-    ratingBySet,
   );
 }

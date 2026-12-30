@@ -10,14 +10,12 @@
 
 use std::collections::BTreeMap;
 
-use ingredient::DensityQualifier;
+use ingredient::{DensityQualifier, IngredientUsage, Quantity, classify_usage};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
-
-use ingredient::Quantity;
 
 use crate::WAmount;
 use crate::costing::{WRecipeRow, WRowKind};
@@ -210,6 +208,24 @@ impl ResolvedLine {
             })
         })
     }
+
+    /// Effective ingredient usage: persisted non-`Normal` usage keeps precedence
+    /// only when the line stayed on its primary ingredient (option 0); otherwise
+    /// classify from the resolved name/modifier plus authored line/section.
+    pub(crate) fn effective_ingredient_usage(&self, row: &WRecipeRow) -> IngredientUsage {
+        let kept_primary_ingredient = row.kind == WRowKind::Ingredient
+            && self.kind == WRowKind::Ingredient
+            && self.active_option_index == Some(0);
+        match row.usage {
+            Some(u) if kept_primary_ingredient && u != IngredientUsage::Normal => u,
+            _ => classify_usage(
+                &self.name,
+                self.modifier.as_deref(),
+                row.raw_line.as_deref(),
+                row.section_name.as_deref(),
+            ),
+        }
+    }
 }
 
 /// Resolve an option's effective amounts/quantity, inheriting the primary row's
@@ -288,6 +304,31 @@ fn from_primary(
     }
 }
 
+fn from_substitute(
+    primary: &PrimaryLine<'_>,
+    sub_id: &str,
+    name: &str,
+    excluded: bool,
+    sub_recipe_mode: WSubRecipeDecisionMode,
+    decision_source: WDecisionSource,
+) -> ResolvedLine {
+    ResolvedLine {
+        kind: WRowKind::Ingredient,
+        target_id: sub_id.to_string(),
+        name: name.to_string(),
+        amounts: primary.amounts.to_vec(),
+        quantity: primary.quantity.cloned(),
+        modifier: primary.modifier.map(str::to_string),
+        density_qualifier: primary.density_qualifier,
+        retained_fraction: primary.retained_fraction,
+        excluded,
+        sub_recipe_mode,
+        active_option_index: None,
+        decision_source,
+        product_id: None,
+    }
+}
+
 /// Resolve a recipe line using the 3-layer precedence ladder:
 /// 1. `decisions.get(line_path)`
 /// 2. Target recipe's `default_substitute_ingredient_id` (when primary is a sub-recipe)
@@ -311,23 +352,15 @@ pub fn resolve_line(
     {
         let name = decision
             .and_then(|d| non_empty_str(d.substitute_ingredient_name.as_deref()))
-            .unwrap_or(primary.name)
-            .to_string();
-        ResolvedLine {
-            kind: WRowKind::Ingredient,
-            target_id: sub_id.to_string(),
+            .unwrap_or(primary.name);
+        from_substitute(
+            primary,
+            sub_id,
             name,
-            amounts: primary.amounts.to_vec(),
-            quantity: primary.quantity.cloned(),
-            modifier: primary.modifier.map(str::to_string),
-            density_qualifier: primary.density_qualifier,
-            retained_fraction: primary.retained_fraction,
             excluded,
             sub_recipe_mode,
-            active_option_index: None,
-            decision_source: WDecisionSource::Decision,
-            product_id: None,
-        }
+            WDecisionSource::Decision,
+        )
     } else if let Some(idx) = decision.and_then(|d| d.option_index) {
         if idx == 0 {
             from_primary(
@@ -382,21 +415,15 @@ pub fn resolve_line(
                 WDecisionSource::RecipeDefault,
             )
         } else {
-            ResolvedLine {
-                kind: WRowKind::Ingredient,
-                target_id: sub_id.to_string(),
-                name: non_empty_str(sub_name).unwrap_or(primary.name).to_string(),
-                amounts: primary.amounts.to_vec(),
-                quantity: primary.quantity.cloned(),
-                modifier: primary.modifier.map(str::to_string),
-                density_qualifier: primary.density_qualifier,
-                retained_fraction: primary.retained_fraction,
+            let name = non_empty_str(sub_name).unwrap_or(primary.name);
+            from_substitute(
+                primary,
+                sub_id,
+                name,
                 excluded,
                 sub_recipe_mode,
-                active_option_index: None,
-                decision_source: WDecisionSource::RecipeDefault,
-                product_id: None,
-            }
+                WDecisionSource::RecipeDefault,
+            )
         }
     } else {
         from_primary(primary, excluded, sub_recipe_mode, WDecisionSource::Primary)

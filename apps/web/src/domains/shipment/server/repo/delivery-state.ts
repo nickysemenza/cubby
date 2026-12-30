@@ -55,7 +55,7 @@ export const etaCandidateSchema = z.object({
 });
 export type EtaCandidate = z.infer<typeof etaCandidateSchema>;
 
-const stateRow = z.object({
+export const stateRow = z.object({
   id: z.string(),
   shortcode: z.string(),
   purchaseId: z.string().nullable(),

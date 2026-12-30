@@ -16,7 +16,6 @@ import {
   entityLabel,
   isBrowserRoutedEntity,
 } from "~/entity/entities";
-import { REFERENTIAL_LIVENESS_INPUT } from "~/entity/entity-integrity";
 import { entityIntegrity } from "~/integrations/tanstack-query/generated/domains/entityIntegrity.gen";
 import { integrityProblems } from "~/integrations/tanstack-query/generated/domains/integrityProblems.gen";
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
@@ -97,7 +96,9 @@ export function EntityIntegrityTab() {
   const catalogQuery = useQuery(entityIntegrity.catalog.queryOptions(null));
   const catalog = catalogQuery.data;
   const referentialLivenessQuery = useQuery({
-    ...integrityProblems.getByType.queryOptions(REFERENTIAL_LIVENESS_INPUT),
+    ...integrityProblems.getByType.queryOptions({
+      key: "referentialLivenessViolations",
+    }),
     select: (result) => result.items,
   });
   const violations =

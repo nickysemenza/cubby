@@ -55,12 +55,7 @@ private final class RequestScript: @unchecked Sendable {
 @Suite("PhotoImportTransaction recovery", .serialized)
 struct PhotoImportStagerTests {
     private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        let credentials = CredentialProvider(host: "localhost:3000", store: store)
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!, credentials: credentials,
-            session: PhotoImportStagerStub.session())
+        try Fixtures.client(session: PhotoImportStagerStub.session())
     }
 
     /// A route whose source and target are both `.product`, so `reconcileAfterAmbiguousCommit`'s
@@ -180,10 +175,10 @@ struct PhotoImportStagerTests {
         #expect(committed == ["c1"])
 
         let requests = script.seen.withLock { $0 }
-        #expect(requests.count == 3)
+        try #require(requests.count == 3)
         #expect(requests[1].path == "/api/operations/photoImport.stage")
         let commitImages = try #require(requests[2].fields["images"]?.arrayValue)
-        #expect(commitImages.count == 1)
+        try #require(commitImages.count == 1)
         #expect(commitImages[0]["imageId"]?.stringValue == "IMG-NEW")
         #expect(commitImages[0]["duplicateDecision"]?.stringValue == "keepBoth")
     }
@@ -316,7 +311,7 @@ struct PhotoImportStagerTests {
 
         let commitImages = try #require(
             script.seen.withLock { $0 }.last?.fields["images"]?.arrayValue)
-        #expect(commitImages.count == 1)
+        try #require(commitImages.count == 1)
         #expect(commitImages[0]["source"] == nil)
     }
 
@@ -469,7 +464,7 @@ struct PhotoImportStagerTests {
         #expect(second == ["b"])
 
         let requests = script.seen.withLock { $0 }
-        #expect(requests.count == 4)
+        try #require(requests.count == 4)
         let secondCommit = try #require(requests[3].fields["images"]?.arrayValue)
         #expect(secondCommit.map { $0["clientId"]?.stringValue } == ["b"])
         #expect(await transaction.committedImageIDs == ["a": ImageCode("IMG-A"), "b": ImageCode("IMG-B")])
@@ -533,7 +528,7 @@ struct PhotoImportStagerTests {
         #expect(result.committedClientIDs.count == 101)
         #expect(result.createdDestinations == [draftID: "PRD-NEW1"])
         let commits = script.seen.withLock { $0 }
-        #expect(commits.count == 2)
+        try #require(commits.count == 2)
         #expect(commits[0].fields["images"]?.arrayValue?.count == 100)
         #expect(commits[0].fields["creates"]?.arrayValue?.count == 1)
         #expect(commits[1].fields["creates"]?.arrayValue?.isEmpty == true)
@@ -617,6 +612,18 @@ struct PhotoImportStagerTests {
             PhotoImportCommitPayload.self, from: Data(unreadable.utf8))
         #expect(recovered.items.map(\.clientID) == ["c1"])
         #expect(recovered.items.first?.suggestionSnapshot == nil)
+
+        script.push(status: 200, json: commitSuccessResponse(imageID: "IMG-1"))
+        let recoveredResult = try await PhotoImportCommitTransaction(
+            payload: recovered, client: try makeClient()
+        )
+        .commit()
+        #expect(recoveredResult.committedClientIDs == ["c1"])
+        let commits = script.seen.withLock { $0 }
+        try #require(commits.count == 2)
+        let recoveredSent = try #require(commits[1].fields["images"]?.arrayValue?.first)
+        #expect(recoveredSent["imageId"]?.stringValue == "IMG-1")
+        #expect(recoveredSent["suggestionSnapshot"] == nil)
     }
 
     /// The journal marking a chunk in flight must be on disk before the POST; a write failure
@@ -656,7 +663,9 @@ struct PhotoImportStagerTests {
         }
         let draft = try gardenItems(40, draftID: "bed-day")
         let chunks = PhotoImportCommitTransaction.planChunks(singles + draft)
-        #expect(chunks.map(\.count) == [70, 40])
+        try #require(chunks.count == 2)
+        #expect(chunks[0].map(\.clientID) == singles.map(\.clientID))
+        #expect(chunks[1].map(\.clientID) == draft.map(\.clientID))
         #expect(chunks.allSatisfy { $0.count <= PhotoImportLimits.maximumItemsPerRequest })
 
         let oversized = PhotoImportCommitTransaction.planChunks(try gardenItems(101, draftID: "bed-day"))
@@ -690,7 +699,7 @@ struct PhotoImportStagerTests {
             .commit()
         #expect(result.committedClientIDs.count == 101)
         let commits = script.seen.withLock { $0 }
-        #expect(commits.count == 2)
+        try #require(commits.count == 2)
         let attached = try #require(commits[1].fields["images"]?.arrayValue?.first)
         #expect(attached["routeId"]?.stringValue == "garden-entry-self")
         #expect(attached["source"]?["id"]?.stringValue == "GDE-NEW1")
@@ -733,13 +742,18 @@ struct PhotoImportStagerTests {
             finalJournal.payload.items.map(\.clientID).filter {
                 !finalJournal.committedClientIDs.contains($0)
             } == ["c100"])
-        let asked = try #require(script.seen.withLock { $0 }.first?.fields["imageIds"]?.arrayValue)
+        let requests = script.seen.withLock { $0 }
+        try #require(requests.count == 1)
+        let asked = try #require(requests[0].fields["imageIds"]?.arrayValue)
+        let askedIDs = Set(asked.compactMap(\.stringValue))
         #expect(asked.count == 100)
+        #expect(askedIDs == Set((0..<100).map { "IMG-\($0)" }))
+        #expect(!askedIDs.contains("IMG-100"))
     }
 }
 
 private final class JournalLog: Sendable {
-    private let entries = Mutex<[PhotoImportCommitTransaction.Journal]>([])
-    func append(_ journal: PhotoImportCommitTransaction.Journal) { entries.withLock { $0.append(journal) } }
-    var last: PhotoImportCommitTransaction.Journal? { entries.withLock { $0.last } }
+    private let latest = Mutex<PhotoImportCommitTransaction.Journal?>(nil)
+    func append(_ journal: PhotoImportCommitTransaction.Journal) { latest.withLock { $0 = journal } }
+    var last: PhotoImportCommitTransaction.Journal? { latest.withLock { $0 } }
 }

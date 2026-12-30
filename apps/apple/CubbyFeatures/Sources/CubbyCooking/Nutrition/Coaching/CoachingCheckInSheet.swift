@@ -805,11 +805,6 @@ package struct CoachingCheckInSheet: View {
     private func saveDayReview(
         date: PlainDate, completeness: DayCompletenessReview, editedNote: String? = nil
     ) async {
-        guard canReviewDays, windowDays.contains(where: { $0.date == date }) else { return }
-        let key = date.rawValue
-        savingDayDate = key
-        dayReviewError = nil
-        defer { savingDayDate = nil }
         let trimmedEdit = editedNote?.trimmingCharacters(in: .whitespacesAndNewlines)
         let note: NativeField<String?> =
             if let trimmedEdit {
@@ -817,7 +812,7 @@ package struct CoachingCheckInSheet: View {
             } else {
                 .absent
             }
-        do {
+        await mutateDayReview(for: date, clearDraftNote: editedNote != nil) {
             _ = try await appModel.client.saveCoachingDayReview(
                 SaveCoachingDayReviewInput(
                     memberId: memberId,
@@ -826,28 +821,28 @@ package struct CoachingCheckInSheet: View {
                     note: note
                 )
             )
-            if editedNote != nil { dayNotes[key] = nil }
-            await loadPreview()
-            await onChanged()
-        } catch {
-            if !Task.isCancelled {
-                dayReviewError = error.userMessage
-                await loadPreview()
-            }
         }
     }
 
     private func clearDayReview(date: PlainDate) async {
+        await mutateDayReview(for: date, clearDraftNote: true) {
+            _ = try await appModel.client.clearCoachingDayReview(
+                ClearCoachingDayReviewInput(memberId: memberId, date: date)
+            )
+        }
+    }
+
+    private func mutateDayReview(
+        for date: PlainDate, clearDraftNote: Bool, operation: () async throws -> Void
+    ) async {
         guard canReviewDays, windowDays.contains(where: { $0.date == date }) else { return }
         let key = date.rawValue
         savingDayDate = key
         dayReviewError = nil
         defer { savingDayDate = nil }
         do {
-            _ = try await appModel.client.clearCoachingDayReview(
-                ClearCoachingDayReviewInput(memberId: memberId, date: date)
-            )
-            dayNotes[key] = nil
+            try await operation()
+            if clearDraftNote { dayNotes[key] = nil }
             await loadPreview()
             await onChanged()
         } catch {

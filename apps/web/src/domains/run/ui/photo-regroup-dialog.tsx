@@ -13,6 +13,26 @@ import {
   type RegroupAction,
 } from "./photo-review-model";
 
+const MERGE_MODE_OPTIONS: ReadonlyArray<{
+  mode: MergeStockMode;
+  id: string;
+  label: string;
+  defaultDescription: string;
+}> = [
+  {
+    mode: "extra_views",
+    id: "photo-merge-extra-views",
+    label: "Extra views of the same item",
+    defaultDescription: "Keep one count; do not add quantities together.",
+  },
+  {
+    mode: "additional_copies",
+    id: "photo-merge-additional-copies",
+    label: "Additional copies",
+    defaultDescription: "Combine both groups’ counts into one inventory entry.",
+  },
+];
+
 /**
  * Paired before/after confirmation for photo regrouping (moves, splits,
  * setting aside a loose label, and combining groups). Reuses `ConfirmDialog`
@@ -73,7 +93,7 @@ export function PhotoRegroupDialog({
 
   return (
     <ConfirmDialog
-      open={Boolean(action)}
+      open
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
@@ -106,56 +126,33 @@ export function PhotoRegroupDialog({
               <span className="block font-medium text-foreground">
                 Are these extra views or additional copies?
               </span>
-              <label
-                htmlFor="photo-merge-extra-views"
-                aria-label="Extra views of the same item"
-                className="flex cursor-pointer items-start gap-2"
-              >
-                <input
-                  id="photo-merge-extra-views"
-                  type="radio"
-                  name="photo-merge-stock-mode"
-                  value="extra_views"
-                  checked={mergeMode === "extra_views"}
-                  disabled={Boolean(mergeBlocks.extra_views)}
-                  onChange={() => setMergeMode("extra_views")}
-                  className="mt-0.5"
-                />
-                <span>
-                  <strong className="block font-medium">
-                    Extra views of the same item
-                  </strong>
-                  <span className="block text-muted-foreground">
-                    {mergeBlocks.extra_views ??
-                      "Keep one count; do not add quantities together."}
+              {MERGE_MODE_OPTIONS.map((option) => (
+                <label
+                  key={option.mode}
+                  htmlFor={option.id}
+                  aria-label={option.label}
+                  className="flex cursor-pointer items-start gap-2"
+                >
+                  <input
+                    id={option.id}
+                    type="radio"
+                    name="photo-merge-stock-mode"
+                    value={option.mode}
+                    checked={mergeMode === option.mode}
+                    disabled={Boolean(mergeBlocks[option.mode])}
+                    onChange={() => setMergeMode(option.mode)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong className="block font-medium">
+                      {option.label}
+                    </strong>
+                    <span className="block text-muted-foreground">
+                      {mergeBlocks[option.mode] ?? option.defaultDescription}
+                    </span>
                   </span>
-                </span>
-              </label>
-              <label
-                htmlFor="photo-merge-additional-copies"
-                aria-label="Additional copies"
-                className="flex cursor-pointer items-start gap-2"
-              >
-                <input
-                  id="photo-merge-additional-copies"
-                  type="radio"
-                  name="photo-merge-stock-mode"
-                  value="additional_copies"
-                  checked={mergeMode === "additional_copies"}
-                  disabled={Boolean(mergeBlocks.additional_copies)}
-                  onChange={() => setMergeMode("additional_copies")}
-                  className="mt-0.5"
-                />
-                <span>
-                  <strong className="block font-medium">
-                    Additional copies
-                  </strong>
-                  <span className="block text-muted-foreground">
-                    {mergeBlocks.additional_copies ??
-                      "Combine both groups’ counts into one inventory entry."}
-                  </span>
-                </span>
-              </label>
+                </label>
+              ))}
               {requiresMergeChoice && mergeMode === null ? (
                 <span className="block text-warning-ink">
                   Choose one option before combining so counts are never

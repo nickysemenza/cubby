@@ -210,7 +210,7 @@ export function machineryRowStatusLabel(status: MachineryRowStatus): string {
 
 /** Micro-dollars as the panel's cost: "$0.004", "$1.20", "$0". */
 export function machineryCostLabel(micros: number): string {
-  const sign = micros < 0 ? "-" : "";
+  const sign = micros < 0 ? "−" : "";
   const abs = Math.abs(Math.trunc(micros));
   if (abs === 0) return "$0";
   if (abs >= 1_000_000) {

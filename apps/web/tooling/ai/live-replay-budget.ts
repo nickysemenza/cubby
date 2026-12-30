@@ -137,16 +137,19 @@ export async function liveReplayBudget({
     const settled = new Set<string>();
     let readUsage: ((receiptIds: string[]) => Promise<Usage[]>) | undefined;
     let accepting = false;
+    const recomputeOutstanding = () => {
+      ledger.outstandingUsd = [...pending.values()].reduce(
+        (sum, receipt) => sum + receipt.maxCostUsd,
+        0,
+      );
+    };
     const save = () => {
       // Preserve the physical identity even when runtime shutdown loses its SQL receipt.
       ledger.reservations = [...pending].map(([id, receipt]) => ({
         id,
         ...receipt,
       }));
-      ledger.outstandingUsd = ledger.reservations.reduce(
-        (sum, receipt) => sum + receipt.maxCostUsd,
-        0,
-      );
+      recomputeOutstanding();
       writeFileSync(
         `${ledgerPath}.tmp`,
         `${JSON.stringify(ledger, null, 2)}\n`,
@@ -162,6 +165,23 @@ export async function liveReplayBudget({
       save();
       throw new Error(message);
     }
+    const isFailedNoUsageReceipt = (
+      matches: readonly Usage[],
+      reservation: { model: string },
+    ) => {
+      const row = matches[0];
+      return (
+        matches.length === 1 &&
+        row !== undefined &&
+        row.model === reservation.model &&
+        row.status === "failed" &&
+        (row.standardCost === null || row.standardCost === 0) &&
+        row.inputTokens === null &&
+        row.outputTokens === null &&
+        row.cacheReadTokens === null &&
+        row.cacheWriteTokens === null
+      );
+    };
     async function reconcile() {
       if (!readUsage) throw new Error("No active replay case");
       const rows = await readUsage([...caseReceipts]);
@@ -171,21 +191,9 @@ export async function liveReplayBudget({
         if (!matches.length) continue;
         const row = matches[0];
         if (
-          matches.length === 1 &&
-          row &&
-          row.model === reservation.model &&
           reservation.refused &&
-          row.status === "failed" &&
-          (row.standardCost === null || row.standardCost === 0) &&
-          row.inputTokens === null &&
-          row.outputTokens === null &&
-          row.cacheReadTokens === null &&
-          row.cacheWriteTokens === null
+          isFailedNoUsageReceipt(matches, reservation)
         ) {
-          ledger.outstandingUsd = Math.max(
-            0,
-            ledger.outstandingUsd - reservation.maxCostUsd,
-          );
           pending.delete(id);
           settled.add(id);
           continue;
@@ -202,22 +210,11 @@ export async function liveReplayBudget({
         )
           stop(
             "Unpriced or ambiguous physical-call usage; replay allowance stopped",
-            matches.length === 1 &&
-              row?.model === reservation.model &&
-              row.status === "failed" &&
-              (row.standardCost === null || row.standardCost === 0) &&
-              row.inputTokens === null &&
-              row.outputTokens === null &&
-              row.cacheReadTokens === null &&
-              row.cacheWriteTokens === null
+            isFailedNoUsageReceipt(matches, reservation)
               ? "failed_no_usage"
               : "other",
           );
         ledger.accountedUsd += row.standardCost;
-        ledger.outstandingUsd = Math.max(
-          0,
-          ledger.outstandingUsd - reservation.maxCostUsd,
-        );
         pending.delete(id);
         settled.add(id);
       }
@@ -231,6 +228,7 @@ export async function liveReplayBudget({
           stop(
             "Stored usage has no physical reservation; replay allowance stopped",
           );
+      recomputeOutstanding();
       if (
         ledger.accountedUsd + ledger.outstandingUsd >
         ledger.limitUsd + Number.EPSILON
@@ -342,7 +340,6 @@ export async function liveReplayBudget({
               refused: false,
             });
             caseReceipts.add(id);
-            ledger.outstandingUsd += quote.maxCostUsd;
             save();
             return { id };
           });

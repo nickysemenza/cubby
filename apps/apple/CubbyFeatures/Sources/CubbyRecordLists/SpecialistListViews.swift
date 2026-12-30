@@ -323,7 +323,7 @@ struct LocationGalleryListView: View {
                             // The fact reads only `dataQuality`; encoding the whole node would re-encode its
                             // subtree and inventory once per row.
                             EntityQualityFact(
-                                key: .location, id: node.id.rawValue,
+                                key: .location,
                                 raw: .object([
                                     "fields": .object(["dataQuality": wire(node.fields.dataQuality)])
                                 ]))

@@ -1533,21 +1533,7 @@ struct FieldResolutionLedgerView: View {
             if !summary.lines.isEmpty {
                 // token-ok: compact 1pt vertical inset for inline explanation tag
                 VStack(alignment: .leading, spacing: 1) {
-                    ForEach(summary.lines.stableKeyed(by: \.text)) { entry in
-                        let line = entry.value
-                        if let ref = line.ref, let entity = EntityKey(rawValue: ref.entity) {
-                            RecordReferenceLink(
-                                ref: RecordReference(entity: entity, id: ref.id, title: line.text))
-                        } else if let url = line.url {
-                            Link(line.text, destination: url)
-                        } else {
-                            Text(line.text)
-                                .foregroundStyle(
-                                    line.tone == nil
-                                        ? CubbyTokens.graphiteSecondary
-                                        : FieldLedgerRow.toneColor(line.tone))
-                        }
-                    }
+                    factLines(summary.lines, defaultInk: CubbyTokens.graphiteSecondary)
                 }
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1557,6 +1543,23 @@ struct FieldResolutionLedgerView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("field.explanation.contributor-header")
+    }
+
+    @ViewBuilder
+    private func factLines(_ lines: [ReportPresentation.Line], defaultInk: Color) -> some View {
+        ForEach(lines.stableKeyed(by: \.text)) { entry in
+            let line = entry.value
+            if let ref = line.ref, let entity = EntityKey(rawValue: ref.entity) {
+                RecordReferenceLink(
+                    ref: RecordReference(entity: entity, id: ref.id, title: line.text))
+            } else if let url = line.url {
+                Link(line.text, destination: url)
+            } else {
+                Text(line.text)
+                    .foregroundStyle(
+                        line.tone == nil ? defaultInk : FieldLedgerRow.toneColor(line.tone))
+            }
+        }
     }
 
     @ViewBuilder
@@ -1645,21 +1648,7 @@ struct FieldResolutionLedgerView: View {
                     Text(timestamp).foregroundStyle(.secondary)
                 }
                 if !lines.isEmpty {
-                    ForEach(lines.stableKeyed(by: \.text)) { entry in
-                        let line = entry.value
-                        if let ref = line.ref, let entity = EntityKey(rawValue: ref.entity) {
-                            RecordReferenceLink(
-                                ref: RecordReference(entity: entity, id: ref.id, title: line.text))
-                        } else if let url = line.url {
-                            Link(line.text, destination: url)
-                        } else {
-                            Text(line.text)
-                                .foregroundStyle(
-                                    line.tone == nil
-                                        ? CubbyTokens.foreground
-                                        : FieldLedgerRow.toneColor(line.tone))
-                        }
-                    }
+                    factLines(lines, defaultInk: CubbyTokens.foreground)
                 } else if let fallbackReason {
                     Text(fallbackReason).foregroundStyle(.secondary)
                 }
@@ -1864,7 +1853,6 @@ struct DisplayImageChainStack: View {
                             if case .value(let text) = item.caption { text } else { nil }
                         let displayURL = DisplayMediaRepresentation.url(
                             original: original,
-                            transparent: transparent,
                             preferred: item.representations.flatMap { URL(string: $0.preferred) }
                                 ?? URL(string: item.url),
                             surface: item.chosen ? .hero : .strip,

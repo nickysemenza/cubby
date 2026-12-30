@@ -577,7 +577,7 @@ export async function seedPerformanceCorpus(
       allocations.push({
         transactionId: row.id,
         purchaseId: order.id,
-        amountMinor: moneyToMinor(charge.amount),
+        amountMinor: row.amount,
       });
     }
     for (let message = 0; message < 8; message++) {

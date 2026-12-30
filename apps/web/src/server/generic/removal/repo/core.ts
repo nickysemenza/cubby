@@ -115,11 +115,6 @@ export const cascadeRemoval = async <E extends RemovableEntity>(
     ids: readonly EntityId<E>[];
     audit: { into: AuditEntryInput[] } | { actor: ActorContext };
     counts?: CascadeCounts;
-    /**
-     * @deprecated Kernel change reporting is retired (ADR 0036); merge drops
-     * this with `server/kernel/` in Commit 7.
-     */
-    removed?: readonly object[];
   },
 ): Promise<void> => {
   const { entity, ids, audit } = args;

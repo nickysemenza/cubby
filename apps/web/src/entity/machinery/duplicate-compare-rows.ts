@@ -39,16 +39,14 @@ export type CompareRecordByEntity = {
   vendor: VendorCompareRecord;
 };
 
-type CompareListItem =
-  | { kind: "text"; text: string }
-  | {
-      kind: "ref";
-      entity: Entity;
-      id: string;
-      label?: string | null;
-      trailing?: string;
-      detail?: string;
-    };
+type CompareListItem = {
+  kind: "ref";
+  entity: Entity;
+  id: string;
+  label?: string | null;
+  trailing?: string;
+  detail?: string;
+};
 
 export type CompareCellValue =
   | { kind: "empty" }
@@ -93,6 +91,11 @@ export type PurchaseLinkedEvidence = {
   transactionsTruncated: boolean;
   loaded: boolean;
 };
+
+function amountKey(amount: number): string {
+  // oxlint-disable-next-line cubby/no-raw-to-fixed -- canonical dedupe equality key
+  return amount.toFixed(2);
+}
 
 /**
  * Returns the shared supported entity when every compared record on a
@@ -177,8 +180,7 @@ function currencyCell(amount: number | null | undefined): CellSpec {
   if (amount == null || Number.isNaN(amount)) return emptyCell();
   return {
     cell: { kind: "currency", amount },
-    // oxlint-disable-next-line cubby/no-raw-to-fixed -- canonical dedupe equality key
-    canonical: amount.toFixed(2),
+    canonical: amountKey(amount),
   };
 }
 
@@ -267,16 +269,39 @@ function formatDayDelta(
   }
 }
 
+function mapRecords<TRecord>(records: readonly (TRecord | null | undefined)[]) {
+  return (fn: (record: TRecord, index: number) => CellSpec) =>
+    records.map((record, index) =>
+      record ? fn(record, index) : unavailableCell(),
+    );
+}
+
+function namedRefListCell(
+  entity: "email" | "shipment",
+  list: readonly { id: string; name: string }[] | undefined,
+): CellSpec {
+  if (!list || list.length === 0) return emptyCell();
+  const items: CompareListItem[] = list.map((entry) => ({
+    kind: "ref",
+    entity,
+    id: entry.id,
+    label: entry.name,
+  }));
+  const canonical = list
+    .map((entry) => entry.id)
+    .sort()
+    .join("|");
+  return {
+    cell: { kind: "list", items },
+    canonical,
+  };
+}
+
 export function buildPurchaseCompareRows(
   records: readonly (PurchaseCompareRecord | null | undefined)[],
   linked?: PurchaseLinkedEvidence,
 ): CompareRow[] {
-  const map = (
-    fn: (record: PurchaseCompareRecord, index: number) => CellSpec,
-  ) =>
-    records.map((record, index) =>
-      record ? fn(record, index) : unavailableCell(),
-    );
+  const map = mapRecords(records);
 
   const baseDate = records[0]?.date ?? null;
   const purchaserConflict = hasDistinctNonNull(
@@ -383,8 +408,7 @@ export function buildPurchaseCompareRows(
             : undefined;
         return {
           cell: { kind: "currency", amount: total, note },
-          // oxlint-disable-next-line cubby/no-raw-to-fixed -- canonical dedupe equality key
-          canonical: `${total.toFixed(2)}:${count ?? ""}`,
+          canonical: `${amountKey(total)}:${count ?? ""}`,
         };
       }),
     ),
@@ -508,12 +532,17 @@ export function buildPurchaseCompareRows(
           return linked.transactionsTruncated ? unavailableCell() : emptyCell();
         }
         const purchaseDate = normText(record.date);
+        const canonicalKeys: string[] = [];
         const items: CompareListItem[] = list.map((tx) => {
           const merchant = normText(fieldValueOf(tx.fields.merchant));
           const rawDesc = normText(tx.rawDescription);
           const label = merchant ?? rawDesc ?? tx.id;
           const slice = tx.allocations.find(
             (allocation) => allocation.purchaseId === record.id,
+          );
+          const allocated = slice ? slice.amount : tx.amount;
+          canonicalKeys.push(
+            `${tx.id}:${amountKey(allocated)}:${amountKey(tx.amount)}`,
           );
           const trailing =
             slice && tx.allocations.length > 1
@@ -538,17 +567,7 @@ export function buildPurchaseCompareRows(
               : {}),
           };
         });
-        const canonical = list
-          .map((tx) => {
-            const slice = tx.allocations.find(
-              (allocation) => allocation.purchaseId === record.id,
-            );
-            const allocated = slice ? slice.amount : tx.amount;
-            // oxlint-disable-next-line cubby/no-raw-to-fixed -- canonical dedupe equality key
-            return `${tx.id}:${allocated.toFixed(2)}:${tx.amount.toFixed(2)}`;
-          })
-          .sort()
-          .join("|");
+        const canonical = canonicalKeys.sort().join("|");
         return {
           cell: {
             kind: "list",
@@ -567,46 +586,12 @@ export function buildPurchaseCompareRows(
     makeRow(
       "emails",
       "Emails",
-      map((record) => {
-        const list = record.emails ?? [];
-        if (list.length === 0) return emptyCell();
-        const items: CompareListItem[] = list.map((mail) => ({
-          kind: "ref",
-          entity: "email",
-          id: mail.id,
-          label: mail.name,
-        }));
-        const canonical = list
-          .map((mail) => mail.id)
-          .sort()
-          .join("|");
-        return {
-          cell: { kind: "list", items },
-          canonical,
-        };
-      }),
+      map((record) => namedRefListCell("email", record.emails)),
     ),
     makeRow(
       "shipments",
       "Shipments",
-      map((record) => {
-        const list = record.shipments ?? [];
-        if (list.length === 0) return emptyCell();
-        const items: CompareListItem[] = list.map((parcel) => ({
-          kind: "ref",
-          entity: "shipment",
-          id: parcel.id,
-          label: parcel.name,
-        }));
-        const canonical = list
-          .map((parcel) => parcel.id)
-          .sort()
-          .join("|");
-        return {
-          cell: { kind: "list", items },
-          canonical,
-        };
-      }),
+      map((record) => namedRefListCell("shipment", record.shipments)),
     ),
     makeRow(
       "notes",
@@ -621,12 +606,7 @@ export function buildPurchaseCompareRows(
 export function buildFinancialTransactionCompareRows(
   records: readonly (FinancialTransactionCompareRecord | null | undefined)[],
 ): CompareRow[] {
-  const map = (
-    fn: (record: FinancialTransactionCompareRecord, index: number) => CellSpec,
-  ) =>
-    records.map((record, index) =>
-      record ? fn(record, index) : unavailableCell(),
-    );
+  const map = mapRecords(records);
 
   const baseDate =
     records[0]?.postedDate ?? records[0]?.transactionDate ?? null;
@@ -751,8 +731,7 @@ export function buildFinancialTransactionCompareRows(
 export function buildProductCompareRows(
   records: readonly (ProductCompareRecord | null | undefined)[],
 ): CompareRow[] {
-  const map = (fn: (record: ProductCompareRecord) => CellSpec) =>
-    records.map((record) => (record ? fn(record) : unavailableCell()));
+  const map = mapRecords(records);
 
   const gtinConflict = hasDistinctNonNull(
     records.map((record) =>
@@ -836,8 +815,7 @@ export function buildProductCompareRows(
 export function buildVendorCompareRows(
   records: readonly (VendorCompareRecord | null | undefined)[],
 ): CompareRow[] {
-  const map = (fn: (record: VendorCompareRecord) => CellSpec) =>
-    records.map((record) => (record ? fn(record) : unavailableCell()));
+  const map = mapRecords(records);
 
   const rows: (CompareRow | null)[] = [
     makeRow(
@@ -898,8 +876,7 @@ export function buildVendorCompareRows(
         if (spend != null) parts.push(formatCurrency(spend));
         return {
           cell: { kind: "text", text: parts.join(" · "), mono: true },
-          // oxlint-disable-next-line cubby/no-raw-to-fixed -- canonical dedupe equality key
-          canonical: `${count ?? ""}:${spend?.toFixed(2) ?? ""}`,
+          canonical: `${count ?? ""}:${spend == null ? "" : amountKey(spend)}`,
         };
       }),
     ),

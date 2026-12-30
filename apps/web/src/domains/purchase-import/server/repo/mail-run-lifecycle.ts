@@ -259,7 +259,6 @@ async function retryTransientMailImport(tx: DrizzleTransaction, runId: RunId) {
   await scheduleCoordinatorExecution(databaseForTransaction(tx), {
     runId: successorId,
     purpose: locked.purpose,
-    eventId: dispatchEventId,
     trigger: locked.trigger,
     isNewRun: true,
     delaySeconds: transientRetryDelaySeconds(retry),

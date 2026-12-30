@@ -306,13 +306,12 @@ function skipsSource(
  */
 async function endedHolderLeftUnsettled(
   tx: DrizzleTransaction,
-  owner: Awaited<ReturnType<typeof readMailSourceHolderRun>>,
+  owner: NonNullable<Awaited<ReturnType<typeof readMailSourceHolderRun>>>,
   message: LockedMailSource | undefined,
 ) {
   if (
     !message ||
-    owner?.purpose !== "mail_import" ||
-    owner.retiredAt ||
+    owner.purpose !== "mail_import" ||
     owner.live ||
     !runStatusEnded(owner.status) ||
     !readmissibleHeldStatus(message.status, false)
@@ -1863,7 +1862,6 @@ export async function admitMailImport(
           await scheduleCoordinatorExecution(databaseForTransaction(tx), {
             runId: row.id,
             purpose: row.purpose,
-            eventId: row.dispatchEventId!,
             trigger: row.trigger,
             memberRequested: input.memberRequested,
             isNewRun: true,
@@ -3068,7 +3066,11 @@ export async function importPendingEmails(
         );
     }
     const identities = knownAttributions.filter(
-      (row) => row.state === "verified" && row.vendorId !== null,
+      (
+        row,
+      ): row is (typeof knownAttributions)[number] & {
+        vendorId: NonNullable<(typeof knownAttributions)[number]["vendorId"]>;
+      } => row.state === "verified" && row.vendorId !== null,
     );
     const recheckIdentities = await Promise.all(
       identities.map(async (row) => ({
@@ -3076,7 +3078,7 @@ export async function importPendingEmails(
         vendorId: row.vendorId,
         revision: await senderRecheckRevision({
           sender: row.sender,
-          vendorId: row.vendorId ?? "",
+          vendorId: row.vendorId,
         }),
       })),
     );

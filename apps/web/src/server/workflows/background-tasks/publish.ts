@@ -21,15 +21,10 @@ import {
 
 import { scheduleEmbeddingSync, schedulePhotoEmbeddingSync } from "./embedding";
 
-export interface PublishOptions {
-  readonly source: string;
-}
-
 /** Persist using the caller's transaction; the transport carries only a wake. */
 export async function publishBackgroundTasks(
   db: Database,
   tasks: readonly BackgroundTaskInput[],
-  _options: PublishOptions,
 ): Promise<BackgroundTaskReceipt> {
   if (!tasks.length) return { count: 0 };
   await repositoryTransactionDatabase(db, async (tx) => {
@@ -113,7 +108,6 @@ export async function publishBackgroundTasks(
 export async function publishInBackground(
   db: Database,
   tasks: readonly BackgroundTaskInput[],
-  options: PublishOptions,
 ): Promise<void> {
-  await publishBackgroundTasks(db, tasks, options);
+  await publishBackgroundTasks(db, tasks);
 }

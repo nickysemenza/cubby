@@ -71,7 +71,7 @@ describe("observabilityHandlers SWR defaults", () => {
     expect(spy.mock.calls[1]?.[4]).toBe(true);
   });
 
-  it("honors explicit preferSnapshot: false on qualityOverview while keeping forceRefresh overriding quiet hours", async () => {
+  it("forwards explicit preferSnapshot: false and forceRefresh: true flags on qualityOverview", async () => {
     const spy = vi
       .spyOn(snapshotCache, "readWithNightSnapshot")
       .mockResolvedValue({ data: null, meta: emptyCachedMeta });

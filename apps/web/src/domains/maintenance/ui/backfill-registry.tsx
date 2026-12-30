@@ -1,7 +1,7 @@
 import { countLabel } from "@cubby/schemas/values/pluralize";
 
-import { backfillProductUpcImagesStream } from "~/domains/product/ui/product-streams";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
+import { productStreams } from "~/integrations/tanstack-query/generated/domains/productStreams.gen";
 
 import type { BackfillButtonProps } from "./backfill-button";
 
@@ -19,7 +19,8 @@ export const BACKFILL = {
     failed: number;
     skipped: number;
   }>({
-    run: backfillProductUpcImagesStream,
+    run: (signal) =>
+      productStreams.backfillUPCImages.open(undefined, { signal }),
     invalidateTags: ripple.product,
     // Runs entirely inside the held-open stream (no durable queue), so warn while
     // it runs (see BackfillButton `foreground`).

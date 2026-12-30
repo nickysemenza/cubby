@@ -48,21 +48,14 @@ import { readMailImportQueueStats } from "./mail-import-queue";
 import { readConvergence, readRecovery } from "./purchases";
 import { readHouseholdSourceFacts } from "./source-freshness";
 
+type ActiveMember = { id: string; shortcode: string };
+
 async function shopTimeline(
   db: Database,
+  members: readonly ActiveMember[],
   gate: (id: string) => ReturnType<ExternalAccountRpc["gateState"]>,
 ) {
   const q = repositoryQueries(db);
-  const members = await q
-    .select({ id: ledgerParty.id })
-    .from(ledgerParty)
-    .where(
-      and(
-        isNull(ledgerParty.deletedAt),
-        eq(ledgerParty.kind, ledgerPartyKind.enum.member),
-        isNotNull(ledgerParty.userId),
-      ),
-    );
   const windows = await q
     .select({
       runId: run.shortcode,
@@ -125,19 +118,10 @@ export type ParcelAccountSnapshot = {
 
 async function parcelTimeline(
   db: Database,
+  members: readonly ActiveMember[],
   account: (id: string) => Promise<ParcelAccountSnapshot | null>,
 ) {
   const q = repositoryQueries(db);
-  const members = await q
-    .select({ id: ledgerParty.id, shortcode: ledgerParty.shortcode })
-    .from(ledgerParty)
-    .where(
-      and(
-        isNull(ledgerParty.deletedAt),
-        eq(ledgerParty.kind, ledgerPartyKind.enum.member),
-        isNotNull(ledgerParty.userId),
-      ),
-    );
   const receipts = await q
     .select({
       runId: run.shortcode,
@@ -298,15 +282,7 @@ async function googleCalendarTimeline(db: Database) {
     ).length,
     lastSuccessAt,
     recentReceipts: receipts.map((receipt) => ({
-      sourceName: receipt.sourceName,
-      sourceKind: receipt.sourceKind,
-      ledgerPartyId: receipt.ledgerPartyId,
-      trigger: receipt.trigger,
-      status: receipt.status,
-      eventsUpserted: receipt.eventsUpserted,
-      eventsDeleted: receipt.eventsDeleted,
-      durationMs: receipt.durationMs,
-      errorCode: receipt.errorCode,
+      ...receipt,
       errorMessage: receipt.errorCode
         ? googleCalendarErrorMessage(receipt.errorCode)
         : null,
@@ -449,8 +425,18 @@ async function readSourceReports(db: Database, ports: SourcesOverviewPorts) {
   const email = await readEmailFunnels(db);
   const mailImportQueue = await readMailImportQueueStats(db);
   const coverageCalendar = await readCoverageCalendar(db);
-  const shop = await shopTimeline(db, ports.shopGate);
-  const parcel = await parcelTimeline(db, ports.parcelAccount);
+  const activeMembers = await repositoryQueries(db)
+    .select({ id: ledgerParty.id, shortcode: ledgerParty.shortcode })
+    .from(ledgerParty)
+    .where(
+      and(
+        isNull(ledgerParty.deletedAt),
+        eq(ledgerParty.kind, ledgerPartyKind.enum.member),
+        isNotNull(ledgerParty.userId),
+      ),
+    );
+  const shop = await shopTimeline(db, activeMembers, ports.shopGate);
+  const parcel = await parcelTimeline(db, activeMembers, ports.parcelAccount);
   const googleCalendar = await googleCalendarTimeline(db);
   const messageIntakeTimeline = await readMessageIntakeTimeline(db);
   const purchaseConvergence = await readConvergence(db);

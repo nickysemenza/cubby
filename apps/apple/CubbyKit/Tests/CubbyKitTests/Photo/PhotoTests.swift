@@ -73,7 +73,8 @@ struct ImageEncodingTests {
         let png = try ImageEncoding.encode(image, as: .png)
         #expect(jpeg.prefix(3) == Data([0xFF, 0xD8, 0xFF]))
         #expect(png.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
-        #expect(ImageEncoding.pixelSize(of: jpeg)! == (320, 200))
+        let size = try #require(ImageEncoding.pixelSize(of: jpeg))
+        #expect(size == (320, 200))
         #expect(ImageEncoding.Format.jpeg.contentType == "image/jpeg")
         #expect(ImageEncoding.Format.png.fileExtension == "png")
     }
@@ -81,7 +82,7 @@ struct ImageEncodingTests {
 
 @Suite("SubjectLift", .requiresSubjectLiftModels)
 struct SubjectLiftTests {
-    @Test func liftsADarkSquareOffAPaleCanvas() async throws {
+    @Test func liftsAShadedSphereOffAPaleCanvas() async throws {
         let image = TestImages.canvas(width: 600, height: 600, subject: true)
         let lifted = try await SubjectLift.lift(image)
         #expect(lifted.foundSubject)
@@ -89,6 +90,9 @@ struct SubjectLiftTests {
         #expect(lifted.image.width < image.width)
         #expect(lifted.image.height < image.height)
         #expect(lifted.image.width > 0)
+        #expect(
+            lifted.image.alphaInfo != .none && lifted.image.alphaInfo != .noneSkipLast
+                && lifted.image.alphaInfo != .noneSkipFirst)
     }
 
     /// A ring standing on a table: its cast shadow goes and its opening shows through.
@@ -124,17 +128,8 @@ struct SubjectLiftTests {
         #expect(lifted.image === image)
     }
 
-    @Test func cutoutCarriesAlpha() async throws {
-        let image = TestImages.canvas(width: 600, height: 600, subject: true)
-        let lifted = try await SubjectLift.lift(image)
-        #expect(lifted.foundSubject)
-        #expect(
-            lifted.image.alphaInfo != .none && lifted.image.alphaInfo != .noneSkipLast
-                && lifted.image.alphaInfo != .noneSkipFirst)
-    }
 }
 
-/// Records the exact call sequence; `failPut` makes the presigned PUT fail.
 final class StubPhotoService: PhotoService, Sendable {
     enum Call: Equatable, Sendable {
         case create(ImageUploadRequest), put(URL, String, Int), mark(ImageCode)
@@ -145,16 +140,27 @@ final class StubPhotoService: PhotoService, Sendable {
     let calls = Mutex<[Call]>([])
     let existing: [ImageCode]
     let remainingMarkFailures: Mutex<Int>
+    private let scriptedUploads: [ImageUpload]
+    private let nextUploadIndex = Mutex(0)
 
-    init(existing: [ImageCode] = [], markFailures: Int = 0) {
+    init(existing: [ImageCode] = [], markFailures: Int = 0, uploads: [ImageUpload] = []) {
         self.existing = existing
         remainingMarkFailures = Mutex(markFailures)
+        scriptedUploads = uploads
     }
 
     func record(_ call: Call) { calls.withLock { $0.append(call) } }
 
     func createUpload(_ request: ImageUploadRequest) async throws -> ImageUpload {
         record(.create(request))
+        if !scriptedUploads.isEmpty {
+            let index = nextUploadIndex.withLock { current -> Int in
+                let selected = min(current, scriptedUploads.count - 1)
+                current += 1
+                return selected
+            }
+            return scriptedUploads[index]
+        }
         return ImageUpload(
             uploadUrl: URL(string: "https://uploads.example/x")!, imageId: ImageCode("IMG-2345"), key: "k",
             url: URL(string: "https://images.example/x.jpg")!)
@@ -219,7 +225,7 @@ struct PhotoUploaderTests {
             progress: { step in steps.withLock { $0.append(step) } }
         )
         let calls = service.calls.withLock { $0 }
-        #expect(calls.count == 6)
+        try #require(calls.count == 6)
         guard case .create(let request) = calls[0] else {
             Issue.record("expected create"); return
         }
@@ -249,7 +255,7 @@ struct PhotoUploaderTests {
         let uploader = PhotoUploader(service: service) { _, _, _ in }
         _ = try await uploader.upload(.init(image: image, entity: .purchase, entityID: "PUR-2345"))
         let calls = service.calls.withLock { $0 }
-        #expect(calls.count == 3)
+        try #require(calls.count == 3)
         #expect(calls[1] == .mark(ImageCode("IMG-2345")))
         #expect(calls[2] == .attach([ImageCode("IMG-2345")], .purchase, "PUR-2345"))
     }
@@ -364,17 +370,41 @@ struct PhotoUploaderTests {
 struct PendingImageUploaderTests {
     /// The record mutation that attaches a pending batch marks it uploaded; this path must not.
     @Test func leavesCompletedPhotosPendingForTheEntryWorkflow() async throws {
-        let service = StubPhotoService()
+        let firstURL = try #require(URL(string: "https://uploads.example/first"))
+        let secondURL = try #require(URL(string: "https://uploads.example/second"))
+        let service = StubPhotoService(uploads: [
+            ImageUpload(
+                uploadUrl: firstURL, imageId: ImageCode("IMG-1001"), key: "k1",
+                url: try #require(URL(string: "https://images.example/first.jpg"))),
+            ImageUpload(
+                uploadUrl: secondURL, imageId: ImageCode("IMG-1002"), key: "k2",
+                url: try #require(URL(string: "https://images.example/second.jpg"))),
+        ])
         let uploader = PendingImageUploader(entity: .gardenEntry, service: service) {
             fileURL, url, contentType in
             service.record(.put(url, contentType, try Data(contentsOf: fileURL).count))
         }
-        let image = TestImages.canvas(width: 1200, height: 800, subject: true)
-        let ids = try await uploader.upload([image, image])
+        let first = TestImages.canvas(width: 1200, height: 800, subject: true)
+        let second = TestImages.canvas(width: 900, height: 600, subject: false)
+        let ids = try await uploader.upload([first, second])
 
-        #expect(ids == [ImageCode("IMG-2345"), ImageCode("IMG-2345")])
+        #expect(ids == [ImageCode("IMG-1001"), ImageCode("IMG-1002")])
         let calls = service.calls.withLock { $0 }
-        #expect(calls.count == 4)
+        try #require(calls.count == 4)
+        guard case .create(let firstCreate) = calls[0],
+            case .put(let firstPutURL, let firstPutType, let firstPutSize) = calls[1],
+            case .create(let secondCreate) = calls[2],
+            case .put(let secondPutURL, let secondPutType, let secondPutSize) = calls[3]
+        else {
+            Issue.record("expected ordered create/put pairs, got \(calls)")
+            return
+        }
+        #expect(firstPutURL == firstURL)
+        #expect(firstPutType == firstCreate.contentType)
+        #expect(firstPutSize == firstCreate.size)
+        #expect(secondPutURL == secondURL)
+        #expect(secondPutType == secondCreate.contentType)
+        #expect(secondPutSize == secondCreate.size)
         #expect(calls.filter { if case .attach = $0 { true } else { false } }.isEmpty)
         #expect(calls.filter { if case .mark = $0 { true } else { false } }.isEmpty)
     }
@@ -385,21 +415,16 @@ private typealias PresignedStub = StubURLProtocol<PresignedUploadTests>
 @Suite("PresignedUpload", .serialized)
 struct PresignedUploadTests {
     @Test func putSendsOnlyContentTypeAndTheBytes() async throws {
-        let seen = Mutex<(method: String?, headers: [String: String], length: Int)?>(nil)
+        let seen = Mutex<(method: String?, headers: [String: String], body: Data)?>(nil)
         PresignedStub.handler.withLock { handler in
             handler = { request in
-                var length = request.httpBody?.count ?? 0
-                if length == 0, let stream = request.httpBodyStream {
-                    stream.open()
-                    var buffer = [UInt8](repeating: 0, count: 4096)
-                    while stream.hasBytesAvailable {
-                        let read = stream.read(&buffer, maxLength: buffer.count)
-                        if read <= 0 { break }
-                        length += read
-                    }
-                    stream.close()
+                do {
+                    let body = try StubNetworking.requestBody(request)
+                    seen.withLock { $0 = (request.httpMethod, request.allHTTPHeaderFields ?? [:], body) }
+                } catch {
+                    Issue.record(error)
+                    return (500, Data())
                 }
-                seen.withLock { $0 = (request.httpMethod, request.allHTTPHeaderFields ?? [:], length) }
                 return (200, Data())
             }
         }
@@ -420,7 +445,7 @@ struct PresignedUploadTests {
         // send only Content-Type").
         #expect(request.headers["User-Agent"] == nil)
         #expect(request.headers["X-Cubby-Device"] == nil)
-        #expect(request.length == bytes.count)
+        #expect(request.body == bytes)
     }
 
     @Test func rejectedPutThrowsWithTheStatus() async throws {
@@ -469,13 +494,12 @@ struct PhotoDiagnosticsTests {
                     PhotoImportCatalog.routingPolicies.values.allSatisfy { other in
                         other == policy || !other.classifierLabels.contains(label)
                     }
-                }.map { (key, policy, $0) }
+                }.map { (key, $0) }
             }
             .first
-        let (key, _, label) = try #require(candidate)
-        let identifier = label
+        let (key, identifier) = try #require(candidate)
         let bar = PhotoEvidenceScorer.classifierMinimumConfidence
-        let confidence = above ? min(1, bar + 0.1) : max(0, bar - 0.1)
+        let confidence = above ? bar : bar.nextDown
 
         let report = await PhotoDiagnostics.report(
             analysis: Self.analysis(classifierIdentifier: identifier, confidence: confidence),

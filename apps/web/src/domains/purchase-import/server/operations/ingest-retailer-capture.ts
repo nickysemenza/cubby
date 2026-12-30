@@ -35,7 +35,6 @@ import { requestOrderLineEnrichment } from "~/domains/purchase-import/server/rep
 import {
   appendOrderEvidence,
   orderEventKey,
-  orderPaymentKeys,
 } from "~/domains/purchase-money/server/repo/order-evidence";
 import { sourceOrderKey } from "~/domains/purchase-money/server/repo/source-order-key";
 import type { Database } from "~/server/db";
@@ -574,11 +573,6 @@ export async function ingestRetailerCapture(
       }
 
       const event = orderEventKey(observation);
-      const scopeKeys = [...new Set([event, ...orderPaymentKeys(observation)])];
-      const scopes = scopeKeys.map((key) => ({
-        kind: "purchaseEvent",
-        key,
-      }));
 
       // A held capture decides nothing for the order until its member
       // releases it: every assignment parks under the observation alone.
@@ -616,7 +610,7 @@ export async function ingestRetailerCapture(
           subject,
           field,
           value,
-          scopes,
+          scopes: [],
         });
       };
 

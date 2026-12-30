@@ -5,6 +5,13 @@ import {
 } from "../../filter-sentinel-fields.js";
 import { defineEntityPresentation } from "../definition.js";
 
+const GOODS_NO_PRODUCT_FILTERS = [
+  { id: "lineKind", value: ["principal"] },
+  { id: "lineBasis", value: ["item_line"] },
+  { id: "costType", value: ["materials", "tools"] },
+  { id: "productId", value: "none" },
+];
+
 export const expensePresentation = defineEntityPresentation({
   searchFacts: ["date", "cost"],
   titleField: "name",
@@ -230,12 +237,7 @@ export const expensePresentation = defineEntityPresentation({
         // the top of this cost-sorted list, because lump-sum structure
         // correlates with size — the largest purchases are the ones paid in
         // installments.
-        filters: [
-          { id: "lineKind", value: ["principal"] },
-          { id: "lineBasis", value: ["item_line"] },
-          { id: "costType", value: ["materials", "tools"] },
-          { id: "productId", value: "none" },
-        ],
+        filters: [...GOODS_NO_PRODUCT_FILTERS],
         sort: [{ id: "cost", desc: true }],
       },
       {
@@ -247,10 +249,7 @@ export const expensePresentation = defineEntityPresentation({
         // receipt to promote a Product from. Worth triaging by hand rather than
         // batch-importing.
         filters: [
-          { id: "lineKind", value: ["principal"] },
-          { id: "lineBasis", value: ["item_line"] },
-          { id: "costType", value: ["materials", "tools"] },
-          { id: "productId", value: "none" },
+          ...GOODS_NO_PRODUCT_FILTERS,
           { id: "purchaseId", value: [FILTER_NONE] },
         ],
         sort: [{ id: "cost", desc: true }],

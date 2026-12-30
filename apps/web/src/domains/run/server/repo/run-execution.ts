@@ -3,15 +3,11 @@
  * and prepared-import Work scopes.
  */
 import { importOperationStatusOut } from "@cubby/schemas/purchase-import";
-import {
-  runPurpose,
-  runStatus,
-  type ExecutedRunPurpose,
-} from "@cubby/schemas/run-fields";
+import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 
 import {
-  memberRunIdSql,
+  memberRunPredicateSql,
   PASS_MEMBER_KEY,
 } from "~/domains/run/server/repo/run-timing";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -42,9 +38,6 @@ export const preparedImportWaitingSql = (owner: {
       AND o.kind = 'prepare_purchase_import' AND o.state = ${importOperationStatusOut.shape.state.enum.completed})
     AND NOT ${preparedImportHasCommitSql(owner.id)})`;
 
-/** Executed Run kinds hosted by RunDurableObject. */
-export type PassRunPurpose = ExecutedRunPurpose;
-
 /** includes-deleted: origin keeps its member-request admission class after deletion or retirement. */
 export const runPassMemberRequestedSql = (
   runId: SQL,
@@ -53,7 +46,7 @@ export const runPassMemberRequestedSql = (
   WHERE rm.id = (${runId})::uuid
     AND (
       (rm.progress->>${PASS_MEMBER_KEY}) IS NOT NULL
-      OR ${memberRunIdSql(sql`rm.id`)}
+      OR ${memberRunPredicateSql("rm")}
     )
 )`;
 
@@ -81,30 +74,19 @@ export const runPassOwed = (runId: SQL): SQL<boolean> => sql<boolean>`EXISTS (
 /** SQL true while `runId` is actively running. */
 export const runPassWorking = (
   runId: SQL,
-  population = false,
-  _at?: SQL,
-): SQL<boolean> =>
-  population
-    ? sql<boolean>`(${runId})::uuid IN (
-        SELECT r.id FROM "Run" r
-        WHERE r.status = ${runStatus.enum.running}
-          AND ${notDeleted("r")}
-          AND r."retiredAt" IS NULL
-      )`
-    : sql<boolean>`EXISTS (
-        SELECT 1 FROM "Run" r
-        WHERE r.id = (${runId})::uuid
-          AND r.status = ${runStatus.enum.running}
-          AND ${notDeleted("r")}
-          AND r."retiredAt" IS NULL
-      )`;
+): SQL<boolean> => sql<boolean>`EXISTS (
+  SELECT 1 FROM "Run" r
+  WHERE r.id = (${runId})::uuid
+    AND r.status = ${runStatus.enum.running}
+    AND ${notDeleted("r")}
+    AND r."retiredAt" IS NULL
+)`;
 
 /** A mail admission owner must still owe this exact Run generation. */
 export const runHasLivePass = (input: {
   id: SQL;
   purpose: SQL;
   generation: SQL;
-  requireAttempt?: boolean;
 }): SQL<boolean> => sql<boolean>`EXISTS (
   SELECT 1 FROM "Run" r WHERE r.id = (${input.id})::uuid
     AND r.purpose = ${input.purpose}
@@ -112,8 +94,7 @@ export const runHasLivePass = (input: {
     AND ${notDeleted("r")}
     AND r."retiredAt" IS NULL
     AND coalesce((r.progress->>'attempt')::int, 0) >= 1
-    AND (r.progress->>'attempt') = (${input.generation})::text
-    ${input.requireAttempt ? sql`AND coalesce((r.progress->>'attempt')::int, 0) >= 1` : sql``})`;
+    AND (r.progress->>'attempt') = (${input.generation})::text)`;
 
 /** The frozen future funding deadline of a Run's work, or all work when unscoped. */
 export const fundingWaitUntilSql = (runId?: SQL): SQL => sql`(

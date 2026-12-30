@@ -29,10 +29,7 @@ import {
 } from "@cubby/schemas/entity-definitions/definition-constants";
 import { z } from "zod";
 import { humanize } from "@cubby/schemas/values/text-case";
-import {
-  relationshipPathStepSchema,
-  relationshipProvenanceSchema as sourceProvenanceSchema,
-} from "@cubby/schemas/compiler/entity-definitions/relationship-shape";
+import type { relationshipPathStepSchema } from "@cubby/schemas/compiler/entity-definitions/relationship-shape";
 
 import {
   type CompiledEntity,
@@ -42,13 +39,6 @@ import {
 } from "./declaration-types.ts";
 
 type RelationshipPathStep = z.infer<typeof relationshipPathStepSchema>;
-// List planning needs only local traversal steps; validation belongs to the source owner.
-export const relationshipProvenanceSchema = sourceProvenanceSchema.transform(
-  (provenance) => ({
-    kind: provenance.kind,
-    steps: provenance.kind === "local-path" ? provenance.steps : undefined,
-  }),
-);
 
 type Terminal = Extract<
   GeneratedListField<string>,
@@ -156,12 +146,13 @@ const compileListScopes = (
       );
     const via = compileVia(entity, declared.via, byKey, scopeContext, rows);
     const reaches =
-      via.shape === "via"
-        ? via.terminal.kind === "record" && via.target === target.key
-        : via.shape === "rows" &&
-          via.terminal.kind === "record" &&
-          via.terminal.target === target.key;
-    if (!reaches || (via.shape !== "via" && via.shape !== "rows"))
+      (via.shape === "via" &&
+        via.terminal.kind === "record" &&
+        via.target === target.key) ||
+      (via.shape === "rows" &&
+        via.terminal.kind === "record" &&
+        via.terminal.target === target.key);
+    if (!reaches)
       throw new EntityDeclarationError(
         `${scopeContext} via ${declared.via} does not lead to a ${target.key} record.`,
       );
@@ -233,14 +224,10 @@ const compileRowSets = (
       const relation = entity.relations.find(
         (candidate) => candidate.key === declared.relation,
       );
-      const provenance =
-        relation === undefined
-          ? undefined
-          : relationshipProvenanceSchema.parse(relation.provenance);
+      const provenance = relation?.provenance;
       if (
         relation === undefined ||
         provenance?.kind !== "local-path" ||
-        !provenance.steps?.length ||
         !byKey.has(relation.target)
       )
         throw new EntityDeclarationError(
@@ -431,8 +418,8 @@ const compileVia = (
       };
       break;
     }
-    const provenance = relationshipProvenanceSchema.parse(relation.provenance);
-    if (provenance.kind !== "local-path" || !provenance.steps?.length)
+    const provenance = relation.provenance;
+    if (provenance.kind !== "local-path")
       throw new EntityDeclarationError(
         `${context} via ${path}: ${current.key}.${segment} is ${provenance.kind}, not a stored path.`,
       );
@@ -564,9 +551,9 @@ const compileInheritHops = (
   for (const segment of segments) {
     const relation = current.relations.find(({ key }) => key === segment);
     const steps =
-      relation === undefined
-        ? undefined
-        : relationshipProvenanceSchema.parse(relation.provenance).steps;
+      relation?.provenance.kind === "local-path"
+        ? relation.provenance.steps
+        : undefined;
     const [step, ...more] = steps ?? [];
     const column = step?.edge.split(".").at(-1);
     const stored = current.fieldModel.storage.find(
@@ -1465,6 +1452,7 @@ const compileGroupChoice = (
     return {
       key,
       listed:
+        key === PHASE_GROUPING_KEY ||
         entity.fieldModel.grouping.includes(key) ||
         listedGroupField(entity, field, labelFilter !== undefined) ||
         ((bound?.shape === "via" || bound?.shape === "rows") &&
@@ -1602,10 +1590,10 @@ const compileGroupChoice = (
   if (stored !== undefined && field !== undefined) {
     if (field.reference !== null) {
       const relation = entity.relations.find((candidate) => {
-        const provenance = relationshipProvenanceSchema.safeParse(
-          candidate.provenance,
-        );
-        const steps = provenance.success ? provenance.data.steps : undefined;
+        const steps =
+          candidate.provenance.kind === "local-path"
+            ? candidate.provenance.steps
+            : undefined;
         return (
           candidate.cardinality === "one" &&
           steps?.length === 1 &&
@@ -2636,24 +2624,24 @@ const compileDerivedEntry = (
     throw new EntityDeclarationError(
       `${derivedContext}.requiresResult names missing stored result ${entry.requiresResult}.`,
     );
+  const requiresResult =
+    "requiresResult" in entry && entry.requiresResult
+      ? { requiresResult: entry.requiresResult }
+      : {};
   const compiled: CompiledListField =
     "rollup" in entry
       ? compileRollup(entity, entry, byKey, derivedContext)
       : "via" in entry
         ? {
             ...compileVia(entity, entry.via, byKey, derivedContext, rows),
-            ...(entry.requiresResult
-              ? { requiresResult: entry.requiresResult }
-              : {}),
+            ...requiresResult,
           }
         : "type" in entry
           ? {
               shape: "value",
               type: entry.type,
               ...(entry.fromResult ? { fromResult: entry.fromResult } : {}),
-              ...(entry.requiresResult
-                ? { requiresResult: entry.requiresResult }
-                : {}),
+              ...requiresResult,
               options: entry.options ?? null,
               sort: null,
               group:
@@ -2661,17 +2649,18 @@ const compileDerivedEntry = (
                   ? `${humanize(key)} is a date span, so a record has no single date to group under.`
                   : null,
             }
-          : {
-              shape: "predicate",
-              predicate: entry.predicate,
-              options: entry.options ?? null,
-              reason: entry.reason,
-              ...(entry.requiresResult
-                ? { requiresResult: entry.requiresResult }
-                : {}),
-              sort: `Filter only: ${entry.reason.replace(/\.$/, "")}.`,
-              group: `Filter only: ${entry.reason.replace(/\.$/, "")}.`,
-            };
+          : (() => {
+              const filterOnly = `Filter only: ${entry.reason.replace(/\.$/, "")}.`;
+              return {
+                shape: "predicate",
+                predicate: entry.predicate,
+                options: entry.options ?? null,
+                reason: entry.reason,
+                ...requiresResult,
+                sort: filterOnly,
+                group: filterOnly,
+              };
+            })();
   validateDerivedReference(entity, key, compiled, derivedContext);
   return compiled;
 };
@@ -2732,14 +2721,6 @@ const validateEvidenceMetrics = (
         );
     }
   }
-};
-
-/** A group choice; the compiled phase grouping is always in the menu. */
-const compileListedGroupChoice = (
-  ...args: Parameters<typeof compileGroupChoice>
-): CompiledGroupChoice => {
-  const choice = compileGroupChoice(...args);
-  return args[1] === PHASE_GROUPING_KEY ? { ...choice, listed: true } : choice;
 };
 
 /**
@@ -3064,7 +3045,7 @@ export const compileListFields = (
         ...relatedGroups,
       ]),
     ].map((key) =>
-      compileListedGroupChoice(
+      compileGroupChoice(
         entity,
         key,
         derived,

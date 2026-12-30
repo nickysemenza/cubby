@@ -272,15 +272,11 @@ export const applyInventoryOwnershipInTransaction = async (
   }
 
   if (fullTransfer && target) {
-    const removed = await tx
-      .delete(inventoryEntry)
-      .where(eq(inventoryEntry.id, source.id))
-      .returning();
+    await tx.delete(inventoryEntry).where(eq(inventoryEntry.id, source.id));
     await cascadeRemoval(tx, {
       entity: "inventory",
       ids: [source.id],
       audit: { into: audit },
-      removed,
     });
   } else if (transferValue < sourceAmount.value) {
     const remaining = {

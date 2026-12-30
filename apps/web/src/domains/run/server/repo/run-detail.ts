@@ -341,11 +341,6 @@ export async function loadRunPreparedOrders(
   return [...reviewOrders.values()];
 }
 
-/**
- * The run detail every browser and native surface reads: the kernel
- * `run` row plus its child collections, projected once. Private UUIDs
- * and operation payloads never cross this boundary.
- */
 /** What a restart copies from `Run.input`, by public values only. */
 function restartInputSummary(
   input: unknown,
@@ -395,22 +390,32 @@ function restartInputSummary(
   return null;
 }
 
+const loadRawRunOperations = (
+  database: ReturnType<typeof getDb>,
+  runId: RunId,
+) =>
+  database
+    .select(PUBLIC_OPERATION_COLUMNS)
+    .from(runOperation)
+    .where(publicRunOperations(runId))
+    .orderBy(asc(runOperation.startedAt));
+
+const serializeRunOperations = (
+  operations: Awaited<ReturnType<typeof loadRawRunOperations>>,
+): RunDetail["operations"] =>
+  operations.map((operation) => ({
+    ...operation,
+    startedAt: operation.startedAt.toISOString(),
+    completedAt: iso(operation.completedAt),
+  }));
+
 /** A durable timeline needs public operation metadata, never result payloads
  * or the import-specific targets and restart context. */
 export async function loadRunTimeline(
   db: Database,
   runId: RunId,
 ): Promise<RunDetail["operations"]> {
-  const operations = await getDb(db)
-    .select(PUBLIC_OPERATION_COLUMNS)
-    .from(runOperation)
-    .where(publicRunOperations(runId))
-    .orderBy(asc(runOperation.startedAt));
-  return operations.map((operation) => ({
-    ...operation,
-    startedAt: operation.startedAt.toISOString(),
-    completedAt: iso(operation.completedAt),
-  }));
+  return serializeRunOperations(await loadRawRunOperations(getDb(db), runId));
 }
 
 export type RunExternalGateResolver = (input: {
@@ -420,6 +425,11 @@ export type RunExternalGateResolver = (input: {
   waitCause: string | null;
 }) => Promise<ProviderGateState | null>;
 
+/**
+ * The run detail every browser and native surface reads: the kernel
+ * `run` row plus its child collections, projected once. Private UUIDs
+ * and operation payloads never cross this boundary.
+ */
 export async function loadRunDetail(
   db: Database,
   shortcode: string,
@@ -497,11 +507,7 @@ export async function loadRunDetail(
       .where(eq(runTable.predecessorRunId, run.id))
       .orderBy(desc(runTable.startedAt))
       .limit(1),
-    database
-      .select(PUBLIC_OPERATION_COLUMNS)
-      .from(runOperation)
-      .where(publicRunOperations(run.id))
-      .orderBy(asc(runOperation.startedAt)),
+    loadRawRunOperations(database, run.id),
     loadRunPreparedOrders(db, run.id),
     loadRunProgressEvidence(db, run.id),
     loadRunPurchases(db, run.id),
@@ -671,11 +677,7 @@ export async function loadRunDetail(
       (sum, row) => sum + Number(row.agentMs),
       0,
     ),
-    operations: operations.map((operation) => ({
-      ...operation,
-      startedAt: operation.startedAt.toISOString(),
-      completedAt: iso(operation.completedAt),
-    })),
+    operations: serializeRunOperations(operations),
     preparedOrders,
     targets: describedTargets,
     affectedPurchases,
@@ -785,12 +787,7 @@ export async function loadRunLog(db: Database, shortcode: string) {
       startedAt: runOperation.startedAt,
     })
     .from(runOperation)
-    .where(
-      and(
-        eq(runOperation.runId, run.id),
-        notInArray(runOperation.kind, [...PRIVATE_OPERATION_KINDS]),
-      ),
-    )
+    .where(publicRunOperations(run.id))
     .orderBy(asc(runOperation.startedAt), asc(runOperation.id))
     .limit(MAX_LOG_ENTRIES + 1);
 

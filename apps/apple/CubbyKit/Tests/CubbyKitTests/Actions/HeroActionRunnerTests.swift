@@ -156,10 +156,7 @@ struct HeroActionRunnerTests {
 
     @Test func ledgerOnlyDiscardKeepsTheShelfForItsUnit() throws {
         let plan = try #require(HeroActionRunner.plan(for: .discard, on: .product))
-        guard case .operation(let operation) = plan.kind else {
-            Issue.record("not an operation")
-            return
-        }
+        let operation = try #require(plan.operation)
         let values = try HeroActionRunner.resolvedValues(
             operation.fields,
             values: [
@@ -178,10 +175,7 @@ struct HeroActionRunnerTests {
 
     @Test func aMissingRequiredFieldIsRefusedBeforeAnyRequest() throws {
         let plan = try #require(HeroActionRunner.plan(for: .addToInventory, on: .product))
-        guard case .operation(let operation) = plan.kind else {
-            Issue.record("not an operation")
-            return
-        }
+        let operation = try #require(plan.operation)
         #expect(throws: HeroActionError.missing("location")) {
             try HeroActionRunner.resolvedValues(
                 operation.fields, values: ["amount": ["value": 1, "unit": "each"]])

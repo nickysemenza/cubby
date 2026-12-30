@@ -62,7 +62,7 @@ describe("PlotReport host", () => {
   it("owns a single URL-backed Rating basis and Sort by control for Our taste and surfaces linked highlights", async () => {
     const harness = createBrowserTestHarness();
     disposeHarness = harness.dispose;
-    const Wrapper = harness.routerWrapper;
+    const Wrapper = harness.wrapper;
     const seenInputs: PlotOutingsInput[] = [];
     restoreDispatch = overrideOperationDispatch(async (name, input) => {
       if (name === "plot.outings") {
@@ -221,7 +221,7 @@ describe("PlotReport host", () => {
   it("owns a single URL-backed Ticket tier and Festivals only control for Worth It and discloses incompatible highlights", async () => {
     const harness = createBrowserTestHarness();
     disposeHarness = harness.dispose;
-    const Wrapper = harness.routerWrapper;
+    const Wrapper = harness.wrapper;
     restoreDispatch = overrideOperationDispatch(async (name) => {
       if (name === "plot.outings") {
         const output: PlotOutingsOutput = {

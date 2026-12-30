@@ -4,10 +4,12 @@ import { MCP_RESOURCE } from "~/lib/auth-constants";
 import { createPkcePair } from "~/server/lib/external-oauth-session";
 
 import {
+  clearPurchaseAgentOAuthCookie,
   createPurchaseAgentOAuthState,
   issuePurchaseAgentDelegation,
   purchaseAgentAuthorizeURL,
   purchaseAgentConnectionRedirect,
+  purchaseAgentOAuthCookie,
   verifyPurchaseAgentDelegation,
   verifyPurchaseAgentOAuthState,
 } from "./agent-auth";
@@ -34,6 +36,17 @@ describe("purchase agent auth tokens", () => {
     await expect(
       verifyPurchaseAgentOAuthState(token, `${secret}-wrong`),
     ).resolves.toBeNull();
+
+    const setCookie = purchaseAgentOAuthCookie(token, true);
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("Path=/api/import/agent/oauth/callback");
+    expect(setCookie).toContain("SameSite=Lax");
+    expect(setCookie).toContain("Secure");
+    const clearCookie = clearPurchaseAgentOAuthCookie(false);
+    expect(clearCookie).toContain("HttpOnly");
+    expect(clearCookie).toContain("Path=/api/import/agent/oauth/callback");
+    expect(clearCookie).toContain("Max-Age=0");
+    expect(clearCookie).not.toContain("Secure");
   });
 
   it("binds a short-lived delegation to one run and grant", async () => {
@@ -47,14 +60,14 @@ describe("purchase agent auth tokens", () => {
       secret,
     });
 
-    await expect(
-      verifyPurchaseAgentDelegation(token, secret),
-    ).resolves.toMatchObject({
+    const verified = await verifyPurchaseAgentDelegation(token, secret);
+    expect(verified).toMatchObject({
       sub: "user-1",
       run_id: runId,
       grant_id: "grant-1",
       azp: "cubby-purchase-agent",
     });
+    expect(verified!.exp - verified!.iat).toBe(5 * 60);
   });
 
   it("generates an S256-compatible verifier and challenge", async () => {

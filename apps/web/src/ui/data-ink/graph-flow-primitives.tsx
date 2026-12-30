@@ -1,4 +1,10 @@
-import { getBezierPath, Handle, Position } from "@xyflow/react";
+import {
+  getBezierPath,
+  Handle,
+  Position,
+  useViewportStore,
+} from "@xyflow/react";
+import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import { Button } from "~/ui/primitives/button";
@@ -202,6 +208,36 @@ export function GraphDockButton({
         onClick={onClick}
       >
         {children}
+      </Button>
+    </LazyTooltip>
+  );
+}
+
+/** Viewport zoom readout button that resets zoom to 100% on click. */
+export function GraphZoomReadout({
+  onReset,
+  className,
+}: {
+  onReset: () => void;
+  className?: string;
+}) {
+  const zoomPercent = useViewportStore((state) =>
+    Math.round(state.transform[2] * 100),
+  );
+  return (
+    <LazyTooltip content="Reset zoom to 100%">
+      <Button
+        variant="ghost"
+        size="sm"
+        mobileSize="compact"
+        aria-label={`Zoom ${zoomPercent}%, reset to 100%`}
+        className={cn(
+          "min-w-11 px-1.5 font-mono text-2xs tabular-nums",
+          className,
+        )}
+        onClick={onReset}
+      >
+        {zoomPercent}%
       </Button>
     </LazyTooltip>
   );

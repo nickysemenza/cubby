@@ -2,7 +2,6 @@ import type { PlotSeriesOut } from "@cubby/schemas/plot";
 import { useContext, useMemo, useSyncExternalStore } from "react";
 
 import { ColorSchemeOverrideContext } from "~/lib/hooks/use-appearance";
-import { formatCompactCurrency } from "~/lib/number-format";
 
 /**
  * How a series is drawn when it is not settled fact: `hatch` for projected,
@@ -558,10 +557,6 @@ export function axisTooltip(
         : "";
     },
   };
-}
-
-export function formatCurrencyAxisTick(value: number): string {
-  return formatCompactCurrency(value);
 }
 
 /** Escape plain text before embedding inside an ECharts HTML tooltip formatter. */

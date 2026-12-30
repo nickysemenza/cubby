@@ -41,17 +41,13 @@ export const vendorHandlers = implementOperationDomain(vendorContract, {
   setSender: async (context, input) => {
     await withTransactionDatabase(context.db, async (db) => {
       await setSenderAttribution(db, input, context.actorContext);
-      await publishBackgroundTasks(
-        db,
-        [
-          {
-            kind: "maintenance.purchase-discovery",
-            wake: "repair",
-            requestedAt: new Date().toISOString(),
-          },
-        ],
-        { source: "sender-attribution" },
-      );
+      await publishBackgroundTasks(db, [
+        {
+          kind: "maintenance.purchase-discovery",
+          wake: "repair",
+          requestedAt: new Date().toISOString(),
+        },
+      ]);
     });
     return { sender: input.sender, vendorId: input.vendorId };
   },

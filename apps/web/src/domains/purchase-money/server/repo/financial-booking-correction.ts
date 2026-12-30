@@ -12,7 +12,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import {
-  deleteExpenses,
+  deleteExpensesWithPurchaseEffects,
   updateExpenses,
 } from "~/domains/expense/server/repo/crud";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
@@ -320,7 +320,7 @@ export async function commitFinancialBookingCorrection(
     const target = await readLedgerTransfer(txDb, review.action.transferId);
     if (!target)
       return constraintViolation("The selected transfer is no longer live.");
-    await deleteExpenses(
+    await deleteExpensesWithPurchaseEffects(
       txDb,
       review.lines.map((line) => line.expenseId),
       actor,

@@ -119,7 +119,6 @@ fn assert_measure_close(result: &WMeasureResult, expected: f64, tol: f64, what: 
 
 // ─── Shared ingredients (the TS describe-block fixtures) ────────────────────
 
-/// chicken: 1 lb = 453.59 g; 1 lb = $5.99; 100 g = 20 g protein = 200 kcal
 fn chicken() -> WCostingIngredient {
     ingredient(
         "ing1",
@@ -132,7 +131,6 @@ fn chicken() -> WCostingIngredient {
     )
 }
 
-/// flour: 1 cup = 100 g; 100 g = 364 kcal = 10 g protein; 1 cup = $1
 fn flour_mappings() -> Vec<WUnitMapping> {
     vec![
         mapping((1.0, "cup"), (100.0, "gram")),
@@ -142,7 +140,6 @@ fn flour_mappings() -> Vec<WUnitMapping> {
     ]
 }
 
-/// oil: 100 g = 884 kcal; 1000 g = $5
 fn oil() -> WCostingIngredient {
     ingredient(
         "oil",
@@ -320,8 +317,7 @@ fn rolls_sub_recipe_totals_into_parent_scaled_by_yield() {
     assert_eq!(r.total_ingredients, 2);
 }
 
-#[test]
-fn partial_sub_recipe_totals_still_contribute_but_mark_parent_missing() {
+fn partial_tomato_sauce_fixture() -> (WCostingIngredient, WRecipe) {
     let tomato = ingredient(
         "tomato",
         vec![
@@ -334,16 +330,13 @@ fn partial_sub_recipe_totals_still_contribute_but_mark_parent_missing() {
         Some(amount(4.0, "cup")),
         vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
     );
+    (tomato, sauce)
+}
 
-    let r = cost(
-        vec![sub_recipe_row("sauce", (2.0, "cup"))],
-        vec![tomato],
-        vec![sauce],
-    );
-
+fn assert_partial_sauce_costing(r: &WRecipeCosting) {
     assert_eq!(r.price, 0.0);
     assert_close(r.weight, 200.0, 0.05, "weight");
-    assert_close(nutrient(&r, "208"), 100.0, 0.05, "kcal");
+    assert_close(nutrient(r, "208"), 100.0, 0.05, "kcal");
     assert_eq!(r.missing_by_type.price, vec!["sub-recipe"]);
     assert!(r.missing_by_type.weight.is_empty());
     assert!(r.missing_by_type.nutrients.is_empty());
@@ -353,19 +346,21 @@ fn partial_sub_recipe_totals_still_contribute_but_mark_parent_missing() {
 }
 
 #[test]
+fn partial_sub_recipe_totals_still_contribute_but_mark_parent_missing() {
+    let (tomato, sauce) = partial_tomato_sauce_fixture();
+
+    let r = cost(
+        vec![sub_recipe_row("sauce", (2.0, "cup"))],
+        vec![tomato],
+        vec![sauce],
+    );
+
+    assert_partial_sauce_costing(&r);
+}
+
+#[test]
 fn partial_sub_recipe_missing_flags_propagate_through_nested_recipes() {
-    let tomato = ingredient(
-        "tomato",
-        vec![
-            mapping((1.0, "cup"), (100.0, "gram")),
-            mapping((100.0, "g"), (50.0, "kcal")),
-        ],
-    );
-    let sauce = recipe(
-        "sauce",
-        Some(amount(4.0, "cup")),
-        vec![row("tomato", "tomato", Some((4.0, "cup")), None, None)],
-    );
+    let (tomato, sauce) = partial_tomato_sauce_fixture();
     let composed = recipe(
         "composed",
         Some(amount(1.0, "batch")),
@@ -378,15 +373,7 @@ fn partial_sub_recipe_missing_flags_propagate_through_nested_recipes() {
         vec![sauce, composed],
     );
 
-    assert_eq!(r.price, 0.0);
-    assert_close(r.weight, 200.0, 0.05, "weight");
-    assert_close(nutrient(&r, "208"), 100.0, 0.05, "kcal");
-    assert_eq!(r.missing_by_type.price, vec!["sub-recipe"]);
-    assert!(r.missing_by_type.weight.is_empty());
-    assert!(r.missing_by_type.nutrients.is_empty());
-    assert!(r.rows[0].missing.price);
-    assert!(!r.rows[0].missing.weight);
-    assert!(!r.rows[0].missing.nutrients);
+    assert_partial_sauce_costing(&r);
 }
 
 #[test]
@@ -558,13 +545,18 @@ fn flags_yield_less_sub_recipe_as_missing() {
 
 // ─── Consumption model (through the real classifier) ────────────────────────
 
-#[test]
-fn unmeasured_frying_oil_absorbed_estimate() {
-    let r = cost(
+fn cost_flour_and_frying_oil(explain: bool) -> WRecipeCosting {
+    cost_with(
         vec![flour_cup(), frying_oil()],
         vec![ingredient("flour", flour_mappings()), oil()],
         vec![],
-    );
+        explain,
+    )
+}
+
+#[test]
+fn unmeasured_frying_oil_absorbed_estimate() {
+    let r = cost_flour_and_frying_oil(false);
 
     // batter = 100 g flour; absorbed oil = 0.15 * 100 = 15 g
     assert_close(r.weight, 115.0, 0.5, "weight");
@@ -1252,11 +1244,7 @@ fn classifier_traps_refried_beans_and_stir_fry_sauce_are_normal() {
 
 #[test]
 fn estimated_rows_carry_the_estimate_and_flag() {
-    let r = cost(
-        vec![flour_cup(), frying_oil()],
-        vec![ingredient("flour", flour_mappings()), oil()],
-        vec![],
-    );
+    let r = cost_flour_and_frying_oil(false);
 
     let oil_row = &r.rows[1];
     assert!(oil_row.estimated);
@@ -1390,11 +1378,7 @@ fn baker_percentages_null_without_flour() {
 
 #[test]
 fn records_usage_fired_rule_basis_and_values_in_input_order() {
-    let r = cost(
-        vec![flour_cup(), frying_oil()],
-        vec![ingredient("flour", flour_mappings()), oil()],
-        vec![],
-    );
+    let r = cost_flour_and_frying_oil(false);
 
     assert_eq!(r.rows.len(), 2);
     let flour_diag = &r.rows[0];
@@ -1461,11 +1445,7 @@ fn keeps_exact_error_strings() {
 
 #[test]
 fn row_result_serde_matches_the_zod_row_diagnostic_shape() {
-    let r = cost(
-        vec![flour_cup(), frying_oil()],
-        vec![ingredient("flour", flour_mappings()), oil()],
-        vec![],
-    );
+    let r = cost_flour_and_frying_oil(false);
 
     let flour_json = serde_json::to_value(&r.rows[0]).unwrap();
     assert_eq!(flour_json["sectionName"], serde_json::Value::Null);
@@ -1488,12 +1468,7 @@ fn row_result_serde_matches_the_zod_row_diagnostic_shape() {
 
 #[test]
 fn explain_attaches_paths_driven_by_own_or_estimated_amounts() {
-    let r = cost_with(
-        vec![flour_cup(), frying_oil()],
-        vec![ingredient("flour", flour_mappings()), oil()],
-        vec![],
-        true,
-    );
+    let r = cost_flour_and_frying_oil(true);
 
     // Measured flour: paths off its own 1 cup.
     let flour_paths = r.rows[0].paths.as_ref().expect("flour paths");
@@ -1628,8 +1603,7 @@ fn nutrient_coverage(r: &WRecipeCosting, code: &str) -> u32 {
         .unwrap_or_else(|| panic!("missing coverage for nutrient {code}"))
 }
 
-#[test]
-fn nutrient_coverage_is_per_target_not_broad_nutrient_success() {
+fn per_target_coverage_fixture() -> (Vec<WRecipeRow>, Vec<WCostingIngredient>) {
     let complete = ingredient(
         "complete",
         vec![
@@ -1645,14 +1619,17 @@ fn nutrient_coverage_is_per_target_not_broad_nutrient_success() {
             mapping((100.0, "g"), (50.0, "kcal")),
         ],
     );
-    let r = cost(
-        vec![
-            row("complete", "complete", Some((1.0, "cup")), None, None),
-            row("kcal-only", "kcal-only", Some((1.0, "cup")), None, None),
-        ],
-        vec![complete, kcal_only],
-        vec![],
-    );
+    let rows = vec![
+        row("complete", "complete", Some((1.0, "cup")), None, None),
+        row("kcal-only", "kcal-only", Some((1.0, "cup")), None, None),
+    ];
+    (rows, vec![complete, kcal_only])
+}
+
+#[test]
+fn nutrient_coverage_is_per_target_not_broad_nutrient_success() {
+    let (rows, ingredients) = per_target_coverage_fixture();
+    let r = cost(rows, ingredients, vec![]);
 
     // Both rows have *some* nutrient conversion, so the legacy broad missing
     // bucket is empty. Exact coverage must still identify the absent protein.
@@ -1664,32 +1641,11 @@ fn nutrient_coverage_is_per_target_not_broad_nutrient_success() {
 
 #[test]
 fn partial_sub_recipe_nutrient_coverage_propagates_to_parent() {
-    let complete = ingredient(
-        "complete",
-        vec![
-            mapping((1.0, "cup"), (100.0, "g")),
-            mapping((100.0, "g"), (10.0, "g protein")),
-            mapping((100.0, "g"), (100.0, "kcal")),
-        ],
-    );
-    let kcal_only = ingredient(
-        "kcal-only",
-        vec![
-            mapping((1.0, "cup"), (100.0, "g")),
-            mapping((100.0, "g"), (50.0, "kcal")),
-        ],
-    );
-    let sauce = recipe(
-        "sauce",
-        Some(amount(2.0, "cup")),
-        vec![
-            row("complete", "complete", Some((1.0, "cup")), None, None),
-            row("kcal-only", "kcal-only", Some((1.0, "cup")), None, None),
-        ],
-    );
+    let (rows, ingredients) = per_target_coverage_fixture();
+    let sauce = recipe("sauce", Some(amount(2.0, "cup")), rows);
     let r = cost(
         vec![sub_recipe_row("sauce", (1.0, "cup"))],
-        vec![complete, kcal_only],
+        ingredients,
         vec![sauce],
     );
 

@@ -1,12 +1,12 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { filterSpecFromDescriptor } from "@cubby/schemas/entity-definitions/filter-descriptor-spec";
+import type { FilterSpecCore } from "@cubby/schemas/entity-definitions/list-filters";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { resolveDateRange } from "~/lib/date-range-presets";
 
 import * as behavior from "./filter-behavior";
-import type { FilterSpecCore } from "./filters";
 import { entityMetadata, type EntityMetadataFor } from "./metadata";
 
 type FilterDescriptor = EntityMetadataFor<Entity>["filterDescriptors"][number];

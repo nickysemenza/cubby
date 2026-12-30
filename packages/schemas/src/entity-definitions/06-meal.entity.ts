@@ -18,9 +18,13 @@ import { defineEntity, defineEntityModel } from "./definition.js";
 import { selectControlOptions } from "./select-control-options.js";
 import { mealShortcode } from "../identifier-fields.js";
 import {
+  MEAL_KIND_LABELS,
+  MEAL_TYPE_LABELS,
   mealKindSchema,
+  mealKindValues,
   mealTypeSchema,
   mealTypeValues,
+  type MealKind,
 } from "@cubby/schemas/meal-classification";
 import {
   mealRecipeInput,
@@ -32,6 +36,27 @@ import { mealDate } from "@cubby/schemas/meal-shared";
 import { imageOut } from "./field-primitives.js";
 import { labelField } from "./label-field.js";
 import { z } from "zod";
+const mealTypeWriteSchema = mealTypeSchema
+  .describe(
+    "Which eating occasion of the day this is. Null when unslotted; the planning calendar orders a day's meals by it.",
+  )
+  .nullable()
+  .optional();
+
+const mealKindWriteSchema = mealKindSchema
+  .describe(
+    "How the meal is eaten. Defaults to `cooked`. Use `eating_out`/`takeout` for a placeholder meal that intentionally has no recipes; only `cooked` meals feed the shopping list.",
+  )
+  .optional();
+
+const MEAL_KIND_FILTER_COLORS = {
+  cooked: "var(--slate)",
+  leftovers: "var(--slate)",
+  eating_out: "var(--primary)",
+  takeout: "var(--primary)",
+  other: "var(--slate)",
+} as const satisfies Record<MealKind, string>;
+
 const { definition, readSchemas } = defineEntityModel(
   {
     key: "meal",
@@ -294,18 +319,8 @@ Rules:
           },
           validation: {
             read: mealTypeSchema.nullable(),
-            create: mealTypeSchema
-              .describe(
-                "Which eating occasion of the day this is. Null when unslotted; the planning calendar orders a day's meals by it.",
-              )
-              .nullable()
-              .optional(),
-            update: mealTypeSchema
-              .describe(
-                "Which eating occasion of the day this is. Null when unslotted; the planning calendar orders a day's meals by it.",
-              )
-              .nullable()
-              .optional(),
+            create: mealTypeWriteSchema,
+            update: mealTypeWriteSchema,
           },
         },
         {
@@ -342,16 +357,8 @@ Rules:
           },
           validation: {
             read: mealKindSchema,
-            create: mealKindSchema
-              .describe(
-                "How the meal is eaten. Defaults to `cooked`. Use `eating_out`/`takeout` for a placeholder meal that intentionally has no recipes; only `cooked` meals feed the shopping list.",
-              )
-              .optional(),
-            update: mealKindSchema
-              .describe(
-                "How the meal is eaten. Defaults to `cooked`. Use `eating_out`/`takeout` for a placeholder meal that intentionally has no recipes; only `cooked` meals feed the shopping list.",
-              )
-              .optional(),
+            create: mealKindWriteSchema,
+            update: mealKindWriteSchema,
           },
         },
         {
@@ -617,14 +624,10 @@ Rules:
             module: "@cubby/schemas/meal-classification",
             export: "mealTypeSchema",
           },
-          options: [
-            { value: "breakfast", label: "Breakfast" },
-            { value: "brunch", label: "Brunch" },
-            { value: "lunch", label: "Lunch" },
-            { value: "snack", label: "Snack" },
-            { value: "dinner", label: "Dinner" },
-            { value: "dessert", label: "Dessert" },
-          ],
+          options: mealTypeValues.map((value) => ({
+            value,
+            label: MEAL_TYPE_LABELS[value],
+          })),
         },
         {
           columnId: "mealKind",
@@ -635,21 +638,11 @@ Rules:
             module: "@cubby/schemas/meal-classification",
             export: "mealKindSchema",
           },
-          options: [
-            { value: "cooked", label: "Cooked", color: "var(--slate)" },
-            { value: "leftovers", label: "Leftovers", color: "var(--slate)" },
-            {
-              value: "eating_out",
-              label: "Eating out",
-              color: "var(--primary)",
-            },
-            {
-              value: "takeout",
-              label: "Takeout / delivery",
-              color: "var(--primary)",
-            },
-            { value: "other", label: "Other", color: "var(--slate)" },
-          ],
+          options: mealKindValues.map((value) => ({
+            value,
+            label: MEAL_KIND_LABELS[value],
+            color: MEAL_KIND_FILTER_COLORS[value],
+          })),
         },
         {
           columnId: "recipeCostCoverage",

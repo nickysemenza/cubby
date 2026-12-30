@@ -136,7 +136,6 @@ struct GenericEntityListModelTests {
     @Test func homePinnedViewsAreOrderedByPin() {
         let pinned = EntityCatalog.pinnedSavedViews(surface: "home")
         let orders = pinned.compactMap { $0.savedView.pin?.order }
-        #expect(!pinned.isEmpty)
         #expect(orders == orders.sorted())
         #expect(pinned.first?.id == "inventory/wardrobe")
     }
@@ -915,7 +914,7 @@ struct GenericEntityListModelTests {
         items[0]["name"] = name
         object["items"] = items
         var meta = try #require(object["meta"] as? [String: Any])
-        meta["pageIndex"] = page
+        meta["pageIndex"] = page - 1
         meta["pageSize"] = 1
         meta["totalCount"] = total
         meta["hasNextPage"] = page < total

@@ -27,7 +27,7 @@ import {
   loadPurchaseOrderIdentityGuard,
   loadShipmentIdentityGuard,
 } from "~/server/entity-kernel/plugins";
-import { recordMergeRedirects } from "~/server/entity-kernel/repo/entity-identity";
+import { redirectAndTombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { writeRowsWithIdentityGuard } from "~/server/entity-kernel/repo/guarded-row-write";
 import { createAppError } from "~/server/errors/app-error";
 import type { AuditEntryInput } from "~/server/generic/audit-log/repo/audit-log";
@@ -253,7 +253,7 @@ export const finalizeMerge = async <E extends RemovableEntity>(
 
   // Old loser codes keep resolving (to the survivor) for reads; mutations
   // through them are refused. See ADR 0006.
-  await recordMergeRedirects(
+  await redirectAndTombstoneEntityIdentities(
     tx,
     keepId,
     removedRows.map((row) => String(row.id)),
@@ -279,10 +279,6 @@ export const finalizeMerge = async <E extends RemovableEntity>(
     entity,
     ids,
     audit: { into: entries },
-    removed:
-      removal === "hard"
-        ? removedRows
-        : removedRows.map((row) => ({ ...row, deletedAt: null })),
   });
   if (actor) await logAuditEntries(tx, actor, entries);
   return { removed: removedRows.length };

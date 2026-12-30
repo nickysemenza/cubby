@@ -14,20 +14,17 @@ package enum PhotoRecordSearch {
         /// The strongest hit for this row across every query that found it. Only for a single
         /// query's own result list; per-photo evidence must use `serverText(forQuery:)`.
         package let hit: SearchHit
-        /// Every query that found this row, in query order.
-        package let queries: [String]
         /// Each query's own hit for this row, keyed by `normalizedQuery`. A strong hit from one
         /// query never stands in for a weaker hit from another.
         package let hitsByQuery: [String: SearchHit]
 
         package init(
-            key: EntityKey, row: EntityRow, hit: SearchHit, queries: [String],
+            key: EntityKey, row: EntityRow, hit: SearchHit,
             hitsByQuery: [String: SearchHit]
         ) {
             self.key = key
             self.row = row
             self.hit = hit
-            self.queries = queries
             self.hitsByQuery = hitsByQuery
         }
 
@@ -88,16 +85,13 @@ package enum PhotoRecordSearch {
         try Task.checkCancellation()
 
         var order: [String] = []
-        var best:
-            [String: (key: EntityKey, hit: SearchHit, queries: [String], perQuery: [String: SearchHit])] =
-                [:]
+        var best: [String: (key: EntityKey, hit: SearchHit, perQuery: [String: SearchHit])] = [:]
         for (query, hits) in zip(distinct, hitsByQuery) {
             let normalized = normalizedQuery(query)
             for hit in hits {
                 guard let key = hit.key, allowedSources.contains(key) else { continue }
                 let id = "\(key.rawValue):\(hit.id)"
                 if var existing = best[id] {
-                    if existing.perQuery[normalized] == nil { existing.queries.append(query) }
                     if existing.perQuery[normalized].map({ Self.strength(hit) > Self.strength($0) }) ?? true {
                         existing.perQuery[normalized] = hit
                     }
@@ -105,7 +99,7 @@ package enum PhotoRecordSearch {
                     best[id] = existing
                 } else {
                     order.append(id)
-                    best[id] = (key, hit, [query], [normalized: hit])
+                    best[id] = (key, hit, [normalized: hit])
                 }
             }
         }
@@ -122,8 +116,7 @@ package enum PhotoRecordSearch {
         for (id, row) in fetched { if let row { rows[id] = row } }
         return order.compactMap { id in
             guard let entry = best[id], let row = rows[id] else { return nil }
-            return Match(
-                key: entry.key, row: row, hit: entry.hit, queries: entry.queries, hitsByQuery: entry.perQuery)
+            return Match(key: entry.key, row: row, hit: entry.hit, hitsByQuery: entry.perQuery)
         }
     }
 

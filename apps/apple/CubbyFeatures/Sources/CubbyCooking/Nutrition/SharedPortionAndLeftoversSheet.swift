@@ -751,8 +751,13 @@ struct SharedPortionAndLeftoversSheet: View {
                 return
             }
             let amount = DiaryAmount(value: value, unit: unit(for: person.id))
-            guard let next = amount.converted(to: target) ?? batchNutrition?.convert(amount, to: target)
-            else {
+            let convertedAmount =
+                if let batchNutrition {
+                    batchNutrition.convert(amount, to: target)
+                } else {
+                    amount.converted(to: target)
+                }
+            guard let next = convertedAmount else {
                 errorMessage = "A single conversion to \(target) is unavailable for \(person.name)'s portion."
                 return
             }

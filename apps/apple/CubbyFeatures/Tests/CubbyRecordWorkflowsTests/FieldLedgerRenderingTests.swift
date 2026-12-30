@@ -570,8 +570,8 @@ struct FieldLedgerRenderingTests {
                 entry: mappedEntries[2]))
     }
 
-    @Test func allocationShareSourcesParseSummarizeAndExcludeFromBottomSources() throws {
-        let sources: [FieldExplanationSource] = try [
+    private static func sampleAllocationShareSources() throws -> [FieldExplanationSource] {
+        try [
             JSONValue.object([
                 "label": "Category share",
                 "entity": ["entityKind": "spendingCategory", "entityId": "SPC-1K7M"],
@@ -582,12 +582,19 @@ struct FieldLedgerRenderingTests {
                 "entity": .null,
                 "value": ["amount": 12.5, "basis": "positive", "incomplete": true],
             ]).decoded(FieldExplanationSource.self),
-            JSONValue.object([
-                "label": "Purchase",
-                "entity": ["entityKind": "purchase", "entityId": "PUR-1K7M"],
-                "value": .null,
-            ]).decoded(FieldExplanationSource.self),
         ]
+    }
+
+    @Test func allocationShareSourcesParseSummarizeAndExcludeFromBottomSources() throws {
+        let sources =
+            try Self.sampleAllocationShareSources()
+            + [
+                JSONValue.object([
+                    "label": "Purchase",
+                    "entity": ["entityKind": "purchase", "entityId": "PUR-1K7M"],
+                    "value": .null,
+                ]).decoded(FieldExplanationSource.self)
+            ]
 
         let shares = WhyThisValueView.allocationShares(in: sources)
         #expect(shares.count == 2)
@@ -850,19 +857,7 @@ struct FieldLedgerRenderingTests {
         width: CGFloat, typeSize: DynamicTypeSize
     ) throws {
         let evidence = try Self.allocatedProjectEvidence()
-        let shares = try WhyThisValueView.allocationShares(
-            in: [
-                JSONValue.object([
-                    "label": "Category share",
-                    "entity": ["entityKind": "spendingCategory", "entityId": "SPC-1K7M"],
-                    "value": ["amount": 0, "basis": "positive", "incomplete": false],
-                ]).decoded(FieldExplanationSource.self),
-                JSONValue.object([
-                    "label": "Unclassified share",
-                    "entity": .null,
-                    "value": ["amount": 12.5, "basis": "positive", "incomplete": true],
-                ]).decoded(FieldExplanationSource.self),
-            ])
+        let shares = try WhyThisValueView.allocationShares(in: Self.sampleAllocationShareSources())
         let view = FieldResolutionLedgerView(
             evidence: evidence,
             subjectKey: "expense",

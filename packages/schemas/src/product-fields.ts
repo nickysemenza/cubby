@@ -81,6 +81,13 @@ export const productPriceFacts = z.object({
 
 export { moneyNullable, positiveMoneyNullable };
 
+/** Strict sign of a product's expected ledger quantity (`ledgerExpectedQuantitySign`). */
+export const productExpectedQuantitySign = z.enum([
+  "negative",
+  "zero",
+  "positive",
+]);
+
 /** Shelf against ledger where both are comparable (product `quantityVarianceState`). */
 export const productQuantityVarianceState = z.enum(["matched", "mismatched"]);
 

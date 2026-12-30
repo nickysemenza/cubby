@@ -111,6 +111,21 @@ function reviewFilterFor(
 
 const linkPurchaseIdSql = sql`coalesce(history_target."mergedIntoId", history_target.id, split_part(d.field, ':', 2)::uuid)`;
 
+const linkTargetOwnerJoins = (
+  viewerParties: ViewerPartyIds,
+  guard: SQL = sql``,
+) => sql`
+  LEFT JOIN "Entity" history_target
+    ON ${guard} history_target.id = CASE WHEN d.field LIKE 'link:%' THEN split_part(d.field, ':', 2)::uuid END
+  LEFT JOIN "Email" owner
+    ON ${guard} owner.id = CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END
+    AND ${notDeleted("owner")}
+    ${
+      viewerParties
+        ? sql`AND owner."ledgerPartyId" = ANY(${textArrayParam(viewerParties)}::uuid[])`
+        : sql``
+    }`;
+
 const linkBaseFrom = (
   scope: MailDecisionScope,
   viewerParties: ViewerPartyIds,
@@ -118,16 +133,7 @@ const linkBaseFrom = (
   scope
     ? sql`
         FROM "Decision" d
-        LEFT JOIN "Entity" history_target
-          ON history_target.id = CASE WHEN d.field LIKE 'link:%' THEN split_part(d.field, ':', 2)::uuid END
-        LEFT JOIN "Email" owner
-          ON owner.id = CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END
-          AND ${notDeleted("owner")}
-          ${
-            viewerParties
-              ? sql`AND owner."ledgerPartyId" = ANY(${textArrayParam(viewerParties)}::uuid[])`
-              : sql``
-          }`
+        ${linkTargetOwnerJoins(viewerParties)}`
     : sql`FROM "Decision" d`;
 
 /**
@@ -480,15 +486,7 @@ export async function listEmailDecisions(
             ON pk.kind = ${"email_relevance"} AND o.id = pk."rowId"
           LEFT JOIN "Decision" d
             ON pk.kind = ${"email_link"} AND d.id = pk."rowId"
-          LEFT JOIN "Entity" history_target
-            ON pk.kind = ${"email_link"} AND history_target.id = CASE WHEN d.field LIKE 'link:%' THEN split_part(d.field, ':', 2)::uuid END
-          LEFT JOIN "Email" owner
-            ON pk.kind = ${"email_link"} AND owner.id = CASE WHEN d.subject LIKE 'email:%' THEN substring(d.subject from 7)::uuid END AND ${notDeleted("owner")}
-            ${
-              viewerParties
-                ? sql`AND owner."ledgerPartyId" = ANY(${textArrayParam(viewerParties)}::uuid[])`
-                : sql``
-            }
+          ${linkTargetOwnerJoins(viewerParties, sql`pk.kind = ${"email_link"} AND`)}
           LEFT JOIN "RunOperation" op
             ON pk.kind = ${"mail_import_outcome"} AND op.id = pk."rowId"
         ),

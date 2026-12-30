@@ -11,16 +11,14 @@ import Testing
 @MainActor
 @Suite("Progressive photo matching", .timeLimit(.minutes(1)), .serialized)
 struct PhotoMatchStoreTests {
-    @Test(arguments: PhotoImportCatalog.ingressRoutes.filter { $0.storage != nil && $0.relationPath.isEmpty })
-    func everyDirectOwnerFamilyCanProduceStrongAndPossibleBadges(route: PhotoIngressRoute) throws {
-        let owner = try #require(EntityCatalog[route.target].shortcodePrefix) + "2345"
+    @Test func directOwnerBadgesReflectStrongAndPossibleConfidence() {
         for confidence in [DedupCandidate.Confidence.strong, .possible] {
             let candidate = DedupCandidate(
                 id: ImageCode("IMG-2345"), basis: .content,
                 confidence: confidence, distance: 3)
             let state = PhotoGridCellState.derive(
-                storedCandidates: [candidate], strongDirectOwnerShortcodes: [owner],
-                possibleDirectOwnerShortcodes: [owner], hasKnownResult: true, isPending: false,
+                storedCandidates: [candidate], strongDirectOwnerShortcodes: ["PRD-2345"],
+                possibleDirectOwnerShortcodes: ["PRD-2345"], hasKnownResult: true, isPending: false,
                 indexIsComplete: true, serverError: nil)
             #expect(
                 state.ownerBadgeText == (confidence == .possible ? "1?" : "1"))
@@ -133,15 +131,15 @@ struct PhotoMatchStoreTests {
         let possible = DedupCandidate(
             id: ImageCode("IMG-2345"), basis: .content, confidence: .possible, distance: 9)
         // Checked with no match draws nothing; not checked yet draws the neutral dot.
-        #expect(gridState([]).badge == .none)
-        #expect(gridState([], known: false).badge == .unchecked)
-        #expect(gridState([], known: false, pending: true).badge == .unchecked)
+        #expect(gridState([]).badge() == .none)
+        #expect(gridState([], known: false).badge() == .unchecked)
+        #expect(gridState([], known: false, pending: true).badge() == .unchecked)
         // A failed check is not a confirmed negative.
-        #expect(gridState([], known: false, serverError: "offline").badge == .unchecked)
-        #expect(gridState([strong], strong: ["MEL-9", "MEL-9"]).badge == .imported(ownerCount: 1))
-        #expect(gridState([strong], strong: ["MEL-9", "TSK-2"]).badge == .imported(ownerCount: 2))
-        #expect(gridState([possible], possible: ["TSK-2"]).badge == .suggested(hint: "Task"))
-        #expect(gridState([possible]).badge == .suggested(hint: nil))
+        #expect(gridState([], known: false, serverError: "offline").badge() == .unchecked)
+        #expect(gridState([strong], strong: ["MEL-9", "MEL-9"]).badge() == .imported(ownerCount: 1))
+        #expect(gridState([strong], strong: ["MEL-9", "TSK-2"]).badge() == .imported(ownerCount: 2))
+        #expect(gridState([possible], possible: ["TSK-2"]).badge() == .suggested(hint: "Task"))
+        #expect(gridState([possible]).badge() == .suggested(hint: nil))
     }
 
     @Test func attachModeAndUploadOverrideTheMatchBadge() {
@@ -153,13 +151,11 @@ struct PhotoMatchStoreTests {
         #expect(
             gridState([possible], possible: ["TSK-2"]).badge(targetShortcode: "TSK-2") == .possibleOnTarget)
         #expect(state.badge(targetShortcode: "MEL-9") == .suggested(hint: nil))
-        #expect(
-            state.badge(targetShortcode: "TSK-2", isUploading: true, uploadProgress: 0.4)
-                == .uploading(progress: 0.4))
-        #expect(gridState([]).badge(isUploading: true) == .uploading(progress: nil))
+        #expect(state.badge(targetShortcode: "TSK-2", isUploading: true) == .uploading)
+        #expect(gridState([]).badge(isUploading: true) == .uploading)
     }
 
-    @Test func ownersUseSyncedNamesAndSuggestAttachCandidates() async throws {
+    @Test func ownersUseKindLabelsAndSuggestAttachCandidates() async throws {
         let store = PhotoMatchStore()
         await store.refresh(
             client: try client(
@@ -171,10 +167,9 @@ struct PhotoMatchStoreTests {
         await store.registerBatch(["possible": possibleQuery])
         try #require(store.cellStateBox(for: "possible").state.matchState == .possible)
         let box = store.cellStateBox(for: "possible")
-        #expect(box.state.badge == .suggested(hint: PhotoGridBadge.ownerName(for: "TSK-2")))
-        store.setOwnerDisplayNames(["TSK-2": "Fix the gate"])
-        #expect(box.state.badge == .suggested(hint: "Fix the gate"))
-        #expect(store.owners(for: "possible").possible.map(\.label) == ["Fix the gate"])
+        let expectedKind = PhotoGridBadge.ownerName(for: "TSK-2")
+        #expect(box.state.badge() == .suggested(hint: expectedKind))
+        #expect(store.owners(for: "possible").possible.map(\.label) == [expectedKind])
         #expect(store.owners(for: "possible").direct.isEmpty)
 
         let reference = Date(timeIntervalSinceReferenceDate: 800_000_000)
@@ -230,10 +225,8 @@ struct PhotoMatchStoreTests {
         let state = PhotoGridCellState.derive(
             storedCandidates: [candidate], strongDirectOwnerShortcodes: ["PRJ-2"], hasKnownResult: true,
             isPending: false, indexIsComplete: true, serverError: nil)
-        #expect(state.represented)
-        #expect(!state.possibleMatch)
-        #expect(state.known)
-        #expect(state.badgeText == "1")
+        #expect(state.matchState == .strong)
+        #expect(state.ownerBadgeText == "1")
         #expect(state.accessibilityStatus == "Linked to Project")
 
         let ownerless = PhotoGridCellState.derive(
@@ -249,8 +242,7 @@ struct PhotoMatchStoreTests {
             storedCandidates: [candidate], strongDirectOwnerShortcodes: [],
             possibleDirectOwnerShortcodes: ["MEL-9", "PRJ-2"], hasKnownResult: true,
             isPending: false, indexIsComplete: true, serverError: nil)
-        #expect(!state.represented)
-        #expect(state.possibleMatch)
+        #expect(state.matchState == .possible)
         #expect(state.ownerBadgeText == "2?")
         #expect(state.accessibilityStatus == "Possible Cubby match with 2 records (Meal, Project)")
     }
@@ -259,15 +251,13 @@ struct PhotoMatchStoreTests {
         let known = PhotoGridCellState.derive(
             storedCandidates: [], strongDirectOwnerShortcodes: [], hasKnownResult: true,
             isPending: false, indexIsComplete: true, serverError: nil)
-        #expect(!known.represented)
-        #expect(!known.possibleMatch)
-        #expect(known.known)
+        #expect(known.matchState == .unmatched)
         #expect(known.accessibilityStatus == "No match found")
 
         let unchecked = PhotoGridCellState.derive(
             storedCandidates: [], strongDirectOwnerShortcodes: [], hasKnownResult: false,
             isPending: false, indexIsComplete: false, serverError: nil)
-        #expect(!unchecked.known)
+        #expect(unchecked.matchState == .unchecked)
         #expect(unchecked.accessibilityStatus == "Not checked")
     }
 
@@ -423,8 +413,11 @@ struct PhotoMatchStoreTests {
         let possibleStore = PhotoMatchStore()
         let possibleItem = try selection(hash: "0123456789abcdef")
         try await possibleStore.check([possibleItem], client: possibleClient)
+        let possibleState = possibleStore.cellStateBox(for: possibleItem.id).state
         #expect(possibleStore.storedCandidates(for: possibleItem.id).first?.confidence == .possible)
-        #expect(possibleStore.ownerBadge(for: possibleItem.id) == nil)
+        #expect(possibleState.matchState == .possible)
+        #expect(possibleState.strongOwnerShortcodes.isEmpty)
+        #expect(possibleState.ownerBadgeText == "1?")
 
         let strongClient = try client(
             index: """
@@ -433,7 +426,10 @@ struct PhotoMatchStoreTests {
         let strongStore = PhotoMatchStore()
         let strongItem = try selection(hash: "0123456789abcdef")
         try await strongStore.check([strongItem], client: strongClient)
-        #expect(strongStore.ownerBadge(for: strongItem.id) == "1")
+        let strongState = strongStore.cellStateBox(for: strongItem.id).state
+        #expect(strongState.matchState == .strong)
+        #expect(strongState.strongOwnerShortcodes == ["TSK-2"])
+        #expect(strongState.ownerBadgeText == "1")
     }
 
     @Test func failedRefreshPreservesKnownNoMatchVerdict() async throws {
@@ -551,7 +547,7 @@ struct PhotoMatchStoreTests {
     @Test func preparedAnalysisQueryAvoidsReReadingTheSelectedPhoto() async throws {
         let client = try client(index: "{\"algorithmRevision\":1,\"items\":[],\"repair\":[]}")
         let store = PhotoMatchStore()
-        let item = try selectionWithoutQuery()
+        let item = try selection(hash: nil)
         let hash = try PerceptualHash64(hex: "0123456789abcdef")
         let query = HashQuery(
             perceptualHash: hash,
@@ -584,18 +580,17 @@ struct PhotoMatchStoreTests {
         await store.registerBatch(["untouched": noMatchQuery])
         let untouchedBox = store.cellStateBox(for: "untouched")
         let untouchedState = untouchedBox.state
-        #expect(untouchedState.known)
-        #expect(!untouchedState.represented)
+        #expect(untouchedState.matchState == .unmatched)
 
         let touchedBox = store.cellStateBox(for: "touched")
-        #expect(!touchedBox.state.represented)
+        #expect(touchedBox.state.matchState != .strong)
 
         store.markChecked(["touched"])
         await store.registerBatch(["touched": matchingQuery])
 
         #expect(store.cellStateBox(for: "touched") === touchedBox)
-        #expect(touchedBox.state.represented)
-        #expect(touchedBox.state.badgeText == "1")
+        #expect(touchedBox.state.matchState == .strong)
+        #expect(touchedBox.state.ownerBadgeText == "1")
         #expect(store.cellStateBox(for: "untouched") === untouchedBox)
         #expect(untouchedBox.state == untouchedState)
     }
@@ -615,33 +610,23 @@ struct PhotoMatchStoreTests {
             session: StubURLProtocol<Self>.session())
     }
 
-    private func selection(hash: String) throws -> PhotoSelectionItem {
+    private func selection(hash: String?) throws -> PhotoSelectionItem {
         let image = try #require(
             CGContext(
                 data: nil, width: 2, height: 2, bitsPerComponent: 8,
                 bytesPerRow: 8, space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+        let path = hash == nil ? "/photo-import-must-not-read-this-file.png" : "/unused-test-photo.png"
         let file = try PhotoFile(
-            url: URL(fileURLWithPath: "/unused-test-photo.png"), filename: "fixture.png",
+            url: URL(fileURLWithPath: path), filename: "fixture.png",
             contentType: "image/png", size: 1, width: 2, height: 2)
-        let hash = try PerceptualHash64(hex: hash)
-        return PhotoSelectionItem(
-            file: file, preview: image,
-            query: HashQuery(
-                perceptualHash: hash,
-                aspectRatio: 1, sourceFingerprint: SourceFingerprint(hash: hash, aspectRatio: 1)))
-    }
-
-    private func selectionWithoutQuery() throws -> PhotoSelectionItem {
-        let image = try #require(
-            CGContext(
-                data: nil, width: 2, height: 2, bitsPerComponent: 8,
-                bytesPerRow: 8, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
-        let file = try PhotoFile(
-            url: URL(fileURLWithPath: "/photo-import-must-not-read-this-file.png"),
-            filename: "fixture.png", contentType: "image/png", size: 1, width: 2, height: 2)
-        return PhotoSelectionItem(file: file, preview: image)
+        let query: HashQuery? = try hash.map { hex in
+            let parsed = try PerceptualHash64(hex: hex)
+            return HashQuery(
+                perceptualHash: parsed,
+                aspectRatio: 1, sourceFingerprint: SourceFingerprint(hash: parsed, aspectRatio: 1))
+        }
+        return PhotoSelectionItem(file: file, preview: image, query: query)
     }
 }
 

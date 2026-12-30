@@ -18,23 +18,27 @@ export const GATE_STATUS_LABEL = {
 export const isBlockedGate = (gate: ProviderGateState) =>
   gate.status !== "open" && gate.status !== "disconnected";
 
-const futureMs = (gate: ProviderGateState, nowMs: number) => {
-  if (!gate.blockedUntil) return null;
-  const until = Date.parse(gate.blockedUntil);
-  return until > nowMs ? until : null;
-};
+/** Parse an optional ISO timestamp and return epoch ms only when strictly ahead of `nowMs`. */
+export function futureTimestampMs(
+  iso: string | null | undefined,
+  nowMs: number,
+): number | null {
+  if (!iso) return null;
+  const until = Date.parse(iso);
+  return Number.isFinite(until) && until > nowMs ? until : null;
+}
 
 /** Whether any gate still has an unblock time ahead, so a clock should tick. */
 export const hasFutureUnblock = (
   gates: readonly ProviderGateState[],
   nowMs: number,
-) => gates.some((gate) => futureMs(gate, nowMs) !== null);
+) => gates.some((gate) => futureTimestampMs(gate.blockedUntil, nowMs) !== null);
 
 /** `+4 min 12 s` while the gate is closed ahead of now; null otherwise. */
 export function gateCountdown(
   gate: ProviderGateState,
   nowMs: number,
 ): string | null {
-  const until = futureMs(gate, nowMs);
+  const until = futureTimestampMs(gate.blockedUntil, nowMs);
   return until === null ? null : formatCountdown(until, nowMs);
 }

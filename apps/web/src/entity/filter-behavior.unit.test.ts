@@ -1,4 +1,9 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import {
+  buildFiltersFromManifest,
+  filterGetterFromColumnFilters,
+  FILTER_NONE,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
   SHIPMENT_MULTIPLE_MERCHANTS_KEY,
@@ -17,11 +22,6 @@ import {
   withoutGroupDrill,
 } from "./entity-list/group-drill-down";
 import { getEntityFilters } from "./filter-manifest";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromColumnFilters,
-  FILTER_NONE,
-} from "./filters";
 import { entityMetadata } from "./metadata";
 
 const queryClient = await metadataQueryClient();

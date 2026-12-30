@@ -1,4 +1,4 @@
-import { mealOut } from "@cubby/schemas/entities/meal";
+import { mealListItemOut, mealOut } from "@cubby/schemas/entities/meal";
 import { getMealPreparationsOut, mealRecipeOut } from "@cubby/schemas/meal";
 import {
   buildNutrition,
@@ -7,9 +7,9 @@ import {
 } from "@cubby/schemas/nutrition";
 import { testShortcode } from "@cubby/schemas/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import {
@@ -22,7 +22,7 @@ import { mock } from "~/lib/test/mock-schema";
 
 import { useMealPreparationController } from "./use-meal-preparation-controller";
 
-it("loads allocation choices only after an editor opens", async () => {
+function emptyMealPreparation() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -45,6 +45,17 @@ it("loads allocation choices only after an editor opens", async () => {
     },
   });
   client.setQueryData(meal.getPreparations.queryKey({ mealId }), preparation);
+  function Wrapper({ children }: { children: ReactNode }) {
+    return (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+  }
+  return { client, mealId, preparation, totals, Wrapper };
+}
+
+it("loads allocation choices only after an editor opens", async () => {
+  const { client, mealId, preparation, totals, Wrapper } =
+    emptyMealPreparation();
   client.setQueryData(
     entityFilterOptions.filterOptions.queryKey({
       source: "entity",
@@ -56,30 +67,23 @@ it("loads allocation choices only after an editor opens", async () => {
     }),
     { items: [], nextCursor: null },
   );
-  const target = mock(mealOut, {
+  const target = mock(mealListItemOut, {
     overrides: { id: mealId, date: "2026-03-15", recipes: [], totals },
   });
-  client.setQueryData(
-    meal.getByDateRange.queryKey({ from: "2026-02-13", to: "2026-04-14" }),
-    [target],
+  const requests: Array<{ from: string; to: string }> = [];
+  const originalQueryOptions = meal.getByDateRange.queryOptions.bind(
+    meal.getByDateRange,
   );
-  client.setQueryData(
-    meal.getByDateRange.queryKey({ from: "2026-02-13", to: "2026-03-15" }),
-    [],
-  );
-  const requests: unknown[] = [];
-  const unsubscribe = client.getQueryCache().subscribe((event) => {
-    if (
-      event.query.queryKey[1] === meal.getByDateRange.id &&
-      event.query.state.fetchStatus === "fetching"
-    )
-      requests.push(event.query.queryKey);
-  });
-  function Wrapper({ children }: { children: ReactNode }) {
-    return (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    );
-  }
+  const queryOptionsSpy = vi
+    .spyOn(meal.getByDateRange, "queryOptions")
+    .mockImplementation((input) => ({
+      ...originalQueryOptions(input),
+      staleTime: 0,
+      queryFn: async () => {
+        requests.push(input);
+        return input.to === "2026-04-14" ? [target] : [];
+      },
+    }));
   const hook = renderHook<
     ReturnType<typeof useMealPreparationController>,
     { date: string | undefined }
@@ -98,49 +102,30 @@ it("loads allocation choices only after an editor opens", async () => {
     expect(hook.result.current.targetMeals).toEqual([]);
     expect(requests).toEqual([]);
     hook.rerender({ date: "2026-03-15" });
+    await act(async () => {});
+    expect(hook.result.current.targetMeals).toEqual([]);
     expect(requests).toEqual([]);
     act(() => {
       hook.result.current.openCurrentPreparation(
         "00000000-0000-4000-8000-000000000001",
       );
     });
-    expect(hook.result.current.targetMeals.map((row) => row.id)).toEqual([
-      mealId,
-    ]);
-    expect(requests).toEqual([]);
+    await waitFor(() => {
+      expect(hook.result.current.targetMeals.map((row) => row.id)).toEqual([
+        mealId,
+      ]);
+    });
+    expect(requests).toEqual([{ from: "2026-02-13", to: "2026-04-14" }]);
   } finally {
     hook.unmount();
-    unsubscribe();
+    queryOptionsSpy.mockRestore();
     client.clear();
   }
 });
 
 it("numbers open leftovers from another meal on the same day", () => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-  });
-  const mealId = testShortcode("meal", "MEA-2222");
+  const { client, mealId, totals, Wrapper } = emptyMealPreparation();
   const otherMealId = testShortcode("meal", "MEA-3333");
-  const totals: NutritionTotals = withMacros({
-    cost: { status: "unavailable", reason: "empty" },
-    nutrition: buildNutrition(() => ({
-      status: "unavailable",
-      reason: "empty",
-    })),
-  });
-  client.setQueryData(
-    meal.getPreparations.queryKey({ mealId }),
-    mock(getMealPreparationsOut, {
-      overrides: {
-        mealId,
-        preparations: [],
-        totals: {
-          confirmed: { portionCount: 0, totals },
-          projected: { portionCount: 0, totals },
-        },
-      },
-    }),
-  );
   const currentMeal = mock(mealOut, {
     overrides: { id: mealId, date: "2026-03-15", recipes: [], totals },
   });
@@ -198,11 +183,6 @@ it("numbers open leftovers from another meal on the same day", () => {
     meal.getByDateRange.queryKey({ from: "2026-02-13", to: "2026-03-15" }),
     [currentMeal, sameDayMeal],
   );
-  function Wrapper({ children }: { children: ReactNode }) {
-    return (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    );
-  }
 
   const hook = renderHook(
     () =>

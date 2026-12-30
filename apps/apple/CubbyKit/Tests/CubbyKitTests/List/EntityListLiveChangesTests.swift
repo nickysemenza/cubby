@@ -33,10 +33,10 @@ struct EntityListLiveChangesTests {
     }
 
     private nonisolated static func encodePage(
-        items: [JSONValue], page: Int, pageSize: Int = 1, total: Int? = nil, more: Bool? = nil
+        items: [JSONValue], page: Int, pageSize: Int = 1, total: Int? = nil
     ) -> Data {
         let totalCount = total ?? items.count
-        let hasMore = more ?? (page * pageSize < totalCount)
+        let hasMore = page * pageSize < totalCount
         let meta: JSONValue = [
             "pageIndex": .number(Double(page - 1)),
             "pageSize": .number(Double(pageSize)),
@@ -747,7 +747,6 @@ struct EntityListLiveChangesTests {
             basePageTwoGate.open()
             foldGate.open()
         }
-        let failBasePageTwo = Mutex(true)
         let basePageOneCalls = Mutex(0)
         let foldCalls = Mutex(0)
 
@@ -782,15 +781,7 @@ struct EntityListLiveChangesTests {
                 let page = Self.pageNumber(of: input)
                 if page == 2 {
                     basePageTwoGate.holdBlocking()
-                    if failBasePageTwo.withLock({ $0 }) {
-                        return (500, Data(#"{"message":"offline"}"#.utf8))
-                    }
-                    return (
-                        200,
-                        Self.encodePage(
-                            items: [Self.productItem("PRD-2K02", name: "Valve")],
-                            page: 2, pageSize: 1, total: 2)
-                    )
+                    return (500, Data(#"{"message":"offline"}"#.utf8))
                 }
                 let call = basePageOneCalls.withLock { value -> Int in
                     value += 1

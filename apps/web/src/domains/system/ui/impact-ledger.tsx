@@ -574,7 +574,7 @@ export function ImpactLedger({
                 disabled={isFetching}
                 onClick={onRefetch}
               >
-                Retry stuck work
+                Refresh health checks
               </Button>
             ) : null}
           </div>

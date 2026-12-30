@@ -1,5 +1,4 @@
 import type { ImportRecipe } from "@cubby/schemas/import-recipe";
-import { mcpUsdaFoodListItemOut } from "@cubby/schemas/mcp";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -621,25 +620,5 @@ describe("extractCanonicalUrlFromHtml", () => {
         `<html><head><link rel="canonical" href="javascript:alert(1)"></head></html>`,
       ),
     ).toBeNull();
-  });
-});
-
-describe("mcpUsdaFoodListItemOut gtin_upc tolerance", () => {
-  it("accepts upstream USDA branded food barcodes whose check digit is malformed", () => {
-    const parsed = mcpUsdaFoodListItemOut.parse({
-      fdc_id: 999999,
-      description: "SYNTHETIC GARAM MASALA",
-      data_type: "branded_food",
-      brand_owner: "Synthetic Spices",
-      brand_name: "Synthetic",
-      gtin_upc: "001234567890", // intentionally invalid GS1 check digit
-      ndb_number: null,
-      ingredients: "SPICES",
-      serving: null,
-      nutrientsPer100: { "208": 350 },
-      portionInfoRaw: [],
-      linkedProducts: [],
-    });
-    expect(parsed.gtin_upc).toBe("001234567890");
   });
 });

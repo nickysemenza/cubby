@@ -55,7 +55,6 @@ public enum DisplayMediaRepresentation {
 
     public static func url(
         original: URL?,
-        transparent: URL?,
         preferred: URL?,
         surface: DisplayMediaSurface,
         entityKind: EntityKey? = nil,

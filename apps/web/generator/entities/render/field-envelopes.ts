@@ -495,14 +495,23 @@ export const renderFieldEnvelopeArtifacts = (
     }
     const nestedTargets = [...new Set(nested.map((binding) => binding.entity))];
     const nestedKeys = new Set<string>();
+    const recursiveBindings: {
+      readonly key: string;
+      readonly projections: readonly ProjectionName[];
+    }[] = [];
     for (const binding of nested) {
-      if (
-        binding.recursive &&
-        (binding.entity !== entity.key || binding.path.length !== 1)
-      )
-        throw new EntityDeclarationError(
-          `${entity.key} recursive embeddings require a direct self edge`,
-        );
+      if (binding.recursive) {
+        const [key] = binding.path;
+        if (
+          binding.entity !== entity.key ||
+          binding.path.length !== 1 ||
+          key === undefined
+        )
+          throw new EntityDeclarationError(
+            `${entity.key} recursive embeddings require a direct self edge`,
+          );
+        recursiveBindings.push({ key, projections: binding.projections });
+      }
       for (const projection of binding.projections) {
         const key = `${projection}:${binding.path.join(".")}`;
         if (nestedKeys.has(key))
@@ -544,28 +553,24 @@ export const renderFieldEnvelopeArtifacts = (
     );
 
     // Validate and collect per-projection embedded & recursive specs.
-    const embeddedSpecByProjection: Partial<
-      Record<
-        ProjectionName,
-        readonly { readonly path: readonly string[]; readonly entity: string }[]
-      >
-    > = {};
-    const recursiveEdgesByProjection: Partial<
-      Record<
-        "detail" | "mcpDetail",
-        readonly {
-          readonly key: string;
-          readonly array: boolean;
-          readonly optional: boolean;
-        }[]
-      >
-    > = {};
+    const embeddedSpecByProjection = new Map<
+      ProjectionName,
+      readonly { readonly path: readonly string[]; readonly entity: string }[]
+    >();
+    const recursiveEdgesByProjection = new Map<
+      "detail" | "mcpDetail",
+      readonly {
+        readonly key: string;
+        readonly array: boolean;
+        readonly optional: boolean;
+      }[]
+    >();
 
     for (const [projection] of readImports) {
-      const bindings = nested.filter((binding) =>
-        binding.projections.includes(projection),
+      const nonRecursive = nested.filter(
+        (binding) =>
+          !binding.recursive && binding.projections.includes(projection),
       );
-      const nonRecursive = bindings.filter((binding) => !binding.recursive);
       const rawProjection = readSchemaFor(projection);
       for (const binding of nonRecursive) {
         if (!hasReadPath(rawProjection, binding.path)) {
@@ -575,37 +580,42 @@ export const renderFieldEnvelopeArtifacts = (
         }
       }
       if (nonRecursive.length > 0) {
-        embeddedSpecByProjection[projection] = nonRecursive.map((b) => ({
-          path: b.path,
-          entity: b.entity,
-        }));
+        embeddedSpecByProjection.set(
+          projection,
+          nonRecursive.map((b) => ({
+            path: b.path,
+            entity: b.entity,
+          })),
+        );
       }
-      const recursive = bindings.filter((binding) => binding.recursive);
+      const recursive = recursiveBindings.filter((binding) =>
+        binding.projections.includes(projection),
+      );
       if (recursive.length > 0) {
         if (projection !== "detail" && projection !== "mcpDetail")
           throw new EntityDeclarationError(
             `${entity.key} recursive embeddings require a detail projection`,
           );
-        recursiveEdgesByProjection[projection] = recursive.map((binding) => {
-          const key = binding.path[0];
-          if (key === undefined)
-            throw new EntityDeclarationError("A recursive edge requires a key");
-          let child = rawProjection.shape[key];
-          const optional = child instanceof z.ZodOptional;
-          if (optional) child = child.unwrap();
-          if (!(child instanceof z.ZodLazy))
-            throw new EntityDeclarationError(
-              `${entity.key}.${key} must be a lazy recursive edge`,
-            );
-          child = child.unwrap();
-          const array = child instanceof z.ZodArray;
-          if (array) child = child.element;
-          if (child !== rawProjection)
-            throw new EntityDeclarationError(
-              `${entity.key}.${key} must refer to its own detail schema`,
-            );
-          return { key, array, optional };
-        });
+        recursiveEdgesByProjection.set(
+          projection,
+          recursive.map(({ key }) => {
+            let child = rawProjection.shape[key];
+            const optional = child instanceof z.ZodOptional;
+            if (optional) child = child.unwrap();
+            if (!(child instanceof z.ZodLazy))
+              throw new EntityDeclarationError(
+                `${entity.key}.${key} must be a lazy recursive edge`,
+              );
+            child = child.unwrap();
+            const array = child instanceof z.ZodArray;
+            if (array) child = child.element;
+            if (child !== rawProjection)
+              throw new EntityDeclarationError(
+                `${entity.key}.${key} must refer to its own detail schema`,
+              );
+            return { key, array, optional };
+          }),
+        );
       }
     }
 
@@ -617,8 +627,7 @@ export const renderFieldEnvelopeArtifacts = (
     let usesEntityDisplayImagesOut = false;
     let usesEntityListMediaFields = false;
     let usesEntityDetailMediaFields = false;
-    const usedTargetFieldTypes = new Set<string>();
-    const usedTargetPublicTypes = new Set<string>();
+    let usesZodType = false;
     const reusedTargetEnvelopeImports = new Map<string, Set<string>>();
     const embeddedObjectCache = new Map<z.ZodObject, Map<string, string>>();
 
@@ -822,7 +831,7 @@ export const renderFieldEnvelopeArtifacts = (
           (media === "list" || media === "detail");
         let nonNullEffective: string;
         if (Object.hasOwn(targetMeta.publicReadSchemas, fieldKey)) {
-          usedTargetPublicTypes.add(targetMeta.key);
+          usesZodType = true;
           nonNullEffective = wrapNonNullable(
             `z.output<(typeof ${targetMeta.camelName}PublicReadFields)[${JSON.stringify(fieldKey)}]>`,
             targetMeta.publicReadSchemas[fieldKey],
@@ -843,7 +852,7 @@ export const renderFieldEnvelopeArtifacts = (
         }
         if (spec !== null) {
           usesFieldEnvelopeValue = true;
-          usedTargetFieldTypes.add(targetMeta.key);
+          usesZodType = true;
           fieldLines.push(
             `  ${propName(fieldKey)}: FieldEnvelopeValue<NonNullable<z.output<(typeof ${targetMeta.camelName}FieldEnvelopeFields)[${JSON.stringify(fieldKey)}]>>, ${nonNullEffective}>;`,
           );
@@ -969,7 +978,7 @@ export const renderFieldEnvelopeArtifacts = (
       )) {
         if (!rawKeys.has(key) || presentFieldKeys.has(key)) continue;
         if (pubSchema instanceof z.ZodArray) arrayKeys.push(key);
-        usedTargetPublicTypes.add(targetMeta.key);
+        usesZodType = true;
         const opt = isOptionalOutput(pubSchema) ? "?" : "";
         bodyLines.push(
           `  ${propName(key)}${opt}: z.output<(typeof ${targetMeta.camelName}PublicReadFields)[${JSON.stringify(key)}]>;`,
@@ -1033,7 +1042,6 @@ export const renderFieldEnvelopeArtifacts = (
     // `entity-contracts/<entity>` instead of re-evaluating `z.output<typeof ...Read>`.
     const rawTypeBySchema = new Map<z.ZodObject, string>();
     const rawTypeImportLines: string[] = [];
-    let usesZodType = false;
     const rawTypeNameFor = (projection: ProjectionName, label: string) => {
       const schema = readSchemaFor(projection);
       const existing = rawTypeBySchema.get(schema);
@@ -1062,10 +1070,10 @@ export const renderFieldEnvelopeArtifacts = (
 
     const projectionSpecKey = (projection: ProjectionName): string => {
       const ref = contract[projection];
-      const emb = embeddedSpecByProjection[projection] ?? [];
+      const emb = embeddedSpecByProjection.get(projection) ?? [];
       const rec =
         projection === "detail" || projection === "mcpDetail"
-          ? (recursiveEdgesByProjection[projection] ?? [])
+          ? (recursiveEdgesByProjection.get(projection) ?? [])
           : [];
       return JSON.stringify({
         ref,
@@ -1092,7 +1100,7 @@ export const renderFieldEnvelopeArtifacts = (
       {
         interfaceName: `${pascal}OutputEnvelope`,
         media: null,
-        embeddedBindings: embeddedSpecByProjection.output,
+        embeddedBindings: embeddedSpecByProjection.get("output"),
         exportInterface: true,
       },
     );
@@ -1106,13 +1114,13 @@ export const renderFieldEnvelopeArtifacts = (
       {
         interfaceName: `${pascal}ListEnvelope`,
         media: "list",
-        embeddedBindings: embeddedSpecByProjection.list,
+        embeddedBindings: embeddedSpecByProjection.get("list"),
         exportInterface: true,
       },
     );
 
     const detailRaw = rawTypeNameFor("detail", "Detail");
-    const detailRecursive = recursiveEdgesByProjection.detail;
+    const detailRecursive = recursiveEdgesByProjection.get("detail");
     let detailNodeArrayKeys: string[] = [];
     let detailArrayKeys: string[];
     if (detailRecursive) {
@@ -1124,7 +1132,7 @@ export const renderFieldEnvelopeArtifacts = (
         {
           interfaceName: `${pascal}DetailNode`,
           media: null,
-          embeddedBindings: embeddedSpecByProjection.detail,
+          embeddedBindings: embeddedSpecByProjection.get("detail"),
           recursiveEdges: detailRecursive,
           exportInterface: true,
         },
@@ -1143,7 +1151,7 @@ export const renderFieldEnvelopeArtifacts = (
         {
           interfaceName: `${pascal}DetailEnvelope`,
           media: "detail",
-          embeddedBindings: embeddedSpecByProjection.detail,
+          embeddedBindings: embeddedSpecByProjection.get("detail"),
           exportInterface: true,
         },
       );
@@ -1163,7 +1171,7 @@ export const renderFieldEnvelopeArtifacts = (
         {
           interfaceName: mcpOutputType,
           media: null,
-          embeddedBindings: embeddedSpecByProjection.mcpOutput,
+          embeddedBindings: embeddedSpecByProjection.get("mcpOutput"),
           exportInterface: true,
         },
       );
@@ -1182,7 +1190,7 @@ export const renderFieldEnvelopeArtifacts = (
         {
           interfaceName: mcpListType,
           media: "list",
-          embeddedBindings: embeddedSpecByProjection.mcpList,
+          embeddedBindings: embeddedSpecByProjection.get("mcpList"),
           exportInterface: true,
         },
       );
@@ -1193,7 +1201,7 @@ export const renderFieldEnvelopeArtifacts = (
     if (projectionSpecKey("mcpDetail") !== projectionSpecKey("detail")) {
       const mcpDetailRaw = rawTypeNameFor("mcpDetail", "McpDetail");
       mcpDetailType = `${pascal}McpDetailEnvelope`;
-      const mcpDetailRecursive = recursiveEdgesByProjection.mcpDetail;
+      const mcpDetailRecursive = recursiveEdgesByProjection.get("mcpDetail");
       if (mcpDetailRecursive) {
         mcpDetailArrayKeys = [
           ...renderEnvelopedInterface(
@@ -1204,7 +1212,7 @@ export const renderFieldEnvelopeArtifacts = (
             {
               interfaceName: `${pascal}McpDetailNode`,
               media: null,
-              embeddedBindings: embeddedSpecByProjection.mcpDetail,
+              embeddedBindings: embeddedSpecByProjection.get("mcpDetail"),
               recursiveEdges: mcpDetailRecursive,
               exportInterface: false,
             },
@@ -1224,7 +1232,7 @@ export const renderFieldEnvelopeArtifacts = (
           {
             interfaceName: mcpDetailType,
             media: "detail",
-            embeddedBindings: embeddedSpecByProjection.mcpDetail,
+            embeddedBindings: embeddedSpecByProjection.get("mcpDetail"),
             exportInterface: true,
           },
         );
@@ -1232,19 +1240,19 @@ export const renderFieldEnvelopeArtifacts = (
     }
 
     // Build runtime compileFieldEnvelopeSchemas spec.
-    const embeddedEntries = Object.entries(embeddedSpecByProjection)
-      .filter(([, list]) => list && list.length > 0)
-      .map(([proj, list]) => {
-        const items = (list ?? []).map((b) => {
+    const embeddedEntries = [...embeddedSpecByProjection.entries()].map(
+      ([proj, list]) => {
+        const items = list.map((b) => {
           const targetName = toCamelName(b.entity);
           return `{ path: ${JSON.stringify(b.path)}, fields: ${targetName}FieldEnvelopeFields, publicReads: ${targetName}PublicReadFields }`;
         });
         return `    ${proj}: [${items.join(", ")}],`;
-      });
+      },
+    );
 
-    const recursiveEntries = Object.entries(recursiveEdgesByProjection)
-      .filter(([, list]) => list && list.length > 0)
-      .map(([proj, list]) => `    ${proj}: ${JSON.stringify(list)},`);
+    const recursiveEntries = [...recursiveEdgesByProjection.entries()].map(
+      ([proj, list]) => `    ${proj}: ${JSON.stringify(list)},`,
+    );
 
     const fieldEnvelopeTypeImports = [
       ...(usesComputedFieldEnvelopeValue ? ["ComputedFieldEnvelopeValue"] : []),
@@ -1258,15 +1266,6 @@ export const renderFieldEnvelopeArtifacts = (
         return `import { ${targetName}FieldEnvelopeFields, ${targetName}PublicReadFields } from "./entity-field-envelope-fields.${target}.gen";`;
       });
 
-    // Ensure any extra target type imports (if somehow not in nestedTargets) are covered.
-    for (const target of [...usedTargetFieldTypes, ...usedTargetPublicTypes]) {
-      if (target !== entity.key && !nestedTargets.includes(target)) {
-        const targetName = toCamelName(target);
-        targetImportLines.push(
-          `import type { ${targetName}FieldEnvelopeFields, ${targetName}PublicReadFields } from "./entity-field-envelope-fields.${target}.gen";`,
-        );
-      }
-    }
     for (const [target, names] of reusedTargetEnvelopeImports) {
       targetImportLines.push(
         `import type { ${[...names].sort().join(", ")} } from "./entity-field-envelopes.${target}.gen";`,
@@ -1283,10 +1282,7 @@ export const renderFieldEnvelopeArtifacts = (
       ...(usesEntityListMediaFields ? ["EntityListMediaFields"] : []),
     ];
 
-    const needsZodImport =
-      usesZodType ||
-      usedTargetFieldTypes.size > 0 ||
-      usedTargetPublicTypes.size > 0;
+    const needsZodImport = usesZodType;
 
     const source = [
       generatedHeader.trimEnd(),

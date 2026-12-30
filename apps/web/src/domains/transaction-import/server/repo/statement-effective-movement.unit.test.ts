@@ -30,7 +30,6 @@ describe("statement effective movement", () => {
           providerAmountMinor: moneyToMinor(providerAmount),
           description,
           merchant: null,
-          sourceCategory: null,
           loan,
         });
         return [
@@ -51,7 +50,6 @@ describe("statement effective movement", () => {
         providerAmountMinor: -1200n,
         description: "payment",
         merchant: null,
-        sourceCategory: null,
         loan: null,
       }).effectiveAmountMinor,
     ).toBe(1200n);
@@ -60,7 +58,6 @@ describe("statement effective movement", () => {
         providerAmountMinor: 10000n,
         description: "Example deposit",
         merchant: null,
-        sourceCategory: "Other Income",
         loan: { providerVendorNames: [], proven: false },
       }),
     ).toMatchObject({

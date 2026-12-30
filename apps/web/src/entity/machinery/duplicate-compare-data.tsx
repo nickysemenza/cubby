@@ -176,6 +176,64 @@ function useBatchedEntityMap<E extends CompareEntity>(
   );
 }
 
+function useLinkedPurchaseBatch<
+  E extends "expense" | "financialTransaction",
+  TRecord,
+>({
+  entity,
+  fields,
+  queryKeyPrefix,
+  uniqueIds,
+  active,
+}: {
+  entity: E;
+  fields: readonly string[];
+  queryKeyPrefix: string;
+  uniqueIds: readonly string[];
+  active: boolean;
+}) {
+  const plans = useMemo(
+    () =>
+      active
+        ? chunk(uniqueIds, ENTITY_BATCH_LIMIT).map((batchIds) =>
+            entityListFor(entity).selectedListQueryPlan({
+              filters: { purchaseId: batchIds },
+              pagination: { pageIndex: 0, pageSize: LINKED_PAGE_SIZE },
+              includeCount: true,
+              includeSummaries: false,
+              includeActions: false,
+              fields: [...fields],
+            }),
+          )
+        : [],
+    [active, entity, fields, uniqueIds],
+  );
+  return useQuery({
+    queryKey: [queryKeyPrefix, uniqueIds],
+    queryFn:
+      plans.length > 0
+        ? async ({ signal }) => {
+            const pages = await Promise.all(
+              plans.map((plan) => plan.execute(signal)),
+            );
+            const truncated = pages.some((page) => page.meta.hasNextPage);
+            const seen = new Set<string>();
+            const items: TRecord[] = [];
+            for (const page of pages) {
+              for (const item of page.items) {
+                if (seen.has(item.id)) continue;
+                seen.add(item.id);
+                items.push(item as unknown as TRecord);
+              }
+            }
+            return { items, truncated };
+          }
+        : skipToken,
+    meta: plans[0]?.meta,
+    enabled: active,
+  });
+}
+
 export function usePurchaseLinkedEvidence(
   purchaseIds: readonly string[],
   enabled: boolean,
@@ -191,88 +249,23 @@ export function usePurchaseLinkedEvidence(
   );
   const active = hydrated && enabled && uniqueIds.length > 0;
 
-  const expensePlans = useMemo(
-    () =>
-      active
-        ? chunk(uniqueIds, ENTITY_BATCH_LIMIT).map((batchIds) =>
-            entityListFor("expense").selectedListQueryPlan({
-              filters: { purchaseId: batchIds },
-              pagination: { pageIndex: 0, pageSize: LINKED_PAGE_SIZE },
-              includeCount: true,
-              includeSummaries: false,
-              includeActions: false,
-              fields: [...LINKED_EXPENSE_FIELDS],
-            }),
-          )
-        : [],
-    [active, uniqueIds],
-  );
-  const expensesQuery = useQuery({
-    queryKey: ["duplicate-compare-expenses-batch", uniqueIds],
-    queryFn:
-      expensePlans.length > 0
-        ? async ({ signal }) => {
-            const pages = await Promise.all(
-              expensePlans.map((plan) => plan.execute(signal)),
-            );
-            const truncated = pages.some((page) => page.meta.hasNextPage);
-            const seen = new Set<string>();
-            const items: LinkedExpenseRecord[] = [];
-            for (const page of pages) {
-              for (const item of page.items) {
-                if (seen.has(item.id)) continue;
-                seen.add(item.id);
-                items.push(item as unknown as LinkedExpenseRecord);
-              }
-            }
-            return { items, truncated };
-          }
-        : skipToken,
-    meta: expensePlans[0]?.meta,
-    enabled: active,
+  const expensesQuery = useLinkedPurchaseBatch<"expense", LinkedExpenseRecord>({
+    entity: "expense",
+    fields: LINKED_EXPENSE_FIELDS,
+    queryKeyPrefix: "duplicate-compare-expenses-batch",
+    uniqueIds,
+    active,
   });
 
-  const txPlans = useMemo(
-    () =>
-      active
-        ? chunk(uniqueIds, ENTITY_BATCH_LIMIT).map((batchIds) =>
-            entityListFor("financialTransaction").selectedListQueryPlan({
-              filters: { purchaseId: batchIds },
-              pagination: { pageIndex: 0, pageSize: LINKED_PAGE_SIZE },
-              includeCount: true,
-              includeSummaries: false,
-              includeActions: false,
-              fields: [...LINKED_TX_FIELDS],
-            }),
-          )
-        : [],
-    [active, uniqueIds],
-  );
-  const transactionsQuery = useQuery({
-    queryKey: ["duplicate-compare-txs-batch", uniqueIds],
-    queryFn:
-      txPlans.length > 0
-        ? async ({ signal }) => {
-            const pages = await Promise.all(
-              txPlans.map((plan) => plan.execute(signal)),
-            );
-            const truncated = pages.some((page) => page.meta.hasNextPage);
-            const seen = new Set<string>();
-            const items: FinancialTransactionCompareRecord[] = [];
-            for (const page of pages) {
-              for (const item of page.items) {
-                if (seen.has(item.id)) continue;
-                seen.add(item.id);
-                items.push(
-                  item as unknown as FinancialTransactionCompareRecord,
-                );
-              }
-            }
-            return { items, truncated };
-          }
-        : skipToken,
-    meta: txPlans[0]?.meta,
-    enabled: active,
+  const transactionsQuery = useLinkedPurchaseBatch<
+    "financialTransaction",
+    FinancialTransactionCompareRecord
+  >({
+    entity: "financialTransaction",
+    fields: LINKED_TX_FIELDS,
+    queryKeyPrefix: "duplicate-compare-txs-batch",
+    uniqueIds,
+    active,
   });
 
   const {

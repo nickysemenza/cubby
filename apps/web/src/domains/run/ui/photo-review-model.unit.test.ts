@@ -594,6 +594,47 @@ describe("photo review edits", () => {
       ).toBeUndefined();
     });
 
+    it("explains a deleted location in the regroup preview instead of claiming no stock change", () => {
+      const preview = buildRegroupPreview(stale, new Map(), {
+        kind: "move",
+        imageId: img("IMG-BBB2"),
+        fromGroupKey: "b",
+        toGroupKey: "lost",
+      });
+      expect(preview.sides[1]?.stockBefore).toMatch(/location deleted/i);
+      expect(preview.sides[1]?.stockAfter).toMatch(/location deleted/i);
+    });
+
+    it("uses the same generated split name in the preview and save payload for an existing Product", () => {
+      const existingGroup = proposal(
+        "shoes",
+        ["IMG-AAA2", "IMG-AAA3"],
+        "proposed",
+        {
+          product: {
+            kind: "existing",
+            existing: {
+              id: shortcode("PRD-4K7M"),
+              name: "Boots",
+              coverUrl: null,
+            },
+          },
+        },
+      );
+      const preview = buildRegroupPreview([existingGroup], new Map(), {
+        kind: "split",
+        imageId: img("IMG-AAA3"),
+        fromGroupKey: "shoes",
+      });
+      const edit = moveImage([existingGroup], img("IMG-AAA3"), null);
+      const created = edit.groups.find((group) => group.groupKey !== "shoes");
+      expect(preview.sides[1]?.title).toBe("shoes-2");
+      expect(created?.product).toEqual({
+        kind: "create",
+        create: { name: "shoes-2" },
+      });
+    });
+
     it("can split the last photo from a group with a deleted location", () => {
       const edit = moveImage(stale, img("IMG-EEE2"), null);
       expect(edit.removeGroupKeys).toEqual(["lost"]);
@@ -768,32 +809,11 @@ describe("reviewOutcomeToasts", () => {
   // Regression: a save into a group another tab just committed must say the
   // group was left unchanged instead of reporting silent success.
   it("warns about frozen groups on a save that approved nothing", () => {
-    expect(
-      reviewOutcomeToasts({ results: [], frozenGroupKeys: ["kitchen-mugs"] }),
-    ).toEqual([
+    expect(reviewOutcomeToasts({ frozenGroupKeys: ["kitchen-mugs"] })).toEqual([
       {
         tone: "warning",
         title: "Some groups were already settled",
         description: "Left unchanged: kitchen-mugs",
-      },
-    ]);
-  });
-
-  it("separates approved groups from ones needing attention", () => {
-    expect(
-      reviewOutcomeToasts({
-        results: [
-          { groupKey: "a", outcome: "committed" },
-          { groupKey: "b", outcome: "conflict" },
-          { groupKey: "c", outcome: "failed", error: "boom" },
-        ],
-        frozenGroupKeys: [],
-      }),
-    ).toEqual([
-      {
-        tone: "warning",
-        title: "1 approved · 2 need attention",
-        description: "b: name matches an existing product\nc: boom",
       },
     ]);
   });

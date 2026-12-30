@@ -11,7 +11,7 @@ import {
 import { sql } from "drizzle-orm";
 
 import {
-  activeHouseholdMembersSql,
+  expenseAllocationCtes,
   buildExpenseContributionWeightsSql,
   checkDirtyExpenseContributions,
   hasGuestExpenseAttribution,
@@ -61,135 +61,37 @@ export async function readFinanceAnomalies(
         role === "beneficiary" ? "Unattributed" : "Unknown funder",
     });
     const guestKind = ledgerPartyKind.enum.guest;
-    const householdKind = ledgerPartyKind.enum.household;
-    const memberKind = ledgerPartyKind.enum.member;
     const partyPredicate =
       hasPartyScope && attributionParties
-        ? sql`WHERE a."partyKind" IS DISTINCT FROM ${guestKind} AND a."partyKey" = ANY(${textArrayParam(attributionParties)})`
-        : sql`WHERE a."partyKind" IS DISTINCT FROM ${guestKind}`;
-    const allocatedCtes = effectiveHouseholdSplit
-      ? sql`
-      effective_members AS MATERIALIZED (${activeHouseholdMembersSql()}),
-      allocated AS (
-        SELECT
-          "expenseId",
-          "purchaseId",
-          "spendingCategoryId",
-          date,
-          "partyKey",
-          min("partyKind") AS "partyKind",
-          (
-            CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
-            * sum(abs_party_cents)
-          )::bigint AS party_cents
-        FROM (
-          SELECT
-            ra."expenseId",
-            ra."purchaseId",
-            ra."spendingCategoryId",
-            ra.date,
-            ra.cost_cents,
-            ra."partyKey",
-            ra."partyKind",
-            ra.abs_party_cents
-          FROM raw_allocated ra
-          WHERE ra."partyKind" IS DISTINCT FROM ${householdKind}
-             OR NOT EXISTS (SELECT 1 FROM effective_members)
-          UNION ALL
-          SELECT
-            ra."expenseId",
-            ra."purchaseId",
-            ra."spendingCategoryId",
-            ra.date,
-            ra.cost_cents,
-            em._member_key AS "partyKey",
-            ${memberKind}::text AS "partyKind",
-            (
-              (ra.abs_party_cents / em._member_count)
-              + CASE WHEN em._member_rank <= (ra.abs_party_cents % em._member_count) THEN 1 ELSE 0 END
-            )::bigint AS abs_party_cents
-          FROM raw_allocated ra
-          CROSS JOIN effective_members em
-          WHERE ra."partyKind" = ${householdKind}
-        ) expanded
-        GROUP BY "expenseId", "purchaseId", "spendingCategoryId", date, cost_cents, "partyKey"
-      )`
-      : sql`
-      allocated AS (
-        SELECT
-          "expenseId",
-          "purchaseId",
-          "spendingCategoryId",
-          date,
-          "partyKey",
-          "partyKind",
-          (
-            CASE WHEN cost_cents < 0 THEN -1 ELSE 1 END
-            * abs_party_cents
-          )::bigint AS party_cents
-        FROM raw_allocated
-      )`;
+        ? sql`WHERE a.party_kind IS DISTINCT FROM ${guestKind} AND a.party_key = ANY(${textArrayParam(attributionParties)})`
+        : sql`WHERE a.party_kind IS DISTINCT FROM ${guestKind}`;
     scopedExpenseCentsSql = sql`
       WITH w AS (${weightsSql}),
-      wt AS (
+      seeded AS (
         SELECT
-          e.id AS "expenseId",
-          e."purchaseId",
-          e."spendingCategoryId",
-          e.date,
+          e.id AS expense_id,
+          e."purchaseId" AS purchase_id,
+          e."spendingCategoryId" AS category_key,
+          e.date AS bucket_day,
           e."costMinor"::bigint AS cost_cents,
-          w."partyKey",
-          w."partyKind",
+          w."partyKey" AS party_key,
+          w."partyKind" AS party_kind,
           w.weight::numeric AS weight,
           sum(w.weight::numeric) OVER (PARTITION BY e.id) AS total_weight
         FROM "Expense" e
         JOIN w ON w."expenseId" = e.id
         WHERE ${notDeleted("e")} AND NOT e.future AND e."costMinor" IS NOT NULL
       ),
-      based AS (
-        SELECT
-          wt.*,
-          floor(abs(wt.cost_cents)::numeric * wt.weight / wt.total_weight)::bigint AS base_cents,
-          mod(abs(wt.cost_cents)::numeric * wt.weight, wt.total_weight) AS rem
-        FROM wt
-      ),
-      ranked AS (
-        SELECT
-          b.*,
-          sum(b.base_cents) OVER (PARTITION BY b."expenseId") AS assigned_cents,
-          row_number() OVER (
-            PARTITION BY b."expenseId"
-            ORDER BY b.rem DESC, b."partyKey" ASC
-          ) AS rem_rank
-        FROM based b
-      ),
-      raw_allocated AS (
-        SELECT
-          r."expenseId",
-          r."purchaseId",
-          r."spendingCategoryId",
-          r.date,
-          r.cost_cents,
-          r."partyKey",
-          r."partyKind",
-          (
-            r.base_cents + CASE
-              WHEN r.rem_rank <= abs(r.cost_cents) - r.assigned_cents THEN 1
-              ELSE 0
-            END
-          )::bigint AS abs_party_cents
-        FROM ranked r
-      ),
-      ${allocatedCtes}
+      ${expenseAllocationCtes(effectiveHouseholdSplit)}
       SELECT
-        a."expenseId",
-        a."purchaseId",
-        a."spendingCategoryId",
-        a.date,
-        sum(a.party_cents)::bigint AS cents
+        a.expense_id AS "expenseId",
+        a.purchase_id AS "purchaseId",
+        a.category_key AS "spendingCategoryId",
+        a.bucket_day AS date,
+        sum(a.attributed_cents)::bigint AS cents
       FROM allocated a
       ${partyPredicate}
-      GROUP BY a."expenseId", a."purchaseId", a."spendingCategoryId", a.date
+      GROUP BY a.expense_id, a.purchase_id, a.category_key, a.bucket_day
     `;
   }
 
@@ -214,55 +116,40 @@ export async function readFinanceAnomalies(
     WHERE c.shortest>=c.cadence-greatest(1,c.cadence*0.15) AND c.longest<=c.cadence+greatest(1,c.cadence*0.15)
     AND ${today}-c.last>c.cadence ORDER BY "daysSinceLast" DESC,v.shortcode`,
   );
+  const spending = scopedExpenseCentsSql
+    ? sql`SELECT coalesce(se."spendingCategoryId",p."spendingCategoryId") AS category,coalesce(se.date,p.date) AS day,se.cents AS cents
+        FROM (${scopedExpenseCentsSql}) se LEFT JOIN "Purchase" p ON p.id=se."purchaseId" AND ${notDeleted("p")}`
+    : sql`SELECT coalesce(e."spendingCategoryId",p."spendingCategoryId") AS category,coalesce(e.date,p.date) AS day,e."costMinor" AS cents
+        FROM "Expense" e LEFT JOIN "Purchase" p ON p.id=e."purchaseId" AND ${notDeleted("p")}
+        WHERE ${notDeleted("e")} AND NOT e.future`;
   const categorySpikes = await reportRows(
     db,
     shape.categorySpikes.element,
-    scopedExpenseCentsSql
-      ? sql`WITH spending AS (
-          SELECT coalesce(se."spendingCategoryId",p."spendingCategoryId") AS category,coalesce(se.date,p.date) AS day,se.cents AS cents
-          FROM (${scopedExpenseCentsSql}) se LEFT JOIN "Purchase" p ON p.id=se."purchaseId" AND ${notDeleted("p")}
-        ), periods AS (SELECT category,coalesce(sum(cents) FILTER (WHERE day>${today}-30),0) AS recent,
-          coalesce(sum(cents) FILTER (WHERE day<=${today}-30),0)/3.0 AS baseline FROM spending
-          WHERE day>${today}-120 AND day<=${today} GROUP BY category)
-        SELECT c.shortcode AS "categoryShortcode",c.name AS "categoryName",recent::float8 AS "current30dCents",
-          round(baseline)::float8 AS "trailingAvgCents",round(100*(recent-baseline)/nullif(baseline,0),1)::float8 AS "deltaPct"
-        FROM periods JOIN "SpendingCategory" c ON c.id=category AND ${notDeleted("c")}
-        WHERE baseline>0 AND recent>=1.35*baseline AND recent-baseline>=5000 ORDER BY "deltaPct" DESC,c.shortcode`
-      : sql`WITH spending AS (
-          SELECT coalesce(e."spendingCategoryId",p."spendingCategoryId") AS category,coalesce(e.date,p.date) AS day,e."costMinor" AS cents
-          FROM "Expense" e LEFT JOIN "Purchase" p ON p.id=e."purchaseId" AND ${notDeleted("p")}
-          WHERE ${notDeleted("e")} AND NOT e.future
-        ), periods AS (SELECT category,coalesce(sum(cents) FILTER (WHERE day>${today}-30),0) AS recent,
-          coalesce(sum(cents) FILTER (WHERE day<=${today}-30),0)/3.0 AS baseline FROM spending
-          WHERE day>${today}-120 AND day<=${today} GROUP BY category)
-        SELECT c.shortcode AS "categoryShortcode",c.name AS "categoryName",recent::float8 AS "current30dCents",
-          round(baseline)::float8 AS "trailingAvgCents",round(100*(recent-baseline)/nullif(baseline,0),1)::float8 AS "deltaPct"
-        FROM periods JOIN "SpendingCategory" c ON c.id=category AND ${notDeleted("c")}
-        WHERE baseline>0 AND recent>=1.35*baseline AND recent-baseline>=5000 ORDER BY "deltaPct" DESC,c.shortcode`,
+    sql`WITH spending AS (${spending}),
+      periods AS (SELECT category,coalesce(sum(cents) FILTER (WHERE day>${today}-30),0) AS recent,
+        coalesce(sum(cents) FILTER (WHERE day<=${today}-30),0)/3.0 AS baseline FROM spending
+        WHERE day>${today}-120 AND day<=${today} GROUP BY category)
+      SELECT c.shortcode AS "categoryShortcode",c.name AS "categoryName",recent::float8 AS "current30dCents",
+        round(baseline)::float8 AS "trailingAvgCents",round(100*(recent-baseline)/nullif(baseline,0),1)::float8 AS "deltaPct"
+      FROM periods JOIN "SpendingCategory" c ON c.id=category AND ${notDeleted("c")}
+      WHERE baseline>0 AND recent>=1.35*baseline AND recent-baseline>=5000 ORDER BY "deltaPct" DESC,c.shortcode`,
   );
+  const unsettledLinesJoin = hasPartyScope ? sql`JOIN` : sql`LEFT JOIN`;
+  const guestOnlyExclusion =
+    !hasPartyScope && scopedExpenseCentsSql
+      ? sql`AND (l."purchaseId" IS NOT NULL OR NOT EXISTS (
+          SELECT 1 FROM "Expense" e WHERE e."purchaseId"=p.id AND ${notDeleted("e")} AND NOT e.future AND e."costMinor" IS NOT NULL
+        ))`
+      : sql.empty();
   const unsettledPurchases = await reportRows(
     db,
     shape.unsettledPurchases.element,
-    hasPartyScope
-      ? sql`SELECT p.shortcode AS "purchaseShortcode",v.name AS "vendorName",p.date::text AS "purchasedAt",
-          coalesce(l.cents,0)::float8 AS "totalCents",${today}-p.date AS "daysOpen"
-          FROM "Purchase" p JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")}
-          JOIN (${lines}) l ON l."purchaseId"=p.id WHERE ${notDeleted("p")} AND p.date<${today}-14
-          AND NOT EXISTS(SELECT 1 ${settled}) ORDER BY p.date,p.shortcode`
-      : scopedExpenseCentsSql
-        ? sql`SELECT p.shortcode AS "purchaseShortcode",v.name AS "vendorName",p.date::text AS "purchasedAt",
-            coalesce(l.cents,0)::float8 AS "totalCents",${today}-p.date AS "daysOpen"
-            FROM "Purchase" p JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")}
-            LEFT JOIN (${lines}) l ON l."purchaseId"=p.id WHERE ${notDeleted("p")} AND p.date<${today}-14
-            AND (l."purchaseId" IS NOT NULL OR NOT EXISTS (
-              SELECT 1 FROM "Expense" e WHERE e."purchaseId"=p.id AND ${notDeleted("e")} AND NOT e.future AND e."costMinor" IS NOT NULL
-            ))
-            AND NOT EXISTS(SELECT 1 ${settled}) ORDER BY p.date,p.shortcode`
-        : sql`SELECT p.shortcode AS "purchaseShortcode",v.name AS "vendorName",p.date::text AS "purchasedAt",
-            coalesce(l.cents,0)::float8 AS "totalCents",${today}-p.date AS "daysOpen"
-            FROM "Purchase" p JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")}
-            LEFT JOIN (${lines}) l ON l."purchaseId"=p.id WHERE ${notDeleted("p")} AND p.date<${today}-14
-            AND NOT EXISTS(SELECT 1 ${settled}) ORDER BY p.date,p.shortcode`,
+    sql`SELECT p.shortcode AS "purchaseShortcode",v.name AS "vendorName",p.date::text AS "purchasedAt",
+      coalesce(l.cents,0)::float8 AS "totalCents",${today}-p.date AS "daysOpen"
+      FROM "Purchase" p JOIN "Vendor" v ON v.id=p."vendorId" AND ${notDeleted("v")}
+      ${unsettledLinesJoin} (${lines}) l ON l."purchaseId"=p.id WHERE ${notDeleted("p")} AND p.date<${today}-14
+      ${guestOnlyExclusion}
+      AND NOT EXISTS(SELECT 1 ${settled}) ORDER BY p.date,p.shortcode`,
   );
   const unmatchedSettlements = await reportRows(
     db,

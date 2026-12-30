@@ -632,6 +632,11 @@ nonisolated enum HealthPresentation {
         identifier.hasPrefix("HKQuantityTypeIdentifier") || identifier == activitySummaryIdentifier
     }
 
+    /// Hides a Health chart section on a 403 refusal (revoked access); other errors offer a retry.
+    static func chartFailureMessage(for error: any Error) -> String? {
+        (error as? CubbyAPIError)?.status == 403 ? nil : error.userMessage
+    }
+
     static func measurementIcon(_ type: String) -> CubbyIcon {
         switch type {
         case "HKQuantityTypeIdentifierBodyMass": .weight

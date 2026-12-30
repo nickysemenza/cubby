@@ -43,6 +43,28 @@ import {
   projectRollup,
   projectRollupResult,
 } from "@cubby/schemas/project-output-fields";
+
+const inheritedFieldExplanationPaths = <F extends string>(field: F) => ({
+  projections: {
+    list: field,
+    detail: field,
+    summary: field,
+  },
+  sourceDependencies: [
+    {
+      path: `fields.${field}.result.decision.provenance.source`,
+      label: "Source",
+    },
+    {
+      path: `fields.${field}.current.assignment.value`,
+      label: "Stored override",
+    },
+    {
+      path: `fields.${field}.current.controls.reset.preview.result.decision.outcome.value`,
+      label: "Inherited value",
+    },
+  ],
+});
 import {
   MAX_PROJECT_TREE_DEPTH,
   HOUSEHOLD_PROJECT_SHORTCODE,
@@ -725,25 +747,7 @@ Rules:
           ruleId: "project.effective-locations",
           description:
             "Explicit project locations win; otherwise the nearest parent project with explicit locations supplies them.",
-          projections: {
-            list: "locations",
-            detail: "locations",
-            summary: "locations",
-          },
-          sourceDependencies: [
-            {
-              path: "fields.locations.result.decision.provenance.source",
-              label: "Source",
-            },
-            {
-              path: "fields.locations.current.assignment.value",
-              label: "Stored override",
-            },
-            {
-              path: "fields.locations.current.controls.reset.preview.result.decision.outcome.value",
-              label: "Inherited value",
-            },
-          ],
+          ...inheritedFieldExplanationPaths("locations"),
         },
         validation: {
           read: z.array(z.string()).describe("House/site names, free-form"),
@@ -782,25 +786,7 @@ Rules:
           ruleId: "project.effective-assignee",
           description:
             "An explicit default assignee or None wins; otherwise follow the parent project default.",
-          projections: {
-            list: "assigneeId",
-            detail: "assigneeId",
-            summary: "assigneeId",
-          },
-          sourceDependencies: [
-            {
-              path: "fields.assigneeId.result.decision.provenance.source",
-              label: "Source",
-            },
-            {
-              path: "fields.assigneeId.current.assignment.value",
-              label: "Stored override",
-            },
-            {
-              path: "fields.assigneeId.current.controls.reset.preview.result.decision.outcome.value",
-              label: "Inherited value",
-            },
-          ],
+          ...inheritedFieldExplanationPaths("assigneeId"),
         },
         validation: optionalVal(ledgerPartyShortcode.nullable()),
       },
@@ -834,25 +820,7 @@ Rules:
           ruleId: "project.effective-default-trade",
           description:
             "A project trade override wins; otherwise the nearest parent project with a default trade supplies it.",
-          projections: {
-            list: "defaultTrade",
-            detail: "defaultTrade",
-            summary: "defaultTrade",
-          },
-          sourceDependencies: [
-            {
-              path: "fields.defaultTrade.result.decision.provenance.source",
-              label: "Source",
-            },
-            {
-              path: "fields.defaultTrade.current.assignment.value",
-              label: "Stored override",
-            },
-            {
-              path: "fields.defaultTrade.current.controls.reset.preview.result.decision.outcome.value",
-              label: "Inherited value",
-            },
-          ],
+          ...inheritedFieldExplanationPaths("defaultTrade"),
         },
         validation: defaultVal(tradeSchema.nullable(), null),
       },

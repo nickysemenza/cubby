@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import { isAdditiveForRecord } from "@cubby/schemas/entity-fields";
 import type { RowData } from "@tanstack/react-table";
 import { flexRender } from "@tanstack/react-table";
 import { cn } from "cn";
@@ -16,14 +17,11 @@ import {
 } from "react";
 
 import { entities, EntityIcon, isBrowserRoutedEntity } from "~/entity/entities";
-import { usePageIdentity, usePageWorkbenchTarget } from "~/entity/page/page";
+import { usePageWorkbench, usePageWorkbenchTarget } from "~/entity/page/page";
 import type { QueryTiming } from "~/lib/query-timing";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import type { BulkActionPreview } from "~/ui/data-ink/table/bulk-actions.types";
-import {
-  additiveForRecord,
-  tableMoneyTotals,
-} from "~/ui/data-ink/table/bulk/table-money";
+import { tableMoneyTotals } from "~/ui/data-ink/table/bulk/table-money";
 import { isNarrowTable } from "~/ui/data-ink/table/column-kind-widths";
 import {
   pinnedColumnPosition,
@@ -637,7 +635,9 @@ function PinnedFooterCell<TItem extends RowData>({
     header.column,
   );
   const loaded = table.getFilteredRowModel().rows;
-  const additive = additiveForRecord(header.column);
+  const additive = isAdditiveForRecord(
+    header.column.columnDef.meta?.provenance,
+  );
   const money = additive
     ? tableMoneyTotals([header.column], loaded)[0]
     : undefined;
@@ -1242,7 +1242,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     detailRowIds: rowDetail?.openIds,
     verticalAlign,
   });
-  const pageIdentity = usePageIdentity();
+  const hasPageIdentity = usePageWorkbench();
   const { rows, columnsKey, tableContainerRef, dConfig, isTransitioning } =
     controller;
   const bodyRef = useRef<VirtualTableBodyHandle>(null);
@@ -1291,7 +1291,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     bulkActionBar,
     additionalToolbarContent,
     toolbarMode,
-    hasPageIdentity: pageIdentity !== null,
+    hasPageIdentity,
     hasWorkbenchTarget: workbenchTarget !== null,
   });
 

@@ -360,7 +360,6 @@ describe("coaching-algorithm", () => {
       // Jan 3 has BOTH daily_intake (2000) AND 2 food_entries (900 + 1050 = 1950) at same rank:
       // food_entries win and NEVER sum with daily_intake!
       {
-        recordKind: "daily_intake",
         date: "2026-01-03",
         source: "prior_quick",
         externalKey: "2026-01-03",
@@ -373,7 +372,6 @@ describe("coaching-algorithm", () => {
         },
       },
       {
-        recordKind: "food_entry",
         date: "2026-01-03",
         source: "prior_granular",
         externalKey: "2026-01-03:1",
@@ -387,7 +385,6 @@ describe("coaching-algorithm", () => {
         },
       },
       {
-        recordKind: "food_entry",
         date: "2026-01-03",
         source: "prior_granular",
         externalKey: "2026-01-03:2",
@@ -401,7 +398,6 @@ describe("coaching-algorithm", () => {
         },
       },
       {
-        recordKind: "body_measurement",
         date: "2026-01-03",
         source: "prior_quick",
         externalKey: "w-2026-01-03",
@@ -410,7 +406,6 @@ describe("coaching-algorithm", () => {
       },
       // Imported benchmarks stay strictly separate from computed trend/expenditure
       {
-        recordKind: "trend_benchmark",
         date: "2026-01-03",
         source: "prior_quick",
         externalKey: "tb-2026-01-03",
@@ -418,7 +413,6 @@ describe("coaching-algorithm", () => {
         payload: { kind: "trend_benchmark", trendWeightKg: 99.9 },
       },
       {
-        recordKind: "expenditure_benchmark",
         date: "2026-01-03",
         source: "prior_quick",
         externalKey: "eb-2026-01-03",
@@ -427,7 +421,6 @@ describe("coaching-algorithm", () => {
       },
       // Jan 5 also has historical intake, but cutoverDate is Jan 5 so Cubby diary wins
       {
-        recordKind: "daily_intake",
         date: "2026-01-05",
         source: "prior_quick",
         externalKey: "2026-01-05",
@@ -493,7 +486,6 @@ describe("coaching-algorithm", () => {
         historicalRecords: [
           {
             date,
-            recordKind: "daily_intake",
             source: "prior_quick",
             externalKey: "day",
             sourcePrecedenceRank: 50,
@@ -715,27 +707,17 @@ describe("coaching-algorithm meal coverage and replay cost", () => {
         mealSlots: ALL_SLOTS,
       }),
     );
-    diary.set(
-      "2026-03-16",
-      makeDiaryDay("2026-03-16", 2250, {
-        kcalStatus: "partial",
-        mealSlots: ALL_SLOTS,
-      }),
-    );
     const series = runSeries(diary);
     const partialDay = series.find((d) => d.date === "2026-03-15")!;
     expect(partialDay.dayCompleteness).toBe("partial");
     expect(partialDay.needsReview).toBe(true);
-    const stillPartial = series.find((d) => d.date === "2026-03-16")!;
-    expect(stillPartial.dayCompleteness).toBe("partial");
-    expect(stillPartial.reviewReason).toBe("incomplete_food_nutrition");
+    expect(partialDay.reviewReason).toBe("incomplete_food_nutrition");
   });
 
   it("counts a day once when Diary and an imported mirror both cover it", () => {
     const diary = new Map([["2026-03-05", makeDiaryDay("2026-03-05", 2100)]]);
     const historical: HistoricalRecordInput[] = [
       {
-        recordKind: "daily_intake",
         date: "2026-03-05",
         source: "synthetic_app",
         externalKey: "day-1",
@@ -748,7 +730,6 @@ describe("coaching-algorithm meal coverage and replay cost", () => {
         },
       },
       {
-        recordKind: "food_entry",
         date: "2026-03-05",
         source: "synthetic_app",
         externalKey: "food-1",
@@ -1177,7 +1158,6 @@ describe("coaching-algorithm v3 open days, baselines and diagnostics", () => {
       weights.set(date, 80);
       if (i !== 10) {
         baseRecords.push({
-          recordKind: "daily_intake",
           date,
           source: "synthetic_import",
           externalKey: `day-${i}`,
@@ -1191,45 +1171,35 @@ describe("coaching-algorithm v3 open days, baselines and diagnostics", () => {
         });
       }
     }
-    const withMissingDay = computeCoachingSeries({
-      from,
-      to,
-      asOfToday: "2026-01-21",
-      programs: [
-        makeProgram({ effectiveFrom: from, initialExpenditureKcal: 2400 }),
-      ],
-      healthWeightsByDate: weights,
-      diaryByDate: new Map(),
-      historicalRecords: baseRecords,
-      dayReviewsByDate: new Map(),
-    });
-    const withNonFastingZero = computeCoachingSeries({
-      from,
-      to,
-      asOfToday: "2026-01-21",
-      programs: [
-        makeProgram({ effectiveFrom: from, initialExpenditureKcal: 2400 }),
-      ],
-      healthWeightsByDate: weights,
-      diaryByDate: new Map(),
-      historicalRecords: [
-        ...baseRecords,
-        {
-          recordKind: "daily_intake",
-          date: shiftPlainDate(from, 10),
-          source: "synthetic_import",
-          externalKey: "day-10",
-          sourcePrecedenceRank: 0,
-          payload: {
-            kind: "daily_intake",
-            kcal: 0,
-            completeness: "complete",
-            isEstimate: false,
-          },
+    const replay = (historicalRecords: HistoricalRecordInput[]) =>
+      computeCoachingSeries({
+        from,
+        to,
+        asOfToday: "2026-01-21",
+        programs: [
+          makeProgram({ effectiveFrom: from, initialExpenditureKcal: 2400 }),
+        ],
+        healthWeightsByDate: weights,
+        diaryByDate: new Map(),
+        historicalRecords,
+        dayReviewsByDate: new Map(),
+      });
+    const withMissingDay = replay(baseRecords);
+    const withNonFastingZero = replay([
+      ...baseRecords,
+      {
+        date: shiftPlainDate(from, 10),
+        source: "synthetic_import",
+        externalKey: "day-10",
+        sourcePrecedenceRank: 0,
+        payload: {
+          kind: "daily_intake",
+          kcal: 0,
+          completeness: "complete",
+          isEstimate: false,
         },
-      ],
-      dayReviewsByDate: new Map(),
-    });
+      },
+    ]);
 
     const day10 = withNonFastingZero[10]!;
     expect(day10.dayCompleteness).toBe("untracked");
@@ -1243,34 +1213,22 @@ describe("coaching-algorithm v3 open days, baselines and diagnostics", () => {
 
     // Partial zero-kcal records must also normalize to untracked so they never
     // inflate partialOrUncertainDays or trigger excessive_partial_days.
-    const withFourPartialZeros = computeCoachingSeries({
-      from,
-      to,
-      asOfToday: "2026-01-21",
-      programs: [
-        makeProgram({ effectiveFrom: from, initialExpenditureKcal: 2400 }),
-      ],
-      healthWeightsByDate: weights,
-      diaryByDate: new Map(),
-      historicalRecords: [
-        ...baseRecords.filter((r) => r.date < shiftPlainDate(from, 14)),
-        ...[14, 15, 16, 17].map((idx) => ({
-          recordKind: "daily_intake" as const,
-          date: shiftPlainDate(from, idx),
-          source: "synthetic_import",
-          externalKey: `partial-zero-${idx}`,
-          sourcePrecedenceRank: 0,
-          payload: {
-            kind: "daily_intake" as const,
-            kcal: 0,
-            completeness: "partial" as const,
-            isEstimate: false,
-          },
-        })),
-        ...baseRecords.filter((r) => r.date >= shiftPlainDate(from, 18)),
-      ],
-      dayReviewsByDate: new Map(),
-    });
+    const withFourPartialZeros = replay([
+      ...baseRecords.filter((r) => r.date < shiftPlainDate(from, 14)),
+      ...[14, 15, 16, 17].map((idx) => ({
+        date: shiftPlainDate(from, idx),
+        source: "synthetic_import",
+        externalKey: `partial-zero-${idx}`,
+        sourcePrecedenceRank: 0,
+        payload: {
+          kind: "daily_intake" as const,
+          kcal: 0,
+          completeness: "partial" as const,
+          isEstimate: false,
+        },
+      })),
+      ...baseRecords.filter((r) => r.date >= shiftPlainDate(from, 18)),
+    ]);
     expect(withFourPartialZeros[14]!.dayCompleteness).toBe("untracked");
     expect(withFourPartialZeros[14]!.intakeKcal).toBeNull();
     expect(withFourPartialZeros.at(-1)!.holdReason).not.toBe(

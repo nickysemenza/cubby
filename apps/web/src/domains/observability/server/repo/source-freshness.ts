@@ -60,11 +60,12 @@ const HOME_ASSISTANT_STREAMS = [
 ] as const;
 // Only sources backed by a shortcode entity can open `NeedsYouQuestion` rows;
 // utility overdue states show live on `/system/sources` without a question row.
-const REMINDER_SOURCES: readonly HouseholdDataSourceKey[] = ["monarch"];
+const REMINDER_SOURCES = [
+  "monarch",
+] as const satisfies readonly HouseholdDataSourceKey[];
+type ReminderSource = (typeof REMINDER_SOURCES)[number];
 
-export const isReminderSource = (
-  source: string,
-): source is HouseholdDataSourceKey =>
+export const isReminderSource = (source: string): source is ReminderSource =>
   REMINDER_SOURCES.some((key) => key === source);
 
 const stamp = z.iso.datetime().nullable();
@@ -364,7 +365,7 @@ export function computeSourceStatuses(
  */
 export async function reconcileOverdueSourceReminderInTx(
   tx: Database,
-  source: HouseholdDataSourceKey,
+  source: ReminderSource,
   now: Date = new Date(),
 ): Promise<void> {
   const def = DATA_SOURCES[source];
@@ -385,7 +386,7 @@ export async function reconcileOverdueSourceReminderInTx(
 
   await advisoryXactLock(q, "source-reminder", source);
   const { monarch, newestQualifying } =
-    source === "monarch" && def.rhythmDays !== null
+    def.rhythmDays !== null
       ? await readTransactionImportFreshness(tx, true)
       : { monarch: null, newestQualifying: null };
 
@@ -415,7 +416,7 @@ export async function reconcileOverdueSourceReminderInTx(
     kind: "triage_decision",
     urgency: "missing_fact",
     clusterKey,
-    prompt: `${def.label} has not been synced in ${days} ${days === 1 ? "day" : "days"}.`,
+    prompt: `${def.label} has not been synced in ${days} days.`,
     primaryEntity: "transactionImport",
     primaryEntityId: newestQualifying.id,
     primaryShortcode: newestQualifying.shortcode,

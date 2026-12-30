@@ -19,8 +19,6 @@ interface TagInputProps {
   className?: string;
   /** Focus the input on mount (inline cell editor opens ready to type). */
   focusOnMount?: boolean;
-  /** Seed the input with an initial value (type-to-edit). */
-  initialInputValue?: string;
   /** Enter with an empty input (the inline cell editor commits on it). */
   onEmptyEnter?: () => void;
 }
@@ -32,7 +30,6 @@ export const TagInput: FC<TagInputProps> = ({
   onChange,
   className,
   focusOnMount,
-  initialInputValue,
   onEmptyEnter,
 }) => {
   const tags = value ?? [];
@@ -68,7 +65,6 @@ export const TagInput: FC<TagInputProps> = ({
       onChange={onChange}
       className={className}
       focusOnMount={focusOnMount}
-      initialInputValue={initialInputValue}
       onEmptyEnter={onEmptyEnter}
       placeholder="Add tag (e.g., cuisine:thai, quick)"
       normalize={(raw) => raw.trim().toLowerCase()}

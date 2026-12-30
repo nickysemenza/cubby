@@ -210,16 +210,22 @@ type ClosureBan = {
   test: RegExp;
 };
 
+const DRIZZLE_SCHEMA_BAN = {
+  label: "Drizzle Postgres table or relational schema",
+  test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|generated\/entity-table-definitions\.gen)\.ts$/,
+} as const;
+
+const GENERATED_ENTITY_METADATA_BAN = {
+  label: "generated entity metadata",
+  test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-kernel-facts|entity-list-fields)\.gen\.ts$/,
+} as const;
+
 /**
  * Modules that must stay out of each Worker closure. Checked against chunk
  * source maps so Rolldown chunk renaming or merging cannot bypass a ban.
  */
 const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
-  {
-    scope: "entry",
-    label: "Drizzle Postgres table or relational schema",
-    test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|generated\/entity-table-definitions\.gen)\.ts$/,
-  },
+  { scope: "entry", ...DRIZZLE_SCHEMA_BAN },
   {
     scope: "entry",
     label: "better-auth or jose runtime",
@@ -235,26 +241,10 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
     label: "generated entity roster or metadata",
     test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-roster|entity-kernel-facts|entity-list-fields)\.gen\.ts$/,
   },
-  {
-    scope: "browserDispatch",
-    label: "Drizzle Postgres table or relational schema",
-    test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|generated\/entity-table-definitions\.gen)\.ts$/,
-  },
-  {
-    scope: "browserDispatch",
-    label: "generated entity metadata",
-    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-kernel-facts|entity-list-fields)\.gen\.ts$/,
-  },
-  {
-    scope: "firstRequest",
-    label: "Drizzle Postgres table or relational schema",
-    test: /(?:^|\/)apps\/web\/src\/server\/db\/(?:schema|relational|retained-tables|generated\/entity-table-definitions\.gen)\.ts$/,
-  },
-  {
-    scope: "firstRequest",
-    label: "generated entity metadata",
-    test: /(?:^|\/)packages\/schemas\/src\/generated\/(?:entity-kernel-facts|entity-list-fields)\.gen\.ts$/,
-  },
+  { scope: "browserDispatch", ...DRIZZLE_SCHEMA_BAN },
+  { scope: "browserDispatch", ...GENERATED_ENTITY_METADATA_BAN },
+  { scope: "firstRequest", ...DRIZZLE_SCHEMA_BAN },
+  { scope: "firstRequest", ...GENERATED_ENTITY_METADATA_BAN },
   // #5075: the coordinator lists tools from its catalog snapshot and loads the
   // MCP ingress on its first delegated call.
   {

@@ -1,9 +1,12 @@
 import type { FILTER_KINDS } from "@cubby/schemas/entity-definitions/definition-constants";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import {
+  decodeFilterLiteral,
+  encodeFilterLiteral,
   FILTER_ALL,
   FILTER_ANY,
   FILTER_EXACT,
+  FILTER_LITERAL_PREFIX,
   FILTER_SUBTREE,
   includesSubtree,
   withSubtree,
@@ -326,15 +329,23 @@ export function buildFiltersFromManifest(
         const patch: FilterPatch = {};
         const exclude = spec.exclude?.field;
         const excludedParsed = exclude
-          ? excluded.map((value) =>
-              spec.nullable && value === FILTER_NONE
-                ? FILTER_NONE
-                : brand(spec, value),
-            )
+          ? excluded.map((value) => {
+              if (spec.nullable && value === FILTER_NONE) return FILTER_NONE;
+              const raw = decodeFilterLiteral(value);
+              if (
+                spec.nullable &&
+                (raw === FILTER_NONE || raw.startsWith(FILTER_LITERAL_PREFIX))
+              ) {
+                return encodeFilterLiteral(raw);
+              }
+              return brand(spec, raw);
+            })
           : [];
         if (exclude && excludedParsed.length) patch[exclude] = excludedParsed;
         if (allPresence) return Object.keys(patch).length ? patch : undefined;
-        const parsed = picked.map((value) => brand(spec, value));
+        const parsed = picked.map((value) =>
+          brand(spec, decodeFilterLiteral(value)),
+        );
         if (parsed.length) patch[field] = parsed;
         if (spec.nullable && presence)
           patch[spec.nullable.field] =
@@ -435,7 +446,7 @@ export const sectionExclusion = (
       values: null,
       reason: `This section needs Include sub… ${section.subtree ? "on" : "off"}. Changing it here would alter an existing filter. Choose that setting in Filters first.`,
     };
-  const hidden = `${FILTER_NOT_PREFIX}${section.key}`;
+  const hidden = `${FILTER_NOT_PREFIX}${encodeFilterLiteral(section.key)}`;
   const next = values.includes(hidden) ? [...values] : [...values, hidden];
   return {
     values: spec.subtree
@@ -466,7 +477,13 @@ function matchesMultiSelect<TFilterValue>(
   // "" counts as absent: clearing an inline text edit writes an empty string,
   // and the `(none)` option has to find those rows too.
   const isEmpty = value == null || value === "";
-  if (excluded.some((item) => item === (isEmpty ? FILTER_NONE : value)))
+  if (
+    excluded.some((item) =>
+      isEmpty
+        ? item === FILTER_NONE
+        : item !== FILTER_NONE && decodeFilterLiteral(item) === value,
+    )
+  )
     return false;
   if (selected.length === 0) return true;
 
@@ -479,7 +496,7 @@ function matchesMultiSelect<TFilterValue>(
   const picked = selected.filter((item) => !isSentinel(item));
   if (picked.length === 0 && !wantsNone && !wantsAny) return true;
 
-  return !isEmpty && picked.includes(value);
+  return !isEmpty && picked.some((item) => decodeFilterLiteral(item) === value);
 }
 
 /**
@@ -930,7 +947,10 @@ function describeFilter(
                   ),
                 ]
               : []
-            : items.map((value) => optionLabel(spec, value) ?? value);
+            : items.map(
+                (value) =>
+                  optionLabel(spec, value) ?? decodeFilterLiteral(value),
+              );
         const pickedLabels = labelled(picked);
         const nullable = spec.nullable;
         const missingExcluded = nullable && excluded.includes(FILTER_NONE);

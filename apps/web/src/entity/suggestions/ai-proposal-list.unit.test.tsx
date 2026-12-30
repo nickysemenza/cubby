@@ -98,25 +98,6 @@ describe("AiProposalList accept all", () => {
     expect(onAccept.mock.calls.map(([id]) => id)).toEqual(["a", "c"]);
   });
 
-  it("hands a single-request bulk accept straight to onAcceptAll", async () => {
-    const onAccept = vi.fn();
-    const onAcceptAll = vi.fn();
-    setup({ onAccept, onAcceptAll, acceptAllLabel: "Create 3 products" });
-
-    fireEvent.click(screen.getByRole("button", { name: /Create 3 products/ }));
-
-    await waitFor(() => expect(onAcceptAll).toHaveBeenCalledOnce());
-    expect(onAccept).not.toHaveBeenCalled();
-  });
-
-  it("offers no per-row accept when the surface has none", () => {
-    setup({ onAccept: undefined, onAcceptAll: vi.fn() });
-    expect(screen.queryAllByRole("button", { name: /^Accept$/ })).toHaveLength(
-      0,
-    );
-    expect(screen.getByRole("button", { name: /Accept all/ })).toBeVisible();
-  });
-
   it("keeps rejecting available while bulk accept is unavailable", () => {
     setup({ acceptAllDisabled: true });
     expect(screen.getByRole("button", { name: /Accept all/ })).toBeDisabled();

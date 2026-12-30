@@ -214,8 +214,9 @@ struct CompanionImageWorkerTests {
         await warning.arrivals()
         await acknowledgedHeartbeat.value
         await pendingHeartbeat.value
-        #expect(failures.withLock { $0.count } == 1)
-        #expect(failures.withLock { $0[0] }.contains("00000000-0000-4000-8000-000000000003"))
+        let recordedFailures = failures.withLock { $0 }
+        try #require(recordedFailures.count == 1)
+        #expect(recordedFailures[0].contains("00000000-0000-4000-8000-000000000003"))
         #expect(await transport.delivered.count == 1)
         completion.open()
         await worker.commandsIdle()

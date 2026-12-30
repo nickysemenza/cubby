@@ -196,12 +196,8 @@ export const renderEntitySchemaArtifacts = (
       const schemaImports = [
         contract.create,
         contract.update,
-        contract.output,
         contract.list,
         contract.detail,
-        contract.mcpOutput,
-        contract.mcpList,
-        contract.mcpDetail,
         filterSchema,
       ]
         .filter((ref) => ref !== null)
@@ -241,12 +237,8 @@ export const renderEntitySchemaArtifacts = (
                   ? tsReference(contract.update.export)
                   : null,
                 bulkUpdateFields,
-                output: tsReference(contract.output.export),
                 detail: tsReference(contract.detail.export),
                 list: tsReference(contract.list.export),
-                mcpOutput: tsReference(contract.mcpOutput.export),
-                mcpDetail: tsReference(contract.mcpDetail.export),
-                mcpList: tsReference(contract.mcpList.export),
                 envelopes: tsReference(`${key}FieldEnvelopeSchemas`),
               },
             },

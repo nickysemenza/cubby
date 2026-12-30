@@ -4,6 +4,10 @@ import type {
   CatalogTableSectionOut,
 } from "@cubby/schemas/catalog-table";
 import {
+  compileFilterCodec,
+  type FilterSpecCore,
+} from "@cubby/schemas/entity-definitions/list-filters";
+import {
   FILTER_ANY,
   FILTER_EXACT,
   FILTER_NONE,
@@ -20,7 +24,6 @@ import {
 } from "@cubby/schemas/product-color";
 
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
-import { compileFilterCodec, type FilterSpecCore } from "~/entity/filters";
 import { toggleInSet } from "~/lib/toggle-in-set";
 import type { SortState } from "~/ui/primitives/sortable-head";
 

@@ -1,9 +1,8 @@
 import type { Entity } from "@cubby/schemas/entity";
 import { presetExpand } from "@cubby/schemas/entity-definitions/filter-descriptor-spec";
+import type { FilterSpecCore } from "@cubby/schemas/entity-definitions/list-filters";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-
-import type { FilterSpecCore } from "../filters";
 
 type FilterCodecDataSpec = Omit<FilterSpecCore, "brand"> & {
   readonly presets?: Readonly<

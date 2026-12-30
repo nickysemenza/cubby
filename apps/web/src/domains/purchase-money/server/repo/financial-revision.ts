@@ -23,7 +23,7 @@ import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
 import { and, asc, desc, eq, exists, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { deleteExpenses } from "~/domains/expense/server/repo/crud";
+import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
 import { isAuthorizationHold } from "~/domains/financial-transaction/server/policy/bank-status";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { updateFinancialTransaction } from "~/domains/financial-transaction/server/repo/financial-transaction";
@@ -875,7 +875,11 @@ export async function undoFinancialAmountRevision(
     );
     const retiredExpenseIds = tipCode ? [tipCode] : [];
     if (retiredExpenseIds.length)
-      await deleteExpenses(database, retiredExpenseIds, actor);
+      await deleteExpensesWithPurchaseEffects(
+        database,
+        retiredExpenseIds,
+        actor,
+      );
 
     if (sourceChanges.length)
       await getDb(database)

@@ -43,7 +43,6 @@ export interface PhotoViewerMetadata {
   ownerRef?: EntityRef | null;
   ownerLabel?: string | null;
   viaRef?: EntityRef | null;
-  ruleId?: string;
   observedAt?: string | null;
   caption?: string | null;
   captureDeviceLabel?: string | null;

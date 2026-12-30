@@ -8,7 +8,7 @@ import type {
   EntityFieldModelMetadata,
   RawReadSchemas,
 } from "@cubby/schemas/entity-definitions/definition";
-import { relationshipProvenanceSchema } from "./list-fields.ts";
+import { IMAGE_FIELD_KEYS } from "@cubby/schemas/compiler/image-field-keys";
 import { curatedConnectionViews } from "@cubby/schemas/compiler/connected-view-definitions";
 import { listViewId } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { DeclaredSection } from "@cubby/schemas/entity-definitions/sections";
@@ -361,6 +361,27 @@ export const compiledFieldDisplay = (
   ...resolved,
 });
 
+const fieldReadAvailability = (
+  field: EntityField,
+  schema: z.ZodType,
+  surface: Surface,
+): { available: boolean; missingInput: string | undefined } => {
+  const renderer = field.display.renderer?.[surface];
+  const inputs = renderer ? rendererReadInputs(surface, renderer) : null;
+  if (inputs) {
+    const missingInput = inputs.find(
+      (input) => !rendererInputAvailable(schema, input.path, input.schema),
+    )?.path;
+    return { available: missingInput === undefined, missingInput };
+  }
+  const path = valuePath(field, schema, surface);
+  return {
+    available:
+      path !== null && genericValueAvailable(field, schema, path, surface),
+    missingInput: undefined,
+  };
+};
+
 export function resolveFieldDisplay(
   field: EntityField,
   raw: { list?: boolean; detail?: boolean },
@@ -374,8 +395,6 @@ export function resolveFieldDisplay(
     const schema = schemas[surface];
     const renderer = field.display.renderer?.[surface];
     if (renderer) coverage(surface, renderer, context);
-    const inputs = renderer ? rendererReadInputs(surface, renderer) : null;
-    const path = valuePath(field, schema, surface);
     const labels =
       surface === "detail"
         ? field.display.itemsPath
@@ -384,12 +403,11 @@ export function resolveFieldDisplay(
             (field.reference !== null ? field.display.labelPath : null))
         : field.display.labelPath;
     const items = surface === "detail" ? field.display.itemsPath : null;
-    const missingInput = inputs?.find(
-      (input) => !rendererInputAvailable(schema, input.path, input.schema),
-    )?.path;
-    const generic =
-      path !== null && genericValueAvailable(field, schema, path, surface);
-    const available = inputs ? missingInput === undefined : generic;
+    const { available, missingInput } = fieldReadAvailability(
+      field,
+      schema,
+      surface,
+    );
     const explicit = raw[surface];
     if (explicit !== false) {
       for (const [name, target] of [
@@ -471,32 +489,16 @@ const readableFields = (
 ) =>
   new Map(
     fieldModel.fields
-      .filter((field) => {
-        const inputs = rendererReadInputs(
-          surface,
-          field.display.renderer?.[surface] ?? "",
-        );
-        const path = valuePath(field, schema, surface);
-        return inputs
-          ? inputs.every((input) =>
-              rendererInputAvailable(schema, input.path, input.schema),
-            )
-          : path !== null &&
-              genericValueAvailable(field, schema, path, surface);
-      })
+      .filter(
+        (field) => fieldReadAvailability(field, schema, surface).available,
+      )
       .map((field) => [field.key, field]),
   );
 
-/**
- * Resolve the presentation defaults that depend on other declaration facts
- * and check every key it names against the field model, the relations and
- * the capabilities. Cross-entity facts (a relation section's descriptor on
- * the target) are checked by `validateRelationSections` once every entity is
- * compiled.
- */
 type FieldLookup = Readonly<{
   read: (key: string, where: string) => EntityField;
   edit: (key: string, where: string) => EntityField;
+  readable: ReadonlyMap<string, EntityField>;
   context: string;
 }>;
 
@@ -509,6 +511,7 @@ const fieldLookup = (
   const byKey = readableFields(fieldModel, schema, surface);
   return {
     context,
+    readable: byKey,
     read: (key, where) => {
       const field = byKey.get(key);
       if (field === undefined)
@@ -882,11 +885,9 @@ const checkListTimeline = (
  * `GenericEntityEditModel`): never drawn as field controls, so never placed
  * in a declared edit section.
  */
-const IMAGE_BLOCK_FIELD_KEYS = new Set([
-  "pendingImageIds",
+const IMAGE_BLOCK_FIELD_KEYS = new Set<string>([
+  ...IMAGE_FIELD_KEYS,
   "pendingImagePurposes",
-  "removeImageIds",
-  "imageOrder",
 ]);
 
 /**
@@ -962,23 +963,12 @@ const checkEdit = (edit: EntityPresentation["edit"], lookup: FieldLookup) => {
   }
 };
 
-/**
- * Resolve the presentation defaults that depend on other declaration facts
- * and check every key it names against the field model, the relations and
- * the capabilities. Cross-entity facts (a relation section's descriptor on
- * the target) are checked by `validateRelationSections` once every entity is
- * compiled.
- */
 function checkRecordEmoji(
   presentation: EntityPresentation,
   facts: PresentationFacts,
+  lookup: FieldLookup,
   context: string,
 ) {
-  const lookup = fieldLookup(
-    facts.fieldModel,
-    context,
-    facts.readSchemas.detail,
-  );
   const emojiField = presentation.recordEmojiField;
   if (emojiField) {
     const field = lookup.edit(emojiField, "recordEmojiField");
@@ -1017,6 +1007,13 @@ function compileRecordGlyph(
   return { field: declared.field, glyphs };
 }
 
+/**
+ * Resolve the presentation defaults that depend on other declaration facts
+ * and check every key it names against the field model, the relations and
+ * the capabilities. Cross-entity facts (a relation section's descriptor on
+ * the target) are checked by `validateRelationSections` once every entity is
+ * compiled.
+ */
 export const compilePresentation = (
   presentation: EntityPresentation,
   facts: PresentationFacts,
@@ -1031,7 +1028,7 @@ export const compilePresentation = (
     "list",
   );
   const { detail, list } = presentation;
-  checkRecordEmoji(presentation, facts, context);
+  checkRecordEmoji(presentation, facts, lookup, context);
   if (presentation.recordIconEntityField) {
     const field = lookup.read(
       presentation.recordIconEntityField,
@@ -1112,16 +1109,8 @@ export const compilePresentation = (
         `${lookup.context}.list action ${verb} is not in list.extraActions.`,
       );
   }
-  const readable = readableFields(
-    fieldModel,
-    facts.readSchemas.detail,
-    "detail",
-  );
-  const listReadable = readableFields(
-    fieldModel,
-    facts.readSchemas.list,
-    "list",
-  );
+  const readable = lookup.readable;
+  const listReadable = listLookup.readable;
   const preview = fieldModel.fields
     .filter((field) => field.display.preview)
     .map((field) => {
@@ -1142,12 +1131,8 @@ export const compilePresentation = (
       `${context}.searchFacts must not repeat fields.`,
     );
   for (const key of presentation.searchFacts) {
-    const field = fieldModel.fields.find((item) => item.key === key);
-    if (
-      !field ||
-      !listReadable.has(key) ||
-      (field.kind === "json" && field.display.format === null)
-    )
+    const field = listReadable.get(key);
+    if (!field || (field.kind === "json" && field.display.format === null))
       throw new EntityDeclarationError(
         `${context}.searchFacts: "${key}" must be a readable list field.`,
       );
@@ -1442,9 +1427,8 @@ export const validateRelationSections = (
           const relation: CompiledEntity["relations"][number] | undefined =
             target?.relations.find((candidate) => candidate.key === key);
           const provenance:
-            | z.infer<typeof relationshipProvenanceSchema>
-            | undefined =
-            relation && relationshipProvenanceSchema.parse(relation.provenance);
+            | CompiledEntity["relations"][number]["provenance"]
+            | undefined = relation?.provenance;
           target =
             relation &&
             (provenance?.kind === "local-path" ||
@@ -1469,8 +1453,7 @@ export const validateRelationSections = (
       if (
         !relation ||
         relation.cardinality !== "many" ||
-        relationshipProvenanceSchema.parse(relation.provenance).kind ===
-          "derived" ||
+        relation.provenance.kind === "derived" ||
         !field ||
         !["date", "timestamp"].includes(field.kind) ||
         !target?.fieldModel.storage.some(

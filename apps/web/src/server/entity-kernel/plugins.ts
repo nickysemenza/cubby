@@ -436,9 +436,7 @@ export async function loadDataQualityExceptionHooks() {
   };
 }
 
-export async function loadProvenanceAdapter(
-  entity: "product" | "purchase" | "expense" | "inventory",
-) {
+export async function loadProvenanceAdapter(entity: string) {
   switch (entity) {
     case "product":
       return (await import("~/domains/product/server/repo/provenance"))
@@ -452,6 +450,8 @@ export async function loadProvenanceAdapter(
     case "inventory":
       return (await import("~/domains/inventory/server/repo/provenance"))
         .loadInventoryProvenance;
+    default:
+      return null;
   }
 }
 

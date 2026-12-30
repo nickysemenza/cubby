@@ -444,7 +444,7 @@ describe("a repair Run that Cubby starts by itself", () => {
         await pay(home, next, next.date!, card);
         const work = await readRecordWorkQueueWith(
           ctx.db,
-          await workQueueComposition(),
+          workQueueComposition(),
           {
             memberPartyId: home.party.id,
             memberOnly: true,

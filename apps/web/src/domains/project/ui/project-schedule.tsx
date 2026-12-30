@@ -1,4 +1,5 @@
 import type { EntityRef } from "@cubby/schemas/entity";
+import type { FilterPatch } from "@cubby/schemas/entity-definitions/list-filters";
 import type { EntityFieldEnvelopeRead } from "@cubby/schemas/entity-field-envelopes";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { MAX_PAGE_SIZE } from "@cubby/schemas/pagination";
@@ -21,7 +22,6 @@ import {
   type EntityDisplayImageMap,
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
-import type { FilterPatch } from "~/entity/filters";
 import { flattenUniquePageItems } from "~/entity/hooks/infinite-page-utils";
 import { useLoadAllPages } from "~/entity/hooks/use-all-entity-records";
 import { useEntityMetadata } from "~/entity/metadata";

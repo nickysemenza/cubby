@@ -20,9 +20,6 @@ export interface EmbeddingReadinessPoll {
   timedOut: boolean;
   /** Call once an Index-now refresh has been accepted. */
   start: () => void;
-  /** The "Check again" affordance after a timeout: refetches and re-arms the
-   * poll window. */
-  checkAgain: (refetch: () => void) => void;
 }
 
 function isTerminalReadiness(status: string | undefined): boolean {
@@ -102,20 +99,11 @@ export function useEmbeddingReadinessPoll(
     );
   }, [entityId]);
 
-  const checkAgain = useCallback(
-    (refetch: () => void) => {
-      start();
-      refetch();
-    },
-    [start],
-  );
-
   return {
     refetchInterval,
     notifyStatus,
     isPolling: phase === "polling",
     timedOut: phase === "timedOut",
     start,
-    checkAgain,
   };
 }

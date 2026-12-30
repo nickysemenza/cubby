@@ -15,12 +15,12 @@ import {
 
 import * as config from "~/env";
 import { gatewayBaseURL } from "~/server/ai/gateway-request";
-import { setCfEnv, type getAiGateway } from "~/server/cf-env";
+import { setCfEnv } from "~/server/cf-env";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 
 import { gatewayFetch } from "./gateway";
 
-type AiGatewayBinding = NonNullable<ReturnType<typeof getAiGateway>>;
+type AiGatewayBinding = ReturnType<NonNullable<Env["AI"]>["gateway"]>;
 
 // Vitest runs with NODE_ENV=test; a CI runner's own `CI` would otherwise
 // change the expected `environment` between a laptop and GitHub.

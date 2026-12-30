@@ -43,7 +43,10 @@ import type { ProductFilters } from "@cubby/schemas/product";
 import { impliedProductFeature } from "@cubby/schemas/product";
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import { type RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
-import { productQuantityVarianceState } from "@cubby/schemas/product-fields";
+import {
+  productExpectedQuantitySign,
+  productQuantityVarianceState,
+} from "@cubby/schemas/product-fields";
 import {
   type ProductAttributes,
   type ProductRatingProfileKey,
@@ -457,6 +460,26 @@ export const productScaffold = listScaffold<
                 ${selection.min === undefined ? sql`` : sql`AND ${ledgerExpectedQuantity} >= ${selection.min}`}
               ELSE false END`
           : undefined,
+    },
+    ledgerExpectedQuantitySign: {
+      sql: sql<string>`CASE
+        WHEN ${product.id} IN (${productsWithKnownExits}) AND ${ledgerExpectedQuantity} < 0 THEN ${productExpectedQuantitySign.enum.negative}::text
+        WHEN ${ledgerExpectedQuantity} > 0 THEN ${productExpectedQuantitySign.enum.positive}::text
+        ELSE ${productExpectedQuantitySign.enum.zero}::text
+      END`,
+      match: (selection) => {
+        if (!("options" in selection) || selection.options.length !== 1)
+          return undefined;
+        const [sign] = selection.options;
+        if (sign === productExpectedQuantitySign.enum.negative)
+          return sql`CASE WHEN ${product.id} IN (${productsWithKnownExits})
+            THEN ${ledgerExpectedQuantity} < 0 ELSE false END`;
+        if (sign === productExpectedQuantitySign.enum.positive)
+          return sql`${ledgerExpectedQuantity} > 0`;
+        if (sign === productExpectedQuantitySign.enum.zero)
+          return sql`${ledgerExpectedQuantity} = 0`;
+        return undefined;
+      },
     },
     quantityVariance: sql.raw(quantityVarianceSql('"Product"')),
     // Live stock/direct-Expense gates; null variance (incomparable

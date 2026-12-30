@@ -1,3 +1,10 @@
+import {
+  clearedFiltersParam,
+  decodeFilters,
+  encodeFilters,
+  FILTERS_KEY,
+  resolveOpeningFilters,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type { ColumnFiltersState } from "@tanstack/react-table";
 import { cn } from "cn";
 import { useCallback, useMemo } from "react";
@@ -8,13 +15,6 @@ import {
   type FilterSpec,
   manifestFilterFields,
 } from "~/entity/filter-manifest";
-import {
-  clearedFiltersParam,
-  decodeFilters,
-  encodeFilters,
-  FILTERS_KEY,
-  resolveOpeningFilters,
-} from "~/entity/filters";
 import { FilterBar } from "~/ui/data-ink/table/filter-bar";
 import { filterStateToBarFilters } from "~/ui/data-ink/table/filter-bar-core";
 import { useFilterBarDraft } from "~/ui/data-ink/table/use-filter-bar-draft";

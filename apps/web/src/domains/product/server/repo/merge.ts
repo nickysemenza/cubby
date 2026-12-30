@@ -2424,7 +2424,6 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
           entity: "inventory",
           ids: absorbedIds,
           audit: { into: entries },
-          removed: removed.map((row) => ({ ...row, deletedAt: null })),
         });
         await logAuditEntries(tx, actor, entries);
         inventoryMerged += rows.length;

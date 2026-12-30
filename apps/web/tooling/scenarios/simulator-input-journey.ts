@@ -212,15 +212,15 @@ export async function createSimulatorInputJourney(input: {
       const count = snapshot.nodes
         .map((node) => node.label?.match(/^(\d+) selected$/)?.[1])
         .find((value) => value !== undefined);
-      if (Number(count ?? 0) !== selected)
+      if (
+        selected === 0 ? Number(count ?? 0) !== 0 : count !== String(selected)
+      )
         throw new Error(
-          "Photos Library selection did not acknowledge the previous observed tile",
+          selected === 25
+            ? "Photos Library did not confirm exactly 25 selected photos"
+            : "Photos Library selection did not acknowledge the previous observed tile",
         );
       if (selected === 25) {
-        if (!snapshot.nodes.some((node) => node.label === "25 selected"))
-          throw new Error(
-            "Photos Library did not confirm exactly 25 selected photos",
-          );
         console.log(
           "[native-photos] selected newest25 using fresh snapshot refs",
         );

@@ -26,6 +26,7 @@ import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import type { BulkAction } from "~/ui/data-ink/table/bulk-actions.types";
 import type { CubbyRow as Row } from "~/ui/data-ink/table/table-features";
 
+import { defineEntityAction } from "../actions/entity-action-definition";
 import {
   EntityActionClipboardProvider,
   type EntityActionClipboardPort,
@@ -259,11 +260,26 @@ describe("useListBulkActions", () => {
     expect(copiedIdentifiers).toEqual([["12345", "67890"]]);
   });
 
-  it("leads with Copy and trails with Delete", () => {
+  it("leads with Copy and includes catalog delete before local actions", () => {
+    const deleteDef = defineEntityAction({
+      id: "delete",
+      verb: "delete",
+      entities: ["location"],
+      arity: "both",
+      surfaces: ["selection"],
+      group: "destructive",
+      priority: 1000,
+      use: () => ({
+        run: async () => ({ success: true }),
+        rowMenuItem: () => null,
+        dialog: null,
+      }),
+    });
     const { result } = renderHook(
       () =>
         useListBulkActions<TestRow>({
           entity: "location",
+          additionalActions: [deleteDef],
           bulkActions: {
             actions: [
               {
@@ -273,14 +289,14 @@ describe("useListBulkActions", () => {
               },
             ],
           },
-          deleteBulkAction: noop,
         }),
       { wrapper },
     );
 
     const ids = result.current.config?.actions.map((a) => a.id);
     expect(ids?.at(0)).toBe("copy-shortcodes");
-    expect(ids?.slice(-2)).toEqual(["move", "delete"]);
+    expect(ids).toContain("delete");
+    expect(ids?.at(-1)).toBe("move");
   });
 
   it("puts Inspect first and limits it to one selected record", async () => {
@@ -377,7 +393,7 @@ describe("useListBulkActions", () => {
       () =>
         useListBulkActions<TestRow>({
           entity: "product",
-          deleteBulkAction: noop,
+          bulkActions: { actions: [noop] },
         }),
       { wrapper },
     );

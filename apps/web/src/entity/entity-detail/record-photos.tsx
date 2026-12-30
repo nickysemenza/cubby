@@ -183,7 +183,6 @@ export function PhotoStrip<E extends GenericDetailEntity>({
       ownerRef: image.ownerRef,
       ownerLabel: image.ownerLabel,
       viaRef: image.viaRef,
-      ruleId: image.ruleId ?? undefined,
       observedAt: image.observedAt,
       caption: image.caption,
       captureDeviceLabel: image.captureDeviceLabel,

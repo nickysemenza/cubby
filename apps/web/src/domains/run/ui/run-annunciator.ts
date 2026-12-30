@@ -38,12 +38,10 @@ export interface AnnunciatorTile {
   ratio?: number;
 }
 
-export interface ContextTelemetry {
+interface ContextTelemetry {
   latestInputTokens: number;
   contextWindow: number | null;
   fillPercent: number | null;
-  totalInputTokens: number;
-  totalCacheReadTokens: number;
   cacheHitPercent: number | null;
   turnCount: number;
 }
@@ -97,8 +95,6 @@ function computeContextTelemetry(
     latestInputTokens,
     contextWindow,
     fillPercent,
-    totalInputTokens,
-    totalCacheReadTokens,
     cacheHitPercent,
     turnCount,
   };
@@ -275,7 +271,6 @@ function buildWakeTile(
   run: RunDetail,
   ended: boolean,
   now: number,
-  firstOutId: AnnunciatorTileId | null,
 ): AnnunciatorTile {
   const { health } = run;
   const wakeUntilMs = health.nextWakeAt ? Date.parse(health.nextWakeAt) : null;
@@ -295,15 +290,15 @@ function buildWakeTile(
         ? `${clockTime(health.nextWakeAt)}${health.wakeSource ? ` · ${health.wakeSource}` : ""}`
         : undefined,
     severity,
-    firstOut: firstOutId === "wake",
+    firstOut: false,
   };
 }
 
 function buildPassesTile(
   run: RunDetail,
+  stuckPasses: ReturnType<typeof failedPasses>,
   firstOutId: AnnunciatorTileId | null,
 ): AnnunciatorTile {
-  const stuckPasses = failedPasses(run.health);
   const { passes } = run.health.debug;
   const passesCount = passes.length;
   const timedSteps = passes.some((pass) => "source" in pass);
@@ -398,9 +393,7 @@ export function buildAnnunciatorTiles({
   now: number;
 }): {
   tiles: AnnunciatorTile[];
-  firstOutId: AnnunciatorTileId | null;
   staleHeartbeat: boolean;
-  context: ContextTelemetry;
 } {
   const { health } = run;
   const ended = health.verdict === "ended";
@@ -409,7 +402,8 @@ export function buildAnnunciatorTiles({
   const gateClosed = Boolean(
     health.externalGate && health.externalGate.status !== "open",
   );
-  const hasStuckPasses = failedPasses(health).length > 0;
+  const stuckPasses = failedPasses(health);
+  const hasStuckPasses = stuckPasses.length > 0;
   const leaseExpired = Boolean(!ended && health.lease?.expired);
   const expectingBeat =
     !ended && health.verdict !== "held" && health.verdict !== "waiting";
@@ -434,11 +428,11 @@ export function buildAnnunciatorTiles({
     buildHeartbeatTile(run, ended, staleHeartbeat, firstOutId),
     buildLeaseTile(run, ended, leaseExpired, firstOutId),
     buildGateTile(run, gateClosed, firstOutId),
-    buildWakeTile(run, ended, now, firstOutId),
-    buildPassesTile(run, firstOutId),
+    buildWakeTile(run, ended, now),
+    buildPassesTile(run, stuckPasses, firstOutId),
     buildCostTile(run, context),
     buildContextTile(context),
   ];
 
-  return { tiles, firstOutId, staleHeartbeat, context };
+  return { tiles, staleHeartbeat };
 }

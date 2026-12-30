@@ -2,10 +2,10 @@ import type { RecipeServingBounds } from "@cubby/schemas/recipe-shared";
 import { Link } from "@tanstack/react-router";
 import { useId, useMemo, useState } from "react";
 
-import { getIngredientName } from "~/entity/presentation/recipe-utils";
 import { formatRecipeBounds } from "~/entity/presentation/recipe-yield";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import type { CalculateTotalsResult } from "~/lib/recipe-costing";
+import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { roundTo } from "~/lib/round-to";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Picker } from "~/ui/forms/picker";
@@ -58,7 +58,7 @@ interface MissingWeightLink {
   productShortcode: string | null;
 }
 
-type ScaleControlIngredient = Parameters<typeof getIngredientName>[0] & {
+type ScaleControlIngredient = Parameters<typeof getRecipeIngredientName>[0] & {
   readonly id: string;
   readonly amounts: readonly {
     readonly value: number;
@@ -116,7 +116,7 @@ export function RecipeScaleControl({
           return [
             {
               id: row.id,
-              name: getIngredientName(row),
+              name: getRecipeIngredientName(row),
               unit: amt.unit,
               value: amt.value,
             },

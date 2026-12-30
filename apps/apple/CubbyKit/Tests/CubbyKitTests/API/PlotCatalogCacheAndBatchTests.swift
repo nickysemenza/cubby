@@ -96,28 +96,19 @@ struct PlotCatalogCacheAndBatchTests {
 
         // Within TTL, returns cached value without refetching.
         clock.withLock { $0 = $0.advanced(by: .seconds(600)) }
-        _ = try await cache.load(for: nil) {
-            fetchCount.withLock { $0 += 1 }
-            return catalog
-        }
+        _ = try await cache.load(for: nil, fetch: fetch)
         #expect(fetchCount.withLock { $0 } == 1)
 
         // Past TTL, refetches once.
         clock.withLock { $0 = $0.advanced(by: .seconds(400)) }
         #expect(!(await cache.hasFresh(for: nil)))
-        _ = try await cache.load(for: nil) {
-            fetchCount.withLock { $0 += 1 }
-            return catalog
-        }
+        _ = try await cache.load(for: nil, fetch: fetch)
         #expect(fetchCount.withLock { $0 } == 2)
 
         // Explicit invalidation clears cache immediately.
         await cache.invalidate()
         #expect(!(await cache.hasFresh(for: nil)))
-        _ = try await cache.load(for: nil) {
-            fetchCount.withLock { $0 += 1 }
-            return catalog
-        }
+        _ = try await cache.load(for: nil, fetch: fetch)
         #expect(fetchCount.withLock { $0 } == 3)
     }
 

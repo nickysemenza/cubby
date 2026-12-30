@@ -100,13 +100,19 @@ describe("catalog-driven invalidation", () => {
     expect(untagged.state.isInvalidated).toBe(false);
   });
 
-  it("refreshes Vendor and its Product readers from the entity write input", async () => {
+  it("refreshes Vendor and its Product, Shipment, and filter-option readers from the entity write input", async () => {
     const { wrapper, cacheQuery } = mountedClient();
     const vendors = cacheQuery("vendors", {
       meta: { cacheTags: [["vendor", "options"]] },
     });
     const products = cacheQuery("products", {
       meta: { cacheTags: [["product", "search"]] },
+    });
+    const shipments = cacheQuery("shipments", {
+      meta: { cacheTags: [["shipment"]] },
+    });
+    const filterOptions = cacheQuery("filterOptions", {
+      meta: { cacheTags: [["entity", "filterOptions"]] },
     });
     const foods = cacheQuery("foods", {
       meta: { cacheTags: [["usda-food"]] },
@@ -119,8 +125,10 @@ describe("catalog-driven invalidation", () => {
     });
 
     expect(vendors.state.isInvalidated).toBe(true);
-    // Product reads embed the declared Vendor brand label.
+    // Product and Shipment reads embed the declared Vendor label.
     expect(products.state.isInvalidated).toBe(true);
+    expect(shipments.state.isInvalidated).toBe(true);
+    expect(filterOptions.state.isInvalidated).toBe(true);
     expect(foods.state.isInvalidated).toBe(false);
   });
 });

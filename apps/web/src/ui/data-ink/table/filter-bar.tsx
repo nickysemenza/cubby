@@ -1,4 +1,5 @@
 import {
+  decodeFilterLiteral,
   FILTER_ALL,
   FILTER_ANY,
   includesSubtree,
@@ -121,14 +122,14 @@ function filterSummary(
     visibleOptions(field, filter).map((option) => [option.value, option.label]),
   );
   const excluded = sideValues(filter.values, "isNot")
-    .map((value) => labels.get(value) ?? value)
+    .map((value) => labels.get(value) ?? decodeFilterLiteral(value))
     .join(joiner ?? " or ");
   const isNot = excluded ? `is not ${excluded}` : "";
   if (side === "isNot") return isNot;
   const included = sideValues(filter.values, "is");
   const picked = included
     .filter((value) => value !== FILTER_NONE && value !== FILTER_ANY)
-    .map((value) => labels.get(value) ?? value)
+    .map((value) => labels.get(value) ?? decodeFilterLiteral(value))
     .join(joiner ?? (filter.values.includes(FILTER_ALL) ? " and " : " or "));
   const is = included.includes(FILTER_ANY)
     ? "has a value"

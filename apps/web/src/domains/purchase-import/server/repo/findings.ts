@@ -8,11 +8,11 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { and, eq } from "drizzle-orm";
 
+import { findingHasExpired } from "~/domains/run/server/repo/import-review-expiry";
 import { answerImportReview } from "~/domains/run/server/repo/import-review-gaps";
-import { importReviewHistory as runFinding } from "~/domains/run/server/repo/import-review-read";
 import {
-  findingHasExpired,
   importReviewColumns,
+  importReviewHistory as runFinding,
   importReviewStatus,
 } from "~/domains/run/server/repo/import-review-read";
 import type { Database, DrizzleTransaction } from "~/server/db";

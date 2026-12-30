@@ -108,38 +108,28 @@ function fixture(failure?: { text: string; code: string; times: number }) {
     join(tmpdir(), "cubby-migration-boundary-"),
   );
   roots.push(migrationsFolder);
-  const statements = [
-    "SELECT 'synthetic_base';",
-    "SELECT 'synthetic_expand';",
-    "SELECT 'synthetic_contract';",
-  ];
-  const entries = statements.map((text, idx) => ({
-    idx,
-    tag: [
-      "19700101000001_base",
-      "19700101000002_expand",
-      "19700101000003_contract",
-    ][idx],
-    when: (idx + 1) * 1000,
-    breakpoints: true,
-    hash: createHash("sha256").update(text).digest("hex"),
-  }));
-  const textForEntry = (values: string[], index: number) => {
-    const value = values[index];
-    if (value === undefined)
-      throw new Error("Synthetic migration statement missing");
-    return value;
-  };
-  entries.forEach((entry, index) => {
-    if (!entry.tag) throw new Error("Synthetic migration name missing");
-    const folder = join(migrationsFolder, entry.tag);
+  const migrations = [
+    ["19700101000001_base", "SELECT 'synthetic_base';"],
+    ["19700101000002_expand", "SELECT 'synthetic_expand';"],
+    ["19700101000003_contract", "SELECT 'synthetic_contract';"],
+  ] as const;
+  const statements: string[] = migrations.map(([, text]) => text);
+  const entries = migrations.map(([tag, text], index) => {
+    const folder = join(migrationsFolder, tag);
     mkdirSync(folder);
-    writeFileSync(
-      join(folder, "migration.sql"),
-      textForEntry(statements, index),
-    );
+    writeFileSync(join(folder, "migration.sql"), text);
+    return {
+      tag,
+      when: (index + 1) * 1000,
+      hash: createHash("sha256").update(text).digest("hex"),
+    };
   });
-  const applied = entries.slice(0, 1).map((entry) => ({
+  const applied: Array<{
+    hash: string;
+    created_at: string;
+    name: string | undefined;
+    has_name: boolean;
+  }> = entries.slice(0, 1).map((entry) => ({
     hash: entry.hash,
     created_at: String(entry.when),
     name: entry.tag,
@@ -315,9 +305,7 @@ it.each([
       })),
     );
   const firstApplied = state.applied[0];
-  const secondEntry = state.entries[1];
-  if (!firstApplied || !secondEntry)
-    throw new Error("Synthetic migration fixture incomplete");
+  if (!firstApplied) throw new Error("Synthetic migration fixture incomplete");
   if (change === "prefix") firstApplied.name = "synthetic-missing-migration";
   if (change === "hash") firstApplied.hash = "synthetic-edited-hash";
   if (change === "order") firstApplied.name = undefined;

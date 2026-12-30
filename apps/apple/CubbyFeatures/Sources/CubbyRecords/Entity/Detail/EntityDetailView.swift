@@ -399,12 +399,12 @@ package struct EntityDetailView: View {
     private func loadFullRecordSidecarsIfNeeded() async {
         guard let row = model?.row else { return }
         ensureFullRecordSidecars(for: row.id)
-        guard let action = sidecarLoadState.action(for: row.id, showsFullRecord: true) else { return }
+        guard sidecarLoadState.needsInitialLoad(for: row.id) else { return }
         await EntityDetailConcurrency.loadFullRecordSidecars(
             connectedRecords: connectedRecords,
             quality: quality,
             row: row,
-            refreshing: action == .refresh
+            refreshing: false
         )
         if !Task.isCancelled, connectedRecords?.error == nil, quality?.error == nil {
             sidecarLoadState.markLoaded(rowID: row.id)
@@ -511,28 +511,16 @@ package struct EntityDetailView: View {
     }
 }
 
-/// Tracks whether the Full Record sidecars (`connectedRecords` and `quality`) match the latest
-/// loaded row. Summary lens skips fetching them; switching into Full Record loads them on demand
-/// (or refreshes them if a refresh ran while Summary was active).
+/// Tracks which row's Full Record sidecars (`connectedRecords` and `quality`) have been loaded.
 struct FullRecordSidecarState: Equatable {
-    enum Action: Equatable {
-        case loadInitial
-        case refresh
-    }
-
     private(set) var loadedRowID: String?
-    private(set) var needsRefresh = false
 
-    func action(for rowID: String, showsFullRecord: Bool) -> Action? {
-        guard showsFullRecord else { return nil }
-        if loadedRowID != rowID { return .loadInitial }
-        if needsRefresh { return .refresh }
-        return nil
+    func needsInitialLoad(for rowID: String) -> Bool {
+        loadedRowID != rowID
     }
 
     mutating func markLoaded(rowID: String) {
         loadedRowID = rowID
-        needsRefresh = false
     }
 }
 

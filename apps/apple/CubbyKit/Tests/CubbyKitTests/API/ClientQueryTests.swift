@@ -138,7 +138,7 @@ struct ClientQueryTests {
     /// survivor keeps Merge off.
     @MainActor @Test func mergeSendsChosenValuesInsideKernelMerge() async throws {
         defer { QueryStub.handler.withLock { $0 = nil } }
-        let inputs = Mutex<[JSONValue]>([])
+        let requests = Mutex<[(operation: String, input: JSONValue)]>([])
         QueryStub.handler.withLock { handler in
             handler = { request in
                 let envelope =
@@ -146,33 +146,43 @@ struct ClientQueryTests {
                         try? JSONDecoder().decode(JSONValue.self, from: $0)
                     }
                     ?? .null
+                let operation = envelope["operation"]?.stringValue ?? ""
                 let input = envelope["input"] ?? .null
-                inputs.withLock { $0.append(input) }
-                guard envelope["operation"]?.stringValue == "entity.mergePreview" else {
+                requests.withLock { $0.append((operation: operation, input: input)) }
+                switch operation {
+                case "entity.mergePreview":
+                    let keep = input["keepId"]?.stringValue ?? "PRD-3456"
+                    let blockers = keep == "PRD-2345" ? #"["distinct ISBN editions"]"# : "[]"
+                    return (
+                        200,
+                        Data(
+                            #"""
+                            {"entity":"product","suggestedKeepId":"PRD-3456","keepId":"\#(keep)",
+                             "candidates":[
+                               {"id":"PRD-2345","name":"Lantern","connectionCount":1,"createdAt":"2026-09-01T00:00:00.000Z",
+                                "connections":[{"direction":"incoming","edgeKey":"Planting.sourceProductId","label":"plantings",
+                                  "role":"history","otherKind":"planting","count":1,"items":[],
+                                  "disposition":{"code":"preserve-garden-source","effect":"preserve","description":"Kept."}}]},
+                               {"id":"PRD-3456","name":"Lantern","connectionCount":4,"createdAt":"2026-08-01T00:00:00.000Z",
+                                "connections":[]}],
+                             "conflicts":[{"field":"model","label":"Model","values":[
+                               {"id":"PRD-2345","value":"L-200","display":"L-200"},
+                               {"id":"PRD-3456","value":"L-100","display":"L-100"}]}],
+                             "blockers":\#(blockers)}
+                            """#.utf8)
+                    )
+                case "entity.mutate":
                     return (
                         200, Data(#"{"action":"merge","entity":"product","item":{"id":"PRD-3456"}}"#.utf8)
                     )
+                default:
+                    return (
+                        500,
+                        Data(
+                            #"{"code":"UNEXPECTED_OPERATION","message":"unexpected operation \#(operation)"}"#
+                                .utf8)
+                    )
                 }
-                let keep = input["keepId"]?.stringValue ?? "PRD-3456"
-                let blockers = keep == "PRD-2345" ? #"["distinct ISBN editions"]"# : "[]"
-                return (
-                    200,
-                    Data(
-                        #"""
-                        {"entity":"product","suggestedKeepId":"PRD-3456","keepId":"\#(keep)",
-                         "candidates":[
-                           {"id":"PRD-2345","name":"Lantern","connectionCount":1,"createdAt":"2026-09-01T00:00:00.000Z",
-                            "connections":[{"direction":"incoming","edgeKey":"Planting.sourceProductId","label":"plantings",
-                              "role":"history","otherKind":"planting","count":1,"items":[],
-                              "disposition":{"code":"preserve-garden-source","effect":"preserve","description":"Kept."}}]},
-                           {"id":"PRD-3456","name":"Lantern","connectionCount":4,"createdAt":"2026-08-01T00:00:00.000Z",
-                            "connections":[]}],
-                         "conflicts":[{"field":"model","label":"Model","values":[
-                           {"id":"PRD-2345","value":"L-200","display":"L-200"},
-                           {"id":"PRD-3456","value":"L-100","display":"L-100"}]}],
-                         "blockers":\#(blockers)}
-                        """#.utf8)
-                )
             }
         }
         let model = EntityMergeModel(
@@ -191,14 +201,18 @@ struct ClientQueryTests {
         await model.refreshPlan()
         model.choices["model"] = "PRD-2345"
         #expect(await model.merge())
-        let sent = inputs.withLock { $0 }
-        #expect(sent.count == 4)
-        #expect(sent[1]["keepId"]?.stringValue == "PRD-2345")
-        #expect(sent[3]["action"]?.stringValue == "merge")
+        let sent = requests.withLock { $0 }
+        try #require(sent.count == 4)
         #expect(
-            sent[3]["data"]
+            sent.map(\.operation) == [
+                "entity.mergePreview", "entity.mergePreview", "entity.mergePreview", "entity.mutate",
+            ])
+        #expect(sent[1].input["keepId"]?.stringValue == "PRD-2345")
+        #expect(sent[3].input["action"]?.stringValue == "merge")
+        #expect(
+            sent[3].input["data"]
                 == .object(["keepId": .string("PRD-3456"), "mergeIds": .array([.string("PRD-2345")])]))
-        #expect(sent[3]["survivorValues"] == .object(["model": .string("L-200")]))
+        #expect(sent[3].input["survivorValues"] == .object(["model": .string("L-200")]))
     }
 
     @Test func auditHistoryUsesTypedPagedRead() async throws {

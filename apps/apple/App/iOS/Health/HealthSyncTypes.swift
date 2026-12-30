@@ -96,8 +96,8 @@ public nonisolated struct HealthSyncScope: Sendable, Hashable, Codable {
     }
 }
 
-/// Tunable runtime parameters for `HealthSyncEngine`.
-public nonisolated struct HealthSyncConfiguration: Sendable, Hashable {
+/// Fixed policy constants for `HealthSyncEngine`.
+public nonisolated enum HealthSyncConfiguration {
     /// Hard upper bound on samples in any emitted `HealthSyncBatch` (`healthBatchSampleLimit` on the server).
     public static let maxSamplesPerBatch = 2000
 
@@ -106,52 +106,19 @@ public nonisolated struct HealthSyncConfiguration: Sendable, Hashable {
 
     /// Number of types read and uploaded at once. The server locks each type separately. Enough
     /// that slow types (routes, heartbeat series) never hold every slot from the long ones.
-    public let typeConcurrency: Int
+    public static let typeConcurrency = 8
 
     /// Number of days included in the recent-first priority pass before draining full history.
-    public let recentPriorityDays: Int
+    public static let recentPriorityDays = 30
 
     /// Staleness threshold after which a previously synced type reports `.possiblyStale`.
-    public let staleAfterSeconds: TimeInterval
+    public static let staleAfterSeconds: TimeInterval = 6 * 3600
 
     /// Minimum interval between automatic retry attempts after a transient upload failure.
-    public let initialRetryBackoffSeconds: TimeInterval
+    public static let initialRetryBackoffSeconds: TimeInterval = 15
 
     /// Maximum interval between automatic retry attempts.
-    public let maxRetryBackoffSeconds: TimeInterval
-
-    /// Whether the engine registers `UIApplication` foreground and protected-data observers itself.
-    public let observeApplicationLifecycle: Bool
-
-    /// Whether to include quantity series sub-points when `HKQuantitySample.count > 1`.
-    public let expandQuantitySeries: Bool
-
-    /// Calendar time zone used for daily activity summaries.
-    public let timeZoneIdentifier: String
-
-    public init(
-        recentPriorityDays: Int = 30,
-        staleAfterSeconds: TimeInterval = 6 * 3600,
-        initialRetryBackoffSeconds: TimeInterval = 15,
-        maxRetryBackoffSeconds: TimeInterval = 3600,
-        observeApplicationLifecycle: Bool = true,
-        expandQuantitySeries: Bool = true,
-        timeZoneIdentifier: String = TimeZone.current.identifier,
-        typeConcurrency: Int = 8
-    ) {
-        self.typeConcurrency = min(8, max(1, typeConcurrency))
-        self.recentPriorityDays = max(1, recentPriorityDays)
-        self.staleAfterSeconds = staleAfterSeconds.isFinite ? max(60, staleAfterSeconds) : 6 * 3600
-        let safeInitial = initialRetryBackoffSeconds.isFinite ? max(1, initialRetryBackoffSeconds) : 15
-        self.initialRetryBackoffSeconds = safeInitial
-        self.maxRetryBackoffSeconds =
-            maxRetryBackoffSeconds.isFinite
-            ? max(safeInitial, maxRetryBackoffSeconds)
-            : max(safeInitial, 3600)
-        self.observeApplicationLifecycle = observeApplicationLifecycle
-        self.expandQuantitySeries = expandQuantitySeries
-        self.timeZoneIdentifier = timeZoneIdentifier
-    }
+    public static let maxRetryBackoffSeconds: TimeInterval = 3600
 }
 
 /// Optional structured errors the injected `HealthBatchUploader` may throw to control engine behavior.
@@ -172,29 +139,16 @@ public nonisolated enum HealthSyncControlError: Error, Sendable, Equatable {
 public nonisolated struct HealthSyncCallbacks: Sendable {
     /// Invoked whenever aggregate or per-type sync status changes.
     public let onStatusChange: (@Sendable (HealthSyncSnapshot) -> Void)?
-    /// Invoked after a single-type batch has been durably accepted by `HealthBatchUploader`.
-    public let onBatchUploaded: (@Sendable (HealthSyncBatchSummary) -> Void)?
     /// Invoked when a non-PHI sync error or control interruption occurs.
     public let onError: (@Sendable (HealthSyncErrorEvent) -> Void)?
 
     public init(
         onStatusChange: (@Sendable (HealthSyncSnapshot) -> Void)? = nil,
-        onBatchUploaded: (@Sendable (HealthSyncBatchSummary) -> Void)? = nil,
         onError: (@Sendable (HealthSyncErrorEvent) -> Void)? = nil
     ) {
         self.onStatusChange = onStatusChange
-        self.onBatchUploaded = onBatchUploaded
         self.onError = onError
     }
-}
-
-/// Strictly non-PHI summary of a durably uploaded batch.
-public nonisolated struct HealthSyncBatchSummary: Sendable, Hashable, Codable {
-    public let type: String
-    public let sampleCount: Int
-    public let deletedCount: Int
-    public let complete: Bool
-    public let uploadedAt: Date
 }
 
 /// Strictly non-PHI error event for operator and UI reporting.
@@ -267,9 +221,6 @@ public nonisolated struct HealthTypeSyncStatus: Sendable, Hashable, Codable, Ide
     public let lastUploadedSampleCount: Int
     public let lastDeletedCount: Int
     public let totalUploadedSampleCount: Int
-    public let hasGap: Bool
-    public let gapReason: String?
-    public let lastErrorSummary: String?
     public let nextRetryAt: Date?
 }
 

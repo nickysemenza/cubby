@@ -251,11 +251,6 @@ async function readMailboxDiscoveryRuns(
                 eq(run.failureCode, MAIL_DISCOVERY_ADMISSION_WAIT),
                 runHasLivePass(execution),
               ),
-              and(
-                eq(run.status, runStatus.enum.failed),
-                eq(run.failureCode, "job_failed"),
-                runHasLivePass({ ...execution, requireAttempt: true }),
-              ),
             ),
           ),
         ),

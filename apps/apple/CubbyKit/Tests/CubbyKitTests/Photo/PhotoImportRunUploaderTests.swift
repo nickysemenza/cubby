@@ -34,7 +34,7 @@ private enum PhotoImportRunUploaderStub {
 /// hundred requests (stage/finalize chunks plus one `recordAnalysis` per photo), so scripting every
 /// response individually the way `PhotoImportStagerTests`' `RequestScript` does would not scale.
 /// `failNextFinalize` lets a single test still control one specific finalize outcome.
-private final class RunUploaderScript: @unchecked Sendable {
+private final class RunUploaderScript: Sendable {
     struct Seen: Sendable {
         let path: String
         let fields: [String: JSONValue]
@@ -51,11 +51,10 @@ private final class RunUploaderScript: @unchecked Sendable {
     init(admissionOffset: Int = 0) { self.admissionOffset = admissionOffset }
 
     private let seenBox = Mutex<[Seen]>([])
+    private let finalizedImageIDs = Mutex<Set<String>>([])
     private let failNextFinalize = Mutex<Bool>(false)
     private let failNextCreateRun = Mutex<Bool>(false)
     private let failNextSeal = Mutex<Bool>(false)
-    private let analysisCalls = Mutex<[String: Int]>([:])
-    private let deviceWorkReportsBox = Mutex<[DeviceWorkReport]>([])
     private let failDeviceWorkReports = Mutex<Bool>(false)
 
     var seen: [Seen] { seenBox.withLock { $0 } }
@@ -67,13 +66,18 @@ private final class RunUploaderScript: @unchecked Sendable {
     /// Number of `recordAnalysis` calls seen for one image id, keyed by the id `stage` assigned it
     /// (`"IMG-\(clientId)"` below).
     func analysisCallCount(forImageID imageID: String) -> Int {
-        analysisCalls.withLock { $0[imageID] ?? 0 }
+        requests(matching: "image.recordAnalysis").count { $0.fields["id"]?.stringValue == imageID }
     }
 
     /// Every `run.reportDeviceWork` call seen for one image id, in request order — the state
     /// sequence `PhotoImportRunUploader` posted while processing it.
     func deviceWorkReports(forImageID imageID: String) -> [DeviceWorkReport] {
-        deviceWorkReportsBox.withLock { $0.filter { $0.image == imageID } }
+        requests(matching: "run.reportDeviceWork").compactMap { request in
+            guard request.fields["image"]?.stringValue == imageID,
+                let state = request.fields["state"]?.stringValue
+            else { return nil }
+            return DeviceWorkReport(image: imageID, state: state, error: request.fields["error"]?.stringValue)
+        }
     }
 
     /// The next `finalize` call answers 500 instead of confirming; the call after that (a retry)
@@ -93,7 +97,6 @@ private final class RunUploaderScript: @unchecked Sendable {
             seenBox.withLock { $0.append(Seen(path: path, fields: fields)) }
 
             if path.hasSuffix("photoImport.createRun") {
-                admittedBatchID.withLock { $0 = fields["clientBatchId"]?.stringValue }
                 let shouldFail = failNextCreateRun.withLock { pending in
                     defer { pending = false }
                     return pending
@@ -143,28 +146,33 @@ private final class RunUploaderScript: @unchecked Sendable {
                     return was
                 }
                 if shouldFail {
+                    // Simulate a server-committed finalize whose response was lost in transit, so
+                    // the subsequent retry reports those IDs in `alreadyFinalized`.
+                    finalizedImageIDs.withLock { $0.formUnion(ids) }
                     return (500, Data(#"{"code": "INTERNAL", "message": "boom"}"#.utf8))
                 }
-                let idsJSON = ids.map { "\"\($0)\"" }.joined(separator: ", ")
-                // Every id that reaches here on a call following a failed one is a replay: the
-                // server's real behavior is to report a previously-finalized id in
-                // `alreadyFinalized`, never resending it as freshly `finalized`.
-                let json = #"{"finalized": [], "alreadyFinalized": [\#(idsJSON)], "submissionId": "sub-1"}"#
+                let (fresh, already): ([String], [String]) = finalizedImageIDs.withLock { committed in
+                    var fresh: [String] = []
+                    var already: [String] = []
+                    for id in ids {
+                        if committed.insert(id).inserted {
+                            fresh.append(id)
+                        } else {
+                            already.append(id)
+                        }
+                    }
+                    return (fresh, already)
+                }
+                let freshJSON = fresh.map { "\"\($0)\"" }.joined(separator: ", ")
+                let alreadyJSON = already.map { "\"\($0)\"" }.joined(separator: ", ")
+                let json =
+                    #"{"finalized": [\#(freshJSON)], "alreadyFinalized": [\#(alreadyJSON)], "submissionId": "sub-1"}"#
                 return (200, Data(json.utf8))
             }
             if path.hasSuffix("image.recordAnalysis") {
-                if let imageID = fields["id"]?.stringValue {
-                    analysisCalls.withLock { $0[imageID, default: 0] += 1 }
-                }
                 return (200, Data(#"{"saved": true}"#.utf8))
             }
             if path.hasSuffix("run.reportDeviceWork") {
-                if let image = fields["image"]?.stringValue, let state = fields["state"]?.stringValue {
-                    deviceWorkReportsBox.withLock {
-                        $0.append(
-                            DeviceWorkReport(image: image, state: state, error: fields["error"]?.stringValue))
-                    }
-                }
                 if failDeviceWorkReports.withLock({ $0 }) {
                     return (500, Data(#"{"code": "INTERNAL", "message": "boom"}"#.utf8))
                 }
@@ -179,12 +187,7 @@ private final class RunUploaderScript: @unchecked Sendable {
 @Suite("PhotoImportRunUploader", .timeLimit(.minutes(1)), .serialized)
 struct PhotoImportRunUploaderTests {
     private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        let credentials = CredentialProvider(host: "localhost:3000", store: store)
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!, credentials: credentials,
-            session: PhotoImportRunUploaderStub.session())
+        try Fixtures.client(session: PhotoImportRunUploaderStub.session())
     }
 
     private func photo(_ id: String) throws -> PhotoImportRunPhoto {
@@ -575,9 +578,11 @@ struct PhotoImportRunUploaderTests {
             client: try makeClient(), checkpointURL: checkpoint, put: { _, _, _ in })
         let create = PhotoImportCreateRunInput(
             processor: .cubby, clientBatchId: UUID().uuidString, imageCount: 1)
-        await #expect(throws: (any Error).self) {
+        await #expect {
             _ = try await uploader.upload(
                 [try photo("admission")], runID: newRun ? nil : "RUN-TEST", createRun: newRun ? create : nil)
+        } throws: { error in
+            error is CancellationError || (error as? URLError)?.code == .cancelled
         }
         try await uploader.recordCancellationIntent()
         let state = try JSONDecoder().decode(
@@ -680,11 +685,15 @@ struct PhotoImportRunUploaderTests {
             client: try makeClient(), checkpointURL: checkpoint,
             put: { _, _, _ in }, analyze: { input in fakeAnalysis(for: input.id) })
         _ = try await second.recover()
-        let finalized = try #require(script.requests(matching: "/photoImport/finalize").last)
-        let facts = try #require(finalized.fields["images"]?.arrayValue?.first?["library"])
-        #expect(facts["capturedAt"]?.stringValue != nil)
-        #expect(facts["capturedAtOffsetMinutes"]?.doubleValue == -420)
-        #expect(facts["location"]?["lat"]?.doubleValue == 10)
+        let finalizeRequests = script.requests(matching: "/photoImport/finalize")
+        try #require(finalizeRequests.count == 2)
+        for finalized in finalizeRequests {
+            let facts = try #require(finalized.fields["images"]?.arrayValue?.first?["library"])
+            #expect(facts["capturedAt"]?.stringValue != nil)
+            #expect(facts["capturedAtOffsetMinutes"]?.doubleValue == -420)
+            #expect(facts["location"]?["lat"]?.doubleValue == 10)
+            #expect(facts["location"]?["lng"]?.doubleValue == 20)
+        }
     }
 
     @Test func appendAdmissionOffsetSurvivesRecovery() async throws {
@@ -805,19 +814,22 @@ struct PhotoImportRunUploaderTests {
         let stageRequests = script.requests(matching: "/photoImport/stage")
         let finalizeRequests = script.requests(matching: "/photoImport/finalize")
         #expect(stageRequests.count == 2)
-        #expect(finalizeRequests.count == 2)
+        try #require(finalizeRequests.count == 2)
         #expect(finalizeRequests[0].fields["images"]?.arrayValue?.count == 100)
         #expect(finalizeRequests[1].fields["images"]?.arrayValue?.count == 30)
 
         let allImages = finalizeRequests.flatMap { $0.fields["images"]?.arrayValue ?? [] }
-        let positions = allImages.compactMap { $0["position"]?.doubleValue.map(Int.init) }.sorted()
-        #expect(positions == Array(0..<130))
-
-        // Global order, not per-chunk: photo "p105" is the 106th selected, so its position must be
-        // 105 regardless of which chunk (the second) carried it.
-        let position105 = allImages.first { $0["imageId"]?.stringValue == "IMG-p105" }?["position"]?
-            .doubleValue
-        #expect(position105 == 105)
+        #expect(allImages.count == 130)
+        let imagePositions = allImages.compactMap { image -> (String, Int)? in
+            guard let id = image["imageId"]?.stringValue,
+                let position = image["position"]?.doubleValue.map(Int.init)
+            else { return nil }
+            return (id, position)
+        }
+        #expect(imagePositions.count == 130)
+        let positionsByID = Dictionary(imagePositions, uniquingKeysWith: { first, _ in first })
+        let expectedPositions = Dictionary(uniqueKeysWithValues: (0..<130).map { ("IMG-p\($0)", $0) })
+        #expect(positionsByID == expectedPositions)
 
         let finalProgress = await uploader.progress
         #expect(finalProgress.uploaded == 130)
@@ -833,8 +845,10 @@ struct PhotoImportRunUploaderTests {
         script.failNextFinalizeCall()
 
         let photos = try [photo("a"), photo("b")]
+        let putsByFile = Mutex<[URL: Int]>([:])
         let uploader = PhotoImportRunUploader(
-            client: try makeClient(), put: { _, _, _ in },
+            client: try makeClient(),
+            put: { file, _, _ in putsByFile.withLock { $0[file, default: 0] += 1 } },
             analyze: { input in fakeAnalysis(for: input.id) })
 
         await #expect(throws: CubbyAPIError.self) {
@@ -843,15 +857,19 @@ struct PhotoImportRunUploaderTests {
         // Staged once; the failed finalize must not have discarded the staged upload state.
         #expect(script.requests(matching: "/photoImport/stage").count == 1)
         #expect(script.requests(matching: "/photoImport/finalize").count == 1)
+        let expectedPuts = Dictionary(uniqueKeysWithValues: photos.map { ($0.file.url, 1) })
+        #expect(putsByFile.withLock { $0 } == expectedPuts)
         var progress = await uploader.progress
         #expect(progress.uploaded == 0)
         #expect(progress.failedIDs == ["a", "b"])
 
-        // Retry: same photos, no re-stage, the second finalize call succeeds via the replay path.
+        // Retry: same photos, no re-stage or repeat PUTs, the second finalize call succeeds via
+        // the replay path.
         let runID = try await uploader.upload(photos, runID: "RUN-TEST")
         #expect(runID == "RUN-TEST")
         #expect(script.requests(matching: "/photoImport/stage").count == 1)
         #expect(script.requests(matching: "/photoImport/finalize").count == 2)
+        #expect(putsByFile.withLock { $0 } == expectedPuts)
         progress = await uploader.progress
         #expect(progress.uploaded == 2)
         #expect(progress.failedIDs.isEmpty)
@@ -929,9 +947,8 @@ struct PhotoImportRunUploaderTests {
 
         let reports = script.deviceWorkReports(forImageID: "IMG-bad")
         #expect(reports.map(\.state) == ["queued", "running", "failed"])
-        let failureError = reports.last?.error
-        #expect(failureError != nil && !(failureError ?? "").isEmpty)
-        #expect((failureError ?? "").count < 200)
+        let failureError = try #require(reports.last?.error)
+        #expect((1..<200).contains(failureError.count))
 
         let progress = await uploader.progress
         #expect(progress.failedIDs == ["bad"])

@@ -144,7 +144,6 @@ export async function readBrowserCarrierTarget(
       destinationUrl: resolved.destination.href,
       trackingNumber: resolved.number,
     },
-    covered: state?.lifecycle === "closed",
   };
 }
 
@@ -332,11 +331,4 @@ export async function listTrackingSiteConfig(db: Database): Promise<{
     trackingSites,
     automaticTrackingOrigins: [...automaticSet],
   };
-}
-
-/** Data-driven tracking sites configured on non-deleted carrier Vendors. */
-export async function listTrackingSites(
-  db: Database,
-): Promise<Array<{ origin: string; label: string }>> {
-  return (await listTrackingSiteConfig(db)).trackingSites;
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { connect, fireAlarm, launch, quiet, type Harness } from "./harness.ts";
+import { connect, fireAlarm, launch, type Harness } from "./harness.ts";
 
 const getStored = (harness: Harness, key: string) =>
   harness.worker.evaluate(
@@ -140,11 +140,24 @@ test("tracking host safety blocks denied and unpermitted sites and caps effectiv
         trackingOrigins: [deniedOrigin, ...autoOrigins],
       };
     });
-    harness.mock.setEvidence(() => ({
-      action: "claim",
-      version: 1,
-      claim: null,
-    }));
+    harness.mock.doorbell.setRejectStatus(400);
+    const evidencePolls: Array<{
+      action: string;
+      trackingOrigins?: string[];
+    }> = [];
+    harness.mock.setEvidence((request) => {
+      evidencePolls.push({
+        action: request.action,
+        ...(request.action === "claim" && request.trackingOrigins
+          ? { trackingOrigins: request.trackingOrigins }
+          : {}),
+      });
+      return {
+        action: "claim",
+        version: 1,
+        claim: null,
+      };
+    });
 
     const options = await connect(harness);
     // Restricted build: Settings hides Allow / blocked alerts for non-userChosen automatic sites.
@@ -156,39 +169,44 @@ test("tracking host safety blocks denied and unpermitted sites and caps effectiv
       tracking.getByRole("button", { name: /blocked$/ }),
     ).toHaveCount(0);
 
-    // >20 candidate origins are capped at 20 after filtering opt-outs.
+    // >20 candidate origins are capped at 20 after filtering opt-outs on automatic sites.
     const capped = await options.evaluate(
       async ({ chosenOrigins, autoOrigins, deniedOrigin }) => {
         const state: typeof import("../src/state.ts") = await import(
           chrome.runtime.getURL("state.js")
         );
-        await chrome.storage.local.set(
-          Object.fromEntries(
-            chosenOrigins.map((origin, idx) => [
-              `trackingChoice:${origin}`,
-              idx ? "on" : "off",
-            ]),
+        await chrome.storage.local.set({
+          [`trackingChoice:${autoOrigins[0]}`]: "off",
+          ...Object.fromEntries(
+            chosenOrigins.map((origin) => [`trackingChoice:${origin}`, "on"]),
           ),
-        );
+        });
         return state.effectiveTrackingOrigins([deniedOrigin, ...autoOrigins]);
       },
       { chosenOrigins, autoOrigins, deniedOrigin },
     );
+    const sortedChosen = [...chosenOrigins].toSorted();
+    expect(capped).toEqual([
+      deniedOrigin,
+      ...autoOrigins.slice(1),
+      ...sortedChosen.slice(0, 8),
+    ]);
     expect(capped.length).toBe(20);
-    expect(capped).not.toContain(chosenOrigins[0]);
+    expect(capped).not.toContain(autoOrigins[0]);
+    expect(capped).not.toContain(sortedChosen[8]);
 
-    // Denied/unpermitted sites are never visited on commands/next poll.
-    let visitedDenied = 0;
-    await harness.context.route(
-      (url) => url.origin === deniedOrigin,
-      (route) => {
-        visitedDenied += 1;
-        return route.fulfill({ contentType: "text/html", body: "<main/>" });
-      },
-    );
+    // Denied and unpermitted origins are omitted from observed commands/next evidence polls.
+    const pollsBefore = evidencePolls.length;
     await fireAlarm(harness, "cubby-tasks");
-    await quiet();
-    expect(visitedDenied).toBe(0);
+    await expect.poll(() => evidencePolls.length).toBeGreaterThan(pollsBefore);
+    const observed = evidencePolls.slice(pollsBefore);
+    expect(observed.length).toBeGreaterThan(0);
+    for (const poll of observed) {
+      expect(poll.action).toBe("claim");
+      expect(poll.trackingOrigins ?? []).not.toContain(deniedOrigin);
+      for (const origin of autoOrigins)
+        expect(poll.trackingOrigins ?? []).not.toContain(origin);
+    }
   } finally {
     await harness.cleanup();
   }

@@ -34,8 +34,8 @@ async function ephemeralPort() {
   return address.port;
 }
 
-function readPackageVersion(specifier: string, root = webRoot): string {
-  for (const base of [root, repoRoot]) {
+function readPackageVersion(specifier: string): string {
+  for (const base of [webRoot, repoRoot]) {
     const pkgPath = path.join(base, "node_modules", specifier, "package.json");
     if (!existsSync(pkgPath)) continue;
     const parsed = JSON.parse(readFileSync(pkgPath, "utf8")) as {
@@ -51,14 +51,14 @@ function readPackageVersion(specifier: string, root = webRoot): string {
  * embedded PostgreSQL binary version, drizzle-orm version, committed Drizzle
  * migrations, and cluster/migration scripts.
  */
-function postgresTemplateCacheKey(root = webRoot): string {
+function postgresTemplateCacheKey(): string {
   const pgPkg = `@embedded-postgres/${process.platform}-${process.arch}`;
-  const migrationsDigest = digestTree(path.join(root, "drizzle"));
-  const toolingDigest = digestFiles(root, [
-    path.join(root, "tooling/db/db-migrate.ts"),
-    path.join(root, "tooling/db/db-extensions.ts"),
-    path.join(root, "tooling/db/schema-template.ts"),
-    path.join(root, "tooling/dev-services/postgres.ts"),
+  const migrationsDigest = digestTree(path.join(webRoot, "drizzle"));
+  const toolingDigest = digestFiles(webRoot, [
+    path.join(webRoot, "tooling/db/db-migrate.ts"),
+    path.join(webRoot, "tooling/db/db-extensions.ts"),
+    path.join(webRoot, "tooling/db/schema-template.ts"),
+    path.join(webRoot, "tooling/dev-services/postgres.ts"),
   ]);
   return createHash("sha256")
     .update(
@@ -93,11 +93,7 @@ function isValidTemplateCacheEntry(entryDir: string): boolean {
   );
 }
 
-function pruneTemplateCache(
-  cacheRoot: string,
-  keepEntryName: string,
-  maxEntries = MAX_PG_TEMPLATE_CACHE_ENTRIES,
-): void {
+function pruneTemplateCache(cacheRoot: string, keepEntryName: string): void {
   try {
     const entries = readdirSync(cacheRoot, { withFileTypes: true })
       .filter(
@@ -117,7 +113,7 @@ function pruneTemplateCache(
         return { name: entry.name, fullPath, mtimeMs };
       })
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const stale of entries.slice(maxEntries)) {
+    for (const stale of entries.slice(MAX_PG_TEMPLATE_CACHE_ENTRIES)) {
       if (stale.name === keepEntryName) continue;
       rmSync(stale.fullPath, { recursive: true, force: true });
     }
@@ -152,7 +148,6 @@ export interface TemporaryPostgresOptions {
   cacheRoot?: string;
   env?: NodeJS.ProcessEnv;
   key?: string;
-  maxEntries?: number;
   seedTemplate?: (adminUrl: string) => Promise<void>;
 }
 
@@ -259,7 +254,7 @@ export async function startTemporaryPostgres(
       writeFileSync(path.join(stageDir, ".ready"), `${key}\n`);
       rmSync(entryDir, { recursive: true, force: true });
       renameSync(stageDir, entryDir);
-      pruneTemplateCache(cacheRoot, entryName, options.maxEntries);
+      pruneTemplateCache(cacheRoot, entryName);
     } catch (error) {
       console.warn(
         `[postgres] Failed to build or publish template cache ${entryName}; falling back to uncached cluster:`,

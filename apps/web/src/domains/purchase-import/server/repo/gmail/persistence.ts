@@ -897,15 +897,6 @@ export async function disposeUnrelatedOriginalsPage(
   };
 }
 
-/** Single-page disposal count for integration fixtures. */
-export async function disposeUnrelatedOriginals(
-  db: Database,
-  storage: OrderMailAttachmentStorage,
-  limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
-) {
-  return (await disposeUnrelatedOriginalsPage(db, storage, { limit })).cleared;
-}
-
 /** Paged expiry disposal for abandoned member-search caches; assigned import evidence stays frozen. */
 export async function disposeExpiredSearchOriginalsPage(
   db: Database,

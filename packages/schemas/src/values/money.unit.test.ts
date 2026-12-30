@@ -64,9 +64,9 @@ describe("formatSourceMoney", () => {
   });
 
   it("leads negative amounts with a minus sign", () => {
-    expect(formatSourceMoney(-420, "GBP")).toBe("-£4.20");
-    expect(formatSourceMoney(-1500, "JPY")).toBe("-¥1,500");
-    expect(formatSourceMoney(-1, "KWD")).toBe("-0.001 KWD");
+    expect(formatSourceMoney(-420, "GBP")).toBe("−£4.20");
+    expect(formatSourceMoney(-1500, "JPY")).toBe("−¥1,500");
+    expect(formatSourceMoney(-1, "KWD")).toBe("−0.001 KWD");
   });
 });
 

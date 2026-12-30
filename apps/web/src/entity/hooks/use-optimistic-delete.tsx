@@ -1,4 +1,3 @@
-import type { UseMutationOptions } from "@tanstack/react-query";
 import { useMutation } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -7,11 +6,10 @@ import { toast } from "sonner";
 import type { EntityActionDefinition } from "~/entity/actions/entity-action-definition";
 import type { EditableEntity, EntityEditResult } from "~/entity/editing/types";
 import { useEntityCommands } from "~/entity/editing/use-entity-commands";
-import type { BulkAction } from "~/ui/data-ink/table/bulk-actions.types";
 import { DropdownMenuSeparator } from "~/ui/primitives/dropdown-menu";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
-import { VerbMenuItem, verbBulkAction } from "../actions/action-verb-ui";
+import { VerbMenuItem } from "../actions/action-verb-ui";
 import { DeleteEntityDialog } from "../actions/delete-entity-action";
 import { defineEntityAction } from "../actions/entity-action-definition";
 import { entityActionRowTitle } from "../actions/entity-action-runtime";
@@ -19,6 +17,7 @@ import type { EntityActionRow } from "../actions/entity-actions";
 import type { ImpactPreviewOperations } from "../actions/entity-operation-impact-preview";
 import type {
   DeletableConfig,
+  DeleteMutationOptions,
   DeleteMutationResult,
   DeleteMutationVariables,
 } from "./use-deletable-config";
@@ -31,12 +30,6 @@ interface DeleteTarget extends EntityActionRow {
   displayName: string;
 }
 
-type OptimisticDeleteMutationOptions = UseMutationOptions<
-  DeleteMutationResult,
-  Error,
-  DeleteMutationVariables
->;
-
 interface UseOptimisticDeleteOptions {
   deletable: DeletableConfig | undefined;
   /** Testable command boundary; production uses the registered entity command. */
@@ -46,7 +39,6 @@ interface UseOptimisticDeleteOptions {
 }
 
 interface UseOptimisticDeleteReturn<TData extends { id: string }> {
-  deleteBulkAction: BulkAction<TData> | null;
   /** Catalog adapter used by canonical entity lists. */
   deleteActionDefinition: EntityActionDefinition | null;
   combinedExtraActions: ((row: TData) => ReactNode) | undefined;
@@ -87,7 +79,7 @@ export function useOptimisticDelete<
     null,
   );
   // Set only while the dialog was opened via the bulk-action toolbar. Lets the
-  // dialog resolve `deleteBulkAction.onExecute`'s promise on close/submit so
+  // dialog resolve `requestBulkDelete`'s promise on close/submit so
   // `useBulkActions.executeAction` knows whether to clear the row selection —
   // the bulk action bar owns that state, not this hook.
   const bulkResolveRef = useRef<
@@ -95,45 +87,44 @@ export function useOptimisticDelete<
   >(null);
 
   // Memoize the mutation options to prevent infinite re-renders
-  const deleteMutationOptions =
-    useMemo<OptimisticDeleteMutationOptions | null>(() => {
-      if (!deletable) return null;
+  const deleteMutationOptions = useMemo<DeleteMutationOptions | null>(() => {
+    if (!deletable) return null;
 
-      // No invalidation here: the root MutationCache owns invalidation from the
-      // descriptor's fan-out.
-      const onSuccess = () => {
-        toast.success(`${deletable.entityLabel} deleted`);
-      };
-      const onError = (error: Error) => {
-        showErrorToast(
-          error,
-          error.message ||
-            `Failed to delete ${deletable.entityLabel.toLowerCase()}`,
-        );
-      };
-      const baseMutationOptions = registeredDelete
-        ? ({
-            mutationFn: async ({ ids }) => {
-              const result = await deleteCommands.remove(ids);
-              if (!result.ok) {
-                throw new Error(result.issues[0]?.message ?? "Delete failed");
-              }
-              return { deleted: ids.length };
-            },
-          } satisfies OptimisticDeleteMutationOptions)
-        : deletable.mutationOptions();
+    // No invalidation here: the root MutationCache owns invalidation from the
+    // descriptor's fan-out.
+    const onSuccess = () => {
+      toast.success(`${deletable.entityLabel} deleted`);
+    };
+    const onError = (error: Error) => {
+      showErrorToast(
+        error,
+        error.message ||
+          `Failed to delete ${deletable.entityLabel.toLowerCase()}`,
+      );
+    };
+    const baseMutationOptions = registeredDelete
+      ? ({
+          mutationFn: async ({ ids }) => {
+            const result = await deleteCommands.remove(ids);
+            if (!result.ok) {
+              throw new Error(result.issues[0]?.message ?? "Delete failed");
+            }
+            return { deleted: ids.length };
+          },
+        } satisfies DeleteMutationOptions)
+      : deletable.mutationOptions();
 
-      // Keep the canonical rows until the server confirms deletion.
-      return {
-        ...baseMutationOptions,
-        onSuccess,
-        onError,
-      };
-    }, [deleteCommands, deletable, registeredDelete]);
+    // Keep the canonical rows until the server confirms deletion.
+    return {
+      ...baseMutationOptions,
+      onSuccess,
+      onError,
+    };
+  }, [deleteCommands, deletable, registeredDelete]);
 
   // Always call useMutation unconditionally (Rules of Hooks).
   // When deletable is not configured, pass a no-op mutation function.
-  const noopMutationOptions = useMemo<OptimisticDeleteMutationOptions>(
+  const noopMutationOptions = useMemo<DeleteMutationOptions>(
     () => ({ mutationFn: async () => ({ deleted: 0 }) }),
     [],
   );
@@ -177,38 +168,6 @@ export function useOptimisticDelete<
     bulkResolveRef.current?.(result);
     bulkResolveRef.current = null;
   }, []);
-
-  // Build delete bulk action. `onExecute` performs no deletion itself — it
-  // opens the same confirm dialog `requestDelete` does, over the whole
-  // selection, and holds its returned promise open until the dialog resolves
-  // the promise through submit or cancel. That's what lets `BulkActionBar` skip its own
-  // generic "are you sure" dialog for this action (no `requiresConfirmation`)
-  // without losing confirmation altogether.
-  //
-  // Consequence worth knowing before reusing this action elsewhere: because the
-  // promise is held open across confirmation, `useBulkActions.executeAction`
-  // flips `isExecuting` true as soon as the dialog OPENS, not when the mutation
-  // starts — so here `isExecuting` means "confirming or deleting", not
-  // "deleting". Harmless today because the dialog is a modal overlay that hides
-  // the toolbar spinner and disabled sibling buttons it drives. A non-modal
-  // surface reusing this action would surface that state to the user and would
-  // need to tell the two apart.
-  const deleteBulkAction = useMemo((): BulkAction<TData> | null => {
-    if (!deletable) return null;
-
-    return verbBulkAction<TData>("delete", {
-      onExecute: (selectedRows) =>
-        new Promise<{ success: boolean }>((resolve) => {
-          bulkResolveRef.current = resolve;
-          setDeleteTargets(
-            selectedRows.map((row) => ({
-              ...row.original,
-              displayName: entityActionRowTitle(row.original, titledEntity),
-            })),
-          );
-        }),
-    });
-  }, [deletable, titledEntity]);
 
   const requestBulkDelete = useCallback(
     (rows: readonly EntityActionRow[]) =>
@@ -327,7 +286,6 @@ export function useOptimisticDelete<
   );
 
   return {
-    deleteBulkAction,
     deleteActionDefinition,
     combinedExtraActions,
     deleteDialog,

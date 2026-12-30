@@ -514,7 +514,6 @@ const importImageFromUrlWithPorts = async <TDatabase>(
     db,
     parseEntityId("image", createdImage.id),
     stored.contentType,
-    "image.importFromUrl",
   );
 
   return {
@@ -1099,7 +1098,6 @@ export async function linkStagedPurchaseAttachment(
       db,
       record.pendingImageId,
       record.contentType,
-      "image.attachFile",
     );
   return attached.row.id;
 }
@@ -1144,7 +1142,6 @@ export async function linkBoundImageUpload(
       db,
       bound.record.pendingImageId,
       bound.record.contentType,
-      "image.attachFile",
     );
   return {
     imageId: parseShortcodeFor("image", created.row.shortcode),
@@ -1257,12 +1254,7 @@ export async function linkStagedCatalogImageToProduct(
     actor,
   );
   const imageId = parseEntityId("image", attached.row.id);
-  await publishImageMetadataExtraction(
-    db,
-    imageId,
-    staged.record.contentType,
-    "product.coverLookup",
-  );
+  await publishImageMetadataExtraction(db, imageId, staged.record.contentType);
   await scheduleAutomaticSubjectLiftIfEligible(db, [imageId]);
   return imageId;
 }
@@ -1793,11 +1785,7 @@ const attachFilesWithPorts = async <TDatabase>(
   ];
   if (metadata.length > 0) {
     try {
-      await ports.backgroundTasks.publishImageMetadataExtractions(
-        db,
-        metadata,
-        "image.attachFile",
-      );
+      await ports.backgroundTasks.publishImageMetadataExtractions(db, metadata);
     } catch (error) {
       log.error("Failed to enqueue metadata for committed attachments", {
         error,

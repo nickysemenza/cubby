@@ -581,7 +581,6 @@ describe("MCP batch actions", () => {
 
     run.mockClear();
     const memberPiPrincipal = bindMemberPiPrincipal(mcpTestPrincipal({}), {
-      run: "RUN-ABCD",
       leased: new Set(),
       stillLeased: async () => true,
       tainted: async () => false,

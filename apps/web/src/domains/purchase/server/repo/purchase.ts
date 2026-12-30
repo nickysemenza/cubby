@@ -183,14 +183,15 @@ import {
 import {
   deriveEffectiveDeliveryStatus,
   deriveShipmentDeliveryState,
-  etaCandidateSchema,
   shipmentEventKindPrecedenceSql,
   shipmentObservationDaySql,
   shipmentObservationEtaCandidatesSql,
   shipmentObservationEtaDaySql,
+  stateRow as purchaseDeliveryStateRowSchema,
   type EffectiveDeliveryStatus,
 } from "~/domains/shipment/server/repo/delivery-state";
 import {
+  emailPillLabel,
   loadEmailsByPurchaseIds,
   type EmailPill,
 } from "~/domains/shop/server/repo/shop-order-emails";
@@ -445,13 +446,10 @@ const decodeEmailPills = (raw: unknown): EmailPill[] =>
   z
     .array(purchaseEmailRowSchema)
     .parse(raw ?? [])
-    .map((row) => {
-      const trimmed = row.subject?.trim();
-      return {
-        id: parseShortcodeFor("email", row.shortcode),
-        name: trimmed ? trimmed : row.shortcode,
-      };
-    });
+    .map((row) => ({
+      id: parseShortcodeFor("email", row.shortcode),
+      name: emailPillLabel(row.subject, row.shortcode),
+    }));
 
 const summarizePurchaseCategoryRows = (
   raw: unknown,
@@ -712,20 +710,6 @@ const purchaseImagesJsonSql = () => sql<unknown>`COALESCE((
     AND ${notDeleted("ea")}
     AND ${notDeleted("img")}
 ), '[]'::json)`;
-
-const purchaseDeliveryStateRowSchema = z.object({
-  id: z.string(),
-  shortcode: z.string(),
-  purchaseId: z.string().nullable(),
-  trackingNumber: z.string().nullable(),
-  createdDay: z.string(),
-  latestKind: z.string().nullable(),
-  lastEventDay: z.string().nullable(),
-  etaDay: z.string().nullable(),
-  etaCandidates: z.array(etaCandidateSchema).nullable().optional(),
-  delivered: z.boolean().nullable(),
-  closed: z.boolean().nullable(),
-});
 
 const purchaseDeliveryStatesJsonSql = () => sql<unknown>`COALESCE((
   SELECT json_agg(
@@ -3006,7 +2990,7 @@ export const splitExpense = async (
               : null,
           },
           actor,
-          { basis: "decision", supersedesExpense: expenseId },
+          { supersedesExpense: expenseId },
         );
         inserted.push(row.id);
       }

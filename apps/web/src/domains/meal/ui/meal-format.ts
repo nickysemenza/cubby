@@ -17,14 +17,6 @@ import {
 
 import type { ShoppingRow } from "./shopping-model";
 
-/**
- * Format a shopping-list need/have/shortfall amount using the shared
- * multi-unit display formatter (whole g/ml >= 10, trimmed decimals for
- * kg/L/lb/oz/fl oz, fractions only for cups/tbsp/tsp).
- */
-export const formatAmount = (value: number, unit: string | null): string =>
-  formatDisplayQuantity(value, unit);
-
 /** Text-color class per availability status (warm semantic tokens). */
 export const statusClass = (status: IngredientAvailabilityStatus): string => {
   switch (status) {
@@ -48,7 +40,7 @@ export const needText = (
   preference: UnitSystemPreference = "auto",
 ): string => {
   if (row.need == null || row.item.quantityIssues.length > 0) {
-    return `Quantity unresolved${row.item.perMeal.some((c) => c.amount != null) ? ": " + row.item.perMeal.map((c) => (c.amount == null ? "unspecified" : formatAmount(c.amount.value, c.amount.unit))).join(" + ") : ""}`;
+    return `Quantity unresolved${row.item.perMeal.some((c) => c.amount != null) ? ": " + row.item.perMeal.map((c) => (c.amount == null ? "unspecified" : formatDisplayQuantity(c.amount.value, c.amount.unit))).join(" + ") : ""}`;
   }
   const resolved = resolveQuantityDisplay(
     row.need,

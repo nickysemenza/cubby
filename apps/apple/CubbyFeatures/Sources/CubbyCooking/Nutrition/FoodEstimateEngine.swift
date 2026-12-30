@@ -196,7 +196,11 @@ enum FoodEstimateEngine {
             Attachment(image).label("meal photo")
         }
 
-        let mapped = response.content.items.map { item in
+        return mapEstimate(response.content)
+    }
+
+    private static func mapEstimate(_ content: GeneratedMealEstimate) -> FoodEstimateResult {
+        let mapped = content.items.map { item in
             EditableFoodEstimateItem(
                 name: item.name.trimmingCharacters(in: .whitespacesAndNewlines),
                 amountValue: item.amountValue > 0 ? item.amountValue : 1,
@@ -209,7 +213,7 @@ enum FoodEstimateEngine {
         }
         return FoodEstimateResult(
             items: mapped,
-            summaryNote: response.content.assumptions.isEmpty ? nil : response.content.assumptions)
+            summaryNote: content.assumptions.isEmpty ? nil : content.assumptions)
     }
 
     /// Estimates structured food items from a voice transcript or freeform description.
@@ -237,22 +241,9 @@ enum FoodEstimateEngine {
                 ) {
                     "Parse this meal description into individual food items with macros: \(trimmed)"
                 }
-                let mapped = response.content.items.map { item in
-                    EditableFoodEstimateItem(
-                        name: item.name.trimmingCharacters(in: .whitespacesAndNewlines),
-                        amountValue: item.amountValue > 0 ? item.amountValue : 1,
-                        amountUnit: item.amountUnit.isEmpty ? "serving" : item.amountUnit,
-                        calories: max(0, item.calories),
-                        protein: max(0, item.proteinGrams),
-                        carbs: max(0, item.carbsGrams),
-                        fat: max(0, item.fatGrams),
-                        fiber: max(0, item.fiberGrams))
-                }
-                if !mapped.isEmpty {
-                    return FoodEstimateResult(
-                        items: mapped,
-                        summaryNote: response.content.assumptions.isEmpty
-                            ? nil : response.content.assumptions)
+                let result = mapEstimate(response.content)
+                if !result.items.isEmpty {
+                    return result
                 }
             } catch {
                 // Fall through to deterministic parser so the user always gets editable items.

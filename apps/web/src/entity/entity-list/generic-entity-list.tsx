@@ -1,4 +1,8 @@
 import { scoredEntities } from "@cubby/schemas/data-quality";
+import {
+  compileFilterCodec,
+  sortToParam,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import { isSlotListView } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { shortcodeEntities } from "@cubby/schemas/entity-roster";
@@ -36,7 +40,6 @@ import { ListTotalSummary } from "~/entity/entity-list/list-total-summary";
 import { FieldInspectorProvider } from "~/entity/fields/explanation/field-inspector-context";
 import { useListFieldInspector } from "~/entity/fields/explanation/use-list-field-inspector";
 import { getEntityFilters } from "~/entity/filter-manifest";
-import { compileFilterCodec, sortToParam } from "~/entity/filters";
 import { generatedBrowserCrudEntities } from "~/entity/generated/entity-routes.gen";
 import {
   type TimelineEntity,
@@ -54,7 +57,6 @@ import {
   assertSpecialistColumnProvenance,
   type AnyEntityListOverride,
   type EntityListOverrideResult,
-  type ListOverrideContext,
   type ListOverrideWorkbenchProps,
 } from "~/entity/list-columns/types";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
@@ -99,7 +101,7 @@ import {
 } from "./list-grouping";
 import { listNested, nestSearchValue } from "./list-nesting";
 import { useEntityListCardDensity, useListSearch } from "./list-search";
-import type { ListSearch } from "./list-slot-types";
+import type { ListSearch, ListSlotProps } from "./list-slot-types";
 import { listSlotFor } from "./list-slots";
 import { resolveListView } from "./resolve-list-view";
 import { useListGrouping } from "./use-list-grouping";
@@ -548,7 +550,7 @@ function ServerListBody({
   view: "table" | "shelf" | "contact-sheet" | "timeline" | typeof PIVOT_VIEW_ID;
   override: AnyEntityListOverride;
   readProjection?: ListReadProjection;
-  context: ListOverrideContext;
+  context: ListSlotProps;
   operations: GenericEntityListProps["operations"];
 }) {
   const queryClient = useQueryClient();
@@ -1100,7 +1102,7 @@ function ListTimeline({
 }: {
   entity: TimelineEntity;
   filters: object;
-  context: ListOverrideContext;
+  context: ListSlotProps;
 }) {
   const { search, navigate } = context;
   const controls = z

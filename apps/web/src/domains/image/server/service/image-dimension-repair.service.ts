@@ -5,6 +5,7 @@ import type {
 
 import {
   countImagesMissingDimensions,
+  imageScaffold,
   selectImagesMissingDimensions,
 } from "~/domains/image/server/repo/image";
 import { verifyImageRows } from "~/domains/image/server/service/image-verification.service";
@@ -29,9 +30,36 @@ export async function repairImageDimensions(
     count: () => countImagesMissingDimensions(db),
     process: async (rows) => {
       const results = await verifyImageRows(db, [...rows]);
-      for (const { storageStatus } of results) {
-        if (storageStatus === "available") repaired += 1;
+      const availableRows: (typeof rows)[number][] = [];
+      const rowById = new Map<string, (typeof rows)[number]>(
+        rows.map((row) => [row.id, row]),
+      );
+      for (const { imageId, storageStatus } of results) {
+        const before = rowById.get(imageId);
+        if (storageStatus === "available" && before) availableRows.push(before);
         else failed += 1;
+      }
+      if (availableRows.length > 0) {
+        const persisted = await imageScaffold.getByIds(
+          db,
+          availableRows.map((row) => row.id),
+        );
+        const persistedByKey = new Map(
+          persisted.data.map((row) => [row.key, row]),
+        );
+        for (const before of availableRows) {
+          const after = persistedByKey.get(before.key);
+          if (
+            after &&
+            after.width !== null &&
+            after.height !== null &&
+            (after.width !== before.width || after.height !== before.height)
+          ) {
+            repaired += 1;
+          } else {
+            failed += 1;
+          }
+        }
       }
       return results.length > 0;
     },

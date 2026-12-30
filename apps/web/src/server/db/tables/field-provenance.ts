@@ -34,20 +34,14 @@ import type { z } from "zod";
 import { RAW_RETAINING_ANSWER_FEATURES } from "~/server/ai/policy/answer-raw";
 import { pkUuid } from "~/server/db/schema-primitives";
 
-import { sqlEnumConstant } from "../sql-enum";
+import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
 
 const enumCheck = <const V extends Record<string, string>>(
   name: string,
   column: AnyPgColumn,
   schema: z.ZodEnum<V>,
 ): ReturnType<typeof check> =>
-  check(
-    name,
-    sql`${column} IN (${sql.join(
-      schema.options.map((value) => sqlEnumConstant(schema, value)),
-      sql`, `,
-    )})`,
-  );
+  check(name, sql`${column} IN (${sqlEnumList(schema)})`);
 
 /**
  * Member and agent decisions in four channels, each resolved by its newest

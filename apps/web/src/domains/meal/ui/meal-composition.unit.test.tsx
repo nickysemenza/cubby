@@ -39,7 +39,7 @@ describe("the dishes of a meal that was not cooked", () => {
   let harness: ReturnType<typeof createEditorBrowserTestHarness>;
   afterEach(() => harness.dispose());
 
-  it("can still scale and remove its recipes, but has no Shopping", async () => {
+  it("exposes scale and remove controls for its recipes, but has no Shopping", async () => {
     harness = createEditorBrowserTestHarness();
     harness.queryClient.setQueryData(
       mealOperations.getPreparations.queryOptions({ mealId }).queryKey,

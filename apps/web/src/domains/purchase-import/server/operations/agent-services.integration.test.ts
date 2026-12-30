@@ -16,6 +16,7 @@ import {
   parseShortcodeFor,
   type LedgerPartyId,
   type PurchaseId,
+  type RunId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
@@ -879,46 +880,25 @@ describe("non-agent host service authority", () => {
         })
         .where(eq(run.id, owned.id));
     await setMode("investigate");
-    const [visit] = await db
-      .insert(browserAgentCommand)
-      .values({
-        runId: owned.id,
-        ledgerPartyId: party.id,
-        userId: ctx.actor.userId,
-        targetGrantId: grant!.id,
-        generation,
-        piTaskId: "read",
-        kind: "read",
-        url,
-        expectedHost: "store.example",
-        status: "completed",
-        expiresAt: new Date(Date.now() + 60_000),
-        completedAt: new Date(),
-        observation: {
-          url,
-          finalUrl: url,
-          origin: "https://store.example",
-          title: "Order details",
-          kind: "order",
-          headings: [],
-          text: "Order # TEST-1001\nOrder placed February 3, 2026\nPine mug\nQty: 2\n$12.00\nOak tray\nQty: 1\n$8.00\nGrand total $20.00\nVisa ending in 4242 $20.00",
-          tables: [],
-          identifiers: {},
-          links: [
-            {
-              ref: "l1",
-              href: "https://store.example/items/pine-mug",
-              label: "Pine mug",
-              kind: "product",
-            },
-          ],
-          images: [],
-          challenge: { detected: false },
-          truncated: false,
-          observedAt: new Date().toISOString(),
+    const [visit] = await insertCompletedBrowserRead({
+      runId: owned.id,
+      ledgerPartyId: party.id,
+      targetGrantId: grant!.id,
+      generation,
+      piTaskId: "read",
+      url,
+      title: "Order details",
+      kind: "order",
+      text: "Order # TEST-1001\nOrder placed February 3, 2026\nPine mug\nQty: 2\n$12.00\nOak tray\nQty: 1\n$8.00\nGrand total $20.00\nVisa ending in 4242 $20.00",
+      links: [
+        {
+          ref: "l1",
+          href: "https://store.example/items/pine-mug",
+          label: "Pine mug",
+          kind: "product",
         },
-      })
-      .returning({ id: browserAgentCommand.id });
+      ],
+    });
     const invoke = runMcpClient(
       () => host,
       () => "synthetic-model",
@@ -2415,14 +2395,65 @@ describe("non-agent host service authority", () => {
     classificationReason: null,
   } as const;
 
-  async function parcelFixture(
+  function insertCompletedBrowserRead(input: {
+    runId: RunId;
+    ledgerPartyId: LedgerPartyId;
+    generation: string;
+    piTaskId: string;
+    url: string;
+    title: string;
+    kind: "order" | "page";
+    text: string;
+    targetGrantId?: typeof browserAgentCommand.$inferInsert.targetGrantId;
+    links?: NonNullable<
+      typeof browserAgentCommand.$inferInsert.observation
+    >["links"];
+    images?: NonNullable<
+      typeof browserAgentCommand.$inferInsert.observation
+    >["images"];
+  }) {
+    const parsedUrl = new URL(input.url);
+    return getDb(ctx.db)
+      .insert(browserAgentCommand)
+      .values({
+        runId: input.runId,
+        ledgerPartyId: input.ledgerPartyId,
+        userId: ctx.actor.userId,
+        ...(input.targetGrantId !== undefined && {
+          targetGrantId: input.targetGrantId,
+        }),
+        generation: input.generation,
+        piTaskId: input.piTaskId,
+        kind: "read",
+        url: input.url,
+        expectedHost: parsedUrl.host,
+        status: "completed",
+        expiresAt: new Date(Date.now() + 60_000),
+        completedAt: new Date(),
+        observation: {
+          url: input.url,
+          finalUrl: input.url,
+          origin: parsedUrl.origin,
+          title: input.title,
+          kind: input.kind,
+          headings: [],
+          text: input.text,
+          tables: [],
+          identifiers: {},
+          links: input.links ?? [],
+          images: input.images ?? [],
+          challenge: { detected: false },
+          truncated: false,
+          observedAt: new Date().toISOString(),
+        },
+      })
+      .returning({ id: browserAgentCommand.id });
+  }
+
+  async function minimalRepairRun(
     orderUrl: string,
     mode: "repair" | "investigate" = "investigate",
-    siblingDay = "2026-07-03",
   ) {
-    const { purchaseRepairContextMcpResult } =
-      await import("@cubby/schemas/purchase-agent-services");
-
     const { party, owned } = await services();
     const db = getDb(ctx.db);
     const vendor = await insertWithShortcode(ctx.db, "vendor", {
@@ -2439,6 +2470,41 @@ describe("non-agent host service authority", () => {
       date: "2026-01-02",
       orderId: "TEST-495",
     });
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const member = {
+      ...party,
+      shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+    };
+    const generation = crypto.randomUUID();
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
+        dispatchEventId: generation,
+        input: {
+          kind: "purchase_repair",
+          mode,
+          purchaseId: order.id,
+          purchaseShortcode: order.shortcode,
+          initialUrl: orderUrl,
+          allowedOrigins: ["store.example"],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    return { party, member, owned, db, vendor, account, order, generation };
+  }
+
+  async function parcelFixture(
+    orderUrl: string,
+    mode: "repair" | "investigate" = "investigate",
+    siblingDay = "2026-07-03",
+  ) {
+    const { purchaseRepairContextMcpResult } =
+      await import("@cubby/schemas/purchase-agent-services");
+
+    const { party, member, owned, db, vendor, order, generation } =
+      await minimalRepairRun(orderUrl, mode);
     await db.insert(browserOrderLocator).values({
       ledgerPartyId: party.id,
       vendorId: vendor.id,
@@ -2473,28 +2539,6 @@ describe("non-agent host service authority", () => {
     const sibling = await box("TESTTRACKB", siblingDay);
     const target = await box("TESTTRACKA");
     const invoke = memberClient();
-    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
-    const member = {
-      ...party,
-      shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
-    };
-    const generation = crypto.randomUUID();
-    await db
-      .update(run)
-      .set({
-        purpose: "purchase_repair",
-        coordinatorModel: coordinatorModelFor("purchase_repair"),
-        dispatchEventId: generation,
-        input: {
-          kind: "purchase_repair",
-          mode,
-          purchaseId: order.id,
-          purchaseShortcode: order.shortcode,
-          initialUrl: orderUrl,
-          allowedOrigins: ["store.example"],
-        },
-      })
-      .where(eq(run.id, owned.id));
     const instance = await resolveBrowserInstance(
       ctx.db,
       ctx.actor.userId,
@@ -2779,34 +2823,15 @@ describe("non-agent host service authority", () => {
         : { trackingNumber: "TESTTRACKA", otherTrackingNumbers: [] },
     );
     const text = "Packing slip for TESTTRACKA: 2 Pine cup blue only.";
-    await db.insert(browserAgentCommand).values({
+    await insertCompletedBrowserRead({
       runId: owned.id,
       ledgerPartyId: member.id,
-      userId: ctx.actor.userId,
       generation,
       piTaskId: "read",
-      kind: "read",
       url,
-      expectedHost: "store.example",
-      status: "completed",
-      expiresAt: new Date(Date.now() + 60000),
-      completedAt: new Date(),
-      observation: {
-        url,
-        finalUrl: url,
-        origin: new URL(url).origin,
-        title: "Order",
-        kind: "order",
-        headings: [],
-        text,
-        tables: [],
-        identifiers: {},
-        links: [],
-        images: [],
-        challenge: { detected: false },
-        truncated: false,
-        observedAt: new Date().toISOString(),
-      },
+      title: "Order",
+      kind: "order",
+      text,
     });
     return {
       url,
@@ -2829,7 +2854,7 @@ describe("non-agent host service authority", () => {
     ["for the member", true],
     ["for an alarm", false],
   ])("wakes a Run %s, past the queue: %s", async (_, memberRequested) => {
-    const { owned } = await parcelFixture(
+    const { owned } = await minimalRepairRun(
       "https://store.example/orders/TEST-496",
     );
     const sent: unknown[] = [];
@@ -2882,7 +2907,7 @@ describe("non-agent host service authority", () => {
   it.each(["pool_full", "already_held"] as const)(
     "lets only the queued step retry when its slot is %s",
     async (reason) => {
-      const { owned } = await parcelFixture(
+      const { owned } = await minimalRepairRun(
         "https://store.example/orders/TEST-497",
       );
       const retries: unknown[] = [];
@@ -3134,7 +3159,7 @@ describe("non-agent host service authority", () => {
   it.each([false, true])(
     "rechecks the dispatch after a proposal checkout timeout (superseded=%s)",
     async (superseded) => {
-      const { owned, db, generation } = await parcelFixture(
+      const { owned, db, generation } = await minimalRepairRun(
         "https://store.example/orders/TEST-495",
       );
       const env = fromPartial<Env>({
@@ -4821,34 +4846,15 @@ describe("non-agent host service authority", () => {
           .from(run)
           .where(eq(run.shortcode, runId));
         if (!current?.dispatchEventId) throw Error("Expected a dispatched Run");
-        await db.insert(browserAgentCommand).values({
+        await insertCompletedBrowserRead({
           runId: current.id,
           ledgerPartyId: party.id,
-          userId: ctx.actor.userId,
           generation: current.dispatchEventId,
           piTaskId: "seed",
-          kind: "read",
           url: home,
-          expectedHost: "paper.example",
-          status: "completed",
-          expiresAt: new Date(Date.now() + 60000),
-          completedAt: new Date(),
-          observation: {
-            url: home,
-            finalUrl: home,
-            origin: new URL(home).origin,
-            title: "Account home",
-            kind: "page",
-            headings: [],
-            text: "Orders",
-            tables: [],
-            identifiers: {},
-            links: [],
-            images: [],
-            challenge: { detected: false },
-            truncated: false,
-            observedAt: new Date().toISOString(),
-          },
+          title: "Account home",
+          kind: "page",
+          text: "Orders",
         });
         return current;
       },
@@ -5325,34 +5331,15 @@ describe("non-agent host service authority", () => {
       body = "Order date: 2026-10-05\nTracking " + tracking,
     ) => {
       const url = "https://store.example/orders/" + number;
-      await db.insert(browserAgentCommand).values({
+      await insertCompletedBrowserRead({
         runId: owned.id,
         ledgerPartyId: party.id,
-        userId: ctx.actor.userId,
         generation: dispatch,
         piTaskId: number,
-        kind: "read",
         url,
-        expectedHost: "store.example",
-        status: "completed",
-        expiresAt: new Date(Date.now() + 60000),
-        completedAt: new Date(),
-        observation: {
-          url,
-          finalUrl: url,
-          origin: new URL(url).origin,
-          title: "Order",
-          kind: "order",
-          headings: [],
-          text: "Order #" + number + "\n" + body,
-          tables: [],
-          identifiers: {},
-          links: [],
-          images: [],
-          challenge: { detected: false },
-          truncated: false,
-          observedAt: new Date().toISOString(),
-        },
+        title: "Order",
+        kind: "order",
+        text: "Order #" + number + "\n" + body,
       });
     };
     await detail("70001", "SYNTRACK0019");
@@ -6155,6 +6142,29 @@ describe("non-agent host service authority", () => {
     expect((await selected([])).isError).toBe(true);
   });
 
+  async function linkMailToPurchase(input: {
+    orderMailId: typeof orderMailEvent.$inferInsert.orderMailId;
+    purchaseId: PurchaseId;
+    orderId: string | null;
+    sourceKey: string;
+    checksum: string;
+  }) {
+    const event = await insertAndReturn(ctx.db, orderMailEvent, {
+      orderMailId: input.orderMailId,
+      event: "placed",
+      orderId: input.orderId,
+      sourceKey: input.sourceKey,
+    });
+    await seedEmailLinkDecision(ctx.db, {
+      eventId: event.id,
+      purchaseId: input.purchaseId,
+      decision: "linked",
+      evidenceChecksum: input.checksum,
+      decidedByUserId: ctx.actor.userId,
+      proposedBy: "member",
+    });
+  }
+
   async function linkedSources(
     partyId: LedgerPartyId,
     purchaseId: PurchaseId,
@@ -6188,19 +6198,12 @@ describe("non-agent host service authority", () => {
         snippet: null,
       },
     });
-    const event = await insertAndReturn(ctx.db, orderMailEvent, {
+    await linkMailToPurchase({
       orderMailId: mail.id,
-      event: "placed",
+      purchaseId,
       orderId: eventNumber,
       sourceKey: "synthetic-" + marker,
-    });
-    await seedEmailLinkDecision(ctx.db, {
-      eventId: event.id,
-      purchaseId: purchaseId,
-      decision: "linked",
-      evidenceChecksum: "e".repeat(64),
-      decidedByUserId: ctx.actor.userId,
-      proposedBy: "member",
+      checksum: "e".repeat(64),
     });
     return mail;
   }
@@ -6376,42 +6379,24 @@ describe("non-agent host service authority", () => {
       });
     expect((await read("read:unobserved")).isError).toBe(true);
     expect(storage).not.toHaveBeenCalled();
-    await db.insert(browserAgentCommand).values({
+    await insertCompletedBrowserRead({
       runId: owned.id,
       ledgerPartyId: party.id,
-      userId: ctx.actor.userId,
       generation,
       targetGrantId: grantId,
       piTaskId: "seed",
-      kind: "read",
       url: home,
-      expectedHost: "paper.example",
-      status: "completed",
-      expiresAt: new Date(Date.now() + 60000),
-      completedAt: new Date(),
-      observation: {
-        url: home,
-        finalUrl: home,
-        origin: new URL(home).origin,
-        title: "Account home",
-        kind: "page",
-        headings: [],
-        text: "Orders",
-        tables: [],
-        identifiers: {},
-        links: [],
-        images: photos.map((photo, index) => ({
-          ref: `i${index + 1}`,
-          alt: "Synthetic",
-          src: `${home}photo-${index}.png`,
-          width: 24,
-          height: 24,
-          stagedMediaKey: photo.shortcode,
-        })),
-        challenge: { detected: false },
-        truncated: false,
-        observedAt: new Date().toISOString(),
-      },
+      title: "Account home",
+      kind: "page",
+      text: "Orders",
+      images: photos.map((photo, index) => ({
+        ref: `i${index + 1}`,
+        alt: "Synthetic",
+        src: `${home}photo-${index}.png`,
+        width: 24,
+        height: 24,
+        stagedMediaKey: photo.shortcode,
+      })),
     });
     expect((await read("read:outside")).isError).toBe(true);
     expect(storage).not.toHaveBeenCalled();
@@ -7201,19 +7186,12 @@ ending with 4242`.replaceAll("\n", "\r\n"),
           },
         },
       });
-      const event = await insertAndReturn(ctx.db, orderMailEvent, {
+      await linkMailToPurchase({
         orderMailId: mail.id,
-        event: "placed",
+        purchaseId: target!.id,
         orderId: null,
         sourceKey: "synthetic-plan",
-      });
-      await seedEmailLinkDecision(ctx.db, {
-        eventId: event.id,
-        purchaseId: target!.id,
-        decision: "linked",
-        evidenceChecksum: checksum,
-        decidedByUserId: ctx.actor.userId,
-        proposedBy: "member",
+        checksum,
       });
       await db
         .update(emailTable)
@@ -7479,34 +7457,15 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       });
     expect((await read()).isError).toBe(true);
     const url = "https://paper.example/orders/70003";
-    await db.insert(browserAgentCommand).values({
+    await insertCompletedBrowserRead({
       runId: owned.id,
       ledgerPartyId: party.id,
-      userId: ctx.actor.userId,
       generation,
       piTaskId: "detail",
-      kind: "read",
       url,
-      expectedHost: "paper.example",
-      status: "completed",
-      expiresAt: new Date(Date.now() + 60000),
-      completedAt: new Date(),
-      observation: {
-        url,
-        finalUrl: url,
-        origin: new URL(url).origin,
-        title: "Order",
-        kind: "order",
-        headings: [],
-        text: "Order #70003\nOrder date: 2026-10-05",
-        tables: [],
-        identifiers: {},
-        links: [],
-        images: [],
-        challenge: { detected: false },
-        truncated: false,
-        observedAt: new Date().toISOString(),
-      },
+      title: "Order",
+      kind: "order",
+      text: "Order #70003\nOrder date: 2026-10-05",
     });
     const context = () =>
       member("run_read", {

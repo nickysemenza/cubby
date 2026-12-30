@@ -92,7 +92,6 @@ import {
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
 import { bookingAction } from "~/domains/financial-transaction/server/policy/booking-action";
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
-import { statementBookingRows } from "~/domains/financial-transaction/server/policy/booking-rows";
 import { paymentAmountKey } from "~/domains/financial-transaction/server/policy/payment-amount-key";
 import {
   availableSpendingMinor,
@@ -2555,24 +2554,9 @@ async function createPurchaseFromBankTransaction(
     targetVendorId: resolvedVendor.id,
   });
 
-  const bookingPlan = statementBookingRows({
-    charge: {
-      transactionId: parseShortcodeFor("financialTransaction", ft.shortcode),
-      amountMinor: ft.amount,
-      date: txDate,
-      name: chargeName,
-    },
-    purchaseId: null,
-    purchaserId: null,
-    vendorId: parseShortcodeFor("vendor", resolvedVendor.shortcode),
-    categoryOverride: null,
-    economicRole: "vendor",
-    costType: bookingDecisions?.costType ?? "materials",
-    trade: "other",
-    beneficiaries: undefined,
-    confirmsMerchant,
-    remainingBookedMinor: 0n,
-  });
+  parseShortcodeFor("financialTransaction", ft.shortcode);
+  parseShortcodeFor("vendor", resolvedVendor.shortcode);
+  const costType = bookingDecisions?.costType ?? "materials";
 
   const { createdPurchase, createdExpense, createdAllocation } =
     await withTransaction(tx, async (innerTx) => {
@@ -2581,28 +2565,27 @@ async function createPurchaseFromBankTransaction(
         vendorAccountId: null,
         purchaserOverrideId: purchaserId,
         orderId: null,
-        displayLabel: bookingPlan.purchase?.displayLabel ?? chargeName,
+        displayLabel: chargeName,
         date: txDate,
         statedTotal: null,
         defaultTrade: "other",
         spendingCategoryId: null,
       });
 
-      const expSpec = bookingPlan.expense!;
       const insertedExpense = await insertPayloadWithIdentity(
         innerTx,
         expense,
         "expense",
         {
           purchaseId: insertedPurchase.id,
-          name: expSpec.name,
-          cost: expSpec.costMinor,
-          date: expSpec.date,
-          lineKind: expSpec.lineKind,
-          lineBasis: expSpec.lineBasis,
-          economicRole: expSpec.economicRole,
-          costType: expSpec.costType,
-          trade: expSpec.trade,
+          name: chargeName,
+          cost: ft.amount,
+          date: txDate,
+          lineKind: "principal",
+          lineBasis: "allocation",
+          economicRole: "vendor",
+          costType,
+          trade: "other",
           bookingTransactionCode: ft.shortcode,
           spendingCategoryId: bookingDecisions?.spendingCategoryId ?? null,
           future: false,
@@ -2628,8 +2611,8 @@ async function createPurchaseFromBankTransaction(
             next: [
               {
                 purchaseId: insertedPurchase.id,
-                amountMinor: bookingPlan.allocation.amountMinor,
-                confirmsMerchant: bookingPlan.allocation.confirmsMerchant,
+                amountMinor: ft.amount,
+                confirmsMerchant,
               },
             ],
           },
@@ -5065,9 +5048,6 @@ export function buildGroupedDuplicateReviewActions(
     });
   }
 
-  // Offer per-group keep_distinct actions when >= 2 candidate groups compete OR
-  // 1 enumerated group coexists with overflow lumps, plus a clearly labeled
-  // union action ("Keep all distinct") when > 1 lump or > 1 group exists.
   const offerPerGroupDistinct =
     !group.isEmpty &&
     (offeredCandidates.length >= 2 ||
@@ -13651,7 +13631,7 @@ async function applyBankOrderSetFold(
   );
 
   // Snapshot transitive merge redirects pointing at any retired donor lump BEFORE
-  // `recordMergeRedirects` path-compresses them onto the survivor, and snapshot any
+  // `redirectAndTombstoneEntityIdentities` path-compresses them onto the survivor, and snapshot any
   // pre-existing aliases / email link decisions on an existing survivor.
   const lumpPurchaseIdSet = new Set<string>(lumpPurchaseIds);
   const [transitiveRedirectsBefore, aliasesBefore, emailLinkDecisionsBefore] =

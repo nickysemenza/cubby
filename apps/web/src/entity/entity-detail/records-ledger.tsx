@@ -53,8 +53,6 @@ import { type ChoiceAnswerState, ChoiceControl } from "./report-choices";
 import { CommandButton, type ReportCommands } from "./report-commands";
 import { ReportVerb } from "./report-verb";
 
-export { ReportVerb };
-
 /** A row's declared entity, when the browser has a detail route for it. */
 const routedEntity = (entity: string | null): BrowserRoutedEntity | null => {
   if (entity === null || !Object.hasOwn(entities, entity)) return null;

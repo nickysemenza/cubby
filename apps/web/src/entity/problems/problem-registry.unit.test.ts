@@ -1,4 +1,10 @@
 import { entitySchema } from "@cubby/schemas/entity";
+import {
+  buildFiltersFromManifest,
+  decodeFilters,
+  encodeFilters,
+} from "@cubby/schemas/entity-definitions/list-filters";
+import type { FilterSpecCore } from "@cubby/schemas/entity-definitions/list-filters";
 import { problemQueryDeclarations } from "@cubby/schemas/entity-definitions/problems/problem-registry";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import { describe, expect, it } from "vite-plus/test";
@@ -10,12 +16,6 @@ import {
 } from "~/server/generic/problems/repo/problem-filter-semantics";
 
 import { getEntityFilters } from "../filter-manifest";
-import {
-  buildFiltersFromManifest,
-  decodeFilters,
-  encodeFilters,
-} from "../filters";
-import type { FilterSpecCore } from "../filters";
 
 const queryClient = await metadataQueryClient();
 

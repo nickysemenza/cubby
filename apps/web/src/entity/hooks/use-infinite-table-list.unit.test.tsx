@@ -130,8 +130,8 @@ describe("useInfiniteTableList", () => {
       expect(result.current.data).toEqual([{ id: "row-0" }, { id: "row-1" }]),
     );
     expect(calls.get(1)).toBe(1);
-    await act(async () => {
-      await result.current.infiniteScroll.loadAllPages();
+    act(() => {
+      result.current.infiniteScroll.fetchNextPage();
     });
     await waitFor(() => expect(result.current.data).toHaveLength(3));
     expect(result.current.infiniteScroll.hasNextPage).toBe(false);

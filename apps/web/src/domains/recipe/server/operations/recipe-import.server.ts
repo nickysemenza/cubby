@@ -344,7 +344,6 @@ export async function upsertCookbookWorkflow(
         context.db,
         cover.record.pendingImageId,
         cover.record.contentType,
-        "cookbook.cover",
       );
   }
   // Preserve an already-linked Product on re-imports (e.g. a hardcover linked

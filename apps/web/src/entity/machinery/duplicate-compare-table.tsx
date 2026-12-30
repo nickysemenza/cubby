@@ -102,34 +102,24 @@ function CompareCell({ value }: { value: CompareCellValue }) {
         <ul className="flex min-w-0 flex-col gap-1">
           {value.items.map((entry) => (
             <li
-              key={
-                entry.kind === "ref"
-                  ? `${entry.entity}:${entry.id}:${entry.trailing ?? ""}`
-                  : entry.text
-              }
+              key={`${entry.entity}:${entry.id}:${entry.trailing ?? ""}`}
               className="flex min-w-0 flex-wrap items-center gap-1.5"
             >
-              {entry.kind === "ref" ? (
-                <>
-                  <EntityRefLink
-                    entity={entry.entity}
-                    id={entry.id}
-                    name={entry.label ?? undefined}
-                  />
-                  {entry.trailing ? (
-                    <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                      {entry.trailing}
-                    </span>
-                  ) : null}
-                  {entry.detail ? (
-                    <span className="text-2xs break-words text-muted-foreground">
-                      {entry.detail}
-                    </span>
-                  ) : null}
-                </>
-              ) : (
-                <span className="break-words">{entry.text}</span>
-              )}
+              <EntityRefLink
+                entity={entry.entity}
+                id={entry.id}
+                name={entry.label ?? undefined}
+              />
+              {entry.trailing ? (
+                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                  {entry.trailing}
+                </span>
+              ) : null}
+              {entry.detail ? (
+                <span className="text-2xs break-words text-muted-foreground">
+                  {entry.detail}
+                </span>
+              ) : null}
             </li>
           ))}
           {value.truncated ? (

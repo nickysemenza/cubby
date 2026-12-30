@@ -1,9 +1,4 @@
-import {
-  shoppingListContribution,
-  shoppingListDecisionNode,
-  shoppingListItem,
-  shoppingListOut,
-} from "@cubby/schemas/meal";
+import { shoppingListOut } from "@cubby/schemas/meal";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -26,7 +21,7 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
     to: "2026-06-15",
     meals: [{ id: MEL_1, displayName: "Synthetic dinner", date: "2026-06-15" }],
     items: [
-      shoppingListItem.parse({
+      {
         ingredientId: ING_NOODLES,
         name: "Synthetic rice noodles",
         categoryName: null,
@@ -44,7 +39,7 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
         quantityIssues: [],
         membership: "buy",
         perMeal: [
-          shoppingListContribution.parse({
+          {
             mealId: MEL_1,
             mealName: "Synthetic dinner",
             date: "2026-06-15",
@@ -56,13 +51,13 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
             amount: { value: 200, unit: "g" },
             lineIndex: 0,
             via: [],
-          }),
+          },
         ],
-      }),
+      },
       ...(stockOnHand
         ? []
         : [
-            shoppingListItem.parse({
+            {
               ingredientId: ING_CHICKEN,
               name: "Synthetic broth bones",
               categoryName: null,
@@ -80,7 +75,7 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
               quantityIssues: [],
               membership: "covered",
               perMeal: [
-                shoppingListContribution.parse({
+                {
                   mealId: MEL_1,
                   mealName: "Synthetic dinner",
                   date: "2026-06-15",
@@ -92,9 +87,9 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
                   amount: { value: 500, unit: "g" },
                   lineIndex: 0,
                   via: [{ recipeId: RCP_STOCK, name: "Synthetic stock" }],
-                }),
+                },
               ],
-            }),
+            },
           ]),
     ],
     estimatedTotal: 2.5,
@@ -102,7 +97,7 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
     pricedItems: 1,
     unexpanded: [],
     decisionNodes: [
-      shoppingListDecisionNode.parse({
+      {
         mealId: MEL_1,
         mealName: "Synthetic dinner",
         date: "2026-06-15",
@@ -133,7 +128,7 @@ function syntheticShopping(options?: { stockOnHand?: boolean }) {
         currentDecisions: stockOnHand
           ? { "line-stock": { subRecipeMode: "on_hand" } }
           : {},
-      }),
+      },
     ],
     omittedMeals: [],
   });
@@ -257,35 +252,23 @@ describe("meal-tree-model", () => {
   );
 
   it("renders a synthetic recipe_default decision node as an interactive decision row with the default amount", () => {
+    const base = syntheticShopping({ stockOnHand: true });
+    const stock = base.decisionNodes[0]!;
+    const primaryOption = stock.options[0]!;
     const shopping = shoppingListOut.parse({
-      ...syntheticShopping({ stockOnHand: true }),
+      ...base,
       decisionNodes: [
-        shoppingListDecisionNode.parse({
-          mealId: MEL_1,
-          mealName: "Synthetic dinner",
-          date: "2026-06-15",
-          mealRecipeId: MR_1,
-          recipeId: RCP_MAIN,
-          recipeName: "Synthetic soup",
-          linePath: "line-stock",
-          lineId: "line-stock",
-          via: [],
+        {
+          ...stock,
           name: "Store-bought stock",
-          optional: false,
-          excluded: false,
-          subRecipeId: RCP_STOCK,
           subRecipeMode: "expand",
           activeOptionIndex: null,
           decisionSource: "recipe_default",
           options: [
             {
-              optionIndex: 0,
-              kind: "recipe",
-              targetId: RCP_STOCK,
-              name: "Synthetic stock",
+              ...primaryOption,
               modifier: null,
               amount: { value: 450, unit: "g" },
-              isRecipeDefault: false,
             },
             {
               optionIndex: null,
@@ -298,7 +281,7 @@ describe("meal-tree-model", () => {
             },
           ],
           currentDecisions: {},
-        }),
+        },
       ],
     });
 

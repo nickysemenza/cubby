@@ -840,12 +840,14 @@ async function recentTargets(db: Database, member: CaptureMember) {
           isNull(ledgerParty.deletedAt),
           inArray(ledgerParty.kind, ["member", "household"]),
         ),
-      )
-      .orderBy(asc(ledgerParty.name)),
+      ),
   ]);
   const sortedParties = [...parties].sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === "member" ? -1 : 1;
-    return a.name.localeCompare(b.name);
+    return (
+      a.name.localeCompare(b.name) ||
+      (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+    );
   });
   const currentParty = sortedParties.find((p) => p.id === member.ledgerPartyId);
   return {

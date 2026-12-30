@@ -4,49 +4,14 @@
 
 // Integration tests are a separate crate, so lib.rs's `cfg_attr(test, …)` allow
 // doesn't reach here — test assertions legitimately unwrap/expect.
+mod common;
+
+use common::{amount, line as ingredient_line, recipe, sub_line};
 use recipebridge::{
-    WAmount, WExpandedNeed, WNeedsBlockReason, WNeedsInput, WNeedsLine, WRecipe, WRecipeRow,
-    WRowKind, expand_recipe_needs_impl,
+    WAmount, WExpandedNeed, WNeedsBlockReason, WNeedsInput, WNeedsLine, WRecipeRow, WRowKind,
+    expand_recipe_needs_impl,
 };
 use rstest::rstest;
-
-fn amount(unit: &str, value: f64) -> WAmount {
-    WAmount {
-        unit: unit.to_string(),
-        value,
-        upper_value: None,
-    }
-}
-
-fn ingredient_row(id: &str, unit: &str, value: f64) -> WRecipeRow {
-    WRecipeRow {
-        kind: WRowKind::Ingredient,
-        target_id: id.to_string(),
-        name: id.to_string(),
-        amounts: vec![amount(unit, value)],
-        ..Default::default()
-    }
-}
-
-fn sub_row(id: &str, unit: &str, value: f64) -> WRecipeRow {
-    WRecipeRow {
-        kind: WRowKind::Recipe,
-        target_id: id.to_string(),
-        name: id.to_string(),
-        amounts: vec![amount(unit, value)],
-        ..Default::default()
-    }
-}
-
-fn recipe(id: &str, recipe_yield: Option<WAmount>, rows: Vec<WRecipeRow>) -> WRecipe {
-    WRecipe {
-        id: id.to_string(),
-        name: id.to_string(),
-        recipe_yield,
-        rows,
-        ..Default::default()
-    }
-}
 
 fn line(recipe_id: &str, scale: f64, line_index: u32) -> WNeedsLine {
     WNeedsLine {
@@ -98,14 +63,14 @@ fn expands_a_sub_recipe_scaled_by_yield() {
                 "parent",
                 None,
                 vec![
-                    ingredient_row("pasta", "g", 100.0),
-                    sub_row("sauce", "cup", 2.0),
+                    ingredient_line("pasta", "pasta", 100.0, "g"),
+                    sub_line("sauce", "sauce", 2.0, "cup"),
                 ],
             ),
             recipe(
                 "sauce",
-                Some(amount("cup", 4.0)),
-                vec![ingredient_row("tomato", "g", 400.0)],
+                Some(amount(4.0, "cup")),
+                vec![ingredient_line("tomato", "tomato", 400.0, "g")],
             ),
         ],
     });
@@ -130,16 +95,16 @@ fn multiplies_line_scale_through_nested_fractions() {
     let (needs, blocked) = expand(WNeedsInput {
         lines: vec![line("parent", 2.0, 0)],
         recipes: vec![
-            recipe("parent", None, vec![sub_row("sauce", "cup", 2.0)]),
+            recipe("parent", None, vec![sub_line("sauce", "sauce", 2.0, "cup")]),
             recipe(
                 "sauce",
-                Some(amount("cup", 4.0)),
-                vec![sub_row("base", "cup", 1.0)],
+                Some(amount(4.0, "cup")),
+                vec![sub_line("base", "base", 1.0, "cup")],
             ),
             recipe(
                 "base",
-                Some(amount("cup", 2.0)),
-                vec![ingredient_row("tomato", "g", 400.0)],
+                Some(amount(2.0, "cup")),
+                vec![ingredient_line("tomato", "tomato", 400.0, "g")],
             ),
         ],
     });
@@ -163,11 +128,11 @@ fn resolves_a_mass_yield_against_a_gram_amount() {
     let (needs, blocked) = expand(WNeedsInput {
         lines: vec![line("parent", 1.0, 0)],
         recipes: vec![
-            recipe("parent", None, vec![sub_row("dough", "g", 300.0)]),
+            recipe("parent", None, vec![sub_line("dough", "dough", 300.0, "g")]),
             recipe(
                 "dough",
-                Some(amount("kg", 1.5)),
-                vec![ingredient_row("flour", "g", 1000.0)],
+                Some(amount(1.5, "kg")),
+                vec![ingredient_line("flour", "flour", 1000.0, "g")],
             ),
         ],
     });
@@ -192,11 +157,15 @@ fn blocks_a_sub_recipe_without_emitting_a_need(
     let (needs, blocked) = expand(WNeedsInput {
         lines: vec![line("parent", 1.0, 0)],
         recipes: vec![
-            recipe("parent", None, vec![sub_row("sauce", unit, value)]),
+            recipe(
+                "parent",
+                None,
+                vec![sub_line("sauce", "sauce", value, unit)],
+            ),
             recipe(
                 "sauce",
-                recipe_yield.map(|(unit, value)| amount(unit, value)),
-                vec![ingredient_row("tomato", "g", 400.0)],
+                recipe_yield.map(|(unit, value)| amount(value, unit)),
+                vec![ingredient_line("tomato", "tomato", 400.0, "g")],
             ),
         ],
     });
@@ -209,7 +178,11 @@ fn blocks_a_sub_recipe_without_emitting_a_need(
 fn flags_a_sub_recipe_missing_from_the_closure() {
     let (needs, blocked) = expand(WNeedsInput {
         lines: vec![line("parent", 1.0, 0)],
-        recipes: vec![recipe("parent", None, vec![sub_row("ghost", "cup", 1.0)])],
+        recipes: vec![recipe(
+            "parent",
+            None,
+            vec![sub_line("ghost", "ghost", 1.0, "cup")],
+        )],
     });
 
     assert!(ids(&needs).is_empty());
@@ -237,8 +210,8 @@ fn flags_an_amount_less_sub_recipe_reference() {
             ),
             recipe(
                 "sauce",
-                Some(amount("cup", 4.0)),
-                vec![ingredient_row("tomato", "g", 400.0)],
+                Some(amount(4.0, "cup")),
+                vec![ingredient_line("tomato", "tomato", 400.0, "g")],
             ),
         ],
     });
@@ -271,44 +244,32 @@ fn reports_an_amount_less_ingredient_rather_than_dropping_it() {
 fn partial_expansion_still_contributes_what_it_could() {
     // The dough expands (flour lands) even though the dough's own poolish is
     // yield-less — and the block names the poolish, via the dough.
-    let (needs, blocked) = expand(WNeedsInput {
+    let out = expand_recipe_needs_impl(&WNeedsInput {
         lines: vec![line("parent", 1.0, 0)],
         recipes: vec![
-            recipe("parent", None, vec![sub_row("dough", "g", 500.0)]),
+            recipe("parent", None, vec![sub_line("dough", "dough", 500.0, "g")]),
             recipe(
                 "dough",
-                Some(amount("g", 1000.0)),
+                Some(amount(1000.0, "g")),
                 vec![
-                    ingredient_row("flour", "g", 600.0),
-                    sub_row("poolish", "g", 100.0),
+                    ingredient_line("flour", "flour", 600.0, "g"),
+                    sub_line("poolish", "poolish", 100.0, "g"),
                 ],
             ),
-            recipe("poolish", None, vec![ingredient_row("yeast", "g", 2.0)]),
-        ],
-    });
-
-    close(value(need(&needs, "flour")), 300.0); // half a dough batch
-    assert_eq!(
-        blocked,
-        vec![("poolish".into(), WNeedsBlockReason::MissingYield)]
-    );
-    let block = &expand_recipe_needs_impl(&WNeedsInput {
-        lines: vec![line("parent", 1.0, 0)],
-        recipes: vec![
-            recipe("parent", None, vec![sub_row("dough", "g", 500.0)]),
             recipe(
-                "dough",
-                Some(amount("g", 1000.0)),
-                vec![
-                    ingredient_row("flour", "g", 600.0),
-                    sub_row("poolish", "g", 100.0),
-                ],
+                "poolish",
+                None,
+                vec![ingredient_line("yeast", "yeast", 2.0, "g")],
             ),
-            recipe("poolish", None, vec![ingredient_row("yeast", "g", 2.0)]),
         ],
     })
-    .expect("ok")
-    .blocked[0];
+    .expect("expansion should succeed");
+
+    close(value(need(&out.needs, "flour")), 300.0); // half a dough batch
+    assert_eq!(out.blocked.len(), 1);
+    let block = &out.blocked[0];
+    assert_eq!(block.recipe_id, "poolish");
+    assert_eq!(block.reason, WNeedsBlockReason::MissingYield);
     assert_eq!(
         block
             .via
@@ -330,12 +291,15 @@ fn diamond_dependencies_resolve_consistently() {
             recipe(
                 "parent",
                 None,
-                vec![sub_row("sauce", "cup", 2.0), sub_row("sauce", "cup", 2.0)],
+                vec![
+                    sub_line("sauce-1", "sauce", 2.0, "cup"),
+                    sub_line("sauce-2", "sauce", 2.0, "cup"),
+                ],
             ),
             recipe(
                 "sauce",
-                Some(amount("cup", 4.0)),
-                vec![ingredient_row("tomato", "g", 400.0)],
+                Some(amount(4.0, "cup")),
+                vec![ingredient_line("tomato", "tomato", 400.0, "g")],
             ),
         ],
     });
@@ -361,13 +325,16 @@ fn guards_against_cycles_without_hanging() {
         recipes: vec![
             recipe(
                 "a",
-                Some(amount("cup", 2.0)),
-                vec![sub_row("b", "cup", 1.0), ingredient_row("salt", "g", 5.0)],
+                Some(amount(2.0, "cup")),
+                vec![
+                    sub_line("b", "b", 1.0, "cup"),
+                    ingredient_line("salt", "salt", 5.0, "g"),
+                ],
             ),
             recipe(
                 "b",
-                Some(amount("cup", 2.0)),
-                vec![sub_row("a", "cup", 1.0)],
+                Some(amount(2.0, "cup")),
+                vec![sub_line("a", "a", 1.0, "cup")],
             ),
         ],
     });
@@ -388,22 +355,28 @@ fn sub_recipe_referenced_both_inside_and_outside_a_cycle() {
             recipe(
                 "root",
                 None,
-                vec![sub_row("s", "cup", 1.0), sub_row("t", "cup", 1.0)],
+                vec![
+                    sub_line("s", "s", 1.0, "cup"),
+                    sub_line("t", "t", 1.0, "cup"),
+                ],
             ),
             recipe(
                 "s",
-                Some(amount("cup", 2.0)),
-                vec![ingredient_row("sugar", "g", 100.0)],
+                Some(amount(2.0, "cup")),
+                vec![ingredient_line("sugar", "sugar", 100.0, "g")],
             ),
             recipe(
                 "t",
-                Some(amount("cup", 2.0)),
-                vec![sub_row("u", "cup", 1.0), sub_row("s", "cup", 1.0)],
+                Some(amount(2.0, "cup")),
+                vec![
+                    sub_line("u", "u", 1.0, "cup"),
+                    sub_line("s", "s", 1.0, "cup"),
+                ],
             ),
             recipe(
                 "u",
-                Some(amount("cup", 2.0)),
-                vec![sub_row("t", "cup", 1.0)],
+                Some(amount(2.0, "cup")),
+                vec![sub_line("t", "t", 1.0, "cup")],
             ),
         ],
     });
@@ -427,7 +400,7 @@ fn attributes_every_need_to_its_own_line() {
         recipes: vec![recipe(
             "parent",
             None,
-            vec![ingredient_row("flour", "g", 100.0)],
+            vec![ingredient_line("flour", "flour", 100.0, "g")],
         )],
     });
 
@@ -444,7 +417,7 @@ fn skips_a_line_with_a_non_positive_scale() {
         recipes: vec![recipe(
             "parent",
             None,
-            vec![ingredient_row("flour", "g", 100.0)],
+            vec![ingredient_line("flour", "flour", 100.0, "g")],
         )],
     });
 
@@ -488,14 +461,14 @@ fn prefers_mass_canonical_amount_for_multi_amount_ingredient() {
                     kind: WRowKind::Ingredient,
                     target_id: "flour".into(),
                     name: "flour".into(),
-                    amounts: vec![amount("cup", 1.0), amount("g", 120.0)],
+                    amounts: vec![amount(1.0, "cup"), amount(120.0, "g")],
                     ..Default::default()
                 },
                 WRecipeRow {
                     kind: WRowKind::Ingredient,
                     target_id: "broth".into(),
                     name: "broth".into(),
-                    amounts: vec![amount("cup", 2.0), amount("ml", 480.0)],
+                    amounts: vec![amount(2.0, "cup"), amount(480.0, "ml")],
                     ..Default::default()
                 },
             ],
@@ -521,7 +494,7 @@ fn unmeasured_garnish_pan_grease_and_seasoning_follow_costing_usage_model() {
             "curry",
             None,
             vec![
-                ingredient_row("ginger", "g", 10.0),
+                ingredient_line("ginger", "ginger", 10.0, "g"),
                 WRecipeRow {
                     id: "r-garnish".into(),
                     kind: WRowKind::Ingredient,
@@ -586,17 +559,21 @@ fn a_ranged_yield_carries_both_bounds_through_nesting() {
     // 400 g tomatoes make 2–4 cups of sauce, so one cup takes 100–200 g.
     let sauce_yield = WAmount {
         upper_value: Some(4.0),
-        ..amount("cup", 2.0)
+        ..amount(2.0, "cup")
     };
     let (needs, blocked) = expand(WNeedsInput {
         lines: vec![line("dinner", 1.0, 0), line("menu", 2.0, 1)],
         recipes: vec![
-            recipe("menu", None, vec![sub_row("dinner", "batch", 1.0)]),
-            recipe("dinner", None, vec![sub_row("sauce", "cup", 1.0)]),
+            recipe(
+                "menu",
+                None,
+                vec![sub_line("dinner", "dinner", 1.0, "batch")],
+            ),
+            recipe("dinner", None, vec![sub_line("sauce", "sauce", 1.0, "cup")]),
             recipe(
                 "sauce",
                 Some(sauce_yield),
-                vec![ingredient_row("tomato", "g", 400.0)],
+                vec![ingredient_line("tomato", "tomato", 400.0, "g")],
             ),
         ],
     });
@@ -611,16 +588,14 @@ fn a_ranged_yield_carries_both_bounds_through_nesting() {
 
 #[test]
 fn a_product_choice_survives_expansion_and_drops_other_options() {
-    let mut row = ingredient_row("butter", "g", 100.0);
-    row.id = "r-butter".into();
+    let mut row = ingredient_line("r-butter", "butter", 100.0, "g");
     row.options = vec![recipebridge::WLineOption {
         kind: WRowKind::Ingredient,
         target_id: "margarine".into(),
         name: "margarine".into(),
         ..Default::default()
     }];
-    let mut sub = sub_row("sauce", "batch", 1.0);
-    sub.id = "r-sauce".into();
+    let sub = sub_line("r-sauce", "sauce", 1.0, "batch");
     let mut pinned = line("dinner", 1.0, 0);
     pinned.decisions.insert(
         "r-sauce/r-butter".into(),

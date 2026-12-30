@@ -1857,7 +1857,6 @@ export async function lockOrderLinkTargets(
   return targets;
 }
 
-/** A candidate as the claim also shows it to the coordinator. */
 /** A Purchase a mail rule may link an order Email to. */
 export type MailRuleCandidate = {
   purchaseId: ShortcodeFor<"purchase">;

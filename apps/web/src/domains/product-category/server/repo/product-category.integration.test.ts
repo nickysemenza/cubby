@@ -537,43 +537,6 @@ describe("product category hierarchy", () => {
     });
   });
 
-  // Clients print this text (`display.detailLabelPath`) instead of joining
-  // the path nodes themselves.
-  it("words the root-first path for the detail read", async () => {
-    const root = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Labelled root",
-        aliases: [],
-        description: null,
-        parentId: null,
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
-    const group = await createProductCategory(
-      ctx.db,
-      {
-        spendingCategoryId: null,
-        spendingCategoryMode: "inherit",
-        name: "Labelled group",
-        aliases: [],
-        description: null,
-        parentId: root.output.id,
-        sortOrder: 0,
-        feature: null,
-      },
-      ctx.actor,
-    );
-
-    const detail = await readProductCategory(ctx.db, group.output.id);
-
-    expect(detail?.pathLabel).toBe("Labelled root / Labelled group");
-  });
-
   it("returns a root-first path and rejects a cycle or fourth level", async () => {
     const root = await createProductCategory(
       ctx.db,
@@ -630,6 +593,14 @@ describe("product category hierarchy", () => {
       "Custom group",
       "Custom type",
     ]);
+    // Clients print this text (`display.detailLabelPath`) instead of joining
+    // the path nodes themselves.
+    expect(
+      (await readProductCategory(ctx.db, group.output.id))?.pathLabel,
+    ).toBe("Custom root / Custom group");
+    expect((await readProductCategory(ctx.db, type.output.id))?.pathLabel).toBe(
+      "Custom root / Custom group / Custom type",
+    );
 
     await expect(
       updateProductCategory(

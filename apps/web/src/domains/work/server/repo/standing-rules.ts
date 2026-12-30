@@ -135,12 +135,8 @@ export async function removeStandingRule(
               slot: "purchaserId",
               field: "purchaserId",
               kind: decisionKind.enum.none,
-              actorKind: actor.agentId
-                ? "agent"
-                : actor.channel === "system"
-                  ? "system"
-                  : "member",
-              actorId: actor.agentId ?? actor.userId ?? null,
+              actorKind: "member",
+              actorId: actor.userId ?? null,
             });
           break;
         }

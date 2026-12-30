@@ -172,7 +172,7 @@ import { executeAtomicOperation } from "~/domains/run/server/repo/operation";
 import {
   assertRunCapability,
   runPurposePolicy,
-} from "~/domains/run/server/repo/purpose-policy";
+} from "~/domains/run/server/repo/purpose-policy-rules";
 import { preparedImportHasCommitSql } from "~/domains/run/server/repo/run-execution";
 import {
   insertOperation,
@@ -3417,6 +3417,19 @@ async function commitInRun(
                 "ORDER_IDENTITY_CANDIDATE",
                 "This source already belongs to a different Purchase.",
               );
+            const pushAssignment = (
+              assignmentSubject: string,
+              field: string,
+              value: (typeof decisions)[number]["value"],
+            ) => {
+              decisions.push({
+                channel: "assignment",
+                kind: "set",
+                subject: assignmentSubject,
+                field,
+                value,
+              });
+            };
             if (
               prepared.targetPurchaseId &&
               (prepared.explicitReceiptTarget ||
@@ -3426,29 +3439,20 @@ async function commitInRun(
                     row.purchaseId === prepared.targetPurchaseId,
                 ))
             )
-              decisions.push({
-                channel: "assignment" as const,
-                kind: "set" as const,
-                subject: prepared.explicitReceiptTarget ? subject : event,
-                field: prepared.explicitReceiptTarget
+              pushAssignment(
+                prepared.explicitReceiptTarget ? subject : event,
+                prepared.explicitReceiptTarget
                   ? receiptPhotoTargetField(observation.id)
                   : "purchaseId",
-                value: prepared.targetPurchaseId,
-              });
+                prepared.targetPurchaseId,
+              );
             for (const [field, value] of Object.entries({
               vendorAccountId: prepared.vendorAccountId ?? undefined,
               defaultTrade: input.defaultTrade,
               defaultProjectId: projectId,
               defaultOutingId: outingId,
             }))
-              if (value !== undefined)
-                decisions.push({
-                  channel: "assignment" as const,
-                  kind: "set" as const,
-                  subject,
-                  field,
-                  value,
-                });
+              if (value !== undefined) pushAssignment(subject, field, value);
             const choices = isOpenTotal(observation.extraction)
               ? []
               : input.resolutions.filter(
@@ -3465,6 +3469,10 @@ async function commitInRun(
               const value = productId
                 ? { kind: "existing", productId }
                 : resolution;
+              const lineKey =
+                observation.productBindings.find(
+                  (row) => row.lineIndex === index,
+                )?.stableLineId ?? index;
               const recordedExpense = preparedExpenseBindings
                 .get(prepared.stableOrderId)
                 ?.get(index);
@@ -3483,28 +3491,18 @@ async function commitInRun(
                   productQuantity:
                     line.quantity ?? recordedExpense.productQuantity ?? 1,
                 }))
-                  decisions.push({
-                    channel: "assignment" as const,
-                    kind: "set" as const,
-                    subject: `expense:${recordedExpense.id}`,
+                  pushAssignment(
+                    `expense:${recordedExpense.id}`,
                     field,
-                    value: assigned,
-                  });
-                decisions.push({
-                  channel: "assignment" as const,
-                  kind: "set" as const,
+                    assigned,
+                  );
+                pushAssignment(
                   subject,
-                  field: `line-record:${observation.productBindings.find((row) => row.lineIndex === index)?.stableLineId ?? index}`,
-                  value: recordedExpense.id,
-                });
+                  `line-record:${lineKey}`,
+                  recordedExpense.id,
+                );
               }
-              decisions.push({
-                channel: "assignment" as const,
-                kind: "set" as const,
-                subject,
-                field: `line:${observation.productBindings.find((row) => row.lineIndex === index)?.stableLineId ?? index}`,
-                value,
-              });
+              pushAssignment(subject, `line:${lineKey}`, value);
             }
           }
         }
@@ -3879,17 +3877,13 @@ async function commitInRun(
             (item) => item.outcome === "created" || item.outcome === "updated",
           )
         )
-          await publishBackgroundTasks(
-            database,
-            [
-              {
-                kind: "maintenance.purchase-discovery",
-                wake: "repair",
-                requestedAt: new Date().toISOString(),
-              },
-            ],
-            { source: "mail-import-evidence" },
-          );
+          await publishBackgroundTasks(database, [
+            {
+              kind: "maintenance.purchase-discovery",
+              wake: "repair",
+              requestedAt: new Date().toISOString(),
+            },
+          ]);
         const requiresReview =
           scope.purpose !== "shop_sync" &&
           scope.purpose !== "mail_import" &&

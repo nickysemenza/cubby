@@ -454,9 +454,6 @@ describe("observability overview", () => {
     expect(first.entityScorecard.map((row) => row.entityType).sort()).toEqual(
       [...scoredEntities].sort(),
     );
-    expect(
-      first.entityScorecard.find((r) => r.entityType === "product")?.unassessed,
-    ).toBeGreaterThanOrEqual(0);
     expect(first.typedEvidence).toHaveLength(5);
   });
 });

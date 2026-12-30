@@ -75,6 +75,7 @@ import {
 import {
   edgeHandlesBetween,
   GraphDockButton,
+  GraphZoomReadout,
   HiddenNodeHandles,
   parallelEdgeSlots,
   parallelEdgeGeometry,
@@ -160,9 +161,6 @@ const selectZoomTier = (state: ViewportStore): ZoomTier =>
 
 const selectShowEdgeLabels = (state: ViewportStore): boolean =>
   state.transform[2] >= 0.72;
-
-const selectZoomPercent = (state: ViewportStore): number =>
-  Math.round(state.transform[2] * 100);
 
 function resolveEdgeHandles(
   sourceRect: LayoutRect,
@@ -657,24 +655,6 @@ function LayoutModeIcon({ mode }: { mode: LayoutMode }) {
   return <FlowIcon className="size-3.5 shrink-0" aria-hidden />;
 }
 
-function ZoomPercentButton({ onResetZoom }: { onResetZoom: () => void }) {
-  const zoomPercent = useViewportStore(selectZoomPercent);
-  return (
-    <LazyTooltip content="Reset zoom to 100%">
-      <Button
-        variant="ghost"
-        size="sm"
-        mobileSize="compact"
-        aria-label={`Zoom ${zoomPercent}%, reset to 100%`}
-        className="min-w-12 px-1.5 font-mono text-2xs tabular-nums"
-        onClick={onResetZoom}
-      >
-        {zoomPercent}%
-      </Button>
-    </LazyTooltip>
-  );
-}
-
 function DependencyGraphDock({
   toolMode,
   onToolModeChange,
@@ -765,7 +745,7 @@ function DependencyGraphDock({
           <GraphDockButton label="Zoom out" onClick={onZoomOut}>
             <ZoomOutIcon aria-hidden />
           </GraphDockButton>
-          <ZoomPercentButton onResetZoom={onResetZoom} />
+          <GraphZoomReadout onReset={onResetZoom} className="min-w-12" />
           <GraphDockButton label="Zoom in" onClick={onZoomIn}>
             <ZoomInIcon aria-hidden />
           </GraphDockButton>

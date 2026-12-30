@@ -117,7 +117,7 @@ struct CollectionActionTests {
             return
         }
         #expect(records.actions == [.attachImage])
-        #expect(records.rows.map(\.title) == ["Sample Vendor", "Plain"])
+        try #require(records.rows.map(\.title) == ["Sample Vendor", "Plain"])
         let first = try #require(records.rows.first)
         #expect(first.entity == .run && first.recordID == "RUN-4K7M")
         #expect(first.imageURL?.absoluteString == "https://media.example.test/a.jpg")
@@ -209,7 +209,10 @@ struct CollectionActionTests {
 
     @Test func attachingTrimsTheShortcodeAndSendsAPurposeOnlyForProducts() async throws {
         let recorder = capture { request in
-            let target = request.url?.path.hasSuffix("attachExisting") == true ? "PRD-4K7M" : ""
+            let fields = StubNetworking.operationFields(of: request)
+            let target =
+                request.url?.path.hasSuffix("attachExisting") == true
+                ? (fields["targetId"]?.stringValue ?? "") : ""
             return (200, Data(#"{"imageId":"IMG-4K7M","targetId":"\#(target)","reused":false}"#.utf8))
         }
         let runner = try makeRunner()
@@ -229,12 +232,17 @@ struct CollectionActionTests {
         }
         #expect(changed == [.image, .product])
 
-        _ = try await runner.perform(
+        let recipe = try await runner.perform(
             attach, on: .image, row: Self.row("IMG-4K7M"),
             values: ["targetId": "RCP-4K7M", "purpose": "label", "role": "attachment"], confirmed: false)
         // The server rejects a purpose on any record that is not a Product.
         #expect(recorder.requests.last?.body["targetId"] == "RCP-4K7M")
         #expect(recorder.requests.last?.body["purpose"] == nil)
+        guard case .completed(_, let recipeChanged) = recipe else {
+            Issue.record("expected completion for recipe")
+            return
+        }
+        #expect(recipeChanged == [.image, .recipe])
     }
 
     @Test func attachingNeedsATarget() async throws {
@@ -256,8 +264,12 @@ struct CollectionActionTests {
                 "result": ["nutritionFacts": ["servingGrams": 1, "nutrients": [:]]],
             ],
             [
-                "preferred": true, "createdAt": "2026-02-02T00:00:00.000Z",
+                "preferred": true, "createdAt": "2026-01-15T00:00:00.000Z",
                 "result": ["nutritionFacts": ["servingGrams": 30, "nutrients": ["kcal": 120]]],
+            ],
+            [
+                "preferred": false, "createdAt": "2026-02-02T00:00:00.000Z",
+                "result": ["nutritionFacts": ["servingGrams": 50, "nutrients": ["kcal": 250]]],
             ],
         ]
     ]
@@ -266,19 +278,19 @@ struct CollectionActionTests {
         let value = try HeroActionRunner.detectedValue(in: Self.analyses, imageID: "IMG-4K7M", saved: nil)
         #expect(value["servingGrams"] == 30)
         #expect(value["nutrients"]?["kcal"] == 120)
-        #expect(value["source"] == "Package label IMG-4K7M · analysis 2026-02-02T00:00:00.000Z")
+        #expect(value["source"] == "Package label IMG-4K7M · analysis 2026-01-15T00:00:00.000Z")
     }
 
     @Test func detectedNutritionIsRefusedWhenAbsentOrAlreadySaved() throws {
         #expect(throws: HeroActionError.self) {
             try HeroActionRunner.detectedValue(in: ["analyses": []], imageID: "IMG-4K7M", saved: nil)
         }
-        let saved: JSONValue = ["source": "Package label IMG-4K7M · analysis 2026-02-02T00:00:00.000Z"]
+        let saved: JSONValue = ["source": "Package label IMG-4K7M · analysis 2026-01-15T00:00:00.000Z"]
         #expect(throws: HeroActionError.self) {
             try HeroActionRunner.detectedValue(in: Self.analyses, imageID: "IMG-4K7M", saved: saved)
         }
         // A different label's saved evidence does not block this one.
-        let other: JSONValue = ["source": "Package label IMG-5K7M · analysis 2026-02-02T00:00:00.000Z"]
+        let other: JSONValue = ["source": "Package label IMG-5K7M · analysis 2026-01-15T00:00:00.000Z"]
         #expect(throws: Never.self) {
             try HeroActionRunner.detectedValue(in: Self.analyses, imageID: "IMG-4K7M", saved: other)
         }

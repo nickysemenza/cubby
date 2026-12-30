@@ -39,6 +39,31 @@ function accountAvailable(
   );
 }
 
+async function lockLiveAccounts(
+  tx: ReturnType<typeof getDb>,
+  accountIds: readonly (typeof financialAccount.$inferSelect.id)[],
+) {
+  if (!accountIds.length) return [];
+  return tx
+    .select({ account: financialAccount, party: ledgerParty })
+    .from(financialAccount)
+    .innerJoin(
+      ledgerParty,
+      and(
+        eq(ledgerParty.id, financialAccount.ledgerPartyId),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .where(
+      and(
+        inArray(financialAccount.id, [...accountIds]),
+        notDeleted(financialAccount),
+      ),
+    )
+    .orderBy(financialAccount.id)
+    .for("update", { of: financialAccount });
+}
+
 function sameReviewSet(
   existing: readonly { transactionId: FinancialTransactionDollars["id"] }[],
   ids: FinancialTransactionDollars["id"][],
@@ -229,27 +254,10 @@ async function recordMailFinancialReview(
       "MAIL_REQUEST_REFUSED",
       "Every refund reference must name a live posted refund.",
     );
-  const accounts = await tx
-    .select({ account: financialAccount, party: ledgerParty })
-    .from(financialAccount)
-    .innerJoin(
-      ledgerParty,
-      and(
-        eq(ledgerParty.id, financialAccount.ledgerPartyId),
-        notDeleted(ledgerParty),
-      ),
-    )
-    .where(
-      and(
-        inArray(
-          financialAccount.id,
-          selected.map((row) => row.accountId),
-        ),
-        notDeleted(financialAccount),
-      ),
-    )
-    .orderBy(financialAccount.id)
-    .for("update", { of: financialAccount });
+  const accounts = await lockLiveAccounts(
+    tx,
+    selected.map((row) => row.accountId),
+  );
   for (const row of selected) {
     const account = accounts.find(
       (candidate) => candidate.account.id === row.accountId,
@@ -379,23 +387,7 @@ export async function recordMailFinancialEvidence(
       "MAIL_REQUEST_REFUSED",
       "Financial Email evidence must name a live posted transaction.",
     );
-  const [account] = await tx
-    .select({ account: financialAccount, party: ledgerParty })
-    .from(financialAccount)
-    .innerJoin(
-      ledgerParty,
-      and(
-        eq(ledgerParty.id, financialAccount.ledgerPartyId),
-        notDeleted(ledgerParty),
-      ),
-    )
-    .where(
-      and(
-        eq(financialAccount.id, transaction.accountId),
-        notDeleted(financialAccount),
-      ),
-    )
-    .for("update", { of: financialAccount });
+  const [account] = await lockLiveAccounts(tx, [transaction.accountId]);
   if (!account || !accountAvailable(account.party, actor))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",

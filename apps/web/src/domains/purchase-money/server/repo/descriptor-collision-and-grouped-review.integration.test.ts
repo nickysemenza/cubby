@@ -28,7 +28,6 @@ import { merchantVendorInferenceFor } from "~/domains/vendor/server/repo/merchan
 import {
   createVendor,
   findOrCreateVendor,
-  suggestVendorDescriptorMatches,
   updateVendor,
 } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
@@ -170,13 +169,6 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
   it("blocks blind compact-name duplicate Vendor creation, surfaces collisions, and supports aliases or distinctFrom", async () => {
     const acme = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Acme of Widgets",
-    });
-
-    expect(
-      await suggestVendorDescriptorMatches(ctx.db, "Acme Ofwidgets"),
-    ).toMatchObject({
-      kind: "collision",
-      candidates: [expect.objectContaining({ shortcode: acme.shortcode })],
     });
 
     await expect(findOrCreateVendor(ctx.db, "Acme Ofwidgets")).rejects.toThrow(

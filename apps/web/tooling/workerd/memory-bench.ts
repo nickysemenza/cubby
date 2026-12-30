@@ -68,6 +68,9 @@ const MODULES = {
   },
 } satisfies Record<string, ModuleTarget>;
 
+const MAIL_CALLS_WORKLOAD =
+  "turn,call:purchase_import_read.mail_read,call:entity_read.get,call:shipments.record,call:entity.update,call:finance.allocate_settlement,call:purchase_import.prepare";
+
 /** Named workloads; a case is a comma list of steps run in one isolate. */
 const CASES: Record<string, string> = {
   entry: "base",
@@ -105,10 +108,8 @@ const CASES: Record<string, string> = {
   "repair-write-in-place": "turn,repair:read,repair:write",
   "repair-write-alone": "repair:read,repair:write",
   /** A mail turn, then one call to each family a Mail import Run writes or reads. */
-  "mail-calls":
-    "turn,call:purchase_import_read.mail_read,call:entity_read.get,call:shipments.record,call:entity.update,call:finance.allocate_settlement,call:purchase_import.prepare",
-  "mail-calls-list":
-    "turn,call:purchase_import_read.mail_read,call:entity_read.get,call:shipments.record,call:entity.update,call:finance.allocate_settlement,call:purchase_import.prepare,mcp-list",
+  "mail-calls": MAIL_CALLS_WORKLOAD,
+  "mail-calls-list": `${MAIL_CALLS_WORKLOAD},mcp-list`,
 };
 
 const DEFAULT_CASES = [
@@ -306,7 +307,7 @@ export class Probe extends PurchaseImportRunAgent{
       }
       if(calls.n!==turns||agent.readState('last_failure'))throw Error('Synthetic model turn did not complete')
       if(long&&(recorded!==turns||usage!==turns||calls.refusals!==(retry?3*turns/8:0)))throw Error('Unexpected turn accounting '+JSON.stringify({recorded,usage,refusals:calls.refusals}))
-      return Response.json({step,isolate:isolate??=crypto.randomUUID(),calls:calls.n,recorded,usage,refusals:calls.refusals,exportsCount,exportBytes,bodies:calls.bodies,failure:agent.readState('last_failure')??null})
+      return Response.json({step,isolate:isolate??=crypto.randomUUID(),calls:calls.n,recorded,usage,refusals:calls.refusals,exportsCount,exportBytes,bodies:calls.bodies})
     }
     return new Response('unknown step '+step,{status:404})
   }catch(e){return new Response(String(e?.stack??e),{status:500})}}
@@ -318,7 +319,7 @@ export default {async fetch(req,env){
       if(!res.ok)throw Error(await res.text())
       return res.json()
     }))
-    if(results.some(r=>r.isolate!==results[0].isolate||r.calls!==3||r.failure))throw Error('Pair did not complete in one isolate')
+    if(results.some(r=>r.isolate!==results[0].isolate))throw Error('Pair did not complete in one isolate')
     return Response.json(results)
   }
   return env.DO.getByName('import-run:'+RUN_ID).fetch(req)

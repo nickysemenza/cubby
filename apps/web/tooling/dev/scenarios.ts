@@ -1,4 +1,4 @@
-import { seedImageExecutionReceipts } from "~/domains/image-processing/server/repo/image-execution.fixtures";
+import { seedImageExecutionReceipts } from "~/domains/image-processing/server/testing/image-execution.fixtures";
 import { resolveDatabaseRuntime } from "~/server/db/database-runtime";
 import { createImageProcessingJob } from "~/domains/image-processing/server/repo/image-processing";
 import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";

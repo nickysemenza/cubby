@@ -35,12 +35,9 @@ public struct PhotoRoutingEvidence: Codable, Hashable, Sendable {
     /// The photo's top-scored candidates (≤ `maximumAllowedCandidates`), best first. Foundation
     /// Models may only choose among these; it resolves a photo with no deterministic winner.
     public let allowedCandidateIDs: [String]
-    public let typeConfidence: Double?
-    public let recordConfidence: Double?
 
     public init(
-        photoID: String, summary: String, deterministicCandidateID: String?, allowedCandidateIDs: [String],
-        typeConfidence: Double? = nil, recordConfidence: Double? = nil
+        photoID: String, summary: String, deterministicCandidateID: String?, allowedCandidateIDs: [String]
     ) {
         self.photoID = photoID
         self.summary = summary
@@ -49,8 +46,6 @@ public struct PhotoRoutingEvidence: Codable, Hashable, Sendable {
         let allowed = ([deterministicCandidateID].compactMap { $0 } + allowedCandidateIDs)
             .filter { seen.insert($0).inserted }
         self.allowedCandidateIDs = Array(allowed.prefix(Self.maximumAllowedCandidates))
-        self.typeConfidence = typeConfidence
-        self.recordConfidence = recordConfidence
     }
 
     /// A photo Foundation Models can actually help: candidates exist, none won outright.
@@ -124,12 +119,10 @@ public struct PhotoSemanticReranker: Sendable {
     /// choices later, but it is never required before the importer can render actionable results.
     public func deterministic(
         evidence: [PhotoRoutingEvidence], candidates: [PhotoRoutingCandidate]
-    ) -> PhotoRerankingResult {
+    ) -> [PhotoRoutingDecision] {
         let candidateByID = Dictionary(
             candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return PhotoRerankingResult(
-            decisions: deterministicDecisions(evidence: evidence, candidateByID: candidateByID),
-            modelStatus: .unavailable(.modelNotReady))
+        return deterministicDecisions(evidence: evidence, candidateByID: candidateByID)
     }
 
     public func rerank(

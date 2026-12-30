@@ -130,18 +130,9 @@ async function existingExpenses(
         notDeleted(expense),
       ),
     );
-  return rows.map((row) => ({
-    id: row.id,
-    title: row.title,
-    amount: row.amount,
-    lineKind: row.lineKind,
-    lineBasis: row.lineBasis,
-    productQuantity: row.productQuantity,
-    productId: row.productId,
-    tradeId: row.tradeId,
-    projectId: row.projectId,
-    costType: row.costType,
-    sourceClaimed: row.sourceClaimId !== null,
+  return rows.map(({ sourceClaimId, ...rest }) => ({
+    ...rest,
+    sourceClaimed: sourceClaimId !== null,
   }));
 }
 
@@ -227,7 +218,7 @@ const primarySlotKey = (productId: string, identifier: IdentifierSlot) =>
 async function readLearnedIdentifiers(
   tx: DrizzleTransaction,
   identifiers: readonly LearnedIdentifier[],
-  primaryOf?: ProductId,
+  primaryOf: ProductId,
 ) {
   const owners = new Map<string, string>();
   const primaries = new Set<string>();
@@ -248,12 +239,10 @@ async function readLearnedIdentifiers(
         sql`${entityExternalId.kind} = ANY(${columnArrayParam(identifiers.map(({ kind }) => kind))})`,
         or(
           sql`${entityExternalId.externalId} = ANY(${textArrayParam(identifiers.map(({ externalId }) => externalId))})`,
-          primaryOf
-            ? and(
-                eq(entityExternalId.entityId, primaryOf),
-                eq(entityExternalId.isPrimary, true),
-              )
-            : undefined,
+          and(
+            eq(entityExternalId.entityId, primaryOf),
+            eq(entityExternalId.isPrimary, true),
+          ),
         ),
       ),
     );
@@ -261,7 +250,7 @@ async function readLearnedIdentifiers(
   for (const row of rows) {
     const key = learnedKey(row);
     if (wanted.has(key) && !owners.has(key)) owners.set(key, row.entityId);
-    if (primaryOf && row.entityId === primaryOf && row.isPrimary)
+    if (row.entityId === primaryOf && row.isPrimary)
       primaries.add(primarySlotKey(primaryOf, row));
   }
   return { owners, primaries };
@@ -328,7 +317,7 @@ function missingIdentityFieldsPatch(
 ): ProductIdentityPatch {
   const patch: ProductIdentityPatch = {};
   for (const key of IDENTITY_FIELD_KEYS) {
-    const next = incoming[key]?.trim();
+    const next = incoming[key];
     if (!existing[key]?.trim() && next) patch[key] = next;
   }
   return patch;
@@ -382,7 +371,10 @@ const identityColumns = {
   attributes: product.attributes,
 };
 
-export type ResolverDecision = LineIdentityDecision;
+export type ResolverDecision = Omit<
+  LineIdentityDecision,
+  "probability" | "variantDoubt" | "kitKind" | "reversalKind"
+>;
 
 /**
  * Resolves each line's Product in line order, as a per-line resolve would,
@@ -740,10 +732,10 @@ export function lineProductResolver(
     productId: ProductId,
     line: ExtractedPurchaseLine,
     source: string,
+    identifiers: readonly LearnedIdentifier[],
     automatic: boolean,
     reviewedExisting?: LineIdentityDecision["reviewedExisting"],
   ) => {
-    const identifiers = learnedIdentifiers(line, source);
     if (!identifiers.length) return;
     if (options.bindingOnly) {
       await checkExactOwners(productId, line, source);
@@ -911,6 +903,7 @@ export function lineProductResolver(
           reviewedId,
           line,
           source,
+          identifiers,
           decision.automatic ?? false,
           decision.reviewedExisting,
         );
@@ -1248,7 +1241,7 @@ export async function resolvePreparedImportProducts(
     const requests: {
       lineIndex: number;
       line: ExtractedPurchaseLine;
-      decision: LineIdentityDecision;
+      decision: ResolverDecision;
     }[] = [];
     for (const choice of choices) {
       const resolution = choice.resolution;
@@ -1322,12 +1315,8 @@ export async function resolvePreparedImportProducts(
               }
             : {}),
           distinctFrom,
-          probability: 1,
-          variantDoubt: false,
           unresolvedReason: null,
           lineKind: choice.line.lineKind,
-          kitKind: "single",
-          reversalKind: null,
         },
       });
     }
@@ -1378,12 +1367,8 @@ export function resolveAcceptedReceiptProduct(
           ? await resolveOrThrow(db, "product", resolution.productId)
           : null,
       promote: resolution.kind === "new",
-      probability: 1,
-      variantDoubt: false,
       unresolvedReason: null,
       lineKind: line.lineKind,
-      kitKind: "single",
-      reversalKind: null,
     };
     const resolver = lineProductResolver(tx, vendorId, [{ line, decision }], {
       actor,

@@ -463,45 +463,63 @@ describe("calendar overview, detail and timeline reads", () => {
       }),
       ctx.actor,
     );
-    const giftShipmentRes = await recordShipmentEvidence(
-      ctx.db,
-      {
-        source: {
-          kind: "tracking_page",
-          url: "https://tracking.example/synthetic-gift",
-          externalKey: "synthetic-gift-tracking",
-          capturedAt: "2026-11-12T12:00:00.000Z",
-          content: "Delivered",
-        },
-        purchaseId: giftOrder.shortcode,
-        shipments: [
-          {
-            shipmentId: null,
-            sourceShipmentKey: "SYNTH-GIFT-001",
-            distinctPackageEvidence: null,
-            carrierId: null,
-            carrierName: "Synthetic Carrier",
-            trackingNumber: "SYNTH-GIFT-001",
-            extraTrackingNumbers: [],
-            purpose: "incoming",
-            observations: [
-              {
-                sourceEventKey: "gift-delivered",
-                kind: "delivered",
-                timeBasis: "stated_event",
-                time: { kind: "date", value: "2026-11-12" },
-                rawStatus: "Delivered",
-                location: null,
-                carrierId: null,
-                carrierName: "Synthetic Carrier",
-                trackingNumber: "SYNTH-GIFT-001",
-              },
-            ],
+    const recordDeliveredShipment = (input: {
+      purchaseId: typeof giftOrder.shortcode;
+      url: string;
+      externalKey: string;
+      capturedAt: string;
+      trackingNumber: string;
+      sourceEventKey: string;
+      date: string;
+    }) =>
+      recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "tracking_page",
+            url: input.url,
+            externalKey: input.externalKey,
+            capturedAt: input.capturedAt,
+            content: "Delivered",
           },
-        ],
-      },
-      ctx.actor,
-    );
+          purchaseId: input.purchaseId,
+          shipments: [
+            {
+              shipmentId: null,
+              sourceShipmentKey: input.trackingNumber,
+              distinctPackageEvidence: null,
+              carrierId: null,
+              carrierName: "Synthetic Carrier",
+              trackingNumber: input.trackingNumber,
+              extraTrackingNumbers: [],
+              purpose: "incoming",
+              observations: [
+                {
+                  sourceEventKey: input.sourceEventKey,
+                  kind: "delivered",
+                  timeBasis: "stated_event",
+                  time: { kind: "date", value: input.date },
+                  rawStatus: "Delivered",
+                  location: null,
+                  carrierId: null,
+                  carrierName: "Synthetic Carrier",
+                  trackingNumber: input.trackingNumber,
+                },
+              ],
+            },
+          ],
+        },
+        ctx.actor,
+      );
+    const giftShipmentRes = await recordDeliveredShipment({
+      purchaseId: giftOrder.shortcode,
+      url: "https://tracking.example/synthetic-gift",
+      externalKey: "synthetic-gift-tracking",
+      capturedAt: "2026-11-12T12:00:00.000Z",
+      trackingNumber: "SYNTH-GIFT-001",
+      sourceEventKey: "gift-delivered",
+      date: "2026-11-12",
+    });
     const giftShipmentId = `shipment:${giftShipmentRes.shipmentIds[0]}`;
 
     // 2. Household grocery order: bought by Ada for Household.
@@ -551,45 +569,15 @@ describe("calendar overview, detail and timeline reads", () => {
       }),
       ctx.actor,
     );
-    const unknownShipmentRes = await recordShipmentEvidence(
-      ctx.db,
-      {
-        source: {
-          kind: "tracking_page",
-          url: "https://tracking.example/synthetic-unknown",
-          externalKey: "synthetic-unknown-tracking",
-          capturedAt: "2026-11-17T12:00:00.000Z",
-          content: "Delivered",
-        },
-        purchaseId: unknownOrder.shortcode,
-        shipments: [
-          {
-            shipmentId: null,
-            sourceShipmentKey: "SYNTH-UNK-001",
-            distinctPackageEvidence: null,
-            carrierId: null,
-            carrierName: "Synthetic Carrier",
-            trackingNumber: "SYNTH-UNK-001",
-            extraTrackingNumbers: [],
-            purpose: "incoming",
-            observations: [
-              {
-                sourceEventKey: "unknown-delivered",
-                kind: "delivered",
-                timeBasis: "stated_event",
-                time: { kind: "date", value: "2026-11-17" },
-                rawStatus: "Delivered",
-                location: null,
-                carrierId: null,
-                carrierName: "Synthetic Carrier",
-                trackingNumber: "SYNTH-UNK-001",
-              },
-            ],
-          },
-        ],
-      },
-      ctx.actor,
-    );
+    const unknownShipmentRes = await recordDeliveredShipment({
+      purchaseId: unknownOrder.shortcode,
+      url: "https://tracking.example/synthetic-unknown",
+      externalKey: "synthetic-unknown-tracking",
+      capturedAt: "2026-11-17T12:00:00.000Z",
+      trackingNumber: "SYNTH-UNK-001",
+      sourceEventKey: "unknown-delivered",
+      date: "2026-11-17",
+    });
     const unknownShipmentId = `shipment:${unknownShipmentRes.shipmentIds[0]}`;
 
     const benOrder = await createPurchaseEventRecord(

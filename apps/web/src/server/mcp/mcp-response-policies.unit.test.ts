@@ -3,9 +3,9 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
-import type { ShopAccountRpc } from "~/domains/shop/server/operations/rpc";
 import { withCfEnv } from "~/server/cf-env";
 import { externalAccountName } from "~/server/generic/external-account/client";
+import type { ShopAccountRpc } from "~/server/generic/external-account/rpc";
 import type { CurrentParty } from "~/server/http/request-context";
 
 import { callMcpTool } from "../testing/mcp-test-utils";

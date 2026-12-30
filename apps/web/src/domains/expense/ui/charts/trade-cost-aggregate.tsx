@@ -11,7 +11,6 @@ import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
 
 import {
-  formatCurrencyAxisTick,
   orchardAxisStyle,
   orchardBaseOption,
   useChartTokens,
@@ -19,7 +18,7 @@ import {
   seriesTooltipHtml,
   valueAxis,
 } from "~/lib/chart-theme";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
 import { ChartCard, ChartSwatch } from "~/ui/data-ink/chart-card";
 import { EChart } from "~/ui/data-ink/echarts";
 import { HEAT_CLASSES, heatBucket } from "~/ui/data-ink/heat-scale";
@@ -108,7 +107,7 @@ export function TradeBarsAggregate({
           ),
         "shadow",
       ),
-      xAxis: valueAxis(tokens, formatCurrencyAxisTick, { splitNumber: 5 }),
+      xAxis: valueAxis(tokens, formatCompactCurrency, { splitNumber: 5 }),
       yAxis: {
         type: "category",
         data: rows.map((row) => tradeLabel(row.trade)),

@@ -111,27 +111,28 @@ const executeMerge = async (
   const merged = await withMoneyLock(context.db, async (db) => {
     const writeContext = bindEntityKernelContext(context, db);
     const submitted = input.survivorValues;
-    // Checked against the live candidates before the merge removes them.
     const survivorValues =
-      submitted && Object.keys(submitted).length > 0
-        ? await checkSurvivorValues(
-            db,
-            {
-              entity: input.entity,
-              keepId: plan.data.keepId,
-              mergeIds: plan.data.mergeIds,
-              survivorValues: submitted,
-            },
-            async (entity, code) =>
-              (
-                await executeEntityAs(writeContext, "get", {
-                  entity,
-                  id: code,
-                  missing: "null",
-                })
-              ).item,
-          )
-        : null;
+      submitted && Object.keys(submitted).length > 0 ? submitted : null;
+    // Checked against the live candidates before the merge removes them.
+    if (survivorValues) {
+      await checkSurvivorValues(
+        db,
+        {
+          entity: input.entity,
+          keepId: plan.data.keepId,
+          mergeIds: plan.data.mergeIds,
+          survivorValues,
+        },
+        async (entity, code) =>
+          (
+            await executeEntityAs(writeContext, "get", {
+              entity,
+              id: code,
+              missing: "null",
+            })
+          ).item,
+      );
+    }
     const result = await operation.execute(writeContext, input.data);
     // After the merge, so a value taken from a merged-away candidate no
     // longer collides with that candidate's live unique key (Vendor names).

@@ -415,9 +415,6 @@ export function rankFoodSuggestions(params: {
   mealType: MealType;
   date: string;
   limit: number;
-  stock: (
-    row: DiaryFoodRow,
-  ) => { onHand: boolean; stockEntries: number } | null;
 }): DiaryFoodSuggestion[] {
   return rankRepeats({
     ...params,
@@ -445,7 +442,7 @@ export function rankFoodSuggestions(params: {
           timesLogged: rows.length,
           timesInMealType: inSlot.length,
           lastLoggedOn: latest.date,
-          inventory: params.stock(latest),
+          inventory: null,
           draft,
         },
       ];

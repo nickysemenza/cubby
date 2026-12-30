@@ -176,11 +176,11 @@ describe("purchase order reconciliation characterization", () => {
     expect(recorded.allocations.map((row) => row.amountMinor)).toEqual([4000n]);
 
     const foreign: ExtractedOrderCandidate = { ...candidate, currency: "EUR" };
-    const receipt = { externalKey: "synthetic:eur" };
-    const first = await submit("eur-receipt", "b".repeat(64), foreign, {
-      kind: "receipt_photo",
-      externalKey: receipt.externalKey,
-    });
+    const receipt = {
+      kind: "receipt_photo" as const,
+      externalKey: "synthetic:eur",
+    };
+    const first = await submit("eur-receipt", "b".repeat(64), foreign, receipt);
     expect(first.committed).toMatchObject({
       status: "needs_review",
       items: [{ outcome: "conflict", findingCount: 1 }],
@@ -201,10 +201,7 @@ describe("purchase order reconciliation characterization", () => {
     expect(held.payments).toEqual(recorded.payments);
 
     // Replaying the identical receipt is a no-op over the held state.
-    await submit("eur-receipt", "b".repeat(64), foreign, {
-      kind: "receipt_photo",
-      externalKey: receipt.externalKey,
-    });
+    await submit("eur-receipt", "b".repeat(64), foreign, receipt);
     expect(await ledger()).toEqual(held);
   });
 

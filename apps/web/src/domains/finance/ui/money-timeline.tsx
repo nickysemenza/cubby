@@ -4,14 +4,13 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { monthLabel } from "~/domains/project/ui/project-formatting";
 import {
   crossesZero,
-  formatCurrencyAxisTick,
   orchardAxisStyle,
   orchardBaseOption,
   useChartTokens,
   zeroLine,
 } from "~/lib/chart-theme";
 import type { SunroomPattern } from "~/lib/chart-theme";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
 import { ChartSwatch } from "~/ui/data-ink/chart-card";
 import type { WaterfallStep } from "~/ui/data-ink/comparison-options";
 import { EChart, type EChartClickEvent } from "~/ui/data-ink/echarts";
@@ -234,7 +233,7 @@ export function MoneyTimeline({
         axisLabel: {
           ...axis.axisLabel,
           hideOverlap: true,
-          formatter: formatCurrencyAxisTick,
+          formatter: formatCompactCurrency,
         },
       })),
       series: [

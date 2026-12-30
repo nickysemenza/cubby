@@ -49,12 +49,15 @@ import {
   proposalDisplayName,
   type ImagesById,
 } from "./photo-review-model";
-import { representativePhoto } from "./photo-review-shelf";
+import {
+  proposalApparelFields,
+  representativePhoto,
+} from "./photo-review-shelf";
 import {
   canEditPhotoField,
-  parsePhotoTableEdit,
   PartialPhotoSave,
   PHOTO_EDIT_LABELS,
+  photoTablePatch,
   productPhotoEditor,
   receivePhotoEditor,
   type PhotoTableEdit,
@@ -313,36 +316,34 @@ export function PhotoReviewTable({
             {children ?? (value || "—")}
           </PhotoTableCell>
         );
-        const apparel = (proposal: PhotoGroupProposal) =>
-          proposal.product.kind === "create"
-            ? proposal.product.create
-            : {
-                ...proposal.review?.observedIdentity,
-                ...proposal.review?.productChanges,
-              };
         const addApparel = (field: "size" | "color", size: number) =>
           add(
-            helper.accessor(({ proposal }) => apparel(proposal)[field] ?? "", {
-              id: field,
-              header: PHOTO_EDIT_LABELS[field],
-              size,
-              cell: ({ getValue, row }) => {
-                const proposal = row.original.proposal;
-                const value = getValue();
-                const system =
-                  field === "size" ? apparel(proposal).sizeSystem : null;
-                return editable(
-                  proposal,
-                  field,
-                  value,
-                  system &&
-                    value &&
-                    !value.toLowerCase().includes(system.toLowerCase())
-                    ? `${system} ${value}`
-                    : undefined,
-                );
+            helper.accessor(
+              ({ proposal }) => proposalApparelFields(proposal)[field] ?? "",
+              {
+                id: field,
+                header: PHOTO_EDIT_LABELS[field],
+                size,
+                cell: ({ getValue, row }) => {
+                  const proposal = row.original.proposal;
+                  const value = getValue();
+                  const system =
+                    field === "size"
+                      ? proposalApparelFields(proposal).sizeSystem
+                      : null;
+                  return editable(
+                    proposal,
+                    field,
+                    value,
+                    system &&
+                      value &&
+                      !value.toLowerCase().includes(system.toLowerCase())
+                      ? `${system} ${value}`
+                      : undefined,
+                  );
+                },
               },
-            }),
+            ),
           );
         addApparel("size", 77);
         add(
@@ -449,37 +450,47 @@ export function PhotoReviewTable({
           ["notes", "Notes", 220],
         ] as const) {
           add(
-            helper.accessor(({ proposal }) => apparel(proposal)[key] ?? "", {
-              id: key,
-              header: label,
-              size,
-              cell: ({ getValue }) => (
-                <span className="line-clamp-4" title={getValue() || undefined}>
-                  {getValue() || "—"}
-                </span>
-              ),
-            }),
+            helper.accessor(
+              ({ proposal }) => proposalApparelFields(proposal)[key] ?? "",
+              {
+                id: key,
+                header: label,
+                size,
+                cell: ({ getValue }) => (
+                  <span
+                    className="line-clamp-4"
+                    title={getValue() || undefined}
+                  >
+                    {getValue() || "—"}
+                  </span>
+                ),
+              },
+            ),
           );
         }
         add(
-          helper.accessor(({ proposal }) => apparel(proposal).categoryId, {
-            id: "category",
-            header: "Category",
-            size: 175,
-            enableSorting: false,
-            cell: ({ getValue }) => {
-              const id = getValue();
-              return id ? (
-                <EntityRefLink entity="productCategory" id={id} />
-              ) : (
-                "—"
-              );
+          helper.accessor(
+            ({ proposal }) => proposalApparelFields(proposal).categoryId,
+            {
+              id: "category",
+              header: "Category",
+              size: 175,
+              enableSorting: false,
+              cell: ({ getValue }) => {
+                const id = getValue();
+                return id ? (
+                  <EntityRefLink entity="productCategory" id={id} />
+                ) : (
+                  "—"
+                );
+              },
             },
-          }),
+          ),
         );
         add(
           helper.accessor(
-            ({ proposal }) => apparel(proposal).tags?.join(", ") ?? "",
+            ({ proposal }) =>
+              proposalApparelFields(proposal).tags?.join(", ") ?? "",
             {
               id: "tags",
               header: "Tags",
@@ -597,7 +608,7 @@ export function PhotoReviewTable({
           }}
           onSubmit={async (patch) => {
             try {
-              await save(editor.rows, parsePhotoTableEdit(patch));
+              await save(editor.rows, photoTablePatch.parse(patch));
               setEditor(null);
             } catch (error) {
               if (error instanceof PartialPhotoSave) {

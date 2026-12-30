@@ -2,14 +2,26 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { expenseFilters } from "./16-expense/filters";
 import {
+  decodeFilterLiteral,
+  encodeFilterLiteral,
+  FILTER_ALL,
+  FILTER_ANY,
+  FILTER_EXACT,
+  FILTER_LITERAL_PREFIX,
+  FILTER_NONE,
+  FILTER_NOT_PREFIX,
+  FILTER_SUBTREE,
+} from "../filter-sentinel-fields";
+import {
   buildFiltersFromManifest,
   compileFilterCodec,
   decodeFilters,
   encodeFilters,
+  multiSelectFilterFn,
+  sectionExclusion,
   summarizeListState,
   type FilterSpecCore,
 } from "./list-filters";
-import { FILTER_ANY, FILTER_NONE } from "../filter-sentinel-fields";
 
 describe("Expense text filter persistence", () => {
   it.each([
@@ -99,5 +111,107 @@ describe("nullable filter summaries", () => {
         category: `forest,${FILTER_ANY},${FILTER_NONE}`,
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("literal tag values colliding with filter control sentinels", () => {
+  const tagSpec = {
+    columnId: "tags",
+    field: "tagFilters",
+    kind: "multiselect",
+    nullable: { field: "tagsPresenceFilter", label: "tags" },
+    match: { field: "tagsMatch" },
+    exclude: { field: "tagsExclude" },
+  } satisfies FilterSpecCore;
+
+  it.each([
+    "__not__:blue",
+    FILTER_ANY,
+    FILTER_NONE,
+    FILTER_ALL,
+    FILTER_EXACT,
+    FILTER_SUBTREE,
+    `${FILTER_LITERAL_PREFIX}nested`,
+  ])(
+    "round-trips literal tag %s on include and exclude sides without colliding with sentinels",
+    (rawTag) => {
+      const encoded = encodeFilterLiteral(rawTag);
+      expect(encoded.startsWith(FILTER_LITERAL_PREFIX)).toBe(true);
+      expect(decodeFilterLiteral(encoded)).toBe(rawTag);
+
+      // Include side: URL round-trip + manifest query patch.
+      const codec = compileFilterCodec([tagSpec]);
+      const incParams = codec.encode((id) =>
+        id === "tags" ? [encoded] : undefined,
+      );
+      const incRestored = codec.decode(incParams);
+      expect(incRestored).toEqual([{ id: "tags", value: [encoded] }]);
+      expect(
+        buildFiltersFromManifest(
+          [tagSpec],
+          (id) => incRestored.find((f) => f.id === id)?.value,
+        ),
+      ).toEqual({ tagFilters: [rawTag] });
+
+      // Exclude side: URL round-trip + manifest query patch.
+      const excludedToken = `${FILTER_NOT_PREFIX}${encoded}`;
+      const excParams = codec.encode((id) =>
+        id === "tags" ? [excludedToken] : undefined,
+      );
+      const excRestored = codec.decode(excParams);
+      expect(excRestored).toEqual([{ id: "tags", value: [excludedToken] }]);
+      const expectedExcludeWire =
+        rawTag === FILTER_NONE || rawTag.startsWith(FILTER_LITERAL_PREFIX)
+          ? encodeFilterLiteral(rawTag)
+          : rawTag;
+      expect(
+        buildFiltersFromManifest(
+          [tagSpec],
+          (id) => excRestored.find((f) => f.id === id)?.value,
+        ),
+      ).toEqual({ tagsExclude: [expectedExcludeWire] });
+
+      // Client-side multiselect predicate matches the literal tag, not empty cells.
+      const rowOf = (val: string | null) => ({ getValue: () => val });
+      expect(multiSelectFilterFn(rowOf(rawTag), "tags", [encoded])).toBe(true);
+      expect(multiSelectFilterFn(rowOf(null), "tags", [encoded])).toBe(false);
+      expect(multiSelectFilterFn(rowOf(rawTag), "tags", [excludedToken])).toBe(
+        false,
+      );
+      expect(multiSelectFilterFn(rowOf(null), "tags", [excludedToken])).toBe(
+        true,
+      );
+
+      // Human-readable summary shows the raw tag text without the escape prefix.
+      expect(summarizeListState([tagSpec], incParams)).toContain(rawTag);
+    },
+  );
+
+  it("preserves legacy control sentinels and ordinary tags unchanged", () => {
+    expect(encodeFilterLiteral("winter")).toBe("winter");
+    expect(decodeFilterLiteral("winter")).toBe("winter");
+
+    const codec = compileFilterCodec([tagSpec]);
+    const legacy = codec.decode({
+      tags: `winter,${FILTER_ALL}`,
+      tagsExclude: `blue,${FILTER_NONE}`,
+    });
+    expect(
+      buildFiltersFromManifest(
+        [tagSpec],
+        (id) => legacy.find((f) => f.id === id)?.value,
+      ),
+    ).toEqual({
+      tagFilters: ["winter"],
+      tagsMatch: "all",
+      tagsExclude: ["blue", FILTER_NONE],
+    });
+
+    // Hiding a group section whose key is a literal sentinel tag encodes it.
+    const hidden = sectionExclusion(tagSpec, { key: "__not__:blue" }, []);
+    expect(hidden).toEqual({
+      values: [`${FILTER_NOT_PREFIX}${FILTER_LITERAL_PREFIX}__not__:blue`],
+      reason: null,
+    });
   });
 });

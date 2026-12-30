@@ -11,13 +11,19 @@ use image::{
 use wasm_bindgen::prelude::*;
 
 const MAX_SOURCE: usize = 3 * 1024 * 1024;
-const MAX_PIXELS: u64 = 6_000_000;
+pub(crate) const MAX_PIXELS: u64 = 6_000_000;
 const MAX_DECODED: u64 = 24 * 1024 * 1024;
 const MAX_OUTPUT: usize = 128 * 1024;
 // Decoder output limits are not a working-memory cap. Reserve for progressive
 // coefficients, component planes and decoded RGB, independent of file size.
-const MAX_CODEC_WORKING: u64 = 48 * 1024 * 1024;
+pub(crate) const MAX_CODEC_WORKING: u64 = 48 * 1024 * 1024;
 const CODEC_BYTES_PER_PIXEL: u64 = 16;
+
+pub(crate) fn exceeds_jpeg_working_memory(width: u32, height: u32) -> bool {
+    let padded_pixels =
+        (u64::from(width).div_ceil(32) * 32) * (u64::from(height).div_ceil(32) * 32);
+    padded_pixels * CODEC_BYTES_PER_PIXEL > MAX_CODEC_WORKING
+}
 
 /// Hard output bound: noisy images cannot allocate an arbitrarily large JPEG.
 struct BoundedJpeg(Vec<u8>, usize);
@@ -32,6 +38,23 @@ impl Write for BoundedJpeg {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+fn encode_bounded_jpeg(image: &DynamicImage, quality: u8, max_output: usize) -> Option<Vec<u8>> {
+    let mut output = BoundedJpeg(Vec::new(), max_output);
+    let mut encoder = jpeg_encoder::Encoder::new(&mut output, quality);
+    // Streaming interleaved chroma subsampling preserves spatial text detail
+    // within the byte budget without full-frame coefficient storage.
+    encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+    encoder
+        .encode(
+            image.as_bytes(),
+            image.width() as u16,
+            image.height() as u16,
+            jpeg_encoder::ColorType::Rgb,
+        )
+        .ok()
+        .map(|()| output.0)
 }
 
 fn limits() -> Limits {
@@ -57,12 +80,8 @@ fn decode_still(
     decoder.set_limits(limits()).map_err(|e| e.to_string())?;
     check_pixels(&decoder)?;
     let (width, height) = decoder.dimensions();
-    if check_jpeg_working_memory {
-        let padded_pixels =
-            u64::from(width.div_ceil(32) * 32) * u64::from(height.div_ceil(32) * 32);
-        if padded_pixels * CODEC_BYTES_PER_PIXEL > MAX_CODEC_WORKING {
-            return Err("Image exceeds JPEG working memory budget".into());
-        }
+    if check_jpeg_working_memory && exceeds_jpeg_working_memory(width, height) {
+        return Err("Image exceeds JPEG working memory budget".into());
     }
     let orientation = decoder.orientation().map_err(|e| e.to_string())?;
     let decoded = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
@@ -154,21 +173,8 @@ pub fn prepare_model_image(bytes: &[u8], detail: bool) -> Result<Vec<u8>, String
             &resized
         };
         for &quality in qualities {
-            let mut output = BoundedJpeg(Vec::new(), MAX_OUTPUT);
-            let mut encoder = jpeg_encoder::Encoder::new(&mut output, quality);
-            // Streaming interleaved chroma subsampling preserves spatial text detail
-            // within the byte budget without full-frame coefficient storage.
-            encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
-            if encoder
-                .encode(
-                    pixels.as_bytes(),
-                    pixels.width() as u16,
-                    pixels.height() as u16,
-                    jpeg_encoder::ColorType::Rgb,
-                )
-                .is_ok()
-            {
-                return Ok(output.0);
+            if let Some(jpeg) = encode_bounded_jpeg(pixels, quality, MAX_OUTPUT) {
+                return Ok(jpeg);
             }
         }
     }
@@ -324,19 +330,8 @@ pub fn prepare_analysis_png(
     );
     oriented.apply_orientation(orientation);
     for quality in [85, 70, 50] {
-        let mut jpeg = BoundedJpeg(Vec::new(), max_output);
-        let mut encoder = jpeg_encoder::Encoder::new(&mut jpeg, quality);
-        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
-        if encoder
-            .encode(
-                oriented.as_bytes(),
-                oriented.width() as u16,
-                oriented.height() as u16,
-                jpeg_encoder::ColorType::Rgb,
-            )
-            .is_ok()
-        {
-            return Ok(jpeg.0);
+        if let Some(jpeg) = encode_bounded_jpeg(&oriented, quality, max_output) {
+            return Ok(jpeg);
         }
     }
     Err("Analysis rendition exceeds byte budget".into())

@@ -23,7 +23,7 @@ import {
 } from "~/lib/recipe-totals-gaps";
 import { parseInput } from "~/server/errors/parse-input";
 import type { ReportServices as Services } from "~/server/generic/entity-report/repo/dependency";
-import { amountFormatter } from "~/server/generic/entity-report/repo/records";
+import { formatAmount } from "~/server/generic/entity-report/repo/records";
 
 type Records = Extract<ReportBlock, { kind: "records" }>;
 type Tone = "positive" | "warning" | "destructive" | "muted";
@@ -85,7 +85,6 @@ export async function recipeAvailabilityReport(
     setting?.decisions,
     setting?.scale,
   );
-  const formatAmount = await amountFormatter();
   const { assumedNames, hasQuantityIssues, shortfalls, ready } =
     recipeAvailabilityVerdict(
       availability.ingredients,

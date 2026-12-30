@@ -6,6 +6,7 @@ import type { FieldSuggestionsInput } from "@cubby/schemas/ai";
 
 import { aiContract, aiStreamsContract } from "~/domains/ai/ai.contract";
 import { applyFinanceCategorySuggestion } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
+import { findLocationsNeedingAiDescription } from "~/domains/location/server/repo/crud";
 import {
   loadRatingCategories,
   ratingCategory,
@@ -16,7 +17,6 @@ import {
   describeLocation,
   detectInventoryItems,
   enqueueLocationDescriptionBackfill,
-  selectLocationDescriptionBackfill,
 } from "~/server/ai/enrichment/location-vision";
 import { suggestUsdaFood } from "~/server/ai/enrichment/usda-match";
 import { estimateMealFood } from "~/server/ai/estimate-meal-food";
@@ -52,7 +52,7 @@ export function backfillLocationDescriptionsWorkflow(
 ) {
   return streamCoordinator({
     signal,
-    select: () => selectLocationDescriptionBackfill(db),
+    select: () => findLocationsNeedingAiDescription(db),
     total: (locationIds) => locationIds.length,
     commit: async (locationIds) => ({
       enqueued: await enqueueLocationDescriptionBackfill(locationIds),

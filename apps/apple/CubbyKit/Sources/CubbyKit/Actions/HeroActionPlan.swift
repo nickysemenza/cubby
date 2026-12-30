@@ -104,18 +104,10 @@ public struct HeroActionCondition: Decodable, Sendable, Hashable {
     public let noneOf: [String]?
 
     public func holds(in raw: JSONValue) -> Bool {
-        let value = raw.planValue(path)?.stringValue
+        let value = raw.pathValue(path)?.stringValue
         if let oneOf, !oneOf.contains(where: { $0 == value }) { return false }
         if let noneOf, let value, noneOf.contains(value) { return false }
         return true
-    }
-}
-
-extension JSONValue {
-    /// A plan path against a row: a bare field key reads through its field envelope, a longer
-    /// path walks the raw record.
-    func planValue(_ path: String) -> JSONValue? {
-        path.contains(where: { $0 == "." || $0 == "[" }) ? pathValue(path) : recordValue(path)
     }
 }
 

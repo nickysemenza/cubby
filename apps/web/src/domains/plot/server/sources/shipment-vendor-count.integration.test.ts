@@ -1,4 +1,5 @@
 import { buildFiltersFromManifest } from "@cubby/schemas/entity-definitions/list-filters";
+import { filterGetterFromColumnFilters } from "@cubby/schemas/entity-definitions/list-filters";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import {
   FILTER_ANY,
@@ -20,7 +21,6 @@ import {
   SHIPMENT_MULTIPLE_MERCHANTS_LABEL,
 } from "~/domains/shipment/server/repo/shipment-vendor";
 import { groupPathFilters } from "~/entity/entity-list/group-drill-down";
-import { filterGetterFromColumnFilters } from "~/entity/filters";
 import { generatedEntityFilterCodecs } from "~/entity/generated/entity-filter-codecs.gen";
 import { parseEntityListInput } from "~/entity/model/list-contracts";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";

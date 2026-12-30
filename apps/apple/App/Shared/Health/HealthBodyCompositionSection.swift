@@ -120,11 +120,6 @@ final class HealthBodyCompositionModel {
         }
     }
 
-    /// Hides the section on a 403 refusal, as a revoked catalog does; other errors offer a retry.
-    static func failureMessage(for error: any Error) -> String? {
-        (error as? CubbyAPIError)?.status == 403 ? nil : error.userMessage
-    }
-
     func load(
         member: LedgerPartyShortcode?,
         client: CubbyClient,
@@ -169,7 +164,7 @@ final class HealthBodyCompositionModel {
             frame = nil
             loadedRange = nil
             selection.release()
-            failure = Self.failureMessage(for: error)
+            failure = HealthPresentation.chartFailureMessage(for: error)
             if failure != nil {
                 Diagnostics.report(error, context: "health.body-composition")
             } else {

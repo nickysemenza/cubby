@@ -21,23 +21,38 @@ import {
   sourceTransactionRecordProviderStatus,
   sourceTransactionRecordMatchState,
 } from "../source-transaction-record-fields";
-const enumPresentation = (values: readonly string[], quiet?: string) => ({
-  display: {
-    optionRole: "status" as const,
-    optionColor: "neutral-status" as const,
-    optionGlyph: "info" as const,
-  },
-  control: {
-    kind: "select" as const,
-    options: values.map((value) => ({
-      value,
-      label: capitalize(value.replaceAll("_", " ")),
-      color: "neutral-status" as const,
-      glyph: "info" as const,
-      ...(value === quiet ? { quiet: true as const } : {}),
-    })),
-  },
-});
+const enumPresentation = (
+  values: readonly string[],
+  options?:
+    | string
+    | {
+        quiet?: string;
+        columnGroup?: string;
+        mobile?: { slot: "meta"; priority: number };
+      },
+) => {
+  const { quiet, columnGroup, mobile } =
+    typeof options === "string" ? { quiet: options } : (options ?? {});
+  return {
+    display: {
+      ...(mobile ? { mobile } : {}),
+      ...(columnGroup ? { columnGroup } : {}),
+      optionRole: "status" as const,
+      optionColor: "neutral-status" as const,
+      optionGlyph: "info" as const,
+    },
+    control: {
+      kind: "select" as const,
+      options: values.map((value) => ({
+        value,
+        label: capitalize(value.replaceAll("_", " ")),
+        color: "neutral-status" as const,
+        glyph: "info" as const,
+        ...(value === quiet ? { quiet: true as const } : {}),
+      })),
+    },
+  };
+};
 
 const reviewStatePresentation = enumPresentation(
   sourceOccurrenceReviewState.options,
@@ -766,23 +781,9 @@ const { definition, readSchemas } = defineEntityModel({
         column: {},
         kind: "enum",
         nullable: true,
-        display: {
+        ...enumPresentation(sourceTransactionRecordProviderStatus.options, {
           columnGroup: "Source",
-          optionRole: "status",
-          optionColor: "neutral-status",
-          optionGlyph: "info",
-        },
-        control: {
-          kind: "select",
-          options: sourceTransactionRecordProviderStatus.options.map(
-            (value) => ({
-              value,
-              label: capitalize(value.replaceAll("_", " ")),
-              color: "neutral-status",
-              glyph: "info",
-            }),
-          ),
-        },
+        }),
         validation: readOnly(sourceTransactionRecordProviderStatus.nullable()),
       },
       {
@@ -823,21 +824,9 @@ const { definition, readSchemas } = defineEntityModel({
           ],
         },
         kind: "enum",
-        display: {
+        ...enumPresentation(sourceTransactionRecordDisposition.options, {
           columnGroup: "Disposition",
-          optionRole: "status",
-          optionColor: "neutral-status",
-          optionGlyph: "info",
-        },
-        control: {
-          kind: "select",
-          options: sourceTransactionRecordDisposition.options.map((value) => ({
-            value,
-            label: capitalize(value.replaceAll("_", " ")),
-            color: "neutral-status",
-            glyph: "info",
-          })),
-        },
+        }),
         validation: {
           read: sourceTransactionRecordDisposition,
           create: null,
@@ -857,23 +846,9 @@ const { definition, readSchemas } = defineEntityModel({
         },
         kind: "enum",
         nullable: true,
-        display: {
+        ...enumPresentation(sourceTransactionRecordDispositionReason.options, {
           columnGroup: "Disposition",
-          optionRole: "status",
-          optionColor: "neutral-status",
-          optionGlyph: "info",
-        },
-        control: {
-          kind: "select",
-          options: sourceTransactionRecordDispositionReason.options.map(
-            (value) => ({
-              value,
-              label: capitalize(value.replaceAll("_", " ")),
-              color: "neutral-status",
-              glyph: "info",
-            }),
-          ),
-        },
+        }),
         validation: {
           read: sourceTransactionRecordDispositionReason.nullable(),
           create: null,
@@ -992,23 +967,11 @@ const { definition, readSchemas } = defineEntityModel({
           ],
         },
         kind: "enum",
-        display: {
-          mobile: { slot: "meta", priority: 30 },
+        ...enumPresentation(sourceTransactionRecordMatchState.options, {
+          quiet: "matched",
           columnGroup: "Reconciliation",
-          optionRole: "status",
-          optionColor: "neutral-status",
-          optionGlyph: "info",
-        },
-        control: {
-          kind: "select",
-          options: sourceTransactionRecordMatchState.options.map((value) => ({
-            value,
-            label: capitalize(value.replaceAll("_", " ")),
-            color: "neutral-status",
-            glyph: "info",
-            ...(value === "matched" ? { quiet: true as const } : {}),
-          })),
-        },
+          mobile: { slot: "meta", priority: 30 },
+        }),
         validation: readOnly(sourceTransactionRecordMatchState),
       },
       {

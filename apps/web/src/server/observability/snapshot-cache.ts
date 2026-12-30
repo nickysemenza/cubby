@@ -140,11 +140,14 @@ export async function readWithNightSnapshot<T>(
   forceRefresh = false,
   preferSnapshot = false,
   db?: Database,
+  options?: { readonly nightForceRefresh?: boolean },
 ) {
   const now = new Date();
   const until = quietHoursEnd(now);
   const nightMode = until !== null;
-  const serveNightSnapshot = nightMode && !(preferSnapshot && forceRefresh);
+  const serveNightSnapshot =
+    nightMode &&
+    !(preferSnapshot && forceRefresh && (options?.nightForceRefresh ?? true));
   const port = getDatabaseFreshnessPort();
   const snapshotDb = db ? strongSnapshotDb(db) : undefined;
 

@@ -5,7 +5,6 @@ import { useCallback, useMemo } from "react";
 import {
   CHART_PALETTE_VARS,
   escapeTooltipHtml,
-  formatCurrencyAxisTick,
   orchardAxisStyle,
   orchardBaseOption,
   patternedItemStyle,
@@ -17,7 +16,7 @@ import {
   seriesTooltipHtml,
   valueAxis,
 } from "~/lib/chart-theme";
-import { formatCurrency } from "~/lib/number-format";
+import { formatCompactCurrency, formatCurrency } from "~/lib/number-format";
 import {
   ChartCard,
   type ChartRowsDatum,
@@ -114,7 +113,7 @@ export function RankedBarBreakdown<T extends RankedBarRow>({
   showValueLabel = false,
   formatValue = formatChartCurrency,
   formatLabel,
-  axisBottomFormat = formatCurrencyAxisTick,
+  axisBottomFormat = formatCompactCurrency,
   formatAxisLabel,
   renderLabel,
   tooltipDetail,
@@ -477,7 +476,7 @@ export function SpendTrend({
         },
         { boundaryGap: false },
       ),
-      yAxis: valueAxis(tokens, formatCurrencyAxisTick, {
+      yAxis: valueAxis(tokens, formatCompactCurrency, {
         min: yMin,
         max: yMax,
       }),

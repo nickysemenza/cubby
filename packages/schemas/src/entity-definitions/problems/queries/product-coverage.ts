@@ -76,7 +76,6 @@ export const productCoverageProblemQueries = [
       kind: "derived",
       diagnostic: "title-derivable-unit-size",
       grain: "proposal",
-      inputs: [{ entity: "product", filters: [] }],
       operations: [
         {
           label:

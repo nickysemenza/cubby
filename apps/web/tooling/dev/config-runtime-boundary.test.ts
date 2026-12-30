@@ -99,21 +99,13 @@ test("Cloudflare config keeps the runtime Job limits and identity loadable", asy
   for (const file of [
     "src/server/worker/queue.ts",
     "src/server/worker/background-queue-consumer.json",
-  ]) {
-    assert.equal(
-      isFileLoadingAllowed(environmentConfig, path.resolve(root, file)),
-      true,
-      `${file} must remain loadable by the Job runtime`,
-    );
-  }
-  for (const file of [
     "worker-identity.json",
     "src/server/worker-identity.ts",
   ]) {
     assert.equal(
-      isFileLoadingAllowed(environmentConfig, path.join(root, file)),
+      isFileLoadingAllowed(environmentConfig, path.resolve(root, file)),
       true,
-      `${file} must remain loadable by the Worker runtime`,
+      `${file} must remain loadable by the runtime`,
     );
   }
   assert.equal(

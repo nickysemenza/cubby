@@ -205,7 +205,7 @@ async function mount(path: string, empty = false, contactSheet = false) {
     };
   });
   await harness.loadRouter();
-  render(<div />, { wrapper: harness.routerWrapper });
+  render(<div />, { wrapper: harness.wrapper });
   return {
     requests,
     optionRequests,
@@ -520,10 +520,7 @@ it.each([1440, 402])(
     await waitFor(() =>
       expect(resetTile).toHaveAttribute("aria-current", "true"),
     );
-    expect(
-      (await screen.findAllByRole("button", { name: "Close inspector" }))
-        .length,
-    ).toBeGreaterThan(0);
+    await screen.findAllByRole("button", { name: "Close inspector" });
   },
 );
 
@@ -836,7 +833,7 @@ it("bulk-edits all matching identities including an unloaded record", async () =
       throw new Error(`Unexpected selection operation ${operation}`);
     });
     await harness.loadRouter();
-    render(<div />, { wrapper: harness.routerWrapper });
+    render(<div />, { wrapper: harness.wrapper });
     await screen.findByRole("link", { name: first.name });
     expect(screen.queryByRole("link", { name: unloaded.name })).toBeNull();
     await userEvent.click(screen.getByRole("checkbox", { name: "Select all" }));

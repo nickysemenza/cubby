@@ -800,12 +800,6 @@ function buildOutingsContext(
       const eligibleSets = dataset.sets.filter((s) =>
         isEligibleShowSet(s, member.id),
       );
-      const ratingBySet = new Map<string, number | null>(
-        eligibleSets.map((s) => [
-          s.id,
-          setAttendanceByKey.get(`${s.id}:${member.id}`)?.rating ?? null,
-        ]),
-      );
       const targets = buildShowTargets(
         eligibleSets.map((s) => {
           const parentOuting = outingById.get(s.outingId)!;
@@ -824,10 +818,11 @@ function buildOutingsContext(
             outingName: parentOuting.name,
             outingShortcode: parentOuting.shortcode,
             placeName,
+            rating:
+              setAttendanceByKey.get(`${s.id}:${member.id}`)?.rating ?? null,
           };
         }),
         artistNamesBySet,
-        ratingBySet,
       );
 
       for (const target of targets) {

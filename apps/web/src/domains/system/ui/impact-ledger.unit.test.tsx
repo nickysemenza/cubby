@@ -300,11 +300,13 @@ describe("A · Impact Ledger operator UI", () => {
       "href",
       "/system/sources?source=ai&focus=pass%3Aprovider%3Aopenai%3Aprovider_blocked",
     );
-    const inspector = screen.getByRole("complementary", {
-      name: "Provider openai · Blocked details",
-    });
-    expect(within(inspector).getByText("Next eligible retry")).toBeVisible();
-    expect(within(inspector).getByText(/in 10m/u)).toBeVisible();
+    const inspector = document.querySelector<HTMLElement>(
+      "[data-impact-inspector-focus]",
+    );
+    expect(inspector).not.toBeNull();
+    const retryTerm = within(inspector!).getByText("Next eligible retry");
+    expect(retryTerm).toBeVisible();
+    expect(retryTerm.nextElementSibling).toHaveTextContent("+10 min");
     expect(
       screen.queryByRole("button", {
         name: /Clear block|Clear expired block/i,

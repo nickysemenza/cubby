@@ -1,7 +1,11 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { partitionEntityFiles } from "@cubby/schemas/image";
 import type { UsdaFoodListRow } from "@cubby/schemas/usda";
-import { type NutrientKey, TIER1_NUTRIENTS } from "@cubby/schemas/usda-food";
+import {
+  type NutrientKey,
+  TIER1_NUTRIENT_KEYS,
+  TIER1_NUTRIENTS,
+} from "@cubby/schemas/usda-food";
 import { useId, useMemo, useRef, useState } from "react";
 import {
   type FieldValues,
@@ -313,10 +317,10 @@ export function ProductUsdaFoodField({
   );
 }
 
-// FDA Nutrition Facts label order: the macro block, then `TIER1_NUTRIENTS`'
-// own grouping — matches `NutritionLabel`'s `ROW_ORDER` so the read and edit
-// surfaces agree on nutrient ordering.
-const LABEL_NUTRIENT_ORDER: readonly NutrientKey[] = [
+// FDA Nutrition Facts label order: `kcal`, the macro block, then the rest of
+// `TIER1_NUTRIENTS` in declaration order — matches `NutritionLabel`'s
+// `ROW_ORDER` so the read and edit surfaces stay aligned when the catalog grows.
+const LABEL_MACRO_ORDER: readonly NutrientKey[] = [
   "kcal",
   "fat",
   "saturated_fat",
@@ -325,20 +329,10 @@ const LABEL_NUTRIENT_ORDER: readonly NutrientKey[] = [
   "carbs",
   "fiber",
   "protein",
-  "calcium",
-  "iron",
-  "potassium",
-  "vitamin_d",
-  "magnesium",
-  "zinc",
-  "selenium",
-  "vitamin_a",
-  "vitamin_e",
-  "vitamin_k",
-  "vitamin_c",
-  "vitamin_b6",
-  "vitamin_b12",
-  "folate",
+];
+const LABEL_NUTRIENT_ORDER: readonly NutrientKey[] = [
+  ...LABEL_MACRO_ORDER,
+  ...TIER1_NUTRIENT_KEYS.filter((key) => !LABEL_MACRO_ORDER.includes(key)),
 ];
 
 /**

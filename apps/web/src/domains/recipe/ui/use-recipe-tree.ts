@@ -4,7 +4,6 @@ import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { useMemo } from "react";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
-import { getIngredientName } from "~/entity/presentation/recipe-utils";
 import type { RecipeCostingIngredient } from "~/lib/recipe-costing";
 import {
   computeRecipeCosting,
@@ -16,6 +15,7 @@ import {
   resolveLineChoice,
   resolveRecipeDecisions,
 } from "~/lib/recipe-decisions";
+import { getRecipeIngredientName } from "~/lib/recipe-graph";
 
 import { buildRecipeTree } from "./recipe-tree";
 import { WASM_YIELD_PORTS } from "./yield-ports";
@@ -111,7 +111,7 @@ export function useRecipeTree(
         byId: computeRecipeCosting(
           [scaledRecipe, ...subRecipes],
           ingMap,
-          getIngredientName,
+          getRecipeIngredientName,
           recipeMap,
         ),
       };
@@ -124,7 +124,7 @@ export function useRecipeTree(
     const [rootCosting, ...childCosting] = computeRecipeCostingList(
       [scaledRecipe, ...occurrences.map(({ recipe }) => recipe)],
       ingMap,
-      getIngredientName,
+      getRecipeIngredientName,
       recipeMap,
       {
         rootDecisions: [

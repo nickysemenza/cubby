@@ -1,3 +1,14 @@
+import {
+  compileFilterCodec,
+  clearedFiltersParam,
+  FILTERS_KEY,
+  type FilterCodec,
+  type FilterSpecCore,
+  type FilterValue,
+  paramToSort,
+  resolveOpeningFilters,
+  sortToParam,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type { SortParams } from "@cubby/schemas/pagination";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
@@ -17,17 +28,6 @@ import {
 } from "react";
 import { z } from "zod";
 
-import {
-  compileFilterCodec,
-  clearedFiltersParam,
-  FILTERS_KEY,
-  type FilterCodec,
-  type FilterSpecCore,
-  type FilterValue,
-  paramToSort,
-  resolveOpeningFilters,
-  sortToParam,
-} from "~/entity/filters";
 import {
   buildSortsParams,
   defaultPagination,

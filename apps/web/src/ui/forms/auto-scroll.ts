@@ -3,10 +3,7 @@ interface DndPoint {
   y: number;
 }
 
-type DndAutoScrollAxis = "horizontal" | "vertical" | "both";
-
 export interface DndAutoScrollOptions {
-  axis?: DndAutoScrollAxis;
   edgeSize?: number;
   maxSpeed?: number;
   onScroll?: (container: HTMLElement) => void;
@@ -31,21 +28,11 @@ function edgeVelocity(
 function computeDndScrollVelocity(
   rect: Pick<DOMRect, "left" | "right" | "top" | "bottom">,
   point: DndPoint,
-  {
-    axis = "both",
-    edgeSize = 32,
-    maxSpeed = 18,
-  }: Omit<DndAutoScrollOptions, "onScroll"> = {},
+  { edgeSize = 32, maxSpeed = 18 }: Omit<DndAutoScrollOptions, "onScroll"> = {},
 ): DndPoint {
   return {
-    x:
-      axis === "vertical"
-        ? 0
-        : edgeVelocity(point.x, rect.left, rect.right, edgeSize, maxSpeed),
-    y:
-      axis === "horizontal"
-        ? 0
-        : edgeVelocity(point.y, rect.top, rect.bottom, edgeSize, maxSpeed),
+    x: edgeVelocity(point.x, rect.left, rect.right, edgeSize, maxSpeed),
+    y: edgeVelocity(point.y, rect.top, rect.bottom, edgeSize, maxSpeed),
   };
 }
 

@@ -53,10 +53,11 @@ import {
 } from "./page/page-loads-context";
 import { PageNotice } from "./page/page-notice";
 import { RecordsBlockView, RecordsDetailActions } from "./records-block";
-import { ReportVerb, ReportRefLink } from "./records-ledger";
+import { ReportRefLink } from "./records-ledger";
 import { reportIsEmpty } from "./report-empty";
 import { reportFailureOf } from "./report-failure";
 import { isCutTo } from "./report-limit";
+import { ReportVerb } from "./report-verb";
 
 type RecordReportInput = Omit<EntityReportInput, "scope"> & { id: string };
 

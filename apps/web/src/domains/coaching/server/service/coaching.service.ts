@@ -839,7 +839,6 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       healthWeightsByDate,
       diaryByDate,
       historicalRecords: historicalRows.map((r) => ({
-        recordKind: r.recordKind,
         date: r.date,
         source: r.source,
         externalKey: r.externalKey,

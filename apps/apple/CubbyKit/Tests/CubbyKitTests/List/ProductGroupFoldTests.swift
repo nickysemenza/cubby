@@ -12,14 +12,7 @@ private typealias FoldStub = StubURLProtocol<ProductGroupFoldTests>
 @MainActor
 struct ProductGroupFoldTests {
     private func makeClient() throws -> CubbyClient {
-        let store = InMemorySessionTokenStore()
-        try store.save(.bearer("tok"), for: "localhost:3000")
-        let credentials = CredentialProvider(host: "localhost:3000", store: store)
-        return CubbyClient(
-            baseURL: URL(string: "http://localhost:3000")!,
-            credentials: credentials,
-            session: FoldStub.session(parking: true)
-        )
+        try Fixtures.client(session: FoldStub.session(parking: true))
     }
 
     private nonisolated static func requestBody(_ request: URLRequest) -> JSONValue {
@@ -418,7 +411,6 @@ struct ProductGroupFoldTests {
                         }
                         maxConcurrent.withLock { $0 = max($0, current) }
                         if current >= 2 {
-                            bothArrived.signal()
                             bothArrived.signal()
                         } else {
                             _ = bothArrived.wait(timeout: .now() + 2)

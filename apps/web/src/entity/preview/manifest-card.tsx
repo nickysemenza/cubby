@@ -227,7 +227,7 @@ function BodyBlockView({ block }: { block: BodyBlock }) {
       KEY_NUTRIENTS.some(({ code }) => (b.nutrients[code] ?? 0) > 0) ? (
         <div className="flex flex-col gap-1">
           <SectionLabel>{b.label}</SectionLabel>
-          <NutrientsSummary nutrients={b.nutrients} dense />
+          <NutrientsSummary nutrients={b.nutrients} />
         </div>
       ) : null,
     )

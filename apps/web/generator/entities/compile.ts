@@ -3258,6 +3258,26 @@ const validateConditionalPrimaryChoice = (
   }
 };
 
+const validateImageRouteBindings = (
+  source: CompiledEntity,
+  target: CompiledEntity,
+  bindings: Extract<
+    ImageIngressRoute,
+    { kind: "createSelf" | "createRelated" }
+  >["bindings"],
+  routeContext: string,
+): void => {
+  const bound = new Set<string>();
+  for (const binding of bindings) {
+    if (bound.has(binding.field))
+      throw new EntityDeclarationError(
+        `${routeContext}.bindings assigns ${binding.field} more than once.`,
+      );
+    bound.add(binding.field);
+    validateImageBinding(source, target, binding, `${routeContext}.bindings`);
+  }
+};
+
 const validateCreateSelfRoute = (
   entity: CompiledEntity,
   route: Extract<ImageIngressRoute, { kind: "createSelf" }>,
@@ -3285,15 +3305,7 @@ const validateCreateSelfRoute = (
       `${routeContext}.disabledReason is required when enabled is false.`,
     );
   }
-  const bound = new Set<string>();
-  for (const binding of route.bindings) {
-    if (bound.has(binding.field))
-      throw new EntityDeclarationError(
-        `${routeContext}.bindings assigns ${binding.field} more than once.`,
-      );
-    bound.add(binding.field);
-    validateImageBinding(entity, entity, binding, `${routeContext}.bindings`);
-  }
+  validateImageRouteBindings(entity, entity, route.bindings, routeContext);
 };
 
 /** Route-count invariants that only need the roster, not each route's shape. */
@@ -3402,15 +3414,7 @@ const validateImageIngressRoute = (
       `${routeContext} targets ${target.key}, which has no direct image storage.`,
     );
   if (route.kind !== "createRelated") return;
-  const bound = new Set<string>();
-  for (const binding of route.bindings) {
-    if (bound.has(binding.field))
-      throw new EntityDeclarationError(
-        `${routeContext}.bindings assigns ${binding.field} more than once.`,
-      );
-    bound.add(binding.field);
-    validateImageBinding(entity, target, binding, `${routeContext}.bindings`);
-  }
+  validateImageRouteBindings(entity, target, route.bindings, routeContext);
 };
 
 const validateImageIngress = (
@@ -3640,6 +3644,9 @@ const referenceField = (
     : null;
 };
 
+export const isTraversableProvenanceKind = (kind: string): boolean =>
+  kind === "local-path" || kind === "query";
+
 /** The one resolved catalog every renderer, metadata slice and check reads. */
 const resolveRecordPages = (
   entities: readonly CompiledEntity[],
@@ -3668,9 +3675,7 @@ const resolveRecordPages = (
           label: relation.label,
           target: relation.target,
           cardinality: relation.cardinality,
-          connectable: provenance.some(
-            (kind) => kind === "local-path" || kind === "query",
-          ),
+          connectable: provenance.some(isTraversableProvenanceKind),
           counted: isCountedRelation({
             graph: inEntityGraph(entity),
             filtered: relation.key in detail.relationFilterOverrides,

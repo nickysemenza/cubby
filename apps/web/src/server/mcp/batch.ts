@@ -112,8 +112,6 @@ export interface McpBatchConfig<TItemInput extends z.ZodType, TItemOutput> {
 
 export interface BatchManyContext {
   principal: Principal;
-  /** The principal a per-item run would see, with its per-index idempotency key. */
-  itemPrincipal: (index: number) => Principal;
   resultDetail: BatchResultDetail;
   /** Claims budget to start one more set; false when too little remains. */
   hasBudget?: () => boolean;
@@ -526,7 +524,6 @@ export async function runMcpBatch<TItemInput extends z.ZodType, TItemOutput>(
           () =>
             config.runMany!(input.items, {
               principal,
-              itemPrincipal: (index) => sessionItem(principal, index),
               resultDetail: input.resultDetail,
               hasBudget,
             }),

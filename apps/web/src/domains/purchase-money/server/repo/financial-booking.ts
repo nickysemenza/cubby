@@ -597,7 +597,6 @@ export function statementProvesLoanEscrow(
       providerAmountMinor: record.providerAmount,
       description: resolveRawDescription(record),
       merchant: record.merchant,
-      sourceCategory: record.sourceCategory,
       loan: statementLoanInput(
         {
           source: record.source,

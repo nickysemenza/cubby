@@ -102,28 +102,6 @@ fn is_bare_alias(alias: &str) -> bool {
     stem_of(alias).len() == 1
 }
 
-fn escape_for_regex(alias: &str) -> String {
-    let mut out = String::with_capacity(alias.len());
-    for ch in alias.chars() {
-        if matches!(
-            ch,
-            '.' | '*' | '+' | '?' | '^' | '$' | '{' | '}' | '(' | ')' | '|' | '[' | ']' | '\\'
-        ) {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn alternation_of(aliases: &[String]) -> String {
-    aliases
-        .iter()
-        .map(|a| escape_for_regex(a))
-        .collect::<Vec<_>>()
-        .join("|")
-}
-
 struct Vocabulary {
     worded: Regex,
     bare: Regex,
@@ -132,61 +110,37 @@ struct Vocabulary {
 }
 
 static VOCABULARY: LazyLock<Vocabulary> = LazyLock::new(|| {
-    let aliases: Vec<String> = crate::conversion::size_unit_aliases()
-        .into_iter()
-        .filter(|a| a.is_ascii())
-        .collect();
-    let alternation = alternation_of(&aliases);
-    let matched: Vec<String> = aliases
-        .into_iter()
+    // `size_unit_aliases` emits only lowercase ASCII letters and spaces, longest first.
+    let aliases = crate::conversion::size_unit_aliases();
+    let alternation = aliases.join("|");
+    let matched: Vec<&str> = aliases
+        .iter()
+        .map(String::as_str)
         .filter(|a| !RECIPE_MEASURE_STEMS.contains(&stem_of(a)))
         .collect();
-    let worded_aliases: Vec<String> = matched
+    let worded_aliases: Vec<&str> = matched
         .iter()
+        .copied()
         .filter(|a| !is_bare_alias(a))
-        .cloned()
         .collect();
-    let bare_aliases: Vec<String> = matched
+    let bare_aliases: Vec<&str> = matched
         .iter()
+        .copied()
         .filter(|a| is_bare_alias(a))
-        .cloned()
         .collect();
 
-    // Worded aliases may end in punctuation (e.g. `"fl. oz."`), where `\b` would
-    // fail at end-of-string or before whitespace. Terminate with `(?:$|\W)` on
-    // non-word endings and `\b` on alphabetic endings.
-    let worded_pattern = worded_aliases
-        .iter()
-        .map(|a| {
-            let escaped = escape_for_regex(a);
-            if a.chars().last().is_some_and(char::is_alphanumeric) {
-                format!(r"{escaped}\b")
-            } else {
-                format!(r"{escaped}(?:$|[^A-Za-z0-9_])")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("|");
-    let worded = try_ascii_re(&format!(r"(?i)\b(\d+(?:\.\d+)?)\s*({worded_pattern})"));
+    let worded = try_ascii_re(&format!(
+        r"(?i)\b(\d+(?:\.\d+)?)\s*({})\b",
+        worded_aliases.join("|")
+    ));
     let bare = try_ascii_re(&format!(
         r"\b(\d+(?:\.\d+)?)\s*({})\b",
-        alternation_of(&bare_aliases)
+        bare_aliases.join("|")
     ));
-    let range_pattern = matched
-        .iter()
-        .map(|a| {
-            let escaped = escape_for_regex(a);
-            if a.chars().last().is_some_and(char::is_alphanumeric) {
-                format!(r"{escaped}\b")
-            } else {
-                format!(r"{escaped}(?:$|[^A-Za-z0-9_])")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("|");
     let number = r"\d+(?:[.,]\d+)?";
     let range = try_ascii_re(&format!(
-        r"(?i){number}\s*(?:-|\xE2\x80\x93|\xE2\x88\x92)\s*{number}\s*(?:{range_pattern})"
+        r"(?i){number}\s*(?:-|\xE2\x80\x93|\xE2\x88\x92)\s*{number}\s*(?:{})\b",
+        matched.join("|")
     ));
 
     Vocabulary {

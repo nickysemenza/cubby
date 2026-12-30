@@ -206,36 +206,55 @@ const ORDER_OPTIONS: readonly (PickerOption & {
   { value: "asc", label: "Oldest", icon: <MoveUpIcon className="size-4" /> },
 ];
 
-function BandDate({
-  label,
-  value,
-  min,
-  max,
+function TimelineDateControls({
+  from,
+  to,
   onChange,
+  labelClassName,
+  inputClassName,
 }: {
-  label: string;
-  value: string | undefined;
-  min?: string | undefined;
-  max?: string | undefined;
-  onChange: (value: string | undefined) => void;
+  from: string | undefined;
+  to: string | undefined;
+  onChange: (patch: EntityTimelineControls) => void;
+  labelClassName: string;
+  inputClassName: string;
 }) {
-  const id = useId();
+  const [dateRevision, setDateRevision] = useState(0);
+  const fromId = useId();
+  const toId = useId();
   return (
-    <label
-      htmlFor={id}
-      className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
-    >
-      {label}
-      <DatePickerInput
-        id={id}
-        value={value ?? null}
-        min={min}
-        max={max}
-        clearable
-        onChange={(next) => onChange(next ?? undefined)}
-        className="w-36"
+    <>
+      <DateRangeShortcuts
+        onSelect={(bounds) => {
+          setDateRevision((revision) => revision + 1);
+          onChange({ from: bounds.dateFrom, to: bounds.dateTo });
+        }}
       />
-    </label>
+      <label htmlFor={fromId} className={labelClassName}>
+        From
+        <DatePickerInput
+          key={`from-${dateRevision}`}
+          id={fromId}
+          value={from ?? null}
+          max={to}
+          clearable
+          onChange={(value) => onChange({ from: value ?? undefined })}
+          className={inputClassName}
+        />
+      </label>
+      <label htmlFor={toId} className={labelClassName}>
+        To
+        <DatePickerInput
+          key={`to-${dateRevision}`}
+          id={toId}
+          value={to ?? null}
+          min={from}
+          clearable
+          onChange={(value) => onChange({ to: value ?? undefined })}
+          className={inputClassName}
+        />
+      </label>
+    </>
   );
 }
 
@@ -255,7 +274,6 @@ function ControlsBand({
   cohort: string | undefined;
   onChange: (patch: EntityTimelineControls) => void;
 }) {
-  const [dateRevision, setDateRevision] = useState(0);
   return (
     <div
       role="toolbar"
@@ -277,25 +295,12 @@ function ControlsBand({
           }}
         />
       )}
-      <DateRangeShortcuts
-        onSelect={(bounds) => {
-          setDateRevision((revision) => revision + 1);
-          onChange({ from: bounds.dateFrom, to: bounds.dateTo });
-        }}
-      />
-      <BandDate
-        key={`from-${dateRevision}`}
-        label="From"
-        value={state.from}
-        max={state.to}
-        onChange={(from) => onChange({ from })}
-      />
-      <BandDate
-        key={`to-${dateRevision}`}
-        label="To"
-        value={state.to}
-        min={state.from}
-        onChange={(to) => onChange({ to })}
+      <TimelineDateControls
+        from={state.from}
+        to={state.to}
+        onChange={onChange}
+        labelClassName="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
+        inputClassName="w-36"
       />
       <Picker
         mode="segmented"
@@ -332,9 +337,6 @@ function Controls({
   hasRows: boolean;
   onChange: (patch: EntityTimelineControls) => void;
 }) {
-  const [dateRevision, setDateRevision] = useState(0);
-  const fromId = useId();
-  const toId = useId();
   return (
     <Panel
       tone="default"
@@ -345,36 +347,13 @@ function Controls({
     >
       <Row align="end" justify="between" wrap gap="sm">
         <Row align="end" wrap gap="sm">
-          <DateRangeShortcuts
-            onSelect={(bounds) => {
-              setDateRevision((revision) => revision + 1);
-              onChange({ from: bounds.dateFrom, to: bounds.dateTo });
-            }}
+          <TimelineDateControls
+            from={from}
+            to={to}
+            onChange={onChange}
+            labelClassName="text-xs text-muted-foreground"
+            inputClassName="mt-1 w-40"
           />
-          <label htmlFor={fromId} className="text-xs text-muted-foreground">
-            From
-            <DatePickerInput
-              key={`from-${dateRevision}`}
-              id={fromId}
-              value={from ?? null}
-              max={to}
-              clearable
-              onChange={(value) => onChange({ from: value ?? undefined })}
-              className="mt-1 w-40"
-            />
-          </label>
-          <label htmlFor={toId} className="text-xs text-muted-foreground">
-            To
-            <DatePickerInput
-              key={`to-${dateRevision}`}
-              id={toId}
-              value={to ?? null}
-              min={from}
-              clearable
-              onChange={(value) => onChange({ to: value ?? undefined })}
-              className="mt-1 w-40"
-            />
-          </label>
         </Row>
         <Row align="center" wrap gap="xs">
           <Picker

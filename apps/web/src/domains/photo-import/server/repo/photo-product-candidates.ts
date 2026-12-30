@@ -60,7 +60,6 @@ import {
   productIdentityOverlap,
   productIdentityWords,
 } from "~/domains/product/server/repo/product-identity-overlap";
-import { unknownProductVariantComparison } from "~/domains/product/server/repo/product-variant-comparison";
 import {
   findProvenProducts,
   loadVerifiedIdentifiers,
@@ -344,14 +343,18 @@ export function rankPhotoProductCandidates(
             : explicitComparison.size,
         }
       : {
-          ...unknownProductVariantComparison(
-            firstTitle,
-            [candidate.name, candidate.model, ...(candidate.aliases ?? [])]
-              .filter(Boolean)
-              .join("\n"),
-          ),
           color: { relation: convergence.colorRelation },
           size: { relation: convergence.sizeRelation },
+          evidence: {
+            firstTitle,
+            secondTitle: [
+              candidate.name,
+              candidate.model,
+              ...(candidate.aliases ?? []),
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          },
         };
     const effectiveBrandMatch = brandMatch || convergence.brandMatch;
     const sharedTerms =

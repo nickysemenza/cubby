@@ -184,10 +184,10 @@ function precheckFunding(
 
 async function reserveEvaluation(
   env: Env,
-  request: Request,
   route: string,
   body: ArrayBuffer | undefined,
   model: string | undefined,
+  resolveWorkersModel: () => string,
 ) {
   if (!env.EVAL_BUDGET_URL) return undefined;
   const questions =
@@ -201,12 +201,7 @@ async function reserveEvaluation(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       action: "reserve",
-      model:
-        route === "workers-ai"
-          ? workersAiModel(
-              new URL(request.url).pathname.slice("/workers-ai/".length),
-            )
-          : model,
+      model: route === "workers-ai" ? resolveWorkersModel() : model,
       route,
       count: questions?.success
         ? Object.keys(questions.data.questions).length
@@ -317,6 +312,7 @@ function forward(
   body: ArrayBuffer | undefined,
   metadata: ReturnType<typeof proxiedAiGatewayMetadata>,
   env: Env,
+  resolveWorkersModel: () => string,
 ): Promise<Response> {
   if (route === "workers-ai") {
     let run: ReturnType<typeof workersAiRunRequest>;
@@ -324,7 +320,7 @@ function forward(
       run = workersAiRunRequest({
         accountId: env.ACCOUNT_ID,
         token: env.GATEWAY_TOKEN,
-        model: workersAiModel(url.pathname.slice("/workers-ai/".length)),
+        model: resolveWorkersModel(),
         input: JSON.parse(new TextDecoder().decode(body)),
         gateway: { id: CUBBY_AI_GATEWAY_ID, metadata, skipCache: true },
       });
@@ -429,12 +425,23 @@ export default {
         }),
       ).buffer;
     }
+    let cachedWorkersModel: string | undefined;
+    const resolveWorkersModel = () =>
+      (cachedWorkersModel ??= workersAiModel(
+        url.pathname.slice("/workers-ai/".length),
+      ));
     const model =
       isChatGatewayProvider(route) &&
       getChatProvider(route).protocol === "generate-content"
         ? /\/models\/([^:]+):/u.exec(url.pathname)?.[1]
         : body && wireModel(body);
-    const admission = await reserveEvaluation(env, request, route, body, model);
+    const admission = await reserveEvaluation(
+      env,
+      route,
+      body,
+      model,
+      resolveWorkersModel,
+    );
     if (admission instanceof Response) return admission;
     const metadata = proxiedAiGatewayMetadata(
       request.headers.get("cf-aig-metadata"),
@@ -486,15 +493,20 @@ export default {
       }
     }
     entry.requests += 1;
-    const countedModel =
-      route === "workers-ai"
-        ? workersAiModel(url.pathname.slice("/workers-ai/".length))
-        : model;
+    const countedModel = route === "workers-ai" ? resolveWorkersModel() : model;
     if (countedModel)
       entry.models[countedModel] = (entry.models[countedModel] ?? 0) + 1;
     let upstream: Response;
     try {
-      upstream = await forward(request, url, route, body, metadata, env);
+      upstream = await forward(
+        request,
+        url,
+        route,
+        body,
+        metadata,
+        env,
+        resolveWorkersModel,
+      );
     } catch (error) {
       entry.failed += 1;
       if (admission) await reportEvaluationFailure(env, admission.id);

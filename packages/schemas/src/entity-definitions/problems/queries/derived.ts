@@ -30,7 +30,6 @@ export const derivedProblemQueries = [
       kind: "derived",
       diagnostic: "duplicate-product-identities",
       grain: "group",
-      inputs: [{ entity: "product", filters: [] }],
       operations: [
         { label: "Group by brand and model" },
         { label: "Keep groups of 2+ products" },
@@ -55,7 +54,6 @@ export const derivedProblemQueries = [
       kind: "derived",
       diagnostic: "orphaned-products",
       grain: "edge",
-      inputs: [{ entity: "product", filters: [] }],
       operations: [
         { label: "Load live product ownership edges" },
         { label: "Keep products with no retaining role" },
@@ -105,10 +103,6 @@ export const derivedProblemQueries = [
       kind: "derived",
       diagnostic: "tools-used-outside-ownership",
       grain: "edge",
-      inputs: [
-        { entity: "product", filters: [] },
-        { entity: "project", filters: [] },
-      ],
       operations: [
         { label: "Join tool-use edges to ownership windows" },
         { label: "Keep uses outside the owning interval" },
@@ -132,7 +126,6 @@ export const derivedProblemQueries = [
       kind: "derived",
       diagnostic: "weight-sold-products",
       grain: "edge",
-      inputs: [{ entity: "product", filters: [] }],
       operations: [
         { label: "Group priced principal expense lines by product" },
         { label: "Keep a 2x or wider spread in unit cost" },
@@ -159,7 +152,6 @@ export const derivedProblemQueries = [
       kind: "derived",
       diagnostic: "duplicate-vendors",
       grain: "group",
-      inputs: [{ entity: "vendor", filters: [] }],
       operations: [
         { label: "Normalize vendor names" },
         { label: "Group equal values" },
@@ -456,7 +448,6 @@ export const derivedProblemQueries = [
       kind: "derived",
       diagnostic: "products-with-better-upc-data",
       grain: "proposal",
-      inputs: [{ entity: "product", filters: [] }],
       operations: [
         { label: "Read cached UPC enrichment proposals" },
         { label: "Rank improvements over current identifiers" },
@@ -480,7 +471,6 @@ export const derivedProblemQueries = [
       kind: "derived",
       diagnostic: "product-identifiers-outside-issuer",
       grain: "group",
-      inputs: [{ entity: "vendor", filters: [] }],
       operations: [
         { label: "Join Product identifiers to owned sources" },
         { label: "Group identifiers outside each Vendor's issuer" },
@@ -504,7 +494,6 @@ export const derivedProblemQueries = [
       kind: "derived",
       diagnostic: "products-with-invalid-barcodes",
       grain: "edge",
-      inputs: [{ entity: "product", filters: [] }],
       operations: [
         { label: "Load live Product barcode identifiers" },
         { label: "Keep values failing the GS1 check digit" },

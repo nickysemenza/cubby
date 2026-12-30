@@ -1,9 +1,9 @@
+import { FILTER_NONE } from "@cubby/schemas/entity-definitions/list-filters";
 import type { ListGroupSummary } from "@cubby/schemas/pagination";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createEditorTestQueryClient } from "#web/tests/editor-metadata.fixtures.ts";
 import { getEntityFilters } from "~/entity/filter-manifest";
-import { FILTER_NONE } from "~/entity/filters";
 import { entityMetadata } from "~/entity/metadata";
 
 import {

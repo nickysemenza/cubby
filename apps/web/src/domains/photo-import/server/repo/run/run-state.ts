@@ -4,7 +4,7 @@ import { runPurpose } from "@cubby/schemas/purchase-import";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 
-import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy";
+import { assertRunCapability } from "~/domains/run/server/repo/purpose-policy-rules";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";

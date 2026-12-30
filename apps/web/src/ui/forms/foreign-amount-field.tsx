@@ -75,8 +75,6 @@ export function ForeignAmountInput({
   onBlur,
   disabled,
   placeholder,
-  ariaInvalid,
-  ariaDescribedBy,
   "aria-label": ariaLabel,
   "aria-invalid": ariaInvalidAttr,
   "aria-describedby": ariaDescribedByAttr,
@@ -92,10 +90,6 @@ export function ForeignAmountInput({
   onBlur?: () => void;
   disabled?: boolean;
   placeholder?: string;
-  /** Alias of `aria-invalid`; the standard attribute wins when both are set. */
-  ariaInvalid?: boolean;
-  /** Alias of `aria-describedby`; the standard attribute wins when both are set. */
-  ariaDescribedBy?: string;
   "aria-label"?: string;
   "aria-invalid"?: boolean;
   "aria-describedby"?: string;
@@ -129,7 +123,7 @@ export function ForeignAmountInput({
   }, [activeError, code]);
 
   const describedBy =
-    [ariaDescribedByAttr ?? ariaDescribedBy, activeError ? draftErrorId : null]
+    [ariaDescribedByAttr, activeError ? draftErrorId : null]
       .filter(Boolean)
       .join(" ") || undefined;
 
@@ -209,7 +203,7 @@ export function ForeignAmountInput({
           onMinorChange(nextMinor);
         }}
         aria-label={ariaLabel}
-        aria-invalid={activeError ? true : (ariaInvalidAttr ?? ariaInvalid)}
+        aria-invalid={activeError ? true : ariaInvalidAttr}
         aria-describedby={describedBy}
       />
       {activeError ? (

@@ -2046,11 +2046,3 @@ const removeExpensesWithPurchaseEffects = async (
       },
     };
   });
-
-export const deleteExpenses = async (
-  db: Database,
-  shortcodes: ExpenseShortcode[],
-  actor: ActorContext,
-): Promise<ProductId[]> =>
-  (await deleteExpensesWithPurchaseEffects(db, shortcodes, actor))
-    .priceAffectedProductIds;

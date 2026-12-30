@@ -17,7 +17,7 @@ import {
   recipeSectionIngredient,
   recipeSectionIngredientOption,
 } from "~/server/db/schema";
-import { amountFormatter } from "~/server/generic/entity-report/repo/records";
+import { formatAmount } from "~/server/generic/entity-report/repo/records";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 /** The line target a subject is cooked as, or null for an unlinked product. */
@@ -102,7 +102,6 @@ export async function readRecipeUsages(
       .innerJoin(recipe, liveRecipe)
       .where(and(optionMatches, notDeleted(recipeSectionIngredientOption))),
   ]);
-  const formatAmount = await amountFormatter();
   const usage =
     (role: DiaryRecipeUsage["role"]) =>
     (row: {

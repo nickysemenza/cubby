@@ -18,7 +18,7 @@ import { z } from "zod";
 
 import { baseTimestamps, pkUuid } from "~/server/db/schema-primitives";
 
-import { sqlEnumConstant } from "../sql-enum";
+import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
 
 export type NeedsYouQuestionKind = z.infer<typeof needsYouKindSchema>;
 
@@ -133,30 +133,15 @@ export const needsYouQuestion = pgTable(
       ),
     check(
       "NeedsYouQuestion_kind_check",
-      sql`${table.kind} IN (${sql.join(
-        needsYouKindSchema.options.map((v) =>
-          sqlEnumConstant(needsYouKindSchema, v),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.kind} IN (${sqlEnumList(needsYouKindSchema)})`,
     ),
     check(
       "NeedsYouQuestion_status_check",
-      sql`${table.status} IN (${sql.join(
-        needsYouQuestionStatus.options.map((v) =>
-          sqlEnumConstant(needsYouQuestionStatus, v),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.status} IN (${sqlEnumList(needsYouQuestionStatus)})`,
     ),
     check(
       "NeedsYouQuestion_urgency_check",
-      sql`${table.urgency} IN (${sql.join(
-        needsYouQuestionUrgency.options.map((v) =>
-          sqlEnumConstant(needsYouQuestionUrgency, v),
-        ),
-        sql`, `,
-      )})`,
+      sql`${table.urgency} IN (${sqlEnumList(needsYouQuestionUrgency)})`,
     ),
     check(
       "NeedsYouQuestion_secondary_pair_check",

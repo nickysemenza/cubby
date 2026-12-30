@@ -8,7 +8,7 @@ import {
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
-import { deleteExpenses } from "~/domains/expense/server/repo/crud";
+import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
 import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inheritance-validation";
 import { syncChangedEffectivePrices } from "~/domains/product/server/repo/price-sync";
 import { loadEffectiveProductPricesById } from "~/domains/product/server/repo/pricing";
@@ -153,7 +153,7 @@ export async function undoExpenseSplit(
         .filter((id): id is ProductId => id !== null),
     );
     const pricesBefore = await loadEffectiveProductPricesById(tx, productIds);
-    await deleteExpenses(tx, result.removedPartIds, actor);
+    await deleteExpensesWithPurchaseEffects(tx, result.removedPartIds, actor);
     await restoreFoldedPurchases(tx, {
       purchaseIds: [],
       redirects: [],

@@ -8,12 +8,10 @@ import { FoodAmountEditor, productFoodDefault } from "./food-amount-editor";
 
 function EditorHarness({
   sourceKind = "ingredient",
-  initial = null,
 }: {
   sourceKind?: "ingredient" | "recipe";
-  initial?: MealFoodAmount | null;
 }) {
-  const [amount, setAmount] = useState(initial);
+  const [amount, setAmount] = useState<MealFoodAmount | null>(null);
   return (
     <>
       <FoodAmountEditor

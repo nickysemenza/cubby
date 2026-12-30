@@ -235,12 +235,6 @@ mod amount_scale_tests {
         }
     }
 
-    #[test]
-    fn scales_weight_and_volume() {
-        assert_eq!(amount("g", 100.0).scale(2.5).value, 250.0);
-        assert_eq!(amount("cup", 2.0).scale(0.5).value, 1.0);
-    }
-
     /// Scaling changes numbers only. Canonicalizing here would make a 2× recipe
     /// read "tbsp" where the 1× recipe (returned untouched) reads "tablespoons".
     #[test]

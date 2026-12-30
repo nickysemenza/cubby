@@ -15,7 +15,7 @@ struct EntityFilterChipBar: View {
     let filters: EntityFilterState
     let query: String?
     let empty: Bool
-    var onEdit: (() -> Void)? = nil
+    let onEdit: () -> Void
     let apply: (EntityFilterState) -> Void
 
     @Environment(AppModel.self) private var appModel
@@ -33,19 +33,16 @@ struct EntityFilterChipBar: View {
                             ForEach(chips) { chip in chipButton(chip) }
                         }
                         .padding(.leading, CubbyTokens.Space.md)
-                        .padding(.trailing, onEdit == nil ? CubbyTokens.Space.md : 0)
                     }
                     .scrollIndicators(.hidden)
-                    if let onEdit {
-                        Button("Edit", systemImage: CubbyIcon.filter.systemName, action: onEdit)
-                            .font(.footnote)
-                            .buttonStyle(.borderless)
-                            .fixedSize()
-                            .frame(minHeight: CubbyTokens.hitTarget)
-                            .padding(.trailing, CubbyTokens.Space.md)
-                            .accessibilityLabel("Edit filters")
-                            .accessibilityIdentifier("browse.\(descriptor.key.rawValue).chip.edit")
-                    }
+                    Button("Edit", systemImage: CubbyIcon.filter.systemName, action: onEdit)
+                        .font(.footnote)
+                        .buttonStyle(.borderless)
+                        .fixedSize()
+                        .frame(minHeight: CubbyTokens.hitTarget)
+                        .padding(.trailing, CubbyTokens.Space.md)
+                        .accessibilityLabel("Edit filters")
+                        .accessibilityIdentifier("browse.\(descriptor.key.rawValue).chip.edit")
                 }
                 recovery(chips)
             }

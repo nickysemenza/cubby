@@ -22,9 +22,12 @@ import type { NutritionTotals } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { sumBy } from "es-toolkit";
 
-import { resolveQuantityDisplay } from "~/lib/quantity-presentation";
+import {
+  formatDisplayQuantity,
+  resolveQuantityDisplay,
+} from "~/lib/quantity-presentation";
 
-import { formatAmount, recipeOrdinal, shortText } from "./meal-format";
+import { recipeOrdinal, shortText } from "./meal-format";
 import {
   activeDecisionNodeOption,
   isAssumedTapWater,
@@ -141,7 +144,10 @@ const formatContributionAmount = (
     ).primary;
   }
   if (contribution.amount != null) {
-    return formatAmount(contribution.amount.value, contribution.amount.unit);
+    return formatDisplayQuantity(
+      contribution.amount.value,
+      contribution.amount.unit,
+    );
   }
   return "—";
 };
@@ -149,7 +155,7 @@ const formatContributionAmount = (
 const decisionAmountLabel = (node: ShoppingListDecisionNode): string | null => {
   const active = activeDecisionNodeOption(node) ?? node.options[0];
   if (!active?.amount) return null;
-  return formatAmount(active.amount.value, active.amount.unit);
+  return formatDisplayQuantity(active.amount.value, active.amount.unit);
 };
 
 function rollupBranch(branch: MealTreeRow): {
@@ -412,7 +418,7 @@ function populateRecipeSubRows({
         isExcluded: false,
         unexpandedReason: gap.reason,
         amountLabel: gap.amount
-          ? formatAmount(gap.amount.value, gap.amount.unit)
+          ? formatDisplayQuantity(gap.amount.value, gap.amount.unit)
           : null,
         ingredientCount: 0,
         buyCount: 0,

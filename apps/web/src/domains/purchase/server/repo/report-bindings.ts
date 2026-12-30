@@ -92,7 +92,7 @@ export const reportBindings = {
       blocks: await recordRunsReport(
         db,
         { entity: "purchase", id },
-        await listRuns(db, party.id, id),
+        await listRuns(db, party.id, { entity: "purchase", id }),
       ),
     };
   }),

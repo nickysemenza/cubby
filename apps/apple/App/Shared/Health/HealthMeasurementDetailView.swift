@@ -502,17 +502,6 @@ private struct HealthSeriesChartSection: View {
 private struct HealthSampleRow: View {
     let sample: HealthPageSamplesItem
 
-    private var sampleLabel: String? {
-        if case .value(let label?) = sample.label, !label.isEmpty {
-            return label
-        }
-        return nil
-    }
-
-    private var duration: String? {
-        HealthPresentation.formatDuration(start: sample.start, end: sample.end)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
@@ -520,7 +509,7 @@ private struct HealthSampleRow: View {
                     Text(HealthPresentation.formatValue(value, unit: sample.unit))
                         .font(.cubbyData.weight(.medium))
                         .foregroundStyle(CubbyTokens.foreground)
-                } else if let sampleLabel {
+                } else if let sampleLabel = sample.displayLabel {
                     Text(sampleLabel)
                         .font(.cubbyTitle)
                         .foregroundStyle(CubbyTokens.foreground)
@@ -530,14 +519,14 @@ private struct HealthSampleRow: View {
                         .foregroundStyle(CubbyTokens.foreground)
                 }
                 Spacer(minLength: CubbyTokens.Space.sm)
-                if let duration {
+                if let duration = sample.formattedDuration {
                     Text(duration)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
             }
 
-            if sample.value != nil, let sampleLabel {
+            if sample.value != nil, let sampleLabel = sample.displayLabel {
                 Text(sampleLabel)
                     .font(.subheadline)
                     .foregroundStyle(CubbyTokens.foregroundSecondary)
@@ -564,17 +553,6 @@ struct HealthReadingDetailView: View {
     @State private var loadingDetail = false
     @State private var detailFailed = false
 
-    private var sampleLabel: String? {
-        if case .value(let label?) = sample.label, !label.isEmpty {
-            return label
-        }
-        return nil
-    }
-
-    private var duration: String? {
-        HealthPresentation.formatDuration(start: sample.start, end: sample.end)
-    }
-
     private var readableSourceTitle: String {
         if let name = provenance?.sourceName, !name.isEmpty {
             return name
@@ -585,7 +563,7 @@ struct HealthReadingDetailView: View {
     var body: some View {
         List {
             Section("Measurement") {
-                if let sampleLabel {
+                if let sampleLabel = sample.displayLabel {
                     Text(sampleLabel)
                         .font(.headline)
                         .foregroundStyle(CubbyTokens.foreground)
@@ -609,7 +587,7 @@ struct HealthReadingDetailView: View {
                         .font(.subheadline)
                 }
                 .sunroomRowOnPhone()
-                if let duration {
+                if let duration = sample.formattedDuration {
                     LabeledContent("Duration") {
                         Text(duration)
                             .font(.cubbyData)
@@ -733,5 +711,18 @@ struct HealthReadingDetailView: View {
         } catch {
             if !Task.isCancelled { detailFailed = true }
         }
+    }
+}
+
+private extension HealthPageSamplesItem {
+    var displayLabel: String? {
+        if case .value(let label?) = label, !label.isEmpty {
+            return label
+        }
+        return nil
+    }
+
+    var formattedDuration: String? {
+        HealthPresentation.formatDuration(start: start, end: end)
     }
 }

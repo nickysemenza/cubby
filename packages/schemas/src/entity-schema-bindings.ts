@@ -98,12 +98,8 @@ export const compileEntitySchemaBinding = <
   readonly createInput: SCreate;
   readonly updateInput: SUpdate;
   readonly bulkUpdateFields: BulkFields;
-  readonly output: ParseableSchema;
   readonly detail: SDetail;
   readonly list: SList;
-  readonly mcpOutput: ParseableSchema;
-  readonly mcpDetail: ParseableSchema;
-  readonly mcpList: ParseableSchema;
   readonly envelopes: Public;
 }): EntitySchemaBinding<
   E,

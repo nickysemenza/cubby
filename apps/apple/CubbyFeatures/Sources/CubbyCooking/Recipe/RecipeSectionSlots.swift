@@ -86,31 +86,34 @@ package struct CookbookContentsSlot: View {
             }
             if showsExtractionReport {
                 if hasReadableExtraction == true {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                        CubbySectionHeader("Extraction report", style: .group)
-                        ReportDetailSlot(slot: .cookbookExtractionReport, id: cookbookID)
-                            .transformPreference(DetailSectionEmpty.self) { $0 = false }
-                    }
-                    .accessibilityIdentifier("cookbook.extractionReport")
-                } else if hasReadableExtraction == false {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                        CubbySectionHeader("Extraction report", style: .group)
-                        CubbyEmptyState("No readable extraction report", style: .inline)
-                    }
+                    extractionReportSection
+                        .accessibilityIdentifier("cookbook.extractionReport")
                 } else {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                        CubbySectionHeader("Extraction report", style: .group)
-                        if let field = EntityCatalog[.cookbook].field("needsReextract") {
-                            CubbyEmptyState(
-                                FieldEnvelopePresentation.emptyLabel(extraction, field: field),
-                                style: .inline
-                            )
-                        }
-                    }
+                    extractionReportSection
                 }
             }
         }
         .task(id: cookbookID) { await load() }
+    }
+
+    private var extractionReportSection: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            CubbySectionHeader("Extraction report", style: .group)
+            switch hasReadableExtraction {
+            case true?:
+                ReportDetailSlot(slot: .cookbookExtractionReport, id: cookbookID)
+                    .transformPreference(DetailSectionEmpty.self) { $0 = false }
+            case false?:
+                CubbyEmptyState("No readable extraction report", style: .inline)
+            case nil:
+                if let field = EntityCatalog[.cookbook].field("needsReextract") {
+                    CubbyEmptyState(
+                        FieldEnvelopePresentation.emptyLabel(extraction, field: field),
+                        style: .inline
+                    )
+                }
+            }
+        }
     }
 
     private func load() async {

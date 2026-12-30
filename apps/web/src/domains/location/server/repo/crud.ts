@@ -1080,9 +1080,9 @@ export const updateLocationAiDescription = async (
  */
 export const findLocationsNeedingAiDescription = async (
   db: Database,
-): Promise<Array<{ id: LocationId }>> => {
+): Promise<LocationId[]> => {
   const dbClient = getDb(db);
-  return dbClient
+  const rows = await dbClient
     .select({ id: location.id })
     .from(location)
     .where(
@@ -1106,6 +1106,7 @@ export const findLocationsNeedingAiDescription = async (
         ),
       ),
     );
+  return rows.map((row) => row.id);
 };
 
 /** One location's record tree: parent chain, children, stock items, counts. */

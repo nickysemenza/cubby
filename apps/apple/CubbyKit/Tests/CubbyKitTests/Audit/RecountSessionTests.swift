@@ -224,7 +224,6 @@ struct RecountSessionTests {
         #expect(session.rows[0].resolution == .verify)
         #expect(session.chips.first?.status == .confirmed)
         #expect(session.chips.first?.label == "Sample Product")
-        #expect(!service.calls.contains { if case .scan = $0 { true } else { false } })
 
         session.submit("PRD-3456")
         await session.idle()
@@ -524,7 +523,8 @@ struct RecountSessionTests {
         #expect(session.strays.isEmpty)
         session.submit("PRD-3456")
         #expect(session.strays.map(\.productID) == [ProductCode("PRD-3456")])
-        #expect(session.rows[1].resolution == .verify)
+        let second = try #require(session.rows.first { $0.id == InventoryEntryCode("INV-3456") })
+        #expect(second.resolution == .verify)
         #expect(!service.calls.contains { if case .scan = $0 { true } else { false } })
 
         session.dismissStray(ProductCode("PRD-3456"))

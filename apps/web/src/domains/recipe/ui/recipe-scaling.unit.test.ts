@@ -8,14 +8,13 @@ import {
 const recipeOut = entityFieldEnvelopeSchemas.recipe.detail;
 import type { Amount } from "@cubby/schemas/codec";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { recipeServingsForRead } from "@cubby/schemas/recipe-shared";
 import {
   testCompleteDataQuality,
   testEntityId,
   testShortcode,
 } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
-
-import { getEffectiveServings } from "~/entity/presentation/recipe-utils";
 
 import { scaleRecipe } from "./recipe-scaling";
 
@@ -233,7 +232,7 @@ describe("scaleRecipe", () => {
       },
     });
     const scaled = scaleRecipe(input, 1.5);
-    expect(getEffectiveServings(scaled)).toBe(6);
+    expect(recipeServingsForRead(scaled)).toBe(6);
     expect(scaled.yield).toMatchObject({
       value: 6,
       upperValue: 9,

@@ -11,9 +11,7 @@ export async function registerLocationImageChange(
 ): Promise<void> {
   await recordChange(db, { kind: "source", categories: ["location"] });
   const requestedAt = new Date().toISOString();
-  await publishInBackground(
-    db,
-    [{ kind: "location-ai.inventory.refresh", requestedAt, ...change }],
-    { source: "location.images" },
-  );
+  await publishInBackground(db, [
+    { kind: "location-ai.inventory.refresh", requestedAt, ...change },
+  ]);
 }

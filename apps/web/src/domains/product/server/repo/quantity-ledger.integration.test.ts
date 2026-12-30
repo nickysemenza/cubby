@@ -11,7 +11,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   createExpense,
-  deleteExpenses,
+  deleteExpensesWithPurchaseEffects,
 } from "~/domains/expense/server/repo/crud";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
@@ -367,6 +367,21 @@ describe("loadProductQuantityLedgers", () => {
       productQuantity: -0.5,
     });
 
+    const matching = async (sign: "positive" | "negative") =>
+      (
+        await productScaffold.read(ctx.db, {
+          filters: {
+            nameFilter: "Conduit Coil",
+            expectedQuantitySignFilter: sign,
+          },
+          sorts: [],
+          pagination: { pageIndex: 0, pageSize: 10 },
+          readIntent: "count",
+          includeCount: true,
+        })
+      ).count;
+    expect(await matching("positive")).toBe(1);
+    expect(await matching("negative")).toBe(0);
     expect(await ledgerFor(coil.entityId)).toEqual({
       acquiredUnits: 1,
       exitedUnits: 0.5,
@@ -375,6 +390,14 @@ describe("loadProductQuantityLedgers", () => {
       unknownExitLines: 0,
       locationCount: 0,
     });
+    await seed({
+      name: "lost one more",
+      cost: 0,
+      productId: coil.id,
+      productQuantity: -1,
+    });
+    expect(await matching("negative")).toBe(1);
+    expect(await matching("positive")).toBe(0);
   });
 
   it("goes negative rather than clamping — that is the defect signal", async () => {
@@ -445,7 +468,7 @@ describe("loadProductQuantityLedgers", () => {
       onHandUnits: null,
     });
 
-    await deleteExpenses(
+    await deleteExpensesWithPurchaseEffects(
       ctx.db,
       [sale.output.id, acquisition.output.id],
       ctx.actor,

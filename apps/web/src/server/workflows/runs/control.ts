@@ -48,14 +48,9 @@ export async function stopHostedRunWork(
   tx: Database,
   owner: {
     id: RunId;
-    shortcode: string | null;
     purpose: RunPurpose;
-    actorUserId: string | null;
     ledgerPartyId: string | null;
   },
-  _action:
-    | { kind: "pause"; reason: string }
-    | { kind: "cancel"; generation?: number; reason: string },
 ): Promise<void> {
   if (owner.purpose !== "shop_sync" || !owner.ledgerPartyId) return;
   const ledgerPartyId = owner.ledgerPartyId;
@@ -121,17 +116,11 @@ export async function controlWorkflowRun(
         .update(runTable)
         .set({ status: "paused" })
         .where(eq(runTable.id, row.id));
-      await stopHostedRunWork(
-        tx,
-        {
-          id: row.id,
-          shortcode: row.shortcode,
-          purpose,
-          actorUserId: row.actorUserId,
-          ledgerPartyId: row.ledgerPartyId,
-        },
-        { kind: "pause", reason: "member_paused" },
-      );
+      await stopHostedRunWork(tx, {
+        id: row.id,
+        purpose,
+        ledgerPartyId: row.ledgerPartyId,
+      });
       if (purpose === "sweep") await wakeNextScheduledSweep(tx, row.id);
     });
     return;
@@ -198,21 +187,11 @@ export async function controlWorkflowRun(
         "The Run finished before it was cancelled",
       );
     await queueRunSummary(tx, row.id);
-    await stopHostedRunWork(
-      tx,
-      {
-        id: row.id,
-        shortcode: row.shortcode,
-        purpose,
-        actorUserId: row.actorUserId,
-        ledgerPartyId: row.ledgerPartyId,
-      },
-      {
-        kind: "cancel",
-        generation: row.attempt > 0 ? row.attempt : undefined,
-        reason: "member_cancelled",
-      },
-    );
+    await stopHostedRunWork(tx, {
+      id: row.id,
+      purpose,
+      ledgerPartyId: row.ledgerPartyId,
+    });
     if (purpose === "sweep") await wakeNextScheduledSweep(tx, row.id);
     // Cancellation ends execution, without inventing item failures or losing its retry cursor.
     await database
@@ -343,16 +322,4 @@ export async function promoteMailDiscovery(
       .where(eq(runTable.id, target.id));
     return after!;
   });
-}
-
-/**
- * Withdraw this Run's AI demand. Direct producers (ADR 0036) hold no queued
- * Asks for a Run, so there is nothing to withdraw and shared paid Answers stay.
- */
-export async function cancelRunAiWork(
-  _db: Database,
-  _runId: RunId,
-  _reason: string,
-): Promise<number> {
-  return 0;
 }

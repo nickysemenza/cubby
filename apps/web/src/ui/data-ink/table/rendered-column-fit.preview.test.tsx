@@ -7,7 +7,6 @@ import { page } from "vite-plus/test/browser";
 import { createPlainDateColumn } from "~/entity/table/column-helpers";
 import { HeaderLabel } from "~/entity/table/table-header-layout";
 import { householdDaysFromNow } from "~/lib/household-date";
-import { ChipCluster } from "~/ui/domain/chip-cluster";
 import { Badge } from "~/ui/primitives/badge";
 import {
   Table,
@@ -20,13 +19,11 @@ import {
 } from "~/ui/primitives/table";
 
 import { CellFrame, CELL_RAIL_BUTTON_CLASS } from "./cell-frame";
-import { useTableColumnLayout } from "./column-layout";
 import {
   columnWidthVariables,
   columnWidthValue,
-  columnOffsetValue,
-  pinnedColumnWidthVariables,
   resolvedTableColumnWidths,
+  useTableColumnLayout,
 } from "./column-layout";
 import { rowLineClasses, TABLE_GEOMETRY } from "./density";
 import {
@@ -57,21 +54,11 @@ const columns = [
 function FitFixture({
   location = "Studio",
   scope = "first",
-  pinned = false,
-  icon = false,
-  total = "Total",
-  qualityHeader = "Quality",
-  chips,
   editing = false,
   extraLocation,
 }: {
   location?: string;
   scope?: string;
-  pinned?: boolean;
-  icon?: boolean;
-  total?: string;
-  qualityHeader?: string;
-  chips?: string[];
   editing?: boolean;
   extraLocation?: string;
 }) {
@@ -79,9 +66,6 @@ function FitFixture({
     data: [{ id: "synthetic" }],
     columns,
     getRowId: (row) => row.id,
-    initialState: {
-      columnPinning: { start: pinned ? ["quality", "location"] : [], end: [] },
-    },
   });
   const ref = useRef<HTMLDivElement>(null);
   const measured = useRenderedColumnWidths(table, ref, scope, true);
@@ -96,18 +80,6 @@ function FitFixture({
     (sum, value) => sum + value,
     0,
   );
-  const cellStyle = (id: string) => {
-    const style: React.CSSProperties = {};
-    if (pinned) {
-      style.position = "sticky";
-      style.insetInlineStart = columnOffsetValue(
-        table.getStartVisibleLeafColumns(),
-        id,
-        "start",
-      );
-    }
-    return style;
-  };
   const variables = columnWidthVariables(
     table.getVisibleLeafColumns(),
     0,
@@ -126,11 +98,6 @@ function FitFixture({
         <Table
           className="table-fixed border-separate border-spacing-0 text-sm"
           style={{
-            ...pinnedColumnWidthVariables(
-              table.getStartVisibleLeafColumns(),
-              table.getEndVisibleLeafColumns(),
-              variables,
-            ),
             width: totalWidth + 400,
           }}
         >
@@ -150,12 +117,9 @@ function FitFixture({
                   key={id}
                   data-column-id={id}
                   className="h-8 px-1 text-xs"
-                  style={cellStyle(id)}
                 >
                   {id === "quality" ? (
-                    <HeaderLabel label={qualityHeader}>
-                      {qualityHeader}
-                    </HeaderLabel>
+                    <HeaderLabel label="Quality">Quality</HeaderLabel>
                   ) : (
                     "Location"
                   )}
@@ -170,7 +134,6 @@ function FitFixture({
                 data-column-id="quality"
                 data-testid="quality"
                 className={rowLineClasses("single").cellClass}
-                style={cellStyle("quality")}
               >
                 <CellFrame
                   trailing={
@@ -190,29 +153,15 @@ function FitFixture({
                 data-column-id="location"
                 data-testid="location"
                 className={rowLineClasses("single").cellClass}
-                style={cellStyle("location")}
               >
                 {editing ? (
                   <input aria-label="Location draft" defaultValue={location} />
-                ) : chips ? (
-                  <ChipCluster
-                    items={chips.map((chip) => ({
-                      key: chip,
-                      label: chip,
-                      node: <Badge>{chip}</Badge>,
-                    }))}
-                  />
                 ) : (
                   <button
                     type="button"
                     data-cell-edit-trigger
                     className="inline-flex items-center gap-1"
                   >
-                    {icon && (
-                      <span aria-hidden style={{ width: 32, flexShrink: 0 }}>
-                        ◆
-                      </span>
-                    )}
                     <span>{location}</span>
                   </button>
                 )}
@@ -221,18 +170,8 @@ function FitFixture({
             </TableRow>
             {extraLocation && (
               <TableRow data-cell-row="1">
-                <TableCell
-                  data-column-id="quality"
-                  style={cellStyle("quality")}
-                >
-                  Good
-                </TableCell>
-                <TableCell
-                  data-column-id="location"
-                  style={cellStyle("location")}
-                >
-                  {extraLocation}
-                </TableCell>
+                <TableCell data-column-id="quality">Good</TableCell>
+                <TableCell data-column-id="location">{extraLocation}</TableCell>
                 <TableCell style={{ width: 400 }} />
               </TableRow>
             )}
@@ -240,8 +179,8 @@ function FitFixture({
           <TableFooter>
             <TableRow>
               {["quality", "location"].map((id) => (
-                <TableCell key={id} data-column-id={id} style={cellStyle(id)}>
-                  {id === "location" ? total : "Total"}
+                <TableCell key={id} data-column-id={id}>
+                  Total
                 </TableCell>
               ))}
               <TableCell style={{ width: 400 }} />

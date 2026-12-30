@@ -10,6 +10,23 @@ type KernelInput = z.input<typeof entityKernelObject>;
 
 const requestOrigins = new WeakMap<APIRequestContext, Promise<string>>();
 
+export function resolveRequestOrigin(
+  request: APIRequestContext,
+): Promise<string> {
+  let origin = requestOrigins.get(request);
+  if (!origin) {
+    origin = request
+      .get("/api/auth/get-session")
+      .then((response) => new URL(response.url()).origin)
+      .catch((error: unknown) => {
+        requestOrigins.delete(request);
+        throw error;
+      });
+    requestOrigins.set(request, origin);
+  }
+  return origin;
+}
+
 /** Uses the same authenticated request context as the browser fixtures. */
 export function entityApi(request: APIRequestContext) {
   const post = async (
@@ -17,17 +34,10 @@ export function entityApi(request: APIRequestContext) {
     data: unknown,
     options?: RequestOptions,
   ) => {
-    let headers = options?.headers;
-    if (headers === undefined) {
-      let origin = requestOrigins.get(request);
-      if (!origin) {
-        origin = request
-          .get("/api/auth/get-session")
-          .then((response) => new URL(response.url()).origin);
-        requestOrigins.set(request, origin);
-      }
-      headers = { Origin: await origin };
-    }
+    const headers =
+      options?.headers === undefined
+        ? { Origin: await resolveRequestOrigin(request) }
+        : options.headers;
     const operationId = `entity.${operation}`;
     const response = await request.post(browserOperationPath(operationId), {
       ...options,

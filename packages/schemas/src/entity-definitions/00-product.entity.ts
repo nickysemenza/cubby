@@ -60,6 +60,7 @@ import {
   productPricingOut,
   productPricingEvidence,
   productCost,
+  productExpectedQuantitySign,
   productQuantityVarianceState,
 } from "@cubby/schemas/product-fields";
 import { unitMappingInput } from "@cubby/schemas/unitmapping";
@@ -2816,6 +2817,10 @@ Rules:
         // Live ledger SQL, so a member's own Expense or Inventory write
         // re-sorts and re-filters at once.
         ledgerExpectedQuantity: { type: "number" },
+        ledgerExpectedQuantitySign: {
+          type: "enum",
+          options: [...productExpectedQuantitySign.options],
+        },
         quantityVariance: { type: "number" },
         // Shelf against ledger, only where stock and comparable ledger history
         // both exist; no value otherwise.

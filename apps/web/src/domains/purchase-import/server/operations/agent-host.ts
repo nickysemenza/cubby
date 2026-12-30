@@ -241,9 +241,9 @@ function purchaseAgentEnvironment(
             (entry) => entry.readCode,
           )) && {
         readCodeSandbox: async () => {
-          const { createDynamicWorkerCodemodeSandbox } =
+          const { DynamicWorkerCodemodeSandbox } =
             await import("~/server/mcp/dynamic-worker-sandbox");
-          return createDynamicWorkerCodemodeSandbox({
+          return new DynamicWorkerCodemodeSandbox({
             loader: env.LOADER,
             timeoutMs: 30_000,
             cpuMs: 2_000,
@@ -1304,7 +1304,7 @@ class PurchaseImportRunAgentHost
             await this.settleIdleUnderClaim(agent, page.signal);
           await this.clearAdmission(claim.token, wake?.at);
           if (wake?.at !== undefined) return { state: "waiting", at: wake.at };
-          agent.releaseIdleMemory?.();
+          agent.releaseIdleMemory();
           return { state: "idle" };
         } finally {
           if (this.agent) {

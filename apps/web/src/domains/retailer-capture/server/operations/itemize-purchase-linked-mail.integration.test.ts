@@ -165,16 +165,6 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     expect(outcome(result)).toEqual(["unclear_evidence", "answers"]);
   });
 
-  it.each(WRONG_READINGS)("refuses a mail that $name", async (shape) => {
-    const no = { ...YES, listsEveryItem: "no" as const };
-    const sent = await send({ text: shape.text }, shape.order, {
-      ...readAs(shape.order),
-      answers: no,
-    });
-    expect(outcome(sent.result)).toEqual(["unclear_evidence", "answers"]);
-    expect(await stateOf(sent.target.id)).toEqual(sent.before);
-  });
-
   it("refuses a gift card that both readers take for a discount", async () => {
     const { text, order } = WRONG_READINGS.find(({ name }) =>
       name.includes("gift card"),

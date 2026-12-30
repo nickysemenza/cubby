@@ -18,7 +18,6 @@ import {
  * builds one per turn; the adapter never sees the database rows behind it.
  */
 export interface MemberPiBinding {
-  readonly run: string;
   readonly leased: ReadonlySet<string>;
   stillLeased(id: string): Promise<boolean>;
   /** Re-read on every call: an extraction earlier in the turn taints it. */

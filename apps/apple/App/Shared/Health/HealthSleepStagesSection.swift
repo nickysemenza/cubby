@@ -37,12 +37,6 @@ final class HealthSleepStagesModel {
         frame.parts.contains { lane in lane.points.contains { ($0.value ?? 0) > 0 } }
     }
 
-    /// What a failed load says: nothing for a refusal (the member's Health is no longer readable,
-    /// so the section hides as a revoked catalog does), else a retryable message.
-    static func failureMessage(for error: any Error) -> String? {
-        (error as? CubbyAPIError)?.status == 403 ? nil : error.userMessage
-    }
-
     /// `member` nil reads the signed-in member, as `health.status` does.
     func load(
         member: LedgerPartyShortcode?, client: CubbyClient, forceRefreshCatalog: Bool = false,
@@ -76,7 +70,7 @@ final class HealthSleepStagesModel {
             guard !error.isCancellation, current == generation else { return }
             frame = nil
             selection.release()
-            failure = Self.failureMessage(for: error)
+            failure = HealthPresentation.chartFailureMessage(for: error)
             if failure != nil {
                 Diagnostics.report(error, context: "health.sleep-stages")
             } else {

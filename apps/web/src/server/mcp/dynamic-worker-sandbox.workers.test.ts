@@ -9,7 +9,7 @@ import type {
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createDynamicWorkerCodemodeSandbox } from "./dynamic-worker-sandbox";
+import { DynamicWorkerCodemodeSandbox } from "./dynamic-worker-sandbox";
 
 describe("DynamicWorkerCodemodeSandbox", () => {
   it("runs scripts in a fresh network-isolated isolate with narrowed tool and global bridges", async () => {
@@ -22,7 +22,7 @@ describe("DynamicWorkerCodemodeSandbox", () => {
         return env.LOADER.load(code);
       },
     };
-    const sandbox = createDynamicWorkerCodemodeSandbox({
+    const sandbox = new DynamicWorkerCodemodeSandbox({
       loader: observedLoader,
       cpuMs: 1_500,
       subRequests: 64,
@@ -102,7 +102,7 @@ describe("DynamicWorkerCodemodeSandbox", () => {
   it("isolates state across runs and blocks host calls when the fence rejects", async () => {
     let fenced = false;
     const received: unknown[] = [];
-    const sandbox = createDynamicWorkerCodemodeSandbox({
+    const sandbox = new DynamicWorkerCodemodeSandbox({
       loader: env.LOADER,
       tools: [
         {
@@ -150,7 +150,7 @@ describe("DynamicWorkerCodemodeSandbox", () => {
   });
 
   it("supports pi-durable deterministic start/deliver/idle protocol with virtual clock and seed", async () => {
-    const sandbox = createDynamicWorkerCodemodeSandbox({
+    const sandbox = new DynamicWorkerCodemodeSandbox({
       loader: env.LOADER,
       timeoutMs: 10_000,
     });
@@ -240,7 +240,7 @@ describe("DynamicWorkerCodemodeSandbox", () => {
   });
 
   it("reports script errors, syntax errors, stalled promises, and aborts cleanly", async () => {
-    const sandbox = createDynamicWorkerCodemodeSandbox({
+    const sandbox = new DynamicWorkerCodemodeSandbox({
       loader: env.LOADER,
       tools: [
         {
@@ -299,7 +299,7 @@ describe("DynamicWorkerCodemodeSandbox", () => {
   });
 
   it("keeps a resource failure mentioning the script out of syntax diagnostics", async () => {
-    const sandbox = createDynamicWorkerCodemodeSandbox({
+    const sandbox = new DynamicWorkerCodemodeSandbox({
       loader: {
         get: (name, getCode) => env.LOADER.get(name, getCode),
         load: () =>

@@ -16,8 +16,7 @@ use crate::costing::{WDerivedNutritionMode, WNutrientTarget, resolve_mapped_food
 use crate::estimates::scale_totals_impl;
 use crate::recipe_portion::{effective_weight_bounds, recipe_factor};
 use crate::{
-    WAmount, WEstimateCoverage, WMeasureEstimate, WNamedEstimate, WNutritionTotals, WProductInput,
-    WUnavailableReason,
+    WAmount, WMeasureEstimate, WNamedEstimate, WNutritionTotals, WProductInput, WUnavailableReason,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -125,15 +124,12 @@ fn unavailable(reason: WUnavailableReason) -> WMeasureEstimate {
 }
 
 fn known(lower: f64, upper: Option<f64>) -> WMeasureEstimate {
-    WMeasureEstimate::Complete {
+    WMeasureEstimate::known(
         lower,
-        upper: upper.filter(|value| value.is_finite() && *value > lower),
-        coverage: WEstimateCoverage {
-            covered: 1,
-            total: 1,
-            ..Default::default()
-        },
-    }
+        upper.filter(|value| value.is_finite() && *value > lower),
+        true,
+        1,
+    )
 }
 
 fn unavailable_totals(targets: &[WNutrientTarget], reason: WUnavailableReason) -> WNutritionTotals {
@@ -415,7 +411,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        WFoodInput, WFoodServing, WNutrientPer100, WPendingReason, WProductInput, WUnitMapping,
+        WEstimateCoverage, WFoodInput, WFoodServing, WNutrientPer100, WPendingReason,
+        WProductInput, WUnitMapping,
     };
 
     fn amount(value: f64, unit: &str) -> WAmount {

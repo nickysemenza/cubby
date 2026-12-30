@@ -359,16 +359,9 @@ package final class PhotoImportManifest {
         // 8a: a route's `primaryWhen` (at most one per source, compiler-enforced) outranks the
         // unconditional `.primary` when the picked record's field matches one of its values —
         // e.g. a raised-bed Location routes to the Garden Entry route instead of its own gallery.
-        let conditionalPrimary = type.options.first { option in
-            guard let predicate = option.route.primaryWhen else { return false }
-            return row.raw.recordValue(predicate.field)?.stringValue.map(predicate.values.contains) ?? false
+        guard let primary = type.primaryOption(for: row, fallbackToFirst: true) else {
+            return .routePicker
         }
-        guard
-            let primary =
-                conditionalPrimary
-                ?? type.options.first(where: { $0.route.choice == .primary })
-                ?? type.options.sorted(by: { $0.id < $1.id }).first
-        else { return .routePicker }
         // Developer overlays: the decision this automatic resolution records, shared by
         // every branch below regardless of which physical route (self, existing, create) it ends
         // up taking — `primary`'s predicate/choice is what determined the pick either way.
@@ -676,9 +669,9 @@ package final class PhotoImportManifest {
             // Publish deterministic decisions before optional Foundation Models work begins.
             let deterministic = reranker.deterministic(evidence: evidence, candidates: routingCandidates)
             appendDecisionLog(
-                deterministic.decisions, candidates: byID, stage: "Deterministic routing")
+                deterministic, candidates: byID, stage: "Deterministic routing")
             await apply(
-                decisions: deterministic.decisions, candidates: byID, generation: generation, client: client)
+                decisions: deterministic, candidates: byID, generation: generation, client: client)
             guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
             analysisState = .running("Refining suggestions on this device…")
             appendAnalysisLog(
@@ -749,14 +742,8 @@ package final class PhotoImportManifest {
             let item = items.first(where: { $0.id == photoID })
         else { return }
         let row = candidate.row
-        let primary =
-            type.options.first { option in
-                guard let predicate = option.route.primaryWhen,
-                    let value = row.raw.recordValue(predicate.field)?.stringValue
-                else { return false }
-                return predicate.values.contains(value)
-            } ?? type.options.first(where: { $0.route.choice == .primary })
-        guard let primary, primary.route.enabled,
+        guard let primary = type.primaryOption(for: row, fallbackToFirst: false),
+            primary.route.enabled,
             !(primary.route.requiresReplaceConfirmation && row.imageURL != nil)
         else { return }
         var option = primary
@@ -807,7 +794,7 @@ package final class PhotoImportManifest {
             assignments[photoID] = PhotoDestinationAssignment(
                 route: option.route, source: EntityRef(entity: option.route.source, id: row.id),
                 sourceRow: row, recordID: destination.id, title: destination.title,
-                shortcode: destination.id, replaceConfirmed: false,
+                replaceConfirmed: false,
                 evidence: "Suggested · \(explanation)", decision: decision)
         case .createSelf:
             break
@@ -851,7 +838,6 @@ package final class PhotoImportManifest {
             sourceRow: nil,
             recordID: nil,
             title: "Upload without attaching",
-            shortcode: "Image",
             replaceConfirmed: false,
             evidence: "Saves to Images for later triage",
             createDraft: nil,
@@ -870,7 +856,7 @@ package final class PhotoImportManifest {
         let assignment = PhotoDestinationAssignment(
             route: option.route, source: EntityRef(entity: option.route.source, id: row.id),
             sourceRow: row, recordID: row.id, title: row.title,
-            shortcode: row.id, replaceConfirmed: replace, evidence: "Assigned manually",
+            replaceConfirmed: replace, evidence: "Assigned manually",
             decision: decision)
         for id in editable(selectedIDs) { assignments[id] = assignment }
         advanceFocusAfterAssignment()
@@ -893,7 +879,6 @@ package final class PhotoImportManifest {
             sourceRow: source,
             recordID: destination.id,
             title: destination.title,
-            shortcode: destination.id,
             replaceConfirmed: false,
             evidence: evidence,
             decision: decision)
@@ -956,7 +941,7 @@ package final class PhotoImportManifest {
             let assignment = PhotoDestinationAssignment(
                 route: option.route, source: draft.source, sourceRow: source, recordID: nil,
                 title: draft.title,
-                shortcode: "New", replaceConfirmed: false,
+                replaceConfirmed: false,
                 evidence:
                     "New \(option.descriptor.singular) · \(draftDay == "undated" ? "date needed" : draftDay)",
                 createDraft: draft, decision: decision)
@@ -997,7 +982,7 @@ package final class PhotoImportManifest {
             captureDate: captureDate)
         let assignment = PhotoDestinationAssignment(
             route: option.route, source: nil, sourceRow: nil, recordID: nil,
-            title: title, shortcode: "New", replaceConfirmed: false,
+            title: title, replaceConfirmed: false,
             evidence: "New \(option.descriptor.singular)",
             createDraft: draft, decision: decision)
         for item in itemsToStage { assignments[item.id] = assignment }
@@ -1644,10 +1629,7 @@ package final class PhotoImportManifest {
     private var primaryOptionsBySource: [EntityKey: PhotoDestinationOption] {
         Dictionary(
             sourceTypeOptions.compactMap { type -> (EntityKey, PhotoDestinationOption)? in
-                let option =
-                    type.options.first(where: { $0.route.choice == .primary })
-                    ?? type.options.sorted { $0.id < $1.id }.first
-                return option.map { (type.source, $0) }
+                type.defaultOption.map { (type.source, $0) }
             }, uniquingKeysWith: { first, _ in first })
     }
 

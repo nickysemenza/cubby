@@ -41,9 +41,6 @@ import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-export const executionMetricsQueryOptions = () =>
-  ai.executionMetrics.queryOptions(undefined);
-
 const NUM = "font-mono tabular-nums text-right whitespace-nowrap";
 const NUM_HEAD = "text-right";
 
@@ -833,7 +830,7 @@ function FundingPaused({ count }: { count: number }) {
 
 /** Execution telemetry: Neon wakes, quiet-hours sources, queue workloads, and collapsed scheduler internals. */
 export function ExecutionMetricsSection() {
-  const read = useQuery(executionMetricsQueryOptions());
+  const read = useQuery(ai.executionMetrics.queryOptions(undefined));
   const data = read.data;
 
   const summary = useMemo(() => {

@@ -681,10 +681,11 @@ async function reviewResolution(
         throw new Error("Expense corrections require every line's price.");
       return cents(row.amount);
     };
-    if (
-      candidate.lines.reduce((sum, row) => sum + pricedCents(row), 0) !==
-      cents(candidate.printedGrandTotal)
-    )
+    const proposedTotal = candidate.lines.reduce(
+      (sum, row) => sum + pricedCents(row),
+      0,
+    );
+    if (proposedTotal !== cents(candidate.printedGrandTotal))
       throw new Error(
         "Proposed order lines do not conserve the printed total.",
       );
@@ -765,14 +766,12 @@ async function reviewResolution(
       }
     }
     if (
-      selected.some((row) => unpricedIds.has(row.id)) &&
-      selected
-        .filter((row) => unpricedIds.has(row.id))
-        .some(
-          (row) =>
-            bindings.filter((binding) => binding.expenseId === row.shortcode)
-              .length !== 1,
-        )
+      selected.some(
+        (row) =>
+          unpricedIds.has(row.id) &&
+          bindings.filter((binding) => binding.expenseId === row.shortcode)
+            .length !== 1,
+      )
     )
       throw createAppError(
         "PURCHASE_IMPORT_REVIEW_INVALID",
@@ -801,10 +800,6 @@ async function reviewResolution(
       );
     const selectedTotal = selected.reduce(
       (sum, row) => sum + cents(row.cost ?? 0),
-      0,
-    );
-    const proposedTotal = candidate.lines.reduce(
-      (sum, row) => sum + pricedCents(row),
       0,
     );
     if (selectedTotal !== proposedTotal && !resolution.attributionTargets)

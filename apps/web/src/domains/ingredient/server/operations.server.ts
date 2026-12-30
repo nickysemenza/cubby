@@ -30,7 +30,7 @@ export async function recipeUsagesWorkflow(
   input: z.input<typeof ingredientIdInput>,
 ) {
   const ingredientId = await ingredients.one(db, input.id);
-  return (await getRecipeUsagesForIngredient(db, ingredientId)).recipeUsages;
+  return getRecipeUsagesForIngredient(db, ingredientId);
 }
 
 /**

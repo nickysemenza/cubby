@@ -454,9 +454,6 @@ nonisolated package enum PlotAdapter {
 nonisolated package struct PlotDrillDestination: Hashable, Sendable {
     package let entity: EntityKey
     package let filters: EntityFilterState
-    /// The web can pivot this list by `pivotGroupBy`; native opens the plain list.
-    package let supportsPivot: Bool
-    package let pivotGroupBy: String?
 }
 
 nonisolated package enum PlotDrillMapper {
@@ -481,9 +478,7 @@ nonisolated package enum PlotDrillMapper {
             filters.set([start], for: from)
             filters.set([end], for: to)
         }
-        return PlotDrillDestination(
-            entity: drill.entity, filters: filters, supportsPivot: drill.supportsPivot,
-            pivotGroupBy: drill.pivotGroupBy)
+        return PlotDrillDestination(entity: drill.entity, filters: filters)
     }
 
     /// A drill value as list values: a boolean reads `true`/`false`.

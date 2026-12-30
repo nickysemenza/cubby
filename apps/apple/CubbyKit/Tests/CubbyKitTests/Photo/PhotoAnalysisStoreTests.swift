@@ -101,17 +101,6 @@ struct PhotoAnalysisStoreTests {
         #expect(try await store.ids(in: "plants", newerThan: 1) == ["full-plant"])
     }
 
-    @Test func pruneMissingRemovesOnlyAssetsAbsentFromTheLatestScan() async throws {
-        let store = try makeStore()
-        try await store.upsertHash(
-            localIdentifier: "kept", modificationDate: nil, perceptualHash: PerceptualHash64(value: 1))
-        try await store.upsertHash(
-            localIdentifier: "gone", modificationDate: nil, perceptualHash: PerceptualHash64(value: 2))
-        #expect(try await store.pruneMissing(["kept"]) == 1)
-        #expect(try await store.record(for: "gone") == nil)
-        #expect(try await store.record(for: "kept") != nil)
-    }
-
     // MARK: - v2_library_sighting_sync (PR 5)
 
     @Test func unsentLibrarySightingReportsFalse() async throws {
@@ -217,6 +206,7 @@ struct PhotoAnalysisStoreTests {
             try await store.librarySightingSent(
                 host: "cubby.example", localIdentifier: "asset-1", imageId: "IMG-1", version: 1,
                 modificationDate: secondDate))
+        #expect(try await store.storageSummary(classifyVersion: 1).syncedSightingCount == 1)
     }
 
     private func match(_ id: String, _ candidates: [DedupCandidate] = [], date: Double = 1)
@@ -266,6 +256,8 @@ struct PhotoAnalysisStoreTests {
         }
         try await store.saveMatches(host: "a.example", [match("keep"), match("gone")])
         #expect(try await store.pruneMissing(["keep"]) == 1)
+        #expect(try await store.record(for: "gone") == nil)
+        #expect(try await store.record(for: "keep") != nil)
         #expect(Set(try await store.hashes(for: ["keep", "gone"]).keys) == ["keep"])
         #expect(Set(try await store.matchState(host: "a.example").matches.keys) == ["keep"])
         // A second prune reuses the temp table without leftover ids keeping "gone" alive.

@@ -45,7 +45,6 @@ type Data = NonNullable<SourcesOverview["data"]>;
 
 const sourcesOverviewQueryOptions = () =>
   observability.sourcesOverview.queryOptions({});
-const diagnosticsQueryOptions = () => workQueue.diagnostics.queryOptions({});
 
 /** Filter diagnostics down to household-wide items not already hosted in a Source row. */
 function unmappedDiagnostics(
@@ -82,18 +81,14 @@ function hasUnmappedRecovery(
   }
   const recompute = diagnostics.derivedRecompute;
   if (recompute && !recompute.available) return true;
-  if (
+  return Boolean(
     recompute &&
-    recompute.available &&
     (recompute.health !== "ok" ||
       recompute.pendingWrites > 0 ||
       recompute.waitingSweeps > 0 ||
       recompute.runningSweeps > 0 ||
-      (recompute.queuedSweeps ?? 0) > 0)
-  ) {
-    return true;
-  }
-  return false;
+      (recompute.queuedSweeps ?? 0) > 0),
+  );
 }
 
 function SourcesOverviewTab({
@@ -128,9 +123,7 @@ function SourcesOverviewTab({
   const openGates = data.providerGates.filter(
     (gate) => gate.status === "open",
   ).length;
-  const blockedGates = data.providerGates.filter((gate) =>
-    isBlockedGate(gate),
-  ).length;
+  const blockedGates = data.providerGates.filter(isBlockedGate).length;
   const disconnectedGates = data.providerGates.filter(
     (gate) => gate.status === "disconnected",
   ).length;
@@ -160,14 +153,16 @@ function SourcesOverviewTab({
     otherRecovery && hasUnmappedRecovery(otherRecovery, nonSourceFocus),
   );
 
+  const telemetryPeriods = useMemo(
+    () => sourceTelemetryPeriods(data.receiptHistory),
+    [data.receiptHistory],
+  );
+  const cursorPeriods = telemetryPeriods.length
+    ? telemetryPeriods
+    : (data.activityHistory?.map(({ day }) => day) ?? []);
+
   return (
-    <SeriesCursorProvider
-      periods={
-        sourceTelemetryPeriods(data.receiptHistory).length
-          ? sourceTelemetryPeriods(data.receiptHistory)
-          : (data.activityHistory?.map(({ day }) => day) ?? [])
-      }
-    >
+    <SeriesCursorProvider periods={cursorPeriods}>
       <Stack gap="lg">
         <KeyNumbers
           layout="strip"
@@ -207,17 +202,20 @@ function SourcesOverviewTab({
               value: formatCount(data.orderRecoveryInbox.length),
               tone: data.orderRecoveryInbox.length > 0 ? "warning" : "positive",
               context:
-                recoveryCents > 0
-                  ? `${formatCompactCurrency(recoveryCents / 100)} recoverable value`
-                  : "All leads matched",
+                data.orderRecoveryInbox.length === 0
+                  ? "All leads matched"
+                  : recoveryCents > 0
+                    ? `${formatCompactCurrency(recoveryCents / 100)} recoverable value`
+                    : "Value unavailable",
             },
           ]}
         />
-        {diagnosticsError && !diagnostics ? (
+        {diagnosticsError && (!diagnostics || !showOtherRecovery) ? (
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span>
-              Live Run and provider recovery diagnostics are temporarily
-              unavailable.
+              {diagnostics
+                ? "Live Run and provider recovery refresh failed; showing retained diagnostics."
+                : "Live Run and provider recovery diagnostics are temporarily unavailable."}
             </span>
             <Button
               size="xs"
@@ -254,7 +252,10 @@ function SourcesOverviewTab({
           />
         ) : null}
         {data.receiptHistory ? (
-          <SourceTelemetry history={data.receiptHistory} />
+          <SourceTelemetry
+            history={data.receiptHistory}
+            periods={telemetryPeriods}
+          />
         ) : null}
       </Stack>
     </SeriesCursorProvider>
@@ -271,14 +272,6 @@ function ColdNight({ meta }: { meta: Meta }) {
   );
 }
 
-/**
- * The multi-source console split into four focused views:
- * - overview: KPI strip, one unified Sources list with in-place auto-expanded
- *   failures/delays/setup detail, unmapped household recovery, and 7d telemetry
- * - mail: Email intake summary + queue, MailCoveragePage, Per-Vendor funnel RTable
- * - reconciliation: Purchase convergence, Order recovery RTable, Bank balance sheet
- * - history: Historical coverage calendar, Shop/Parcel/Messages timelines, Attachment search
- */
 export function SourcesObservability({
   view = "overview",
   selectedSource,
@@ -301,7 +294,7 @@ export function SourcesObservability({
   const overview = read.data;
   const data = overview?.data ?? null;
   const diagnostics = useQuery({
-    ...diagnosticsQueryOptions(),
+    ...workQueue.diagnostics.queryOptions({}),
     // Never wake Neon on a cold quiet-hours snapshot or non-overview tabs.
     enabled: view === "overview" && Boolean(data),
   });

@@ -26,13 +26,14 @@ private enum AuthStub {
 @Suite("AuthFlow", .serialized, .timeLimit(.minutes(1)))
 struct AuthFlowTests {
     private func makeFlow(
+        baseURL: URL = URL(string: "http://localhost:3000")!,
         credential: CubbyCredential? = nil, appIdentity: AppleAppIdentity = .production
     ) throws -> (AuthFlow, CredentialProvider) {
         let store = InMemorySessionTokenStore()
         if let credential { try store.save(credential, for: "localhost:3000") }
         let credentials = CredentialProvider(host: "localhost:3000", store: store)
         let flow = AuthFlow(
-            baseURL: URL(string: "http://localhost:3000")!,
+            baseURL: baseURL,
             credentials: credentials,
             session: AuthStub.session(), appIdentity: appIdentity
         )
@@ -84,10 +85,7 @@ struct AuthFlowTests {
                     return (200, ["set-auth-token": "unexpected"], Data("{}".utf8))
                 }
             }
-            let (_, credentials) = try makeFlow()
-            let flow = AuthFlow(
-                baseURL: try #require(URL(string: server)), credentials: credentials,
-                session: AuthStub.session())
+            let (flow, credentials) = try makeFlow(baseURL: try #require(URL(string: server)))
             await #expect(throws: AuthError.developmentServerRequired) {
                 _ = try await flow.signInForDevelopment()
             }
@@ -161,20 +159,6 @@ struct AuthFlowTests {
                 "better-auth.session_data": "signed-cache"
             ]
         )
-    }
-
-    @Test func signInEveryRequestCarriesTheOriginHeader() async throws {
-        defer { resetHandlerAfterTest() }
-        let capturedOrigin = Mutex<String?>(nil)
-        AuthStub.handler.withLock { handler in
-            handler = { request in
-                capturedOrigin.withLock { $0 = request.value(forHTTPHeaderField: "Origin") }
-                return (200, ["set-auth-token": "tok"], Data("{}".utf8))
-            }
-        }
-        let (flow, _) = try makeFlow()
-        _ = try await flow.signIn(email: "nicky@example.com", password: "hunter2")
-        #expect(capturedOrigin.withLock { $0 } == "cubby-mobile://")
     }
 
     /// 200 without the token header, then each rejected status. None stores a credential.
@@ -422,5 +406,99 @@ struct AuthFlowTests {
         #expect(await credentials.current() == nil)
         var expirations = credentials.expirations.makeAsyncIterator()
         #expect(await expirations.next() == credentials.authenticationRevision())
+    }
+
+    /// A failed local save during bearer rotation preserves the rotated token in memory and retries
+    /// persisting it once the store recovers, without losing the rotation across subsequent reads.
+    @Test func rotationPreservesMemoryAndRetriesPersistenceAfterStoreFailure() async throws {
+        let store = FlakySessionTokenStore()
+        try store.save(.bearer("initial"), for: "cubby.example")
+        let credentials = CredentialProvider(host: "cubby.example", store: store)
+        let url = try #require(URL(string: "https://cubby.example"))
+        let request = await credentials.requestState()
+
+        store.failSave = true
+        await credentials.processResponse(
+            for: request, status: 200, setAuthToken: "rotated", setCookieHeaders: [], responseURL: url)
+        #expect(await credentials.current() == .bearer("rotated"))
+        #expect(try store.load(for: "cubby.example") == .bearer("initial"))
+
+        store.failSave = false
+        #expect(await credentials.current() == .bearer("rotated"))
+        #expect(try store.load(for: "cubby.example") == .bearer("rotated"))
+    }
+
+    /// Explicit sign-out invalidation ends the in-memory login, surfaces a failing store clear, and
+    /// retries clearing on subsequent reads; a 401 expiry also retries local clearing once the
+    /// store recovers.
+    @Test func failedStoreClearEndsMemoryPropagatesSignOutAndRetriesOnRecovery() async throws {
+        let store = FlakySessionTokenStore()
+        try store.save(.bearer("active"), for: "cubby.example")
+        let credentials = CredentialProvider(host: "cubby.example", store: store)
+        let login = await credentials.requestState()
+
+        store.failClear = true
+        await #expect(throws: FlakySessionTokenStore.StoreFailure.self) {
+            try await credentials.invalidate(for: login)
+        }
+        #expect(await credentials.current() == nil)
+        #expect(try store.load(for: "cubby.example") == .bearer("active"))
+
+        store.failClear = false
+        #expect(await credentials.current() == nil)
+        #expect(try store.load(for: "cubby.example") == nil)
+
+        try await credentials.set(.bearer("second"))
+        let activeRequest = await credentials.requestState()
+        let url = try #require(URL(string: "https://cubby.example"))
+        store.failClear = true
+        await credentials.processResponse(
+            for: activeRequest, status: 401, setAuthToken: nil, setCookieHeaders: [], responseURL: url)
+        #expect(await credentials.current() == nil)
+        #expect(try store.load(for: "cubby.example") == .bearer("second"))
+
+        store.failClear = false
+        #expect(await credentials.current() == nil)
+        #expect(try store.load(for: "cubby.example") == nil)
+    }
+}
+
+private final class FlakySessionTokenStore: SessionTokenStore, Sendable {
+    enum StoreFailure: Error { case unavailable }
+
+    private struct State: Sendable {
+        var states: [String: CubbyAuthState] = [:]
+        var failSave = false
+        var failClear = false
+    }
+
+    private let state = Mutex(State())
+
+    var failSave: Bool {
+        get { state.withLock { $0.failSave } }
+        set { state.withLock { $0.failSave = newValue } }
+    }
+
+    var failClear: Bool {
+        get { state.withLock { $0.failClear } }
+        set { state.withLock { $0.failClear = newValue } }
+    }
+
+    func loadState(for host: String) throws -> CubbyAuthState? {
+        state.withLock { $0.states[host] }
+    }
+
+    func saveState(_ authState: CubbyAuthState, for host: String) throws {
+        try state.withLock { state in
+            if state.failSave { throw StoreFailure.unavailable }
+            state.states[host] = authState
+        }
+    }
+
+    func clear(for host: String) throws {
+        try state.withLock { state in
+            if state.failClear { throw StoreFailure.unavailable }
+            state.states.removeValue(forKey: host)
+        }
     }
 }

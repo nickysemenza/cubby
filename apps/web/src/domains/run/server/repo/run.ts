@@ -15,10 +15,7 @@ import {
   sweepRunInput,
 } from "@cubby/schemas/run-fields";
 import type { RunWaitingOn } from "@cubby/schemas/run-health";
-import {
-  runWorkSamples,
-  readRunWorkPhase,
-} from "@cubby/schemas/run-work-progress";
+import { runWorkSamples } from "@cubby/schemas/run-work-progress";
 import { and, desc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -90,6 +87,7 @@ import {
 } from "./run-target";
 import {
   readRunStepWorkProgress,
+  readRunWorkProgressFromSamples,
   usesPhotoLifecycle,
   usesStepWorkProgress,
 } from "./work-progress";
@@ -541,10 +539,7 @@ const runRead = {
         successorCode: successor,
         displayStatus: runDisplayStatus.parse(row[DISPLAY_STATUS_INPUT]),
         stalled: rollup?.stalled ?? false,
-        outcomeCounts:
-          row.purpose === runPurpose.enum.mail_import
-            ? (outcome.get(row.id) ?? emptyMailRunOutcomeCounts())
-            : null,
+        outcomeCounts: mailOutcomeCountsOf(row, outcome),
         workProgress: runWorkProgressOf(
           row,
           step.byRun,
@@ -630,10 +625,7 @@ const runRead = {
       outcomes.fields(
         rawRunOut.pick({ outcomeCounts: true }),
         (row, loaded) => ({
-          outcomeCounts:
-            row.purpose === runPurpose.enum.mail_import
-              ? (loaded.get(row.id) ?? emptyMailRunOutcomeCounts())
-              : null,
+          outcomeCounts: mailOutcomeCountsOf(row, loaded),
         }),
       ),
       lineage.fields(
@@ -749,6 +741,14 @@ const runRead = {
   },
 } satisfies ListReadOptions<RunRow>;
 
+const mailOutcomeCountsOf = (
+  row: Pick<RunRow, "id" | "purpose">,
+  counts: ReadonlyMap<string, ReturnType<typeof emptyMailRunOutcomeCounts>>,
+) =>
+  row.purpose === runPurpose.enum.mail_import
+    ? (counts.get(row.id) ?? emptyMailRunOutcomeCounts())
+    : null;
+
 const runWallTime = (row: Pick<RunRow, "startedAt" | "endedAt">) =>
   row.endedAt
     ? formatDuration(
@@ -777,12 +777,7 @@ function runWorkProgressOf(
   return (
     readRunStepWorkProgress(runSteps, row.status, row.startedAt, now, hold) ??
     (samples
-      ? {
-          current: readRunWorkPhase(samples.current, row.status, now, hold),
-          completed: samples.completed.map((sample) =>
-            readRunWorkPhase(sample, "completed", now),
-          ),
-        }
+      ? readRunWorkProgressFromSamples(samples, row.status, now, hold)
       : null)
   );
 }
@@ -819,7 +814,7 @@ export const runScaffold = listScaffold("run", runTable, {
       : sql`true`;
   },
   derived: {
-    stalled: listReadValue(() => runStalledSql({ population: true })),
+    stalled: listReadValue(() => runStalledSql()),
     needsAttention: listReadValue(() => runNeedsAttentionSql()),
     displayStatus: listReadValue(() => ({
       sql: runDisplayStatusSql(),

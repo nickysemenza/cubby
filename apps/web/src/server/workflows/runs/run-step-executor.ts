@@ -797,12 +797,17 @@ async function executeStepLedgerStep(
   }
 
   try {
-    const { advanceHostedStepRun } =
+    const { advanceStepRun } =
       // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only step Runs need the step driver registry in the queue isolate (#5075).
-      await import("~/server/workflows/runs/hosted-step-run");
+      await import("~/domains/run/server/service/step-run");
     const outcome = await withDirectRunExecution(db, row.id, generation, () =>
       withHostedRunInputSnapshot(row.id, row.input, () =>
-        advanceHostedStepRun(db, { runId: row.id, attempt: generation }, row),
+        advanceStepRun(
+          db,
+          { runId: row.id, attempt: generation },
+          undefined,
+          row,
+        ),
       ),
     );
     if (outcome.kind === "continue") {

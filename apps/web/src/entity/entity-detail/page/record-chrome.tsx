@@ -33,8 +33,7 @@ export const isHosted = () =>
   document.documentElement.hasAttribute("data-hosted-workspace");
 
 /** A fine-pointer desktop outside a hosted native workspace: the page has keys. */
-export function useFineDesktop() {
-  const [hosted] = useState(isHosted);
+export function useFineDesktop(hosted: boolean) {
   return useMediaQuery(FINE_DESKTOP) && !hosted;
 }
 

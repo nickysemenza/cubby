@@ -1157,6 +1157,9 @@ async function seedConnectedHousehold(
   // Layer 4+: run the non-money graph (inventory, tasks, garden, meals, photos,
   // wishlist) concurrently with the money-lock-serialized purchase ledger lane.
   const nonMoneyLane = async () => {
+    const gardenCycleSowingDates = GARDEN_CYCLES.map((status) =>
+      day(status === "planned" ? 3 : status === "growing" ? -14 : -55),
+    );
     const step4ATasks: (() => Promise<unknown>)[] = [
       () =>
         upsertOutingSet(
@@ -1219,19 +1222,16 @@ async function seedConnectedHousehold(
         }),
       ),
       ...gardenCrops.flatMap((crop, index) =>
-        GARDEN_CYCLES.map((status, cycle) => {
-          const sowingDate = day(
-            status === "planned" ? 3 : status === "growing" ? -14 : -55,
-          );
-          return prepare("task", {
+        GARDEN_CYCLES.map((status, cycle) =>
+          prepare("task", {
             name: `Sow ${crop.name} ${crop.crop} in the ${["new row", "middle row", "first row"][cycle]}`,
             projectId: projects[1]!.id,
             subjectProductId: seedProducts[index]!.id,
-            due: { start: sowingDate, end: null },
+            due: { start: gardenCycleSowingDates[cycle]!, end: null },
             status: status === "planned" ? "not_started" : "done",
             trade: "other",
-          });
-        }),
+          }),
+        ),
       ),
       ...menuMeals.slice(0, 8).map(
         (meal, index) => () =>
@@ -1390,9 +1390,6 @@ async function seedConnectedHousehold(
       }),
       ...gardenCrops.flatMap((crop, index) =>
         GARDEN_CYCLES.map((status, cycle) => {
-          const sowingDate = day(
-            status === "planned" ? 3 : status === "growing" ? -14 : -55,
-          );
           const gardenTask = gardenTasks[index * GARDEN_CYCLES.length + cycle]!;
           return prepare("planting", {
             plantId: plants[index]!.id,
@@ -1412,7 +1409,7 @@ async function seedConnectedHousehold(
               status === "planned"
                 ? null
                 : {
-                    start: sowingDate,
+                    start: gardenCycleSowingDates[cycle]!,
                     end: status === "finished" ? day(-7) : null,
                   },
           });

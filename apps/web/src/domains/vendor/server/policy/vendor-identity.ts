@@ -16,10 +16,6 @@ type VendorKeyRow = {
   aliases: readonly string[];
 };
 
-/** Whitespace- and punctuation-stripped Vendor label key for spacing/punctuation collision checks. */
-export const compactVendorNameKey = (name: string): string =>
-  compactStatementMerchantKey(name);
-
 /**
  * Live Vendors whose name or alias collides with `name` once whitespace and
  * punctuation are stripped, excluding exact `statementMerchantKey` matches,

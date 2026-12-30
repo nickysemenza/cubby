@@ -1130,13 +1130,15 @@ struct RecordPageTests {
                 ]
             ],
         ]
-        #expect(RecipeWorkflowSetting.make(factor: 1.0, alreadyMade: [], raw: recipeRaw) == nil)
+        let recipePlan = try #require(RecipeCookPlan(recipe: recipeRaw))
+        let recipeSummary = RecipeSummaryModel(plan: recipePlan, raw: recipeRaw)
+        #expect(RecipeWorkflowSetting.make(factor: 1.0, alreadyMade: [], model: recipeSummary) == nil)
         let scaled = try #require(
-            RecipeWorkflowSetting.make(factor: 2.0, alreadyMade: [], raw: recipeRaw))
+            RecipeWorkflowSetting.make(factor: 2.0, alreadyMade: [], model: recipeSummary))
         #expect(scaled.scale == 2.0)
         #expect(scaled.decisions == nil)
         let withDecision = try #require(
-            RecipeWorkflowSetting.make(factor: 2.0, alreadyMade: [0], raw: recipeRaw))
+            RecipeWorkflowSetting.make(factor: 2.0, alreadyMade: [0], model: recipeSummary))
         #expect(withDecision.scale == 2.0)
         #expect(withDecision.decisions?["line-dough"]?.subRecipeMode == .onHand)
 

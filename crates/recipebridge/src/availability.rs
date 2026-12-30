@@ -619,34 +619,32 @@ struct DisplaySpec {
     base: f64,
 }
 
-const fn weight(unit: &'static str, system: WUnitSystem, grams: f64) -> DisplaySpec {
+const fn display_spec(
+    unit: &'static str,
+    physical: Physical,
+    system: WUnitSystem,
+    base: f64,
+) -> DisplaySpec {
     DisplaySpec {
         unit,
-        physical: Physical::Weight,
+        physical,
         system,
-        base: grams,
+        base,
     }
 }
 
-const fn volume(unit: &'static str, system: WUnitSystem, ml: f64) -> DisplaySpec {
-    DisplaySpec {
-        unit,
-        physical: Physical::Volume,
-        system,
-        base: ml,
-    }
-}
-
-static OZ: DisplaySpec = weight("oz", WUnitSystem::Us, G_PER_OZ);
-static LB: DisplaySpec = weight("lb", WUnitSystem::Us, 16.0 * G_PER_OZ);
-static G: DisplaySpec = weight("g", WUnitSystem::Metric, 1.0);
-static KG: DisplaySpec = weight("kg", WUnitSystem::Metric, 1000.0);
-static FL_OZ: DisplaySpec = volume("fl oz", WUnitSystem::Us, 6.0 * ML_PER_TSP);
-static CUP: DisplaySpec = volume("cup", WUnitSystem::Us, 48.0 * ML_PER_TSP);
-static QT: DisplaySpec = volume("qt", WUnitSystem::Us, 192.0 * ML_PER_TSP);
-static GAL: DisplaySpec = volume("gal", WUnitSystem::Us, 768.0 * ML_PER_TSP);
-static ML: DisplaySpec = volume("ml", WUnitSystem::Metric, 1.0);
-static L: DisplaySpec = volume("L", WUnitSystem::Metric, 1000.0);
+static OZ: DisplaySpec = display_spec("oz", Physical::Weight, WUnitSystem::Us, G_PER_OZ);
+static LB: DisplaySpec = display_spec("lb", Physical::Weight, WUnitSystem::Us, 16.0 * G_PER_OZ);
+static G: DisplaySpec = display_spec("g", Physical::Weight, WUnitSystem::Metric, 1.0);
+static KG: DisplaySpec = display_spec("kg", Physical::Weight, WUnitSystem::Metric, 1000.0);
+static FL_OZ: DisplaySpec =
+    display_spec("fl oz", Physical::Volume, WUnitSystem::Us, 6.0 * ML_PER_TSP);
+static CUP: DisplaySpec = display_spec("cup", Physical::Volume, WUnitSystem::Us, 48.0 * ML_PER_TSP);
+static QT: DisplaySpec = display_spec("qt", Physical::Volume, WUnitSystem::Us, 192.0 * ML_PER_TSP);
+static GAL: DisplaySpec =
+    display_spec("gal", Physical::Volume, WUnitSystem::Us, 768.0 * ML_PER_TSP);
+static ML: DisplaySpec = display_spec("ml", Physical::Volume, WUnitSystem::Metric, 1.0);
+static L: DisplaySpec = display_spec("L", Physical::Volume, WUnitSystem::Metric, 1000.0);
 
 /// The unit a need of `base_need` grams or milliliters reads best in. Chosen
 /// once per group from the need, so its have and shortfall share the unit.
@@ -1050,10 +1048,8 @@ fn choose_package(
             other_sizes.push(other.label.size.clone());
         }
     }
-    let product_id = products
-        .get(lead.label.index)
-        .map(|product| product.product.id.clone())
-        .filter(|id| !id.is_empty());
+    let id = &products[lead.label.index].product.id;
+    let product_id = (!id.is_empty()).then(|| id.clone());
     Some((
         WPackage {
             size: lead.label.size.clone(),
@@ -1390,14 +1386,14 @@ struct StockEntry {
 /// Bounds on what is left of each entry, stored as fractions so they hold in
 /// whatever unit the next group reads.
 #[derive(Default)]
-struct StockLedger {
-    left: HashMap<(String, usize), Bounds>,
+struct StockLedger<'a> {
+    left: HashMap<(&'a str, usize), Bounds>,
 }
 
-impl StockLedger {
+impl<'a> StockLedger<'a> {
     fn left(&self, product_id: &str, entry: usize) -> Bounds {
         self.left
-            .get(&(product_id.to_string(), entry))
+            .get(&(product_id, entry))
             .copied()
             .unwrap_or(Bounds {
                 least: 1.0,
@@ -1405,16 +1401,16 @@ impl StockLedger {
             })
     }
 
-    fn keep(&mut self, product_id: &str, entry: usize, left: Bounds) {
+    fn keep(&mut self, product_id: &'a str, entry: usize, left: Bounds) {
         // Without an id there is nothing to recognize the product by.
         if !product_id.is_empty() {
-            self.left.insert((product_id.to_string(), entry), left);
+            self.left.insert((product_id, entry), left);
         }
     }
 
     /// Take the evaluated need out of the stock it was scored against, and
     /// record on the result which products it came from.
-    fn draw(&mut self, products: &[WAvailabilityProduct], evaluation: &mut Evaluation) {
+    fn draw(&mut self, products: &'a [WAvailabilityProduct], evaluation: &mut Evaluation) {
         let mut least_wanted = evaluation.need.least.max(0.0);
         let mut most_wanted = evaluation.need.most.max(0.0);
         let mut drawn: Vec<StockDraw> = Vec::new();
@@ -1542,7 +1538,7 @@ fn evaluate_against(
     usually_on_hand: bool,
     satisfied_by_alternate_id: Option<String>,
     satisfied_by_option_index: Option<u32>,
-    ledger: &StockLedger,
+    ledger: &StockLedger<'_>,
 ) -> Evaluation {
     // Needs may use shared density/food edges, but may not stitch together
     // package edges belonging to different products. Inventory retains its
@@ -1551,25 +1547,23 @@ fn evaluate_against(
 
     // Convert each need to weight. Gram basis only when EVERY need converts, so
     // contributions are summable in one unit (the gram-first rule).
-    let weight_results: Vec<_> = needs
+    let weights: Vec<_> = needs
         .iter()
         .map(|n| graphs.weight(&n.amount.to_measure(), n.density_qualifier))
         .collect();
-    let ambiguous = weight_results.iter().any(Result::is_err);
-    let weights: Vec<Option<Measure>> = weight_results
-        .into_iter()
-        .map(Result::ok)
-        .map(Option::flatten)
-        .collect();
-    let all_weight = !weights.is_empty() && weights.iter().all(Option::is_some);
+    let ambiguous = weights.iter().any(Result::is_err);
+    let first_weight = if !ambiguous && weights.iter().all(|w| matches!(w, Ok(Some(_)))) {
+        weights
+            .first()
+            .and_then(|w| w.as_ref().ok().and_then(Option::as_ref))
+    } else {
+        None
+    };
 
     let basis = if ambiguous {
         Basis::Incoherent
-    } else if all_weight {
-        match weights.iter().flatten().next() {
-            Some(m) => Basis::Weight(m.unit().to_str().into_owned()),
-            None => Basis::Incoherent,
-        }
+    } else if let Some(m) = first_weight {
+        Basis::Weight(m.unit().to_str().into_owned())
     } else {
         match needs.first() {
             None => Basis::Unit(String::new()),
@@ -1591,7 +1585,7 @@ fn evaluate_against(
         .zip(&weights)
         .map(|(n, weight)| {
             let (low, high) = match (&basis, weight) {
-                (Basis::Weight(_), Some(weight)) => (weight.value(), weight.upper_value()),
+                (Basis::Weight(_), Ok(Some(weight))) => (weight.value(), weight.upper_value()),
                 (Basis::Unit(unit), _) => {
                     let factor = authored_unit_factor(&n.amount.unit, unit).unwrap_or(f64::NAN);
                     (
@@ -1857,9 +1851,9 @@ fn eligible_needs<'a>(
         .collect()
 }
 
-fn evaluate_group(
-    group: &WAvailabilityGroup,
-    ledger: &mut StockLedger,
+fn evaluate_group<'a>(
+    group: &'a WAvailabilityGroup,
+    ledger: &mut StockLedger<'a>,
 ) -> WAvailabilityGroupResult {
     // Optional lines never trigger required shortfalls, and unmeasured
     // seasonings (`usage = Seasoning` with non-positive amount) must not poison
@@ -1896,7 +1890,7 @@ fn evaluate_group(
 
     let evaluate = |needs: &[IndexedNeed<'_>],
                     alternate: Option<&WAvailabilityAlternate>,
-                    ledger: &StockLedger| {
+                    ledger: &StockLedger<'_>| {
         let only: Vec<&WAvailabilityNeed> = needs.iter().map(|(_, need)| *need).collect();
         let mut evaluation = evaluate_against(
             &group.key,
@@ -1970,7 +1964,7 @@ pub fn evaluate_availability(input: WAvailabilityInput) -> WAvailabilityResult {
             (false, false) => 2,
         },
     );
-    let mut shelves: HashMap<&str, StockLedger> = HashMap::new();
+    let mut shelves: HashMap<&str, StockLedger<'_>> = HashMap::new();
     let mut results: Vec<(usize, WAvailabilityGroupResult)> = order
         .into_iter()
         .map(|(index, group)| {
@@ -3308,8 +3302,6 @@ mod tests {
 
     #[test]
     fn export_batches_groups_and_tolerates_an_empty_group() {
-        // Drives the public `evaluate_availability` wrapper (not just
-        // `evaluate_group`) and the defensive empty-needs basis.
         let result = evaluate_availability(WAvailabilityInput {
             groups: vec![
                 group(

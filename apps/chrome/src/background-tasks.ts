@@ -1491,10 +1491,7 @@ function observationContent(
   listingDomain?: string,
 ) {
   const kind = reviewKind(inspection);
-  const text = (bundle.compactText ?? "").slice(
-    0,
-    BROWSER_COMMAND_MAX_TEXT_CHARS,
-  );
+  const text = bundle.compactText.slice(0, BROWSER_COMMAND_MAX_TEXT_CHARS);
   const jsonLdSummary = browserJsonLdSummary(bundle.jsonLd, kind === "order");
   const { links, linkRefs } = agentLinksFromBundle(
     bundle,
@@ -1547,7 +1544,7 @@ function observationContent(
       });
       return rowAssets.length ? { ...table, rowAssets } : table;
     }),
-    identifiers: bundle.identifiers ?? {},
+    identifiers: bundle.identifiers,
     ...(jsonLdSummary ? { jsonLdSummary } : {}),
     ...(kind === "order" && bundle.collapsedItems?.length
       ? { collapsedItems: bundle.collapsedItems }

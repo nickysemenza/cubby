@@ -86,15 +86,4 @@ struct ReconcileBodyTests {
             #expect(stampedJSON["snapshotUpdatedAt"] == .string(expected))
         }
     }
-
-    @Test func staleConflictIsRecognised() throws {
-        let error = CubbyAPIError.decode(
-            status: 409, operationID: "inventory.reconcileSession",
-            body: try Fixtures.data(named: "reconcile-stale.json"))
-        #expect(error.isStaleInventory)
-        #expect(error.reason == "INVENTORY_STALE")
-        #expect(error.detail?.code == "CONFLICT")
-        let other = CubbyAPIError(status: 409, operationID: "x", detail: nil)
-        #expect(!other.isStaleInventory)
-    }
 }

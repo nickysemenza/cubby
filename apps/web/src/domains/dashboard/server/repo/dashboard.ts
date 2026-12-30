@@ -2,14 +2,14 @@ import {
   dashboardLocalCounts,
   type DashboardLocalCounts,
 } from "@cubby/schemas/dashboard";
+import {
+  buildFiltersFromManifest,
+  filterGetterFromColumnFilters,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import { type SQL, sql } from "drizzle-orm";
 
-import {
-  buildFiltersFromManifest,
-  filterGetterFromColumnFilters,
-} from "~/entity/filters";
 import { generatedEntityFilterCodecs } from "~/entity/generated/entity-filter-codecs.gen";
 import {
   listEntities,

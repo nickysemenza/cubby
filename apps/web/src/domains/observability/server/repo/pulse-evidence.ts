@@ -92,7 +92,7 @@ export async function pulseFacts(
       facts,
       // A running Run is stalled on its own heartbeat; no Ask holds it.
       sql`WITH runs AS (
-      SELECT ${runStalledSql({ now, hasStuckAsk: sql<boolean>`false`, hasActiveNonStuckAsk: sql<boolean>`false` })} AS stalled
+      SELECT ${runStalledSql({ now })} AS stalled
       FROM "Run"
       WHERE ${notDeleted("Run")} AND "retiredAt" IS NULL AND status=${runStatus.enum.running} AND ${memberRun}
       ), hourly AS (

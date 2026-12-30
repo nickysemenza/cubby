@@ -177,7 +177,7 @@ const groupThousands = (digits: string): string =>
 
 /**
  * Source-currency minor units as display text with the currency's exact
- * decimals: `€563.50`, `¥1,000`, `-£4.20`, `12.345 KWD`. A whole amount drops
+ * decimals: `€563.50`, `¥1,000`, `−£4.20`, `12.345 KWD`. A whole amount drops
  * its zero fraction (`€563`, `15 SGD`), as USD money does.
  */
 export const formatSourceMoney = (minor: number, currency: string): string => {
@@ -189,7 +189,7 @@ export const formatSourceMoney = (minor: number, currency: string): string => {
   const fraction = text.slice(text.length - digits);
   const amount =
     digits === 0 || /^0+$/u.test(fraction) ? whole : `${whole}.${fraction}`;
-  const sign = minor < 0 ? "-" : "";
+  const sign = minor < 0 ? "−" : "";
   const prefix = CURRENCY_PREFIX[code];
   return prefix === undefined
     ? `${sign}${amount} ${code}`

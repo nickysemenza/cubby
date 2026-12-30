@@ -9,7 +9,7 @@ import { LinkIcon } from "~/ui/icons/link.gen";
 import { Row } from "~/ui/surfaces/row";
 
 import { CoreNutrientCoverage } from "./core-nutrient-coverage";
-import { KEY_NUTRIENTS, NutrientsSummary } from "./nutrients-summary";
+import { NutrientsSummary } from "./nutrients-summary";
 
 function MetaChip({ children }: { children: React.ReactNode }) {
   return (
@@ -54,13 +54,6 @@ export function UsdaFoodResultRow({ food }: { food: UsdaFoodListRow }) {
   const servingText = foodServingText(brandedFoodInfo);
 
   const linkedCount = food.linkedProducts.length;
-
-  // Mirror NutrientsSummary's whitelist so we only show the "/100g" hint when at
-  // least one key nutrient will actually render (foundation/legacy foods often
-  // have none).
-  const hasNutrition = KEY_NUTRIENTS.some(
-    (n) => (nutritionInfo.nutrientsPer100[n.code] ?? 0) > 0,
-  );
   const nutrientBasis = servingBasisUnit(food);
 
   return (
@@ -103,17 +96,10 @@ export function UsdaFoodResultRow({ food }: { food: UsdaFoodListRow }) {
         </Row>
       )}
 
-      {hasNutrition && (
-        <Row
-          align="center"
-          wrap
-          gap="sm"
-          className="text-2xs text-muted-foreground"
-        >
-          <NutrientsSummary nutrients={nutritionInfo.nutrientsPer100} dense />
-          <span>/100{nutrientBasis === "ml" ? "mL" : "g"}</span>
-        </Row>
-      )}
+      <NutrientsSummary
+        nutrients={nutritionInfo.nutrientsPer100}
+        basisSuffix={`/100${nutrientBasis === "ml" ? "mL" : "g"}`}
+      />
     </div>
   );
 }

@@ -23,10 +23,6 @@ package enum CoachingRange: Int, CaseIterable, Hashable, Sendable {
     package var label: String {
         "\(rawValue)d"
     }
-
-    package var accessibilityLabel: String {
-        "\(rawValue) days"
-    }
 }
 
 /// Pure formatting and label helpers for adaptive coaching surfaces.

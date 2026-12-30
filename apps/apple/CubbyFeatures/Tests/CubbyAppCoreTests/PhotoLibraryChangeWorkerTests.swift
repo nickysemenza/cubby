@@ -96,8 +96,6 @@ struct PhotoLibraryChangeWorkerTests {
         #expect(steps[0].inserted == ["asset-a"])
         #expect(steps[1].removed == ["asset-a"])
         #expect(steps[1].changed == ["asset-b"])
-        #expect(steps[1].invalidatedIDs == ["asset-b", "asset-a"])
-        #expect(steps[1].removedIDs == ["asset-a"])
 
         // Every diff ran off the main thread.
         let sawMainDiff = diffThreads.withLock { $0.contains(true) }

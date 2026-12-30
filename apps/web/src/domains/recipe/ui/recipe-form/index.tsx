@@ -19,6 +19,7 @@ import { EntityPrimitiveFields } from "~/entity/editing/entity-primitive-fields"
 import { PendingImageUpload } from "~/entity/entity-media/pending-image-upload";
 import { useImageState } from "~/entity/entity-media/use-image-state";
 import { PickerField } from "~/entity/forms/picker-field";
+import { referenceEntitySearch } from "~/entity/picker/reference-entity-search";
 import { useEntityListSource } from "~/entity/picker/with-search-hook";
 import { recipe as recipeOperations } from "~/integrations/tanstack-query/generated/domains/recipe.gen";
 import { useMediaQuery } from "~/lib/hooks/use-media-query";
@@ -67,7 +68,6 @@ import {
   useIngredientResolver,
 } from "./ingredient-preview-table";
 import { InstructionFieldArray } from "./instruction-field-array";
-import { RecipeCookbookField } from "./recipe-cookbook-field";
 import {
   parseDraftYield,
   extractCanonicalUrlFromHtml,
@@ -81,6 +81,7 @@ import {
 } from "./types";
 import { UnsavedEditsGuard } from "./unsaved-edits-guard";
 
+const CookbookSearch = referenceEntitySearch("cookbook");
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
   "image/jpeg",
   "image/png",
@@ -306,7 +307,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
   });
 
   // Imperative per-section ingredient resolver for scraped recipes.
-  const { resolveGroups, isResolving, progress } = useIngredientResolver();
+  const { resolveGroups, isResolving, pendingCount } = useIngredientResolver();
 
   // Scraped image URL, handed to PendingImageUpload for auto-import.
   const [scrapedImageUrl, setScrapedImageUrl] = useState<string | null>(null);
@@ -445,6 +446,34 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     await applyImportResult(result, ensureDraftUnchanged);
   };
 
+  const applyStructuredImport = async ({
+    extract,
+    emptyMessage,
+    errorFallback,
+    onSuccess,
+    ensureDraftUnchanged,
+  }: {
+    extract: () => Promise<ImportRecipe | null | undefined>;
+    emptyMessage: string;
+    errorFallback?: string;
+    onSuccess: () => void;
+    ensureDraftUnchanged: () => void;
+  }) => {
+    try {
+      const result = await extract();
+      if (!result?.sections.length) {
+        toast.error(emptyMessage);
+        return;
+      }
+      await applyImportResult(result, ensureDraftUnchanged);
+      onSuccess();
+      setOpenTool(null);
+    } catch (error) {
+      if (errorFallback) showErrorToast(error, errorFallback);
+      else throw error;
+    }
+  };
+
   // Parse pasted page HTML and populate the form — fallback for blocked scrapes.
   // Accepts explicit overrides so onPaste can invoke parse immediately without
   // waiting for React state to flush.
@@ -455,17 +484,15 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     const html = override?.html ?? htmlInput;
     const url = (override?.url ?? urlValue)?.trim();
     if (!html.trim() || !url) return;
-    const result = await parseHtmlMutation.mutateAsync({ html, url });
-    if (!result?.sections.length) {
-      toast.error("No recipe found in that HTML.");
-      return;
-    }
-    await applyImportResult(
-      { ...result, url: result.url ?? url },
+    await applyStructuredImport({
+      extract: async () => {
+        const result = await parseHtmlMutation.mutateAsync({ html, url });
+        return result && { ...result, url: result.url ?? url };
+      },
+      emptyMessage: "No recipe found in that HTML.",
+      onSuccess: () => setHtmlInput(""),
       ensureDraftUnchanged,
-    );
-    setHtmlInput("");
-    setOpenTool(null);
+    });
   };
 
   const handleAddImageFiles = async (files: FileList | File[]) => {
@@ -537,64 +564,56 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
 
   const doExtractText = async (ensureDraftUnchanged: () => void) => {
     if (!proseInput.trim()) return;
-    try {
-      const result = await extractTextMutation.mutateAsync({
-        text: proseInput,
-        url: urlValue?.trim() ? urlValue.trim() : undefined,
-      });
-      if (!result?.sections.length) {
-        toast.error("No recipe found in that text.");
-        return;
-      }
-      await applyImportResult(result, ensureDraftUnchanged);
-      setProseInput("");
-      setOpenTool(null);
-    } catch (extractError) {
-      showErrorToast(extractError, "Could not import recipe from text");
-    }
+    await applyStructuredImport({
+      extract: () =>
+        extractTextMutation.mutateAsync({
+          text: proseInput,
+          url: urlValue?.trim() ? urlValue.trim() : undefined,
+        }),
+      emptyMessage: "No recipe found in that text.",
+      errorFallback: "Could not import recipe from text",
+      onSuccess: () => setProseInput(""),
+      ensureDraftUnchanged,
+    });
   };
 
   const doExtractImages = async (ensureDraftUnchanged: () => void) => {
     if (stagedImages.length === 0) return;
-    try {
-      const result = await extractImageMutation.mutateAsync({
-        images: stagedImages.map((image) => image.dataUrl),
-        contextText: imageContextText.trim() || undefined,
-      });
-      if (!result?.sections.length) {
-        toast.error("No recipe found in those photos.");
-        return;
-      }
-      await applyImportResult(result, ensureDraftUnchanged);
-      const importedImageIds = new Set(stagedImages.map(({ id }) => id));
-      updateStagedImages((current) =>
-        current.filter(({ id }) => !importedImageIds.has(id)),
-      );
-      setImageContextText("");
-      setOpenTool(null);
-    } catch (extractError) {
-      showErrorToast(extractError, "Could not import recipe from photos");
-    }
+    await applyStructuredImport({
+      extract: () =>
+        extractImageMutation.mutateAsync({
+          images: stagedImages.map((image) => image.dataUrl),
+          contextText: imageContextText.trim() || undefined,
+        }),
+      emptyMessage: "No recipe found in those photos.",
+      errorFallback: "Could not import recipe from photos",
+      onSuccess: () => {
+        const importedImageIds = new Set(stagedImages.map(({ id }) => id));
+        updateStagedImages((current) =>
+          current.filter(({ id }) => !importedImageIds.has(id)),
+        );
+        setImageContextText("");
+      },
+      ensureDraftUnchanged,
+    });
   };
 
   const doExtractPdf = async (ensureDraftUnchanged: () => void) => {
     if (!stagedPdf) return;
-    try {
-      const result = await extractPdfMutation.mutateAsync({
-        dataBase64: stagedPdf.dataBase64,
-        filename: stagedPdf.name,
-      });
-      if (!result?.sections.length) {
-        toast.error("No recipe found in that PDF.");
-        return;
-      }
-      await applyImportResult(result, ensureDraftUnchanged);
-      pdfReadVersion.current++;
-      setStagedPdf(null);
-      setOpenTool(null);
-    } catch (extractError) {
-      showErrorToast(extractError, "Could not import recipe from PDF");
-    }
+    await applyStructuredImport({
+      extract: () =>
+        extractPdfMutation.mutateAsync({
+          dataBase64: stagedPdf.dataBase64,
+          filename: stagedPdf.name,
+        }),
+      emptyMessage: "No recipe found in that PDF.",
+      errorFallback: "Could not import recipe from PDF",
+      onSuccess: () => {
+        pdfReadVersion.current++;
+        setStagedPdf(null);
+      },
+      ensureDraftUnchanged,
+    });
   };
 
   // Guard an import behind a confirmation when it would overwrite existing work.
@@ -870,7 +889,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
                 ingredientImport={ingredientImport}
                 linePreviewIsCurrent={linePreviewIsCurrent}
                 isResolving={isResolving}
-                progress={progress}
+                pendingCount={pendingCount}
                 scrapePending={scrapeMutation.isPending}
                 parseHtmlPending={parseHtmlMutation.isPending}
                 extractTextPending={extractTextMutation.isPending}
@@ -972,7 +991,18 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
                       the yield.
                     </Description>
                   )}
-                {mode === "edit" && <RecipeCookbookField form={form} />}
+                {mode === "edit" && (
+                  <PickerField
+                    store="id"
+                    form={form}
+                    name="cookbookId"
+                    label="Cookbook (Optional)"
+                    placeholder="No cookbook"
+                    entity="cookbook"
+                    SearchProvider={CookbookSearch}
+                    clearable
+                  />
+                )}
                 <RecipeDefaultSubstituteField form={form} />
                 <Controller
                   control={form.control}

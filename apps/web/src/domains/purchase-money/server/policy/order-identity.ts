@@ -4,9 +4,9 @@ import {
   canonicalOrderId,
   normalizeOrderKey,
 } from "@cubby/schemas/purchase-order-identity";
+import { compactStatementMerchantKey } from "@cubby/schemas/statement-answers";
 import type { z } from "zod";
 
-import { compactVendorNameKey } from "~/domains/vendor/server/policy/vendor-identity";
 import { plainDateDaysBetween } from "~/lib/household-date";
 
 export { canonicalOrderId, normalizeOrderKey };
@@ -22,8 +22,10 @@ export const RECEIPT_DAYS = 3;
 export function withoutStoreName(orderId: string, store: string) {
   const key = normalizeOrderKey(orderId);
   const [, name = "", digits] = /^(.+)[-_ #](\d{5,})$/u.exec(key) ?? [];
-  const named = compactVendorNameKey(store);
-  return digits && named && compactVendorNameKey(name) === named ? digits : key;
+  const named = compactStatementMerchantKey(store);
+  return digits && named && compactStatementMerchantKey(name) === named
+    ? digits
+    : key;
 }
 
 /**

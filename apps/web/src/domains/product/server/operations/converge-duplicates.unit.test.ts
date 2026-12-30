@@ -230,4 +230,61 @@ it("advances an independent visual cursor after a page with no duplicate pairs",
   );
   expect(findPairs.mock.calls[1]?.[1]?.catalogWindow).toBeNull();
   expect(second.nextAfter).toBeNull();
+  expect(first.visualDegraded).toBeUndefined();
+  expect(second.visualDegraded).toBeUndefined();
+});
+
+it("preserves text fallback and reports visualDegraded when a configured vector store fails", async ({
+  onTestFinished,
+}) => {
+  const findPairs = vi.spyOn(convergence, "findPhotoPurchaseDuplicatePairs");
+  const loadVisual = vi.spyOn(
+    convergence,
+    "loadEmbeddedSameBrandPhotoPurchaseCandidates",
+  );
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => {
+    findPairs.mockRestore();
+    loadVisual.mockRestore();
+    warn.mockRestore();
+  });
+  const photoProductId = parseEntityId(
+    "product",
+    "00000000-0000-4000-8000-000000000051",
+  );
+  const purchaseProductId = parseEntityId(
+    "product",
+    "00000000-0000-4000-8000-000000000052",
+  );
+  loadVisual.mockResolvedValue([
+    {
+      photoProductId,
+      purchaseProductId,
+      photoImageIds: ["00000000-0000-4000-8000-000000000053"],
+      purchaseImageIds: ["00000000-0000-4000-8000-000000000054"],
+    },
+  ]);
+  findPairs.mockResolvedValue({
+    autoMerge: [],
+    reviewQueue: [],
+    scannedProductCount: 2,
+    nextCatalogWindow: null,
+  });
+
+  const result = await convergePhotoPurchaseDuplicatesPage({} as Database, {
+    dryRun: true,
+    vectorStore: {
+      configured: () => true,
+      getByIds: vi
+        .fn()
+        .mockRejectedValue(new Error("Synthetic vector store outage")),
+    },
+  });
+
+  expect(result.visualDegraded).toBe(true);
+  expect(findPairs).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ visualSimilarities: undefined }),
+  );
+  expect(warn).toHaveBeenCalled();
 });

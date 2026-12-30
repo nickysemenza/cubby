@@ -5,7 +5,7 @@ import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { and, asc, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import { email, run as runTable } from "~/server/db/schema";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 /**
@@ -220,24 +220,20 @@ export async function retireSettledCoordinatorsPage(
       if (entry.outcome !== "disposed") continue;
       try {
         // Reopened Runs must neither be stamped retired nor lose their findings.
-        const stamped = await withTransaction(db, async (tx) => {
-          const stampedAt = new Date();
-          const [retiredRun] = await tx
-            .update(runTable)
-            .set({ retiredAt: stampedAt, retirementReason: "settled" })
-            .where(
-              and(
-                eq(runTable.id, row.id),
-                eq(runTable.status, row.status),
-                sql`${runTable.updatedAt}::text = ${row.observedAt}`,
-                isNull(runTable.retiredAt),
-                noResearchingEmail,
-              ),
-            )
-            .returning({ id: runTable.id });
-          return Boolean(retiredRun);
-        });
-        if (stamped) retired += 1;
+        const [retiredRun] = await getDb(db)
+          .update(runTable)
+          .set({ retiredAt: new Date(), retirementReason: "settled" })
+          .where(
+            and(
+              eq(runTable.id, row.id),
+              eq(runTable.status, row.status),
+              sql`${runTable.updatedAt}::text = ${row.observedAt}`,
+              isNull(runTable.retiredAt),
+              noResearchingEmail,
+            ),
+          )
+          .returning({ id: runTable.id });
+        if (retiredRun) retired += 1;
       } catch (error) {
         failures.push({ runId: row.id, error: String(error) });
       }

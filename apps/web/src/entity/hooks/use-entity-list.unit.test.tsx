@@ -85,7 +85,7 @@ describe("useEntityList", () => {
           columns: NO_COLUMNS,
           adaptiveColumns,
         }),
-      { wrapper: harness.routerWrapper },
+      { wrapper: harness.wrapper },
     );
     await waitFor(() => expect(result.current.data).toHaveLength(2));
     const table = () => result.current.workbench.table;
@@ -162,7 +162,7 @@ describe("useEntityList", () => {
           buildFilters: () => ({}),
           columns: NO_COLUMNS,
         }),
-      { wrapper: harness.routerWrapper },
+      { wrapper: harness.wrapper },
     );
 
     await waitFor(() => expect(result.current.data).toHaveLength(2));
@@ -182,7 +182,7 @@ describe("useEntityList", () => {
           buildFilters: () => ({}),
           columns: NO_COLUMNS,
         }),
-      { wrapper: harness.routerWrapper },
+      { wrapper: harness.wrapper },
     );
 
     await waitFor(() => expect(result.current.data).toHaveLength(2));
@@ -202,7 +202,7 @@ describe("useEntityList", () => {
           buildFilters: () => ({}),
           columns: NO_COLUMNS,
         }),
-      { wrapper: harness.routerWrapper },
+      { wrapper: harness.wrapper },
     );
 
     await waitFor(() => expect(result.current.data).toHaveLength(2));
@@ -222,7 +222,7 @@ describe("useEntityList", () => {
           columns: NO_COLUMNS,
           preview: {},
         }),
-      { wrapper: harness.routerWrapper },
+      { wrapper: harness.wrapper },
     );
 
     await waitFor(() => expect(result.current.data).toHaveLength(2));
@@ -257,7 +257,7 @@ describe("useEntityList", () => {
           bulkActions: SELECTABLE_ROWS,
           columns: NO_COLUMNS,
         }),
-      { initialProps: { scope: "first" }, wrapper: harness.routerWrapper },
+      { initialProps: { scope: "first" }, wrapper: harness.wrapper },
     );
 
     await waitFor(() => expect(result.current.data).toHaveLength(2));

@@ -8,7 +8,7 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it, vi } from "vite-plus/test";
 
-import { deleteExpenses } from "~/domains/expense/server/repo/crud";
+import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
 import { deleteProducts } from "~/domains/product/server/repo/crud";
 import * as orderImport from "~/domains/purchase-import/server/operations/import-orders";
 import {
@@ -1188,7 +1188,7 @@ it.each(["same", "changed"] as const)(
       .select({ shortcode: expense.shortcode })
       .from(expense)
       .where(and(eq(expense.purchaseId, original.id), notDeleted(expense)));
-    await deleteExpenses(
+    await deleteExpensesWithPurchaseEffects(
       ctx.db,
       originalExpenses.map((row) =>
         parseShortcodeFor("expense", row.shortcode),

@@ -121,7 +121,6 @@ async function armPhotoCoordinator(
       await scheduleCoordinatorExecution(databaseForTransaction(tx), {
         runId: started.id,
         purpose: "photo_inventory",
-        eventId,
         trigger: started.trigger,
         memberRequested: true,
       });

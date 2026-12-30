@@ -168,7 +168,6 @@ export interface DiaryDayInput {
 }
 
 export interface HistoricalRecordInput {
-  recordKind: CoachingHistoryPayload["kind"];
   date: string;
   source: string;
   externalKey: string;
@@ -395,35 +394,33 @@ function resolveHistoricalByDate(
 
   const resolved = new Map<string, ResolvedHistoricalDay>();
   for (const [date, dayRecords] of byDate.entries()) {
-    const foodEntries = dayRecords
-      .filter((r) => r.payload.kind === "food_entry")
-      .sort(compareHistoricalPriority);
-    const dailyIntakes = dayRecords
-      .filter((r) => r.payload.kind === "daily_intake")
-      .sort(compareHistoricalPriority);
-    const bodyMeasurements = dayRecords
-      .filter(
-        (r) =>
-          r.payload.kind === "body_measurement" && r.payload.weightKg != null,
-      )
-      .sort(compareHistoricalPriority);
-    const trendBenchmarks = dayRecords
-      .filter((r) => r.payload.kind === "trend_benchmark")
-      .sort(compareHistoricalPriority);
-    const expenditureBenchmarks = dayRecords
-      .filter((r) => r.payload.kind === "expenditure_benchmark")
-      .sort(compareHistoricalPriority);
-    const targetSnapshots = dayRecords
-      .filter((r) => r.payload.kind === "target_snapshot")
-      .sort(compareHistoricalPriority);
+    const sorted = [...dayRecords].sort(compareHistoricalPriority);
+    const pick = <K extends HistoricalRecordInput["payload"]["kind"]>(
+      kind: K,
+      predicate?: (
+        payload: Extract<HistoricalRecordInput["payload"], { kind: K }>,
+      ) => boolean,
+    ) => {
+      for (const record of sorted) {
+        if (record.payload.kind !== kind) continue;
+        // SAFETY: `record.payload.kind === kind` narrows the discriminated union.
+        const payload = record.payload as Extract<
+          HistoricalRecordInput["payload"],
+          { kind: K }
+        >;
+        if (!predicate || predicate(payload)) return { record, payload };
+      }
+      return null;
+    };
+    const foodEntries = sorted.filter((r) => r.payload.kind === "food_entry");
 
     let intake: ResolvedHistoricalIntake | null = null;
     const bestFood = foodEntries[0];
-    const bestDaily = dailyIntakes[0];
+    const bestDaily = pick("daily_intake");
     if (
       bestFood &&
       (bestDaily == null ||
-        bestFood.sourcePrecedenceRank <= bestDaily.sourcePrecedenceRank)
+        bestFood.sourcePrecedenceRank <= bestDaily.record.sourcePrecedenceRank)
     ) {
       const winningEntries = foodEntries.filter(
         (r) => r.source === bestFood.source,
@@ -438,7 +435,7 @@ function resolveHistoricalByDate(
               kcal: null,
               completeness: "untracked",
             };
-    } else if (bestDaily && bestDaily.payload.kind === "daily_intake") {
+    } else if (bestDaily) {
       const payload = bestDaily.payload;
       const isFasting = payload.completeness === "fasting";
       const hasPositiveKcal = payload.kcal != null && payload.kcal > 0;
@@ -458,34 +455,22 @@ function resolveHistoricalByDate(
       };
     }
 
-    const bestWeight = bodyMeasurements[0];
-    const weightKg =
-      bestWeight && bestWeight.payload.kind === "body_measurement"
-        ? (bestWeight.payload.weightKg ?? null)
-        : null;
+    const bestWeight = pick("body_measurement", (p) => p.weightKg != null);
+    const weightKg = bestWeight?.payload.weightKg ?? null;
 
-    const bestTrend = trendBenchmarks[0];
-    const bestExp = expenditureBenchmarks[0];
-    const bestTarget = targetSnapshots[0];
+    const bestTrend = pick("trend_benchmark");
+    const bestExp = pick("expenditure_benchmark");
+    const bestTarget = pick("target_snapshot");
 
     const benchmarks: CoachingDayBenchmarksOut | null =
       bestTrend || bestExp || bestTarget
         ? {
-            trendWeightKg:
-              bestTrend && bestTrend.payload.kind === "trend_benchmark"
-                ? bestTrend.payload.trendWeightKg
-                : null,
-            trendSource: bestTrend?.source ?? null,
-            expenditureKcal:
-              bestExp && bestExp.payload.kind === "expenditure_benchmark"
-                ? bestExp.payload.expenditureKcal
-                : null,
-            expenditureSource: bestExp?.source ?? null,
-            historicalTargetKcal:
-              bestTarget && bestTarget.payload.kind === "target_snapshot"
-                ? bestTarget.payload.kcal
-                : null,
-            historicalTargetSource: bestTarget?.source ?? null,
+            trendWeightKg: bestTrend?.payload.trendWeightKg ?? null,
+            trendSource: bestTrend?.record.source ?? null,
+            expenditureKcal: bestExp?.payload.expenditureKcal ?? null,
+            expenditureSource: bestExp?.record.source ?? null,
+            historicalTargetKcal: bestTarget?.payload.kcal ?? null,
+            historicalTargetSource: bestTarget?.record.source ?? null,
           }
         : null;
 
@@ -1891,6 +1876,27 @@ interface ProposalBaseContext {
   explanationSteps: CoachingExplanationStep[];
 }
 
+function buildProposalBaseSnapshot(ctx: ProposalBaseContext) {
+  return {
+    algorithmVersion: COACHING_ALGORITHM_VERSION,
+    checkInDate: ctx.checkInDate,
+    windowFrom: ctx.windowFrom,
+    windowTo: ctx.windowTo,
+    previousTargetKcal: ctx.previousTargetKcal,
+    trendWeightKg: ctx.latest?.trendWeightKg ?? null,
+    trendWeightStartKg: ctx.startOfWindow7?.trendWeightKg ?? null,
+    weightVelocityKgPerWeek: ctx.latest?.weightVelocityKgPerWeek ?? null,
+    expenditureKcal: ctx.latest?.expenditureKcal ?? null,
+    expenditureUncertaintyKcal: ctx.latest?.expenditureUncertaintyKcal ?? null,
+    validIntakeDays14: ctx.validIntakeDays14,
+    fastingDays14: ctx.fastingDays14,
+    partialOrUncertainDays14: ctx.partialOrUncertainDays14,
+    weighInDays14: ctx.weighInDays14,
+    uncertainDays: ctx.uncertainDays,
+    disclaimer: COACHING_DISCLAIMER,
+  };
+}
+
 function buildStaticCheckInProposal(
   ctx: ProposalBaseContext,
   options: {
@@ -1922,31 +1928,16 @@ function buildStaticCheckInProposal(
         : null;
 
   return {
-    algorithmVersion: COACHING_ALGORITHM_VERSION,
-    checkInDate: ctx.checkInDate,
-    windowFrom: ctx.windowFrom,
-    windowTo: ctx.windowTo,
+    ...buildProposalBaseSnapshot(ctx),
     recommendation: options.recommendation,
     isHeld: true,
     holdReason: options.holdReason,
     confidence: ctx.latest?.confidence ?? "none",
-    previousTargetKcal: ctx.previousTargetKcal,
     proposedTargetKcal,
     deltaKcal,
     proposedMacroTargets: macroResult?.targets ?? null,
-    trendWeightKg: ctx.latest?.trendWeightKg ?? null,
-    trendWeightStartKg: ctx.startOfWindow7?.trendWeightKg ?? null,
-    weightVelocityKgPerWeek: ctx.latest?.weightVelocityKgPerWeek ?? null,
-    expenditureKcal: ctx.latest?.expenditureKcal ?? null,
-    expenditureUncertaintyKcal: ctx.latest?.expenditureUncertaintyKcal ?? null,
-    validIntakeDays14: ctx.validIntakeDays14,
-    fastingDays14: ctx.fastingDays14,
-    partialOrUncertainDays14: ctx.partialOrUncertainDays14,
-    weighInDays14: ctx.weighInDays14,
     safetyAdjustments: macroResult?.safetyAdjustments ?? [],
-    uncertainDays: ctx.uncertainDays,
     explanationSteps: [...ctx.explanationSteps, options.step],
-    disclaimer: COACHING_DISCLAIMER,
   };
 }
 
@@ -2253,31 +2244,16 @@ export function buildCheckInProposal(params: {
     deltaKcal == null || Math.abs(deltaKcal) >= 20 ? "adjust" : "maintain";
 
   return {
-    algorithmVersion: COACHING_ALGORITHM_VERSION,
-    checkInDate,
-    windowFrom,
-    windowTo,
+    ...buildProposalBaseSnapshot(ctx),
     recommendation,
     isHeld: false,
     holdReason: null,
     confidence: latest.confidence,
-    previousTargetKcal,
     proposedTargetKcal: finalKcal,
     deltaKcal,
     proposedMacroTargets: macroResult.targets,
-    trendWeightKg: latest.trendWeightKg,
-    trendWeightStartKg: startOfWindow7?.trendWeightKg ?? null,
-    weightVelocityKgPerWeek: latest.weightVelocityKgPerWeek,
-    expenditureKcal: latest.expenditureKcal,
-    expenditureUncertaintyKcal: latest.expenditureUncertaintyKcal,
-    validIntakeDays14,
-    fastingDays14,
-    partialOrUncertainDays14,
-    weighInDays14,
     safetyAdjustments,
-    uncertainDays,
     explanationSteps,
-    disclaimer: COACHING_DISCLAIMER,
   };
 }
 

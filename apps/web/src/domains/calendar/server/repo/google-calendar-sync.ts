@@ -350,6 +350,15 @@ type SyncProgress = {
   changed: boolean;
 };
 
+const syncSuccessReset = (now: Date) => ({
+  lastSuccessAt: now,
+  failureCount: 0,
+  nextAttemptAt: null,
+  lastErrorCode: null,
+  lastErrorMessage: null,
+  lastErrorAt: null,
+});
+
 async function fullImport(
   db: Database,
   client: GoogleCalendarClient,
@@ -375,22 +384,16 @@ async function fullImport(
         pageToken: null,
       });
       // A pending generation an earlier attempt abandoned starts over.
-      await getDb(tx)
-        .delete(googleCalendarEvent)
-        .where(
-          and(
-            eq(googleCalendarEvent.sourceId, source.id),
-            eq(googleCalendarEvent.generation, generation),
-          ),
-        );
-      await getDb(tx)
-        .delete(googleCalendarOccurrence)
-        .where(
-          and(
-            eq(googleCalendarOccurrence.sourceId, source.id),
-            eq(googleCalendarOccurrence.generation, generation),
-          ),
-        );
+      for (const table of [googleCalendarEvent, googleCalendarOccurrence]) {
+        await getDb(tx)
+          .delete(table)
+          .where(
+            and(
+              eq(table.sourceId, source.id),
+              eq(table.generation, generation),
+            ),
+          );
+      }
     });
   }
   let pageToken = resuming ? sync.pageToken : null;
@@ -436,12 +439,7 @@ async function fullImport(
         materializedStartDate: horizon.startDate,
         materializedEndDateExclusive: horizon.endDateExclusive,
         revision: sql`${googleCalendarSync.revision} + 1`,
-        lastSuccessAt: now,
-        failureCount: 0,
-        nextAttemptAt: null,
-        lastErrorCode: null,
-        lastErrorMessage: null,
-        lastErrorAt: null,
+        ...syncSuccessReset(now),
       });
       for (const table of [googleCalendarEvent, googleCalendarOccurrence]) {
         await getDb(tx)
@@ -600,12 +598,7 @@ async function incrementalSync(
               ...(pageChanged
                 ? { revision: sql`${googleCalendarSync.revision} + 1` }
                 : {}),
-              lastSuccessAt: now,
-              failureCount: 0,
-              nextAttemptAt: null,
-              lastErrorCode: null,
-              lastErrorMessage: null,
-              lastErrorAt: null,
+              ...syncSuccessReset(now),
             }
           : {
               mode: "incremental",

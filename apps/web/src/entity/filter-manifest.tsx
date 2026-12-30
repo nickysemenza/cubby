@@ -1,4 +1,9 @@
 import type { Entity } from "@cubby/schemas/entity";
+import {
+  editableFilterSpecs,
+  isMultiFilterKind,
+  nullableSentinelOptions,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import { CURRENT_MEMBER_FILTER } from "@cubby/schemas/values/filter";
 import type { QueryClient } from "@tanstack/react-query";
 
@@ -24,11 +29,6 @@ import {
   filterValueType,
   getEntityFilters,
 } from "./filter-specs";
-import {
-  editableFilterSpecs,
-  isMultiFilterKind,
-  nullableSentinelOptions,
-} from "./filters";
 
 export { type FilterSpec, getEntityFilters };
 

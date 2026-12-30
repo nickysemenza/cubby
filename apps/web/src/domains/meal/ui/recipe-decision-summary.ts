@@ -5,12 +5,11 @@ import type {
 import { countLabel } from "@cubby/schemas/values/pluralize";
 
 import { formatPercent } from "~/lib/number-format";
+import { formatDisplayQuantity } from "~/lib/quantity-presentation";
 import {
   hasNutritionAffectingDecisions,
   pruneDefaultDecisions,
 } from "~/lib/recipe-decisions";
-
-import { formatAmount } from "./meal-format";
 
 export type DecisionSummary = {
   pruned: RecipeDecisions;
@@ -69,7 +68,7 @@ export function formatLineDecisionLabel(entry: RecipeLineDecision): string {
   }
   if (entry.amountsOverride && entry.amountsOverride.length > 0) {
     const first = entry.amountsOverride[0]!;
-    parts.push(formatAmount(first.value, first.unit));
+    parts.push(formatDisplayQuantity(first.value, first.unit));
   }
   if (entry.retainedFraction !== undefined)
     parts.push(`${formatPercent(entry.retainedFraction)} retained`);

@@ -6,13 +6,12 @@ import {
   FILTER_NOT_PREFIX,
   splitExcluded,
 } from "@cubby/schemas/filter-sentinel-fields";
-import type { NumberRange } from "@cubby/schemas/values/filter";
 import type { ColumnFiltersState } from "@tanstack/react-table";
-import type { ReactNode } from "react";
 
-import type { FilterConfig } from "~/ui/data-ink/table/table-meta";
-import type { PickerRecordSource } from "~/ui/forms/combobox-types";
-import type { PickerOption } from "~/ui/forms/picker-option-types";
+import type {
+  FilterConfig,
+  FilterEditorCapabilities,
+} from "~/ui/data-ink/table/table-meta";
 
 /**
  * What a filter's values are, carried from the declared filter kind so the
@@ -29,54 +28,17 @@ export type FilterValueType =
   | "boolean"
   | "presence";
 
-export type FilterBarField = {
-  presentation?: FilterConfig["presentation"];
+export type FilterBarField = FilterEditorCapabilities & {
   key: string;
-  label?: string;
   type: "text" | "select" | "multiselect";
-  /** The declared filter kind (`multiselect`, `idMulti`, `range`, …). */
-  kind?: string;
-  valueType?: FilterValueType;
-  /** The entity an `entity` filter's values are records of. */
-  referenceEntity?: string;
-  /** The Filters panel section: the field's edit section, else by type. */
-  group?: string;
-  /** The type glyph override; an `entity` filter shows its entity's icon. */
-  icon?: ReactNode;
   /** A range's lowest and highest value under the other filters (server facets). */
   bounds?: { min: string | null; max: string | null };
-  options?: PickerOption[];
   placeholder?: string;
   inputType?: "text" | "number" | "date";
   min?: number;
   max?: number;
   description?: string;
   unsupportedReason?: string;
-  /** Offers Match any | Match all (multi-valued fields only). */
-  matchAll?: boolean;
-  /** A multiselect with no roster: its values are typed, comma-separated. */
-  freeText?: boolean;
-  /** Fields sharing a group hold one value between them: picking replaces. */
-  exclusiveGroup?: string;
-  /** The "Include sub-…" toggle inside a hierarchical reference's editor. */
-  subtree?: { label: string; default?: boolean };
-  /** Offers is | is not. */
-  exclude?: boolean;
-  /** A date range: beside its presets the editor sets `from..to` bounds. */
-  dateRange?: boolean;
-  /** A number range: beside its presets the editor sets `min..max` bounds. */
-  numberRange?: NumberRange;
-  onActivate?: (selectedIds?: readonly string[]) => void;
-  onSearchChange?: (query: string) => void;
-  isLoading?: boolean;
-  hasNextPage?: boolean;
-  isFetchingNextPage?: boolean;
-  onLoadMore?: () => void;
-  error?: string | null;
-  onRetry?: () => void;
-
-  /** A roster of one entity's records: its pickers run in record mode. */
-  records?: PickerRecordSource;
 };
 
 export type Filter = {
@@ -286,9 +248,15 @@ export function barFieldFromConfig(
   optionHints?: Readonly<Record<string, string>>,
 ): FilterBarField {
   const type = config.filterType ?? "text";
+  const {
+    facetCount: _facetCount,
+    filterType: _filterType,
+    placeholder: _placeholder,
+    ...capabilities
+  } = config;
   return {
+    ...capabilities,
     key,
-    presentation: config.presentation,
     description:
       (config.presentation?.filter.supported
         ? config.presentation.filter.description
@@ -297,11 +265,7 @@ export function barFieldFromConfig(
       undefined,
     label,
     type,
-    kind: config.kind,
     valueType: config.valueType ?? valueTypeOf(type, config),
-    referenceEntity: config.referenceEntity,
-    group: config.group,
-    icon: config.icon,
     placeholder: type === "text" ? `Filter ${label.toLowerCase()}…` : undefined,
     options: config.options
       ? config.options.map((option) => ({
@@ -309,23 +273,6 @@ export function barFieldFromConfig(
           hint: optionHints?.[option.value] ?? option.hint,
         }))
       : undefined,
-    matchAll: config.matchAll,
-    freeText: config.freeText,
-    exclusiveGroup: config.exclusiveGroup,
-    subtree: config.subtree,
-    exclude: config.exclude,
-    dateRange: config.dateRange,
-    numberRange: config.numberRange,
-    onActivate: config.onActivate,
-    onSearchChange: config.onSearchChange,
-    isLoading: config.isLoading,
-    hasNextPage: config.hasNextPage,
-    isFetchingNextPage: config.isFetchingNextPage,
-    onLoadMore: config.onLoadMore,
-    error: config.error,
-    onRetry: config.onRetry,
-
-    records: config.records,
   };
 }
 

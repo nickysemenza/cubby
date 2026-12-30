@@ -50,7 +50,6 @@ export function AiProposalList({
   rows,
   onAccept,
   onReject,
-  onAcceptAll,
   acceptLabel = "Accept",
   rejectLabel = "Reject",
   acceptAllLabel = "Accept all",
@@ -64,14 +63,8 @@ export function AiProposalList({
   /** `model · relative time · cache status` for the run that produced these. */
   provenance?: ReactNode;
   rows: AiProposalRow[];
-  /** Omit for a list whose rows can only be rejected before a bulk action. */
-  onAccept?: (id: string) => void | Promise<void>;
+  onAccept: (id: string) => void | Promise<void>;
   onReject: (id: string) => void | Promise<void>;
-  /**
-   * Replaces the default "accept every visible row in order" — for a surface
-   * whose bulk accept is one request rather than N.
-   */
-  onAcceptAll?: () => void | Promise<void>;
   acceptLabel?: string;
   rejectLabel?: string;
   acceptAllLabel?: string;
@@ -122,11 +115,6 @@ export function AiProposalList({
   if (visible.length === 0) return null;
 
   const acceptAll = async () => {
-    if (onAcceptAll) {
-      await onAcceptAll();
-      return;
-    }
-    if (!onAccept) return;
     for (const row of visible) await settle(row.id, onAccept);
   };
 
@@ -145,18 +133,16 @@ export function AiProposalList({
           {provenance}
         </Stack>
         <Row gap="sm" wrap>
-          {(onAccept || onAcceptAll) && (
-            <Button
-              type="button"
-              size="sm"
-              className="min-h-11 max-sm:min-h-12"
-              disabled={pending || acceptAllDisabled}
-              onClick={() => void acceptAll()}
-            >
-              <CheckIcon className="size-4" />
-              {acceptAllLabel}
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="sm"
+            className="min-h-11 max-sm:min-h-12"
+            disabled={pending || acceptAllDisabled}
+            onClick={() => void acceptAll()}
+          >
+            <CheckIcon className="size-4" />
+            {acceptAllLabel}
+          </Button>
           <Button
             type="button"
             size="sm"

@@ -416,25 +416,26 @@ describe("settled coordinator retirement", () => {
       "paused_offline",
     ] as const;
 
-    const terminalRuns: string[] = [];
-    for (const status of terminalStatuses) {
-      const id = await agentRun();
-      await getDb(ctx.db)
-        .update(run)
-        .set({ status, updatedAt: oldDate })
-        .where(eq(run.id, runEntityId.parse(id)));
-      terminalRuns.push(id);
-    }
+    const seedStatuses = async (
+      statuses: readonly (
+        | (typeof terminalStatuses)[number]
+        | (typeof protectedStatuses)[number]
+      )[],
+    ) => {
+      const ids: string[] = [];
+      for (const status of statuses) {
+        const id = await agentRun();
+        await getDb(ctx.db)
+          .update(run)
+          .set({ status, updatedAt: oldDate })
+          .where(eq(run.id, runEntityId.parse(id)));
+        ids.push(id);
+      }
+      return ids;
+    };
 
-    const protectedRuns: string[] = [];
-    for (const status of protectedStatuses) {
-      const id = await agentRun();
-      await getDb(ctx.db)
-        .update(run)
-        .set({ status, updatedAt: oldDate })
-        .where(eq(run.id, runEntityId.parse(id)));
-      protectedRuns.push(id);
-    }
+    const terminalRuns = await seedStatuses(terminalStatuses);
+    const protectedRuns = await seedStatuses(protectedStatuses);
 
     const recentCompleted = await agentRun();
     await settle(recentCompleted, recentDate);
@@ -803,17 +804,24 @@ describe("retired coordinator operation fence", () => {
 
     // Keyset pagination returns the two eligible Runs in strict oldest-first order.
     const seen: string[] = [];
-    const firstPage = await retireSettledCoordinatorsPage(
-      ctx.db,
-      (agentId) => ({
-        retire: async () => {
-          seen.push(agentId);
-          return { disposed: true };
-        },
-      }),
-      new Date("2026-11-01T00:00:00.000Z"),
-      { limit: 1 },
-    );
+    const readPage = (
+      after?: NonNullable<
+        Parameters<typeof retireSettledCoordinatorsPage>[3]
+      >["after"],
+    ) =>
+      retireSettledCoordinatorsPage(
+        ctx.db,
+        (agentId) => ({
+          retire: async () => {
+            seen.push(agentId);
+            return { disposed: true };
+          },
+        }),
+        new Date("2026-11-01T00:00:00.000Z"),
+        { limit: 1, ...(after ? { after } : {}) },
+      );
+
+    const firstPage = await readPage();
     expect(firstPage).toMatchObject({
       considered: 1,
       retired: 1,
@@ -822,17 +830,7 @@ describe("retired coordinator operation fence", () => {
     });
     expect(firstPage.nextAfter?.id).toBe(retirableOld);
 
-    const secondPage = await retireSettledCoordinatorsPage(
-      ctx.db,
-      (agentId) => ({
-        retire: async () => {
-          seen.push(agentId);
-          return { disposed: true };
-        },
-      }),
-      new Date("2026-11-01T00:00:00.000Z"),
-      { limit: 1, after: firstPage.nextAfter },
-    );
+    const secondPage = await readPage(firstPage.nextAfter);
     expect(secondPage).toMatchObject({
       considered: 1,
       retired: 1,

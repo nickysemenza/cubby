@@ -1,3 +1,8 @@
+import {
+  FILTER_NONE,
+  type FilterSpecCore,
+  withSubtree,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type {
   ListGroupBy,
   ListGroupMargin,
@@ -5,11 +10,6 @@ import type {
   ListGroupSummary,
 } from "@cubby/schemas/pagination";
 
-import {
-  FILTER_NONE,
-  type FilterSpecCore,
-  withSubtree,
-} from "~/entity/filters";
 import type { EntityMetadataSlice } from "~/entity/model/metadata-types";
 import { shiftPlainDate, shiftPlainDateMonths } from "~/lib/household-date";
 
@@ -24,6 +24,33 @@ export interface GroupDrillContext<F extends FilterSpecCore = FilterSpecCore> {
   groups: readonly ListGroupSummary[];
 }
 
+function resolveGroupFilter<F extends FilterSpecCore>(
+  context: GroupDrillContext<F>,
+  depth: number,
+  key: string,
+  findSummary: (
+    groups: readonly ListGroupSummary[],
+  ) => ListGroupSummary | undefined,
+  allowBucket: boolean,
+) {
+  const dimension = context.groupBy?.[depth];
+  const choice = context.grouping.find((entry) => entry.key === dimension?.key);
+  const filter = !allowBucket && dimension?.bucket ? null : choice?.filter;
+  const spec = filter
+    ? context.fields.find((entry) => entry.columnId === filter.columnId)
+    : undefined;
+  if (!filter || !spec || (key === FILTER_NONE && !filter.noValue))
+    return undefined;
+  const summary = findSummary(context.groups);
+  if (
+    dimension?.level !== undefined &&
+    !spec.subtree &&
+    summary?.subtree !== false
+  )
+    return undefined;
+  return { dimension, choice, filter, spec, summary };
+}
+
 /**
  * The column filters that select exactly one group path's records, or
  * undefined when a dimension cannot be filtered: a choice
@@ -36,25 +63,16 @@ export function groupPathFilters(
 ): ColumnFiltersState | undefined {
   let filters: ColumnFiltersState = [];
   for (const [depth, key] of path.entries()) {
-    const dimension = context.groupBy?.[depth];
-    const choice = context.grouping.find(
-      (entry) => entry.key === dimension?.key,
+    const prefix = JSON.stringify(path.slice(0, depth + 1));
+    const resolved = resolveGroupFilter(
+      context,
+      depth,
+      key,
+      (groups) => groups.find((entry) => entry.key === prefix),
+      true,
     );
-    const filter = choice?.filter;
-    const spec = filter
-      ? context.fields.find((entry) => entry.columnId === filter.columnId)
-      : undefined;
-    if (!filter || !spec || (key === FILTER_NONE && !filter.noValue))
-      return undefined;
-    const summary = context.groups.find(
-      (entry) => entry.key === JSON.stringify(path.slice(0, depth + 1)),
-    );
-    if (
-      dimension?.level !== undefined &&
-      !spec.subtree &&
-      summary?.subtree !== false
-    )
-      return undefined;
+    if (!resolved) return undefined;
+    const { dimension, choice, filter, spec, summary } = resolved;
     // A hierarchy value matches its subtree; a section counting only the
     // value itself narrows to it exactly.
     let value: string | string[];
@@ -192,23 +210,16 @@ export function groupRootField<F extends FilterSpecCore = FilterSpecCore>(
   context: GroupDrillContext<F>,
   key: string,
 ) {
-  const dimension = context.groupBy?.[0];
-  const choice = context.grouping.find((entry) => entry.key === dimension?.key);
-  const filter = dimension?.bucket ? null : choice?.filter;
-  const spec = filter
-    ? context.fields.find((entry) => entry.columnId === filter.columnId)
-    : undefined;
-  const summary = context.groups.find(
-    (entry) => entry.path.length === 1 && entry.path[0] === key,
+  const resolved = resolveGroupFilter(
+    context,
+    0,
+    key,
+    (groups) =>
+      groups.find((entry) => entry.path.length === 1 && entry.path[0] === key),
+    false,
   );
-  if (
-    dimension?.level !== undefined &&
-    !spec?.subtree &&
-    summary?.subtree !== false
-  )
-    return undefined;
-  return filter && spec && (key !== FILTER_NONE || filter.noValue)
-    ? { filter, spec, key }
+  return resolved
+    ? { filter: resolved.filter, spec: resolved.spec, key }
     : undefined;
 }
 

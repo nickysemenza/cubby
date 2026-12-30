@@ -258,7 +258,7 @@ it("renders folded and opened Products list with leading diffs and selection sta
       data-theme="light"
       className="min-h-screen bg-background text-foreground"
     />,
-    { wrapper: harness.routerWrapper },
+    { wrapper: harness.wrapper },
   );
 
   const table = await screen.findByRole("table");

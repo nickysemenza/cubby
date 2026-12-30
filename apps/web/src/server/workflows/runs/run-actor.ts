@@ -11,22 +11,13 @@ import {
 export async function startOrResumeRunActor(input: {
   runId: string;
   purpose: HostedRunStepPurpose;
-  runAfterMs?: number;
-  reason?: string;
-  preferStart?: boolean;
+  reason: string;
 }): Promise<void> {
-  const delaySeconds =
-    input.runAfterMs !== undefined && input.runAfterMs > Date.now()
-      ? Math.ceil((input.runAfterMs - Date.now()) / 1_000)
-      : undefined;
-  await enqueueBackgroundJob(
-    {
-      version: BACKGROUND_JOB_MESSAGE_VERSION,
-      kind: "run_step",
-      runId: input.runId,
-      purpose: input.purpose,
-      reason: input.reason ?? (input.preferStart ? "start" : "resume"),
-    },
-    delaySeconds !== undefined ? { delaySeconds } : undefined,
-  );
+  await enqueueBackgroundJob({
+    version: BACKGROUND_JOB_MESSAGE_VERSION,
+    kind: "run_step",
+    runId: input.runId,
+    purpose: input.purpose,
+    reason: input.reason,
+  });
 }

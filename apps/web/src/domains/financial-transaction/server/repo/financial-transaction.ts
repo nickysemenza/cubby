@@ -252,6 +252,14 @@ export const financialTransactionScaffold = listScaffold(
           WHERE allocation."transactionId" = "FinancialTransaction"."id" AND ${notDeleted("allocation")}
           LIMIT 2
         ) link)`,
+        // Live-allocation presence matching the `purchase` relation filter:
+        // true for single or split live allocations, false when only deleted
+        // Purchases remain in historical allocations.
+        purchasePresence: sql<boolean>`EXISTS (
+          SELECT 1 FROM "FinancialTransactionAllocation" allocation
+          JOIN "Purchase" purchase ON purchase.id = allocation."purchaseId" AND ${notDeleted("purchase")}
+          WHERE allocation."transactionId" = "FinancialTransaction"."id" AND ${notDeleted("allocation")}
+        )`,
         // The settlement history keeps codes for soft-deleted Purchases.
         // Order by shortcode so plan changes cannot reorder the public rows.
         allocationRows: sql<

@@ -74,19 +74,14 @@ const records = (
   { kind: "records", rows, empty, actions: [...actions], thumbnail },
 ];
 
-/**
- * Loaded on demand: the WASM formatter (the one web and native share) is only needed once a
- * report has recipe lines to word.
- */
-export const amountFormatter = async () => {
-  return (amount: Amount) => {
-    const request: Parameters<typeof wasm.format_amount_labeled>[0] = {
-      value: amount.value,
-      unit: amount.unit,
-    };
-    if (amount.upperValue != null) request.upper_value = amount.upperValue;
-    return wasm.format_amount_labeled(request);
+/** Format an ingredient amount using the shared WASM formatter. */
+export const formatAmount = (amount: Amount) => {
+  const request: Parameters<typeof wasm.format_amount_labeled>[0] = {
+    value: amount.value,
+    unit: amount.unit,
   };
+  if (amount.upperValue != null) request.upper_value = amount.upperValue;
+  return wasm.format_amount_labeled(request);
 };
 
 /**
@@ -258,15 +253,14 @@ const recipeUsagesReport = async (
   ingredient: { id: IngredientId; name: string; aliases: readonly string[] },
 ) => {
   const { getRecipeUsagesForIngredient } = await loadEntityReportDomainHooks();
-  const usages = (await getRecipeUsagesForIngredient(db, ingredient.id))
-    .recipeUsages;
+  const usages = await getRecipeUsagesForIngredient(db, ingredient.id);
   if (usages.length === 0) return records([], "Not used in any recipes yet.");
   const { badgesOf, commandsOf } = driftExtras(usages, [
     ingredient.name,
     ...ingredient.aliases,
   ]);
   return records(
-    recipeUsageItems(usages, await amountFormatter(), badgesOf, commandsOf),
+    recipeUsageItems(usages, formatAmount, badgesOf, commandsOf),
     "Not used in any recipes yet.",
   );
 };

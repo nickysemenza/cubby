@@ -2,6 +2,10 @@ import type {
   CalendarItem,
   EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar";
+import {
+  buildFiltersFromManifest,
+  filterGetterFromSearch,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
@@ -26,10 +30,6 @@ import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialo
 import { RequestedEntityDialog } from "~/entity/editing/requested-entity-dialog";
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
 import { prefetchEntityPreview } from "~/entity/entity-query";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromSearch,
-} from "~/entity/filters";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { formatCalendarDay } from "~/lib/date-format";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";

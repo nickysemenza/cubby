@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use ingredient::DensityQualifier;
 use ingredient::unit::{Measure, MeasureKind};
 
-use super::graphs::{ProductGraphs, ResolvedConversion};
+use super::graphs::{ProductGraphs, ResolvedConversion, uniform_container_package_size};
 use crate::food_mappings::{ProductPairs, WProductInput, product_non_price_mapping_pairs};
 
 type Pair = (Measure, Measure);
@@ -199,9 +199,7 @@ impl ProductAlternatives {
                     .filter(|(_, value)| *value > 0.0)
                     .map(|(unit, _)| unit),
             );
-            if let Some(pool) = pooled.get_mut(*formulation) {
-                pool.extend(evidence);
-            }
+            pooled[*formulation].extend(evidence);
         }
         let evidence: Vec<HashMap<String, Evidence<'_>>> = pooled
             .into_iter()
@@ -235,10 +233,8 @@ impl ProductAlternatives {
                     .map(|(unit, _)| unit)
                     .collect::<HashSet<_>>();
                 // Stable edge order keeps conversion paths deterministic.
-                let mut facts: Vec<&Evidence<'_>> = evidence
-                    .get(formulation)
-                    .into_iter()
-                    .flat_map(HashMap::values)
+                let mut facts: Vec<&Evidence<'_>> = evidence[formulation]
+                    .values()
                     .filter(|fact| !printed.contains(&fact.unit))
                     .collect();
                 facts.sort_by(|left, right| left.unit.cmp(&right.unit));
@@ -319,22 +315,12 @@ impl ProductAlternatives {
     /// True when reading an unmapped container (`1 can`) as one package cannot
     /// silently pick between products of different, or unknown, sizes.
     fn container_package_is_unambiguous(&self) -> bool {
-        if self.products.len() <= 1 {
-            return true;
-        }
-        let one_each = [Measure::new("each", 1.0)];
-        [MeasureKind::Weight, MeasureKind::Volume]
-            .into_iter()
-            .any(|target| {
-                let mut sizes = self.products.iter().map(|product| {
-                    product
-                        .graphs
-                        .resolve(&one_each, None, target.clone())
-                        .map(|resolved| resolved.measure)
-                });
-                let first = sizes.next().flatten();
-                first.is_some() && sizes.all(|size| size == first)
-            })
+        uniform_container_package_size(self.products.len(), |index, one_each, target| {
+            self.products[index]
+                .graphs
+                .resolve(std::slice::from_ref(one_each), None, target)
+                .map(|resolved| resolved.measure)
+        })
     }
 
     /// Cheapest single product that can price every additive part on its own.

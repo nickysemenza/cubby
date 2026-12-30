@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { runSummary } from "@cubby/schemas/run";
 import { QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
-import { asc, eq } from "drizzle-orm";
+import { asc } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -13,23 +13,23 @@ import { runHandlers } from "~/domains/run/server/operations/run.server";
 import { getRunWorkProgress } from "~/domains/run/server/repo/work-progress";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { aiUsage, photoRunImage, run as runTable } from "~/server/db/schema";
+import { aiUsage, photoRunImage } from "~/server/db/schema";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { listRuns, reportRunTargetDeviceWork } from "./run-target";
 
-// A left join with no calls is free; actual unpriced calls make the whole
-// subtotal unknown, including when a priced call is present.
+// A left join with no calls is free; priced calls sum into `chargedCost` while
+// unpriced calls are tracked separately in `chargedUnpricedCount`.
 describe("import run summary pricing", () => {
   const ctx = withTestDb();
   it.each([
-    { costs: [], expected: 0 },
-    { costs: [0.125, 0.25], expected: 0.375 },
-    { costs: [null], expected: 0 },
-    { costs: [0.125, null], expected: 0.125 },
-  ])("preserves spend for $costs", async ({ costs, expected }) => {
+    { costs: [], expected: 0, unpriced: 0 },
+    { costs: [0.125, 0.25], expected: 0.375, unpriced: 0 },
+    { costs: [null], expected: 0, unpriced: 1 },
+    { costs: [0.125, null], expected: 0.125, unpriced: 1 },
+  ])("preserves spend for $costs", async ({ costs, expected, unpriced }) => {
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Synthetic pricing member",
       kind: "member",
@@ -56,13 +56,14 @@ describe("import run summary pricing", () => {
         );
     const [summary] = await listRuns(ctx.db, party.id);
     expect(summary?.chargedCost).toBe(expected);
-    expect(
-      runSummary.parse({
-        ...summary,
-        startedAt: summary!.startedAt.toISOString(),
-        endedAt: summary!.endedAt?.toISOString() ?? null,
-      }).chargedCost,
-    ).toBe(summary!.chargedCost);
+    expect(summary?.chargedUnpricedCount).toBe(unpriced);
+    const parsed = runSummary.parse({
+      ...summary,
+      startedAt: summary!.startedAt.toISOString(),
+      endedAt: summary!.endedAt?.toISOString() ?? null,
+    });
+    expect(parsed.chargedCost).toBe(summary!.chargedCost);
+    expect(parsed.chargedUnpricedCount).toBe(unpriced);
   });
 });
 
@@ -79,11 +80,6 @@ describe("run.reportDeviceWork", () => {
       ledgerPartyId: party.id,
       actorUserId: ctx.actor.userId,
     });
-    const [runRow] = await getDb(ctx.db)
-      .select({ shortcode: runTable.shortcode })
-      .from(runTable)
-      .where(eq(runTable.id, run.id))
-      .limit(1);
     const image = await insertWithShortcode(ctx.db, "image", {
       key: `test-photos/${crypto.randomUUID()}.jpg`,
       filename: "device-work.jpg",
@@ -98,7 +94,7 @@ describe("run.reportDeviceWork", () => {
         imageId: parseImageId.parse(image.id),
         targetFingerprint: "device-work-test-fingerprint",
       });
-    return { runShortcode: runRow!.shortcode, imageShortcode: image.shortcode };
+    return { runShortcode: run.publicId, imageShortcode: image.shortcode };
   }
 
   it("is idempotent on a repeated report", async () => {

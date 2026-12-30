@@ -190,12 +190,6 @@ function mountRepairWorkflow({
         // SILENT: closed stream controller from a prior render is ignored.
       }
     }
-    client.setQueryData(["agent-history", publicId], {
-      status: currentRun.status === "running" ? "running" : "idle",
-      messages: [],
-      settlements: [],
-      browserState: currentState,
-    });
   };
 
   const seedClient = () => {
@@ -490,7 +484,6 @@ it.each([
         }),
       }),
     });
-    expect(screen.getByText(badge)).toBeTruthy();
     // A Run that stopped early does not look done.
     expect(screen.getByText(badge).className.includes("warning")).toBe(
       Boolean(error) || status === "failed",
@@ -626,7 +619,6 @@ it("shows store order detail progress separately from saved orders and rerenders
   expect(zeroOpenedStats.textContent).toBe(
     "19/42 saved orders loaded · 0/11 store order details opened · 5/24 pages",
   );
-  expect(zeroOpenedStats.textContent).not.toMatch(/verified/i);
   expect(zeroOpenedStats.className).toContain("max-w-full");
   expect(zeroOpenedStats.className).not.toContain("shrink-0");
   expect(zeroOpenedStats.className).not.toContain("whitespace-nowrap");

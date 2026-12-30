@@ -245,7 +245,6 @@ export function EventCalendarDndProvider<T>({
   const autoScroller = useMemo(
     () =>
       createDndAutoScroller({
-        axis: "both",
         edgeSize,
         maxSpeed,
         onScroll: () => {

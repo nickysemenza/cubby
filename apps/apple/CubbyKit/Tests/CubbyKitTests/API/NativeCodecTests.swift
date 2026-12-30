@@ -199,9 +199,14 @@ struct NativeCodecTests {
         let present: JSONValue = ["command": .null, "commands": [], "remotePaused": false]
         let output: PullCompanionImageProcessingOutput = try present.decoded()
         #expect(output.command == nil)
-        #expect(throws: DecodingError.self) {
-            let _: PullCompanionImageProcessingOutput = try JSONValue.object(["remotePaused": false])
-                .decoded()
+        do {
+            let _: PullCompanionImageProcessingOutput = try JSONValue.object([
+                "commands": [], "remotePaused": false,
+            ])
+            .decoded()
+            Issue.record("Expected DecodingError.keyNotFound for missing command")
+        } catch DecodingError.keyNotFound(let key, _) {
+            #expect(key.stringValue == "command")
         }
     }
 
@@ -291,10 +296,7 @@ struct NativeCodecTests {
 
     @Test func numericLiteralArraysRetainKnownAndFutureValues() throws {
         let values: [EntityGraphExploreInputDepth] = try JSONValue.array([1, 2, 4, 99]).decoded()
-        #expect(values[0] == ._1)
-        #expect(values[1] == ._2)
-        #expect(values[2] == ._4)
-        #expect(values[3] == .unrecognized(99))
+        #expect(values == [._1, ._2, ._4, .unrecognized(99)])
         #expect(try JSONValue(encoding: values) == .array([1, 2, 4, 99]))
     }
 

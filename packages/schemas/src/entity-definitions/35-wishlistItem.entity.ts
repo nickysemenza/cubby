@@ -63,7 +63,7 @@ const { definition, readSchemas } = defineEntityModel({
           id: "wanted",
           label: "Wanted",
           description: "Open items not yet bought",
-          filters: [{ id: "boughtAt", value: "none" }],
+          filters: [{ id: "effectiveBought", value: "false" }],
           view: "shelf",
         },
         {
@@ -77,7 +77,7 @@ const { definition, readSchemas } = defineEntityModel({
           id: "by-tag",
           label: "By tag",
           description: "Open items grouped by tag",
-          filters: [{ id: "boughtAt", value: "none" }],
+          filters: [{ id: "effectiveBought", value: "false" }],
           groupBy: [{ key: "tags" }],
           view: "shelf",
         },
@@ -274,6 +274,9 @@ const { definition, readSchemas } = defineEntityModel({
       ...recordBaseFields(wishlistItemShortcode),
     ],
     grouping: ["tags", "ledgerPartyId"],
+    derived: {
+      effectiveBought: { type: "boolean" },
+    },
     sort: {
       fields: ["createdAt", "updatedAt", "boughtAt"],
     },
@@ -350,6 +353,20 @@ const { definition, readSchemas } = defineEntityModel({
             meta: true,
             expand: { boughtAtPresenceFilter: "none" },
           },
+        ],
+      },
+      {
+        columnId: "effectiveBought",
+        label: "Acquired",
+        kind: "boolean",
+        derived: true,
+        deriveSchema: true,
+        placeholder: "Filter by acquired...",
+        schemaDescription:
+          "True when manually marked bought or when a positive vendor Expense exists for the Product.",
+        options: [
+          { value: "true", label: "Acquired" },
+          { value: "false", label: "Open" },
         ],
       },
     ],

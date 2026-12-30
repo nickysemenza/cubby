@@ -56,13 +56,11 @@ function RecoveryFailureItem({
       ? parseRetryUntilIso(failure.error)
       : null;
   const retryWindowActive = isRetryWindowActive(retryUntilIso, now);
-  const allowClear =
-    Boolean(retryTarget) &&
-    canClearProviderBlock({
-      failureClass: failure.failureClass,
-      blockedUntil: retryUntilIso,
-      nowMs: now,
-    });
+  const allowClear = canClearProviderBlock({
+    failureClass: failure.failureClass,
+    blockedUntil: retryUntilIso,
+    nowMs: now,
+  });
   const retry = useMutation(
     workQueue.retry.mutationOptions({
       onSuccess: onRetried,

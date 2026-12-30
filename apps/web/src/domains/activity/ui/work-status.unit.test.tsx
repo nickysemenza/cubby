@@ -219,7 +219,7 @@ describe("Work health", () => {
       await screen.findByText("Unavailable checks · provider gates"),
     ).toBeVisible();
     expect(
-      screen.getByRole("button", { name: "Retry stuck work" }),
+      screen.getByRole("button", { name: "Refresh health checks" }),
     ).toBeVisible();
     expect(screen.queryByText("Nothing is stuck.")).toBeNull();
   });

@@ -223,7 +223,7 @@ describe("stored Product quality", () => {
       },
       ctx.actor,
     );
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const shared = { memberOnly: true, memberPartyId: null };
     const imageSummary = await readWorkCausesWith(ctx.db, composition, {
       ...shared,

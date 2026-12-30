@@ -94,7 +94,6 @@ const stagedChange = (id: string): MemberPiChange => ({
 function fakeBinding(overrides: Partial<MemberPiBinding> = {}) {
   const events: string[] = [];
   const binding: MemberPiBinding = {
-    run: "RUN-2ABC",
     leased: new Set(["TSK-2ABC"]),
     stillLeased: async () => true,
     tainted: vi.fn(async () => false),

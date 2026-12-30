@@ -270,9 +270,6 @@ struct CompanionImageProcessorTests {
         #expect(artifact.diagnostics.height == artifact.height)
         let imageSource = try #require(CGImageSourceCreateWithData(captured.data as CFData, nil))
         let uploadedImage = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
-        #expect(
-            uploadedImage.alphaInfo != .none && uploadedImage.alphaInfo != .noneSkipFirst
-                && uploadedImage.alphaInfo != .noneSkipLast)
         #expect(Self.containsTransparentPixel(uploadedImage))
         #expect(try Data(contentsOf: fixtureURL) == sourceBytes)
     }

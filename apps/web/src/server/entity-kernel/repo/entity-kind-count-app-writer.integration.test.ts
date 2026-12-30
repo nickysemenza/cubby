@@ -18,7 +18,6 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db/database";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { entityIdentity } from "~/server/db/schema";
-import { recordMergeRedirects } from "~/server/entity-kernel/repo/entity-identity";
 import {
   insertEntityIdentities,
   redirectAndTombstoneEntityIdentities,
@@ -249,10 +248,10 @@ describe("App-owned EntityKindCountDelta writer (C2d-1 & C2d-2 parity)", () => {
     await redirectAndTombstoneEntityIdentities(ctx.db, prod2, [deadProd]);
     await assertExactEntityKindCountParity(ctx.db);
 
-    // Now merge live prod2 -> prod1 via recordMergeRedirects. This updates BOTH live prod2
+    // Now merge live prod2 -> prod1 via redirectAndTombstoneEntityIdentities. This updates BOTH live prod2
     // (live -> deleted, -1) AND already-deleted transitive redirect deadProd (stays deleted, 0 delta!).
     const redirected = await withTransaction(ctx.db, (tx) =>
-      recordMergeRedirects(tx, prod1, [prod2]),
+      redirectAndTombstoneEntityIdentities(tx, prod1, [prod2]),
     );
     expect(redirected.map((r) => r.id).sort()).toEqual(
       [prod2, deadProd].sort(),

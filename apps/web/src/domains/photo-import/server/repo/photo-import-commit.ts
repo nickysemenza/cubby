@@ -657,7 +657,6 @@ export async function commitPhotoImport(
           transactionDb,
           parseEntityId("image", row.id),
           row.contentType,
-          "photo-import.commit",
         );
       return {
         committedPhotoIds: imageCodes,

@@ -335,41 +335,9 @@ private struct StructuredSchemaView: View {
         if !title.isEmpty {
             attributeTitle.font(.cubbyLabel.weight(.semibold))
         }
-        LabeledContent("Amount") {
-            TextField(
-                "Amount",
-                value: Binding(
-                    get: { context.value(path + ["value"]).doubleValue },
-                    set: { context.set(path + ["value"], $0.map(JSONValue.number) ?? .null) }),
-                format: .number,
-                prompt: Text("Required")
-            )
-            .multilineTextAlignment(.trailing)
-            .labelsHidden()
-            .textFieldStyle(.roundedBorder)
-            .accessibilityIdentifier(context.identifier(path + ["value"]))
-            #if os(iOS)
-                .keyboardType(.decimalPad)
-            #endif
-        }
+        scalarAmountField(label: "Amount", key: "value", prompt: "Required")
         if upper && (showsUpper || context.value(path + ["upperValue"]) != .null) {
-            LabeledContent("Upper amount") {
-                TextField(
-                    "Upper amount",
-                    value: Binding(
-                        get: { context.value(path + ["upperValue"]).doubleValue },
-                        set: { context.set(path + ["upperValue"], $0.map(JSONValue.number) ?? .null) }),
-                    format: .number,
-                    prompt: Text("Optional")
-                )
-                .multilineTextAlignment(.trailing)
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .accessibilityIdentifier(context.identifier(path + ["upperValue"]))
-                #if os(iOS)
-                    .keyboardType(.decimalPad)
-                #endif
-            }
+            scalarAmountField(label: "Upper amount", key: "upperValue", prompt: "Optional")
         } else if upper {
             // A range end is optional and rarely used; it stays one tap away instead of an
             // empty row under every amount. A saved upper value always shows.
@@ -392,6 +360,26 @@ private struct StructuredSchemaView: View {
             .accessibilityIdentifier(context.identifier(path + ["unit"]))
             #if os(iOS)
                 .textInputAutocapitalization(.never)
+            #endif
+        }
+    }
+
+    private func scalarAmountField(label: String, key: String, prompt: String) -> some View {
+        LabeledContent(label) {
+            TextField(
+                label,
+                value: Binding(
+                    get: { context.value(path + [key]).doubleValue },
+                    set: { context.set(path + [key], $0.map(JSONValue.number) ?? .null) }),
+                format: .number,
+                prompt: Text(prompt)
+            )
+            .multilineTextAlignment(.trailing)
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .accessibilityIdentifier(context.identifier(path + [key]))
+            #if os(iOS)
+                .keyboardType(.decimalPad)
             #endif
         }
     }

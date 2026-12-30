@@ -138,88 +138,83 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
       .values({ ledgerPartyId: party.id, rawChecksum: checksum })
       .returning({ id: orderMail.id });
 
-    const [
-      deletedPriorRun,
-      activePriorRun,
-      sourceOnlyRun,
-      otherPartyRun,
-      currentRun,
-    ] = await insertEntityFixtures(ctx.db, run, "run", [
-      {
-        shortcode: generateShortcode("run"),
-        ledgerPartyId: party.id,
-        actorLedgerPartyShortcode: party.shortcode,
-        actorName: "Synthetic",
-        actorUserId: ctx.actor.userId,
-        actorEmail: "synthetic@example.test",
-        purpose: "mail_import",
-        coordinatorModel: coordinatorModelFor("mail_import"),
-        status: "failed",
-        trigger: "scheduled",
-        deletedAt: new Date("2026-11-01T00:00:00.000Z"),
-        // Intentionally omit `sources` to prove history lookup without input->'sources' still counts.
-        input: null,
-      },
-      {
-        shortcode: generateShortcode("run"),
-        ledgerPartyId: party.id,
-        actorLedgerPartyShortcode: party.shortcode,
-        actorName: "Synthetic",
-        actorUserId: ctx.actor.userId,
-        actorEmail: "synthetic@example.test",
-        purpose: "mail_import",
-        coordinatorModel: coordinatorModelFor("mail_import"),
-        status: "running",
-        trigger: "scheduled",
-        input: null,
-      },
-      {
-        shortcode: generateShortcode("run"),
-        ledgerPartyId: party.id,
-        actorLedgerPartyShortcode: party.shortcode,
-        actorName: "Synthetic",
-        actorUserId: ctx.actor.userId,
-        actorEmail: "synthetic@example.test",
-        purpose: "mail_import",
-        coordinatorModel: coordinatorModelFor("mail_import"),
-        status: "completed",
-        trigger: "scheduled",
-        input: {
-          kind: "mail_research",
-          sources: [{ orderMailId: om!.id, checksum }],
+    const [deletedPriorRun, activePriorRun, , otherPartyRun, currentRun] =
+      await insertEntityFixtures(ctx.db, run, "run", [
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
+          status: "failed",
+          trigger: "scheduled",
+          deletedAt: new Date("2026-11-01T00:00:00.000Z"),
+          // Intentionally omit `sources` to prove history lookup without input->'sources' still counts.
+          input: null,
         },
-      },
-      {
-        shortcode: generateShortcode("run"),
-        ledgerPartyId: otherParty.id,
-        actorLedgerPartyShortcode: otherParty.shortcode,
-        actorName: "Synthetic",
-        actorUserId: ctx.actor.userId,
-        actorEmail: "synthetic@example.test",
-        purpose: "mail_import",
-        coordinatorModel: coordinatorModelFor("mail_import"),
-        status: "running",
-        trigger: "scheduled",
-        input: null,
-      },
-      {
-        shortcode: generateShortcode("run"),
-        ledgerPartyId: party.id,
-        actorLedgerPartyShortcode: party.shortcode,
-        actorName: "Synthetic",
-        actorUserId: ctx.actor.userId,
-        actorEmail: "synthetic@example.test",
-        purpose: "mail_import",
-        coordinatorModel: coordinatorModelFor("mail_import"),
-        status: "running",
-        trigger: "scheduled",
-        dispatchEventId: "gen-current",
-        input: {
-          kind: "mail_research",
-          sources: [{ orderMailId: om!.id, checksum }],
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
+          status: "running",
+          trigger: "scheduled",
+          input: null,
         },
-      },
-    ]);
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
+          status: "completed",
+          trigger: "scheduled",
+          input: {
+            kind: "mail_research",
+            sources: [{ orderMailId: om!.id, checksum }],
+          },
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: otherParty.id,
+          actorLedgerPartyShortcode: otherParty.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
+          status: "running",
+          trigger: "scheduled",
+          input: null,
+        },
+        {
+          shortcode: generateShortcode("run"),
+          ledgerPartyId: party.id,
+          actorLedgerPartyShortcode: party.shortcode,
+          actorName: "Synthetic",
+          actorUserId: ctx.actor.userId,
+          actorEmail: "synthetic@example.test",
+          purpose: "mail_import",
+          coordinatorModel: coordinatorModelFor("mail_import"),
+          status: "running",
+          trigger: "scheduled",
+          dispatchEventId: "gen-current",
+          input: {
+            kind: "mail_research",
+            sources: [{ orderMailId: om!.id, checksum }],
+          },
+        },
+      ]);
 
     const source = {
       mailboxId: "syn-mailbox",
@@ -315,8 +310,6 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
         rejected: false,
       },
     });
-
-    expect(sourceOnlyRun).toBeDefined();
 
     await db.execute(sql`VACUUM ANALYZE "Run"`);
     await db.execute(sql`VACUUM ANALYZE "RunOperation"`);

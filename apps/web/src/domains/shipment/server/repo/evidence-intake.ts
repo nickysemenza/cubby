@@ -49,7 +49,7 @@ import {
 
 export { assertMemberShipmentAssociation, assertPurchaseSourceOwner };
 import { closePacketReview } from "~/domains/run/server/repo/import-review-gaps";
-import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy";
+import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy-rules";
 import {
   carrierNotificationSql,
   shopTrackingOnlySql,

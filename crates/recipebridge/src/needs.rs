@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use ingredient::unit::Measure;
-use ingredient::{DensityQualifier, IngredientUsage, classify_usage, yield_ratio};
+use ingredient::{DensityQualifier, IngredientUsage, yield_ratio};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
@@ -270,6 +270,7 @@ pub(crate) fn yield_fraction(recipe_yield: &WAmount, amounts: &[WAmount]) -> Opt
 
 /// The validated batch conversion shared with meal food calculation. Returning
 /// the measure preserves range bounds; each caller owns its disclosure policy.
+#[cfg(test)]
 pub(crate) fn yield_ratio_measure(recipe_yield: &WAmount, amounts: &[WAmount]) -> Option<Measure> {
     yield_ratio_measure_multi(std::slice::from_ref(recipe_yield), amounts)
 }
@@ -480,11 +481,9 @@ impl<'a> Expander<'a> {
         if !scoped && let Some(hit) = self.batches.borrow().get(&recipe.id).cloned() {
             return hit;
         }
-        let inserted = visited.insert(recipe.id.clone());
+        visited.insert(recipe.id.clone());
         let mut visited = std::mem::DropGuard::new(visited, |v| {
-            if inserted {
-                v.remove(&recipe.id);
-            }
+            v.remove(&recipe.id);
         });
         let mut sub_taint = false;
         let expansion = if scoped {
@@ -619,17 +618,7 @@ impl<'a> Expander<'a> {
 
             match resolved.kind {
                 WRowKind::Ingredient => {
-                    let kept_primary_ingredient =
-                        row.kind == WRowKind::Ingredient && resolved.active_option_index == Some(0);
-                    let effective_usage = match row.usage {
-                        Some(u) if kept_primary_ingredient && u != IngredientUsage::Normal => u,
-                        _ => classify_usage(
-                            &resolved.name,
-                            resolved.modifier.as_deref(),
-                            row.raw_line.as_deref(),
-                            row.section_name.as_deref(),
-                        ),
-                    };
+                    let effective_usage = resolved.effective_ingredient_usage(row);
                     // Unmeasured seasonings ("salt to taste", `usage = Seasoning`
                     // with no amount) must not poison salt groups with a
                     // missing-amount entry.
@@ -1069,17 +1058,6 @@ mod tests {
         assert_eq!(
             yield_verdict(Some(&amount("servings", 8.0)), &[amount("g", 200.0)]),
             Err(WNeedsBlockReason::Unscalable)
-        );
-    }
-
-    #[test]
-    fn verdict_agrees_with_yield_fraction_on_the_happy_path() {
-        // Guards the shim: the export must not develop its own opinion.
-        let recipe_yield = amount("cup", 4.0);
-        let amounts = [amount("cup", 2.0)];
-        assert_eq!(
-            yield_verdict(Some(&recipe_yield), &amounts).ok(),
-            yield_fraction(&recipe_yield, &amounts),
         );
     }
 

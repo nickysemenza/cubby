@@ -263,11 +263,10 @@ const writeDiscardLine = async (
         );
       }
     }
-    const updated = await tx
+    await tx
       .update(inventoryEntry)
       .set(removed ? { deletedAt: new Date() } : { amountValue: remaining })
-      .where(eq(inventoryEntry.id, entry.id))
-      .returning();
+      .where(eq(inventoryEntry.id, entry.id));
     if (care || links.length > 0) {
       await saveInventoryShelfCare(
         tx,
@@ -280,7 +279,6 @@ const writeDiscardLine = async (
         entity: "inventory",
         ids: [entry.id],
         audit: { actor },
-        removed: updated.map((row) => ({ ...row, deletedAt: null })),
       });
     } else {
       await logAuditEntry(tx, actor, {

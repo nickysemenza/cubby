@@ -347,7 +347,7 @@ export const plotSeriesRequestSchema = z.object({
 });
 export type PlotSeriesRequest = z.infer<typeof plotSeriesRequestSchema>;
 
-const MAX_PLOT_SPAN_DAYS = 7305;
+export const MAX_PLOT_SPAN_DAYS = 7305;
 
 function validatePlotDateRange(
   input: { dateFrom: string; dateTo: string },

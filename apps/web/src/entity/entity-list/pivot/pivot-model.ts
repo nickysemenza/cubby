@@ -1,9 +1,8 @@
+import { FILTER_NONE } from "@cubby/schemas/entity-definitions/list-filters";
 import type {
   ListGroupMargin,
   ListGroupSummary,
 } from "@cubby/schemas/pagination";
-
-import { FILTER_NONE } from "~/entity/filters";
 
 export const PIVOT_SHARES = ["count", "row", "column", "total"] as const;
 export type PivotShare = (typeof PIVOT_SHARES)[number];

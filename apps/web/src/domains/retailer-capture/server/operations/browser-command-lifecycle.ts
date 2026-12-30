@@ -2299,7 +2299,6 @@ export async function reportBrowserCommandResult(
         await scheduleCoordinatorExecution(db, {
           runId: settled.signal.runId,
           purpose: runPurpose.enum.purchase_repair,
-          eventId: loadedRun.run.dispatchEventId,
           trigger: loadedRun.run.trigger,
         });
       }

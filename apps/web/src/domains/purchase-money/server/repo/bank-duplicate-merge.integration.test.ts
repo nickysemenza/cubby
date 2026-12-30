@@ -483,6 +483,7 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
       extraction: {
         status: "needs_review",
         reason: "unpriced_itemization",
+        detail: "The exported line has no price.",
         candidate,
       } as const,
     };

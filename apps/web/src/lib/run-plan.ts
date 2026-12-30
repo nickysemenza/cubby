@@ -149,8 +149,6 @@ function scopeLabel(entry: StoredSweepFamilyScope) {
 export function runPlanBlocks(
   run: {
     purpose: string;
-    runId?: string;
-
     input: unknown;
     steps: readonly PlanStep[];
   },

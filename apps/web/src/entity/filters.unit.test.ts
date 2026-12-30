@@ -1,11 +1,3 @@
-import { splitTypedList } from "@cubby/schemas/filter-sentinel-fields";
-import {
-  CURRENT_MEMBER_FILTER,
-  UNRESOLVABLE_ENTITY_FILTER,
-} from "@cubby/schemas/values/filter";
-import { workQueueInput, workQueueList } from "@cubby/schemas/work-queue";
-import { describe, expect, it } from "vite-plus/test";
-
 import {
   compileFilterCodec,
   buildFiltersFromManifest,
@@ -19,7 +11,14 @@ import {
   sectionExclusion,
   type FilterSpecCore,
   type FilterValue,
-} from "./filters";
+} from "@cubby/schemas/entity-definitions/list-filters";
+import { splitTypedList } from "@cubby/schemas/filter-sentinel-fields";
+import {
+  CURRENT_MEMBER_FILTER,
+  UNRESOLVABLE_ENTITY_FILTER,
+} from "@cubby/schemas/values/filter";
+import { workQueueInput, workQueueList } from "@cubby/schemas/work-queue";
+import { describe, expect, it } from "vite-plus/test";
 
 /** Reads from a plain record, mirroring `tableState.getColumnFilter`. */
 const getter =

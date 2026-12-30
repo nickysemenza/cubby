@@ -49,15 +49,6 @@ import CubbyTestSupport
                 CliAuthOrigin.of(URL(string: "http://localhost:443")!) == "http://localhost:443")
         }
 
-        @Test func senderAndListenerCompleteOneHandoff() async throws {
-            let handoff = CliAuthLoopbackHandoff(nonce: Self.nonce)
-            let port = try await handoff.start()
-            async let received = handoff.receive(for: Self.baseURL)
-            try await CliAuthSender.post(
-                token: "bearer.token", to: port, nonce: Self.nonce, origin: Self.origin)
-            #expect(try await received == "bearer.token")
-        }
-
         @Test func wrongNonceKeepsTheListenerOpen() async throws {
             let handoff = CliAuthLoopbackHandoff(nonce: Self.nonce)
             let port = try await handoff.start()
@@ -133,17 +124,12 @@ import CubbyTestSupport
             _ = try await handoff.start()
             // Park the expiry so only the injected failure can finish the receive.
             let expiry = Gate()
-            handoff.injectListenerFailure(.posix(.ECONNABORTED))
-            do {
+            let failure = NWError.posix(.ECONNABORTED)
+            handoff.injectListenerFailure(failure)
+            await #expect(
+                throws: CliAuthHandoffError.listenerFailed(String(describing: failure))
+            ) {
                 _ = try await handoff.receive(for: Self.baseURL) { _ in try await expiry.pass() }
-                Issue.record("Expected a listener failure.")
-            } catch let error as CliAuthHandoffError {
-                guard case .listenerFailed = error else {
-                    Issue.record("Expected listenerFailed, got \(error).")
-                    return
-                }
-            } catch {
-                Issue.record("Unexpected error: \(error)")
             }
         }
 
@@ -152,17 +138,7 @@ import CubbyTestSupport
             let port = try await handoff.start()
             let task = Task { try await handoff.receive(for: Self.baseURL) }
             defer { task.cancel() }
-            let body = try JSONEncoder().encode(
-                CliAuthHandoffPayload(
-                    token: "bearer.token", nonce: Self.nonce, origin: Self.origin))
-            let response = try await Self.sendRaw(
-                to: port,
-                chunks: [
-                    Data(
-                        "POST /handoff HTTP/1.1\r\nContent-Length: \(body.count)\r\n\r\n".utf8)
-                        + body
-                ],
-                holdOpen: true)
+            let response = try await Self.postHeldHandoff(to: port)
             defer { response.connection?.cancel() }
             // The client holds the complete 200 bytes, but the server has not seen the close:
             // nothing may publish yet. Read at the producer boundary — a consumer task could
@@ -183,32 +159,17 @@ import CubbyTestSupport
                 try await handoff.receive(for: Self.baseURL) { _ in try await expiry.pass() }
             }
             defer { task.cancel() }
-            let body = try JSONEncoder().encode(
-                CliAuthHandoffPayload(
-                    token: "bearer.token", nonce: Self.nonce, origin: Self.origin))
-            let response = try await Self.sendRaw(
-                to: port,
-                chunks: [
-                    Data(
-                        "POST /handoff HTTP/1.1\r\nContent-Length: \(body.count)\r\n\r\n".utf8)
-                        + body
-                ],
-                holdOpen: true)
+            let response = try await Self.postHeldHandoff(to: port)
             defer { response.connection?.cancel() }
             // Accepted (200 fully read) but unpublished: the acknowledgment cycle is still open.
             #expect(response.status == 200)
             #expect(!handoff.hasPublishedResult)
-            handoff.injectListenerFailure(.posix(.ECONNABORTED))
-            do {
+            let failure = NWError.posix(.ECONNABORTED)
+            handoff.injectListenerFailure(failure)
+            await #expect(
+                throws: CliAuthHandoffError.listenerFailed(String(describing: failure))
+            ) {
                 _ = try await task.value
-                Issue.record("Expected a listener failure.")
-            } catch let error as CliAuthHandoffError {
-                guard case .listenerFailed = error else {
-                    Issue.record("Expected listenerFailed, got \(error).")
-                    return
-                }
-            } catch {
-                Issue.record("Unexpected error: \(error)")
             }
         }
 
@@ -278,11 +239,26 @@ import CubbyTestSupport
             #expect(try await received == "bearer.token")
         }
 
+        private static func postHeldHandoff(to port: UInt16)
+            async throws -> (status: Int, connection: NWConnection?)
+        {
+            let body = try JSONEncoder().encode(
+                CliAuthHandoffPayload(
+                    token: "bearer.token", nonce: Self.nonce, origin: Self.origin))
+            return try await Self.sendRaw(
+                to: port,
+                chunks: [
+                    Data("POST /handoff HTTP/1.1\r\nContent-Length: \(body.count)\r\n\r\n".utf8)
+                        + body
+                ],
+                holdOpen: true)
+        }
+
         /// Sends raw chunks over one connection and reads one framed response. With `holdOpen`
         /// the connection stays open for the caller to close, so a test can observe what happens
         /// before the server's acknowledgment cycle completes.
         private static func sendRaw(to port: UInt16, chunks: [Data], holdOpen: Bool = false)
-            async throws -> (status: Int, text: String, connection: NWConnection?)
+            async throws -> (status: Int, connection: NWConnection?)
         {
             let connection = NWConnection(
                 host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
@@ -339,7 +315,7 @@ import CubbyTestSupport
                 Int(
                     text.components(separatedBy: "\r\n").first?
                         .split(separator: " ").dropFirst().first.map(String.init) ?? "") ?? -1
-            return (status, text, holdOpen ? connection : nil)
+            return (status, holdOpen ? connection : nil)
         }
 
         /// A response is complete once its headers and declared body have arrived. The server

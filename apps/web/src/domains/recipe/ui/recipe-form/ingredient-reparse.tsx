@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { UseFormReturn } from "react-hook-form";
+import { useWatch, type UseFormReturn } from "react-hook-form";
 import { toast } from "sonner";
 
 import {
@@ -80,27 +80,17 @@ export function IngredientReparse({
     };
   };
 
-  const rawLine = form.watch(
-    `sections.${sectionIndex}.ingredients.${ingredientIndex}.rawLine`,
-  );
-  const type = form.watch(
-    `sections.${sectionIndex}.ingredients.${ingredientIndex}.type`,
-  );
-  const currentName = form.watch(
-    `sections.${sectionIndex}.ingredients.${ingredientIndex}.ingredient.name`,
-  );
-  const aliases = form.watch(
-    `sections.${sectionIndex}.ingredients.${ingredientIndex}.aliases`,
-  );
-  const amounts = form.watch(
-    `sections.${sectionIndex}.ingredients.${ingredientIndex}.amounts`,
-  );
-  const modifier = form.watch(
-    `sections.${sectionIndex}.ingredients.${ingredientIndex}.modifier`,
-  );
-  const sectionRawLines = form
-    .watch(`sections.${sectionIndex}.ingredients`)
-    .map((row) => row.rawLine);
+  const sectionIngredients = useWatch({
+    control: form.control,
+    name: `sections.${sectionIndex}.ingredients`,
+  });
+  const row = sectionIngredients?.[ingredientIndex];
+  const rawLine = row?.rawLine;
+  const type = row?.type;
+  const currentName = row?.ingredient?.name;
+  const aliases = row?.aliases;
+  const amounts = row?.amounts;
+  const modifier = row?.modifier;
 
   const fresh = useMemo(
     () =>
@@ -133,9 +123,15 @@ export function IngredientReparse({
   const drifted = hasDrift(drift);
   // Split children share the line's `rawLine`, so a sibling carrying the same
   // line means this one was already split.
+  const isUniqueRawLine = () => {
+    let matches = 0;
+    for (const item of sectionIngredients ?? []) {
+      if (item.rawLine === rawLine && ++matches > 1) return false;
+    }
+    return matches === 1;
+  };
   const splitItems =
-    persistedAmounts.length === 0 &&
-    sectionRawLines.filter((line) => line === rawLine).length === 1
+    persistedAmounts.length === 0 && isUniqueRawLine()
       ? compoundSplitItems({ raw: rawLine, parsed: fresh })
       : [];
 

@@ -64,9 +64,10 @@ async function computePhotoPurchaseVisualSimilarities(
 ): Promise<{
   visualSimilarities?: ReadonlyMap<string, number>;
   nextVisualAfter: VisualDuplicateCursor | null;
+  visualDegraded: boolean;
 }> {
   if (after === null || !vectorStore.configured())
-    return { nextVisualAfter: null };
+    return { nextVisualAfter: null, visualDegraded: false };
   const available = await loadEmbeddedSameBrandPhotoPurchaseCandidates(
     db,
     after,
@@ -81,7 +82,7 @@ async function computePhotoPurchaseVisualSimilarities(
           purchaseProductId: last.purchaseProductId,
         }
       : null;
-  if (!last) return { nextVisualAfter };
+  if (!last) return { nextVisualAfter, visualDegraded: false };
 
   const uniqueImageIds = [
     ...new Set(
@@ -98,8 +99,12 @@ async function computePhotoPurchaseVisualSimilarities(
       uniqueImageIds.map((imageId) => photoVectorId(imageId)),
     );
   } catch (error) {
-    log.warn("Visual duplicate comparison unavailable", { error });
-    return { nextVisualAfter };
+    log.warn("Visual duplicate comparison unavailable", {
+      error,
+      candidateCount: candidates.length,
+      vectorCount: uniqueImageIds.length,
+    });
+    return { nextVisualAfter, visualDegraded: true };
   }
 
   const byVectorId = new Map(vectors.map((v) => [v.id, v.values] as const));
@@ -122,7 +127,11 @@ async function computePhotoPurchaseVisualSimilarities(
       similarities.set(a < b ? `${a}:${b}` : `${b}:${a}`, best);
     }
   }
-  return { visualSimilarities: similarities, nextVisualAfter };
+  return {
+    visualSimilarities: similarities,
+    nextVisualAfter,
+    visualDegraded: false,
+  };
 }
 
 type DuplicatePair = FindPhotoPurchaseDuplicatePairsResult["autoMerge"][number];
@@ -240,6 +249,8 @@ export type ConvergePhotoPurchaseDuplicatesResult = {
   /** Pairs this page did not reach. */
   remaining: number;
   nextAfter: string | null;
+  /** True when a configured visual vector store failed and this page fell back to text-only matching. */
+  visualDegraded?: boolean;
 };
 
 async function unaskedDedupeKeys(
@@ -298,7 +309,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
   const maxMerges = Math.max(1, Math.min(options.maxMerges ?? 20, 200));
   const maxQuestions = Math.max(0, Math.min(options.maxQuestions ?? 20, 200));
   const cursor = readSweepCursor(options.after);
-  const { visualSimilarities, nextVisualAfter } =
+  const { visualSimilarities, nextVisualAfter, visualDegraded } =
     await computePhotoPurchaseVisualSimilarities(
       db,
       options.vectorStore ?? productionVectorStore,
@@ -322,6 +333,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
     skipReasons: [],
     remaining: 0,
     nextAfter: null,
+    ...(visualDegraded ? { visualDegraded: true } : {}),
   };
   const reasons = new Set<string>();
   const noteReason = (reason: string) => {

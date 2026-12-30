@@ -41,11 +41,13 @@ export function sourceTelemetryPeriods(history: Data["receiptHistory"]) {
 
 export function SourceTelemetry({
   history,
+  periods: providedPeriods,
 }: {
   history: NonNullable<Data["receiptHistory"]>;
+  periods?: readonly string[];
 }) {
   const tokens = useChartTokens();
-  const periods = sourceTelemetryPeriods(history);
+  const periods = providedPeriods ?? sourceTelemetryPeriods(history);
   const last = periods.length - 1;
   const receiptRows = CONNECTORS.flatMap(({ id }) => history[id]);
   const receiptsByDay = periods.map((period) =>
@@ -89,16 +91,29 @@ export function SourceTelemetry({
   if (!periods.length) return null;
   const tableRows: ChartRowsDatum[] = periods.map((period, index) => {
     const dayRows = receiptsByDay[index] ?? [];
+    const connectors = CONNECTORS.map(({ id, label }) => {
+      const value =
+        history[id].find(({ day }) => day === period)?.receipts ?? null;
+      return value === null
+        ? `${label} unavailable`
+        : `${label} ${formatCount(value)}`;
+    });
     const gates = GATES.map(({ id, label }) => {
       const val = sumMetric(dayRows, id);
-      return val === null ? null : `${formatCount(val)} ${label.toLowerCase()}`;
-    }).filter(Boolean);
+      return val === null
+        ? `${label.toLowerCase()} unavailable`
+        : `${formatCount(val)} ${label.toLowerCase()}`;
+    });
     return {
       key: period,
       label: `${formatCalendarDay(period, "dateShort")} UTC`,
       value: sumMetric(dayRows, "receipts"),
       color: "var(--chart-1)",
-      detail: [gates.join(" · "), index === last ? "partial" : null]
+      detail: [
+        connectors.join(", "),
+        gates.join(" · "),
+        index === last ? "partial" : null,
+      ]
         .filter(Boolean)
         .join(" · "),
     };

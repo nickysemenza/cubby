@@ -9,9 +9,9 @@ import Testing
 struct PhotoMatchDeltaTests {
     private let query = HashQuery(perceptualHash: PerceptualHash64(value: 0), aspectRatio: 1.5)
 
-    private func entry(_ id: String, hash: UInt64?) -> ImageHashEntry {
+    private func entry(_ id: String, hash: UInt64) -> ImageHashEntry {
         ImageHashEntry(
-            id: ImageCode(id), perceptualHash: hash.map(PerceptualHash64.init(value:)), width: 1500,
+            id: ImageCode(id), perceptualHash: PerceptualHash64(value: hash), width: 1500,
             height: 1000)
     }
 

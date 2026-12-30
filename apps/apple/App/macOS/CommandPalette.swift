@@ -263,7 +263,7 @@ struct CommandPalette: View {
             model.navigator.openDesignSystem()
         case .hit(let record, _), .recent(let record, _):
             if inNewWindow {
-                openWindow(id: RecordWindowScene.id, value: record)
+                openWindow(id: RecordSelection.windowID, value: record)
             } else {
                 model.navigator.open(.entity(record.key, id: record.id))
             }

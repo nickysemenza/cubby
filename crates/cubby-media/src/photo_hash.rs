@@ -238,20 +238,11 @@ impl MihTable {
         }
     }
 
+    /// Emit every stored entry within Hamming distance `MAX_CANDIDATE_DISTANCE` (6).
+    /// Pigeonhole exactness holds because the 64-bit hash is partitioned into 7 disjoint slices.
     #[inline]
-    fn for_each_within(&self, query_hash: u64, max_dist: u32, mut visit: impl FnMut(u32, u32)) {
+    fn for_each_within(&self, query_hash: u64, mut visit: impl FnMut(u32, u32)) {
         if self.hashes.is_empty() {
-            return;
-        }
-        // Pigeonhole exactness holds for 7 disjoint slices up to `MAX_CANDIDATE_DISTANCE` (6);
-        // fall back to linear scan for larger radii so callers never get silent under-recall.
-        if max_dist > MAX_CANDIDATE_DISTANCE {
-            for (pos, &h) in self.hashes.iter().enumerate() {
-                let dist = (query_hash ^ h).count_ones();
-                if dist <= max_dist {
-                    visit(self.entry_indices[pos], dist);
-                }
-            }
             return;
         }
         // Check each of the 7 slices; deduplicate multi-slice hits cheaply by
@@ -266,7 +257,7 @@ impl MihTable {
                 let h = self.hashes[pos];
                 let diff = query_hash ^ h;
                 let dist = diff.count_ones();
-                if dist > max_dist {
+                if dist > MAX_CANDIDATE_DISTANCE {
                     continue;
                 }
                 // Deduplicate across slices: skip if an earlier slice also had 0 diff.
@@ -347,7 +338,8 @@ impl PhotoHashIndex {
     }
 
     pub fn candidates(&self, query: &PhotoHashQuery) -> Vec<PhotoDedupCandidate> {
-        let mut best: HashMap<(u32, PhotoMatchBasis), (PhotoMatchConfidence, u32)> = HashMap::new();
+        let mut by_id: HashMap<(&str, PhotoMatchBasis), (PhotoMatchConfidence, u32)> =
+            HashMap::new();
         let q_aspect = normalize_aspect(query.aspect_ratio);
         let q_source_aspect = query.source_aspect_ratio.map(normalize_aspect);
 
@@ -357,13 +349,10 @@ impl PhotoHashIndex {
                           lhs_ratio: Option<f64>,
                           rhs_ratio: Option<f64>| {
             let verdict = evaluate_photo_match(distance, lhs_ratio, rhs_ratio);
-            if verdict.confidence == PhotoMatchConfidence::Rejected {
-                return;
-            }
-            let key = (entry_idx, basis);
-            match best.get_mut(&key) {
+            let key = (self.entries[entry_idx as usize].id.as_str(), basis);
+            match by_id.get_mut(&key) {
                 None => {
-                    best.insert(key, (verdict.confidence, distance));
+                    by_id.insert(key, (verdict.confidence, distance));
                 }
                 Some((cur_conf, cur_dist)) => {
                     let better = (verdict.confidence == PhotoMatchConfidence::Strong
@@ -378,10 +367,8 @@ impl PhotoHashIndex {
         };
 
         // Content basis: query.perceptual_hash and optional query.source_hash vs entry.perceptual_hash
-        self.content_table.for_each_within(
-            query.perceptual_hash,
-            MAX_CANDIDATE_DISTANCE,
-            |idx, dist| {
+        self.content_table
+            .for_each_within(query.perceptual_hash, |idx, dist| {
                 let rhs_ratio = self.entries[idx as usize].content_ratio;
                 record(
                     idx,
@@ -390,40 +377,35 @@ impl PhotoHashIndex {
                     Some(q_aspect),
                     rhs_ratio,
                 );
-            },
-        );
+            });
         if let Some(q_src) = query.source_hash {
-            self.content_table
-                .for_each_within(q_src, MAX_CANDIDATE_DISTANCE, |idx, dist| {
-                    let rhs_ratio = self.entries[idx as usize].content_ratio;
-                    record(
-                        idx,
-                        PhotoMatchBasis::Content,
-                        dist,
-                        q_source_aspect,
-                        rhs_ratio,
-                    );
-                });
+            self.content_table.for_each_within(q_src, |idx, dist| {
+                let rhs_ratio = self.entries[idx as usize].content_ratio;
+                record(
+                    idx,
+                    PhotoMatchBasis::Content,
+                    dist,
+                    q_source_aspect,
+                    rhs_ratio,
+                );
+            });
         }
 
         // Source basis: optional query.source_hash and query.perceptual_hash vs entry.source_hash
         if let Some(q_src) = query.source_hash {
-            self.source_table
-                .for_each_within(q_src, MAX_CANDIDATE_DISTANCE, |idx, dist| {
-                    let rhs_ratio = self.entries[idx as usize].source_ratio;
-                    record(
-                        idx,
-                        PhotoMatchBasis::Source,
-                        dist,
-                        q_source_aspect,
-                        rhs_ratio,
-                    );
-                });
+            self.source_table.for_each_within(q_src, |idx, dist| {
+                let rhs_ratio = self.entries[idx as usize].source_ratio;
+                record(
+                    idx,
+                    PhotoMatchBasis::Source,
+                    dist,
+                    q_source_aspect,
+                    rhs_ratio,
+                );
+            });
         }
-        self.source_table.for_each_within(
-            query.perceptual_hash,
-            MAX_CANDIDATE_DISTANCE,
-            |idx, dist| {
+        self.source_table
+            .for_each_within(query.perceptual_hash, |idx, dist| {
                 let rhs_ratio = self.entries[idx as usize].source_ratio;
                 record(
                     idx,
@@ -432,30 +414,7 @@ impl PhotoHashIndex {
                     Some(q_aspect),
                     rhs_ratio,
                 );
-            },
-        );
-
-        // Merge duplicate `id` entries if the input list ever repeated an `id`,
-        // matching Swift's `[CandidateKey(id, basis): DedupCandidate]` map.
-        let mut by_id: HashMap<(&str, PhotoMatchBasis), (PhotoMatchConfidence, u32)> =
-            HashMap::with_capacity(best.len());
-        for ((idx, basis), (conf, dist)) in best {
-            let id = self.entries[idx as usize].id.as_str();
-            match by_id.get_mut(&(id, basis)) {
-                None => {
-                    by_id.insert((id, basis), (conf, dist));
-                }
-                Some((cur_conf, cur_dist)) => {
-                    let better = (conf == PhotoMatchConfidence::Strong
-                        && *cur_conf == PhotoMatchConfidence::Possible)
-                        || (conf == *cur_conf && dist < *cur_dist);
-                    if better {
-                        *cur_conf = conf;
-                        *cur_dist = dist;
-                    }
-                }
-            }
-        }
+            });
 
         let mut out: Vec<PhotoDedupCandidate> = by_id
             .into_iter()

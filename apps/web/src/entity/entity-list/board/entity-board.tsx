@@ -1,3 +1,7 @@
+import {
+  buildFiltersFromManifest,
+  filterGetterFromColumnFilters,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type { EntityBoardListView } from "@cubby/schemas/entity-definitions/presentation-types";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
@@ -22,10 +26,6 @@ import {
   getEntityFilters,
   manifestFilterFields,
 } from "~/entity/filter-manifest";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromColumnFilters,
-} from "~/entity/filters";
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
 import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
 import { useEntityMetadata } from "~/entity/metadata";
@@ -259,7 +259,14 @@ export function EntityBoard({
     });
   };
   const groupPageOptions: GroupPageOptions = (group, page) => {
-    const input = boardGroupPage(view, filters, choice.key, field, group, page);
+    const input = boardGroupPage(
+      view,
+      filters,
+      choice.key,
+      field,
+      group.key,
+      page,
+    );
     const scopedFilters = { ...input.filters };
     delete scopedFilters[field];
     const groupFilters = buildFiltersFromManifest(specs, (column) =>

@@ -13,11 +13,13 @@ function evidenceChanges<T extends object>(
   before: T | undefined,
   after: T,
 ): AuditChangeMap | undefined {
-  const previous = new Map(Object.entries(before ?? {}));
   const changes: AuditChangeMap = {};
   for (const [key, value] of Object.entries(after)) {
     if (key === "id") continue;
-    const previousValue: unknown = previous.get(key);
+    const previousValue: unknown =
+      before && Object.hasOwn(before, key)
+        ? (before as Record<string, unknown>)[key]
+        : undefined;
     if (
       canonicalJson(jsonSnapshot.parse(previousValue)) !==
       canonicalJson(jsonSnapshot.parse(value))

@@ -1,15 +1,15 @@
+import {
+  clearedFiltersParam,
+  encodeFilters,
+  FILTERS_KEY,
+  sortToParam,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
 import type { QueryClient } from "@tanstack/react-query";
 
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
 import { getEntityFilters } from "~/entity/filter-manifest";
-import {
-  clearedFiltersParam,
-  encodeFilters,
-  FILTERS_KEY,
-  sortToParam,
-} from "~/entity/filters";
 import { relatedFilterUrlKeys } from "~/entity/generated/entity-related-filter-keys.gen";
 import { generatedBrowserRoutes } from "~/entity/generated/entity-routes.gen";
 import { entityMetadata } from "~/entity/metadata";

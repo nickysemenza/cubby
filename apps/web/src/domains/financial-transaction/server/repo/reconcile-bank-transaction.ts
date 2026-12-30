@@ -3537,7 +3537,6 @@ async function inspectBankRecord(
     providerAmountMinor: record.providerAmount,
     description: observationDescription,
     merchant: record.merchant,
-    sourceCategory: record.sourceCategory,
     loan: statementLoanInput(
       {
         source: record.source,

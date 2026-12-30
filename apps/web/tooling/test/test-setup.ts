@@ -48,7 +48,6 @@ import type {
 } from "../../src/server/entity-kernel/adapter";
 import type { EntityKernelEntity } from "../../src/server/entity-kernel/contracts";
 import type { CreatableEntity, EntityOverrides } from "../factories/build";
-import { z } from "zod";
 
 let ownedWriteGuardInstalled = false;
 let testMailContentInstalled = false;
@@ -673,7 +672,6 @@ export async function seedEntity<E extends EntityKernelEntity>(
     { requireActor },
     { generatedEntityMutationCreateResultSchema },
     { ENTITY_KERNEL_BINDINGS, ENTITY_KERNEL_OPERATIONS },
-    { ENTITY_KERNEL_ENTITIES },
   ] = await Promise.all([
     import("../factories/build"),
     import("../../src/server/entity-kernel/adapter"),
@@ -681,13 +679,12 @@ export async function seedEntity<E extends EntityKernelEntity>(
     import("../../src/server/http/request-context"),
     import("../../src/server/generated/entity-bindings.gen"),
     import("../../src/server/generated/entity-kernel-runtime.gen"),
-    import("../../src/server/entity-kernel/contracts"),
   ]);
 
-  const entityKernelEntitySchema = z.enum(ENTITY_KERNEL_ENTITIES);
-  entityKernelEntitySchema.parse(entity);
-  const binding = ENTITY_KERNEL_BINDINGS[entity];
-  if (!binding.schemas.createInput || !binding.repository.create) {
+  const binding = Object.hasOwn(ENTITY_KERNEL_BINDINGS, entity)
+    ? ENTITY_KERNEL_BINDINGS[entity]
+    : undefined;
+  if (!binding?.schemas.createInput || !binding.repository.create) {
     throw new Error(`seedEntity: "${entity}" is not kernel-creatable`);
   }
 

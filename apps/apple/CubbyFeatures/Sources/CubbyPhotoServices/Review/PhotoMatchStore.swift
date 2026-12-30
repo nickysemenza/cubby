@@ -136,8 +136,6 @@ package final class PhotoMatchStore {
     /// it finishes each photo (the badge tint; developer overlays' timing/label). Absent
     /// means "not looked at yet by either path".
     @ObservationIgnored private var analysisByID: [String: PhotoAssetSnapshot] = [:]
-    /// Record names by shortcode, from synced metadata. Optional: owners fall back to their kind.
-    @ObservationIgnored private var ownerDisplayNames: [String: String] = [:]
     @ObservationIgnored private var uncoalescedClassifiedCount = 0
     @ObservationIgnored private var lastClassifiedRevisionBump = Date.distantPast
 
@@ -161,10 +159,6 @@ package final class PhotoMatchStore {
         hasIndex && candidates[id] != nil
     }
 
-    package func ownerBadge(for id: String) -> String? {
-        PhotoGridBadge.text(for: strongDirectOwnerShortcodes(for: id))
-    }
-
     /// Direct owners backed by a strong local fingerprint match. Borrowed display
     /// images never enter the server summaries, and possible matches remain review-only.
     package func strongDirectOwnerShortcodes(for id: String) -> [String] {
@@ -179,16 +173,8 @@ package final class PhotoMatchStore {
             .flatMap { directOwnersByImageID[$0.id.rawValue] ?? [] }
     }
 
-    /// Installs record names (shortcode → name) for owner labels and suggestion hints, and
-    /// republishes the cells already on screen. Names never change match state.
-    package func setOwnerDisplayNames(_ names: [String: String]) {
-        guard names != ownerDisplayNames else { return }
-        ownerDisplayNames = names
-        publishCellStates(for: cellStateBoxes.keys)
-    }
-
     package func owner(for shortcode: String) -> PhotoMatchOwner {
-        PhotoMatchOwner(shortcode: shortcode, displayName: ownerDisplayNames[shortcode])
+        PhotoMatchOwner(shortcode: shortcode, displayName: nil)
     }
 
     /// The photo's strong and possible owners with human-readable labels.
@@ -415,7 +401,6 @@ package final class PhotoMatchStore {
         checkedIDs = []; checkingIDs = []; cancelledCheckIDs = []; matchErrorsByID = [:]
         cellStateBoxes = [:]
         analysisByID = [:]
-        ownerDisplayNames = [:]
         classifiedPublishTask?.cancel()
         classifiedPublishTask = nil
         uncoalescedClassifiedCount = 0; lastClassifiedRevisionBump = .distantPast

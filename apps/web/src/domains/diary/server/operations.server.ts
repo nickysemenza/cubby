@@ -214,7 +214,6 @@ export async function diarySuggestions(
     mealType: input.mealType,
     date,
     limit: input.limit,
-    stock: () => null,
   });
   const rankedRecipes = rankRecipeSuggestions({
     rows: recipeRows,

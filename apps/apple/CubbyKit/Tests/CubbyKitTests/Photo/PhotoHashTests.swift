@@ -331,34 +331,34 @@ struct PhotoFileTests {
         }
     }
 
-    @Test func readsExifCaptureDate() throws {
+    private func materializeTestJPEG(
+        filename: String, properties: [CFString: Any]
+    ) throws -> PhotoFile {
         let image = TestImages.canvas(width: 80, height: 40, subject: true)
         let data = NSMutableData()
         let destination = try #require(
             CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
-        let properties: [CFString: Any] = [
-            kCGImagePropertyExifDictionary: [
-                kCGImagePropertyExifDateTimeOriginal: "2024:03:02 01:02:03",
-                kCGImagePropertyExifOffsetTimeOriginal: "+02:30",
-            ]
-        ]
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
-        #expect(CGImageDestinationFinalize(destination))
-        let photo = try PhotoFile.materialize(
-            data as Data, filename: "dated.jpg", contentType: "image/jpeg")
+        try #require(CGImageDestinationFinalize(destination))
+        return try PhotoFile.materialize(
+            data as Data, filename: filename, contentType: "image/jpeg")
+    }
+
+    @Test func readsExifCaptureDate() throws {
+        let photo = try materializeTestJPEG(
+            filename: "dated.jpg",
+            properties: [
+                kCGImagePropertyExifDictionary: [
+                    kCGImagePropertyExifDateTimeOriginal: "2024:03:02 01:02:03",
+                    kCGImagePropertyExifOffsetTimeOriginal: "+02:30",
+                ]
+            ])
         #expect(photo.capturedAt == Date(timeIntervalSince1970: 1_709_332_323))
     }
 
     @Test func fullResolutionDecodeAppliesExifOrientation() throws {
-        let image = TestImages.canvas(width: 80, height: 40, subject: true)
-        let data = NSMutableData()
-        let destination = try #require(
-            CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(
-            destination, image, [kCGImagePropertyOrientation: 6] as CFDictionary)
-        #expect(CGImageDestinationFinalize(destination))
-        let photo = try PhotoFile.materialize(
-            data: data as Data, filename: "portrait.jpg", contentType: "image/jpeg")
+        let photo = try materializeTestJPEG(
+            filename: "portrait.jpg", properties: [kCGImagePropertyOrientation: 6])
 
         #expect(photo.width == 40)
         #expect(photo.height == 80)

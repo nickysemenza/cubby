@@ -1,4 +1,10 @@
 import type { Entity } from "@cubby/schemas/entity";
+import {
+  decodeFilters,
+  encodeFilters,
+  filterGetterFromColumnFilters,
+  resolveOpeningFilters,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { compileEntityListInput, entityListFor } from "~/entity/entity-list";
@@ -19,12 +25,6 @@ import {
 import type { ListSearch } from "./entity-list/list-slot-types";
 import { resolveListView } from "./entity-list/resolve-list-view";
 import { getEntityFilterCores } from "./filter-specs-core";
-import {
-  decodeFilters,
-  encodeFilters,
-  filterGetterFromColumnFilters,
-  resolveOpeningFilters,
-} from "./filters";
 import type { ListEntity } from "./model/list-contracts";
 import { entityListDefaultSort } from "./sortable-fields";
 

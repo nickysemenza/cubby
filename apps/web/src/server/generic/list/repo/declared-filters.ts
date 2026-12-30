@@ -8,7 +8,10 @@ import type { Entity } from "@cubby/schemas/entity";
 import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { entityManifest } from "@cubby/schemas/entity-manifest";
-import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
+import {
+  decodeFilterLiteral,
+  FILTER_NONE,
+} from "@cubby/schemas/filter-sentinel-fields";
 import { presenceFilter, type PresenceFilter } from "@cubby/schemas/pagination";
 import { type AnyColumn, and, or, SQL, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -479,9 +482,9 @@ const excludedFilterRequests = (
     if (excluded === undefined) return [];
     const missing =
       descriptor.nullable !== null && excluded.includes(FILTER_NONE);
-    const picked = missing
-      ? excluded.filter((value) => value !== FILTER_NONE)
-      : excluded;
+    const picked = (
+      missing ? excluded.filter((value) => value !== FILTER_NONE) : excluded
+    ).map(decodeFilterLiteral);
     const key = descriptor.field ?? descriptor.columnId;
     const toggle = set.subtree?.(key);
     return [

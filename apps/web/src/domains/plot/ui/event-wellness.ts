@@ -1,7 +1,8 @@
-import type {
-  PlotBucket,
-  PlotEventsOutput,
-  PlotQueryOutput,
+import {
+  MAX_PLOT_SPAN_DAYS,
+  type PlotBucket,
+  type PlotEventsOutput,
+  type PlotQueryOutput,
 } from "@cubby/schemas/plot";
 
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
@@ -9,9 +10,6 @@ import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import { normalizedEventSpan, type PlotEventRecord } from "./event-bands";
 
 export type EventWellnessReport = "sleep-after-concerts" | "festival-activity";
-
-/** Matches `MAX_PLOT_SPAN_DAYS` in `@cubby/schemas/plot`. */
-const MAX_PLOT_SPAN_DAYS = 7305;
 
 const WEEKDAY_LABELS = [
   "Sun",

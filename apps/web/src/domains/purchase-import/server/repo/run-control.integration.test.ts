@@ -527,6 +527,9 @@ describe("purchase import run admission", () => {
       dispatchPurpose: "mail_import",
       dispatchEventId: expect.any(String),
     });
+    if (!("dispatchEventId" in resumed)) {
+      throw new Error("Expected resume to return dispatchEventId");
+    }
     const [stored] = await getDb(ctx.db)
       .select({
         eventId: runTable.dispatchEventId,

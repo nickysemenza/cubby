@@ -51,6 +51,14 @@ async function waitForIdleRunner(harness: Harness) {
   );
 }
 
+async function drainInitialPollAndDisableAlarm(harness: Harness) {
+  await expect
+    .poll(() => harness.mock.callsTo("commands/next").length)
+    .toBeGreaterThanOrEqual(1);
+  await waitForIdleRunner(harness);
+  await disableTasksAlarm(harness);
+}
+
 async function installDoorbellHooks(harness: Harness) {
   type WorkerHooks = typeof globalThis & {
     __doorbellDelays: number[];
@@ -240,11 +248,7 @@ test("sends 22s plain ping/pong, reconnects immediately on 1008 with since revis
     const options = await connect(harness);
     await expect.poll(() => mock.doorbell.connections.length).toBe(1);
     await expect.poll(() => hooks.countPing()).toBe(1);
-    await expect
-      .poll(() => mock.callsTo("commands/next").length)
-      .toBeGreaterThanOrEqual(1);
-    await waitForIdleRunner(harness);
-    await disableTasksAlarm(harness);
+    await drainInitialPollAndDisableAlarm(harness);
     await options.close();
 
     const firstConn = mock.doorbell.connections[0]!;
@@ -329,11 +333,7 @@ test("guards stale socket callbacks and cleans up promptly on pause, grant switc
     const hooks = await installDoorbellHooks(harness);
     const options = await connect(harness);
     await expect.poll(() => mock.doorbell.connections.length).toBe(1);
-    await expect
-      .poll(() => mock.callsTo("commands/next").length)
-      .toBeGreaterThanOrEqual(1);
-    await waitForIdleRunner(harness);
-    await disableTasksAlarm(harness);
+    await drainInitialPollAndDisableAlarm(harness);
 
     // Pause closes the socket promptly and ignores late ring/close events on it.
     const conn1 = mock.doorbell.connections[0]!;
@@ -421,11 +421,7 @@ test("closes the doorbell while activating a staged update and reconnects if act
     });
     const options = await connect(harness);
     await expect.poll(() => mock.doorbell.connections.length).toBe(1);
-    await expect
-      .poll(() => mock.callsTo("commands/next").length)
-      .toBeGreaterThanOrEqual(1);
-    await waitForIdleRunner(harness);
-    await disableTasksAlarm(harness);
+    await drainInitialPollAndDisableAlarm(harness);
 
     type UpdaterStub = typeof globalThis & {
       __activateStarted?: boolean;
@@ -871,14 +867,22 @@ test("skips idle cubby-tasks commands/next while doorbell is healthy, polls imme
     await quiet(700);
     expect(evidenceClaims).toBe(fullPolls);
 
-    // 3. Disconnected doorbell: cubby-tasks polls commands/next immediately without waiting 15m.
+    // 3. Disconnected doorbell: cubby-tasks polls commands/next immediately without waiting 15m,
+    // sending a normal evidence-carrying poll (unlike the 2.5s continuation poll).
     mock.doorbell.setRejectStatus(400);
     mock.doorbell.connections[0]!.destroy();
     await expect.poll(() => mock.doorbell.connections.length).toBe(0);
+    const pollsBeforeDisconnect = mock.callsTo("commands/next").length;
     queueReadCommand(mock, ORDER_TWO);
     await fireAlarm(harness, "cubby-tasks");
     await expect.poll(() => mock.results.length).toBe(2);
     expect(mock.results[1]?.outcome).toBe("completed");
+    expect(
+      mock
+        .callsTo("commands/next")
+        .slice(pollsBeforeDisconnect)
+        .some((call) => "evidence" in ((call.body as object) ?? {})),
+    ).toBe(true);
   } finally {
     await harness.cleanup();
   }

@@ -400,18 +400,12 @@ async function recordSyntheticStatement(
   pool: Pool,
   db: Database,
   kernel: KernelContext,
+  memberShortcode: string,
   userId: string,
 ): Promise<string> {
-  const member = await pool.query<{ shortcode: string }>(
-    `SELECT shortcode FROM "LedgerParty" WHERE "userId" = $1 AND kind = 'member' AND "deletedAt" IS NULL`,
-    [userId],
-  );
-  const memberId = member.rows[0]?.shortcode;
-  if (member.rows.length !== 1 || !memberId)
-    throw new Error("Synthetic member is unavailable for statement import");
   const account = await createFixtureWithContext(kernel, "financialAccount", {
     name: "Fixture Visa",
-    ledgerPartyId: memberId,
+    ledgerPartyId: memberShortcode,
     identity: { kind: "credit_card", network: "visa" },
     cardNumbers: [
       {
@@ -529,17 +523,9 @@ async function recordSyntheticStatement(
 async function importSyntheticPurchase(
   pool: Pool,
   kernel: KernelContext,
-  userId: string,
   photoProduct: { id: string; shortcode: string },
 ): Promise<{ id: string; shortcode: string }> {
   const evidence = await readSyntheticRetailerEvidence();
-  const member = await pool.query<{ id: string }>(
-    `SELECT id FROM "LedgerParty" WHERE "userId" = $1 AND kind = 'member' AND "deletedAt" IS NULL`,
-    [userId],
-  );
-  const memberId = member.rows[0]?.id;
-  if (member.rows.length !== 1 || !memberId)
-    throw new Error("Synthetic member is unavailable for purchase import");
   const callPurchase = makeMcpCaller(kernel);
   const prepareOperationId = "prepare:synthetic-wardrobe-order";
   const prepared = preparePurchaseImportOut.parse(
@@ -1099,10 +1085,18 @@ export async function runWardrobeConvergenceScenario({
         amount: { value: 1, unit: "each" },
       }),
     );
+    const member = await pool.query<{ shortcode: string }>(
+      `SELECT shortcode FROM "LedgerParty" WHERE "userId" = $1 AND kind = 'member' AND "deletedAt" IS NULL`,
+      [userId],
+    );
+    const memberShortcode = member.rows[0]?.shortcode;
+    if (member.rows.length !== 1 || !memberShortcode)
+      throw new Error(
+        "Synthetic member is unavailable for wardrobe convergence",
+      );
     const purchaseProduct = await importSyntheticPurchase(
       pool,
       kernel,
-      userId,
       photoProduct,
     );
     const beforeStatement = await readConvergenceFacts(
@@ -1118,6 +1112,7 @@ export async function runWardrobeConvergenceScenario({
       pool,
       db,
       kernel,
+      memberShortcode,
       userId,
     );
     const afterStatement = await readConvergenceFacts(

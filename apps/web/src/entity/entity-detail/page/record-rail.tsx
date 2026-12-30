@@ -89,7 +89,6 @@ function ChangedLink({ entry }: { entry: AuditEntry }) {
 interface OwnFacts {
   id: string;
   createdAt: string | Date | null | undefined;
-  updatedAt: string | Date | null | undefined;
 }
 
 /**
@@ -218,7 +217,6 @@ function RecordProvenance<E extends GenericDetailEntity>({
   const own: OwnFacts = {
     id: record.id,
     createdAt: readRecordField(record, "createdAt", instant),
-    updatedAt: readRecordField(record, "updatedAt", instant),
   };
   return (
     <section aria-labelledby={id} className="grid min-w-0 gap-1">

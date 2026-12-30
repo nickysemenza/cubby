@@ -992,6 +992,24 @@ it
 const cellLayout = (text: string) =>
   text.replace(/(?<=\S) (?=\(?-?\$\d)/gu, "\n").replaceAll("\n", "\r\n\r\n");
 
+function buildReceiptPrompt(input: {
+  pageUrl: string;
+  title: string;
+  compactText: string;
+}) {
+  const request = BROWSER_ORDER_EXTRACTION_FEATURE.request({
+    ...input,
+    tables: "",
+    readOn: "2026-02-04",
+    mail: true,
+  });
+  return [
+    ...request.systemPrompts,
+    "Return the extracted order directly as JSON matching the output schema. Do not call any tools.",
+    String(request.messages[0]?.content ?? ""),
+  ].join("\n\n");
+}
+
 it.runIf(subscription)(
   "second reader extracts early-subtotal and normal receipts",
   async () => {
@@ -1060,19 +1078,11 @@ it.runIf(subscription)(
     ];
     const failures: unknown[] = [];
     for (const receipt of receipts) {
-      const request = BROWSER_ORDER_EXTRACTION_FEATURE.request({
+      const prompt = buildReceiptPrompt({
         pageUrl: `https://mail.example/receipt/${receipt.name}`,
         title: "Your receipt from Synthetic Goods",
         compactText: receipt.text,
-        tables: "",
-        readOn: "2026-02-04",
-        mail: true,
       });
-      const prompt = [
-        ...request.systemPrompts,
-        "Return the extracted order directly as JSON matching the output schema. Do not call any tools.",
-        String(request.messages[0]?.content ?? ""),
-      ].join("\n\n");
       for (let run = 1; run <= runs; run++) {
         const readWith = (model: string) =>
           runSubscriptionStructured({
@@ -1135,24 +1145,16 @@ it.runIf(subscription)(
     // A few at a time, as each starts a local process.
     const ask = limitAsync(
       async ({ name, basis, text, order, isRight }: (typeof cases)[number]) => {
-        const request = BROWSER_ORDER_EXTRACTION_FEATURE.request({
-          pageUrl: "https://mail.example/receipt",
-          title: "Your order",
-          compactText: text,
-          tables: "",
-          readOn: "2026-02-04",
-          mail: true,
-        });
         const { value } = await runSubscriptionStructured({
           synthetic: true,
           model: BROWSER_ORDER_EXTRACTION_FEATURE.model,
           effort: BROWSER_ORDER_EXTRACTION_FEATURE.effort,
           schema: linkedReceiptSchema,
-          prompt: [
-            ...request.systemPrompts,
-            "Return the extracted order directly as JSON matching the output schema. Do not call any tools.",
-            String(request.messages[0]?.content ?? ""),
-          ].join("\n\n"),
+          prompt: buildReceiptPrompt({
+            pageUrl: "https://mail.example/receipt",
+            title: "Your order",
+            compactText: text,
+          }),
         });
         const isAllYes = Object.values(value.answers).every(
           (answer) => answer === "yes",

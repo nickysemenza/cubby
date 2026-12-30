@@ -169,7 +169,7 @@ private struct PhotoPreviewCaption: View {
             if let targetShortcode {
                 let matches = Set(owners.direct + owners.possible).sorted { $0.shortcode < $1.shortcode }
                 if matches.isEmpty {
-                    Text(state.represented ? "Possible Cubby match" : state.accessibilityStatus)
+                    Text(state.matchState == .strong ? "Possible Cubby match" : state.accessibilityStatus)
                         .font(.subheadline).foregroundStyle(.secondary)
                 } else {
                     ownerRow(

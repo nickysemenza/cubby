@@ -81,13 +81,19 @@ describe("private repair Worker replay", () => {
           .getEnv();
         await env.BACKGROUND_QUEUE.send(step);
         const db = getDb(ctx.db);
+        const terminalStatuses = new Set([
+          "completed",
+          "cancelled",
+          "failed",
+          "dispatch_failed",
+        ]);
         await waitFor(
           async () => {
             const [r] = await db
               .select({ status: run.status })
               .from(run)
               .where(eq(run.id, id));
-            return r?.status !== "running";
+            return r !== undefined && terminalStatuses.has(r.status);
           },
           "repair did not settle",
           30000,

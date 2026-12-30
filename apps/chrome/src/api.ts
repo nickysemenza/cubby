@@ -38,6 +38,7 @@ import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
 import {
   isAllowedCaptureOrigin,
   readState,
+  sameConnection,
   writeConnection,
   type Connection,
 } from "./state.ts";
@@ -279,9 +280,7 @@ async function safariNativeFetch(
 async function connected(connection: Connection) {
   const { connection: latest } = await readState();
   return (
-    latest?.installationId === connection.installationId &&
-    latest.origin === connection.origin &&
-    !latest.refusedAt
+    latest !== null && sameConnection(latest, connection) && !latest.refusedAt
   );
 }
 
@@ -299,8 +298,7 @@ async function markSignedOut(connection: Connection) {
   const { connection: latest } = await readState();
   if (
     latest &&
-    latest.installationId === connection.installationId &&
-    latest.origin === connection.origin &&
+    sameConnection(latest, connection) &&
     !latest.refusedAt &&
     !latest.signedOut
   ) {

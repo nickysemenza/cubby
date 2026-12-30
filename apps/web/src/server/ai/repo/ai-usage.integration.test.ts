@@ -13,7 +13,7 @@ import {
   beforeEach,
 } from "vite-plus/test";
 
-import { seedImageExecutionReceipts } from "~/domains/image-processing/server/repo/image-execution.fixtures";
+import { seedImageExecutionReceipts } from "~/domains/image-processing/server/testing/image-execution.fixtures";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { getDb } from "~/server/db/helpers/core";
 import {

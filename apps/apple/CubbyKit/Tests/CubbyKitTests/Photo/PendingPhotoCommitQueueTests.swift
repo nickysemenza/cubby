@@ -34,12 +34,7 @@ private final class PerformScript: Sendable {
 @Suite("Pending photo commit queue", .serialized)
 struct PendingPhotoCommitQueueTests {
     private func payload(id: String = "job-1") -> PhotoImportCommitPayload {
-        let analysis = PhotoLocalAnalysis(
-            id: "c1", analyzedAt: Date(timeIntervalSince1970: 0), sha256: "sha-c1", capturedAt: nil,
-            contentType: "image/jpeg", width: 32, height: 24, classifications: [], recognizedText: [],
-            featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
-            provenance: PhotoAnalysisProvenance(source: .files, filename: "c1.jpg"))
-        return PhotoImportCommitPayload(
+        PhotoImportCommitPayload(
             id: id, deviceID: nil,
             items: [
                 PhotoImportCommitItem(
@@ -48,7 +43,7 @@ struct PendingPhotoCommitQueueTests {
                     routeID: "product-self", sourceEntity: .product, sourceID: "PRD-0001",
                     destination: .existing(candidateID: "PRD-0001"), reuseExisting: false,
                     replaceConfirmed: false,
-                    analysis: analysis)
+                    analysis: analysis("c1"))
             ], drafts: [])
     }
 

@@ -1,6 +1,7 @@
 import { BARCODE_RE } from "@cubby/schemas/values/upc";
 import { TIER1_CODES } from "@cubby/schemas/usda-food";
 import type { FoodPortion } from "@cubby/schemas/usda-food";
+import { z } from "zod";
 
 const DATA_TYPE_ALIASES = new Map([
   // USDA ships the market acquisition data type misspelled.
@@ -46,27 +47,29 @@ export function publishedGtinUpc(value: string): string | null {
   return BARCODE_RE.test(padded) ? padded : null;
 }
 
-export interface StagedFood {
-  fdc_id: number;
-  data_type: string;
-  description: string;
-  gtin_upc: string | null;
-  brand_owner: string | null;
-  brand_name: string | null;
-  branded_food_category: string | null;
-  ingredients: string | null;
-  serving_size: number | null;
-  serving_size_unit: string | null;
-  household_serving_fulltext: string | null;
-  ndb_number: number | null;
-}
+export const stagedFood = z.object({
+  fdc_id: z.number().int(),
+  data_type: z.string(),
+  description: z.string(),
+  gtin_upc: z.string().nullable(),
+  brand_owner: z.string().nullable(),
+  brand_name: z.string().nullable(),
+  branded_food_category: z.string().nullable(),
+  ingredients: z.string().nullable(),
+  serving_size: z.number().nullable(),
+  serving_size_unit: z.string().nullable(),
+  household_serving_fulltext: z.string().nullable(),
+  ndb_number: z.number().int().nullable(),
+});
+export type StagedFood = z.infer<typeof stagedFood>;
 
-export interface StagedNutrient {
-  amount: number;
-  name: string;
-  unit: string;
-  nutrient_nbr: string | null;
-}
+export const stagedNutrient = z.object({
+  amount: z.number(),
+  name: z.string(),
+  unit: z.string(),
+  nutrient_nbr: z.string().nullable(),
+});
+export type StagedNutrient = z.infer<typeof stagedNutrient>;
 
 const TIER1 = new Set(TIER1_CODES);
 

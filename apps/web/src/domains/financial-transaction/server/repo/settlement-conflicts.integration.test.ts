@@ -147,7 +147,7 @@ describe("settlement conflicts", () => {
       purchaseId: order.id,
       amountMinor: moneyToMinor(13.59),
     });
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const check = async (memberOnly: boolean) =>
       (
         await readRecordWorkQueueWith(ctx.db, composition, {

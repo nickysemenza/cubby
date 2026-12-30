@@ -3,12 +3,7 @@ import {
   AGENT_AUTHORIZATION_WAIT,
 } from "@cubby/schemas/import-run-agent";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
-import {
-  runPurpose,
-  runStatus,
-  shopSyncInput,
-  type RunProgressEvent,
-} from "@cubby/schemas/run-fields";
+import { runStatus, type RunProgressEvent } from "@cubby/schemas/run-fields";
 import {
   runHealth,
   type RunHealth,
@@ -19,7 +14,11 @@ import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { sql, type SQL } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
-import { isoText } from "~/domains/run/server/repo/run-timing";
+import { runStalledSql } from "~/domains/run/server/repo/run-rollup";
+import {
+  isoText,
+  shopRateLimitWaitSql,
+} from "~/domains/run/server/repo/run-timing";
 import {
   SHOP_RATE_LIMIT_LABEL,
   SHOP_RATE_LIMIT_WAIT,
@@ -30,27 +29,7 @@ import {
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
 
-/** The claim a live run turn holds in health: its stall cutoff, not a timer. */
-const RUN_ACTOR_CLAIM = "run_actor";
 const phaseWaitCause = runHealth.shape.phases.element.shape.waitCause;
-
-/** The retry recorded on a rate-limited backfill, before its queue backstop. */
-export const shopRateLimitWaitSql = (id: SQL) => sql`
-  SELECT ${isoText(sql`retry.at AT TIME ZONE 'UTC'`)} AS until
-  FROM "Run" r
-  CROSS JOIN LATERAL (
-    SELECT CASE WHEN r.progress->>'waitingUntil' ~ ${"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"}
-      AND pg_input_is_valid(r.progress->>'waitingUntil', 'timestamp with time zone')
-      THEN (r.progress->>'waitingUntil')::timestamptz END AS at
-  ) retry
-  WHERE r.id = ${id}
-    AND ${notDeleted("r")}
-    AND r.purpose = ${runPurpose.enum.shop_sync}
-    AND r.status = ${runStatus.enum.running}
-    AND r."endedAt" IS NULL
-    AND r.input->>'mode' = ${shopSyncInput.shape.mode.enum.backfill}
-    AND r."failureCode" = ${"rate_limited"}
-    AND retry.at > now()`;
 
 const runStepWaitSql = (id: SQL) => sql`
   SELECT CASE WHEN s."pausedUntil" IS NULL THEN ${"paused"}::text ELSE ${"timer"}::text END AS cause,
@@ -140,12 +119,13 @@ type RunHealthRows = {
 export async function readRunHealthRows(
   db: RepositoryQueryInput,
   runId: string,
-  _now: Date,
+  now: Date,
 ): Promise<RunHealthRows> {
   const id = sql`${runId}::uuid`;
   const facts = await repositoryQueries(db).execute<{
     waitingOn: RunWaitingOn | null;
     steps: StepDurationSample[] | null;
+    stalled: boolean | null;
   }>(sql`
     WITH measured AS (
       SELECT key, label, "startedAt", "endedAt"
@@ -185,7 +165,9 @@ export async function readRunHealthRows(
         SELECT s.key, s.label, ${isoText(sql`s."endedAt"`)} AS at,
           EXTRACT(epoch FROM s."endedAt" - s."startedAt") * 1000 AS ms
         FROM timings s
-      ) sample) AS steps
+      ) sample) AS steps,
+      (SELECT ${runStalledSql({ now })} FROM "Run"
+        WHERE "Run".id = ${id} AND ${notDeleted("Run")} AND "Run"."retiredAt" IS NULL) AS stalled
   `);
   const row = facts.rows[0];
   return {
@@ -193,7 +175,7 @@ export async function readRunHealthRows(
     // including any pauses, and carry no lease or queue timing semantics.
     passes: summarizeStepDurations(row?.steps ?? []),
     waitingOn: row?.waitingOn ?? null,
-    stallReason: null,
+    stallReason: row?.stalled ? "Run heartbeat stalled" : null,
   };
 }
 
@@ -241,11 +223,6 @@ export function buildRunHealth(
   },
 ): RunHealth {
   const { passes } = rows;
-  const active = passes.filter(
-    (p): p is PassDebug =>
-      !("source" in p) && p.stage !== "ended" && p.stage !== "done",
-  );
-  const actualLease = runLease(active, input.now);
   const hold = runPauseHold(input);
   const funding = hold?.cause === "funding";
   const externalGate = input.externalGate ?? null;
@@ -254,17 +231,12 @@ export function buildRunHealth(
     externalGate,
     input.now.getTime(),
   );
-  const stallReason =
-    (actualLease && !actualLease.expired) || waitingOn
-      ? null
-      : (rows.stallReason ??
-        (active.some((p) => p.stage === "stuck") ? "Run actor failed" : null));
+  const stallReason = waitingOn ? null : rows.stallReason;
   const verdict = healthVerdict({
     funding,
     status: input.status,
     ended: !!input.endedAt,
     needsDecision: !!input.progress.at(-1)?.awaitingApproval,
-    working: !!actualLease && !actualLease.expired,
     waitingOn,
     stallReason,
   });
@@ -286,20 +258,18 @@ export function buildRunHealth(
   const nextWakeAt =
     ended || (verdict === "held" && !waitingOn?.until) || verdict === "stalled"
       ? null
-      : nextWake(active, actualLease, waitingOn);
+      : (waitingOn?.until ?? null);
   return {
     verdict,
     waitingOn: ended ? null : waitingOn,
     heartbeatAgeS: input.heartbeat ? age(input.heartbeat.getTime()) : null,
     lastProgressAgeS: at ? age(at) : null,
-    lease: actualLease,
+    lease: null,
     nextWakeAt,
     wakeSource: nextWakeAt
       ? waitingOn?.cause === "quiet_hours"
         ? "cron"
-        : actualLease && !actualLease.expired
-          ? "continuation"
-          : "queue"
+        : "queue"
       : null,
     lastTool: tool
       ? {
@@ -319,39 +289,11 @@ export function buildRunHealth(
   };
 }
 
-/**
- * When the Run next moves on its own. A working RunDO re-arms its alarm right
- * after each turn; its lease deadline is only the stall cutoff, so it is no
- * wake.
- */
-function nextWake(
-  active: PassDebug[],
-  lease: ReturnType<typeof runLease>,
-  waitingOn: RunWaitingOn | null,
-): string | null {
-  if (waitingOn?.until) return waitingOn.until;
-  if (lease && !lease.expired) {
-    const actorTurning = active.some(
-      (p) =>
-        p.claimToken === RUN_ACTOR_CLAIM && p.claimDeadline === lease.deadline,
-    );
-    return actorTurning ? null : lease.deadline;
-  }
-  return (
-    active
-      .filter((p) => p.stage === "waiting")
-      .map((p) => p.availableAt)
-      .filter((at): at is string => !!at)
-      .sort()[0] ?? null
-  );
-}
-
 function healthVerdict(facts: {
   funding: boolean;
   status: string;
   ended: boolean;
   needsDecision: boolean;
-  working: boolean;
   waitingOn: RunWaitingOn | null;
   stallReason: string | null;
 }): RunHealth["verdict"] {
@@ -360,24 +302,8 @@ function healthVerdict(facts: {
     return "needs_you";
   if (facts.ended || runStatusEnded(facts.status)) return "ended";
   if (facts.status.startsWith("paused")) return "held";
-  if (facts.working) return "progressing";
   if (facts.waitingOn) return facts.waitingOn.until ? "waiting" : "held";
   return facts.stallReason ? "stalled" : "progressing";
-}
-
-function runLease(active: PassDebug[], now: Date) {
-  const claimed = active
-    .filter((p) => p.claimToken && p.claimDeadline)
-    .sort((a, b) =>
-      (b.claimDeadline ?? "").localeCompare(a.claimDeadline ?? ""),
-    )[0];
-  return claimed?.claimDeadline
-    ? {
-        executor: claimed.name,
-        deadline: claimed.claimDeadline,
-        expired: Date.parse(claimed.claimDeadline) <= now.getTime(),
-      }
-    : null;
 }
 
 function runPhases(

@@ -124,19 +124,14 @@ export function useMealPreparationController({
     enabled: openMealRecipeId != null,
   });
   const targetMeals: PreparationTargetOption[] =
-    targetMealsQuery?.data
-      ?.flatMap((target): PreparationTargetOption[] => {
-        const mealKind = fieldValueOf(target.fields.mealKind);
-        return [
-          {
-            id: target.id,
-            date: target.date,
-            displayName: target.displayName,
-            mealKind,
-            mealKindEmptyLabel: fieldEmptyLabel(target.fields.mealKind),
-          },
-        ];
-      })
+    targetMealsQuery.data
+      ?.map((target): PreparationTargetOption => ({
+        id: target.id,
+        date: target.date,
+        displayName: target.displayName,
+        mealKind: fieldValueOf(target.fields.mealKind),
+        mealKindEmptyLabel: fieldEmptyLabel(target.fields.mealKind),
+      }))
       .sort((left, right) =>
         left.id === mealId ? -1 : right.id === mealId ? 1 : 0,
       ) ?? [];

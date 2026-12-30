@@ -63,8 +63,10 @@ import {
   type MemberImportOrder,
 } from "../operations/order-import.fixtures";
 import { reviewImportEvidence } from "./findings";
-import { prepareSourceOrderReconciliation } from "./reconciliation";
-import { commitAcceptedSourceOrderReconciliation } from "./reconciliation";
+import {
+  commitAcceptedSourceOrderReconciliation,
+  prepareSourceOrderReconciliation,
+} from "./reconciliation";
 
 // Missing money/date must not suppress supported Product identity or manufacture
 // financial/stock rows; replay, an existing identity, and a competing identity
@@ -414,11 +416,6 @@ describe("incomplete itemized purchase identity", () => {
           .map((row) => row.productQuantity)
           .sort((a, b) => (a ?? -1) - (b ?? -1)),
       ).toEqual([null, 2, 2]);
-      const [order] = await getDb(ctx.db)
-        .select()
-        .from(purchase)
-        .where(eq(purchase.id, purchaseId));
-      if (!order) throw new Error("Foreign Purchase row missing");
       const account = await insertWithShortcode(ctx.db, "financialAccount", {
         name: "Synthetic USD card",
         identity: { kind: "credit_card", network: "visa" },
@@ -436,7 +433,7 @@ describe("incomplete itemized purchase identity", () => {
         ctx.db,
         financialBookingInput.parse({
           transactionId: charge.output.id,
-          purchaseId: order.shortcode,
+          purchaseId: savedPurchase.shortcode,
         }),
       );
       await commitFinancialBooking(ctx.db, preview, ctx.actor);
@@ -477,7 +474,7 @@ describe("incomplete itemized purchase identity", () => {
         ),
       ).rejects.toThrow(/reviewed source reconciliation/);
       const otherOrder = await createPurchaseEventRecord(ctx.db, "purchase", {
-        vendorId: order.vendorId,
+        vendorId: savedPurchase.vendorId,
         date: "2032-03-01",
       });
       await updateExpense(
@@ -498,7 +495,7 @@ describe("incomplete itemized purchase identity", () => {
         ctx.db,
         parseShortcodeFor("expense", reviewedItem.shortcode),
         {
-          purchaseId: parseShortcodeFor("purchase", order.shortcode),
+          purchaseId: parseShortcodeFor("purchase", savedPurchase.shortcode),
           lineKind: "principal",
           productId: item.id,
           productQuantity: 2,
@@ -686,29 +683,28 @@ describe("incomplete itemized purchase identity", () => {
         expenseId: reviewedItem.id,
         productId: item.entityId,
       });
-      const usd = structuredClone(input);
-      usd.source = {
-        kind: "vendor_export",
-        externalKey:
-          sourceIdentity === "same source"
-            ? input.source.externalKey
-            : "synthetic:actual-usd-receipt",
-        checksum: "d".repeat(64),
-      };
-      usd.extraction.candidate!.currency = "USD";
-      usd.extraction.candidate!.printedGrandTotal = 61;
-      const usdFirstLine = usd.extraction.candidate!.lines[0]!;
+      const usdExtraction = structuredClone(input.extraction);
+      usdExtraction.candidate!.currency = "USD";
+      usdExtraction.candidate!.printedGrandTotal = 61;
+      const usdFirstLine = usdExtraction.candidate!.lines[0]!;
       usdFirstLine.title = usdFirstLine.title
         .toUpperCase()
         .replace(/ /gu, "  ");
       usdFirstLine.amount = 28;
-      delete usd.extraction.candidate!.lines[0]!.quantity;
-      usd.extraction.candidate!.lines[1]!.amount = 28;
-      usd.extraction.candidate!.lines[2]!.quantity = 3;
+      delete usdFirstLine.quantity;
+      usdExtraction.candidate!.lines[1]!.amount = 28;
+      usdExtraction.candidate!.lines[2]!.quantity = 3;
       const usdOrder: MemberImportOrder = {
         ...foreignOrder,
-        source: { ...usd.source, kind: "vendor_export" },
-        extraction: usd.extraction,
+        source: {
+          kind: "vendor_export",
+          externalKey:
+            sourceIdentity === "same source"
+              ? input.source.externalKey
+              : "synthetic:actual-usd-receipt",
+          checksum: "d".repeat(64),
+        },
+        extraction: usdExtraction,
       };
       await memberImport(ctx.db, ctx.actor, {
         key: "foreign-usd-review",

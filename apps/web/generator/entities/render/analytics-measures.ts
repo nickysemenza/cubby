@@ -1,39 +1,10 @@
+import type { CompiledEntityAnalyticsMeasure } from "@cubby/schemas/plot-primitives";
 import { tsModule } from "../../artifacts.ts";
 import {
   dateRangeBounds,
   EntityDeclarationError,
 } from "../declaration-types.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
-
-interface CompiledEntityAnalyticsMeasure {
-  readonly id: string;
-  readonly entity: string;
-  readonly localId: string;
-  readonly label: string;
-  readonly shortLabel: string;
-  readonly domain: string;
-  readonly description: string;
-  readonly dateField: string;
-  readonly dateKind: "date" | "timestamp";
-  readonly dateFilterId: string;
-  readonly value: "count" | Readonly<{ sum: string; unit: string }>;
-  readonly defaultChart: string;
-  readonly countNoun: readonly [string, string];
-  readonly dimensions: readonly Readonly<{
-    groupBy: string;
-    field: string;
-    filterId: string;
-  }>[];
-  readonly filters: readonly Readonly<{
-    key: string;
-    filterId: string;
-  }>[];
-  readonly population: readonly Readonly<{
-    filterId: string;
-    values: readonly string[];
-  }>[];
-  readonly supportsCompare: boolean;
-}
 
 const compileEntityAnalyticsMeasures = (
   entities: readonly CompiledEntity[],

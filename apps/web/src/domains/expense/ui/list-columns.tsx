@@ -1,29 +1,105 @@
-import { fieldDecisionOf } from "@cubby/schemas/field-envelope";
+import {
+  multiSelectFilterFnBy,
+  type FilterValue,
+} from "@cubby/schemas/entity-definitions/list-filters";
+import { fieldDecisionOf, fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ExpenseFilters } from "@cubby/schemas/project";
-import { useQueryClient } from "@tanstack/react-query";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  type QueryClient,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 
-import {
-  expenseOrderIdColumn,
-  expenseVendorColumn,
-} from "~/domains/project/ui/shared";
+import { expenseOrderIdColumn } from "~/domains/project/ui/shared";
+import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityMutationOptionsFactory } from "~/entity/entity-contracts";
+import { manifestFilterConfig } from "~/entity/filter-manifest";
 import { useUpdateMutation } from "~/entity/hooks/use-update-mutation";
 import { defineListOverride } from "~/entity/list-columns/types";
 import { useEntityMetadata } from "~/entity/metadata";
+import {
+  type VendorName,
+  WithVendorSearch,
+} from "~/entity/picker/with-vendor-search";
+import { EditableEntityCell } from "~/entity/table/editable-entity-cell";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { formatCurrency } from "~/lib/number-format";
+import { purchaseLabel } from "~/lib/purchase-label";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
+  type CubbyFilterFn as FilterFn,
 } from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
 const columnHelper = createCubbyColumnHelper<ExpenseOut>();
+
+/** Match id-valued Vendor options against `row.vendorId`, not the displayed name. */
+const matchesVendorId = multiSelectFilterFnBy<string | null, FilterValue>(
+  (v) => v,
+);
+const vendorIdFilterFn: FilterFn<ExpenseOut> = (row, columnId, filterValue) =>
+  matchesVendorId(
+    { getValue: () => row.original.vendorId },
+    columnId,
+    filterValue,
+  );
+
+function expensePurchaseColumn(
+  queryClient: QueryClient,
+  save: (vendor: string | null, expense: ExpenseOut) => Promise<void>,
+) {
+  return columnHelper.accessor((row) => fieldValueOf(row.fields.vendor), {
+    id: "purchaseId",
+    header: "Purchase",
+    filterFn: vendorIdFilterFn,
+    meta: attachCubbyColumnMeta({
+      className: "w-56",
+      filterConfig: manifestFilterConfig(queryClient, "expense", "purchaseId"),
+    }),
+    cell: (info) => {
+      const expenseRow = info.row.original;
+      const vendor = info.getValue();
+      return (
+        <EditableEntityCell<VendorName>
+          value={vendor ? { id: vendor, name: vendor } : null}
+          label="vendor"
+          clearable
+          // Keep editing outside the link trigger.
+          trigger="pencil"
+          onSave={(newVendor) => save(newVendor, expenseRow)}
+          SearchProvider={WithVendorSearch}
+          renderValue={(v) => {
+            const purchaseId = fieldValueOf(expenseRow.fields.purchaseId);
+            if (purchaseId) {
+              const label = purchaseLabel({
+                orderId: fieldValueOf(expenseRow.fields.orderId),
+                displayLabel: expenseRow.purchaseDisplayLabel,
+                vendorName: v?.name ?? fieldValueOf(expenseRow.fields.vendor),
+                date: expenseRow.purchaseDate,
+              });
+              return (
+                <EntityRefLink entity="purchase" id={purchaseId} name={label} />
+              );
+            }
+            return v ? (
+              <span className="truncate">{v.name}</span>
+            ) : (
+              <NoneValue />
+            );
+          }}
+        />
+      );
+    },
+  });
+}
 
 const EXPENSE_FACET_IDS = [
   "costType",
@@ -153,20 +229,12 @@ export const expenseListOverride = defineListOverride<
           // Keeps the `vendor` id and editor/filter wiring, but presents the
           // linked Purchase as the primary accounting relationship.
           add(
-            expenseVendorColumn(
-              queryClient,
-              columnHelper,
-              async (vendor, row) => {
-                await updateExpenseMutation.mutateAsync({
-                  id: row.id,
-                  data: { vendor },
-                });
-              },
-              {
-                id: "purchaseId",
-                asPurchase: true,
-              },
-            ),
+            expensePurchaseColumn(queryClient, async (vendor, row) => {
+              await updateExpenseMutation.mutateAsync({
+                id: row.id,
+                data: { vendor },
+              });
+            }),
           );
           add(
             expenseOrderIdColumn(

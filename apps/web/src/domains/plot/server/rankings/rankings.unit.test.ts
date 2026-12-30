@@ -271,6 +271,7 @@ describe("buildRankingEvolution", () => {
           outingName: "Synthetic Fest",
           outingShortcode: outingOne,
           placeName: "Stage One",
+          rating: 8,
         },
         {
           setId: "set-live-2",
@@ -280,6 +281,7 @@ describe("buildRankingEvolution", () => {
           outingName: "Synthetic Club",
           outingShortcode: outingTwo,
           placeName: "Room Two",
+          rating: 7.5,
         },
         {
           setId: "set-comedy-1",
@@ -289,17 +291,13 @@ describe("buildRankingEvolution", () => {
           outingName: "Synthetic Comedy",
           outingShortcode: outingThree,
           placeName: null,
+          rating: 9,
         },
       ],
       new Map([
         ["set-live-1", ["Alpha Band"]],
         ["set-live-2", ["Beta Band"]],
         ["set-comedy-1", ["Gamma Comic"]],
-      ]),
-      new Map([
-        ["set-live-1", 8],
-        ["set-live-2", 7.5],
-        ["set-comedy-1", 9],
       ]),
     );
 

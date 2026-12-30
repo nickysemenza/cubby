@@ -1552,9 +1552,14 @@ describe("photo run lifecycle", () => {
       runPublicId: run.shortcode,
       action: "restart",
     });
-    expect(restarted.successorRunId).toBeTruthy();
+    expect(
+      "successorRunId" in restarted ? restarted.successorRunId : undefined,
+    ).toBeTruthy();
+    if (!("successorRunId" in restarted) || !restarted.successorRunId) {
+      throw new Error("Expected restart to return successorRunId");
+    }
     expect(restarted.successorRunId).not.toBe(run.id);
-    const successorId = parseEntityId("run", restarted.successorRunId!);
+    const successorId = parseEntityId("run", restarted.successorRunId);
     expect(await readRun(successorId)).toMatchObject({
       predecessorRunId: run.id,
       purpose: "photo_inventory",

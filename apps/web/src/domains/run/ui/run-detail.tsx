@@ -279,7 +279,6 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
       <div className="min-w-0 overflow-x-auto">
         <ReportBlocks
           blocks={runPlanBlocks({
-            runId: record.id,
             purpose: record.purpose,
             input: steps.data?.input,
             steps: steps.data?.steps ?? [],

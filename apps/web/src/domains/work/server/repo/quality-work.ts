@@ -192,7 +192,8 @@ export function qualityWorkSources(
       canWaitForEvidence(check),
     );
     if (!checks.length && !parked.length) return [];
-    const { table } = storedEntryFor(entity);
+    const entry = storedEntryFor(entity);
+    const { table } = entry;
     const columns = getTableColumns(table);
     const label = entitySummary[entity].singular;
     const name =
@@ -365,7 +366,6 @@ export function qualityWorkSources(
           if (live && !live.length) return null;
           // Live checks can reopen before the derived publisher runs. Use their
           // evidence fence here too or the same check appears in both states.
-          const entry = storedEntryFor(entity);
           const predicates = entry.liveChecks?.(table, scope.visiblePurchase);
           const cases = keys.flatMap((check) => {
             const verdict = predicates?.[check];

@@ -70,11 +70,7 @@ import {
   lazyEntityFieldExtensions,
   useEntityFieldExtensions,
 } from "./entity-field-extensions";
-import {
-  entityFieldPresentation,
-  type EditMode,
-  type EntityFieldPresentation,
-} from "./entity-field-presentation";
+import { type EditMode } from "./entity-field-presentation";
 import { fieldClearing } from "./field-clearing";
 import { referenceScopeFields, referenceScopeFor } from "./reference-scope";
 import type { EntitySelectOption } from "./select-options";
@@ -230,16 +226,28 @@ function editorProvenance(
   return provenance && provenance.kind !== "reference" ? provenance : null;
 }
 
+type FieldControl = NonNullable<PrimitiveFieldModel["control"]>;
+
+function requiredFieldControl(
+  entity: Entity,
+  field: PrimitiveFieldModel,
+): FieldControl {
+  if (!field.control) {
+    throw new Error(`Field ${entity}.${field.key} has no editor control`);
+  }
+  return field.control;
+}
+
 /** Same reasoning as `suggestFieldFor`: an override (e.g. a select field
- * forced disabled with its own reason) beats the presentation's own
+ * forced disabled with its own reason) beats the field's own
  * description, kept out of `renderPrimitiveField`'s own complexity budget. */
 function selectDescriptionFor(
   fieldOptions: PrimitiveFieldOptions,
-  presentation: EntityFieldPresentation,
+  field: PrimitiveFieldModel,
   extensions: EntityFieldExtensions,
 ): ReactNode {
-  const helper = fieldOptions.description ?? presentation.description;
-  const provenance = editorProvenance(presentation.provenance);
+  const helper = fieldOptions.description ?? field.description;
+  const provenance = editorProvenance(field.provenance);
   if (!helper && !provenance) return undefined;
   const Provenance = extensions.FieldProvenance;
   return (
@@ -253,7 +261,7 @@ function selectDescriptionFor(
 function renderPrimitiveField({
   entity,
   field,
-  presentation,
+  control,
   form,
   idPrefix,
   fieldOptions,
@@ -266,7 +274,7 @@ function renderPrimitiveField({
 }: {
   entity: Entity;
   field: PrimitiveFieldModel;
-  presentation: EntityFieldPresentation;
+  control: FieldControl;
   form: UseFormReturn<FieldValues>;
   idPrefix: string;
   fieldOptions: PrimitiveFieldOptions;
@@ -277,7 +285,6 @@ function renderPrimitiveField({
   assignment?: FieldAssignmentPolicy | undefined;
   extensions: EntityFieldExtensions;
 }) {
-  const control = presentation.control;
   if (control.kind === "specialized") {
     throw new Error(
       `Field ${entity}.${field.key} requires a specialized renderer`,
@@ -287,11 +294,7 @@ function renderPrimitiveField({
   const descriptionId = `${controlId}-description`;
   const errorId = `${controlId}-error`;
   const placeholder = fieldOptions.placeholder ?? control.placeholder ?? null;
-  const description = selectDescriptionFor(
-    fieldOptions,
-    presentation,
-    extensions,
-  );
+  const description = selectDescriptionFor(fieldOptions, field, extensions);
   if (
     (entity === "purchase" || entity === "expense") &&
     field.key === "sourceCurrency"
@@ -303,7 +306,7 @@ function renderPrimitiveField({
         entity={entity}
         name={name}
         form={form}
-        label={presentation.label}
+        label={field.label}
         description={description}
       />
     );
@@ -322,9 +325,9 @@ function renderPrimitiveField({
         key={field.key}
         form={form}
         name={textName}
-        label={presentation.label}
+        label={field.label}
         description={description}
-        placeholder={placeholder ?? presentation.label}
+        placeholder={placeholder ?? field.label}
         nullable={field.nullable}
         suggestion={
           suggestField ? (
@@ -346,34 +349,29 @@ function renderPrimitiveField({
             htmlFor={controlId}
             descriptionId={descriptionId}
             errorId={errorId}
-            label={presentation.label}
+            label={field.label}
             description={description}
             invalid={fieldState.invalid}
             error={fieldState.error}
           >
-            <Textarea
-              id={controlId}
-              {...rhfField}
-              value={rhfField.value ?? ""}
-              rows={fieldOptions.rows}
-              placeholder={placeholder ?? undefined}
-              onChange={(event) =>
-                rhfField.onChange(
-                  event.target.value === "" && field.nullable
-                    ? null
-                    : event.target.value,
-                )
-              }
-              aria-invalid={fieldState.invalid}
-              aria-describedby={
-                [
-                  description ? descriptionId : null,
-                  fieldState.error ? errorId : null,
-                ]
-                  .filter(Boolean)
-                  .join(" ") || undefined
-              }
-            />
+            {(ids) => (
+              <Textarea
+                id={ids.controlId}
+                {...rhfField}
+                value={rhfField.value ?? ""}
+                rows={fieldOptions.rows}
+                placeholder={placeholder ?? undefined}
+                onChange={(event) =>
+                  rhfField.onChange(
+                    event.target.value === "" && field.nullable
+                      ? null
+                      : event.target.value,
+                  )
+                }
+                aria-invalid={ids.invalid}
+                aria-describedby={ids.describedBy}
+              />
+            )}
           </FormFieldGroup>
         )}
       />
@@ -390,30 +388,25 @@ function renderPrimitiveField({
             htmlFor={controlId}
             descriptionId={descriptionId}
             errorId={errorId}
-            label={presentation.label}
+            label={field.label}
             description={description}
             invalid={fieldState.invalid}
             error={fieldState.error}
           >
-            <Row gap="sm" align="start">
-              <Checkbox
-                id={controlId}
-                checked={rhfField.value === true}
-                name={rhfField.name}
-                onBlur={rhfField.onBlur}
-                ref={rhfField.ref}
-                onCheckedChange={(checked) => rhfField.onChange(checked)}
-                aria-invalid={fieldState.invalid}
-                aria-describedby={
-                  [
-                    description ? descriptionId : null,
-                    fieldState.error ? errorId : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" ") || undefined
-                }
-              />
-            </Row>
+            {(ids) => (
+              <Row gap="sm" align="start">
+                <Checkbox
+                  id={ids.controlId}
+                  checked={rhfField.value === true}
+                  name={rhfField.name}
+                  onBlur={rhfField.onBlur}
+                  ref={rhfField.ref}
+                  onCheckedChange={(checked) => rhfField.onChange(checked)}
+                  aria-invalid={ids.invalid}
+                  aria-describedby={ids.describedBy}
+                />
+              </Row>
+            )}
           </FormFieldGroup>
         )}
       />
@@ -431,7 +424,7 @@ function renderPrimitiveField({
         extensions={extensions}
         form={form}
         name={name}
-        label={presentation.label}
+        label={field.label}
         placeholder={placeholder ?? undefined}
         description={description}
       />
@@ -444,7 +437,7 @@ function renderPrimitiveField({
         key={field.key}
         form={form}
         name={name}
-        label={presentation.label}
+        label={field.label}
         clearable={field.nullable}
         semantics={
           "dateRange" in field
@@ -464,7 +457,7 @@ function renderPrimitiveField({
         name={name}
         costName={costName}
         form={form}
-        label={presentation.label}
+        label={field.label}
         description={description}
         assignment={assignment}
       />
@@ -483,7 +476,7 @@ function renderPrimitiveField({
         errorId={errorId}
         name={name}
         form={form}
-        label={presentation.label}
+        label={field.label}
         description={description}
         placeholder={placeholder ?? undefined}
       />
@@ -506,41 +499,42 @@ function renderPrimitiveField({
           htmlFor={controlId}
           descriptionId={descriptionId}
           errorId={errorId}
-          label={presentation.label}
+          label={field.label}
           description={description}
           invalid={fieldState.invalid}
           error={fieldState.error}
         >
-          <div className={prefix ? "relative [&_input]:pl-7" : undefined}>
-            {prefix && (
-              <span className="absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground">
-                {prefix}
-              </span>
-            )}
-            <NumberInput
-              id={controlId}
-              name={rhfField.name}
-              ref={rhfField.ref}
-              onBlur={rhfField.onBlur}
-              value={rhfField.value ?? null}
-              step={
-                step === "any" ? "any" : step == null ? undefined : Number(step)
-              }
-              placeholder={placeholder ?? undefined}
-              onValueChange={(value) =>
-                rhfField.onChange(value ?? (field.nullable ? null : undefined))
-              }
-              aria-invalid={fieldState.invalid}
-              aria-describedby={
-                [
-                  description ? descriptionId : null,
-                  fieldState.error ? errorId : null,
-                ]
-                  .filter(Boolean)
-                  .join(" ") || undefined
-              }
-            />
-          </div>
+          {(ids) => (
+            <div className={prefix ? "relative [&_input]:pl-7" : undefined}>
+              {prefix && (
+                <span className="absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground">
+                  {prefix}
+                </span>
+              )}
+              <NumberInput
+                id={ids.controlId}
+                name={rhfField.name}
+                ref={rhfField.ref}
+                onBlur={rhfField.onBlur}
+                value={rhfField.value ?? null}
+                step={
+                  step === "any"
+                    ? "any"
+                    : step == null
+                      ? undefined
+                      : Number(step)
+                }
+                placeholder={placeholder ?? undefined}
+                onValueChange={(value) =>
+                  rhfField.onChange(
+                    value ?? (field.nullable ? null : undefined),
+                  )
+                }
+                aria-invalid={ids.invalid}
+                aria-describedby={ids.describedBy}
+              />
+            </div>
+          )}
         </FormFieldGroup>
       )}
     />
@@ -569,7 +563,6 @@ export function EntityPrimitiveFieldsCore({
 }) {
   const form = useFormContext<FieldValues>();
   const idPrefix = useId();
-  const queryClient = useQueryClient();
   const extensions = useEntityFieldExtensions();
   const metadata = useEntityMetadata(entity);
   const model = metadata.fields;
@@ -604,12 +597,7 @@ export function EntityPrimitiveFieldsCore({
   return (
     <>
       {fields.map((field) => {
-        const presentation = entityFieldPresentation(
-          queryClient,
-          entity,
-          field.key,
-          mode,
-        );
+        const control = requiredFieldControl(entity, field);
         const fieldOptions = options[field.key] ?? {};
         const name = paths[field.key] ?? field.key;
         return (
@@ -620,7 +608,7 @@ export function EntityPrimitiveFieldsCore({
             {renderPrimitiveField({
               entity,
               field,
-              presentation,
+              control,
               form,
               idPrefix,
               fieldOptions,
@@ -875,7 +863,6 @@ export function renderIntentFieldCore(
 }
 
 function renderIntentFieldBody({
-  queryClient,
   entity,
   field,
   form,
@@ -886,7 +873,7 @@ function renderIntentFieldBody({
   assignment,
   extensions = lazyEntityFieldExtensions,
 }: {
-  queryClient: QueryClient;
+  queryClient?: QueryClient;
   entity: Entity;
   field: PrimitiveFieldModel;
   form: UseFormReturn<FieldValues>;
@@ -907,26 +894,21 @@ function renderIntentFieldBody({
       assignment,
       extensions,
     });
-  const presentation = entityFieldPresentation(
-    queryClient,
-    entity,
-    field.key,
-    mode,
-  );
-  if (presentation.control.kind === "specialized") {
+  const control = requiredFieldControl(entity, field);
+  if (control.kind === "specialized") {
     const Renderer = specializedRendererFor(
       entity,
-      presentation.control.renderer ?? "",
+      control.renderer ?? "",
       extensions,
     );
     if (Renderer === null) return null;
     if (!Renderer) {
       throw new Error(
-        `Field ${entity}.${field.key} has no specialized intent renderer for "${presentation.control.renderer}"`,
+        `Field ${entity}.${field.key} has no specialized intent renderer for "${control.renderer}"`,
       );
     }
     const provenance =
-      presentation.control.renderer === "external-ids"
+      control.renderer === "external-ids"
         ? null
         : editorProvenance(field.provenance);
     const provenanceId = provenance
@@ -954,7 +936,7 @@ function renderIntentFieldBody({
         key={field.key}
         data-slot="editor-field"
         className="space-y-1"
-        data-control={presentation.control.renderer}
+        data-control={control.renderer}
         aria-label={label}
         aria-describedby={provenanceId}
       >
@@ -979,18 +961,14 @@ function renderIntentFieldBody({
     );
   }
   const fieldOptions: PrimitiveFieldOptions = {};
-  if (
-    field.key === "name" &&
-    mode === "create" &&
-    presentation.control.kind === "text"
-  ) {
+  if (field.key === "name" && mode === "create" && control.kind === "text") {
     fieldOptions.focusOnMount = true;
   }
   const rendered = renderPrimitiveField({
     record,
     entity,
     field,
-    presentation,
+    control,
     form,
     idPrefix,
     fieldOptions,
@@ -1003,7 +981,7 @@ function renderIntentFieldBody({
     <div
       key={field.key}
       data-slot="editor-field"
-      data-control={presentation.control.kind}
+      data-control={control.kind}
       className="space-y-1"
     >
       {rendered}

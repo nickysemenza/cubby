@@ -10,6 +10,7 @@ import type {
   PhotoRunLifecyclePhase,
   ReviewPhotoGroupsOutput,
 } from "@cubby/schemas/photo-import-run";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
 export const PHOTO_APPAREL_FIELDS = [
   "color",
@@ -346,6 +347,35 @@ function freshGroupKey(taken: readonly string[], base: string): string {
   }
 }
 
+function findProposedImageOwner(
+  proposals: readonly PhotoGroupProposal[],
+  imageId: ImageId,
+) {
+  return proposals.find(
+    (proposal) =>
+      proposal.state === "proposed" &&
+      [...proposal.images, ...proposal.skip].some(
+        (image) => image.id === imageId,
+      ),
+  );
+}
+
+function planSplitGroup(
+  proposals: readonly PhotoGroupProposal[],
+  source: PhotoGroupProposal | undefined,
+): { groupKey: string; name: string } {
+  const base = source?.groupKey ?? "group";
+  const groupKey = freshGroupKey(
+    proposals.map((proposal) => proposal.groupKey),
+    base,
+  );
+  const name =
+    source?.product.kind === "create"
+      ? `${source.product.create.name} (split)`
+      : groupKey;
+  return { groupKey, name };
+}
+
 /**
  * Move one image into `toGroupKey` (or a brand-new group when it is null),
  * from whichever proposed group holds it — or from the unassigned pool. The
@@ -358,13 +388,7 @@ export function moveImage(
   toGroupKey: string | null,
   options?: { purpose?: ProductImagePurpose },
 ): ProposalEdit {
-  const source = proposals.find(
-    (proposal) =>
-      proposal.state === "proposed" &&
-      [...proposal.images, ...proposal.skip].some(
-        (image) => image.id === imageId,
-      ),
-  );
+  const source = findProposedImageOwner(proposals, imageId);
   const purpose =
     options?.purpose ??
     source?.images.find((entry) => entry.id === imageId)?.purpose ??
@@ -377,23 +401,12 @@ export function moveImage(
     else groups.push(toGroupInput(trimmed));
   }
   if (toGroupKey === null) {
-    const base = source?.groupKey ?? "group";
-    const groupKey = freshGroupKey(
-      proposals.map((proposal) => proposal.groupKey),
-      base,
-    );
-    const sourceProduct = source?.product;
+    const { groupKey, name } = planSplitGroup(proposals, source);
     groups.push({
       groupKey,
       images: [{ id: imageId, purpose }],
       skip: [],
-      product:
-        sourceProduct?.kind === "create"
-          ? {
-              kind: "create",
-              create: { name: `${sourceProduct.create.name} (split)` },
-            }
-          : { kind: "create", create: { name: groupKey } },
+      product: { kind: "create", create: { name } },
       // A label alone is not another item, so the run's default receipt must
       // not count one.
       ...(purpose === "label"
@@ -426,13 +439,7 @@ export function setAsideImage(
   proposals: readonly PhotoGroupProposal[],
   imageId: ImageId,
 ): ProposalEdit {
-  const source = proposals.find(
-    (proposal) =>
-      proposal.state === "proposed" &&
-      [...proposal.images, ...proposal.skip].some(
-        (image) => image.id === imageId,
-      ),
-  );
+  const source = findProposedImageOwner(proposals, imageId);
   if (!source) throw new Error(`Photo ${imageId} is not in a proposed group`);
   const trimmed = withoutImage(source, imageId);
   if (isEmpty(trimmed)) {
@@ -573,7 +580,7 @@ export function mergeGroups(
         inventory,
         review,
         images: [...target.images, ...from.images],
-        skip: [...(target.skip ?? []), ...from.skip],
+        skip: [...into.skip, ...from.skip],
       },
     ],
     removeGroupKeys: [fromGroupKey],
@@ -626,7 +633,6 @@ type RegroupSidePreview = {
   matchAfter: string;
   stockBefore: string;
   stockAfter: string;
-  removedAfter?: boolean;
 };
 
 export type RegroupPreview = {
@@ -659,13 +665,9 @@ function photoRosterLabel(
   ).length;
   const labels = images.filter((image) => image.purpose === "label").length;
   const parts: string[] = [];
-  if (items)
-    parts.push(`${items} ${items === 1 ? "item photo" : "item photos"}`);
-  if (packaging)
-    parts.push(
-      `${packaging} ${packaging === 1 ? "packaging photo" : "packaging photos"}`,
-    );
-  if (labels) parts.push(`${labels} ${labels === 1 ? "label" : "labels"}`);
+  if (items) parts.push(countLabel(items, "item photo"));
+  if (packaging) parts.push(countLabel(packaging, "packaging photo"));
+  if (labels) parts.push(countLabel(labels, "label"));
   if (skipCount) parts.push(`${skipCount} skipped`);
   return parts.length ? parts.join(" + ") : "0 photos";
 }
@@ -712,6 +714,8 @@ const AWAITS_LOCATION = "Add to inventory once you choose a location";
 function stockSummary(proposal: PhotoGroupProposal): string {
   const inv = proposal.inventory;
   if (!inv?.locationId) {
+    if (inv)
+      return "Location deleted — choose another location or clear stock first";
     if (awaitsLocation(proposal)) return AWAITS_LOCATION;
     return "No stock change";
   }
@@ -819,7 +823,6 @@ export function buildRegroupPreview(
           matchAfter: "Merged into destination",
           stockBefore: stockSummary(from),
           stockAfter: mergeSourceStockSummary(from, into, mergeStockMode),
-          removedAfter: true,
         },
         {
           role: "destination",
@@ -883,7 +886,6 @@ export function buildRegroupPreview(
         : `${matchSummary(source)} · rechecked without this ${isLabel ? "label" : "photo"}`,
       stockBefore: stockSummary(source),
       stockAfter: emptied ? "Group removed" : stockSummary(after),
-      removedAfter: emptied,
     };
   };
 
@@ -919,9 +921,7 @@ export function buildRegroupPreview(
   }
 
   if (action.kind === "split") {
-    const nextName = source
-      ? `${proposalDisplayName(source)} (split)`
-      : "New group";
+    const { name: nextName } = planSplitGroup(proposals, source);
     return {
       title: `Split ${isLabel ? "label" : "photo"} into a new group?`,
       summary:
@@ -991,41 +991,18 @@ export type ReviewOutcomeToast = {
   description?: string;
 };
 
-/** The toasts a review action's result earns: approvals, per-group problems, and groups a save left frozen. */
+/** The toast a save or discard earns when some groups were already settled. */
 export function reviewOutcomeToasts(
-  data: Pick<ReviewPhotoGroupsOutput, "results" | "frozenGroupKeys">,
+  data: Pick<ReviewPhotoGroupsOutput, "frozenGroupKeys">,
 ): ReviewOutcomeToast[] {
-  const toasts: ReviewOutcomeToast[] = [];
-  const problems = data.results.filter(
-    (result) => result.outcome === "conflict" || result.outcome === "failed",
-  );
-  const committed = data.results.length - problems.length;
-  if (problems.length) {
-    toasts.push({
-      tone: "warning",
-      title: `${committed} approved · ${problems.length} need attention`,
-      description: problems
-        .map(
-          (result) =>
-            `${result.groupKey}: ${result.outcome === "conflict" ? "name matches an existing product" : result.error}`,
-        )
-        .join("\n"),
-    });
-  } else if (committed) {
-    toasts.push({
-      tone: "success",
-      title:
-        committed === 1 ? "Group approved" : `${committed} groups approved`,
-    });
-  }
-  if (data.frozenGroupKeys.length) {
-    toasts.push({
+  if (!data.frozenGroupKeys.length) return [];
+  return [
+    {
       tone: "warning",
       title: "Some groups were already settled",
       description: `Left unchanged: ${data.frozenGroupKeys.join(", ")}`,
-    });
-  }
-  return toasts;
+    },
+  ];
 }
 
 type PhotoReviewDraft = {

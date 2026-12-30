@@ -647,7 +647,6 @@ const persistInventoryMovePlan = async (
 ) => {
   const auditEntries: AuditEntryInput[] = [];
   const hardDeletedSourceIds: InventoryId[] = [];
-  const hardDeletedSources: (typeof inventoryEntry.$inferSelect)[] = [];
   const idBySlot = new Map<string, InventoryId>();
   const sourceById = new Map(sourceEntries.map((entry) => [entry.id, entry]));
   const occupantBySlot = new Map<string, InventoryId>(
@@ -660,12 +659,7 @@ const persistInventoryMovePlan = async (
     if (plan.slotByEntryId.has(item.inventoryEntryId)) continue;
     const entry = sourceById.get(item.inventoryEntryId);
     if (!entry || hardDeletedSourceIds.includes(entry.id)) continue;
-    hardDeletedSources.push(
-      ...(await tx
-        .delete(inventoryEntry)
-        .where(eq(inventoryEntry.id, entry.id))
-        .returning()),
-    );
+    await tx.delete(inventoryEntry).where(eq(inventoryEntry.id, entry.id));
     hardDeletedSourceIds.push(entry.id);
     occupantBySlot.delete(inventorySlotKey(entry));
   }
@@ -747,7 +741,6 @@ const persistInventoryMovePlan = async (
     entity: "inventory",
     ids: hardDeletedSourceIds,
     audit: { into: auditEntries },
-    removed: hardDeletedSources,
   });
   if (auditEntries.length > 0) await logAuditEntries(tx, actor, auditEntries);
   return resultSlots.flatMap((key) => {
@@ -1043,7 +1036,6 @@ export const reconcileLocationSession = async (
       const auditEntries: AuditEntryInput[] = [];
       const resultIds: string[] = [];
       const removedIds: InventoryId[] = [];
-      const removedRows: (typeof inventoryEntry.$inferSelect)[] = [];
       let recomputeNeeded = false;
 
       const rememberTargetRow = (
@@ -1111,14 +1103,10 @@ export const reconcileLocationSession = async (
           })
           .with({ kind: "remove" }, async () => {
             assertInventoryShelfReminderRetained(sourceCare.get(before.id));
-            const removed = await tx
+            await tx
               .update(inventoryEntry)
               .set({ deletedAt: now })
-              .where(eq(inventoryEntry.id, before.id))
-              .returning();
-            removedRows.push(
-              ...removed.map((row) => ({ ...row, deletedAt: null })),
-            );
+              .where(eq(inventoryEntry.id, before.id));
             recomputeNeeded = true;
             removedIds.push(before.id);
           })
@@ -1171,12 +1159,9 @@ export const reconcileLocationSession = async (
                 ["amount"],
               );
               auditEntries.push(inventoryAuditUpdate(target.id, targetChanges));
-              removedRows.push(
-                ...(await tx
-                  .delete(inventoryEntry)
-                  .where(eq(inventoryEntry.id, before.id))
-                  .returning()),
-              );
+              await tx
+                .delete(inventoryEntry)
+                .where(eq(inventoryEntry.id, before.id));
               removedIds.push(before.id);
               resultIds.push(updatedTarget.id);
               rememberTargetRow(targetKey, updatedTarget);
@@ -1206,7 +1191,6 @@ export const reconcileLocationSession = async (
         entity: "inventory",
         ids: removedIds,
         audit: { into: auditEntries },
-        removed: removedRows,
       });
 
       await tx

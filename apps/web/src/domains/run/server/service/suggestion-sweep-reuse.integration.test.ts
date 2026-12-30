@@ -272,9 +272,9 @@ describe("Field sweeps over answered records", () => {
       status: "running",
       input: sweep(["EXP-2222"]),
     });
-    const stepRun = await import("~/server/workflows/runs/hosted-step-run");
+    const stepRun = await import("~/domains/run/server/service/step-run");
     const advance = vi
-      .spyOn(stepRun, "advanceHostedStepRun")
+      .spyOn(stepRun, "advanceStepRun")
       .mockResolvedValue({ kind: "lost" });
     const queue = captureBackgroundQueue();
     try {

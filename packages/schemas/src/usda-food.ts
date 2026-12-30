@@ -322,18 +322,10 @@ const CODE_TO_KEY = new Map<string, string>(
   Object.entries(TIER1_NUTRIENTS).map(([key, n]) => [n.code, key]),
 );
 
-export function getNutrientUnit(code: string): string {
-  return CODE_TO_NUTRIENT[code]?.unit ?? "G";
-}
-
 export function getNutrientKey(code: NutrientCode): NutrientKey;
 export function getNutrientKey(code: string): string;
 export function getNutrientKey(code: string): string {
   return CODE_TO_KEY.get(code) ?? code;
-}
-
-export function getNutrientDisplayName(code: string): string {
-  return CODE_TO_NUTRIENT[code]?.displayName ?? getNutrientKey(code);
 }
 
 export function isTier1Nutrient(code: string): code is NutrientCode {

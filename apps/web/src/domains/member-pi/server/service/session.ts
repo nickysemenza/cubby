@@ -331,7 +331,6 @@ export async function sendPiMessage(
   ): MemberPiBinding => {
     const { db } = context;
     return {
-      run: session.run,
       leased,
       stillLeased: (id) => memberAssignmentOpen(db, session.runId, id),
       tainted: async () => !locked || isPiTainted(db, session.runId),

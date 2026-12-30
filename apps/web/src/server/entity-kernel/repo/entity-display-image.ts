@@ -116,7 +116,6 @@ type DisplaySource = Readonly<{
   galleryEligible: boolean;
   priority: number;
   orderByField: string | null;
-  relationPath: readonly string[];
   groups: readonly Readonly<{
     hopIndex: number;
     ordering: "declared" | "newest" | "oldest";
@@ -247,7 +246,6 @@ const DISPLAY_SOURCES: readonly DisplaySource[] = allEntities.flatMap(
         galleryEligible: binding.galleryEligible,
         priority: binding.priority + priorityOffset,
         orderByField: binding.orderByField,
-        relationPath: binding.relationPath,
         groups,
         path: imagePath,
       });

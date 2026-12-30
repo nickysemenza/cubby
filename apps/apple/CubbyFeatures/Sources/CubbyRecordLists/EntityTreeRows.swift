@@ -10,8 +10,9 @@ struct TreeDisclosure: View {
     let expanded: Bool
     let title: String
     let toggle: () -> Void
-    @ScaledMetric(relativeTo: .subheadline) private var step: CGFloat = 16
-    private static let lane: CGFloat = 24
+    static let indentStep: CGFloat = 16
+    static let lane: CGFloat = 24
+    @ScaledMetric(relativeTo: .subheadline) private var step: CGFloat = TreeDisclosure.indentStep
 
     var body: some View {
         HStack(spacing: 0) {
@@ -93,11 +94,11 @@ struct EntityBatchRow: View {
 struct TreeBranchStatusRow: View {
     let node: EntityTreeNode
     let model: GenericEntityListModel
-    @ScaledMetric(relativeTo: .subheadline) private var step: CGFloat = 16
+    @ScaledMetric(relativeTo: .subheadline) private var step: CGFloat = TreeDisclosure.indentStep
 
     var body: some View {
         HStack {
-            Color.clear.frame(width: CGFloat(node.depth) * step + 24, height: 1)
+            Color.clear.frame(width: CGFloat(node.depth) * step + TreeDisclosure.lane, height: 1)
             switch node.content {
             case .loading: LoadingIndicator(label: "Loading")
             case .failed(let parentID, let message):

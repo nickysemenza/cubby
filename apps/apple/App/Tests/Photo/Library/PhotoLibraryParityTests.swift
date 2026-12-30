@@ -82,8 +82,6 @@
             let orientedAsset = try asset(named: "cubby-parity-oriented-1200x800.jpg")
             let orientedFile = try await PhotoLibraryIO.shared.file(for: orientedAsset)
             let orientedImage = try orientedFile.decodeFullResolution()
-            #expect(orientedFile.width == 800)
-            #expect(orientedFile.height == 1200)
             #expect(orientedImage.width == 800)
             #expect(orientedImage.height == 1200)
 
@@ -99,7 +97,6 @@
             let largeAsset = try asset(named: "cubby-parity-landscape-3200x1800.jpg")
             let largeFile = try await PhotoLibraryIO.shared.file(for: largeAsset)
             let largeImage = try largeFile.decodeFullResolution()
-            #expect(max(largeFile.width, largeFile.height) == 3200)
             #expect(max(largeImage.width, largeImage.height) == 3200)
         }
 

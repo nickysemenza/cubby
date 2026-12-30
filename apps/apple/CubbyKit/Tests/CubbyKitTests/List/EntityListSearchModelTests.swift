@@ -75,6 +75,7 @@ struct EntityListSearchModelTests {
     }
 
     @Test func nextPageAppendsUniqueRowsAndKeepsPageOnFailure() async {
+        let pageTwoAttempts = Recorder()
         let model = EntityListSearchModel(
             debounceNanoseconds: 1,
             sleeper: { _ in },
@@ -84,6 +85,9 @@ struct EntityListSearchModelTests {
                         items: [Self.row("first")],
                         meta: ListPageMeta(pageIndex: 1, pageSize: 1, totalCount: 2, hasNextPage: true))
                 }
+                if pageTwoAttempts.increment() == 1 {
+                    throw TestFailure.failed
+                }
                 return ListPage(
                     items: [Self.row("first"), Self.row(query)],
                     meta: ListPageMeta(pageIndex: 2, pageSize: 1, totalCount: 2, hasNextPage: false))
@@ -91,10 +95,18 @@ struct EntityListSearchModelTests {
         model.setQuery("second")
         await model.settled()
         #expect(model.phase == .loaded)
-        await model.loadNextPage()
 
+        await model.loadNextPage()
+        #expect(model.phase == .loaded)
+        #expect(model.page == 1)
+        #expect(model.rows.map(\.title) == ["first"])
+        #expect(model.nextPageError == "failed")
+
+        await model.loadNextPage()
+        #expect(model.phase == .loaded)
         #expect(model.page == 2)
         #expect(model.rows.map(\.title) == ["first", "second"])
+        #expect(model.nextPageError == nil)
     }
 
     @Test func cancelledNextPageDoesNotRemainLoading() async {

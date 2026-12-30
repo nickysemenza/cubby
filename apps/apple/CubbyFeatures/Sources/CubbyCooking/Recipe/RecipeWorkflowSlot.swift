@@ -93,10 +93,6 @@ struct RecipeWorkflowView: View {
         RecipeSummaryModel(plan: plan, raw: raw)
     }
 
-    private var currentSetting: ReportSetting? {
-        RecipeWorkflowSetting.make(factor: factor, alreadyMade: alreadyMade, model: summaryModel)
-    }
-
     /// Unscaled total weight in grams: the server multiplies `weightGrams` by the scale the
     /// presentation was actually read with, so dividing by `presentationSetting(for:)` yields the
     /// true 1× weight even while a newer scale change is still in flight or failed.
@@ -166,7 +162,8 @@ struct RecipeWorkflowView: View {
                 RecipeWorkflowMatrixView(model: model, factor: factor)
             }
         }
-        .onChange(of: currentSetting) { _, next in
+        .onChange(of: RecipeWorkflowSetting.make(factor: factor, alreadyMade: alreadyMade, model: model)) {
+            _, next in
             onSettingChange?(next)
         }
         .task(id: recipeID) {
@@ -275,7 +272,7 @@ struct RecipeWorkflowView: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             // Plain buttons on Mac: a segmented NSSegmentedControl inside this List row froze
             // AttributeGraph in a permanent layout loop.
-            ChoiceStrip("Scale", selection: presetSelection, options: scaleOptions)
+            ChoiceStrip("Scale", selection: $factor, options: scaleOptions)
                 .accessibilityIdentifier("recipe.workflow.scale")
             if customOpen {
                 HStack {
@@ -342,18 +339,12 @@ struct RecipeWorkflowView: View {
         weightText = ""
     }
 
-    private var scaleOptions: [(value: Double?, label: String)] {
-        var options: [(value: Double?, label: String)] = Self.presets.map { (Optional($0.factor), $0.label) }
+    private var scaleOptions: [(value: Double, label: String)] {
+        var options: [(value: Double, label: String)] = Self.presets.map { ($0.factor, $0.label) }
         if !Self.presets.contains(where: { $0.factor == factor }) {
-            options.append((Optional(factor), ValueFormat.number(factor) + "×"))
+            options.append((factor, ValueFormat.number(factor) + "×"))
         }
         return options
-    }
-
-    private var presetSelection: Binding<Double?> {
-        Binding(
-            get: { factor },
-            set: { if let value = $0 { factor = value } })
     }
 
     private func applyCustom() {

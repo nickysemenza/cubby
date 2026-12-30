@@ -28,10 +28,7 @@ import {
 } from "~/domains/inventory/server/repo/crud";
 import { assertReceivable } from "~/domains/inventory/server/repo/receive";
 import { readLocationAiDescription } from "~/domains/location/server/repo/ai-description";
-import {
-  findLocationsNeedingAiDescription,
-  readLocationById,
-} from "~/domains/location/server/repo/crud";
+import { readLocationById } from "~/domains/location/server/repo/crud";
 import {
   readProductById,
   createProvenProduct,
@@ -886,15 +883,6 @@ export async function approveDetectedInventoryItem(
     };
   });
 }
-
-/** Select the locations the description backfill will publish, as one
- * snapshot so progress and the published set agree. */
-export const selectLocationDescriptionBackfill = async (
-  db: Database,
-): Promise<LocationId[]> => {
-  const locations = await findLocationsNeedingAiDescription(db);
-  return locations.map((location) => location.id);
-};
 
 /** Enqueue each selected location's description analysis job onto BACKGROUND_QUEUE. */
 export const enqueueLocationDescriptionBackfill = async (

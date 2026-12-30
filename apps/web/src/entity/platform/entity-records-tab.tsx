@@ -224,21 +224,9 @@ const columns = createCubbyColumnCollection<EntityRecord>((add) => {
   );
 });
 
-const FILTER_KEYS = [
-  "q",
-  "kinds",
-  "image",
-  "missingMin",
-  "missingMax",
-  "createdFrom",
-  "createdTo",
-  "updatedFrom",
-  "updatedTo",
-] as const satisfies readonly (keyof EntityRecordsInput)[];
-
 const QUALITY_RANGE_DESCRIPTION =
   "Quality ranges exclude records with no score.";
-const filterFields: FilterBarField[] = [
+const filterFields = [
   { key: "q", label: "Records", type: "text" },
   {
     key: "kinds",
@@ -266,11 +254,11 @@ const filterFields: FilterBarField[] = [
       ["missingMin", "Minimum missing"],
       ["missingMax", "Maximum missing"],
     ] as const
-  ).map(([key, label]): FilterBarField => ({
+  ).map(([key, label]) => ({
     key,
     label,
-    type: "text",
-    inputType: "number",
+    type: "text" as const,
+    inputType: "number" as const,
     min: 0,
     max: 100,
     description: QUALITY_RANGE_DESCRIPTION,
@@ -282,13 +270,15 @@ const filterFields: FilterBarField[] = [
       ["updatedFrom", "Updated from"],
       ["updatedTo", "Updated through"],
     ] as const
-  ).map(([key, label]): FilterBarField => ({
+  ).map(([key, label]) => ({
     key,
     label,
-    type: "text",
-    inputType: "date",
+    type: "text" as const,
+    inputType: "date" as const,
   })),
-];
+] satisfies readonly (FilterBarField & { key: keyof EntityRecordsInput })[];
+
+const FILTER_KEYS = filterFields.map((field) => field.key);
 
 /** One server-owned roster; changes to sorting or filters reset its page. */
 export function EntityRecordsTab({
@@ -417,19 +407,14 @@ export function EntityRecordsTab({
         page: 1,
       });
       if (next.success) {
-        onChange({
-          q: next.data.q,
-          kinds: next.data.kinds,
+        const committed: Partial<EntityRecordsInput> = {
           kindsExclude: next.data.kindsExclude,
-          image: next.data.image,
-          missingMin: next.data.missingMin,
-          missingMax: next.data.missingMax,
-          createdFrom: next.data.createdFrom,
-          createdTo: next.data.createdTo,
-          updatedFrom: next.data.updatedFrom,
-          updatedTo: next.data.updatedTo,
           page: 1,
-        });
+        };
+        for (const key of FILTER_KEYS) {
+          (committed as Record<string, unknown>)[key] = next.data[key];
+        }
+        onChange(committed);
       }
     },
     [search, onChange],

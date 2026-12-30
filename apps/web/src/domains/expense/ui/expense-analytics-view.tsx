@@ -1,3 +1,8 @@
+import {
+  buildFiltersFromManifest,
+  filterGetterFromSearch,
+  soleValue,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import { COST_TYPE_LABELS } from "@cubby/schemas/expense-fields";
 import {
   type CostType,
@@ -20,11 +25,6 @@ import {
   useRecordEmojiById,
 } from "~/entity/components/record-mark";
 import { getEntityFilters } from "~/entity/filter-manifest";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromSearch,
-  soleValue,
-} from "~/entity/filters";
 import { useEntityMetadata } from "~/entity/metadata";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { RankedBarBreakdown, SpendTrend } from "~/ui/data-ink/kit";

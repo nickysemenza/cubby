@@ -31,58 +31,46 @@ type CachedSnapshotResult<TSnapshot, TItem extends ListIdentity> =
   | CachedEnvelope
   | TItem[]
   | TSnapshot;
-type ListTransform<TItem extends ListIdentity> = (item: TItem) => TItem | null;
 
-function isListItem<TItem extends ListIdentity, TValue>(
-  value: TValue,
-): value is TValue & TItem {
+function isListItem<TValue>(value: TValue): value is TValue & ListIdentity {
   return listIdentitySchema.safeParse(value).success;
 }
 
-function transformList<TItem extends ListIdentity, TValue>(
+function removeFromList<TValue>(
   values: TValue[],
-  transform: ListTransform<TItem>,
+  deletedIds: ReadonlySet<string>,
   removedAcrossPages?: Set<string>,
-): TValue[] | Array<TValue | TItem> {
+): TValue[] {
   let changed = false;
-  const next: Array<TValue | TItem> = [];
+  const next: TValue[] = [];
   for (const value of values) {
-    if (!isListItem<TItem, TValue>(value)) {
-      next.push(value);
-      continue;
-    }
-    const replacement = transform(value);
-    if (replacement === null) {
+    if (isListItem(value) && deletedIds.has(value.id)) {
       removedAcrossPages?.add(value.id);
       changed = true;
       continue;
     }
-    if (replacement !== value) changed = true;
-    next.push(replacement);
+    next.push(value);
   }
   return changed ? next : values;
 }
 
 /** Walk the list envelopes stored by finite and infinite entity queries. */
-function walkCachedListEnvelope<
-  TItem extends ListIdentity,
-  TSnapshot = unknown,
->(
+function walkCachedListEnvelope<TSnapshot = unknown>(
   old: TSnapshot,
-  transform: ListTransform<TItem>,
+  deletedIds: ReadonlySet<string>,
   removedAcrossPages?: Set<string>,
-): CachedSnapshotResult<TSnapshot, TItem> {
+): CachedSnapshotResult<TSnapshot, ListIdentity> {
   const parsed = cachedEnvelopeSchema.safeParse(old);
   if (!parsed.success) {
     if (!Array.isArray(old)) return old;
-    return transformList(old, transform, removedAcrossPages);
+    return removeFromList(old, deletedIds, removedAcrossPages);
   }
 
   const envelope = parsed.data;
   if (Array.isArray(envelope.pages)) {
     const removed = removedAcrossPages ?? new Set<string>();
     const pages = envelope.pages.map((page) =>
-      walkCachedListEnvelope<TItem, typeof page>(page, transform, removed),
+      walkCachedListEnvelope(page, deletedIds, removed),
     );
     if (pages.every((page, index) => page === envelope.pages?.[index])) {
       return old;
@@ -104,7 +92,7 @@ function walkCachedListEnvelope<
   if (selected === null) return old;
 
   const { source, current } = selected;
-  const next = transformList(current, transform, removedAcrossPages);
+  const next = removeFromList(current, deletedIds, removedAcrossPages);
   if (next === current) return old;
 
   const removed = Math.max(0, current.length - next.length);
@@ -142,34 +130,10 @@ function decrementRosterTotal<T>(page: T, removed: number): T | CachedEnvelope {
   };
 }
 
-/**
- * Patch one row across whatever shape a cache entry actually holds.
- *
- * A tag predicate can match plain pages, infinite pages and detail queries.
- * Rather than guessing at unrelated cache entries,
- * the shared envelope walker recurses into pages, patches `items` or `data`
- * when either is really an array, and hands anything else back untouched
- * rather than guessing.
- */
-export function patchCachedListItem<
-  TItem extends ListIdentity,
-  TSnapshot = unknown,
->(
-  old: TSnapshot,
-  id: string,
-  patch: (item: TItem) => TItem,
-): CachedSnapshotResult<TSnapshot, TItem> {
-  return walkCachedListEnvelope<TItem, TSnapshot>(old, (item) =>
-    item.id === id ? patch(item) : item,
-  );
-}
-
 /** Remove rows from any supported list envelope and keep totals in sync. */
 export function removeCachedListItems<TSnapshot = unknown>(
   old: TSnapshot,
   deletedIds: ReadonlySet<string>,
 ): CachedSnapshotResult<TSnapshot, ListIdentity> {
-  return walkCachedListEnvelope<ListIdentity, TSnapshot>(old, (item) =>
-    deletedIds.has(item.id) ? null : item,
-  );
+  return walkCachedListEnvelope(old, deletedIds);
 }

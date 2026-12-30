@@ -167,11 +167,12 @@ export async function identifyOriginalImage(
     schemaRevision: IMAGE_IDENTIFICATION_RESULT_SCHEMA_REVISION,
     normalizationRevision: 1,
     request: {
-      // Clef choice requests have no chat messages.
+      // Multi-stage decision choices construct their own per-stage requests in
+      // `decision-model.ts` (and cache hits issue none); leave chat prompts
+      // empty so the receipt never presents a hand-written summary as a literal
+      // provider prompt.
       messages: [],
-      systemPrompts: [
-        "Identify visible subject and propose existing Products from independent catalog evidence. Never change identity or inventory.",
-      ],
+      systemPrompts: [],
     },
     cached: retained !== null,
     renditionKey: key,

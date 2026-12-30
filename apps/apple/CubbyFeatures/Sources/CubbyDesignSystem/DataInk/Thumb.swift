@@ -68,21 +68,11 @@ package struct Thumb: View {
                 if let emoji, !emoji.isEmpty {
                     glyph
                 } else if let localImage {
-                    Image(localImage, scale: 1, label: Text(""))
-                        .resizable()
-                        .aspectRatio(contentMode: imageMode)
-                        .padding(platePadding)
-                        .frame(width: frameWidth, height: frameHeight)
-                        .clipped()
+                    renderedImage(Image(localImage, scale: 1, label: Text("")))
                 } else if let url {
                     LazyImage(request: request(for: url, transformed: !useCanonicalURL)) { state in
                         if let image = state.image {
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: imageMode)
-                                .padding(platePadding)
-                                .frame(width: frameWidth, height: frameHeight)
-                                .clipped()
+                            renderedImage(image)
                         } else {
                             glyph
                         }
@@ -135,6 +125,15 @@ package struct Thumb: View {
                     size: CGSize(width: pixelWidth, height: pixelHeight), unit: .pixels,
                     contentMode: imageMode == .fill ? .aspectFill : .aspectFit)
             ])
+    }
+
+    private func renderedImage(_ image: Image) -> some View {
+        image
+            .resizable()
+            .aspectRatio(contentMode: imageMode)
+            .padding(platePadding)
+            .frame(width: frameWidth, height: frameHeight)
+            .clipped()
     }
 
     /// The fallback glyph grows with Dynamic Type but stays inside the fixed thumbnail slot.

@@ -368,20 +368,6 @@ function summarizeGraph(
  * The domain adapter that explains an entity's money, ownership and evidence,
  * or null for an entity explained by its field model alone.
  */
-async function domainProvenance(
-  entity: EntityProvenanceGraphInput["entity"],
-): Promise<ProvenanceAdapter | null> {
-  switch (entity) {
-    case "product":
-    case "purchase":
-    case "expense":
-    case "inventory":
-      return loadProvenanceAdapter(entity);
-    default:
-      return null;
-  }
-}
-
 export async function loadEntityProvenanceGraph(
   context: EntityKernelContext,
   rawInput: EntityProvenanceGraphInput,
@@ -469,7 +455,9 @@ export async function loadEntityProvenanceGraph(
     (typeof record.displayLabel === "string" && record.displayLabel.trim()) ||
     `${titleField} ${canonicalShortcode}`;
 
-  const adapter = await domainProvenance(input.entity);
+  const adapter: ProvenanceAdapter | null = await loadProvenanceAdapter(
+    input.entity,
+  );
   const domain = adapter
     ? await adapter(context, internalId, subject, latestDecisionByField)
     : loadGenericProvenance(

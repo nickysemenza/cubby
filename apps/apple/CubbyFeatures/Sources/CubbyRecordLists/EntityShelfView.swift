@@ -79,12 +79,12 @@ package struct EntityShelfView: View {
             }
     }
 
-    @ViewBuilder private var grid: some View {
-        if let sections {
-            LazyVGrid(
-                columns: columns, alignment: .leading, spacing: gridSpacing,
-                pinnedViews: [.sectionHeaders]
-            ) {
+    private var grid: some View {
+        LazyVGrid(
+            columns: columns, alignment: .leading, spacing: gridSpacing,
+            pinnedViews: sections == nil ? [] : [.sectionHeaders]
+        ) {
+            if let sections {
                 ForEach(sections) { section in
                     let actions = sectionActions?(section) ?? .init()
                     Section {
@@ -95,16 +95,12 @@ package struct EntityShelfView: View {
                             actions: actions)
                     }
                 }
-            }
-            .padding(.horizontal, CubbyTokens.Space.md)
-            .padding(.vertical, CubbyTokens.Space.sm)
-        } else {
-            LazyVGrid(columns: columns, alignment: .leading, spacing: gridSpacing) {
+            } else {
                 cards(rows)
             }
-            .padding(.horizontal, CubbyTokens.Space.md)
-            .padding(.vertical, CubbyTokens.Space.sm)
         }
+        .padding(.horizontal, CubbyTokens.Space.md)
+        .padding(.vertical, CubbyTokens.Space.sm)
     }
 
     private func cards(_ rows: [EntityRow]) -> some View {

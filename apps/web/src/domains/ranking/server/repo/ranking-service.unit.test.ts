@@ -63,6 +63,7 @@ function showTargets(reverseInput = false): RankingTarget[] {
       outingName: "Synthetic Fest",
       outingShortcode: testShortcode("outing", "fest"),
       placeName: "Test Hall",
+      rating: 8,
     },
     {
       setId: uuid(2),
@@ -72,6 +73,7 @@ function showTargets(reverseInput = false): RankingTarget[] {
       outingName: "Synthetic Fest",
       outingShortcode: testShortcode("outing", "fest"),
       placeName: null,
+      rating: null,
     },
     {
       setId: uuid(3),
@@ -81,6 +83,7 @@ function showTargets(reverseInput = false): RankingTarget[] {
       outingName: "Test Comedy Night",
       outingShortcode: testShortcode("outing", "comedy"),
       placeName: "Test Club",
+      rating: null,
     },
   ];
   return buildShowTargets(
@@ -89,7 +92,6 @@ function showTargets(reverseInput = false): RankingTarget[] {
       [uuid(1), ["Synthetic Band A", "Synthetic Band B"]],
       [uuid(3), ["Test Comic"]],
     ]),
-    new Map([[uuid(1), 8]]),
   );
 }
 

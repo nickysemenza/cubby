@@ -1342,15 +1342,9 @@ export class DynamicWorkerCodemodeSandbox extends CodemodeSandboxBase {
   }
 }
 
-export function createDynamicWorkerCodemodeSandbox(
-  options: DynamicWorkerCodemodeSandboxOptions,
-): DynamicWorkerCodemodeSandbox {
-  return new DynamicWorkerCodemodeSandbox(options);
-}
-
 export function createMemberReadSandbox(
   options: Omit<DynamicWorkerCodemodeSandboxOptions, "loader">,
 ) {
   if (!env.LOADER) throw new Error("Code Mode requires the Worker Loader.");
-  return createDynamicWorkerCodemodeSandbox({ ...options, loader: env.LOADER });
+  return new DynamicWorkerCodemodeSandbox({ ...options, loader: env.LOADER });
 }

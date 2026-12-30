@@ -259,7 +259,7 @@ private struct Resolver {
     /// A preset field write whose value the record already holds.
     func isApplied(_ plan: HeroActionPlan) -> Bool {
         guard case .setField(let field, let value?) = plan.kind else { return false }
-        return raw.planValue(field)?.stringValue == value
+        return raw.pathValue(field)?.stringValue == value
     }
 
     func placed(id: String, plan: HeroActionPlan) -> PlacedAction {

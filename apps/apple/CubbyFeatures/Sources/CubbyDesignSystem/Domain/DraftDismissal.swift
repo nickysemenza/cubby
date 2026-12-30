@@ -9,7 +9,7 @@ package struct DraftDismissalState {
 
     package init() {}
 
-    package mutating func request(isDirty: Bool, isSaving: Bool, dismiss: DismissAction) {
+    package mutating func request(isDirty: Bool, isSaving: Bool = false, dismiss: DismissAction) {
         request(isDirty: isDirty, isSaving: isSaving) { dismiss() }
     }
 
@@ -22,14 +22,6 @@ package struct DraftDismissalState {
         } else {
             onDismiss()
         }
-    }
-
-    package mutating func request(isDirty: Bool, dismiss: DismissAction) {
-        request(isDirty: isDirty, isSaving: false, dismiss: dismiss)
-    }
-
-    package mutating func request(isDirty: Bool, onDiscard: @escaping () -> Void) {
-        request(isDirty: isDirty, isSaving: false, onDismiss: onDiscard)
     }
 }
 

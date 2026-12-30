@@ -569,7 +569,6 @@ export async function applySourceIntake(
   let createdObservations: (typeof sourceTransactionRecord.$inferSelect)[] = [];
   let afterOwners: (typeof sourceTransactionRecord.$inferSelect)[] = [];
   let memberships: (typeof transactionImportRecord.$inferInsert)[] = [];
-  // One audit insert for the whole intake.
   const audits: AuditEntryInput[] = [];
   const mintedIds = new Map<
     string,

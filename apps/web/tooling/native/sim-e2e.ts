@@ -10,6 +10,7 @@ import { sharedDeviceCommand } from "./shared-device-command";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
+  copyFileSync,
   existsSync,
   readFileSync,
   readdirSync,
@@ -694,7 +695,6 @@ function nativeBuildMetadata() {
   return {
     build: {
       fingerprint,
-      // The Worker comes from the recorded checkout.
       sourceFresh: nativeFresh,
       matchesSource: nativeFresh,
     },
@@ -726,10 +726,7 @@ function retainRunDiagnostics(failure: Error | undefined): string[] {
       )
         continue;
       const diagnostic = path.join(artifacts, `driver-diagnostic-${index}.log`);
-      writeFileSync(
-        diagnostic,
-        readFileSync(source, "utf8").split("\n").join("\n"),
-      );
+      copyFileSync(source, diagnostic);
       evidenceFiles.push(diagnostic);
     }
   }
@@ -744,10 +741,6 @@ function retainRunDiagnostics(failure: Error | undefined): string[] {
   ]) {
     const evidence = path.join(artifacts, name);
     if (!existsSync(evidence)) continue;
-    writeFileSync(
-      evidence,
-      readFileSync(evidence, "utf8").split("\n").join("\n"),
-    );
     evidenceFiles.push(evidence);
   }
   return [
@@ -1399,14 +1392,15 @@ async function main(): Promise<void> {
                 "--state-dir",
                 path.join(artifacts, "agent-device-state"),
               ];
+        const prepareArgs = inputDriverSessionArgs ?? common;
         try {
           await run("pnpm", [
             "exec",
             "agent-device",
             "prepare",
             "ios-runner",
-            "--debug",
-            ...(inputDriverSessionArgs ?? common),
+            ...(prepareArgs.includes("--debug") ? [] : ["--debug"]),
+            ...prepareArgs,
             "--timeout",
             "240000",
           ]);
@@ -1426,19 +1420,16 @@ async function main(): Promise<void> {
           startBackend(),
           bootAndPrepareSimulator(),
         ]);
-        const prepErrors: unknown[] = [];
-        if (simulatorResult.status === "rejected")
-          prepErrors.push(simulatorResult.reason);
-        if (backendResult.status === "rejected")
-          prepErrors.push(backendResult.reason);
-        if (prepErrors.length === 1) throw prepErrors[0];
-        if (prepErrors.length > 1)
+        if (
+          simulatorResult.status === "rejected" &&
+          backendResult.status === "rejected"
+        )
           throw new AggregateError(
-            prepErrors,
+            [simulatorResult.reason, backendResult.reason],
             `${lane} failed during parallel backend and simulator preparation`,
           );
-        if (backendResult.status !== "fulfilled")
-          throw new Error(`${lane} backend startup did not complete`);
+        if (simulatorResult.status === "rejected") throw simulatorResult.reason;
+        if (backendResult.status === "rejected") throw backendResult.reason;
         const { url, userId, productId, purchaseId } = backendResult.value;
         const launch = async () => {
           const launchStarted = performance.now();

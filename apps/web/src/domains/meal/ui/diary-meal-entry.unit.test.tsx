@@ -134,7 +134,7 @@ it("shows one dish for everyone, each person's range and cost, and links a proxy
         onCopyToEater: vi.fn(),
       }}
     />,
-    { wrapper: harness.routerWrapper },
+    { wrapper: harness.wrapper },
   );
 
   expect(screen.getAllByText("Lentil stew")).toHaveLength(1);
@@ -149,9 +149,7 @@ it("shows one dish for everyone, each person's range and cost, and links a proxy
   const sources = screen.getByRole("region", {
     name: "Calories sources for Alex",
   });
-  expect(within(sources).getAllByText(/Proxy source/).length).toBeGreaterThan(
-    0,
-  );
+  expect(within(sources).getAllByText(/Proxy source/)[0]).toBeVisible();
   expect(
     within(sources).getAllByRole("link", {
       name: "Review recipe ingredients",

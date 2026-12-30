@@ -259,7 +259,6 @@ package final class AppModel {
     package let requestTrace = RequestTrace()
     package let nativeWorkspaces = NativeWorkspaceContext()
     package var activeError: PresentedError?
-    package var canRetryLastError: Bool { activeError?.retry != nil }
 
     package func dismissLastError() { activeError = nil }
 
@@ -269,12 +268,6 @@ package final class AppModel {
     }
 
     /// Consume before scheduling so alert dismissal cannot discard the requested retry.
-    @discardableResult
-    package func retryLastError() -> Task<Void, Never>? {
-        guard let id = activeError?.id else { return nil }
-        return retryError(id: id)
-    }
-
     @discardableResult
     package func retryError(id: UUID) -> Task<Void, Never>? {
         guard let active = activeError, active.id == id, let retry = active.retry else { return nil }

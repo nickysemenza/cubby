@@ -30,7 +30,8 @@ struct PhotoClassificationSweepTests {
         ]
         let ordered = PhotoSweepScheduler.order(
             candidates: candidates, visibleMonthIDs: [visibleMonth], windowBound: nil,
-            alreadyClassified: [])
+            alreadyClassified: []
+        ).map(\.localIdentifier)
         #expect(ordered == ["visible-newest", "visible-oldest", "hidden-newest"])
     }
 
@@ -42,7 +43,8 @@ struct PhotoClassificationSweepTests {
             candidate("middle", day: 50, monthID: month),
         ]
         let ordered = PhotoSweepScheduler.order(
-            candidates: candidates, visibleMonthIDs: [], windowBound: nil, alreadyClassified: [])
+            candidates: candidates, visibleMonthIDs: [], windowBound: nil, alreadyClassified: []
+        ).map(\.localIdentifier)
         #expect(ordered == ["newest", "middle", "oldest"])
     }
 
@@ -55,7 +57,8 @@ struct PhotoClassificationSweepTests {
             candidate("in-window", day: 60),
         ]
         let ordered = PhotoSweepScheduler.order(
-            candidates: candidates, visibleMonthIDs: [], windowBound: bound, alreadyClassified: [])
+            candidates: candidates, visibleMonthIDs: [], windowBound: bound, alreadyClassified: []
+        ).map(\.localIdentifier)
         #expect(ordered == ["in-window"])
     }
 
@@ -64,7 +67,8 @@ struct PhotoClassificationSweepTests {
         let undated = PhotoSweepScheduler.Candidate(
             localIdentifier: "undated", creationDate: nil, monthID: .distantPast)
         let ordered = PhotoSweepScheduler.order(
-            candidates: [undated], visibleMonthIDs: [], windowBound: bound, alreadyClassified: [])
+            candidates: [undated], visibleMonthIDs: [], windowBound: bound, alreadyClassified: []
+        ).map(\.localIdentifier)
         #expect(ordered == ["undated"])
     }
 
@@ -85,7 +89,8 @@ struct PhotoClassificationSweepTests {
     @Test func alreadyClassifiedIdsAreExcludedRegardlessOfRecency() {
         let candidates = [candidate("done", day: 100), candidate("pending", day: 1)]
         let ordered = PhotoSweepScheduler.order(
-            candidates: candidates, visibleMonthIDs: [], windowBound: nil, alreadyClassified: ["done"])
+            candidates: candidates, visibleMonthIDs: [], windowBound: nil, alreadyClassified: ["done"]
+        ).map(\.localIdentifier)
         #expect(ordered == ["pending"])
     }
 
@@ -94,38 +99,38 @@ struct PhotoClassificationSweepTests {
     @Test func thermalStateAtOrAboveSeriousPausesTheSweep() {
         #expect(
             PhotoClassificationSweep.shouldRun(
-                isTabActive: true, isSceneActive: true, isPaused: false, thermalState: .fair,
-                isLowPowerModeEnabled: false))
+                isTabActive: true, isSceneActive: true, isPaused: false, isParticipating: true,
+                thermalState: .fair, isLowPowerModeEnabled: false))
         #expect(
             !PhotoClassificationSweep.shouldRun(
-                isTabActive: true, isSceneActive: true, isPaused: false, thermalState: .serious,
-                isLowPowerModeEnabled: false))
+                isTabActive: true, isSceneActive: true, isPaused: false, isParticipating: true,
+                thermalState: .serious, isLowPowerModeEnabled: false))
         #expect(
             !PhotoClassificationSweep.shouldRun(
-                isTabActive: true, isSceneActive: true, isPaused: false, thermalState: .critical,
-                isLowPowerModeEnabled: false))
+                isTabActive: true, isSceneActive: true, isPaused: false, isParticipating: true,
+                thermalState: .critical, isLowPowerModeEnabled: false))
     }
 
     @Test func lowPowerModePausesTheSweep() {
         #expect(
             !PhotoClassificationSweep.shouldRun(
-                isTabActive: true, isSceneActive: true, isPaused: false, thermalState: .nominal,
-                isLowPowerModeEnabled: true))
+                isTabActive: true, isSceneActive: true, isPaused: false, isParticipating: true,
+                thermalState: .nominal, isLowPowerModeEnabled: true))
     }
 
     @Test func inactiveTabOrSceneOrTheManualToggleAllPause() {
         #expect(
             !PhotoClassificationSweep.shouldRun(
-                isTabActive: false, isSceneActive: true, isPaused: false, thermalState: .nominal,
-                isLowPowerModeEnabled: false))
+                isTabActive: false, isSceneActive: true, isPaused: false, isParticipating: true,
+                thermalState: .nominal, isLowPowerModeEnabled: false))
         #expect(
             !PhotoClassificationSweep.shouldRun(
-                isTabActive: true, isSceneActive: false, isPaused: false, thermalState: .nominal,
-                isLowPowerModeEnabled: false))
+                isTabActive: true, isSceneActive: false, isPaused: false, isParticipating: true,
+                thermalState: .nominal, isLowPowerModeEnabled: false))
         #expect(
             !PhotoClassificationSweep.shouldRun(
-                isTabActive: true, isSceneActive: true, isPaused: true, thermalState: .nominal,
-                isLowPowerModeEnabled: false))
+                isTabActive: true, isSceneActive: true, isPaused: true, isParticipating: true,
+                thermalState: .nominal, isLowPowerModeEnabled: false))
     }
 
     // MARK: - Master "Automatic work on this device" switch
@@ -139,18 +144,6 @@ struct PhotoClassificationSweepTests {
             !PhotoClassificationSweep.shouldRun(
                 isTabActive: true, isSceneActive: true, isPaused: false, isParticipating: false,
                 thermalState: .nominal, isLowPowerModeEnabled: false))
-    }
-
-    /// `isParticipating` defaults to `true` when omitted, so every pre-participation call site
-    /// (and every other `shouldRun` test above) keeps its prior behavior unchanged.
-    @Test func participationDefaultsToTrueWhenOmitted() {
-        #expect(
-            PhotoClassificationSweep.shouldRun(
-                isTabActive: true, isSceneActive: true, isPaused: false, thermalState: .nominal,
-                isLowPowerModeEnabled: false)
-                == PhotoClassificationSweep.shouldRun(
-                    isTabActive: true, isSceneActive: true, isPaused: false, isParticipating: true,
-                    thermalState: .nominal, isLowPowerModeEnabled: false))
     }
 
     @Test func setParticipatingOffStopsARunningSweepAndOnRestartsIt() async throws {

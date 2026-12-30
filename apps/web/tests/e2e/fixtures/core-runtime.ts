@@ -118,17 +118,6 @@ export async function createEvidenceHarnessContext(page: Page) {
   return { db: getFixtureDb(), actor: buildActorContext(userId, "web") };
 }
 
-export async function createFixture<Input>(
-  page: Page,
-  entity: Extract<EntityBrowserMutationCommand, { action: "create" }>["entity"],
-  input: Input,
-): Promise<CreatedEntity> {
-  const context = buildKernelContext(getFixtureDb(), await fixtureUserId(page));
-  const created = await createIdentityFixture(context, entity, input);
-  await drainDerivedRefreshFrontier(getFixtureDb());
-  return created;
-}
-
 /** The kernel context a fixture writes through, acting as the page's signed-in user. */
 export async function fixtureKernelContext(page: Page) {
   return buildKernelContext(getFixtureDb(), await fixtureUserId(page));
@@ -153,19 +142,6 @@ export async function createEntityFixture<E extends CreatableEntity>(
   );
   await drainDerivedRefreshFrontier(getFixtureDb());
   return created;
-}
-
-/** Commit a fixture cohort together, then settle its derived projections. */
-export async function createEntityFixtures<E extends CreatableEntity>(
-  page: Page,
-  entity: E,
-  overrides: readonly EntityOverrides<E>[],
-): Promise<CreatedEntity[]> {
-  return createFixtureGraph(page, async (create) => {
-    const rows: CreatedEntity[] = [];
-    for (const input of overrides) rows.push(await create(entity, input));
-    return rows;
-  });
 }
 
 /** Prerequisites with no intermediate reads publish only their committed graph. */

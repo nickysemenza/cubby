@@ -32,8 +32,6 @@ export interface LocalGroupOption<T> {
   groupLabel?: (value: string, row: T) => string;
   /** Explicit group ordering; unlisted values sort alphabetically after listed ones. */
   order?: readonly string[];
-  /** Label used when a row has no value. */
-  noValueLabel?: string;
   /** Optional custom header decoration (aside/actions/labelContent) per group. */
   header?: (
     group: ListGroupSummary,
@@ -151,7 +149,7 @@ export function useLocalGrouping<T extends RowData>({
         label: activeOption.label,
         icon: activeOption.icon,
         section: "core",
-        noValueLabel: activeOption.noValueLabel ?? "Other",
+        noValueLabel: "Other",
         reason: null,
         value: { kind: "derived", options: null },
         filter: null,

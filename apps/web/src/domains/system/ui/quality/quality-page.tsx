@@ -287,16 +287,21 @@ export function QualityPage({
           record={record}
           scorecard={overview?.data?.entityScorecard}
         />
-      ) : read.isError ? (
-        <QueryError query={read} title="data quality" />
       ) : !overview ? (
-        <Stack gap="xs" aria-busy="true" aria-label="Loading data quality">
-          <Skeleton className="h-5.5 w-full" />
-          <Skeleton className="h-5.5 w-full" />
-          <Skeleton className="h-5.5 w-2/3" />
-        </Stack>
+        read.isError ? (
+          <QueryError query={read} title="data quality" />
+        ) : (
+          <Stack gap="xs" aria-busy="true" aria-label="Loading data quality">
+            <Skeleton className="h-5.5 w-full" />
+            <Skeleton className="h-5.5 w-full" />
+            <Skeleton className="h-5.5 w-2/3" />
+          </Stack>
+        )
       ) : (
         <Stack gap="md">
+          {read.isError ? (
+            <QueryError query={read} title="data quality" />
+          ) : null}
           <FreshnessStrip
             meta={overview.meta}
             refreshing={refresh.isPending}

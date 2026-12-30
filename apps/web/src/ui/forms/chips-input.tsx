@@ -38,9 +38,6 @@ export interface ChipsInputProps {
   /** Focus the text input on mount. Opt-in — used by the inline cell editor so
    * it opens ready to type; the recipe form leaves it off. */
   focusOnMount?: boolean;
-  /** Seed the text input with an initial value (type-to-edit: the character
-   * that opened the editor starts a NEW chip; existing chips are kept). */
-  initialInputValue?: string;
   /** Enter with an EMPTY input (Enter otherwise adds a chip). Opt-in — the
    * inline cell editor commits on it (type tag → Enter chips it → Enter
    * again saves); the recipe form leaves Enter-on-empty a no-op. */
@@ -106,7 +103,6 @@ export const ChipsInput: FC<ChipsInputProps> = ({
   "aria-invalid": ariaInvalid,
   "aria-describedby": ariaDescribedBy,
   focusOnMount,
-  initialInputValue,
   onEmptyEnter,
   normalize = defaultNormalize,
   renderChip,
@@ -117,7 +113,7 @@ export const ChipsInput: FC<ChipsInputProps> = ({
   onSuggestionClick,
 }) => {
   const tags = value ?? [];
-  const [inputValue, setInputValue] = useState(initialInputValue ?? "");
+  const [inputValue, setInputValue] = useState("");
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);

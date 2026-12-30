@@ -85,7 +85,11 @@ import {
 import { ImageChain } from "./image-chain";
 import { QualityCalculation } from "./quality-calculation";
 import { RawEvidence } from "./raw-evidence";
-import { allocationSummaryOf, ResolutionEvidence } from "./resolution-evidence";
+import {
+  allocationSummaryOf,
+  observationFacts,
+  ResolutionEvidence,
+} from "./resolution-evidence";
 
 // Explanation fact glyphs outside the eager core and entity sets.
 registerAttributeIcons({
@@ -249,23 +253,15 @@ function ExplanationSources({
             children:
               source.value !== null || source.entity === null ? (
                 <ReadableExplanationValue
-                  value={source.entity ? sourceFacts(source) : source.value}
+                  value={
+                    source.entity ? observationFacts(source) : source.value
+                  }
                 />
               ) : null,
           };
         },
       )}
     />
-  );
-}
-
-function sourceFacts(source: ExplanationSource): ExplanationValue {
-  const record = explanationRecord.safeParse(source.value);
-  if (!record.success || !source.entity) return source.value;
-  return Object.fromEntries(
-    Object.entries(record.data).filter(
-      ([key, value]) => key !== "name" && !(value === source.entity?.entityId),
-    ),
   );
 }
 

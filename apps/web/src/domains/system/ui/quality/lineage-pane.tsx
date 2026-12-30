@@ -55,8 +55,8 @@ function ProvenanceBar({ row }: { row: Provenance }) {
             ([state, , fill]) => (
               <span
                 key={state}
-                className={cn("h-full shrink-0", fill)}
-                style={{ width: `${(100 * row[state]) / total}%` }}
+                className={cn("h-full basis-0", fill)}
+                style={{ flexGrow: row[state] }}
               />
             ),
           )

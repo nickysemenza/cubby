@@ -58,57 +58,37 @@ export interface DeletableConfig {
   entity: DeletableEntity;
 }
 
-/**
- * Creates a stable deletable configuration for useEntityList.
- *
- * This hook prevents infinite render loops by memoizing the deletable config object,
- * which would otherwise be recreated on every render when passed inline to useEntityList.
- */
-export function useDeletableConfig<TData extends DeleteMutationResult>({
-  mutationFn,
-  entityLabel,
-  entity,
-}: {
-  mutationFn: (
-    callbacks: Pick<
-      UseMutationOptions<TData, Error, DeleteMutationVariables>,
-      "onSuccess" | "onError"
-    >,
-  ) => UseMutationOptions<TData, Error, DeleteMutationVariables>;
-  /** Dialog noun. Defaults to the entity's registry label. */
-  entityLabel?: string;
-  entity: DeletableEntity;
-}) {
-  const label = entityLabel ?? labelFor(entity);
-  return useMemo(
-    () => ({
-      mutationOptions: () => normalizedDeleteMutationOptions(mutationFn({})),
-      entityLabel: label,
-      entity,
-    }),
-    // `label` is a registry constant, so it never churns this memo.
-    [mutationFn, label, entity],
-  );
-}
+/** Contract delete option: `true` uses the entity label, or supply a custom dialog noun. */
+export type ContractDeletableOption =
+  | DeletableConfig
+  | true
+  | { entityLabel?: string };
 
 /**
  * A list hook's delete affordance, resolved.
  *
- * `true` means the entity's own Start-backed delete. A config is used as given;
- * `undefined` means no delete.
+ * `true` (or `{ entityLabel }`) means the entity's own Start-backed delete. A
+ * full config is used as given; `undefined` means no delete.
  */
 export function useContractDeletable(
   entity: BrowserRoutedEntity,
-  deletable: DeletableConfig | true | undefined,
+  deletable: ContractDeletableOption | undefined,
 ): DeletableConfig | undefined {
+  const customLabel =
+    deletable &&
+    typeof deletable === "object" &&
+    !("mutationOptions" in deletable)
+      ? deletable.entityLabel
+      : undefined;
   const fromContract = useMemo(() => {
+    const entityLabel = customLabel ?? labelFor(entity);
     if (isGeneratedBrowserCrudEntity(entity)) {
       return {
         mutationOptions: () =>
           normalizedDeleteMutationOptions(
             entityMutationOptionsFactory(entity, "delete")({}),
           ),
-        entityLabel: labelFor(entity),
+        entityLabel,
         entity,
       };
     }
@@ -116,11 +96,14 @@ export function useContractDeletable(
       return {
         mutationOptions: () =>
           normalizedDeleteMutationOptions(image.delete.mutationOptions()),
-        entityLabel: labelFor(entity),
+        entityLabel,
         entity,
       };
     }
     return undefined;
-  }, [entity]);
-  return deletable === true ? fromContract : deletable;
+  }, [entity, customLabel]);
+  if (!deletable) return undefined;
+  return typeof deletable === "object" && "mutationOptions" in deletable
+    ? deletable
+    : fromContract;
 }

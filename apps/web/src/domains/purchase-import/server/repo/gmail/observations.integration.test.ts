@@ -166,6 +166,10 @@ describe("immutable Email observations", () => {
       applicationVerified: false,
       judgment: { classification: "unrelated", stage: "decision" },
     });
+    const expectedRecords = [
+      { entity: "email", id: mail.shortcode },
+      { entity: "purchase", id: fixture.order.shortcode },
+    ];
     for (const codes of [
       [mail.shortcode],
       [fixture.order.shortcode],
@@ -177,12 +181,7 @@ describe("immutable Email observations", () => {
       });
       expect(
         audit.items.find((row) => row.id === prediction.id)?.records,
-      ).toEqual(
-        expect.arrayContaining([
-          { entity: "email", id: mail.shortcode },
-          { entity: "purchase", id: fixture.order.shortcode },
-        ]),
-      );
+      ).toEqual(expect.arrayContaining(expectedRecords));
       const outcomes = await listEmailDecisions(ctx.db, {
         kind: "mail_import_outcome",
         recordIds: codes,
@@ -192,12 +191,7 @@ describe("immutable Email observations", () => {
       );
       expect(
         outcomes.items.find((row) => row.id === outcomeId)?.records,
-      ).toEqual(
-        expect.arrayContaining([
-          { entity: "email", id: mail.shortcode },
-          { entity: "purchase", id: fixture.order.shortcode },
-        ]),
-      );
+      ).toEqual(expect.arrayContaining(expectedRecords));
     }
   });
   it("captures external bytes obtained by existing retention staging", async () => {
@@ -262,7 +256,7 @@ describe("immutable Email observations", () => {
       .select()
       .from(emailClassificationObservation);
     if (!observation) throw new Error("Synthetic staged observation missing");
-    expect(await publicationOf(observation.id)).toMatchObject({
+    expect(observation.publication).toMatchObject({
       originalCapture: { status: "complete" },
       logicalInputCapture: {
         version: "gmail-logical-inputs-v1",
@@ -413,7 +407,7 @@ describe("immutable Email observations", () => {
     expect(predictions).toHaveLength(1);
     const prediction = predictions[0];
     if (!email || !prediction) throw new Error("Synthetic prediction missing");
-    expect(await publicationOf(prediction.id)).toMatchObject({
+    expect(prediction.publication).toMatchObject({
       originalCapture: {
         status: "complete",
         version: "gmail-original-v1",

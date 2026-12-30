@@ -239,7 +239,7 @@ export async function checkSurvivorValues(
     survivorValues: Readonly<Record<string, Json>>;
   },
   readRecord: ReadMergeRecord,
-): Promise<Record<string, Json>> {
+): Promise<void> {
   const { conflicts } = await readMergeConflicts(
     db,
     { entity: input.entity, ids: [input.keepId, ...input.mergeIds] },
@@ -263,5 +263,4 @@ export async function checkSurvivorValues(
         `survivorValues.${field} must be one of the merge candidates' values (${conflict.values.map((candidate) => `${candidate.id}: ${candidate.display}`).join(", ")}).`,
       );
   }
-  return { ...input.survivorValues };
 }

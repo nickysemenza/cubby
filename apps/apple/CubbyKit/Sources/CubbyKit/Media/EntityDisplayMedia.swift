@@ -117,7 +117,6 @@ extension DisplayImageSummary {
     public func resolvedURL(surface: DisplayMediaSurface, entityKind: EntityKey?) -> URL? {
         DisplayMediaRepresentation.url(
             original: originalURL,
-            transparent: transparentURL,
             preferred: preferredURL,
             surface: surface,
             entityKind: entityKind,

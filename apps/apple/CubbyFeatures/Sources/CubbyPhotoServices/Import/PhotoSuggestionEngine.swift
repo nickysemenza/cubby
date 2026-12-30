@@ -115,8 +115,7 @@ package enum PhotoSuggestionEngine {
             photoID: photoID, summary: summary,
             deterministicCandidateID: winner(ranked)?.routing.id,
             allowedCandidateIDs: allowed.prefix(PhotoRoutingEvidence.maximumAllowedCandidates).map(
-                \.candidate.routing.id),
-            recordConfidence: ranked.first?.score.combined)
+                \.candidate.routing.id))
     }
 
     /// The top candidate when it wins outright: the only identity-tier candidate, or above its

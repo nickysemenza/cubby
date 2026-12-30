@@ -43,7 +43,7 @@ describe("Work quality coverage", () => {
   const ctx = withTestDb();
   it("routes each open evaluator check once for its owning entity", async () => {
     expect(new Set(scoredEntities)).toEqual(new Set(shortcodeEntities));
-    const { sources } = await workQueueComposition();
+    const { sources } = workQueueComposition();
     for (const entity of scoredEntities) {
       const declared = sources
         .filter(
@@ -89,7 +89,7 @@ describe("Work quality coverage", () => {
       note: "Synthetic image search.",
     });
     await publishQualityFixtures(ctx.db, "product");
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const page = await readWorkCausesWith(ctx.db, composition, {
       memberPartyId: null,
       memberOnly: false,
@@ -100,7 +100,7 @@ describe("Work quality coverage", () => {
     ]);
   });
   it("plans every quality source in member and household summaries", async () => {
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const sources = composition.sources.filter(
       (source) =>
         source.id.startsWith("quality-settlement:") ||
@@ -176,7 +176,7 @@ describe("Work quality coverage", () => {
       .insert(decision)
       .values({ ...assignment, kind: "none", at: new Date("2026-01-01") });
     await publishQualityFixtures(ctx.db, "expense");
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const read = async () =>
       (
         await readRecordWorkQueueWith(ctx.db, composition, {
@@ -272,7 +272,7 @@ describe("Work quality coverage", () => {
       date: householdDaysAgo(-2),
       itemizationExpectation: "required",
     });
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const summary = async (party: typeof member.id) =>
       (
         await readWorkCausesWith(
@@ -384,7 +384,7 @@ describe("Work quality coverage", () => {
       itemizationExpectation: "required",
     });
     await publishQualityFixtures(ctx.db, "purchase");
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const page = async (cause: string) =>
       (
         await readWorkCausesWith(ctx.db, composition, {
@@ -422,7 +422,7 @@ describe("Work quality coverage", () => {
     const product = await insertFieldsFixture(ctx.db, "product", {
       name: "Synthetic lamp",
     });
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const page = async (
       party: typeof buyer,
       input: { reason?: string; cause?: string },
@@ -564,7 +564,7 @@ describe("Work quality coverage", () => {
         note: "Synthetic search",
         updatedAt: new Date("2020-01-01"),
       });
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const read = async (party: typeof viewer, reason: string) =>
       (
         await readWorkCausesWith(ctx.db, composition, {
@@ -625,7 +625,7 @@ describe("Work quality coverage", () => {
     const parcel = await mirror("shipment");
     const mail = await mirror("email", order.id);
     const full = await mirror("shopify");
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const scope = { memberPartyId: member.id, memberOnly: true };
     const detail = async (id: string) =>
       (
@@ -674,7 +674,7 @@ describe("Work quality coverage", () => {
       deviceId: host.id,
       installationId: crypto.randomUUID(),
     });
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const current = async (member: typeof owner | null) =>
       (
         await readRecordWorkQueueWith(ctx.db, composition, {
@@ -728,7 +728,7 @@ describe("Work quality coverage", () => {
       ),
     );
     await publishQualityFixtures(ctx.db, "planting");
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const read = { memberPartyId: member.id, memberOnly: true };
     const reason = "planting_location";
     const page = (cause?: string, cursor?: string) =>

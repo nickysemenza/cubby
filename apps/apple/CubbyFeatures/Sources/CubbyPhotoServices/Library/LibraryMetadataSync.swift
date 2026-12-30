@@ -29,11 +29,8 @@ package final class LibraryMetadataSync {
     }
 
     package private(set) var isRunning = false
-    package private(set) var sentCount = 0
     /// Every candidate this pass has finished with, success or failure — what `currentActivities`
-    /// drives its progress bar from. `sentCount` alone stalls the bar on a library with a lot of
-    /// already-classified-elsewhere or momentarily-unsendable candidates, since neither a skip nor
-    /// a failure ever touched it.
+    /// drives its progress bar from.
     package private(set) var processedCount = 0
     package private(set) var totalCount = 0
     /// Set on the transition into running, cleared alongside `isRunning`. SwiftUI reads
@@ -232,7 +229,6 @@ package final class LibraryMetadataSync {
     /// its current `modificationDate`, then sends the rest in bounded transactional pages. Counters reset at
     /// the top so neither a fresh run nor a replanned pass briefly shows the previous pass's totals.
     private func pass(token: UUID) async {
-        sentCount = 0
         processedCount = 0
         totalCount = 0
         let candidates = candidateProvider()
@@ -326,7 +322,6 @@ package final class LibraryMetadataSync {
                         }
                     }
                     guard !Task.isCancelled, runGeneration == token else { return }
-                    sentCount += current.count
                 } catch is CancellationError {
                     return
                 } catch {

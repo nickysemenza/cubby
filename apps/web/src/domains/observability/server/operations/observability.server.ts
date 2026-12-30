@@ -1,7 +1,5 @@
 import {
   type HouseholdPulse,
-  healthDigestData,
-  householdPulseData,
   sourcesOverviewData,
   qualityOverviewData,
 } from "@cubby/schemas/observability";
@@ -11,15 +9,14 @@ import {
   externalCalendarFeedStateFor,
 } from "~/domains/calendar/server/repo/client";
 import { observabilityContract } from "~/domains/observability/observability.contract";
-import {
-  markActivitySeen,
-  pulseKey,
-  seenKey,
-} from "~/domains/observability/server/repo/activity-digest";
+import { markActivitySeen } from "~/domains/observability/server/repo/activity-digest";
 import { readFinanceAnomalies } from "~/domains/observability/server/repo/finance-anomalies";
 import { readHouseholdPulse } from "~/domains/observability/server/repo/household-pulse";
 import { readQualityOverview } from "~/domains/observability/server/repo/quality";
-import { readRecipeWaterfall } from "~/domains/observability/server/repo/recipe";
+import {
+  emptyRecipeCoverageCounts,
+  readRecipeWaterfall,
+} from "~/domains/observability/server/repo/recipe";
 import { readRecordTrace } from "~/domains/observability/server/repo/record-trace";
 import {
   computeSourceStatuses,
@@ -35,14 +32,11 @@ import {
 } from "~/domains/shipment/server/service/parcel/client";
 import { readProjectionFreshness } from "~/domains/work/server/repo/kernel-diagnostics";
 import { quietHoursEnd } from "~/lib/household-date";
-import { afterResponse } from "~/server/cf-env";
-import { getDatabaseFreshnessPort } from "~/server/db/freshness/client";
 import { loadQualityRubric } from "~/server/generic/data-quality/repo/hydrate";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import type { ExternalAccountQuotaStatus } from "~/server/generic/external-account/rpc";
 import { withFieldExplanationSnapshot } from "~/server/generic/field-explanation/repo/field-explanation-evidence";
 import { readAllProviderGates } from "~/server/machinery/cron-gate/read-all";
-import { createLogger } from "~/server/observability/log";
 import { readWithNightSnapshot } from "~/server/observability/snapshot-cache";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
@@ -80,113 +74,23 @@ async function parcelAccount(
     })),
   };
 }
-const pulseLog = createLogger("observability-pulse");
-const pulseRefreshing = new Set<string>();
-const pulseFailedUntil = new Map<string, number>();
-const PULSE_FRESH_MS = 300_000;
-const PULSE_FAILURE_BACKOFF_MS = 60_000;
-const pulseSnapshotSchema = householdPulseData.extend(
-  healthDigestData.pick({
-    activeRuns: true,
-    stalledRuns: true,
-    runsByHour: true,
-  }).shape,
-);
+async function inspectCalendarFeed(headers: Headers) {
+  const origin = calendarFeedOrigin(headers);
+  const state = origin && (await externalCalendarFeedStateFor(origin));
+  return state ? state.inspect() : null;
+}
 
-export async function memberPulse(
+export function memberPulse(
   ctx: AuthenticatedOperationContext,
   forceRefresh = false,
 ) {
-  const compute = () =>
-    readHouseholdPulse(
-      ctx.auth.userId,
-      () => ctx.db,
-      async () => {
-        const origin = calendarFeedOrigin(ctx.headers);
-        const state = origin && (await externalCalendarFeedStateFor(origin));
-        return state ? state.inspect() : null;
-      },
-      forceRefresh,
-    );
-  if (forceRefresh) return compute();
-
-  // Prefer the cached snapshot with stale-while-revalidate during daytime so
-  // telemetry readers (e.g. /system/runs) never block on a full recomputation.
-  const now = new Date();
-  const until = quietHoursEnd(now);
-  if (until !== null) return compute();
-
-  const port = getDatabaseFreshnessPort();
-  if (!port) return compute();
-
-  const key = pulseKey(ctx.auth.userId);
-  const [snapshot, watermark] = await Promise.all([
-    port.readObservabilitySnapshot(key),
-    port.readObservabilitySnapshot(seenKey(ctx.auth.userId)),
-  ]);
-  if (snapshot?.version !== 1) return compute();
-
-  let data: ReturnType<typeof pulseSnapshotSchema.parse>;
-  try {
-    const raw =
-      typeof snapshot.payload === "string"
-        ? JSON.parse(snapshot.payload)
-        : snapshot.payload;
-    data = pulseSnapshotSchema.parse(raw);
-  } catch (error) {
-    pulseLog.warn("Pulse snapshot failed schema parse", { key, error });
-    return compute();
-  }
-
-  const stale =
-    Boolean(snapshot.dirty) ||
-    !(now.getTime() - Date.parse(snapshot.computedAt) < PULSE_FRESH_MS);
-  if (
-    stale &&
-    !pulseRefreshing.has(key) &&
-    now.getTime() >= (pulseFailedUntil.get(key) ?? 0)
-  ) {
-    pulseRefreshing.add(key);
-    await afterResponse(async () => {
-      try {
-        await compute();
-        pulseFailedUntil.delete(key);
-      } catch (error) {
-        pulseFailedUntil.set(key, Date.now() + PULSE_FAILURE_BACKOFF_MS);
-        pulseLog.warn("Pulse snapshot refresh failed", { key, error });
-      } finally {
-        pulseRefreshing.delete(key);
-      }
-    });
-  }
-
-  if (
-    watermark?.version === 1 &&
-    watermark.computedAt > (data.handledDigest.sinceAt ?? "")
-  ) {
-    data = {
-      ...data,
-      handledDigest: {
-        ...data.handledDigest,
-        sinceAt: watermark.computedAt,
-        items: data.handledDigest.items.map((item) => ({
-          ...item,
-          sinceLastSeenCount: 0,
-        })),
-      },
-    };
-  }
-
-  return {
-    meta: {
-      computedAt: snapshot.computedAt,
-      fromCache: true,
-      nightMode: false,
-      quietHoursActive: false,
-      quietHoursUntil: null,
-    },
-    data,
-  };
+  return readHouseholdPulse(
+    ctx.auth.userId,
+    () => ctx.db,
+    () => inspectCalendarFeed(ctx.headers),
+    forceRefresh,
+    !forceRefresh,
+  );
 }
 export const observabilityHandlers = implementOperationDomain(
   observabilityContract,
@@ -207,12 +111,9 @@ export const observabilityHandlers = implementOperationDomain(
             shopGate,
             parcelAccount,
             readProviderGates: () =>
-              readAllProviderGates(ctx.db, async () => {
-                const origin = calendarFeedOrigin(ctx.headers);
-                const state =
-                  origin && (await externalCalendarFeedStateFor(origin));
-                return state ? state.inspect() : null;
-              }),
+              readAllProviderGates(ctx.db, () =>
+                inspectCalendarFeed(ctx.headers),
+              ),
           }),
         input?.forceRefresh,
         true,
@@ -243,14 +144,7 @@ export const observabilityHandlers = implementOperationDomain(
     recipeCoverage: async (ctx, input) => {
       if (quietHoursEnd(new Date())) {
         return {
-          counts: {
-            totalLines: 0,
-            linkedIngredient: 0,
-            linkedProduct: 0,
-            hasNutrition: 0,
-            hasUnitConversion: 0,
-            hasUsablePrice: 0,
-          },
+          counts: emptyRecipeCoverageCounts(),
           nextAfter: null,
           skippedQuietHours: true,
         };

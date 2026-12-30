@@ -1,6 +1,6 @@
+import type { FilterPatch } from "@cubby/schemas/entity-definitions/list-filters";
 import { taskStatusSchema } from "@cubby/schemas/task-fields";
 
-import type { FilterPatch } from "~/entity/filters";
 import { resolveDueRange } from "~/entity/presentation/task-options";
 import { resolveDateRange } from "~/lib/date-range-presets";
 

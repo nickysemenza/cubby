@@ -327,6 +327,7 @@ struct CalendarLayoutGoldenTests {
             let stacked = CalendarLayout.stackIntervals(
                 vector.intervals.map { .init(id: $0.id, start: $0.start, end: $0.end) })
             #expect(stacked.lanes == vector.expect.lanes, "\(vector.name)")
+            #expect(stacked.placed.count == vector.intervals.count, "\(vector.name)")
             #expect(
                 zip(vector.intervals, stacked.placed).map { Lane(id: $0.id, lane: $1) }
                     == vector.expect.placed,
@@ -344,6 +345,7 @@ struct CalendarTotalsTests {
             CalendarDay(actualSpend: 0.2, mealCount: 1, dinnerCount: 2),
             CalendarDay(actualSpend: -5, openTaskCount: 1, mealCount: 1, unslottedMealCount: 1),
         ]
+        #expect(CalendarTotals.sum(Array(days.prefix(2))).actualSpend == 0.3)
         let total = CalendarTotals.sum(days)
         #expect(total.dayCount == 3)
         #expect(total.actualSpend == -4.7)
@@ -356,7 +358,7 @@ struct CalendarTotalsTests {
     @Test func lateDaysFollowTheDueDay() {
         let today = CalendarDays.epochDay("2026-12-10")!
         let task = CalendarEntry(
-            key: "task:TSK-1", kind: .task, recordID: "TSK-1", title: "Synthetic task", start: today - 7,
+            key: "task:TSK-1", kind: .task, recordID: "TSK-1", title: "Synthetic task", start: today - 10,
             end: today - 6, dueDay: today - 7)
         #expect(task.lateDays(today: today) == 7)
         #expect(task.lateDays(today: today - 7) == nil)

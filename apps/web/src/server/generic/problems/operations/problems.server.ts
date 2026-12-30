@@ -5,7 +5,6 @@ import { z } from "zod";
 
 import { integrityProblemsContract } from "~/contracts/entity-integrity.contract";
 import {
-  problemReportWantsCounts,
   problemsContract,
   problemsStreamsContract,
 } from "~/contracts/problems.contract";
@@ -34,7 +33,7 @@ export const problemsHandlers = implementOperationDomain(problemsContract, {
   deleteUnused: (context, input) =>
     deleteUnusedIngredientsWorkflow(context, input),
   report: async (context, input) => {
-    if (problemReportWantsCounts(input) || input.type === undefined)
+    if (input.countsOnly === true || input.type === undefined)
       return readProblemCounts(context);
     const key = z.enum(expectedProblemKeys).safeParse(input.type);
     if (!key.success)

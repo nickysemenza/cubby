@@ -21,7 +21,7 @@ struct BrowserCompanionTests {
 
     /// Answers every request with `reply` and returns each operation id and input it saw.
     private func capture(
-        status: Int = 200, reply: String, _ body: (CubbyClient) async throws -> Void
+        reply: String, _ body: (CubbyClient) async throws -> Void
     ) async throws -> [(operation: String, input: JSONValue?)] {
         defer { BrowserCompanionStub.handler.withLock { $0 = nil } }
         let seen = Mutex<[(operation: String, input: JSONValue?)]>([])
@@ -31,7 +31,7 @@ struct BrowserCompanionTests {
                 #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic-token")
                 let operation = request.url?.lastPathComponent ?? ""
                 seen.withLock { $0.append((operation, StubNetworking.operationInput(of: request))) }
-                return (status, Data(reply.utf8))
+                return (200, Data(reply.utf8))
             }
         }
         try await body(try client())

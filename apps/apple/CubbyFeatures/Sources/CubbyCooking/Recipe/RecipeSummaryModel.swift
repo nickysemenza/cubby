@@ -8,7 +8,7 @@ import Foundation
 /// recipe-level cost and energy estimates. Scaling % is mass over the anchor line's mass, so it
 /// is the same at every scale. Nothing here estimates a mass a line does not state; a line
 /// without one is a data gap (◐) and makes the total a floor.
-struct RecipeSummaryModel {
+package struct RecipeSummaryModel {
     struct RelatedRecipe: Identifiable {
         let id: String
         let name: String?
@@ -98,7 +98,7 @@ struct RecipeSummaryModel {
     let calories: MeasuredAmount
     let headnote: String?
 
-    init(plan: RecipeCookPlan, raw: JSONValue) {
+    package init(plan: RecipeCookPlan, raw: JSONValue) {
         self.plan = plan
         let rawSections = raw["sections"]?.arrayValue ?? []
         sections = plan.sections.map { section in
@@ -254,17 +254,6 @@ enum RecipeStepTimers {
 /// the member's picked scale and Make / Already made choices.
 package enum RecipeWorkflowSetting {
     package static func make(
-        factor: Double,
-        alreadyMade: Set<Int>,
-        raw: JSONValue
-    ) -> ReportSetting? {
-        guard let plan = RecipeCookPlan(recipe: raw) else {
-            return abs(factor - 1.0) > 0.0001 ? ReportSetting(scale: factor, decisions: nil) : nil
-        }
-        return make(factor: factor, alreadyMade: alreadyMade, model: RecipeSummaryModel(plan: plan, raw: raw))
-    }
-
-    static func make(
         factor: Double,
         alreadyMade: Set<Int>,
         model: RecipeSummaryModel

@@ -56,10 +56,13 @@ const imageBrowserMedia = publicImageUrlSummary.extend({
 });
 // A card shows the server-preferred representation: the background-removed
 // cutout when one is ready and the image is not pinned to its original.
-function shelfImages(entity: BrowserRoutedEntity, row: ShelfRow) {
+function shelfCover(
+  entity: BrowserRoutedEntity,
+  row: ShelfRow,
+): { url: string | null; count: number } {
   if (entity !== "image") {
-    const { image } = rowDisplayCover(row);
-    return image ? [{ id: image.id, url: preferredImageUrl(image) }] : [];
+    const { image, count } = rowDisplayCover(row);
+    return { url: image ? preferredImageUrl(image) : null, count };
   }
   const image = imageBrowserMedia.safeParse(row);
   if (
@@ -71,10 +74,10 @@ function shelfImages(entity: BrowserRoutedEntity, row: ShelfRow) {
         storageStatus: image.data.storageStatus,
       }))
   ) {
-    return [];
+    return { url: null, count: 0 };
   }
   const url = publicImageUrl(image.data);
-  return url ? [{ id: image.data.id, url }] : [];
+  return url ? { url, count: 1 } : { url: null, count: 0 };
 }
 
 /**
@@ -116,9 +119,15 @@ export function EntityShelf<TRow extends ShelfRow>({
   const queryClient = useQueryClient();
   useEntityMetadata(entity);
   const [imageFit, setImageFit] = useState<"fit" | "fill">("fit");
-  const omitted = contactSheet
-    ? items.filter((record) => shelfImages(entity, record).length === 0).length
-    : 0;
+  const contactSheetCovers = contactSheet
+    ? new Map(items.map((record) => [record.id, shelfCover(entity, record)]))
+    : null;
+  let omitted = 0;
+  if (contactSheetCovers) {
+    for (const cover of contactSheetCovers.values()) {
+      if (!cover.url) omitted += 1;
+    }
+  }
   return (
     <>
       {contactSheet && (
@@ -156,16 +165,13 @@ export function EntityShelf<TRow extends ShelfRow>({
         onRetry={onRetry}
         emptyState={emptyState ?? <EntityEmptyState entity={entity} />}
         renderCard={(record) => {
-          const images = shelfImages(entity, record);
+          const cover =
+            contactSheetCovers?.get(record.id) ?? shelfCover(entity, record);
           const title = shelfTitle(entity, record);
           const params = browserEntityDetailParams(entity, record.id);
           if (contactSheet) {
-            const image = images[0];
-            if (!image) return null;
-            const totalPhotos =
-              entity === "image"
-                ? images.length
-                : rowDisplayCover(record).count;
+            if (!cover.url) return null;
+            const imageUrl = cover.url;
             return (
               <LazyTooltip
                 key={record.id}
@@ -175,14 +181,14 @@ export function EntityShelf<TRow extends ShelfRow>({
                 className={IMAGE_PREVIEW_POPUP_CLASS}
                 content={() => (
                   <ImagePreviewCard
-                    src={image.url}
+                    src={imageUrl}
                     alt={title}
                     fit={imageFit === "fit" ? "contain" : "cover"}
                     previewMeta={recordHoverPreviewMeta(
                       queryClient,
                       entity,
                       record,
-                      { photoCount: totalPhotos },
+                      { photoCount: cover.count },
                     )}
                   />
                 )}
@@ -214,7 +220,7 @@ export function EntityShelf<TRow extends ShelfRow>({
                   }}
                 >
                   <Image
-                    src={image.url}
+                    src={imageUrl}
                     alt=""
                     preview={false}
                     displayWidth={32}
@@ -242,12 +248,8 @@ export function EntityShelf<TRow extends ShelfRow>({
               record={record}
               to={entities[entity].routes.detail}
               params={params}
-              image={images[0]?.url}
-              extraCount={
-                (entity === "image"
-                  ? images.length
-                  : rowDisplayCover(record).count) - 1
-              }
+              image={cover.url ?? undefined}
+              extraCount={cover.count - 1}
               title={title}
               figure={cardMeta.figure?.node}
               facts={cardMeta.facts}

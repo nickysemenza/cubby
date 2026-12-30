@@ -97,7 +97,6 @@ import { vendorPurchaseFolds } from "~/domains/vendor/server/policy/purchase-fol
 import {
   compactVendorNameCollisions,
   preferredVendor,
-  vendorDescriptorResolution,
   vendorNameResolution,
 } from "~/domains/vendor/server/policy/vendor-identity";
 import { vendorStatementLabels } from "~/domains/vendor/server/repo/merchant-vendor-inference";
@@ -856,47 +855,6 @@ export async function findVendorCompactCollisions(
   return matchVendorCompactRows(rows, input.names, distinct);
 }
 
-/**
- * Resolve or suggest existing Vendors for a descriptor label without mutating.
- * Returns exact matches first, else probable compact-name spelling collisions.
- */
-export async function suggestVendorDescriptorMatches(
-  db: Database | DrizzleTransaction,
-  name: string,
-  options?: {
-    distinctFrom?: readonly string[];
-    excludeId?: VendorId;
-    ordinaryOnly?: boolean;
-    allowLoose?: boolean;
-  },
-) {
-  const rows = await unwrapDb(db)
-    .select({
-      id: vendor.id,
-      shortcode: vendor.shortcode,
-      name: vendor.name,
-      aliases: vendor.aliases,
-    })
-    .from(vendor)
-    .where(
-      and(
-        notDeleted(vendor),
-        options?.ordinaryOnly ? isNull(vendor.systemKey) : undefined,
-      ),
-    );
-  const distinct = await readDistinctVendorPairs(db);
-  return vendorDescriptorResolution(
-    rows,
-    name,
-    distinct,
-    options?.distinctFrom,
-    {
-      allowLoose: options?.allowLoose,
-      excludeId: options?.excludeId,
-    },
-  );
-}
-
 /** Resolve a unique name or alias under the same gate that protects creation. */
 export const findOrCreateVendor = async (
   db: Database | DrizzleTransaction,
@@ -1284,17 +1242,13 @@ export const updateVendor = defineMutationWriter({
     });
 
     if (data.orderEmailSenders !== undefined)
-      await publishBackgroundTasks(
-        db,
-        [
-          {
-            kind: "maintenance.purchase-discovery",
-            wake: "repair",
-            requestedAt: new Date().toISOString(),
-          },
-        ],
-        { source: "vendor-sender-edit" },
-      );
+      await publishBackgroundTasks(db, [
+        {
+          kind: "maintenance.purchase-discovery",
+          wake: "repair",
+          requestedAt: new Date().toISOString(),
+        },
+      ]);
     return readOutput({ entityId: id });
   },
 });

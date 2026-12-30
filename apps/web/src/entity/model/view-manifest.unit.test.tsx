@@ -1,4 +1,5 @@
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
+import { isMultiFilterKind } from "@cubby/schemas/entity-definitions/list-filters";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -6,7 +7,6 @@ import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
 import { findUnexpandedRangeFilter } from "~/server/generic/problems/repo/problem-filter-semantics";
 
 import { getEntityFilters } from "../filter-manifest";
-import { isMultiFilterKind } from "../filters";
 import { isViewActive, viewsForEntity } from "./view-manifest";
 
 const queryClient = await metadataQueryClient();

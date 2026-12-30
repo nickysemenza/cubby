@@ -1,3 +1,4 @@
+import { multiSelectFilterFn } from "@cubby/schemas/entity-definitions/list-filters";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import {
   kernelActorLabel,
@@ -33,7 +34,6 @@ import { identityWidthClassName } from "~/entity/entity-list/identity-list-confi
 import { entitySupportsDisplayImage } from "~/entity/entity-media/entity-display-images";
 import { readRecordField } from "~/entity/entity-references";
 import { manifestFilterConfig } from "~/entity/filter-manifest";
-import { multiSelectFilterFn } from "~/entity/filters";
 import { useEntityMetadata, listFieldPresentation } from "~/entity/metadata";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { readPathValue } from "~/entity/read-path";

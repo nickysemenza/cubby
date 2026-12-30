@@ -136,4 +136,55 @@ describe("visual identification coverage", () => {
       facts: "Category hint: Synthetic produce",
     });
   });
+
+  it("compares reference images when a large-roster text shortlist abstains", async () => {
+    const codes = [
+      "PRD-4K7M",
+      "PRD-4K7N",
+      "PRD-4K7P",
+      "PRD-4K7Q",
+      "PRD-4K7R",
+      "PRD-4K7S",
+      "PRD-4K7T",
+      "PRD-4K7V",
+      "PRD-4K7W",
+    ];
+    const candidates = codes.map((code) =>
+      candidate(code, `https://example.test/${code}.jpg`),
+    );
+    const loadedUrls: string[] = [];
+    const decisions = [null, null];
+    const rejected = await evaluateVisualProductCandidates({
+      source,
+      candidates,
+      decide: async () => choice(decisions.shift() ?? null),
+      loadImage: async (url) => {
+        loadedUrls.push(url);
+        return source;
+      },
+    });
+    expect(loadedUrls).toHaveLength(8);
+    expect(rejected).toMatchObject({
+      outcome: "no_match",
+      candidates: [],
+      coverage: { retrieved: 9, referenced: 9, state: "compared_but_rejected" },
+    });
+
+    const loadedForMatch: string[] = [];
+    const matchDecisions = [null, 0];
+    const matched = await evaluateVisualProductCandidates({
+      source,
+      candidates,
+      decide: async () => choice(matchDecisions.shift() ?? null),
+      loadImage: async (url) => {
+        loadedForMatch.push(url);
+        return source;
+      },
+    });
+    expect(loadedForMatch).toHaveLength(8);
+    expect(matched.outcome).toBe("suggestions");
+    expect(matched.candidates.map((entry) => entry.productId)).toEqual([
+      "PRD-4K7M",
+    ]);
+  });
 });

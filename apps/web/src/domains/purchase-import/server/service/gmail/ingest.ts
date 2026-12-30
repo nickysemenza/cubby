@@ -1362,17 +1362,13 @@ async function acquireEligible(
             decision.classification === "related" &&
             (session || input.reclassify)
           )
-            await publishBackgroundTasks(
-              tx,
-              [
-                {
-                  kind: "maintenance.purchase-discovery",
-                  wake: "mail",
-                  requestedAt: new Date().toISOString(),
-                },
-              ],
-              { source: "mail-classified" },
-            );
+            await publishBackgroundTasks(tx, [
+              {
+                kind: "maintenance.purchase-discovery",
+                wake: "mail",
+                requestedAt: new Date().toISOString(),
+              },
+            ]);
           return {
             kind: "saved",
             orderMailId,

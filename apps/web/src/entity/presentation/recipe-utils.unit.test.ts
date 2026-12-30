@@ -4,6 +4,7 @@ import {
   withMacros,
   type MeasureEstimate,
 } from "@cubby/schemas/nutrition";
+import { recipeServingsForRead } from "@cubby/schemas/recipe-shared";
 import { testShortcode } from "@cubby/schemas/testing";
 import { expect, it } from "vite-plus/test";
 
@@ -18,7 +19,6 @@ import {
 
 import {
   buildRecipeKicker,
-  getEffectiveServings,
   getRecipeNutritionBasis,
   getServingBasis,
   recipeMacroSegments,
@@ -91,10 +91,10 @@ it("reads the serving envelope without recomputing a fallback from yield", () =>
         },
       },
     },
-  } satisfies Parameters<typeof getEffectiveServings>[0];
-  expect(getEffectiveServings(inherited)).toBe(4);
+  } satisfies Parameters<typeof recipeServingsForRead>[0];
+  expect(recipeServingsForRead(inherited)).toBe(4);
   expect(
-    getEffectiveServings({
+    recipeServingsForRead({
       fields: {
         servings: fieldValueFixture(
           entityFieldEnvelopeSchemas.recipe.detail.shape.fields.shape.servings,

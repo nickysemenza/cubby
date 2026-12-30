@@ -13,10 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { readRun } from "~/domains/run/server/repo/run";
 import { loadRunDetail } from "~/domains/run/server/repo/run-detail";
-import {
-  listTrackingSiteConfig,
-  listTrackingSites,
-} from "~/domains/shipment/server/repo/browser-carrier-target";
+import { listTrackingSiteConfig } from "~/domains/shipment/server/repo/browser-carrier-target";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
   admissionClockOffset,
@@ -427,7 +424,7 @@ describe("browser evidence acquisition", () => {
     });
     const carrier = await carrierWith(UPS_TEMPLATE, "UPS");
     const unconfigured = await insert(db, "vendor", { name: "USPS" });
-    expect(await listTrackingSites(db)).toEqual([
+    expect((await listTrackingSiteConfig(db)).trackingSites).toEqual([
       { origin: UPS_ORIGIN, label: "UPS" },
     ]);
 
@@ -527,7 +524,7 @@ describe("browser evidence acquisition", () => {
     });
     const carrier = await carrierWith(UPS_TEMPLATE, "UPS");
     await carrierWith(USPS_TEMPLATE, "USPS");
-    expect(await listTrackingSites(db)).toEqual([
+    expect((await listTrackingSiteConfig(db)).trackingSites).toEqual([
       { origin: UPS_ORIGIN, label: "UPS" },
       { origin: USPS_ORIGIN, label: "USPS" },
     ]);
@@ -692,7 +689,7 @@ describe("browser evidence acquisition", () => {
       "https://www.fedex.com/fedextrack/?trknbr={trackingNumber}",
       "FedEx",
     );
-    const sites = await listTrackingSites(db);
+    const sites = (await listTrackingSiteConfig(db)).trackingSites;
     expect(
       sites.find((s) => s.origin === "https://long.carrier.example")?.label
         .length,

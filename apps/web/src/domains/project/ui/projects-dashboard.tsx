@@ -1,11 +1,18 @@
 import { optionPhase } from "@cubby/schemas/entity-definitions/definition-constants";
+import {
+  decodeFilters,
+  encodeFilters,
+  filterGetterFromColumnFilters,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type { projectImageSummariesOut } from "@cubby/schemas/image";
 import { publicImageUrl } from "@cubby/schemas/image-summary";
 import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useMemo } from "react";
+import type { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ProjectSiteList } from "~/entity/components/project-sites";
@@ -21,12 +28,6 @@ import {
   useEntityDisplayImages,
 } from "~/entity/entity-media/entity-display-images";
 import { getEntityFilters } from "~/entity/filter-manifest";
-import {
-  decodeFilters,
-  encodeFilters,
-  filterGetterFromColumnFilters,
-} from "~/entity/filters";
-import { type ProjectImageSummaries } from "~/entity/image-queries";
 import { useEntityMetadata } from "~/entity/metadata";
 import { SavedViewsMenu } from "~/entity/table/data-table-views";
 import { FilterPills } from "~/entity/table/filter-pills";
@@ -81,7 +82,7 @@ const ProjectAnalytics = lazy(() =>
 export type DashboardView = "overview" | "analytics";
 
 /** Cover image (first attached image) per project id — keyed lookup for the gallery/overview cards. */
-type CoverImages = ProjectImageSummaries;
+type CoverImages = z.output<typeof projectImageSummariesOut>;
 
 const NO_PROJECT_IDS: string[] = [];
 const NO_PROJECTS: ProjectOut[] = [];

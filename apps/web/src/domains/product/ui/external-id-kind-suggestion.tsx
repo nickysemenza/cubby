@@ -47,7 +47,6 @@ export function ExternalIdKindSuggestion<TFieldValues extends FieldValues>({
   const source = basisValueOf(watched[1]);
   const identifier = basisValueOf(watched[2]);
   const url = basisValueOf(watched[3]);
-  // `brandName` is undefined while the Brand label is still loading.
   const enabled =
     brandName !== undefined &&
     source != null &&

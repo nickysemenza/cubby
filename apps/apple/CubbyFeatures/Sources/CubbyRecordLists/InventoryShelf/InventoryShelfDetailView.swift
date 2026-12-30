@@ -599,8 +599,8 @@
                     clearError = nil
                     edit = nil
                     showingMergedOwnership = true
-                } else if let editable = request.confirmedEditorItem(confirmed) {
-                    edit = InventoryShelfEditorRequest(item: editable, section: section)
+                } else if request.matchesCareContext(confirmed) {
+                    edit = InventoryShelfEditorRequest(item: confirmed, section: section)
                 } else {
                     ownershipError = .from(
                         message: "The item changed. Review it and choose what to edit again.")
@@ -620,13 +620,8 @@
             guard selection.quantity(tag: tag) > 0 else { return }
             selection.clear(tag)
             let change = EditInventoryShelfInputChange.tags(.init(groups: selection.groups))
-            let retryID = pendingClear.flatMap {
-                $0.inventoryId == item.id && $0.change == change && $0.version == item.version
-                    ? $0.requestId : nil
-            }
-            let request = EditInventoryShelfInput(
-                inventoryId: item.id, version: item.version, requestId: retryID ?? UUID().uuidString,
-                change: change)
+            let request = EditInventoryShelfInput.retryable(
+                inventoryID: item.id, version: item.version, change: change, previous: pendingClear)
             pendingClear = request
             clearError = nil
             do {

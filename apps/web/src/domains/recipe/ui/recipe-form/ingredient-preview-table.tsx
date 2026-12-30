@@ -411,10 +411,7 @@ export type IngredientResolveGroup =
 export function useIngredientResolver() {
   const { resolveNames, isResolving } = useResolveIngredientNames();
   // How many names the in-flight resolve covers, for user-visible feedback.
-  const [progress, setProgress] = useState<{ done: number; total: number }>({
-    done: 0,
-    total: 0,
-  });
+  const [pendingCount, setPendingCount] = useState(0);
 
   const resolveGroups = async (
     groups: readonly IngredientResolveGroup[],
@@ -425,15 +422,16 @@ export function useIngredientResolver() {
         : parsedIngredientLinesFromSection(group, { requireName: true }),
     );
     const uniqueNames = parsedIngredientNames(parsedGroups.flat());
-    setProgress({ done: 0, total: uniqueNames.length });
-
-    const matches = await resolveNames(uniqueNames);
-    setProgress({ done: uniqueNames.length, total: uniqueNames.length });
-
-    return parsedGroups.map((group) =>
-      group.map((item) => resolvedIngredientFormItem(item, matches)),
-    );
+    setPendingCount(uniqueNames.length);
+    try {
+      const matches = await resolveNames(uniqueNames);
+      return parsedGroups.map((group) =>
+        group.map((item) => resolvedIngredientFormItem(item, matches)),
+      );
+    } finally {
+      setPendingCount(0);
+    }
   };
 
-  return { resolveGroups, isResolving, progress };
+  return { resolveGroups, isResolving, pendingCount };
 }

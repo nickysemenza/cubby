@@ -508,7 +508,6 @@ const DECISION_GROUP_OPTIONS: readonly LocalGroupOption<DecisionCatalogTableRow>
       icon: "records",
       value: (row) => row.entity ?? "feature",
       groupLabel: (_value, row) => decisionScope(row),
-      noValueLabel: "Feature",
       header: (_group, groupRows) => {
         const entity = groupRows[0]?.entity;
         return entity

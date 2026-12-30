@@ -100,18 +100,15 @@ export async function recordSessionOperation<T>(
       return prior.result as T;
     }
     const output = await effect(database, key.runId);
-    if (options.external) {
-      try {
-        await completeOperation(q, key, output);
-      } catch (cause) {
-        throw createAppError(
-          "RUN_OPERATION_OUTCOME_UNCERTAIN",
-          "Read back the first operation before retrying.",
-          { cause },
-        );
-      }
-    } else {
+    try {
       await completeOperation(q, key, output);
+    } catch (cause) {
+      if (!options.external) throw cause;
+      throw createAppError(
+        "RUN_OPERATION_OUTCOME_UNCERTAIN",
+        "Read back the first operation before retrying.",
+        { cause },
+      );
     }
     return output;
   };

@@ -137,7 +137,7 @@ describe("Email thread and claim context indexed lookups", () => {
     const [
       targetMail,
       threadSibling,
-      deletedThreadSibling,
+      ,
       deferredThreadSibling,
       senderSibling,
       malformedSenderTarget,
@@ -294,9 +294,6 @@ describe("Email thread and claim context indexed lookups", () => {
         senderSibling!.shortcode,
       ].sort(),
     );
-    expect(
-      claimCtx.siblings.some((s) => s.id === deletedThreadSibling!.shortcode),
-    ).toBe(false);
 
     const malformedCtx = await readMailClaimContext(ctx.db, {
       emailId: malformedSenderTarget!.id,

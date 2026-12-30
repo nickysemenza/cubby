@@ -331,15 +331,18 @@ it("enqueues ownership sweeps after deploy for pre-v3 snapshots and becomes a no
   );
   await db.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
 
+  const readOwnershipSweeps = () =>
+    db.execute<{
+      compute: string;
+      op: string;
+      version: string;
+      dirtyAt: string;
+    }>(
+      sql`SELECT compute, op, version::text AS version, "dirtyAt"::text AS "dirtyAt" FROM "DerivedDirtyTarget" WHERE compute IN ('sweep:product.ownership', 'sweep:inventory.ownership') ORDER BY compute`,
+    );
+
   await refreshOwnershipSnapshots(db);
-  const queued = await db.execute<{
-    compute: string;
-    op: string;
-    version: string;
-    dirtyAt: string;
-  }>(
-    sql`SELECT compute, op, version::text AS version, "dirtyAt"::text AS "dirtyAt" FROM "DerivedDirtyTarget" WHERE compute IN ('sweep:product.ownership', 'sweep:inventory.ownership') ORDER BY compute`,
-  );
+  const queued = await readOwnershipSweeps();
   expect(queued.rows.map(({ compute, op }) => ({ compute, op }))).toEqual([
     { compute: "sweep:inventory.ownership", op: "sweep" },
     { compute: "sweep:product.ownership", op: "sweep" },
@@ -347,14 +350,7 @@ it("enqueues ownership sweeps after deploy for pre-v3 snapshots and becomes a no
 
   // Repeated after-deploy calls before completion preserve pending sweep versions and dirtyAt.
   await refreshOwnershipSnapshots(db);
-  const repeated = await db.execute<{
-    compute: string;
-    op: string;
-    version: string;
-    dirtyAt: string;
-  }>(
-    sql`SELECT compute, op, version::text AS version, "dirtyAt"::text AS "dirtyAt" FROM "DerivedDirtyTarget" WHERE compute IN ('sweep:product.ownership', 'sweep:inventory.ownership') ORDER BY compute`,
-  );
+  const repeated = await readOwnershipSweeps();
   expect(repeated.rows).toEqual(queued.rows);
 
   await sweepDerivedTargetPage(

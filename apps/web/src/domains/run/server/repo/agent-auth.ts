@@ -5,7 +5,6 @@ import { and, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { APP_ORIGIN, MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
-export type { PurchaseAgentConnectionStatus } from "@cubby/schemas/purchase-import-debug";
 import {
   oauthClient,
   oauthClientResource,
@@ -247,28 +246,32 @@ export async function verifyPurchaseAgentDelegation(
   return parsed.success ? parsed.data : null;
 }
 
-export function purchaseAgentOAuthCookie(token: string, secure: boolean) {
+function serializePurchaseAgentOAuthCookie(
+  encodedValue: string,
+  maxAge: number,
+  secure: boolean,
+) {
   const attributes = [
-    `${PURCHASE_AGENT_OAUTH_COOKIE}=${encodeURIComponent(token)}`,
+    `${PURCHASE_AGENT_OAUTH_COOKIE}=${encodedValue}`,
     "Path=/api/import/agent/oauth/callback",
     "HttpOnly",
     "SameSite=Lax",
-    `Max-Age=${OAUTH_STATE_TTL_SECONDS}`,
+    `Max-Age=${maxAge}`,
   ];
   if (secure) attributes.push("Secure");
   return attributes.join("; ");
 }
 
+export function purchaseAgentOAuthCookie(token: string, secure: boolean) {
+  return serializePurchaseAgentOAuthCookie(
+    encodeURIComponent(token),
+    OAUTH_STATE_TTL_SECONDS,
+    secure,
+  );
+}
+
 export function clearPurchaseAgentOAuthCookie(secure: boolean) {
-  const attributes = [
-    `${PURCHASE_AGENT_OAUTH_COOKIE}=`,
-    "Path=/api/import/agent/oauth/callback",
-    "HttpOnly",
-    "SameSite=Lax",
-    "Max-Age=0",
-  ];
-  if (secure) attributes.push("Secure");
-  return attributes.join("; ");
+  return serializePurchaseAgentOAuthCookie("", 0, secure);
 }
 
 export function readCookie(request: Request, name: string): string | null {

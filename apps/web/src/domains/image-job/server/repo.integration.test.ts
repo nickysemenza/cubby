@@ -3,7 +3,7 @@ import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { seedImageExecutionReceipts } from "~/domains/image-processing/server/repo/image-execution.fixtures";
+import { seedImageExecutionReceipts } from "~/domains/image-processing/server/testing/image-execution.fixtures";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { seedImageAnswerCost } from "~/server/ai/repo/image-answer-cost.fixtures";
 import { getDb } from "~/server/db/helpers/core";

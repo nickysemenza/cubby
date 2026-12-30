@@ -20,9 +20,6 @@ package final class PhotoEntityChooserModel {
 
     package let descriptor: EntityDescriptor
     package private(set) var captureDate: Date?
-    /// The current device Gregorian day used by callers that need the photo workflow's day
-    /// boundary; keeping it on the policy model makes timezone behavior injectable in tests.
-    package let currentGregorianDay: Date
     private let dateLane: GenericEntityListModel
     private let recentLane: GenericEntityListModel
     /// The one owner of recent next-page requests; see `drainRecents`.
@@ -94,7 +91,6 @@ package final class PhotoEntityChooserModel {
         client: CubbyClient,
         captureDates: [Date?],
         calendar: Calendar = Calendar(identifier: .gregorian),
-        now: Date = .now,
         searchDebounceNanoseconds: UInt64 = 250_000_000,
         loader: @escaping Loader
     ) {
@@ -106,7 +102,6 @@ package final class PhotoEntityChooserModel {
         // Keep the caller's timezone: tests and device-local photo boundaries both depend on
         // the Gregorian calendar being evaluated in the supplied local context.
         self.calendar = calendar
-        self.currentGregorianDay = calendar.startOfDay(for: now)
         self.loader = loader
         let semanticDateKey = Self.semanticDateKey(for: descriptor)
         self.semanticDateKey = semanticDateKey

@@ -17,7 +17,7 @@ import {
   recipeSection,
   recipeSectionIngredient,
 } from "~/server/db/schema";
-import { amountFormatter } from "~/server/generic/entity-report/repo/records";
+import { formatAmount } from "~/server/generic/entity-report/repo/records";
 
 export type NutritionImpact = {
   recipes: Array<{ id: string; name: string; amount: string }>;
@@ -35,11 +35,9 @@ export async function nutritionImpact(
   productIds: ProductId[],
 ): Promise<NutritionImpact> {
   const database = getDb(db);
+  const parsedIngredientId = parseEntityId("ingredient", ingredientId);
   const matches = and(
-    eq(
-      recipeSectionIngredient.ingredientId,
-      parseEntityId("ingredient", ingredientId),
-    ),
+    eq(recipeSectionIngredient.ingredientId, parsedIngredientId),
     notDeleted(recipeSectionIngredient),
     notDeleted(recipeSection),
     notDeleted(recipe),
@@ -54,7 +52,7 @@ export async function nutritionImpact(
     .innerJoin(recipe, eq(recipe.id, recipeSection.recipeId))
     .where(matches);
   const clock = createIntakeClock();
-  const [lines, rows, direct, formatAmount] = await Promise.all([
+  const [lines, rows, direct] = await Promise.all([
     database
       .select({
         id: recipe.shortcode,
@@ -133,10 +131,7 @@ export async function nutritionImpact(
         and(
           notDeleted(mealFoodEntry),
           or(
-            eq(
-              mealFoodEntry.ingredientId,
-              parseEntityId("ingredient", ingredientId),
-            ),
+            eq(mealFoodEntry.ingredientId, parsedIngredientId),
             inArray(mealFoodEntry.productId, productIds),
           ),
           gte(meal.date, shiftPlainDate(clock.today, -89)),
@@ -145,7 +140,6 @@ export async function nutritionImpact(
       )
       .orderBy(desc(meal.date), asc(mealFoodEntry.id))
       .limit(4000),
-    amountFormatter(),
   ]);
   const recipes = new Map<string, NutritionImpact["recipes"][number]>();
   for (const line of lines) {

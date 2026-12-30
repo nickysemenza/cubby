@@ -397,39 +397,35 @@ struct RecordPageFiguresView: View {
             }
         }
         .accessibilityElement(children: .combine)
-        if let jump = figure.jump {
-            Button {
-                onJump(jump)
-            } label: {
-                body
-                    .frame(maxWidth: .infinity, minHeight: CubbyTokens.hitTarget, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Jumps to \(Self.jumpTitle(for: jump, in: descriptor))")
-            .accessibilityIdentifier("recordPage.figure.\(figure.outputKey)")
-        } else {
-            body
-                .accessibilityIdentifier("recordPage.figure.\(figure.outputKey)")
-        }
+        figureJumpWrapper(for: figure, fullWidth: true) { body }
     }
 
     @ViewBuilder
     private func figureRow(_ figure: RecordPageFigure) -> some View {
-        let content = figureContent(figure)
+        figureJumpWrapper(for: figure, fullWidth: false) { figureContent(figure) }
+    }
+
+    @ViewBuilder
+    private func figureJumpWrapper<Content: View>(
+        for figure: RecordPageFigure, fullWidth: Bool, @ViewBuilder content: () -> Content
+    ) -> some View {
         if let jump = figure.jump {
             Button {
                 onJump(jump)
             } label: {
-                content
-                    .frame(minHeight: CubbyTokens.hitTarget)
+                content()
+                    .frame(
+                        maxWidth: fullWidth ? .infinity : nil,
+                        minHeight: CubbyTokens.hitTarget,
+                        alignment: fullWidth ? .leading : .center
+                    )
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityHint("Jumps to \(Self.jumpTitle(for: jump, in: descriptor))")
             .accessibilityIdentifier("recordPage.figure.\(figure.outputKey)")
         } else {
-            content
+            content()
                 .accessibilityIdentifier("recordPage.figure.\(figure.outputKey)")
         }
     }
@@ -545,7 +541,7 @@ struct RecordPageSectionView: View {
     let loads: RecordPageLoadStore
     let relationSections: [RelationSectionModel]
     let connectedRecords: ConnectedRecordsPreviewModel?
-    let quality: DetailQualityModel?
+    let missingFieldChecks: [String: DetailQualityModel.Check]
     let reportBatch: ReportBatchModel?
     var reportBatches: ReportBatchStore? = nil
     let runSession: RunConsoleSession?
@@ -571,22 +567,6 @@ struct RecordPageSectionView: View {
     private struct PhotoSelection: Identifiable { let id: String }
 
     private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
-
-    /// Failing quality checks mapped to fields owned by this section.
-    private var missingFieldChecks: [String: DetailQualityModel.Check] {
-        guard let failing = quality?.failing, !failing.isEmpty else { return [:] }
-        var map: [String: DetailQualityModel.Check] = [:]
-        let qualitySpec = descriptor.presentation.page.quality
-        for check in failing {
-            if let placement = qualitySpec[check.id],
-                placement.section == section.id,
-                let field = placement.field
-            {
-                map[field] = check
-            }
-        }
-        return map
-    }
 
     private var countText: String? {
         guard let count = section.count, count > 0 else { return nil }
@@ -623,7 +603,7 @@ struct RecordPageSectionView: View {
             }
             return countText.map { "\($0) items" }
         case .custom(_, _, _):
-            if let slot = firstReportSlot(in: section),
+            if let slot = firstReportSlot,
                 let presentation = reportBatch(for: slot)?.presentation(for: slot)
             {
                 if let digest = presentation.digest, !digest.isEmpty { return digest }
@@ -964,12 +944,7 @@ struct RecordPageSectionView: View {
                             )
                             .accessibilityIdentifier(
                                 "relation.row.\(model.target.key.rawValue).\(item.id)")
-                            if model.hasIndirectConnections,
-                                let paths = model.connectionEvidence[item.id]?.paths,
-                                !paths.isEmpty
-                            {
-                                RecordPathView(paths: paths)
-                            }
+                            indirectPathsView(for: item, in: model)
                         }
                     } else if usesInlinePurchaseReceipt && model.target.key == .expense {
                         HStack(alignment: .top, spacing: 0) {
@@ -1007,12 +982,7 @@ struct RecordPageSectionView: View {
                                 .accessibilityIdentifier(
                                     "relation.row.\(model.target.key.rawValue).\(item.id)")
                             }
-                            if model.hasIndirectConnections,
-                                let paths = model.connectionEvidence[item.id]?.paths,
-                                !paths.isEmpty
-                            {
-                                RecordPathView(paths: paths)
-                            }
+                            indirectPathsView(for: item, in: model)
                             if usesInlinePurchaseReceipt && model.target.key == .product {
                                 PurchaseReceiptGaps(product: PurchaseReceipt.gaps(in: item, entity: .product))
                             }
@@ -1021,6 +991,16 @@ struct RecordPageSectionView: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func indirectPathsView(for item: EntityRow, in model: RelationSectionModel) -> some View {
+        if model.hasIndirectConnections,
+            let paths = model.connectionEvidence[item.id]?.paths,
+            !paths.isEmpty
+        {
+            RecordPathView(paths: paths)
         }
     }
 
@@ -1306,7 +1286,7 @@ struct RecordPageSectionView: View {
                 } content: {
                     slotView
                 }
-            } else if let slot = firstReportSlot(in: section) {
+            } else if let slot = firstReportSlot {
                 RecordPageSectionFrame(
                     section: section,
                     place: place,
@@ -1367,8 +1347,7 @@ struct RecordPageSectionView: View {
         let photosFailed = awaitsPhotos && photos == .failed
         // When `needs_review`, the repair notice at the top of the page already carries its action.
         let showsRepairLink = purpose == "purchase_repair" && status != "needs_review"
-        let declaredDraws =
-            descriptor.presentation.page.sections.first(where: { $0.id == section.id })?.draws ?? []
+        let declaredDraws = declaredSection?.draws ?? []
         let orderedSlots = RunWorkPresentation.orderedWorkSlots(
             declaredDraws: declaredDraws, isLive: isLive)
         let visibleSlots = orderedSlots.filter { slot in
@@ -1385,12 +1364,7 @@ struct RecordPageSectionView: View {
         let isStillLoading =
             (reportBatch.map { !$0.isLoaded && $0.loadError == nil } ?? false)
             || (awaitsPhotos && photos == .pending)
-        let outcome =
-            (!showsPhotoProgress && emptyPhotoBatchMessage == nil && !photosFailed
-                && !showsRepairLink && workHandoffs.isEmpty && visibleSlots.isEmpty && !isStillLoading)
-            ? RunWorkPresentation.emptyWorkOutcome(in: row.raw)
-            : nil
-        let hasBodyContent =
+        let hasLiveContent =
             showsPhotoProgress
             || emptyPhotoBatchMessage != nil
             || photosFailed
@@ -1398,8 +1372,8 @@ struct RecordPageSectionView: View {
             || !workHandoffs.isEmpty
             || !visibleSlots.isEmpty
             || isStillLoading
-            || outcome != nil
-            || failureMessage != nil
+        let outcome = hasLiveContent ? nil : RunWorkPresentation.emptyWorkOutcome(in: row.raw)
+        let hasBodyContent = hasLiveContent || outcome != nil || failureMessage != nil
 
         Group {
             if hasBodyContent {
@@ -1588,10 +1562,8 @@ struct RecordPageSectionView: View {
         }
     }
 
-    private func firstReportSlot(in section: DetailPagePlanner.PlannedSection) -> ReportSlot? {
-        guard
-            let declared = descriptor.presentation.page.sections.first(where: { $0.id == section.id })
-        else { return nil }
+    private var firstReportSlot: ReportSlot? {
+        guard let declared = declaredSection else { return nil }
         for output in declared.draws where output.hasPrefix("report:") {
             let rawSlot = String(output.dropFirst("report:".count))
             if !rawSlot.isEmpty {
@@ -1970,23 +1942,21 @@ struct RecordPhotosSheet: View {
         let cutout: Bool
     }
 
-    private var photos: [PhotoAttachment] {
-        DetailHeroMedia.gallery(descriptor: descriptor, row: row)
-    }
-
-    private var summaryPhotos: [SummaryPhoto] {
-        DetailHeroMedia.summaryPhotos(gallery: photos, descriptor: descriptor, row: row)
-    }
-
     var body: some View {
+        let gallery = DetailHeroMedia.gallery(descriptor: descriptor, row: row)
+        let summariesByID = Dictionary(
+            DetailHeroMedia.summaryPhotos(gallery: gallery, descriptor: descriptor, row: row)
+                .map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         NavigationStack {
             ScrollView {
                 LazyVGrid(
                     columns: [GridItem(.adaptive(minimum: 140, maximum: 220), spacing: CubbyTokens.Space.sm)],
                     spacing: CubbyTokens.Space.sm
                 ) {
-                    ForEach(photos) { photo in
-                        let pair = summaryPhotos.first { $0.id == photo.id }
+                    ForEach(gallery) { photo in
+                        let pair = summariesByID[photo.id]
                         if let cutoutURL = pair?.cutoutURL, cutoutURL != pair?.url {
                             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                 HStack(alignment: .top, spacing: CubbyTokens.Space.xs) {
@@ -2047,7 +2017,7 @@ struct RecordPhotosSheet: View {
                 .padding(CubbyTokens.Space.md)
             }
             .background(CubbyTokens.canvas)
-            .navigationTitle("Photos (\(ValueFormat.count(photos.count)))")
+            .navigationTitle("Photos (\(ValueFormat.count(gallery.count)))")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -2064,7 +2034,7 @@ struct RecordPhotosSheet: View {
                 }
             }
             .photoPreviewPresentation(item: $selectedPhoto) { selection in
-                PhotoPreview(photos: photos, selectedID: selection.id, initialCutout: selection.cutout)
+                PhotoPreview(photos: gallery, selectedID: selection.id, initialCutout: selection.cutout)
             }
             .sheet(isPresented: $showingImageChain) {
                 NavigationStack {

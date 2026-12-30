@@ -81,7 +81,6 @@ describe("diary personalization reads", () => {
       mealType: "breakfast",
       date: "2024-05-04",
       limit: 5,
-      stock: () => null,
     });
     expect(foods.map((food) => food.name).toSorted()).toEqual([
       "Berries",

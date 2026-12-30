@@ -51,7 +51,7 @@ describe("household Work discovery", () => {
     const recent = await parcel("two", 1);
     await parcel("reviewed", 0, true);
     await parcel("stale", 40);
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const page = (cursor?: string) =>
       readWorkCausesWith(ctx.db, composition, {
         memberPartyId: member.id,
@@ -247,7 +247,7 @@ describe("household Work discovery", () => {
       future: false,
     });
 
-    const composition = await workQueueComposition();
+    const composition = workQueueComposition();
     const expected = {
       "purchase-missing-items": order.shortcode,
       "shipment-missing-carrier": parcel.shipmentIds[0],

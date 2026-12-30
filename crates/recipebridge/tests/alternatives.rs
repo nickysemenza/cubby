@@ -72,7 +72,9 @@ fn log(amount: Value, products: &[Value]) -> Value {
         serde_json::to_value(calculate_food_amount_impl(input).unwrap()).unwrap()
     };
     let result = calculate(products.to_vec());
-    assert_eq!(result, calculate(reversed(products)), "input order leaked");
+    if products.len() > 1 {
+        assert_eq!(result, calculate(reversed(products)), "input order leaked");
+    }
     result
 }
 

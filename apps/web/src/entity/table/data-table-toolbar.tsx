@@ -6,7 +6,7 @@ import { type ReactNode, useContext } from "react";
 import { createPortal } from "react-dom";
 
 import { viewsForEntity } from "~/entity/model/view-manifest";
-import { usePageIdentity, usePageWorkbenchTarget } from "~/entity/page/page";
+import { usePageWorkbench, usePageWorkbenchTarget } from "~/entity/page/page";
 import {
   defaultSortDirectionFor,
   defaultSortFor,
@@ -517,7 +517,7 @@ export function DataTableToolbar<TData extends RowData>({
   actionsMenuExtra,
 }: DataTableToolbarProps<TData>) {
   const workbenchTarget = usePageWorkbenchTarget();
-  const pageIdentity = usePageIdentity();
+  const isWorkbenchPage = usePageWorkbench();
   const hydrated = useHydrated();
   const isPage = variant === "page";
   // Discover all three slots together so the saved views and actions are
@@ -558,7 +558,8 @@ export function DataTableToolbar<TData extends RowData>({
   if (portalWorkbenchUtilities && !hydrated) return null;
   // Client navigation is already hydrated, but the header ref is still
   // pending on the first commit. A workbench always supplies its own slot.
-  if (portalWorkbenchUtilities && pageIdentity && !workbenchTarget) return null;
+  if (portalWorkbenchUtilities && isWorkbenchPage && !workbenchTarget)
+    return null;
 
   if (shouldPortal) {
     return createPortal(

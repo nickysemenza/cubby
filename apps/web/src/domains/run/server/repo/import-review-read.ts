@@ -139,8 +139,6 @@ export async function openSourceReview(
   return open?.summary ?? null;
 }
 
-export { findingHasExpired } from "./import-review-expiry";
-
 export const openRunImportReviews = (runId: ReturnType<typeof sql>) => sql`(
   (${runId}) IN (SELECT ${importReviewGap.runId} FROM ${importReviewGap}
     WHERE ${importReviewGap.runId} IS NOT NULL AND ${openImportReviewSql(importReviewGap)})

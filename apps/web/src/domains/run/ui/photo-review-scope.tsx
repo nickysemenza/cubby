@@ -1,4 +1,5 @@
 import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMemo, useState } from "react";
 
 import { formatCount } from "~/lib/number-format";
@@ -10,7 +11,12 @@ import { Row } from "~/ui/surfaces/row";
 import {
   classifyProposalAttention,
   type ImagesById,
+  type ProposalAttentionClassification,
 } from "./photo-review-model";
+
+export const isProposalAttentionKind = (
+  kind: ProposalAttentionClassification["kind"] | undefined,
+) => kind === "blocked" || kind === "failed";
 
 const EMPTY: readonly PhotoGroupProposal[] = [];
 
@@ -46,6 +52,7 @@ export function usePhotoReviewScope({
   const rows = proposals ?? EMPTY;
   const groups = useMemo(() => {
     const byKey = new Map(rows.map((item) => [item.groupKey, item]));
+    const admittedIds = new Set(scope?.ids);
     const admitted = (scope?.ids ?? []).flatMap((id) => {
       const item = byKey.get(id);
       return item ? [item] : [];
@@ -60,7 +67,7 @@ export function usePhotoReviewScope({
     const kindOf = (item: PhotoGroupProposal) =>
       states.get(item.groupKey)?.kind;
     const needsAttention = (item: PhotoGroupProposal) =>
-      kindOf(item) === "blocked" || kindOf(item) === "failed";
+      isProposalAttentionKind(kindOf(item));
 
     const visibleExceptions = admitted.filter(needsAttention);
     const visibleReady =
@@ -74,12 +81,12 @@ export function usePhotoReviewScope({
 
     return {
       admitted,
-      // Exceptions always appear first, then ready groups, then settled groups.
+      classifications: states,
       visible: [...visibleExceptions, ...visibleReady, ...visibleSettled],
       visibleExceptions,
       visibleReady,
       visibleSettled,
-      arrivals: rows.filter((item) => !scope?.ids.includes(item.groupKey)),
+      arrivals: rows.filter((item) => !admittedIds.has(item.groupKey)),
       ready: rows.filter((item) => kindOf(item) === "ready"),
       selectable: rows.filter((item) => states.get(item.groupKey)?.selectable),
       attentionCount: rows.filter(needsAttention).length,
@@ -97,7 +104,6 @@ export function usePhotoReviewScope({
 
   return {
     ...groups,
-    scope,
     setScope,
     admit,
     mode: scope?.mode ?? "review",
@@ -145,7 +151,7 @@ export function PhotoReviewScopeControls({
             review.admit(review.arrivals.map((item) => item.groupKey))
           }
         >
-          Show {review.arrivals.length} new items
+          Show {countLabel(review.arrivals.length, "new item")}
         </Button>
       ) : null}
     </Row>

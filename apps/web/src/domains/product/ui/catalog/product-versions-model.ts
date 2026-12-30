@@ -1,4 +1,9 @@
 import {
+  compileFilterCodec,
+  filterGetterFromColumnFilters,
+  type FilterSpecCore,
+} from "@cubby/schemas/entity-definitions/list-filters";
+import {
   FILTER_EXACT,
   FILTER_NONE,
   FILTER_SUBTREE,
@@ -14,11 +19,6 @@ import type {
 } from "@cubby/schemas/product-group";
 
 import type { ListSearch } from "~/entity/entity-list/list-slot-types";
-import {
-  compileFilterCodec,
-  filterGetterFromColumnFilters,
-  type FilterSpecCore,
-} from "~/entity/filters";
 import type { PickerOption } from "~/ui/forms/picker-option";
 
 export type VersionsShow = "all" | "onHand" | "missing";

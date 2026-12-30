@@ -1,3 +1,7 @@
+import {
+  entityImageCoverMode,
+  type EntityImageCoverMode,
+} from "@cubby/schemas/display-images";
 import type { Entity } from "@cubby/schemas/entity-core";
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type {
@@ -49,8 +53,7 @@ import {
 import { entityIdentity } from "../entity-identity-schema";
 import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
 
-const entityImageCoverMode = z.enum(["auto", "pinned", "none"]);
-export type EntityImageCoverMode = z.infer<typeof entityImageCoverMode>;
+export type { EntityImageCoverMode };
 
 const imageProcessingSubmissionJobDisposition = z.enum([
   "new",
@@ -323,8 +326,7 @@ export const entityImagePreference = pgTable(
     entityKind: text("entityKind").$type<Entity>().notNull(),
     coverMode: text("coverMode", { enum: ["auto", "pinned", "none"] as const })
       .notNull()
-      .default("auto")
-      .$type<EntityImageCoverMode>(),
+      .default("auto"),
     coverImageId: uuid("coverImageId").$type<ImageId>(),
     ...baseTimestamps(),
   },

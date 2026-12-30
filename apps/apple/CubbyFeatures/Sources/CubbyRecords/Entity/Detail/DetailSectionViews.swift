@@ -285,15 +285,6 @@ enum DetailHeroMedia {
     static func heroPhoto(descriptor: EntityDescriptor, row: EntityRow) -> PhotoAttachment? {
         guard descriptor.presentation.heroImages else { return nil }
         let media = row.displayMedia
-        if media.isCoverDisabled || media.hasExplicitCover {
-            guard let cover = media.heroImage else { return nil }
-            return attachment(
-                from: cover,
-                descriptor: descriptor,
-                row: row,
-                surface: .hero,
-                isCover: true)
-        }
         if let cover = media.heroImage {
             return attachment(
                 from: cover,
@@ -302,7 +293,7 @@ enum DetailHeroMedia {
                 surface: .hero,
                 isCover: true)
         }
-        guard let url = row.imageURL else { return nil }
+        guard !media.isCoverDisabled, !media.hasExplicitCover, let url = row.imageURL else { return nil }
         return PhotoAttachment(
             id: row.id,
             filename: row.title,

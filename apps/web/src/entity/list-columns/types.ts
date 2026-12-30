@@ -16,12 +16,6 @@ import type {
   CubbyColumnCollection,
 } from "~/ui/data-ink/table/table-features";
 
-/**
- * What the generic list hands an override module: the route's validated
- * search (the entity's generated schema) and a merge-navigate over it.
- */
-export type ListOverrideContext = ListSlotProps;
-
 /** The `useEntityList` options an override module may contribute. */
 type ListOverrideListOptions<
   TData extends BaseListRow,
@@ -112,7 +106,7 @@ export interface EntityListOverride<
   TRow extends BaseListRow = TData,
 > {
   use: (
-    context: ListOverrideContext,
+    context: ListSlotProps,
   ) => EntityListOverrideResult<TData, TFilters, TRow>;
 }
 

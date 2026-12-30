@@ -59,13 +59,27 @@ const namesOneSeller = (address: string): boolean =>
   (/\+[^@]+@/u.test(address) &&
     SHARED_PLATFORM_DOMAINS.has(senderDomain(address) ?? ""));
 
+function isLessSpecificSiblingSender(
+  seller: { website: string | null; browserDomains: readonly string[] },
+  address: string,
+): boolean {
+  const domain = distinctSenderDomain(address);
+  return (
+    domain !== null &&
+    siblingRetailerDomains(seller).includes(domain) &&
+    isMoreSpecificSiblingVendor(seller, {
+      website: `https://${domain}`,
+      browserDomains: [],
+    })
+  );
+}
+
 async function isLessSpecificSiblingSenderForVendor(
   db: Db,
   address: string,
   vendorId: VendorId,
 ): Promise<boolean> {
-  const domain = distinctSenderDomain(address);
-  if (!domain) return false;
+  if (!distinctSenderDomain(address)) return false;
   const [row] = await unwrapDb(db)
     .select({
       website: vendor.website,
@@ -74,13 +88,7 @@ async function isLessSpecificSiblingSenderForVendor(
     .from(vendor)
     .where(and(eq(vendor.id, vendorId), notDeleted(vendor)))
     .limit(1);
-  if (!row) return false;
-  const siblings = siblingRetailerDomains(row);
-  if (!siblings.includes(domain)) return false;
-  return isMoreSpecificSiblingVendor(row, {
-    website: `https://${domain}`,
-    browserDomains: [],
-  });
+  return Boolean(row && isLessSpecificSiblingSender(row, address));
 }
 
 /** Accepted receipt evidence can add an address that names one seller. A member's
@@ -107,7 +115,6 @@ async function learnFromProof(
 ): Promise<boolean> {
   const address = proof.sender;
   if (
-    !proof ||
     proof.state !== "unmapped" ||
     proof.evidenceCount === 0 ||
     new Set(proof.evidence.map((item) => item.vendorId)).size !== 1
@@ -278,18 +285,7 @@ export async function learnAcceptedSenders(
   const vendorByCode = new Map(vendors.map((row) => [row.code, row]));
   const eligibleCandidates = candidates.filter(({ proof, code }) => {
     const row = vendorByCode.get(code);
-    if (!row) return false;
-    const domain = distinctSenderDomain(proof.sender);
-    if (
-      domain &&
-      siblingRetailerDomains(row).includes(domain) &&
-      isMoreSpecificSiblingVendor(row, {
-        website: `https://${domain}`,
-        browserDomains: [],
-      })
-    )
-      return false;
-    return true;
+    return Boolean(row && !isLessSpecificSiblingSender(row, proof.sender));
   });
   if (!eligibleCandidates.length) return [];
   const capacity = new Map(

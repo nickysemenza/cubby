@@ -731,11 +731,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
           .optional()
           .default([]),
       })
-      .prefault({})
-      .transform(({ sections, hiddenWhen }) => ({
-        sections,
-        hiddenWhen,
-      })),
+      .prefault({}),
   });
 
   return {

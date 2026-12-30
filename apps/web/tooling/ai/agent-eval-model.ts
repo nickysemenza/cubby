@@ -1,4 +1,3 @@
-import type { EvalUsage } from "./eval-support";
 import {
   type AiGatewayEnvironment,
   CUBBY_AI_GATEWAY_ID,
@@ -11,6 +10,8 @@ import {
 import { z } from "zod";
 import { describeErrorCauses } from "../../src/lib/error-diagnostics";
 import {
+  emptyEvalUsage,
+  type EvalUsage,
   type ModelSwap,
   modelSwapSchema,
   swapResponsesModel,
@@ -50,19 +51,8 @@ const completedEvent = z.object({
   response: z.object({ usage: responseUsage }),
 });
 
-const emptyUsage = (): EvalUsage => ({
-  requests: 0,
-  failedRequests: 0,
-  inputTokens: 0,
-  cachedInputTokens: 0,
-  outputTokens: 0,
-  reasoningTokens: 0,
-  modelMs: 0,
-  calls: [],
-});
-
 let candidate: ModelSwap | undefined;
-let usage = emptyUsage();
+let usage = emptyEvalUsage();
 
 function recordFailure(
   record: EvalUsage,
@@ -156,7 +146,7 @@ export default {
     if (url.pathname === "/configure") {
       candidate = modelSwapSchema.parse(await request.json());
       usage = {
-        ...emptyUsage(),
+        ...emptyEvalUsage(),
         transport:
           env.SUBSCRIPTION_PROVIDER_URL || env.SUBSCRIPTION_REQUIRED === "true"
             ? "chatgpt"

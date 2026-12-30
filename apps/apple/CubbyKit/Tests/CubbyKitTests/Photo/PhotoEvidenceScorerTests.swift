@@ -53,9 +53,11 @@ struct PhotoEvidenceScorerTests {
     // MARK: Text
 
     @Test func aSubstringIsNotATextMatch() {
-        // The old scorer matched recognized "ham" inside "Graham Crackers".
-        let score = Self.score(Self.analysis(text: ["ham"]), Self.row("PRD-0001", title: "Graham Crackers"))
-        #expect(score.text == 0)
+        // Use a >= 4-char substring against a single-token title so substring matching would pass
+        // every other coverage gate if admitted, plus an exact-token positive control.
+        let grahams = Self.row("PRD-0001", title: "Grahams")
+        #expect(Self.score(Self.analysis(text: ["Graham"]), grahams).text == 0)
+        #expect(Self.score(Self.analysis(text: ["Grahams"]), grahams).text > 0.8)
     }
 
     @Test func twoMatchingTokensOrMostOfTheTitleQualify() {
@@ -91,6 +93,8 @@ struct PhotoEvidenceScorerTests {
             rows: rows.map { ($0, PhotoImportCatalog.routingPolicies[.product]) })
         let photo = Self.analysis(text: ["almond butter"])
         let scores = rows.map { Self.score(photo, $0, corpus: corpus) }
+        let uniform = Self.score(photo, rows[0], corpus: nil)
+        #expect(scores[0].text > uniform.text)
         #expect(scores[0].text > scores[1].text)
         #expect(scores[1].text == scores[2].text)
     }
@@ -113,6 +117,15 @@ struct PhotoEvidenceScorerTests {
         // Correlated evidence takes the max instead of compounding.
         #expect(both.text == local.text)
         #expect(both.combined == local.combined)
+        // Server lexical evidence still scores on its own and beats non-qualifying local OCR.
+        let serverOnly = Self.score(Self.analysis(text: []), row, signals: .init(server: server))
+        #expect(serverOnly.text > 0)
+        let weakLocalOnly = Self.score(Self.analysis(text: ["water"]), row)
+        let weakLocalWithServer = Self.score(
+            Self.analysis(text: ["water"]), row, signals: .init(server: server))
+        #expect(weakLocalOnly.text == 0)
+        #expect(weakLocalWithServer.text == serverOnly.text)
+        #expect(weakLocalWithServer.text > weakLocalOnly.text)
     }
 
     // MARK: Identity
@@ -206,10 +219,18 @@ struct PhotoEvidenceScorerTests {
         let photo = Self.analysis(capturedAt: Self.date("2026-05-20T18:00:00Z"))
         let before = Self.score(
             photo, Self.row("PUR-0001", title: "Order", ["date": .string("2026-05-15")]), entity: .purchase)
+        let boundary = Self.score(
+            photo, Self.row("PUR-0002", title: "Order", ["date": .string("2026-05-13")]), entity: .purchase)
+        let tooOld = Self.score(
+            photo, Self.row("PUR-0003", title: "Order", ["date": .string("2026-05-11")]), entity: .purchase)
         let after = Self.score(
-            photo, Self.row("PUR-0002", title: "Order", ["date": .string("2026-05-22")]), entity: .purchase)
+            photo, Self.row("PUR-0004", title: "Order", ["date": .string("2026-05-22")]), entity: .purchase)
         #expect(before.date > 0)
         #expect(before.reason == .boughtRecently)
+        #expect(boundary.date > 0)
+        #expect(boundary.dayDistance == 7)
+        #expect(boundary.date < before.date)
+        #expect(tooOld.date == 0)
         #expect(after.date == 0)
     }
 

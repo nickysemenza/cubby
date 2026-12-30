@@ -101,15 +101,13 @@ export async function seedFieldSuggestion(
     model?: string;
     costMicros?: number;
     runId?: string | null;
-    createdAt?: Date;
     kind?: string;
     status?: string;
-    data?: unknown;
     runnerUpValue?: string | null;
     runnerUpConfidence?: number | null;
   },
   _served = true,
-) {
+): Promise<void> {
   const { answer } = await import("~/server/db/tables/field-provenance");
   const { FIELD_SUGGESTION_FEATURE } =
     await import("~/server/ai/policy/features");
@@ -154,12 +152,6 @@ export async function seedFieldSuggestion(
       field: projection.field,
       recordKey: subject,
     })
-    .returning({ id: answer.inputHash, inputHash: answer.inputHash });
+    .returning({ id: answer.inputHash });
   if (!row) throw new Error("Synthetic Answer missing");
-  return {
-    ...projection,
-    id: row.id,
-    fingerprint: row.id,
-    family: "field" as const,
-  };
 }

@@ -121,12 +121,7 @@ export async function handleR2EventNotifications(
       }
       // A retry may have already verified the row but failed to deliver extraction.
       // The metadata publisher checks whether the current revision still needs work.
-      await ports.publishImageMetadataExtraction(
-        db,
-        row.id,
-        row.contentType,
-        "r2.objectCreate",
-      );
+      await ports.publishImageMetadataExtraction(db, row.id, row.contentType);
       message.ack();
     } catch (error) {
       options.captureException(error);

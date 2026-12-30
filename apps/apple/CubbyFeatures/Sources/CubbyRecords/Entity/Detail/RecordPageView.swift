@@ -243,11 +243,7 @@ struct RecordPageContent: View {
                                 .background(CubbyTokens.canvas)
                                 .accessibilityIdentifier("detail.\(descriptor.key.rawValue).properties")
                                 .onChange(of: scrollRevision) { _, _ in
-                                    guard let target = scrollTargetID else { return }
-                                    Task { @MainActor in
-                                        await Task.yield()
-                                        inspectorProxy.scrollTo(target, anchor: .top)
-                                    }
+                                    scrollToTarget(in: inspectorProxy)
                                 }
                             }
                         }
@@ -461,11 +457,7 @@ struct RecordPageContent: View {
                     .contentMargins(.bottom, usesInlinePurchaseReceipt ? 0 : 88, for: .scrollContent)
                 #endif
                 .onChange(of: scrollRevision) { _, _ in
-                    guard let target = scrollTargetID else { return }
-                    Task { @MainActor in
-                        await Task.yield()
-                        proxy.scrollTo(target, anchor: .top)
-                    }
+                    scrollToTarget(in: proxy)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -485,11 +477,7 @@ struct RecordPageContent: View {
                                 .contentMargins(.bottom, 88, for: .scrollContent)
                             #endif
                             .onChange(of: scrollRevision) { _, _ in
-                                guard let target = scrollTargetID else { return }
-                                Task { @MainActor in
-                                    await Task.yield()
-                                    sideProxy.scrollTo(target, anchor: .top)
-                                }
+                                scrollToTarget(in: sideProxy)
                             }
                         }
                     }
@@ -500,6 +488,14 @@ struct RecordPageContent: View {
                     Rectangle().fill(CubbyTokens.hairline).frame(width: CubbyTokens.hairlineWidth)
                 }
             }
+        }
+    }
+
+    private func scrollToTarget(in proxy: ScrollViewProxy) {
+        guard let target = scrollTargetID else { return }
+        Task { @MainActor in
+            await Task.yield()
+            proxy.scrollTo(target, anchor: .top)
         }
     }
 
@@ -949,7 +945,7 @@ struct RecordPageContent: View {
             loads: loads,
             relationSections: relationSections,
             connectedRecords: connectedRecords,
-            quality: quality,
+            missingFieldChecks: missingChecks(for: section.id),
             reportBatch: reportBatch,
             reportBatches: effectiveReportBatches,
             runSession: runSession,

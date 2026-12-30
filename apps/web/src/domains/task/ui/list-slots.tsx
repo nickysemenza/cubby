@@ -1,3 +1,8 @@
+import {
+  buildFiltersFromManifest,
+  filterGetterFromSearch,
+  type FilterSearch,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type { ListSlotId } from "@cubby/schemas/entity-manifest";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -7,11 +12,6 @@ import type {
   ListSlotProps,
 } from "~/entity/entity-list/list-slot-types";
 import { getEntityFilters } from "~/entity/filter-manifest";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromSearch,
-  type FilterSearch,
-} from "~/entity/filters";
 import { useEntityMetadata } from "~/entity/metadata";
 import { Stack } from "~/ui/surfaces/stack";
 

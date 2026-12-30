@@ -8,7 +8,7 @@ import {
 import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 
-import { deleteExpenses } from "~/domains/expense/server/repo/crud";
+import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
 import { deleteProducts } from "~/domains/product/server/repo/crud";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -210,7 +210,11 @@ async function restoreInventoryShelfExit(
       actor,
     );
   }
-  await deleteExpenses(db, [parseShortcodeFor("expense", exit.code)], actor);
+  await deleteExpensesWithPurchaseEffects(
+    db,
+    [parseShortcodeFor("expense", exit.code)],
+    actor,
+  );
 }
 
 export async function undoInventoryShelf(

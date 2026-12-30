@@ -8,7 +8,7 @@ struct MealNutritionPeopleView: View {
     let summary: MealNutritionOut
 
     private var hasPartialEstimate: Bool {
-        summary.people.contains { $0.shownTotals.macros.containsPartialEstimate }
+        summary.people.contains { $0.shownTotals.macros.partial }
     }
 
     private var hasRoughEstimate: Bool {

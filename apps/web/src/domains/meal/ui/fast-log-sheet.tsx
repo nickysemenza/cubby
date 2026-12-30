@@ -14,12 +14,10 @@ import {
   type ProductShortcode,
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
-import {
-  saveMealFoodInput,
-  type MealFoodAmount,
-  type MealFoodNutrients,
-  type MealNutritionFood,
-  type SaveMealFoodInput,
+import type {
+  MealFoodAmount,
+  MealFoodNutrients,
+  MealNutritionFood,
 } from "@cubby/schemas/meal";
 import {
   defaultSlotForHour,
@@ -170,7 +168,6 @@ type BrowserBarcodeDetectorCtor = new (options?: {
 type BrowserSpeechAlternative = { transcript: string };
 type BrowserSpeechResult = {
   0?: BrowserSpeechAlternative;
-  isFinal?: boolean;
 };
 type BrowserSpeechEvent = {
   results: ArrayLike<BrowserSpeechResult>;
@@ -201,7 +198,7 @@ function getBarcodeDetectorCtor(): BrowserBarcodeDetectorCtor | null {
   return win.BarcodeDetector ?? null;
 }
 
-const PARTNER_SCALE_PRESETS = [0.5, 0.75, 1, 1.25, 1.5] as const;
+const PORTION_SCALE_PRESETS = [0.5, 0.75, 1, 1.25, 1.5] as const;
 
 export function FastLogSheet({
   open,
@@ -322,8 +319,13 @@ function FastLogSheetContent({
   const selectedMealType = selectedMeal
     ? fieldValueOf(selectedMeal.fields.mealType)
     : null;
-  const suggestionSlot =
-    selectedMealId === "new" || !selectedMeal ? newSlotType : selectedMealType;
+  const selectedMealLabel =
+    selectedMealId === "new"
+      ? `New ${MEAL_TYPE_LABELS[newSlotType].toLowerCase()}`
+      : selectedMeal
+        ? mealChoiceLabel(selectedMeal)
+        : "Meal";
+  const suggestionSlot = selectedMeal ? selectedMealType : newSlotType;
   const suggestions = useQueries({
     queries: targetBudgets.flatMap(({ eater }) =>
       suggestionSlot
@@ -477,13 +479,33 @@ function FastLogSheetContent({
     ],
   );
 
-  const selectedMealLabel = useMemo(() => {
-    if (selectedMealId === "new") {
-      return `New ${MEAL_TYPE_LABELS[newSlotType].toLowerCase()}`;
-    }
-    const found = sortedDayMeals.find((m) => m.id === selectedMealId);
-    return found ? mealChoiceLabel(found) : "Meal";
-  }, [selectedMealId, newSlotType, sortedDayMeals]);
+  const saveCatalogPick = (
+    target:
+      | { sourceKind: "product"; productId: ProductShortcode }
+      | { sourceKind: "ingredient"; ingredientId: IngredientShortcode },
+    name: string,
+    amountsByEater: ReadonlyMap<LedgerPartyShortcode, MealFoodAmount>,
+    repeat?: DiaryRecentFood,
+  ) =>
+    saveForSelectedEaters((eaterId) => {
+      const amount = amountsByEater.get(eaterId);
+      if (!amount) return [];
+      return {
+        ...target,
+        ledgerPartyId: eaterId,
+        amount,
+        isEstimate: repeat?.isEstimate ?? false,
+        evidence: repeatFoodEvidence(
+          repeat?.evidence,
+          amount.value === repeat?.amount?.value &&
+            amount.unit === repeat?.amount?.unit,
+        ),
+      };
+    }, name);
+
+  const handleSaveDraftItems = async (items: readonly ParsedFoodDraft[]) => {
+    if (await saveMultipleDrafts(items, saveForSelectedEaters)) onClose();
+  };
 
   if (recipePick) {
     return (
@@ -615,7 +637,7 @@ function FastLogSheetContent({
                 <span className="text-2xs text-muted-foreground">
                   {budgets[1]!.eater.name} portion:
                 </span>
-                {PARTNER_SCALE_PRESETS.map((scale) => (
+                {PORTION_SCALE_PRESETS.map((scale) => (
                   <button
                     key={scale}
                     type="button"
@@ -790,22 +812,12 @@ function FastLogSheetContent({
               }, item.name)
             }
             onPickProduct={(productId, productName, amountsByEater, repeat) =>
-              saveForSelectedEaters((eaterId) => {
-                const amount = amountsByEater.get(eaterId);
-                if (!amount) return [];
-                return {
-                  ledgerPartyId: eaterId,
-                  sourceKind: "product",
-                  productId,
-                  amount,
-                  isEstimate: repeat?.isEstimate ?? false,
-                  evidence: repeatFoodEvidence(
-                    repeat?.evidence,
-                    amount.value === repeat?.amount?.value &&
-                      amount.unit === repeat?.amount?.unit,
-                  ),
-                };
-              }, productName)
+              saveCatalogPick(
+                { sourceKind: "product", productId },
+                productName,
+                amountsByEater,
+                repeat,
+              )
             }
             onPickIngredient={(
               ingredientId,
@@ -813,22 +825,12 @@ function FastLogSheetContent({
               amountsByEater,
               repeat,
             ) =>
-              saveForSelectedEaters((eaterId) => {
-                const amount = amountsByEater.get(eaterId);
-                if (!amount) return [];
-                return {
-                  ledgerPartyId: eaterId,
-                  sourceKind: "ingredient",
-                  ingredientId,
-                  amount,
-                  isEstimate: repeat?.isEstimate ?? false,
-                  evidence: repeatFoodEvidence(
-                    repeat?.evidence,
-                    amount.value === repeat?.amount?.value &&
-                      amount.unit === repeat?.amount?.unit,
-                  ),
-                };
-              }, ingredientName)
+              saveCatalogPick(
+                { sourceKind: "ingredient", ingredientId },
+                ingredientName,
+                amountsByEater,
+                repeat,
+              )
             }
             onPickRecipe={openRecipe}
           />
@@ -886,10 +888,7 @@ function FastLogSheetContent({
             targetBudgets={targetBudgets}
             partnerScale={partnerScale}
             isSubmitting={isSubmitting}
-            onSaveItems={async (items) => {
-              if (await saveMultipleDrafts(items, saveForSelectedEaters))
-                onClose();
-            }}
+            onSaveItems={handleSaveDraftItems}
           />
         ) : null}
 
@@ -898,10 +897,7 @@ function FastLogSheetContent({
             targetBudgets={targetBudgets}
             partnerScale={partnerScale}
             isSubmitting={isSubmitting}
-            onSaveItems={async (items) => {
-              if (await saveMultipleDrafts(items, saveForSelectedEaters))
-                onClose();
-            }}
+            onSaveItems={handleSaveDraftItems}
           />
         ) : null}
 
@@ -951,8 +947,9 @@ function buildNutrientsFromDraft(draft: ParsedFoodDraft): MealFoodNutrients {
     key: "kcal" | "protein" | "carbs" | "fat" | "fiber",
     text: string,
   ) => {
-    const n = Number(text.trim());
-    if (text.trim() !== "" && Number.isFinite(n) && n >= 0) {
+    const trimmed = text.trim();
+    const n = Number(trimmed);
+    if (trimmed !== "" && Number.isFinite(n) && n >= 0) {
       out[key] = n;
     }
   };
@@ -1364,12 +1361,7 @@ function RecentAndSearchPanel({
     repeat?: DiaryRecentFood,
   ) => Promise<boolean>;
   onPickIngredient: (
-    ingredientId: Parameters<typeof saveMealFoodInput.parse>[0] extends never
-      ? never
-      : Extract<
-          SaveMealFoodInput,
-          { sourceKind: "ingredient" }
-        >["ingredientId"],
+    ingredientId: IngredientShortcode,
     name: string,
     amounts: ReadonlyMap<LedgerPartyShortcode, MealFoodAmount>,
     repeat?: DiaryRecentFood,
@@ -1388,10 +1380,7 @@ function RecentAndSearchPanel({
     name: string;
   } | null>(null);
   const [selectedIngredient, setSelectedIngredient] = useState<{
-    id: Extract<
-      SaveMealFoodInput,
-      { sourceKind: "ingredient" }
-    >["ingredientId"];
+    id: IngredientShortcode;
     name: string;
   } | null>(null);
 
@@ -1661,10 +1650,9 @@ function RecentAndSearchPanel({
                         {source.sourceKind === "manual" &&
                         source.nutrients.kcal != null ? (
                           <span className="font-mono tabular-nums">
-                            {formatCount(Math.round(source.nutrients.kcal), 0)}{" "}
-                            kcal
+                            {formatCount(source.nutrients.kcal, 0)} kcal
                             {source.nutrients.protein != null
-                              ? ` · P ${formatCount(Math.round(source.nutrients.protein), 0)}g`
+                              ? ` · P ${formatCount(source.nutrients.protein, 0)}g`
                               : ""}
                           </span>
                         ) : null}
@@ -1768,15 +1756,16 @@ function ManualRepeatAmounts({
   const [edited, setEdited] = useState<
     Partial<Record<LedgerPartyShortcode, MealFoodAmount | null>>
   >({});
+  const originalAmount = item.amount;
   const amounts = new Map(
     eaters.map(({ id }) => [
       id,
-      Object.hasOwn(edited, id) ? (edited[id] ?? null) : item.amount,
+      Object.hasOwn(edited, id) ? (edited[id] ?? null) : originalAmount,
     ]),
   );
   return (
     <Stack gap="sm">
-      {item.amount &&
+      {originalAmount &&
         eaters.map(({ id, name }) => {
           const amount = amounts.get(id);
           return (
@@ -1786,15 +1775,14 @@ function ManualRepeatAmounts({
                 className="w-32"
                 step="any"
                 min={0}
-                endAdornment={item.amount?.unit}
+                endAdornment={originalAmount.unit}
                 value={amount?.value ?? null}
                 onValueChange={(value) => {
-                  const unit = item.amount?.unit;
                   setEdited((current) => ({
                     ...current,
                     [id]:
-                      unit && value != null && value > 0
-                        ? { value, unit }
+                      value != null && value > 0
+                        ? { value, unit: originalAmount.unit }
                         : null,
                   }));
                 }}
@@ -1808,7 +1796,7 @@ function ManualRepeatAmounts({
         disabled={
           isSubmitting ||
           eaters.length === 0 ||
-          (!!item.amount && [...amounts.values()].some((amount) => !amount))
+          (!!originalAmount && [...amounts.values()].some((amount) => !amount))
         }
         onClick={() => onSubmit(amounts)}
       >
@@ -2471,12 +2459,9 @@ function PhotoEstimatePanel({
     };
   }, [previewUrl]);
 
-  const handleFileChange = async (
-    event: React.ChangeEvent<HTMLInputElement>,
-  ) => {
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(URL.createObjectURL(file));
     setPhoto(file);
     setPortionScale(1);
@@ -2510,7 +2495,7 @@ function PhotoEstimatePanel({
         capture="environment"
         className="sr-only"
         aria-label="Capture or choose a meal photo"
-        onChange={(event) => void handleFileChange(event)}
+        onChange={handleFileChange}
       />
 
       <Panel
@@ -2565,7 +2550,7 @@ function PhotoEstimatePanel({
           Portion scale
         </span>
         <Row gap="xs">
-          {[0.5, 0.75, 1, 1.25, 1.5].map((scale) => (
+          {PORTION_SCALE_PRESETS.map((scale) => (
             <Button
               key={scale}
               type="button"
@@ -2632,10 +2617,6 @@ function VoiceEstimatePanel({
       recognition?.stop();
     };
   }, []);
-
-  const parseTranscript = (text: string) => {
-    setDrafts(parseVoiceOrTextFoodEstimate(text));
-  };
 
   const toggleDictation = () => {
     if (listening) {
@@ -2742,7 +2723,7 @@ function VoiceEstimatePanel({
           onChange={(event) => {
             const next = event.target.value;
             setTranscript(next);
-            parseTranscript(next);
+            setDrafts(parseVoiceOrTextFoodEstimate(next));
           }}
         />
 
@@ -2811,8 +2792,9 @@ function VoiceEstimatePanel({
 // ── Shared editable draft rows (used by Photo & Voice correction) ────────────
 
 function scaleNumericText(text: string, scale: number): string {
-  const n = Number(text.trim());
-  if (text.trim() === "" || !Number.isFinite(n)) return text;
+  const trimmed = text.trim();
+  const n = Number(trimmed);
+  if (trimmed === "" || !Number.isFinite(n)) return text;
   return String(Math.round(n * scale * 10) / 10);
 }
 

@@ -515,7 +515,7 @@ describe("an order page Capture sends", () => {
       applied(await itemize());
       // Booked before Cubby remembered visits.
       await q().delete(browserOrderLocator);
-      const { page } = await savedOf(home, {}, rowWith(await photo()));
+      const page = await savedOrderPage(clipOf(rowWith(await photo())));
       const { order } = readingOf();
       const saved = await savedOf(home, {
         authority: "passive",

@@ -43,6 +43,7 @@ struct ErrorDecodingTests {
         case .staleInventory(let reason):
             #expect(error.isStaleInventory)
             #expect(error.reason == reason)
+            #expect(error.detail?.code == "CONFLICT")
             #expect(!error.isUnauthorized)
         }
     }

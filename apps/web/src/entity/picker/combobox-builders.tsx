@@ -62,8 +62,6 @@ import type {
   PickerEntity,
 } from "~/ui/forms/combobox-types";
 
-export type ProductPickerIntent = "reference" | "stock";
-
 /** The structural slice of any manifest list/detail row a picker reads. */
 export const pickerRecord = z.object({ id: z.string() }).catchall(z.unknown());
 export type PickerRecord = z.infer<typeof pickerRecord>;
@@ -260,25 +258,22 @@ function searchHitThumb(hit: SearchHit, entity: SearchableEntity): PickerThumb {
 
 // Builders take minimal structural shapes (not the full *Out types) so both
 // picker results and list-row relation summaries pass without casts.
-export const buildProductComboboxItem = (
-  product: {
-    id: ProductShortcode;
-    name: string;
-    brandName?: string | null;
-    fields?: Record<string, ReadableFieldEnvelope>;
-    category?: ProductCategory | null;
-    coverImageUrl?: string | null;
-    aliases?: string[] | null;
-    quantityLedger?: ProductPickerItemOut["quantityLedger"];
-    onHand?: ProductPickerItemOut["onHand"];
-    onHandUnits?: number | null;
-    inventoryEntry?: readonly Pick<
-      EntityDetailByEntity["product"]["inventoryEntry"][number],
-      "id"
-    >[];
-  },
-  intent: ProductPickerIntent = "reference",
-): ComboboxItem<ProductShortcode> => {
+export const buildProductComboboxItem = (product: {
+  id: ProductShortcode;
+  name: string;
+  brandName?: string | null;
+  fields?: Record<string, ReadableFieldEnvelope>;
+  category?: ProductCategory | null;
+  coverImageUrl?: string | null;
+  aliases?: string[] | null;
+  quantityLedger?: ProductPickerItemOut["quantityLedger"];
+  onHand?: ProductPickerItemOut["onHand"];
+  onHandUnits?: number | null;
+  inventoryEntry?: readonly Pick<
+    EntityDetailByEntity["product"]["inventoryEntry"][number],
+    "id"
+  >[];
+}): ComboboxItem<ProductShortcode> => {
   const ledger = product.quantityLedger;
   const onHandEnvelope = fieldEnvelopeFor(product, "onHandUnits");
   const currentUnits = onHandEnvelope
@@ -320,7 +315,7 @@ export const buildProductComboboxItem = (
     !onHand ||
     onHand.state === "unavailable"
     ? base
-    : withProductInventoryPresentation(base, ledger, onHand, intent);
+    : withProductInventoryPresentation(base, ledger, onHand);
 };
 
 type ProductPickerInput = Parameters<typeof buildProductComboboxItem>[0];
@@ -353,14 +348,12 @@ function productPickerBase(
 
 /**
  * Stock evidence as trailing chips: what is on hand (and expected, when it
- * differs), how many ledger lines lack a quantity, and — for a stock picker —
- * the cue and group that rank the roster.
+ * differs), and how many ledger lines lack a quantity.
  */
 function withProductInventoryPresentation(
   base: ComboboxItem<ProductShortcode>,
   ledger: NonNullable<ProductPickerInput["quantityLedger"]>,
   onHand: ProductPickerOnHandOut,
-  intent: ProductPickerIntent,
 ): ComboboxItem<ProductShortcode> {
   const unknownLines = ledger.unknownAcquisitionLines + ledger.unknownExitLines;
   const expected = ledger.expectedQuantity;
@@ -385,50 +378,7 @@ function withProductInventoryPresentation(
       tone: "warning",
     });
 
-  if (intent === "reference")
-    return { ...base, presentation: { trailing: evidence } };
-
-  const uncertain = unknownLines > 0 || knownOnHand === null || expected < 0;
-  if (uncertain)
-    return {
-      ...base,
-      presentation: {
-        group: { id: "check", label: "Check quantity", order: 1 },
-        trailing: [{ text: "Check quantity", tone: "warning" }, ...evidence],
-      },
-    };
-
-  const need = expected - knownOnHand;
-  if (need > 0)
-    return {
-      ...base,
-      presentation: {
-        group: { id: "needs-stock", label: "Needs stocking", order: 0 },
-        trailing: [
-          { text: `Need ${formatUnits(need)}`, tone: "positive" },
-          ...evidence,
-        ],
-      },
-    };
-
-  const returned =
-    expected === 0 && knownOnHand === 0 && ledger.exitedUnits > 0;
-  return {
-    ...base,
-    presentation: {
-      group: { id: "other", label: "Other products", order: 2 },
-      trailing: [
-        {
-          text: returned
-            ? "Returned"
-            : knownOnHand > 0
-              ? "Already on hand"
-              : "None expected",
-        },
-        ...evidence,
-      ],
-    },
-  };
+  return { ...base, presentation: { trailing: evidence } };
 }
 
 /**
@@ -600,17 +550,13 @@ export const vendorPickerInputFromDetail = (
 };
 
 /** Detail projections shared by exact-code lookup and stored-selection hydration. */
-type PickerDetailBuilder = (
-  detail: PickerRecord,
-  intent: ProductPickerIntent,
-) => ComboboxItem;
+type PickerDetailBuilder = (detail: PickerRecord) => ComboboxItem;
 const pickerDetailBuilders = new Map<PickerEntity, PickerDetailBuilder>([
   [
     "product",
-    (detail, intent) =>
+    (detail) =>
       buildProductComboboxItem(
         productFieldEnvelopeSchemas.detail.parse(detail),
-        intent,
       ),
   ],
   [
@@ -637,12 +583,11 @@ export function buildPickerDetailItem<E extends PickerEntity>(
   queryClient: QueryClient,
   entity: E,
   detail: unknown,
-  intent: ProductPickerIntent = "reference",
 ): ComboboxItem<ShortcodeFor<E>> {
   const record = pickerRecord.parse(detail);
   const build = pickerDetailBuilders.get(entity);
   const item = build
-    ? build(record, intent)
+    ? build(record)
     : buildRecordComboboxItem(queryClient, entity, record);
   return { ...item, id: parseShortcodeFor(entity, item.id) };
 }

@@ -111,7 +111,7 @@ const suffixes = (outputs: Iterable<OutputKey>, prefix: string) => [
  * data stays visible beside its refetch error.
  */
 export function resolveQueryLoad<T>(
-  query: Pick<UseQueryResult<T>, "isPending" | "isError" | "data">,
+  query: Pick<UseQueryResult<T>, "isError" | "data">,
   settled: (data: T) => ReadLoad,
 ): ReadLoad {
   if (query.data !== undefined) {

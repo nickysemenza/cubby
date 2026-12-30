@@ -1,4 +1,10 @@
 import type { Entity } from "@cubby/schemas/entity";
+import {
+  buildFiltersFromManifest,
+  filterGetterFromColumnFilters,
+  sectionExclusion,
+  summarizeListState,
+} from "@cubby/schemas/entity-definitions/list-filters";
 import type { GeneratedGroupChoice } from "@cubby/schemas/entity-list-fields";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type {
@@ -49,12 +55,6 @@ import {
   manifestFilterFields,
   menuOnlyFilterSpecs,
 } from "~/entity/filter-manifest";
-import {
-  buildFiltersFromManifest,
-  filterGetterFromColumnFilters,
-  sectionExclusion,
-  summarizeListState,
-} from "~/entity/filters";
 import { loadSelectionRecords } from "~/entity/hooks/selection-records";
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
 import { useInfiniteTableList } from "~/entity/hooks/use-infinite-table-list";
@@ -110,7 +110,7 @@ import { NoneValue } from "~/ui/primitives/none-value";
 
 import { type EntityActionSubject } from "../actions/entity-actions";
 import {
-  type DeletableConfig,
+  type ContractDeletableOption,
   useContractDeletable,
 } from "./use-deletable-config";
 import {
@@ -350,7 +350,7 @@ export interface UseEntityListOptions<
    * menu should offer. Pass a config for an entity whose contract has no
    * delete (image) or a page that needs different copy.
    */
-  deletable?: DeletableConfig | true;
+  deletable?: ContractDeletableOption;
 }
 
 export interface UseEntityListReturn<

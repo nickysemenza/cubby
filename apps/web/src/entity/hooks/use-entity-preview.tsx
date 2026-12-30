@@ -41,30 +41,54 @@ import { INSPECTOR_FLOAT_QUERY } from "~/ui/surfaces/floating-inspector";
 import { NestedSheet } from "~/ui/surfaces/overlay";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 
-type PeekComponent = typeof import("../entity-detail/entity-peek").EntityPeek;
-type PeekCodeState =
+type LazyCodeState<TComponent> =
   | { kind: "loading" }
-  | { kind: "ready"; Component: PeekComponent }
+  | { kind: "ready"; Component: TComponent }
   | { kind: "failed"; error: unknown };
+
+type PeekComponent = typeof import("../entity-detail/entity-peek").EntityPeek;
 let resolvedPeek: PeekComponent | undefined;
 const loadPeek = () =>
   import("../entity-detail/entity-peek").then((module) => {
     resolvedPeek = module.EntityPeek;
-    return module;
+    return module.EntityPeek;
   });
 
 type Inspector =
   typeof import("../entity-detail/entity-workbench-inspector").EntityWorkbenchInspector;
-type InspectorCodeState =
-  | { kind: "loading" }
-  | { kind: "ready"; Component: Inspector }
-  | { kind: "failed"; error: unknown };
 let resolvedInspector: Inspector | undefined;
 const loadInspector = () =>
   import("../entity-detail/entity-workbench-inspector").then((module) => {
     resolvedInspector = module.EntityWorkbenchInspector;
-    return module;
+    return module.EntityWorkbenchInspector;
   });
+
+function useLazyComponent<TComponent>(
+  getResolved: () => TComponent | undefined,
+  load: () => Promise<TComponent>,
+): LazyCodeState<TComponent> {
+  const [state, setState] = useState<LazyCodeState<TComponent>>(() => {
+    const Component = getResolved();
+    return Component ? { kind: "ready", Component } : { kind: "loading" };
+  });
+  useEffect(() => {
+    if (state.kind !== "loading") return;
+    let mounted = true;
+    // A code-only Suspense fallback throttles independent record reveals.
+    void load().then(
+      (Component) => {
+        if (mounted) setState({ kind: "ready", Component });
+      },
+      (error: unknown) => {
+        if (mounted) setState({ kind: "failed", error });
+      },
+    );
+    return () => {
+      mounted = false;
+    };
+  }, [state.kind, load]);
+  return state;
+}
 
 export interface PreviewState {
   entityKind: Entity;
@@ -214,26 +238,7 @@ function renderDefaultInspector({
 }
 
 function DeferredPeek(props: Parameters<PeekComponent>[0]) {
-  const [state, setState] = useState<PeekCodeState>(() =>
-    resolvedPeek
-      ? { kind: "ready", Component: resolvedPeek }
-      : { kind: "loading" },
-  );
-  useEffect(() => {
-    if (state.kind !== "loading") return;
-    let mounted = true;
-    void loadPeek().then(
-      ({ EntityPeek: Component }) => {
-        if (mounted) setState({ kind: "ready", Component });
-      },
-      (error: unknown) => {
-        if (mounted) setState({ kind: "failed", error });
-      },
-    );
-    return () => {
-      mounted = false;
-    };
-  }, [state.kind]);
+  const state = useLazyComponent(() => resolvedPeek, loadPeek);
   if (state.kind === "failed") throw state.error;
   if (state.kind === "loading") return null;
   const EntityPeek = state.Component;
@@ -241,27 +246,7 @@ function DeferredPeek(props: Parameters<PeekComponent>[0]) {
 }
 
 function DeferredInspector({ preview, onClose }: EntityPreviewRendererProps) {
-  const [state, setState] = useState<InspectorCodeState>(() =>
-    resolvedInspector
-      ? { kind: "ready", Component: resolvedInspector }
-      : { kind: "loading" },
-  );
-  useEffect(() => {
-    if (state.kind !== "loading") return;
-    let mounted = true;
-    // A code-only Suspense fallback throttles independent record reveals.
-    void loadInspector().then(
-      ({ EntityWorkbenchInspector: Component }) => {
-        if (mounted) setState({ kind: "ready", Component });
-      },
-      (error: unknown) => {
-        if (mounted) setState({ kind: "failed", error });
-      },
-    );
-    return () => {
-      mounted = false;
-    };
-  }, [state.kind]);
+  const state = useLazyComponent(() => resolvedInspector, loadInspector);
   if (state.kind === "failed") throw state.error;
   const label = entityLabel(preview.entityKind);
   if (state.kind === "loading")
@@ -694,31 +679,6 @@ export function useEntityPreview(
       );
     });
   }, [browserOperations, clearEditing, guardAction]);
-  const setPreviewGuarded = useCallback(
-    (
-      next:
-        | PreviewState
-        | null
-        | ((current: PreviewState | null) => PreviewState | null),
-    ) => {
-      const current = openPreviewRef.current;
-      const resolved = typeof next === "function" ? next(current) : next;
-      if (
-        current &&
-        resolved &&
-        current.entityKind === resolved.entityKind &&
-        current.id === resolved.id
-      ) {
-        setPreview(resolved);
-        return;
-      }
-      guardAction(() => {
-        clearEditing();
-        setPreview(resolved);
-      });
-    },
-    [clearEditing, guardAction],
-  );
 
   // Space peeks the current row, or puts an open peek away. Keys typed into
   // a field, a control or a dialog stay theirs.
@@ -834,7 +794,6 @@ export function useEntityPreview(
     floatingInspector,
     inspectorToggle,
     preview,
-    setPreview: setPreviewGuarded,
     closePreview,
     closePreviewFor,
     isInspectorOpen,

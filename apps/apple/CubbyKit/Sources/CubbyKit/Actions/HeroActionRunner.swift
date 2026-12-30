@@ -183,7 +183,7 @@ public struct HeroActionRunner: Sendable {
     /// Why the record cannot take the plan yet (the plan's `requires` is unmet), or nil when it can.
     public static func unmet(_ plan: HeroActionPlan, in raw: JSONValue) -> String? {
         guard let requirement = plan.requirement else { return nil }
-        switch raw.planValue(requirement.path) {
+        switch raw.pathValue(requirement.path) {
         case nil, .null?: return requirement.reason
         case .array(let items)?: return items.isEmpty ? requirement.reason : nil
         case .string(let text)?: return text.isEmpty ? requirement.reason : nil

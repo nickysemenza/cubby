@@ -170,12 +170,6 @@ struct QualityExplanationView: View {
         .lineLimit(1)
     }
 
-    private func contribution(_ check: ExplainedQualityCheck) -> String {
-        ScorePoints.contribution(
-            check.counts ? check.scoreState : (check.kind == .defect && check.state == .gap ? .defect : nil),
-            weight: check.weight, totalWeight: quality.totalWeight)
-    }
-
     @ViewBuilder private var countedChecks: some View {
         let options = QualityCheckFilter.allCases.map { filter in
             let count = counted.filter(filter.admits).count
@@ -228,15 +222,23 @@ struct QualityExplanationView: View {
         }
     }
 
-    private func row(_ check: ExplainedQualityCheck) -> some View {
-        let spokenState: ScoreSegment.State? =
-            check.counts
+    private func scoreState(for check: ExplainedQualityCheck) -> ScoreSegment.State? {
+        check.counts
             ? check.scoreState
             : (check.kind == .defect && check.state == .gap ? .defect : nil)
-        return QualityCheckRow(
-            check: check, contribution: contribution(check),
+    }
+
+    private func contribution(_ check: ExplainedQualityCheck) -> String {
+        ScorePoints.contribution(
+            scoreState(for: check), weight: check.weight, totalWeight: quality.totalWeight)
+    }
+
+    private func row(_ check: ExplainedQualityCheck) -> some View {
+        QualityCheckRow(
+            check: check,
+            contribution: contribution(check),
             spoken: ScorePoints.spoken(
-                spokenState, weight: check.weight, totalWeight: quality.totalWeight),
+                scoreState(for: check), weight: check.weight, totalWeight: quality.totalWeight),
             control: control(for: check), inspection: inspection)
     }
 

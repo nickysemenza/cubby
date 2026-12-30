@@ -712,10 +712,6 @@ async function send(
   vi.stubGlobal("fetch", upstream);
   upstream.mockResolvedValue(new Response("ok"));
   await liveGateway.fetch(
-    new Request("https://live-gateway.test/reset"),
-    gatewayEnv,
-  );
-  await liveGateway.fetch(
     new Request(`https://ai-gateway.invalid${pathname}`, {
       method: "POST",
       headers: {
@@ -818,6 +814,7 @@ it("forwards unconfigured peers and other routes unchanged", async () => {
     messages,
   );
   // Model counting is telemetry: a body it cannot read is still forwarded.
+  await liveGateway.fetch(new Request("https://live-gateway.test/reset"), env);
   expect((await send(env, "/openai/responses", "{not json")).body).toBe(
     "{not json",
   );

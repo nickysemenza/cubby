@@ -349,7 +349,7 @@ struct PlotAdapterTests {
         let bucket = frame.buckets[1]
         let locked = try #require(PlotDrillMapper.destination(drill, start: bucket.start, end: bucket.end))
         #expect(locked.entity == .expense)
-        #expect(locked.supportsPivot)
+        #expect(drill.supportsPivot)
         #expect(locked.filters["spendingCategoryId"] == ["SPC-AAAA"])
         guard case .range(let from, let to, _)? = EntityCatalog[.expense].filter("date")?.wire else {
             Issue.record("Expense declares no date range filter")

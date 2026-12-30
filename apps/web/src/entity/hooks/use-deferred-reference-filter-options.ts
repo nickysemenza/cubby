@@ -25,7 +25,10 @@ import {
   getEntityFilters,
   referenceFilterOptionsKey,
 } from "~/entity/filter-manifest";
-import { recordFilterOption } from "~/entity/filter-option-presentation";
+import {
+  recordFilterOption,
+  tagFilterOption,
+} from "~/entity/filter-option-presentation";
 import { isPickerEntity, recordSource } from "~/entity/picker/picker";
 import { entityFilterOptions } from "~/integrations/tanstack-query/generated/domains/entityFilterOptions.gen";
 import type { RuntimeFilterOptions } from "~/ui/forms/filter-option-types";
@@ -296,14 +299,7 @@ export function useDeferredEntityRosters(
               options:
                 roster?.items.map((item) =>
                   tags
-                    ? {
-                        value: item.id,
-                        label: item.label,
-                        hint:
-                          item.count === undefined
-                            ? undefined
-                            : String(item.count),
-                      }
+                    ? tagFilterOption(item)
                     : recordFilterOption(
                         target,
                         item,

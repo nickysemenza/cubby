@@ -314,7 +314,6 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-house",
-        glyph: "shapes",
       },
       location_typeDescriptions,
     ),
@@ -333,7 +332,6 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-cook",
-        glyph: "food",
       },
       meal_typeDescriptions,
     ),
@@ -346,7 +344,6 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-cook",
-        glyph: "food",
       },
       meal_kindDescriptions,
     ),
@@ -356,7 +353,6 @@ export const selectControlOptions = {
     labeled(ledgerPartyKindValues, LEDGER_PARTY_KIND_LABELS, {
       role: "category",
       color: "domain-finance",
-      glyph: "people",
     }),
     ledgerPartyKindGlyphs,
   ),
@@ -384,7 +380,7 @@ export const selectControlOptions = {
         trip: "Trip",
         software: "Software",
       },
-      { role: "category", color: "domain-house", glyph: "project" },
+      { role: "category", color: "domain-house" },
       project_kindDescriptions,
     ),
     projectKindGlyphs,
@@ -413,7 +409,6 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-house",
-        glyph: "shapes",
       },
       tradeDescriptions,
     ),
@@ -429,7 +424,6 @@ export const selectControlOptions = {
     labeled(productKindValues, PRODUCT_KIND_LABELS, {
       role: "category",
       color: "domain-pantry",
-      glyph: "item",
     }),
     productKindGlyphs,
   ),
@@ -449,7 +443,6 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-finance",
-        glyph: "receipt",
       },
       expenseLineKindDescriptions,
     ),
@@ -459,7 +452,6 @@ export const selectControlOptions = {
     labeled(expenseLineBasisValues, EXPENSE_LINE_BASIS_LABELS, {
       role: "category",
       color: "domain-finance",
-      glyph: "list",
     }),
     expenseLineBasisGlyphs,
   ),
@@ -470,7 +462,6 @@ export const selectControlOptions = {
       {
         role: "category",
         color: "domain-house",
-        glyph: "tools",
       },
       cost_typeDescriptions,
     ),

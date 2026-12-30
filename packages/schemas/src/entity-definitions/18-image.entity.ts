@@ -37,6 +37,51 @@ const generatedImageStorageStatusValues = [
   "metadata_mismatch",
 ] as const;
 const imageSourceValues = ["own", "catalog", "unknown", "screenshot"] as const;
+const SOURCE_ORDER_OBSERVATION_MEDIA_EDGES = [
+  {
+    column: "primaryDocumentImageId",
+    label: "observed primary documents",
+    order: 1,
+  },
+  {
+    column: "screenshotImageId",
+    label: "observed screenshots",
+    order: 2,
+  },
+] as const;
+
+const STORAGE_STATUS_VALUE_OPTIONS = [
+  {
+    value: "unverified",
+    label: "Unverified",
+    color: "neutral-status",
+  },
+  { value: "available", label: "Available", color: "positive" },
+  { value: "missing", label: "Missing", color: "destructive" },
+  {
+    value: "metadata_mismatch",
+    label: "Metadata mismatch",
+    color: "destructive",
+  },
+] as const;
+
+const CAPTURE_ATTRIBUTION_VALUE_OPTIONS = [
+  { value: "none", label: "None", color: "neutral-status" },
+  { value: "derived", label: "Derived", color: "neutral-status" },
+  {
+    value: "ambiguous",
+    label: "Ambiguous",
+    stage: "needs_you",
+    color: "warning",
+  },
+  {
+    value: "confirmed",
+    label: "Confirmed",
+    stage: "done",
+    color: "positive",
+  },
+] as const;
+
 const { definition, readSchemas } = defineEntityModel(
   {
     key: "image",
@@ -64,60 +109,38 @@ const { definition, readSchemas } = defineEntityModel(
           },
         },
       }),
-      fkEdge({
-        column: "SourceOrderObservation.primaryDocumentImageId",
-        from: "row:SourceOrderObservation",
-        to: "image",
-        ownership: {
-          kind: "excluded",
-          reason: "Immutable source extraction history.",
+      ...SOURCE_ORDER_OBSERVATION_MEDIA_EDGES.map(
+        ({ column, label, order }) => {
+          const qualifiedColumn = `SourceOrderObservation.${column}` as const;
+          return fkEdge({
+            column: qualifiedColumn,
+            from: "row:SourceOrderObservation",
+            to: "image",
+            ownership: {
+              kind: "excluded",
+              reason: "Immutable source extraction history.",
+            },
+            toEnd: {
+              role: "media",
+              label,
+              description:
+                "Optional source media for an immutable extraction; explicit Image deletion clears only this pointer.",
+            },
+            order,
+            onDelete: {
+              code: "clearFk",
+              effect: "detach",
+              description:
+                "Explicit Image deletion clears optional media only; extraction, bindings, checksum and captured fingerprint remain immutable.",
+              handler: {
+                module: "~/domains/image/server/repo/image",
+                export: "clearImageEdge",
+                argument: qualifiedColumn,
+              },
+            },
+          });
         },
-        toEnd: {
-          role: "media",
-          label: "observed primary documents",
-          description:
-            "Optional source media for an immutable extraction; explicit Image deletion clears only this pointer.",
-        },
-        order: 1,
-        onDelete: {
-          code: "clearFk",
-          effect: "detach",
-          description:
-            "Explicit Image deletion clears optional media only; extraction, bindings, checksum and captured fingerprint remain immutable.",
-          handler: {
-            module: "~/domains/image/server/repo/image",
-            export: "clearImageEdge",
-            argument: "SourceOrderObservation.primaryDocumentImageId",
-          },
-        },
-      }),
-      fkEdge({
-        column: "SourceOrderObservation.screenshotImageId",
-        from: "row:SourceOrderObservation",
-        to: "image",
-        ownership: {
-          kind: "excluded",
-          reason: "Immutable source extraction history.",
-        },
-        toEnd: {
-          role: "media",
-          label: "observed screenshots",
-          description:
-            "Optional source media for an immutable extraction; explicit Image deletion clears only this pointer.",
-        },
-        order: 2,
-        onDelete: {
-          code: "clearFk",
-          effect: "detach",
-          description:
-            "Explicit Image deletion clears optional media only; extraction, bindings, checksum and captured fingerprint remain immutable.",
-          handler: {
-            module: "~/domains/image/server/repo/image",
-            export: "clearImageEdge",
-            argument: "SourceOrderObservation.screenshotImageId",
-          },
-        },
-      }),
+      ),
       fkEdge({
         column: "EntityAttachment.imageId",
         from: "row:EntityAttachment",
@@ -741,20 +764,7 @@ const { definition, readSchemas } = defineEntityModel(
               columnLabel: "Storage",
               optionRole: "status",
               optionColor: "neutral-status",
-              valueOptions: [
-                {
-                  value: "unverified",
-                  label: "Unverified",
-                  color: "neutral-status",
-                },
-                { value: "available", label: "Available", color: "positive" },
-                { value: "missing", label: "Missing", color: "destructive" },
-                {
-                  value: "metadata_mismatch",
-                  label: "Metadata mismatch",
-                  color: "destructive",
-                },
-              ],
+              valueOptions: [...STORAGE_STATUS_VALUE_OPTIONS],
             },
           },
         ),
@@ -962,22 +972,7 @@ const { definition, readSchemas } = defineEntityModel(
             columnLabel: "Attribution",
             optionRole: "status",
             optionColor: "neutral-status",
-            valueOptions: [
-              { value: "none", label: "None", color: "neutral-status" },
-              { value: "derived", label: "Derived", color: "neutral-status" },
-              {
-                value: "ambiguous",
-                label: "Ambiguous",
-                stage: "needs_you",
-                color: "warning",
-              },
-              {
-                value: "confirmed",
-                label: "Confirmed",
-                stage: "done",
-                color: "positive",
-              },
-            ],
+            valueOptions: [...CAPTURE_ATTRIBUTION_VALUE_OPTIONS],
           },
         }),
         readField(
@@ -1235,12 +1230,10 @@ const { definition, readSchemas } = defineEntityModel(
           kind: "multiselect",
           deriveSchema: true,
           placeholder: "Filter by storage status...",
-          options: [
-            { value: "unverified", label: "Unverified" },
-            { value: "available", label: "Available" },
-            { value: "missing", label: "Missing" },
-            { value: "metadata_mismatch", label: "Metadata mismatch" },
-          ],
+          options: STORAGE_STATUS_VALUE_OPTIONS.map(({ value, label }) => ({
+            value,
+            label,
+          })),
         },
         {
           columnId: "useOriginal",
@@ -1386,12 +1379,9 @@ const { definition, readSchemas } = defineEntityModel(
           placeholder: "Filter by capture attribution...",
           deriveSchema: true,
           schemaFromRead: true,
-          options: [
-            { value: "none", label: "None" },
-            { value: "derived", label: "Derived" },
-            { value: "ambiguous", label: "Ambiguous" },
-            { value: "confirmed", label: "Confirmed" },
-          ],
+          options: CAPTURE_ATTRIBUTION_VALUE_OPTIONS.map(
+            ({ value, label }) => ({ value, label }),
+          ),
         },
         {
           columnId: "capturedAt",

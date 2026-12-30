@@ -82,7 +82,6 @@ async function resolveTarget(
       target: parcel.target,
       shipment: approval.shipment,
       binding: await sha256Hex(JSON.stringify(parcel.row)),
-      covered: parcel.covered,
     }
   );
 }
@@ -102,8 +101,7 @@ async function authorizedTarget(
   savedLink = false,
 ) {
   const resolved = await resolveTarget(db, grant.member, input.approval);
-  if (!resolved || resolved.covered || resolved.binding !== input.binding)
-    return null;
+  if (!resolved || resolved.binding !== input.binding) return null;
   const destination = browserEvidenceDestination(resolved.target);
   if (!destination || isForbiddenBrowserHost(destination.hostname)) return null;
   const { target, shipment } = resolved;
@@ -218,7 +216,6 @@ async function approveBrowserEvidence(
   if (!destination || !target || isForbiddenBrowserHost(destination.hostname)) {
     return { run: null, state: "unavailable" };
   }
-  if (target.covered) return { run: null, state: "already_covered" };
   const key = await sha256Hex(
     JSON.stringify([
       grant.member.ledgerPartyId,

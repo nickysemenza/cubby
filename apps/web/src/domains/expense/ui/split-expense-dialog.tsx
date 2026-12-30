@@ -237,7 +237,7 @@ function SplitPartCard({
                       : String(sourceMinorToMajor(minor, sourceCurrency)),
                 })
               }
-              ariaDescribedBy={`split-part-${index}-usd`}
+              aria-describedby={`split-part-${index}-usd`}
             />
             <span
               id={`split-part-${index}-usd`}

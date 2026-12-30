@@ -108,10 +108,14 @@ const KNOWN_INDEX_TRACKING_PARAMS =
 const PRODUCT_ASIN_PATH =
   /(?:^|\/)(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/iu;
 
+const compareCodeUnits = (a: string, b: string): number =>
+  a < b ? -1 : a > b ? 1 : 0;
+
 /**
  * Canonical HTTPS URL form for the offline `✓` badge hash index: strips
  * `www.`, fragments, trailing slashes, and tracking query parameters, then
- * sorts remaining query parameters deterministically.
+ * sorts remaining query parameters deterministically by UTF-16 code units so
+ * server and extension hashes match across every runtime locale.
  */
 export function normalizeKnownUrl(
   raw: string | null | undefined,
@@ -134,7 +138,7 @@ export function normalizeKnownUrl(
     ([key]) => !KNOWN_INDEX_TRACKING_PARAMS.test(key),
   );
   entries.sort(([aKey, aVal], [bKey, bVal]) =>
-    aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey),
+    aKey === bKey ? compareCodeUnits(aVal, bVal) : compareCodeUnits(aKey, bKey),
   );
   const query =
     entries.length > 0

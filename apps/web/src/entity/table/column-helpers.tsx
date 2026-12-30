@@ -4,6 +4,7 @@ import {
   type EntityRef,
   entityRefKey,
 } from "@cubby/schemas/entity";
+import { multiSelectFilterFn } from "@cubby/schemas/entity-definitions/list-filters";
 import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
@@ -43,7 +44,6 @@ import { recordHoverPreviewMeta } from "~/entity/entity-list/record-caption";
 import { readRecordField } from "~/entity/entity-references";
 import { ImageChainPopover } from "~/entity/fields/explanation/image-chain";
 import { fieldResolutionFor } from "~/entity/fields/field-resolution";
-import { multiSelectFilterFn } from "~/entity/filters";
 import { rowDisplayCover } from "~/entity/model/row-display-cover";
 import { readPathValue } from "~/entity/read-path";
 import {
@@ -1464,34 +1464,14 @@ export function createPlainDateColumn<K extends PropertyKey, T extends object>(
     filterConfig?: FilterConfig;
     editable?: {
       onSave: (newValue: string | null, row: T) => Promise<void>;
-      clearable?: (row: T) => boolean;
-      clearLabel?: string;
-      clearDisabledReason?: string;
     };
-    /**
-     * Override the value placed in the date editor. Use with `displayValue`
-     * when a row's effective date can come from more than one direct field.
-     */
-    editValue?: (row: T) => string | null;
-    /**
-     * Render a value DERIVED from the row instead of the raw `row[accessor]`
-     * — e.g. a computed effective date where `accessor` is a manual override
-     * column. Unless `editValue` is also supplied, the inline editor still
-     * opens on and saves to the raw `row[accessor]`; only the closed-cell
-     * display is overridden, so editing never silently freezes a computed
-     * value into a permanent override. `muted` renders the value as
-     * `text-muted-foreground`
-     * (e.g. to mark a value as computed rather than explicitly set) — the repo's
-     * 3-level text hierarchy, not a new opacity tier.
-     */
-    displayValue?: (row: T) => { value: string | null; muted?: boolean };
   },
 ) {
   const editable = options?.editable;
   const valueFor = (row: T) => columnText(row, accessor);
-  const renderValue = (value: string | null, row: T, muted?: boolean) =>
+  const renderValue = (value: string | null, row: T) =>
     value ? (
-      <span className={muted ? "text-muted-foreground" : undefined}>
+      <span>
         {renderScalarValue({
           kind: "date",
           raw: value,
@@ -1510,39 +1490,17 @@ export function createPlainDateColumn<K extends PropertyKey, T extends object>(
       valueKind: "date",
       filterConfig: options?.filterConfig,
     },
-    renderValue: (row, value) => {
-      const display = options?.displayValue?.(row);
-      return renderValue(display?.value ?? value(), row, display?.muted);
-    },
+    renderValue: (row, value) => renderValue(value(), row),
     renderEditable: editable
       ? (row, value) => {
-          const display = options?.displayValue?.(row);
-          const editableValue = options?.editValue
-            ? options.editValue(row)
-            : value();
+          const editableValue = value();
           return (
             <EditableCell
               value={editableValue}
               onSave={(newValue) => editable.onSave(newValue, row)}
-              config={{
-                type: "date",
-                clearable: editable.clearable?.(row),
-                clearLabel: editable.clearLabel,
-                clearDisabledReason:
-                  editable.clearable?.(row) === false
-                    ? editable.clearDisabledReason
-                    : undefined,
-              }}
-              // EditableCell only calls renderValue in closed/display mode
-              // (never while the editor is open), so substituting the
-              // row-derived `display` is safe. The optimistic value still
-              // wins after a save until the query refreshes the projection.
+              config={{ type: "date" }}
               renderValue={(optimistic) =>
-                renderValue(
-                  optimistic ?? display?.value ?? editableValue,
-                  row,
-                  optimistic == null && display?.muted,
-                )
+                renderValue(optimistic ?? editableValue, row)
               }
             />
           );

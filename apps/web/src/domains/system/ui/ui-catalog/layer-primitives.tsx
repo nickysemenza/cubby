@@ -734,11 +734,12 @@ function TableSpecimen() {
 
 function CodeBlockSpecimen() {
   const f = useFixture();
+  const sampleSql = "select name, qty from inventory;";
   return (
     <Demo label="Code and payload" stack className="max-w-xl">
       <CodeBlock>
-        <CodeBlockHeader label="SQL" value="select 1;" />
-        <CodeBlockContent>select name, qty from inventory;</CodeBlockContent>
+        <CodeBlockHeader label="SQL" value={sampleSql} />
+        <CodeBlockContent>{sampleSql}</CodeBlockContent>
       </CodeBlock>
       <PayloadBlock
         label="Payload"

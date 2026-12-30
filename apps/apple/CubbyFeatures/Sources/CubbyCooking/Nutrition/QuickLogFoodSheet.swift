@@ -1282,16 +1282,16 @@ struct QuickLogFoodSheet: View {
             (selectedPersonID, baseAmount, 1.0)
         ]
         if editing == nil, logForBoth, let other = otherPerson {
-            let scaledAmount = baseAmount.map {
-                let value = $0.value * secondPersonScale
-                return (
-                    value: selectedUsdaUnit == nil ? max(0.01, (value * 10).rounded() / 10) : value,
-                    unit: $0.unit
-                )
-            }
             if usesMemberDrafts, let secondAmount {
                 list.append((other.id, secondAmount, 1))
             } else {
+                let scaledAmount = baseAmount.map {
+                    let value = $0.value * secondPersonScale
+                    return (
+                        value: max(0.01, (value * 10).rounded() / 10),
+                        unit: $0.unit
+                    )
+                }
                 list.append((other.id, scaledAmount, secondPersonScale))
             }
         }

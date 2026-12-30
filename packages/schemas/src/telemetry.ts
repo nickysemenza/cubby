@@ -78,7 +78,7 @@ export type McpToolCallEvent = z.infer<typeof mcpToolCallEventSchema>;
  * no evidence: historical rows without a gateway log id or application-cache
  * hit, and queued telemetry minted before the field existed.
  */
-export const aiUsageTransportValues = [
+const aiUsageTransportValues = [
   "gateway",
   "chatgpt",
   "direct",

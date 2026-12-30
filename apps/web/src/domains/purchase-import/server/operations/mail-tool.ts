@@ -2777,10 +2777,13 @@ async function prepareUnpricedOrder(
   return (
     order && {
       ...order,
-      link: await prepareMailLink(db, input, actor, {
-        rule: true,
-        preloadedMail: mail,
-      }),
+      link:
+        disposition.kind === "unresolved"
+          ? await prepareMailLink(db, input, actor, {
+              rule: true,
+              preloadedMail: mail,
+            })
+          : null,
     }
   );
 }
@@ -2902,11 +2905,12 @@ async function settleWithoutItems(
     return [];
   const { mail } = settling;
   // A booked charge near the mail may already be this order.
-  if (!unpriced) return null;
+  if (!unpriced?.link) return null;
   if ((await undecidedCharges(db, mail, unpriced.vendorId, unpriced)).length)
     return null;
   const started = await startNoticeOrder(db, {
     ...unpriced,
+    link: unpriced.link,
     ref: input.ref,
     ledgerPartyId: mail.ledgerPartyId,
     actor,
@@ -3611,7 +3615,7 @@ export async function resolveMail(
   const { written } = settled;
   // Disposal runs after the disposition commits; a protected original (one a
   // reviewed decision or import already uses) is kept. A disposal lost here
-  // is retried by the daily catch-up (disposeUnrelatedOriginals). Overlap
+  // is retried by the daily catch-up (disposeUnrelatedOriginalsPage). Overlap
   // disposal with reading current financial associations so neither blocks
   // the other.
   let disposalMs = 0;
@@ -3899,17 +3903,13 @@ export async function linkImportedMail(
       uniqueVendors[0],
       buildActorContext(input.actorUserId, "system", { runId: input.runId }),
     );
-    await publishBackgroundTasks(
-      db,
-      [
-        {
-          kind: "maintenance.purchase-discovery",
-          wake: "repair",
-          requestedAt: new Date().toISOString(),
-        },
-      ],
-      { source: "sender-attribution" },
-    );
+    await publishBackgroundTasks(db, [
+      {
+        kind: "maintenance.purchase-discovery",
+        wake: "repair",
+        requestedAt: new Date().toISOString(),
+      },
+    ]);
   }
   await settleMail(db, {
     mail: { ...input.mail, ...mail },

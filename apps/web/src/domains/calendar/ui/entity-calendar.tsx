@@ -3,17 +3,17 @@ import type {
   EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar";
 import { calendarSourceEntity } from "@cubby/schemas/calendar";
-import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
-
-import { useRepeatMeals } from "~/domains/meal/ui/copy-meals";
-import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
 import {
   buildFiltersFromManifest,
   decodeFilters,
   filterGetterFromColumnFilters,
   resolveOpeningFilters,
-} from "~/entity/filters";
+} from "@cubby/schemas/entity-definitions/list-filters";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo } from "react";
+
+import { useRepeatMeals } from "~/domains/meal/ui/copy-meals";
+import type { ListSlotProps } from "~/entity/entity-list/list-slot-types";
 import { useDeferredReferenceFilterOptions } from "~/entity/hooks/use-deferred-reference-filter-options";
 import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";

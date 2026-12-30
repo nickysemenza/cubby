@@ -194,8 +194,6 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
   inputs: readonly Omit<InferInsertModel<Table<K>>, "id" | "shortcode">[],
   actor: ActorContext = systemActor(),
   options: {
-    basis?: "manual" | "decision";
-    supplemental?: boolean;
     supersedesExpense?: ExpenseId;
     skipConservationCheck?: boolean;
     scopes?: readonly string[];
@@ -204,8 +202,6 @@ export async function createPurchaseEventRecords<K extends PurchaseEventTable>(
   if (!inputs.length) return [];
   if (options.supersedesExpense && entity !== "expense")
     throw new Error("Only Expenses can replace an Expense");
-  if (options.supplemental && entity !== "expense")
-    throw new Error("Only Expenses can supplement source itemization");
 
   const source = isTransaction(db) ? databaseForTransaction(db) : db;
   return withPurchaseEventLock(source, options, async (tx) => {
@@ -814,8 +810,6 @@ export async function createPurchaseEventRecord<K extends PurchaseEventTable>(
   values: Omit<InferInsertModel<Table<K>>, "id" | "shortcode">,
   actor: ActorContext = systemActor(),
   options: {
-    basis?: "manual" | "decision";
-    supplemental?: boolean;
     supersedesExpense?: ExpenseId;
   } = {},
 ): Promise<Saved<K>> {

@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import type { FilterSpecCore } from "@cubby/schemas/entity-definitions/list-filters";
 import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-projection-types";
 import { filterFieldLabel } from "@cubby/schemas/filter-sentinel-fields";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
@@ -10,7 +11,6 @@ import { OptionGlyph, optionGlyphName } from "~/ui/domain/option-glyph";
 import type { PickerOption } from "~/ui/forms/picker-option-types";
 
 import { getEntityFilterCores } from "./filter-specs-core";
-import type { FilterSpecCore } from "./filters";
 import {
   entityMetadata,
   listFieldPresentation,

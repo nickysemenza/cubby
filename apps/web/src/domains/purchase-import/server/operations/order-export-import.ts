@@ -20,7 +20,7 @@ import {
 } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import {
   POSTING_WINDOW_DAYS,
@@ -645,25 +645,38 @@ async function commitEbay(
   const operationId = `report:${await sha256Hex(JSON.stringify([input.fingerprint, await sha256Hex(input.csv), input.page, input.selected]))}`;
   return repositoryTransactionDatabase(db, async (tx) => {
     const query = getDb(tx);
-    let [scope] = await query
-      .select({
-        id: run.id,
-        shortcode: run.shortcode,
-        retiredAt: run.retiredAt,
-      })
-      .from(run)
-      .where(eq(run.clientKey, ebayRunKey(member)))
-      .for("no key update");
-    if (scope?.retiredAt) refuse("The settlement evidence Run is retired.");
-    if (scope) {
+    const lockScopeOrReplay = async (
+      where: SQL,
+      retiredMessage: string,
+      requireRow = false,
+    ) => {
+      const [found] = await query
+        .select({
+          id: run.id,
+          shortcode: run.shortcode,
+          retiredAt: run.retiredAt,
+        })
+        .from(run)
+        .where(where)
+        .for("no key update");
+      if ((requireRow && !found) || found?.retiredAt) refuse(retiredMessage);
+      if (!found) return null;
       const replay = await getEbayReceipt(
         tx,
-        scope.id,
-        scope.shortcode,
+        found.id,
+        found.shortcode,
         operationId,
       );
-      if (replay) return replay;
-    }
+      return replay
+        ? { kind: "replay" as const, replay }
+        : { kind: "scope" as const, scope: found };
+    };
+    const existing = await lockScopeOrReplay(
+      eq(run.clientKey, ebayRunKey(member)),
+      "The settlement evidence Run is retired.",
+    );
+    if (existing?.kind === "replay") return existing.replay;
+    let scope = existing?.scope;
     const selected = selectedPage(
       input,
       await inspectPage(tx, member, input, parsed),
@@ -676,24 +689,15 @@ async function commitEbay(
         clientKey: ebayRunKey(member),
         notes: "eBay transaction report evidence",
       });
-      [scope] = await query
-        .select({
-          id: run.id,
-          shortcode: run.shortcode,
-          retiredAt: run.retiredAt,
-        })
-        .from(run)
-        .where(eq(run.id, id))
-        .for("no key update");
-      if (!scope || scope.retiredAt)
-        return refuse("The settlement evidence Run is unavailable.");
-      const replay = await getEbayReceipt(
-        tx,
-        scope.id,
-        scope.shortcode,
-        operationId,
+      const created = await lockScopeOrReplay(
+        eq(run.id, id),
+        "The settlement evidence Run is unavailable.",
+        true,
       );
-      if (replay) return replay;
+      if (!created)
+        return refuse("The settlement evidence Run is unavailable.");
+      if (created.kind === "replay") return created.replay;
+      scope = created.scope;
       // Another report can establish the evidence run between the preview and the unique run insert.
       selectedPage(input, await inspectPage(tx, member, input, parsed));
     }

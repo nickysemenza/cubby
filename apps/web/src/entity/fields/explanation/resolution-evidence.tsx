@@ -227,7 +227,9 @@ function observationName(observation: ExplanationSource): string | null {
   return name.success && name.data.trim().length > 0 ? name.data : null;
 }
 
-function observationFacts(observation: ExplanationSource): ExplanationValue {
+export function observationFacts(
+  observation: ExplanationSource,
+): ExplanationValue {
   const parsed = observationRecord.safeParse(observation.value);
   if (!parsed.success || !observation.entity) return observation.value;
   return Object.fromEntries(
