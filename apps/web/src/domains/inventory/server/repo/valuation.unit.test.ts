@@ -235,18 +235,8 @@ describe("replacementUnitPrice", () => {
     ).toBe(9);
   });
 
-  it("falls back through undated purchase, estimated Price, kit share, manual price, and null", () => {
-    // Step 2: undated priced purchase beats an estimated saved Price.
-    expect(
-      replacementUnitPrice({
-        savedPrice: estimatedPrice(30),
-        paidLines: [paid(25, 2, null)],
-        kitShare: 8,
-        manualPrice: 99,
-      }),
-    ).toBe(12.5);
-
-    // Step 3: estimated saved Price beats kit share and manual price, including $0.
+  it("falls back through estimated Price, kit share, manual price, and null", () => {
+    // estimated saved Price beats kit share and manual price, including $0.
     expect(
       replacementUnitPrice({
         savedPrice: estimatedPrice(30),
@@ -264,7 +254,7 @@ describe("replacementUnitPrice", () => {
       }),
     ).toBe(0);
 
-    // Step 4: kit share beats manual price.
+    // kit share beats manual price.
     expect(
       replacementUnitPrice({
         savedPrice: null,
@@ -274,7 +264,7 @@ describe("replacementUnitPrice", () => {
       }),
     ).toBe(8.5);
 
-    // Step 5: legacy typed-in Product.price as last fallback.
+    // legacy typed-in Product.price as last fallback.
     expect(
       replacementUnitPrice({
         savedPrice: null,

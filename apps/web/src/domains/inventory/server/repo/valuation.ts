@@ -122,64 +122,45 @@ export type SavedReplacementPrice = {
 };
 
 export type ReplacementPaidLine = {
-  id?: string;
+  id: string;
   cost: number | null;
   quantity: number | null;
   date: string | null;
 };
 
 /**
- * Pick the replacement unit price from the most recent real evidence (saved
- * Price vs latest dated purchase; tie goes to the saved Price), then an undated
- * purchase, then an estimated saved Price, then a kit share, and finally the
- * legacy manual price.
+ * What one unit would cost now: the newer of the best real saved Price and the
+ * latest purchase (the Price wins a tie), else an estimated Price, else the
+ * kit share, else the legacy manual price.
  */
-export function replacementUnitPrice(input: {
+export function replacementUnitPrice({
+  savedPrice,
+  paidLines,
+  kitShare,
+  manualPrice,
+}: {
   savedPrice: SavedReplacementPrice | null;
   paidLines: readonly ReplacementPaidLine[];
   kitShare: number | null;
   manualPrice: number | null;
 }): number | null {
-  const { savedPrice, paidLines, kitShare, manualPrice } = input;
-  const realSaved = savedPrice && !savedPrice.estimated ? savedPrice : null;
-
-  let latestDated: { date: string; id: string; unitCost: number } | null = null;
-  let undated: { id: string; unitCost: number } | null = null;
-  for (const line of paidLines) {
+  let latest: { date: string; id: string; unitCost: number } | null = null;
+  for (const { id, date, cost, quantity } of paidLines) {
+    // Expense_date_cost_check gives every line with a cost a date.
+    if (!date || !cost || cost < 0 || !quantity || quantity < 0) continue;
     if (
-      line.cost == null ||
-      line.cost <= 0 ||
-      line.quantity == null ||
-      line.quantity <= 0
-    ) {
-      continue;
-    }
-    const unitCost = line.cost / line.quantity;
-    const id = line.id ?? "";
-    if (line.date != null) {
-      if (
-        !latestDated ||
-        line.date > latestDated.date ||
-        (line.date === latestDated.date && id > latestDated.id)
-      ) {
-        latestDated = { date: line.date, id, unitCost };
-      }
-    } else if (!undated || id > undated.id) {
-      undated = { id, unitCost };
-    }
+      !latest ||
+      date > latest.date ||
+      (date === latest.date && id > latest.id)
+    )
+      latest = { date, id, unitCost: cost / quantity };
   }
-
-  if (realSaved && latestDated) {
-    return realSaved.seenOn >= latestDated.date
-      ? realSaved.price
-      : latestDated.unitCost;
-  }
-  if (realSaved) return realSaved.price;
-  if (latestDated) return latestDated.unitCost;
-  if (undated) return undated.unitCost;
-  if (savedPrice) return savedPrice.price;
-  if (kitShare !== null) return kitShare;
-  return manualPrice;
+  if (
+    latest &&
+    (!savedPrice || savedPrice.estimated || savedPrice.seenOn < latest.date)
+  )
+    return latest.unitCost;
+  return savedPrice?.price ?? kitShare ?? manualPrice;
 }
 
 export const priceInventoryGroup = (

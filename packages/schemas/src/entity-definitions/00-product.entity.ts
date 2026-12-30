@@ -1608,6 +1608,10 @@ Rules:
                 label: "Expenses missing quantity",
               },
               {
+                path: "storedEvidence.recordedPrice",
+                label: "Best saved Price",
+              },
+              {
                 path: "storedEvidence.service",
                 label: "Service pricing policy",
               },

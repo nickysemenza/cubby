@@ -865,7 +865,7 @@ async function productPriceEvidence(
     "price",
     steps,
     winnerIndex(steps, resolution),
-    null,
+    savedPrice,
   );
   return {
     evidence: {
