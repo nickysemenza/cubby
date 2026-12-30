@@ -17,6 +17,10 @@ import { loadStoredInventoryOwnershipTraces } from "~/domains/inventory/server/r
 import { PRICING_OWN_PREDICATES } from "~/domains/product/server/repo/acquisition-lines";
 import { loadProductOwnershipTimelines } from "~/domains/product/server/repo/ownership";
 import {
+  loadProductPricing,
+  type ProductPricing,
+} from "~/domains/product/server/repo/pricing";
+import {
   loadAuthorizedObservationsForPurchases,
   loadPurchasersForPurchaseIds,
   loadSettlementsForPurchases,
@@ -226,6 +230,11 @@ export async function loadProductProvenance(
         canonicalShortcode,
         subject,
         productRow.price,
+        (
+          await loadProductPricing(context.db, [
+            { id: productUuid, price: productRow.price },
+          ])
+        ).get(productUuid),
         expenseRows,
         settlements,
       ),
@@ -591,6 +600,7 @@ function buildProductPriceFact(
   code: string,
   subject: EntityRef,
   catalogPrice: number | null,
+  pricing: ProductPricing | undefined,
   expenseRows: ReadonlyArray<{
     shortcode: string;
     cost: bigint | null;
@@ -634,6 +644,36 @@ function buildProductPriceFact(
         status: "won",
         reason: "Manual valuation price",
         entityRef: subject,
+      }),
+    );
+  }
+  // No Expense of its own but a paid price: its share of a purchased kit.
+  if (!pricedExpense && pricing?.derivedPrice != null) {
+    candidates.push(
+      makeCandidate({
+        idSeed: `${code}:price:kit`,
+        layerKey: "order",
+        sourceLabel: "Share of purchased kits",
+        value: formatDecimalDollars(pricing.derivedPrice),
+        status: catalogPrice === null ? "won" : "overridden",
+      }),
+    );
+  }
+  const savedPrice = pricing?.recordedPrice;
+  if (savedPrice) {
+    candidates.push(
+      makeCandidate({
+        idSeed: `${code}:price:saved:${savedPrice.id}`,
+        layerKey: "policy",
+        sourceLabel: savedPrice.seller
+          ? `Price at ${savedPrice.seller}`
+          : "Saved price",
+        value: formatDecimalDollars(savedPrice.price),
+        status: candidates.some((c) => c.status === "won")
+          ? "overridden"
+          : "won",
+        ...(savedPrice.estimated && { reason: "Estimate" }),
+        entityRef: { entityKind: "price", entityId: savedPrice.id },
       }),
     );
   }

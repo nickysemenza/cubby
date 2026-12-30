@@ -165,7 +165,7 @@ const runUpcProposals = async (
           ? (lookup.brand ?? lookup.manufacturer)
           : null,
       price:
-        candidate.effectivePrice == null && lookup.priceDollars != null
+        candidate.effectivePrice == null && (lookup.priceDollars ?? 0) > 0
           ? lookup.priceDollars
           : null,
       imageUrl: !candidate.hasImage && lookup.imageUrl ? lookup.imageUrl : null,

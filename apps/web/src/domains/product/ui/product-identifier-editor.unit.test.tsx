@@ -324,12 +324,12 @@ describe("ProductIdentifierEditor", () => {
     expect(code).toHaveValue("");
   });
 
-  it("fills only blank fields from a lookup and keeps the barcode when it fails", async () => {
+  it("fills a blank name but never a price, and keeps the barcode when a lookup fails", async () => {
     const onSubmit = vi.fn();
-    lookup.mockResolvedValueOnce({ ...providerMatch, priceDollars: 0 });
-    mount({ values: { name: "My bracket", price: null }, onSubmit });
+    lookup.mockResolvedValueOnce(providerMatch);
+    mount({ values: { name: "", price: null }, onSubmit });
     fireEvent.click(button(`Lookup GTIN ${GTIN}`));
-    expect(await screen.findByText(/Filled price\./u)).toBeVisible();
+    expect(await screen.findByText(/Filled name\./u)).toBeVisible();
 
     lookup.mockRejectedValueOnce(new Error("provider unavailable"));
     fireEvent.click(button(`Lookup GTIN ${GTIN}`));
@@ -339,8 +339,8 @@ describe("ProductIdentifierEditor", () => {
     fireEvent.click(button("Save"));
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
-      name: "My bracket",
-      price: 0,
+      name: "Provider bracket",
+      price: null,
     });
     expect(rowsOf(onSubmit.mock.calls[0]?.[0])).toEqual(
       expect.arrayContaining([

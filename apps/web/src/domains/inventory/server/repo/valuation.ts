@@ -17,7 +17,8 @@ import { loadPrimaryGtins } from "~/domains/product/server/repo/gtin";
 import { foodLookupParamFromProduct } from "~/domains/product/server/repo/helpers";
 import {
   loadInventoryPaidLines,
-  loadExactEffectivePrices,
+  loadSavedPrices,
+  loadExactPaidPrices,
 } from "~/domains/product/server/repo/pricing";
 import { getProductUnitMappingsByProductIds } from "~/domains/product/server/repo/unit-mappings";
 import {
@@ -107,6 +108,61 @@ const pricedLine = (
   quantity: number;
 } => line != null && line.cost != null && line.quantity != null;
 
+const positivePaidLine = (
+  line: PaidLine | undefined,
+): line is PaidLine & {
+  cost: number;
+  quantity: number;
+} => pricedLine(line) && line.cost > 0 && line.quantity > 0;
+
+export type SavedReplacementPrice = {
+  price: number;
+  estimated: boolean;
+  seenOn: string;
+};
+
+export type ReplacementPaidLine = {
+  id: string;
+  cost: number | null;
+  quantity: number | null;
+  date: string | null;
+};
+
+/**
+ * What one unit would cost now: the newer of the best real saved Price and the
+ * latest purchase (the Price wins a tie), else an estimated Price, else the
+ * kit share, else the legacy manual price.
+ */
+export function replacementUnitPrice({
+  savedPrice,
+  paidLines,
+  kitShare,
+  manualPrice,
+}: {
+  savedPrice: SavedReplacementPrice | null;
+  paidLines: readonly ReplacementPaidLine[];
+  kitShare: number | null;
+  manualPrice: number | null;
+}): number | null {
+  let latest: { date: string; id: string; unitCost: number } | null = null;
+  for (const { id, date, cost, quantity } of paidLines) {
+    // Expense_date_cost_check gives every line with a cost a date.
+    if (!date || !cost || cost < 0 || !quantity || quantity < 0) continue;
+    if (
+      !latest ||
+      date > latest.date ||
+      (date === latest.date && id > latest.id)
+    )
+      latest = { date, id, unitCost: cost / quantity };
+  }
+  if (
+    latest &&
+    (!savedPrice || savedPrice.estimated || savedPrice.seenOn < latest.date)
+  )
+    return latest.unitCost;
+  return savedPrice?.price ?? kitShare ?? manualPrice;
+}
+
 export const priceInventoryGroup = (
   rows: readonly InventoryValuationRow[],
   good: Omit<Parameters<typeof getAllUnitMappingsFromProduct>[0], "price">,
@@ -129,7 +185,11 @@ export const priceInventoryGroup = (
   );
   const replacementValues = computeInventoryValuations(
     amounts,
-    getAllUnitMappingsFromProduct({ ...good, price: replacementPrice }),
+    // A stored money mapping must not outvote the chosen price.
+    getAllUnitMappingsFromProduct({
+      ...(replacementPrice === null ? good : physical),
+      price: replacementPrice,
+    }),
   );
   const average = paidLines.filter(pricedLine).reduce(
     (sum, line) => ({
@@ -219,17 +279,18 @@ export const loadInventoryValuationFacts = async (
     .from(product)
     .where(and(inArray(product.id, ids), notDeleted(product)));
   const paidLines = await loadInventoryPaidLines(db, ids);
-  // Without a priced line for the product itself, the existing expense
-  // projection can only supply a kit share. Exclude manual replacement prices.
+  // Without a positive-cost line for the product itself, the existing expense
+  // projection can supply a kit share (for paid value and replacement fallback).
   const directlyPriced = new Set(
-    paidLines.filter(pricedLine).map((line) => line.productId),
+    paidLines.filter(positivePaidLine).map((line) => line.productId),
   );
-  const kitShares = await loadExactEffectivePrices(
-    db,
-    products
-      .filter((p) => !directlyPriced.has(p.id))
-      .map(({ id }) => ({ id, price: null })),
-  );
+  const [kitShares, savedPrices] = await Promise.all([
+    loadExactPaidPrices(
+      db,
+      ids.filter((id) => !directlyPriced.has(id)),
+    ),
+    loadSavedPrices(db, ids),
+  ]);
   const mappings = await getProductUnitMappingsByProductIds(db, ids);
   const gtins =
     usdaClient && !isTransaction(db) ? await loadPrimaryGtins(db, ids) : null;
@@ -249,6 +310,9 @@ export const loadInventoryValuationFacts = async (
   const facts = new Map<InventoryId, ValuationFacts>();
   for (const good of goods) {
     const group = entriesByProduct[good.id] ?? [];
+    const productPaidLines = paidByProduct[good.id] ?? [];
+    const kitShare = kitShares.get(good.id) ?? null;
+    const saved = savedPrices.get(good.id);
     const results = priceInventoryGroup(
       group,
       {
@@ -257,9 +321,14 @@ export const loadInventoryValuationFacts = async (
         food: good.food,
         labelNutrition: good.labelNutrition,
       },
-      paidByProduct[good.id] ?? [],
-      good.price,
-      kitShares.get(good.id) ?? null,
+      productPaidLines,
+      replacementUnitPrice({
+        savedPrice: saved ? { ...saved, price: saved.exactPrice } : null,
+        paidLines: productPaidLines,
+        kitShare,
+        manualPrice: good.price,
+      }),
+      kitShare,
     );
     group.forEach((row, index) => {
       facts.set(row.id, results[index]!);

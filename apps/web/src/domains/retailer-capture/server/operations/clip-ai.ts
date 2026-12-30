@@ -359,7 +359,7 @@ const PRODUCT_CLAIRIC_FIELDS = {
     type: "number" as const,
     decimals: 2,
     instructions:
-      "Printed numeric price of the primary product on this page (number only, no currency symbol).",
+      "Printed price to buy one of the selected item (number only, no currency symbol)—not a 'from' price, a per-unit share of a multi-pack, or a per-weight rate, or null when no such price is shown.",
     source_only: true,
     nullable: true,
   },

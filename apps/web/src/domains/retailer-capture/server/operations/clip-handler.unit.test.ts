@@ -10,6 +10,7 @@ import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-c
 
 import { bookedLineTitle } from "../policy/ai-receipt-extraction";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
+import { GrantFenceError } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
 import {
   ClipRefusal,
@@ -1684,9 +1685,421 @@ describe("round 2 containment", () => {
       expect(pRetail.createProduct).toHaveBeenCalledWith(
         expect.objectContaining({
           asin: "B0SYNTEST1",
+          vendorId: VENDOR,
           sourceUrl: "https://www.amazon.com/dp/B0SYNTEST1",
         }),
       );
+    });
+
+    it("passes vendorId when the store resolves, and saves no price for a 0, invalid or foreign one", async () => {
+      const pResolved = ports({
+        extractProduct: vi.fn(async () => ({
+          title: "Synthetic Free Sample",
+          brand: "Acme",
+          variant: null,
+          price: 0,
+          currency: "USD",
+          identifiers: [],
+          confidence: "high" as const,
+        })),
+      });
+      await run(
+        input({
+          destination: "product",
+          pageUrl: "https://shop.example.test/products/free-sample",
+          title: "Synthetic Free Sample",
+        }),
+        pResolved,
+      );
+      expect(pResolved.createProduct).toHaveBeenCalledWith({
+        name: "Synthetic Free Sample",
+        price: null,
+        vendorId: VENDOR,
+        asin: null,
+        sourceUrl: "https://shop.example.test/products/free-sample",
+      });
+
+      const pUnresolved = ports({
+        resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
+        extractProduct: vi.fn(async () => ({
+          title: "Synthetic Kettle",
+          brand: null,
+          variant: null,
+          price: 29.99,
+          currency: "USD",
+          identifiers: [],
+          confidence: "high" as const,
+        })),
+      });
+      await run(
+        input({
+          destination: "product",
+          pageUrl: "https://unknown.example.test/items/kettle",
+          title: "Synthetic Kettle",
+        }),
+        pUnresolved,
+      );
+      expect(pUnresolved.createProduct).toHaveBeenCalledWith({
+        name: "Synthetic Kettle",
+        price: 29.99,
+        vendorId: null,
+        asin: null,
+        sourceUrl: "https://unknown.example.test/items/kettle",
+      });
+
+      const pFailing = ports({
+        recordProductPrice: vi.fn(async () => {
+          throw new Error("synthetic write failure");
+        }),
+      });
+      const kept = await run(
+        input({
+          destination: "product",
+          pageUrl: "https://shop.example.test/products/shirt",
+          title: "Synthetic Shirt",
+          targetProductId: parseShortcodeFor("product", "PRD-SHRT"),
+          stagedMediaKeys: [parseShortcodeFor("image", "IMG-SHRT")],
+          jsonLd: [
+            {
+              "@type": "Product",
+              name: "Synthetic Shirt",
+              offers: ["19.00", "39.00"].map((price) => ({
+                "@type": "Offer",
+                price,
+                priceCurrency: "USD",
+              })),
+            },
+          ],
+        }),
+        pFailing,
+      );
+      expect(kept.stage).toBe("updated");
+      expect(kept.preview?.summary).toContain("Price could not be saved");
+      expect(pFailing.attachStaged).toHaveBeenCalledOnce();
+
+      for (const [badPrice, currency] of [
+        [-5, "USD"],
+        [-0.001, "USD"],
+        [0.004, "USD"],
+        [Number.NaN, "USD"],
+        [Number.POSITIVE_INFINITY, "USD"],
+        [1500, "JPY"],
+      ] as const) {
+        const pBad = ports({
+          extractProduct: vi.fn(async () => ({
+            title: "Synthetic Mug",
+            brand: null,
+            variant: null,
+            price: badPrice,
+            currency,
+            identifiers: [],
+            confidence: "high" as const,
+          })),
+        });
+        await run(
+          input({
+            destination: "product",
+            pageUrl: "https://shop.example.test/products/mug",
+            title: "Synthetic Mug",
+          }),
+          pBad,
+        );
+        expect(pBad.createProduct).toHaveBeenCalledWith({
+          name: "Synthetic Mug",
+          price: null,
+          vendorId: VENDOR,
+          asin: null,
+          sourceUrl: "https://shop.example.test/products/mug",
+        });
+      }
+    });
+
+    describe("single-source product pricing rule", () => {
+      const readerOf = (
+        patch: Partial<
+          NonNullable<Awaited<ReturnType<ClipPorts["extractProduct"]>>>
+        >,
+      ) =>
+        vi.fn(async () => ({
+          title: "Synthetic Shirt",
+          brand: null,
+          variant: null,
+          price: 39,
+          currency: "USD",
+          identifiers: [],
+          confidence: "high" as const,
+          ...patch,
+        }));
+
+      const silentTotePage = {
+        destination: "product" as const,
+        pageUrl: "https://shop.example.test/products/tote",
+        title: "Synthetic Canvas Tote",
+        compactText: "Synthetic Canvas Tote $39",
+        jsonLd: [
+          {
+            "@type": "Product",
+            name: "Synthetic Canvas Tote",
+            description: "Heavy cotton tote",
+            brand: { "@type": "Brand", name: "Acme" },
+            url: "https://shop.example.test/products/tote",
+          },
+        ],
+      };
+
+      const unclearMarkupCases: Array<
+        [
+          string,
+          NonNullable<BrowserClipInput["jsonLd"]>,
+          Parameters<typeof readerOf>[0],
+        ]
+      > = [
+        [
+          "case a: unpriced lamp + priced bulb",
+          [
+            { "@type": "Product", name: "Synthetic Lamp" },
+            {
+              "@type": "Product",
+              name: "Synthetic Bulb",
+              offers: { "@type": "Offer", price: "7.00", priceCurrency: "USD" },
+            },
+          ],
+          { title: "Synthetic Lamp", price: 7 },
+        ],
+        [
+          "case c: AggregateOffer JPY + currency-less child",
+          [
+            {
+              "@type": "Product",
+              name: "Synthetic Kettle",
+              offers: {
+                "@type": "AggregateOffer",
+                priceCurrency: "JPY",
+                offers: [{ "@type": "Offer", price: 2500 }],
+              },
+            },
+          ],
+          { title: "Synthetic Kettle", price: 2500 },
+        ],
+        [
+          "case d: direct price + foreign priceSpecification currency",
+          [
+            {
+              "@type": "Product",
+              name: "Synthetic Mug",
+              offers: {
+                "@type": "Offer",
+                price: "19.00",
+                priceSpecification: { priceCurrency: "EUR" },
+              },
+            },
+          ],
+          { title: "Synthetic Mug", price: 19 },
+        ],
+        [
+          "case e: untitled Product with foreign markup",
+          [
+            {
+              "@type": "Product",
+              offers: {
+                "@type": "Offer",
+                price: "2500",
+                priceCurrency: "JPY",
+              },
+            },
+          ],
+          { title: "Synthetic Teapot", price: 25 },
+        ],
+      ];
+
+      it.each(unclearMarkupCases)(
+        "saves no price and ignores reader for %s",
+        async (label, jsonLd, readerPatch) => {
+          const p = ports({ extractProduct: readerOf(readerPatch) });
+          await run(
+            input({
+              destination: "product",
+              pageUrl: "https://shop.example.test/products/case",
+              title: label,
+              jsonLd,
+            }),
+            p,
+          );
+          expect(p.createProduct).toHaveBeenCalledWith(
+            expect.objectContaining({ price: null }),
+          );
+        },
+      );
+
+      it("case b: automatic match never records a price or reads silent markup, for reader or stated markup", async () => {
+        const record = vi.fn(async () => "added" as const);
+        for (const [jsonLd, expectReader] of [
+          [undefined, true],
+          [
+            [
+              {
+                "@type": "Product",
+                name: "Synthetic Shirt",
+                offers: {
+                  "@type": "Offer",
+                  price: "39.00",
+                  priceCurrency: "USD",
+                },
+              },
+            ],
+            false,
+          ],
+          [
+            [
+              {
+                "@type": "Product",
+                name: "Synthetic Shirt",
+              },
+            ],
+            false,
+          ],
+        ] as Array<[BrowserClipInput["jsonLd"], boolean]>) {
+          record.mockClear();
+          const extractProduct = readerOf({
+            title: "Synthetic Shirt",
+            variant: "Large",
+            price: 39,
+            identifiers: [{ kind: "sku", value: "SHIRT-L" }],
+          });
+          const p = ports({
+            findProduct: vi.fn(async () => ({
+              shortcode: "PRD-SMAL",
+              name: "Synthetic Shirt — Small",
+            })),
+            extractProduct,
+            recordProductPrice: record,
+          });
+          const out = await run(
+            input({
+              destination: "product",
+              pageUrl: "https://shop.example.test/products/shirt",
+              title: "Synthetic Shirt",
+              compactText: "Synthetic Shirt Large $39",
+              ...(jsonLd ? { jsonLd } : {}),
+            }),
+            p,
+          );
+          expect(out.stage).toBe("updated");
+          expect(record).not.toHaveBeenCalled();
+          expect(out.preview?.summary).not.toContain("Price");
+          expect(extractProduct).toHaveBeenCalledTimes(expectReader ? 1 : 0);
+        }
+      });
+
+      it("case f: drops extracted prices that round to $0", async () => {
+        const p = ports({
+          extractProduct: readerOf({
+            title: "Synthetic Washer",
+            price: 0.004,
+          }),
+        });
+        await run(
+          input({
+            destination: "product",
+            pageUrl: "https://shop.example.test/products/washer",
+            title: "Synthetic Washer",
+          }),
+          p,
+        );
+        expect(p.createProduct).toHaveBeenCalledWith(
+          expect.objectContaining({ price: null }),
+        );
+      });
+
+      it("case h: rethrows GrantFenceError from recordMatchedPrice", async () => {
+        const p = ports({
+          recordProductPrice: vi.fn(async () => {
+            throw new GrantFenceError("grant_revoked");
+          }),
+        });
+        await expect(
+          run(
+            input({
+              ...silentTotePage,
+              targetProductId: parseShortcodeFor("product", "PRD-T2TE"),
+            }),
+            p,
+          ),
+        ).rejects.toBeInstanceOf(GrantFenceError);
+      });
+
+      it("saves $39 on silent single-Product markup for new and targeted Products when reader agrees, and refuses when it disagrees", async () => {
+        const pNew = ports({
+          extractProduct: readerOf({
+            title: "Synthetic Canvas Tote",
+            brand: "Acme",
+            price: 39,
+          }),
+        });
+        await run(input(silentTotePage), pNew);
+        expect(pNew.createProduct).toHaveBeenCalledWith(
+          expect.objectContaining({ name: "Synthetic Canvas Tote", price: 39 }),
+        );
+
+        const targetProductId = parseShortcodeFor("product", "PRD-T2TE");
+        const record = vi.fn(async ({ price }: { price: number | null }) =>
+          price === null ? ("missing" as const) : ("added" as const),
+        );
+        const pTargeted = ports({
+          extractProduct: readerOf({
+            title: "Synthetic Canvas Tote",
+            brand: "Acme",
+            price: 39,
+          }),
+          recordProductPrice: record,
+        });
+        const out = await run(
+          input({ ...silentTotePage, targetProductId }),
+          pTargeted,
+        );
+        expect(record.mock.calls.map(([call]) => call.price)).toEqual([39]);
+        expect(out.preview?.summary).toContain("Price added");
+
+        record.mockClear();
+        const pOther = ports({
+          extractProduct: readerOf({
+            title: "Synthetic Replacement Strap",
+            price: 12,
+          }),
+          recordProductPrice: record,
+        });
+        await run(input({ ...silentTotePage, targetProductId }), pOther);
+        expect(record.mock.calls.map(([call]) => call.price)).toEqual([null]);
+
+        // Differing offers never call the reader even on an explicit targetProductId.
+        record.mockClear();
+        const pDiffTarget = ports({
+          extractProduct: readerOf({ title: "Synthetic Shirt", price: 39 }),
+          recordProductPrice: record,
+        });
+        await run(
+          input({
+            destination: "product",
+            pageUrl: "https://shop.example.test/products/shirt",
+            title: "Synthetic Shirt",
+            targetProductId: parseShortcodeFor("product", "PRD-SHRT"),
+            jsonLd: [
+              {
+                "@type": "Product",
+                name: "Synthetic Shirt",
+                offers: ["19.00", "39.00"].map((price) => ({
+                  "@type": "Offer",
+                  price,
+                  priceCurrency: "USD",
+                })),
+              },
+            ],
+          }),
+          pDiffTarget,
+        );
+        expect(record.mock.calls.map(([call]) => call.price)).toEqual([null]);
+        expect(pDiffTarget.extractProduct).not.toHaveBeenCalled();
+      });
     });
 
     it("refuses 404 and error pages on both new clips and targeted refreshes while allowing legitimate numeric titles", async () => {

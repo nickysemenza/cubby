@@ -43,6 +43,8 @@ export const PRODUCT_PRICING_INPUTS: DerivedStoredInput[] = [
   })),
   { table: "Product", match: { id: "id" }, columns: PRICE_COLUMNS },
   { table: "Expense", match: { productId: "id" }, columns: EXPENSE_COLUMNS },
+  // A saved Price stands in for a product nothing was paid for.
+  { table: "Price", match: { productId: "id" } },
   // One part's recorded price reweighs every part of each kit it is in.
   {
     table: "Price",

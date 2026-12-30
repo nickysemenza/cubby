@@ -1,7 +1,12 @@
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { MAX_KIT_PROJECTION_DEPTH } from "./kit-projection";
-import { effectiveProductPriceSql, resolveProductPricing } from "./pricing";
+import {
+  effectiveProductPriceSql,
+  resolveProductPriceField,
+  resolveProductPricing,
+} from "./pricing";
 import { expectedQuantitySql } from "./quantity-ledger";
 
 describe("resolveProductPricing", () => {
@@ -53,12 +58,132 @@ describe("resolveProductPricing", () => {
       }),
     ).toMatchObject({
       derivedPrice: null,
+      recordedPrice: null,
       effectivePrice: null,
       source: "none",
       knownExpenseCount: 0,
       unknownExpenseCount: 3,
       knownUnitCount: 0,
       partial: false,
+    });
+  });
+
+  it("falls back to a saved Price (including $0) only when explicit and derived are absent, and ignores it for services", () => {
+    const saved = {
+      id: testShortcode("price", "PRC-SAVED"),
+      price: 14.5,
+      estimated: false,
+      seller: "Synthetic Depot",
+    };
+    const fallback = resolveProductPricing(null, undefined, saved);
+    expect(fallback).toMatchObject({
+      derivedPrice: null,
+      recordedPrice: saved,
+      effectivePrice: 14.5,
+      source: "derived",
+    });
+    expect(resolveProductPriceField(null, fallback)).toEqual({
+      mode: "inherit",
+      storedValue: null,
+      value: 14.5,
+      assignmentAllowed: true,
+      fallbackValue: 14.5,
+      source: "saved price",
+      sourceEntity: {
+        entityKind: "price",
+        entityId: saved.id,
+        name: "Synthetic Depot",
+      },
+      fallbackSource: {
+        entityKind: "price",
+        entityId: saved.id,
+        name: "Synthetic Depot",
+      },
+      matchesFallback: false,
+      canReset: false,
+    });
+
+    const free = resolveProductPricing(null, undefined, {
+      ...saved,
+      price: 0,
+      estimated: true,
+      seller: null,
+    });
+    expect(free).toMatchObject({
+      effectivePrice: 0,
+      source: "derived",
+    });
+    expect(resolveProductPriceField(null, free)).toMatchObject({
+      value: 0,
+      fallbackValue: 0,
+      source: "saved price estimate",
+      sourceEntity: { entityKind: "price", entityId: saved.id, name: null },
+    });
+
+    const bought = resolveProductPricing(
+      null,
+      {
+        knownCost: 20,
+        knownExpenseCount: 1,
+        unknownExpenseCount: 0,
+        knownUnitCount: 2,
+      },
+      saved,
+    );
+    expect(bought).toMatchObject({
+      derivedPrice: 10,
+      recordedPrice: saved,
+      effectivePrice: 10,
+      source: "derived",
+    });
+    expect(resolveProductPriceField(null, bought)).toMatchObject({
+      value: 10,
+      fallbackValue: 10,
+      source: "expense-derived unit price",
+      sourceEntity: null,
+      fallbackSource: null,
+    });
+
+    const manual = resolveProductPricing(19, undefined, saved);
+    expect(manual).toMatchObject({
+      effectivePrice: 19,
+      source: "explicit",
+    });
+    expect(resolveProductPriceField(19, manual)).toMatchObject({
+      mode: "explicit",
+      value: 19,
+      fallbackValue: 14.5,
+      sourceEntity: null,
+      fallbackSource: {
+        entityKind: "price",
+        entityId: saved.id,
+        name: "Synthetic Depot",
+      },
+    });
+
+    const service = resolveProductPricing(
+      null,
+      {
+        service: true,
+        knownCost: 0,
+        knownExpenseCount: 0,
+        unknownExpenseCount: 0,
+        knownUnitCount: 0,
+      },
+      saved,
+    );
+    expect(service).toMatchObject({
+      derivedPrice: null,
+      recordedPrice: null,
+      effectivePrice: null,
+      source: "none",
+    });
+    expect(resolveProductPriceField(null, service, true)).toMatchObject({
+      value: null,
+      emptyReason: "not_applicable",
+      source: "not applicable to services",
+      sourceEntity: null,
+      fallbackSource: null,
     });
   });
 });
@@ -92,6 +217,16 @@ describe("effectiveProductPriceSql", () => {
     expect(effectiveProductPriceSql()).toContain(
       `kpe."lineKind" = 'principal'`,
     );
+  });
+
+  it("falls back to the best live each-unit saved Price without filtering out $0", () => {
+    const generated = effectiveProductPriceSql();
+    expect(generated).toContain(`FROM "Price" spr`);
+    expect(generated).toContain(`spr."amountUnit" = 'each'`);
+    expect(generated).toContain(
+      `ORDER BY spr."estimated", spr."seenOn" DESC, spr."id" LIMIT 1`,
+    );
+    expect(generated).not.toContain(`spr."priceMinor" > 0`);
   });
 
   // Both correlated twins walk `ProductComponent` recursively, and the bound is

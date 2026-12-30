@@ -22,7 +22,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { kitValueReport } from "./kit-value";
 import { mergeProducts } from "./merge";
-import { loadExactEffectivePrices, loadProductPriceSum } from "./pricing";
+import { loadExactPaidPrices, loadProductPriceSum } from "./pricing";
 import {
   attachProductComponents,
   detachProductComponents,
@@ -91,9 +91,9 @@ describe("kit cost split", () => {
       }),
     ).item.id;
   const costs = async (...items: Seeded[]) => {
-    const prices = await loadExactEffectivePrices(
+    const prices = await loadExactPaidPrices(
       ctx.db,
-      items.map(({ id }) => ({ id, price: null })),
+      items.map(({ id }) => id),
     );
     return items.map(({ id }) => {
       const value = prices.get(id);
@@ -292,6 +292,56 @@ describe("kit cost split", () => {
       ids: [toolPrice],
     });
     expect(await stored(bits)).toBe(50);
+  });
+
+  it("ignores $0 saved Prices in kit splits", async () => {
+    const [kit, tool, bits] = [
+      await add("zero-price kit"),
+      await add("zero-price tool"),
+      await add("zero-price bits"),
+    ];
+    await kitOf(kit, [
+      [tool, 1],
+      [bits, 2],
+    ]);
+    await buy(kit, 90);
+    await quote(tool, 100);
+    // A $0 Price means free and weighs nothing, so the kit stays split by count.
+    await quote(bits, 0, { seenOn: "2026-03-14" });
+    expect(await costs(tool, bits)).toEqual([30, 30]);
+
+    // If a positive Price also exists, the $0 Price is skipped and the positive Price weighs the split.
+    await quote(bits, 10, { seenOn: "2026-03-10" });
+    expect(await costs(tool, bits)).toEqual([75, 7.5]);
+  });
+
+  it("does not claim savings for a kit that was never bought, even with saved Prices and a typed-in price", async () => {
+    const [kit, tool, bits] = [
+      await add("unbought kit"),
+      await add("unbought tool"),
+      await add("unbought bits"),
+    ];
+    await kitOf(kit, [
+      [tool, 1],
+      [bits, 2],
+    ]);
+    await getDb(ctx.db)
+      .update(product)
+      .set({ price: 90 })
+      .where(eq(product.id, kit.id));
+    await quote(kit, 90);
+    await quote(tool, 80);
+    await quote(bits, 20);
+
+    expect(await costs(kit, tool, bits)).toEqual([null, null, null]);
+    const report = await kitValueReport(ctx.db, kit.id);
+    expect(report[0]).toMatchObject({
+      figures: [
+        { label: "Kit cost", value: null },
+        { label: "Bought separately", value: 120 },
+        { label: "Saved", value: null },
+      ],
+    });
   });
 
   it("counts a part of a bought kit as purchased, not a part of an unbought one", async () => {

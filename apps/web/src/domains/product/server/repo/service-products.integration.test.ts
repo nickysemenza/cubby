@@ -26,7 +26,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { productScaffold } from "./crud";
 import {
-  loadExactEffectivePrices,
+  loadExactPaidPrices,
   loadProductPriceSum,
   storedEffectivePrice,
 } from "./pricing";
@@ -55,6 +55,26 @@ describe("category-based service Products", () => {
           price: 123,
         }),
         ctx.actor,
+      );
+      await executeEntity(
+        entityKernelContextSchema.parse(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }),
+        ),
+        {
+          action: "create",
+          entity: "price",
+          data: {
+            productId: service.id,
+            vendorId: null,
+            seenOn: "2026-03-01",
+            price: 55,
+            amount: { value: 1, unit: "each" },
+            estimated: false,
+            sourceUrl: null,
+          },
+        },
       );
       for (const [date, cost, quantity] of [
         ["2026-01-01", 40, 10],
@@ -96,6 +116,8 @@ describe("category-based service Products", () => {
       expect(detail.category?.feature).toBe(feature);
       expect(detail.price).toBe(123); // Stored intent survives; it does not value a service.
       expect(detail.pricing.effectivePrice).toBeNull();
+      expect(detail.pricing.recordedPrice).toBeNull();
+      expect(detail.pricing.source).toBe("none");
       expect(detail.pricing.cost).toMatchObject({
         amount: 65,
         label: "$65 / charge",
@@ -137,7 +159,6 @@ describe("category-based service Products", () => {
         stockStatusItems: [],
         ledgerExpectedQuantityLabel: null,
       });
-      const valued = [{ id: service.entityId, price: 123 }];
       const read = await executeEntity(kernel, {
         action: "get",
         entity: "product",
@@ -175,7 +196,9 @@ describe("category-based service Products", () => {
         }),
       ).toBeNull();
       expect(
-        (await loadExactEffectivePrices(ctx.db, valued)).get(service.entityId),
+        (await loadExactPaidPrices(ctx.db, [service.entityId])).get(
+          service.entityId,
+        ),
       ).toBeNull();
       expect(
         await loadProductPriceSum(ctx.db, eq(product.id, service.entityId)),
@@ -463,10 +486,10 @@ describe("category-based service Products", () => {
       exitedUnits: 4,
       expectedQuantity: 4,
     });
-    const prices = await loadExactEffectivePrices(ctx.db, [
-      { id: service.entityId, price: 123 },
-      { id: physical.entityId, price: null },
-      { id: part.entityId, price: null },
+    const prices = await loadExactPaidPrices(ctx.db, [
+      service.entityId,
+      physical.entityId,
+      part.entityId,
     ]);
     expect(prices.get(service.entityId)).toBeNull();
     expect(prices.get(physical.entityId)).toBe(12);

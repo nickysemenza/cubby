@@ -41,9 +41,11 @@ import {
   pageConflictCues,
   printsRefund,
   productFromJsonLd,
+  resolveClipProductPrice,
   type BrowserExtractedOuting,
   type LineLinks,
   type MarkupOrder,
+  type MarkupProduct,
 } from "../policy/ai-receipt-extraction";
 import { ClipRefusal } from "../policy/clip-refusal";
 import { registrableDomain, sameStoreOrigin } from "../policy/domain-scope";
@@ -52,6 +54,7 @@ import { sameOrder } from "../policy/order-clip-route";
 import { foldTitle, itemsNamed } from "../policy/order-item-evidence";
 import { rowPrices } from "../policy/printed-order";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
+import { GrantFenceError } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
 import type { BrowserClipPageClass } from "./clip-ai";
 import type { BookingAuthority } from "./open-booking";
@@ -153,14 +156,28 @@ export type ClipPorts = {
     /** Exactly the store's own Vendor: SKU, MPN and variant ids. */
     exactVendorIds: readonly VendorId[];
   }): Promise<
-    { shortcode: string; name: string } | { kind: "ambiguous" } | null
+    | { shortcode: string; name: string; kind?: never }
+    | { kind: "ambiguous" }
+    | null
   >;
   createProduct(input: {
     name: string;
     price: number | null;
+    /** The store, when the page resolved to exactly one. */
+    vendorId: VendorId | null;
     asin: string | null;
     sourceUrl: string;
   }): Promise<{ shortcode: string; name: string }>;
+  /**
+   * Records what the page asks today for a Product already in Cubby.
+   * `missing` when the page shows no price and neither does Cubby.
+   */
+  recordProductPrice?(input: {
+    productShortcode: string;
+    price: number | null;
+    vendorId: VendorId | null;
+    sourceUrl: string;
+  }): Promise<"added" | "unchanged" | "missing">;
   saveToWishlist?(input: {
     productShortcode: string;
     partyShortcode: string;
@@ -1180,10 +1197,10 @@ async function attachSelectedCover(
 function assertNotErrorProductPage(
   input: BrowserClipInput,
   tier1: BrowserExtractedProduct | null,
-  extracted: BrowserExtractedProduct | null,
+  extractedPrice: number | null,
   name: string,
 ) {
-  if (tier1?.title || extracted?.price != null) return;
+  if (tier1?.title || extractedPrice !== null) return;
   if (isErrorPageTitle(name) || isErrorPageTitle(input.title)) {
     throw new ClipRefusal(
       "invalid_payload",
@@ -1202,11 +1219,11 @@ function assertAutoProductHasEvidence(
   input: BrowserClipInput,
   existing: unknown,
   tier1: BrowserExtractedProduct | null,
-  extracted: BrowserExtractedProduct | null,
+  extractedPrice: number | null,
   sku: string | null,
 ) {
   if (existing || input.destination !== "auto") return;
-  if (tier1?.title || extracted?.price != null || sku) return;
+  if (tier1?.title || extractedPrice !== null || sku) return;
   throw new ClipRefusal(
     "invalid_payload",
     "This page doesn’t look like a product; pick Product in the extension to save it anyway.",
@@ -1221,6 +1238,42 @@ async function reviewClipLabel(
   if (code && input.labelEvidenceComplete && input.jsonLd?.length)
     return ports.reviewProductLabel?.(code, input.jsonLd);
   return false;
+}
+
+const PRICE_NOTES = {
+  added: "Price added",
+  unchanged: null,
+  missing: "No price found on this page",
+} as const;
+
+/**
+ * What the member is told of the price, for a Product already in Cubby. A price
+ * that cannot be saved never costs them the photo they asked for, except a
+ * revoked or invalid grant which always refuses the clip.
+ */
+async function recordMatchedPrice(
+  ports: ClipPorts,
+  existing: { shortcode: string } | null,
+  offer: Omit<
+    Parameters<NonNullable<ClipPorts["recordProductPrice"]>>[0],
+    "productShortcode"
+  >,
+): Promise<string | null> {
+  if (!existing || !ports.recordProductPrice) return null;
+  try {
+    const outcome = await ports.recordProductPrice({
+      productShortcode: existing.shortcode,
+      ...offer,
+    });
+    return PRICE_NOTES[outcome];
+  } catch (error) {
+    if (error instanceof GrantFenceError) throw error;
+    clipLog.warn("Saved Product price failed", {
+      productShortcode: existing.shortcode,
+      error,
+    });
+    return "Price could not be saved";
+  }
 }
 
 async function maybeSaveClipToWishlist(
@@ -1267,6 +1320,22 @@ async function attachProductClipCovers(
   return { attachedMedia, coverFailed };
 }
 
+async function clipProductPrice(
+  tier1: MarkupProduct | null,
+  knownPrice: number | null,
+  isPublished: boolean,
+  shouldPrice: boolean,
+  readPage: () => Promise<BrowserExtractedProduct | null>,
+): Promise<number | null> {
+  if (!shouldPrice) return null;
+  if (!isPublished || tier1?.priceState.kind !== "silent") return knownPrice;
+  const silentReader = await readPage().catch((error) => {
+    clipLog.warn("Silent markup price read failed", { error });
+    return null;
+  });
+  return resolveClipProductPrice(tier1, silentReader);
+}
+
 async function clipProduct(
   ports: ClipPorts,
   input: BrowserClipInput,
@@ -1278,12 +1347,13 @@ async function clipProduct(
       : undefined;
   const storeListingUrl = storeCanonicalUrl ?? input.pageUrl;
   const tier1 = input.jsonLd?.length ? productFromJsonLd(input.jsonLd) : null;
-  const extracted =
-    tier1?.title && tier1.confidence === "high"
-      ? tier1
-      : ((await ports.extractProduct(
-          bundleOf({ ...input, canonicalUrl: storeCanonicalUrl }),
-        )) ?? tier1);
+  const readPage = () =>
+    ports.extractProduct(
+      bundleOf({ ...input, canonicalUrl: storeCanonicalUrl }),
+    );
+  const isPublished = Boolean(tier1?.title && tier1.confidence === "high");
+  const reader = isPublished ? null : await readPage();
+  const extracted = isPublished ? tier1 : (reader ?? tier1);
   const identifiers = extracted?.identifiers ?? [];
   const asin =
     identifiers.find((identifier) => identifier.kind === "asin")?.value ??
@@ -1294,19 +1364,10 @@ async function clipProduct(
       ["sku", "mpn", "variant_id"].includes(identifier.kind),
     )?.value ?? null;
   const name = extracted?.title ?? input.title;
-  const summary = [
-    extracted?.brand,
-    name,
-    extracted?.variant,
-    extracted?.price != null
-      ? formatCurrency(extracted.price, 2, { fixedCents: true })
-      : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const knownPrice = resolveClipProductPrice(tier1, reader);
 
   const targetProductId: string | undefined = input.targetProductId;
-  assertNotErrorProductPage(input, tier1, extracted, name);
+  assertNotErrorProductPage(input, tier1, knownPrice, name);
   const store = await ports.resolveStore(host);
   const existing = targetProductId
     ? { shortcode: targetProductId, name }
@@ -1326,7 +1387,24 @@ async function clipProduct(
       "conflict",
       "Several Products match this page. Pick a Product or explicitly create a new one.",
     );
-  assertAutoProductHasEvidence(input, existing, tier1, extracted, sku);
+  assertAutoProductHasEvidence(input, existing, tier1, knownPrice, sku);
+  const resolvedPrice = await clipProductPrice(
+    tier1,
+    knownPrice,
+    isPublished,
+    !existing || Boolean(targetProductId),
+    readPage,
+  );
+  const summary = [
+    extracted?.brand,
+    name,
+    extracted?.variant,
+    resolvedPrice !== null
+      ? formatCurrency(resolvedPrice, 2, { fixedCents: true })
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const productName = [name, extracted?.variant]
     .filter(Boolean)
     .join(" — ")
@@ -1337,14 +1415,21 @@ async function clipProduct(
     existing?.name ?? productName,
     input,
   );
+  const offer = {
+    price: resolvedPrice,
+    vendorId: store.kind === "resolved" ? store.vendor.vendorId : null,
+    sourceUrl: storeListingUrl,
+  };
   const productRef =
     existing ??
     (await ports.createProduct({
       name: productName,
-      price: extracted?.price ?? null,
       asin: asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null,
-      sourceUrl: storeListingUrl,
+      ...offer,
     }));
+  const priceNote = targetProductId
+    ? await recordMatchedPrice(ports, existing, offer)
+    : null;
   if (store.kind === "resolved" && ports.recordProductEvidence) {
     await ports.recordProductEvidence({
       vendorId: store.vendor.vendorId,
@@ -1367,6 +1452,7 @@ async function clipProduct(
   );
   const summaryParts = [
     summary,
+    priceNote,
     coverFailed ? "Product saved, photo could not be attached" : null,
     wishlistNote,
     review ? "Check nutrition in Work" : null,

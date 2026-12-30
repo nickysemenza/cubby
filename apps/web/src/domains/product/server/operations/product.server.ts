@@ -294,7 +294,14 @@ export async function quickCreateProductWorkflow(
       barcode: input.barcode,
       expectedQuantity: input.expectedQuantity ?? null,
       model: input.model ?? null,
-      price: input.price ?? null,
+      offer:
+        input.price == null
+          ? null
+          : {
+              price: input.price,
+              estimated: true,
+              note: "Entered when the product was added.",
+            },
       categoryId:
         input.categoryId == null
           ? null

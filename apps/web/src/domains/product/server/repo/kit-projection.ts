@@ -74,7 +74,8 @@ export const MAX_KIT_PROJECTION_DEPTH = 4;
  * One row per live link of the kit `parentExpr`: the component's `quantity`, the
  * recorded price it is weighed at, and its `share` of the kit's cost.
  *
- * The price is per `each`, the unit a component quantity counts. A real price
+ * The price is per `each`, the unit a component quantity counts. A $0 price
+ * says a thing was free, which weighs nothing, so it is skipped. A real price
  * beats an estimate; among those, the one seen nearest the kit's first purchase
  * wins, so a price recorded later does not rewrite an old kit. A kit never bought
  * directly uses the newest.
@@ -108,7 +109,7 @@ export const kitSharesText = (parentExpr: string) => `
           SELECT kpr."id" AS "priceId",
                  kpr."priceMinor"::numeric / 100 / kpr."amountValue"::numeric AS "unitPrice"
             FROM "Price" kpr
-           WHERE kpr."productId" = kc."id" AND ${liveAliasSqlText("kpr")} AND kpr."amountUnit" = 'each'
+           WHERE kpr."productId" = kc."id" AND ${liveAliasSqlText("kpr")} AND kpr."amountUnit" = 'each' AND kpr."priceMinor" > 0
            ORDER BY kpr."estimated", abs(kpr."seenOn" - kb."boughtOn"), kpr."seenOn" DESC, kpr."id"
            LIMIT 1
         ) kp ON true

@@ -704,7 +704,6 @@ export async function applyProductResearchFacts(
   const [owner] = await tx
     .select({ id: run.id })
     .from(run)
-    .innerJoin(ledgerParty, eq(run.ledgerPartyId, ledgerParty.id))
     .where(
       and(
         eq(run.id, input.runId),
@@ -720,15 +719,25 @@ export async function applyProductResearchFacts(
         eq(run.dispatchEventId, input.generation),
         eq(run.actorUserId, input.member.userId),
         eq(run.ledgerPartyId, input.member.ledgerPartyId),
-        eq(ledgerParty.userId, input.member.userId),
-        eq(ledgerParty.kind, "member"),
         notDeleted(run),
-        notDeleted(ledgerParty),
         sql`${run.retiredAt} IS NULL`,
       ),
     )
-    .for("no key update", { of: [run, ledgerParty] });
+    .for("no key update");
   if (!owner) return null;
+  const [party] = await tx
+    .select({ id: ledgerParty.id })
+    .from(ledgerParty)
+    .where(
+      and(
+        eq(ledgerParty.id, input.member.ledgerPartyId),
+        eq(ledgerParty.userId, input.member.userId),
+        eq(ledgerParty.kind, "member"),
+        notDeleted(ledgerParty),
+      ),
+    )
+    .for("share");
+  if (!party) return null;
   const live = await lockProductResearchTarget(tx, input.target.id);
   if (!live || live.revision !== input.expectedRevision) return null;
   let target = live;

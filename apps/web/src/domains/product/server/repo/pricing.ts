@@ -9,7 +9,10 @@ import {
 } from "@cubby/schemas/identifiers";
 import { productPaidPrice } from "@cubby/schemas/product";
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
-import { productPriceFacts } from "@cubby/schemas/product-fields";
+import {
+  productPriceFacts,
+  productRecordedPrice,
+} from "@cubby/schemas/product-fields";
 import type { RawProductOutput } from "@cubby/schemas/product-raw-read";
 import { round2 } from "@cubby/schemas/values/money";
 import {
@@ -62,6 +65,13 @@ export type PricingAggregate = Omit<
   "productId"
 >;
 
+export type RecordedPrice = z.infer<typeof productRecordedPrice>;
+export type SavedPrice = RecordedPrice & {
+  seenOn: string;
+  /** Before rounding to cents, for multiplying by a quantity. */
+  exactPrice: number;
+};
+
 const EMPTY_AGGREGATE: PricingAggregate = {
   service: false,
   knownCost: 0,
@@ -102,39 +112,45 @@ const roundOrNull = (value: number | null): number | null =>
   value === null ? null : round2(value);
 
 /**
- * Resolve the public pricing contract from the manual override and the live
- * Expense aggregate. Historical money never lands on Product: the aggregate is
- * rebuilt from Expense whenever a caller needs it.
+ * Resolve the public pricing contract from the manual override, the live
+ * Expense aggregate, then the best saved Price. Historical money never lands on
+ * Product: the aggregate is rebuilt from Expense whenever a caller needs it.
  */
 export const resolveProductPricing = (
   explicitPrice: number | null,
   aggregate: PricingAggregate & {
     derivedPrice?: number | null;
   } = EMPTY_AGGREGATE,
+  recorded: RecordedPrice | null = null,
 ): ProductPricing => {
   const derivedPrice = aggregate.service
     ? null
     : aggregate.derivedPrice === undefined
       ? roundOrNull(derivedPriceExact(aggregate))
       : aggregate.derivedPrice;
+  const recordedPrice =
+    aggregate.service || !recorded
+      ? null
+      : productRecordedPrice.parse(recorded);
   const effectivePrice = aggregate.service
     ? null
-    : (explicitPrice ?? derivedPrice);
+    : (explicitPrice ?? derivedPrice ?? recordedPrice?.price ?? null);
   return {
     cost: {
       amount: effectivePrice,
       label: effectivePrice === null ? null : formatCurrency(effectivePrice),
       explanation:
-        "Item cost uses the manual valuation price when set, otherwise the Expense-derived unit price.",
+        "Item cost uses the manual valuation price when set, then the Expense-derived unit price, then the best saved Price.",
       chargeCount: 0,
       latestCharge: null,
     },
     derivedPrice,
+    recordedPrice,
     effectivePrice,
     source:
       explicitPrice !== null && !aggregate.service
         ? "explicit"
-        : derivedPrice !== null
+        : effectivePrice !== null
           ? "derived"
           : "none",
     knownExpenseCount: aggregate.knownExpenseCount,
@@ -150,26 +166,42 @@ export const resolveProductPriceField = (
   storedPrice: number | null,
   pricing: ProductPricing,
   service = false,
-): FieldResolution => ({
-  mode: storedPrice !== null ? "explicit" : "inherit",
-  storedValue: storedPrice,
-  value: pricing.effectivePrice,
-  assignmentAllowed: !service,
-  ...(service ? { emptyReason: "not_applicable" as const } : {}),
-  fallbackValue: pricing.derivedPrice,
-  source: service
-    ? "not applicable to services"
-    : storedPrice !== null
-      ? "manual valuation price"
-      : pricing.derivedPrice !== null
-        ? "expense-derived unit price"
-        : "no valuation price",
-  // The fallback aggregates live Expense history, including kit shares; it
-  // cannot honestly point at one Expense or Purchase as its source record.
-  sourceEntity: null,
-  matchesFallback: storedPrice !== null && storedPrice === pricing.derivedPrice,
-  canReset: !service && storedPrice !== null,
-});
+): FieldResolution => {
+  const recorded = pricing.derivedPrice === null ? pricing.recordedPrice : null;
+  const fallbackValue = pricing.derivedPrice ?? recorded?.price ?? null;
+  // Purchase history aggregates many Expenses and kit shares, so it cannot
+  // honestly point at one record. A saved Price is one record.
+  const fallbackSource = recorded
+    ? {
+        entityKind: "price" as const,
+        entityId: recorded.id,
+        name: recorded.seller,
+      }
+    : null;
+  return {
+    mode: storedPrice !== null ? "explicit" : "inherit",
+    storedValue: storedPrice,
+    value: pricing.effectivePrice,
+    assignmentAllowed: !service,
+    ...(service ? { emptyReason: "not_applicable" as const } : {}),
+    fallbackValue,
+    source: service
+      ? "not applicable to services"
+      : storedPrice !== null
+        ? "manual valuation price"
+        : pricing.derivedPrice !== null
+          ? "expense-derived unit price"
+          : recorded
+            ? recorded.estimated
+              ? "saved price estimate"
+              : "saved price"
+            : "no valuation price",
+    sourceEntity: storedPrice === null ? fallbackSource : null,
+    fallbackSource,
+    matchesFallback: storedPrice !== null && storedPrice === fallbackValue,
+    canReset: !service && storedPrice !== null,
+  };
+};
 
 /** The measures of one product's {@link PRICING_OWN_PREDICATES} rows, for {@link kitProjectionFrom}. */
 const PRICING_OWN_MEASURES = `(sum(kpe."costMinor") FILTER (WHERE ${PRICING_PACK_COUNT} IS NOT NULL) / 100.0)::double precision AS "knownCost",
@@ -248,6 +280,7 @@ const inventoryPaidLine = z.object({
   shortcode: expenseShortcode,
   purchaseId: purchaseId.nullable(),
   productId,
+  date: z.iso.date().nullable(),
   cost: z.number().nullable(),
   quantity: z.number().nullable(),
 });
@@ -264,9 +297,11 @@ export const loadInventoryPaidLines = async (
   return projectionRows(
     await unwrapDb(db).execute(sql`
       SELECT kpe.id, kpe.shortcode, kpe."purchaseId", kpe."productId",
+             coalesce(po.date, kpe.date)::text AS date,
              (kpe."costMinor" / 100.0)::double precision AS cost,
              ${sql.raw(PRICING_PACK_COUNT)} AS quantity
         FROM "Expense" kpe
+        LEFT JOIN "Purchase" po ON po.id = kpe."purchaseId" AND ${sql.raw(liveAliasSqlText("po"))}
        WHERE kpe."productId" = ANY(${uuidArrayParam(ids)})
          AND ${sql.raw(ACTUAL_PRINCIPAL_PRODUCT_LINES)}
          AND (kpe."costMinor" IS NULL OR kpe."costMinor" >= 0)
@@ -294,7 +329,7 @@ const PROJECTED_KNOWN_UNITS = unitWeighted(`"knownUnitCount"`);
 /**
  * The blended aggregate per Product: its own acquisition rows PLUS its
  * share of every kit it is a live component of. The one query
- * behind both {@link loadProductPricing} and {@link loadExactEffectivePrices},
+ * behind both {@link loadProductPricing} and {@link loadExactPaidPrices},
  * so the two can never disagree about which Expense rows count.
  *
  * The two expense COUNTS stay own-only. They describe this product's own
@@ -339,31 +374,77 @@ const loadPricingAggregates = async (
   return aggregateById;
 };
 
+/**
+ * The saved Price that stands for a product when no purchase prices it: a real
+ * price beats an estimate, then the newest wins. Only `each` prices name one
+ * item. $0 is a real answer (free), so it is not filtered here.
+ */
+const SAVED_PRICE_ORDER = `spr."estimated", spr."seenOn" DESC, spr."id"`;
+const savedPriceRows = `"Price" spr WHERE ${liveAliasSqlText("spr")} AND spr."amountUnit" = 'each'`;
+const SAVED_EXACT_PRICE = `spr."priceMinor"::numeric / 100 / spr."amountValue"::numeric`;
+const SAVED_UNIT_PRICE = `round(${SAVED_EXACT_PRICE}, 2)::double precision`;
+
+const savedProductPriceSql = (productAlias: string) =>
+  `(SELECT ${SAVED_UNIT_PRICE} FROM ${savedPriceRows} AND spr."productId" = ${productAlias}."id" ORDER BY ${SAVED_PRICE_ORDER} LIMIT 1)`;
+
+const savedPriceRow = productRecordedPrice.extend({
+  productId,
+  seenOn: z.iso.date(),
+  exactPrice: z.number(),
+});
+
+/** One winner per product, read apart from the kit walk so it adds one lookup. */
+export const loadSavedPrices = async (
+  db: Database | DrizzleTransaction,
+  ids: readonly ProductId[],
+): Promise<Map<ProductId, SavedPrice>> => {
+  if (ids.length === 0) return new Map();
+  const rows = projectionRows(
+    await unwrapDb(db).execute(sql`
+      SELECT DISTINCT ON (spr."productId") spr."productId", spr.shortcode AS id,
+             ${sql.raw(SAVED_UNIT_PRICE)} AS price, spr."estimated",
+             spr."seenOn"::text AS "seenOn",
+             (${sql.raw(SAVED_EXACT_PRICE)})::double precision AS "exactPrice",
+             (SELECT v.name FROM "Vendor" v WHERE v.id = spr."vendorId" AND ${notDeleted("v")}) AS seller
+        FROM ${sql.raw(savedPriceRows)} AND spr."productId" = ANY(${uuidArrayParam(ids)})
+       ORDER BY spr."productId", ${sql.raw(SAVED_PRICE_ORDER)}`),
+    savedPriceRow,
+  );
+  return new Map(rows.map(({ productId: id, ...price }) => [id, price]));
+};
+
 /** Capture the same authoritative aggregate used to select the scalar price. */
 export const loadProductPriceFacts = async (
   db: Database | DrizzleTransaction,
   products: ReadonlyArray<{ id: ProductId; price: number | null }>,
 ): Promise<ReadonlyMap<ProductId, z.output<typeof productPriceFacts>>> => {
-  const aggregates = await loadPricingAggregates(
-    db,
-    products.map((row) => row.id),
-    {},
-  );
+  const ids = products.map((row) => row.id);
+  const [aggregates, saved] = await Promise.all([
+    loadPricingAggregates(db, ids, {}),
+    loadSavedPrices(db, ids),
+  ]);
   return new Map(
     products.map((row) => {
       const { derivedPrice, ...aggregate } = aggregates.get(row.id) ?? {
         ...EMPTY_AGGREGATE,
         derivedPrice: null,
       };
+      const recorded = saved.get(row.id) ?? null;
       return [
         row.id,
         productPriceFacts.parse({
           // Keep PostgreSQL decimal rounding identical to the previous publication.
-          value: aggregate.service ? null : (row.price ?? derivedPrice),
+          value: aggregate.service
+            ? null
+            : (row.price ?? derivedPrice ?? recorded?.price ?? null),
           evidence: {
             ...aggregate,
             service: aggregate.service ?? false,
             manualPrice: row.price,
+            recordedPrice:
+              aggregate.service || !recorded
+                ? null
+                : productRecordedPrice.parse(recorded),
           },
         }),
       ];
@@ -395,8 +476,9 @@ export const loadProductPricing = async (
   const ids = products.map((product) => product.id);
   if (ids.length === 0) return new Map();
 
-  const [aggregateById, charges] = await Promise.all([
+  const [aggregateById, savedById, charges] = await Promise.all([
     loadPricingAggregates(db, ids, options),
+    loadSavedPrices(db, ids),
     unwrapDb(db).execute(
       sql`
       SELECT p."id" AS "productId",
@@ -430,6 +512,7 @@ export const loadProductPricing = async (
       const pricing = resolveProductPricing(
         product.price,
         aggregateById.get(product.id),
+        savedById.get(product.id),
       );
       const charge = chargeById.get(product.id);
       if (charge) {
@@ -450,32 +533,21 @@ export const loadProductPricing = async (
 };
 
 /**
- * The price the synthesized `1 each = $X` valuation edge is built from:
- * `explicit ?? {@link derivedPriceExact}`, i.e. `effectivePrice` without the
- * cent rounding. The explicit override is user-entered and already
- * cent-precise, so only the derived half differs.
- *
- * Server-internal on purpose — it is deliberately NOT part of `ProductPricing`,
- * because that type IS the wire contract and every product payload, form, and
- * fixture would otherwise have to carry a field that exists only to keep
- * rounding out of a multiplication.
+ * What one unit cost, unrounded: this product's own purchases plus its share of
+ * every kit, or null when nothing was bought. It never reads a typed-in or saved
+ * price, because inventory value and kit savings report money spent.
  */
-export const loadExactEffectivePrices = async (
+export const loadExactPaidPrices = async (
   db: Database | DrizzleTransaction,
-  products: ReadonlyArray<{ id: ProductId; price: number | null }>,
+  ids: readonly ProductId[],
 ): Promise<Map<ProductId, number | null>> => {
-  const ids = products.map((product) => product.id);
   if (ids.length === 0) return new Map();
-
   const aggregateById = await loadPricingAggregates(db, ids, {});
   return new Map(
-    products.map((product) => [
-      product.id,
-      aggregateById.get(product.id)?.service
-        ? null
-        : (product.price ??
-          derivedPriceExact(aggregateById.get(product.id) ?? EMPTY_AGGREGATE)),
-    ]),
+    ids.map((id) => {
+      const aggregate = aggregateById.get(id) ?? EMPTY_AGGREGATE;
+      return [id, aggregate.service ? null : derivedPriceExact(aggregate)];
+    }),
   );
 };
 
@@ -488,23 +560,8 @@ export const loadEffectiveProductPricesById = async (
     .select({ id: product.id, price: product.price })
     .from(product)
     .where(and(inArray(product.id, [...ids]), notDeleted(product)));
-  if (rows.length === 0) return new Map();
-  const aggregateById = await loadPricingAggregates(
-    db,
-    rows.map((row) => row.id),
-    {},
-  );
-  return new Map(
-    rows.map((row) => {
-      const aggregate = aggregateById.get(row.id);
-      return [
-        row.id,
-        aggregate?.service
-          ? null
-          : (row.price ?? aggregate?.derivedPrice ?? null),
-      ];
-    }),
-  );
+  const facts = await loadProductPriceFacts(db, rows);
+  return new Map(rows.map((row) => [row.id, facts.get(row.id)?.value ?? null]));
 };
 
 /** Ingredient identities whose recipe costs depend on these Products. */
@@ -563,7 +620,7 @@ const derivedProductPriceSql = (productAlias = '"product"') =>
     ${PRICING_PROJECTION_FROM})`;
 
 export const effectiveProductPriceSql = (productAlias = '"product"') =>
-  `(CASE WHEN NOT ${serviceProductSqlText(`${productAlias}."id"`)} THEN COALESCE(${productAlias}."price", ${derivedProductPriceSql(productAlias)}) END)`;
+  `(CASE WHEN NOT ${serviceProductSqlText(`${productAlias}."id"`)} THEN COALESCE(${productAlias}."price", ${derivedProductPriceSql(productAlias)}, ${savedProductPriceSql(productAlias)}) END)`;
 
 // Keep outer identifiers qualified and retain the id lookup's live-row rule.
 const productTableName = getTableName(product);

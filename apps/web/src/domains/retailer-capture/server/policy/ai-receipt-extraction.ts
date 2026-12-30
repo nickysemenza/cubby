@@ -14,7 +14,7 @@ import {
   type IngestRetailerCaptureInput,
 } from "@cubby/schemas/retailer-capture";
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
-import { wholeCentToMinor } from "@cubby/schemas/values/money";
+import { round2, wholeCentToMinor } from "@cubby/schemas/values/money";
 
 import { normalizeExtractedDate } from "~/lib/printed-date";
 import type {
@@ -385,32 +385,180 @@ export function pageConflictCues({
   return [...new Set(cues)];
 }
 
+export type MarkupProduct = BrowserExtractedProduct & {
+  priceState:
+    | { kind: "stated"; price: number }
+    | { kind: "silent" }
+    | { kind: "unclear" };
+};
+
+const present = (v: unknown) =>
+  v != null &&
+  (typeof v === "string" ? v.trim() !== "" : !Array.isArray(v) || v.length > 0);
+
+/** Positive USD price after rounding to cents; unstated currency counts as USD. */
+export function positiveDollarPrice(
+  price: number | null | undefined,
+  currency?: string | null,
+): number | null {
+  if (price == null || !Number.isFinite(price)) return null;
+  if ((currency?.trim().toUpperCase() || "USD") !== "USD") return null;
+  const rounded = round2(price);
+  return Number.isFinite(rounded) && rounded > 0 ? rounded : null;
+}
+
+const hasForeignCurrency = (node: JsonObject) =>
+  [node.priceCurrency, node.currency].some((raw) => {
+    if (!present(raw)) return false;
+    const codes = texts(raw);
+    return !codes.length || codes.some((c) => c.trim().toUpperCase() !== "USD");
+  });
+
+const PRICE_KEYS = ["price", "lowPrice", "highPrice", "minPrice", "maxPrice"];
+const STRAY_KEYS = ["priceSpecification", ...PRICE_KEYS];
+
+/** Stated USD price when one named Product's offers all agree, `silent` when absent, else `unclear`. */
+function markupProductPrice(
+  products: readonly JsonObject[],
+): MarkupProduct["priceState"] {
+  if (products.length !== 1) return { kind: "unclear" };
+  const [node] = products as [JsonObject];
+  if (
+    !["offers", "priceCurrency", "currency", ...STRAY_KEYS].some((k) =>
+      present(node[k]),
+    )
+  )
+    return { kind: "silent" };
+  if (
+    !text(node.name) ||
+    hasForeignCurrency(node) ||
+    !present(node.offers) ||
+    STRAY_KEYS.some((k) => present(node[k]))
+  )
+    return { kind: "unclear" };
+
+  const prices: number[] = [];
+  const seen = new WeakSet<object>();
+  const collect = (raw: unknown, depth: number, isOffer: boolean): boolean => {
+    if (
+      !isObject(raw) ||
+      depth > 6 ||
+      seen.has(raw) ||
+      hasForeignCurrency(raw) ||
+      present(raw.lowPrice) !== present(raw.highPrice) ||
+      present(raw.minPrice) !== present(raw.maxPrice)
+    )
+      return false;
+    seen.add(raw);
+    const before = prices.length;
+    for (const [k, v] of Object.entries(raw)) {
+      if (k === "offers" || !present(v)) continue;
+      if (PRICE_KEYS.includes(k)) {
+        const parsed = positiveDollarPrice(dollars(v));
+        if (parsed === null) return false;
+        prices.push(parsed);
+      }
+      if (
+        k === "priceSpecification"
+          ? asArray(v).some((c) => !collect(c, depth + 1, false))
+          : typeof v === "object" &&
+            asArray(v).some((c) => isObject(c) && !collect(c, depth + 1, false))
+      )
+        return false;
+    }
+    return present(raw.offers)
+      ? asArray(raw.offers).every((c) => collect(c, depth + 1, true))
+      : !isOffer || prices.length > before;
+  };
+  return asArray(node.offers).every((o) => collect(o, 0, true)) &&
+    prices.length > 0 &&
+    new Set(prices).size === 1
+    ? { kind: "stated", price: prices[0]! }
+    : { kind: "unclear" };
+}
+
 /** Tier 1: a schema.org `Product` the page publishes. */
 export function productFromJsonLd(
   documents: readonly unknown[],
-): BrowserExtractedProduct | null {
-  const node = jsonLdNodes(documents).find((value) => typeIs(value, "Product"));
-  if (!node) return null;
-  const offer = asArray(node.offers).find(isObject);
-  const identifiers: BrowserExtractedProduct["identifiers"] = [];
-  const gtin = text(
-    node.gtin14 ?? node.gtin13 ?? node.gtin12 ?? node.gtin8 ?? node.gtin,
+): MarkupProduct | null {
+  const raw = jsonLdNodes(documents).filter((node) => typeIs(node, "Product"));
+  const isStub = (n: JsonObject) =>
+    Object.keys(n).every((k) => k.startsWith("@"));
+  const fullIds = new Set(
+    raw.flatMap((n) => (isStub(n) ? [] : texts(n["@id"]).slice(0, 1))),
   );
-  if (gtin) identifiers.push({ kind: "gtin", value: gtin });
-  const mpn = text(node.mpn);
-  if (mpn) identifiers.push({ kind: "mpn", value: mpn });
-  const sku = text(node.sku);
-  if (sku) identifiers.push({ kind: "sku", value: sku });
+  const products = raw.filter(
+    (n) => !isStub(n) || !fullIds.has(text(n["@id"]) ?? ""),
+  );
+  const [node] = products;
+  if (!node) return null;
+  const identifiers: BrowserExtractedProduct["identifiers"] = [];
+  for (const [kind, val] of [
+    [
+      "gtin",
+      node.gtin14 ?? node.gtin13 ?? node.gtin12 ?? node.gtin8 ?? node.gtin,
+    ],
+    ["mpn", node.mpn],
+    ["sku", node.sku],
+  ] as const) {
+    const value = text(val);
+    if (value) identifiers.push({ kind, value });
+  }
+  const priceState = markupProductPrice(products);
   const title = text(node.name);
   return {
     title,
     brand: text(node.brand),
     variant: text(node.size ?? node.color),
-    price: offer ? dollars(offer.price ?? offer.priceSpecification) : null,
-    currency: offer ? text(offer.priceCurrency) : null,
+    price: priceState.kind === "stated" ? priceState.price : null,
+    currency: priceState.kind === "stated" ? "USD" : null,
     identifiers,
     confidence: title ? "high" : "low",
+    priceState,
   };
+}
+
+const wordsOf = (s: string | null | undefined): string[] =>
+  (s ?? "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** Single-source product price rule for new and explicitly targeted Products. */
+export function resolveClipProductPrice(
+  markup: MarkupProduct | null,
+  reader: BrowserExtractedProduct | null,
+): number | null {
+  if (markup && markup.priceState.kind !== "silent")
+    return markup.priceState.kind === "stated" ? markup.priceState.price : null;
+  const price = positiveDollarPrice(reader?.price, reader?.currency);
+  if (price === null || !reader || !markup) return price;
+  const [mVar, rVar] = [
+    wordsOf(markup.variant).join(" "),
+    wordsOf(reader.variant).join(" "),
+  ];
+  if (mVar && rVar && mVar !== rVar) return null;
+  if (
+    markup.identifiers.some(({ kind, value }) => {
+      const other = reader.identifiers.flatMap((id) =>
+        id.kind === kind && id.value.trim()
+          ? [id.value.trim().toLowerCase()]
+          : [],
+      );
+      return other.length > 0 && !other.includes(value.trim().toLowerCase());
+    })
+  )
+    return null;
+  if (!markup.title || !reader.title)
+    return !markup.title && reader.title?.trim() ? price : null;
+  const brand = new Set([...wordsOf(markup.brand), ...wordsOf(reader.brand)]);
+  const key = (s: string) =>
+    wordsOf(s)
+      .filter((w) => !brand.has(w))
+      .join(" ") || wordsOf(s).join(" ");
+  return key(markup.title) && key(markup.title) === key(reader.title)
+    ? price
+    : null;
 }
 
 export type BrowserExtractedOuting = {

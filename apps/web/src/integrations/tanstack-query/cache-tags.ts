@@ -474,15 +474,11 @@ export const ripple = {
 
   wishlistItem: rippleTags([["wishlistItem"], ["product"], ["ledgerParty"]]),
 
-  /** A price reweighs its kits, so product and stock values move with it. */
-  price: rippleTags([
-    ["price"],
-    ["product"],
-    ["ingredient"],
-    ["vendor"],
-    ["inventory"],
-    ["location"],
-  ]),
+  /** A price stands in for an unbought product and reweighs its kits. */
+  price: rippleTags(
+    [["price"], ["ingredient"], ["vendor"], ["wishlistItem"]],
+    costAndStock,
+  ),
 
   artist: rippleTags([["artist"], ["outing"], ["product"], ["ranking"]]),
 

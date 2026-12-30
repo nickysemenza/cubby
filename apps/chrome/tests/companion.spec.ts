@@ -300,6 +300,24 @@ test("a known product says so, and a possible match needs an explicit choice", a
       ]);
     expect(harness.mock.clips).toHaveLength(0);
 
+    // A known product with a photo but no price takes the page's price alone.
+    harness.mock.contexts.set(PRODUCT_URL, {
+      product: {
+        shortcode: "PRD-SYN27",
+        name: "Synthetic Kettle",
+        purchaseCount: 0,
+        lastPurchasedAt: null,
+        hasCover: true,
+        lacksPrice: true,
+      },
+    });
+    await popupFor(options, product);
+    await answer.getByRole("button", { name: "Add price" }).click();
+    await expect.poll(() => harness.mock.clips.length).toBe(1);
+    expect(harness.mock.clips[0]!.targetProductId).toBe("PRD-SYN27");
+    expect(harness.mock.clips[0]!.stagedMediaKeys).toBeUndefined();
+    harness.mock.clips.length = 0;
+
     // A possible match asks instead of guessing.
     harness.mock.contexts.set(PRODUCT_URL, {
       product: null,

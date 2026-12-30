@@ -45,6 +45,7 @@ export type WorkerRequest =
       tabId: number;
       destination: ClipDestination;
       intent?: ClipIntent;
+      skipPhotos?: boolean;
       targets?: ClipTargets;
       /** Detected sanitized page URL this action is bound to; rejects tab drift. */
       expectedPageUrl?: string;

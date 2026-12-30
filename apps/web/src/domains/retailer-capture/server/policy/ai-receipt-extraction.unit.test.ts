@@ -11,6 +11,8 @@ import {
   outingFromJsonLd,
   pageConflictCues,
   previewOnlyReasons,
+  productFromJsonLd,
+  resolveClipProductPrice,
   tenderClean,
 } from "./ai-receipt-extraction";
 
@@ -528,5 +530,242 @@ describe("JSON-LD outing extraction", () => {
       country: null,
       performers: [],
     });
+  });
+});
+
+describe("productFromJsonLd", () => {
+  it("classifies markup pricing as stated, silent, or unclear", () => {
+    const read = (offers: unknown, others: unknown[] = []) =>
+      productFromJsonLd([
+        { "@type": "Product", name: "Synthetic Shirt", offers },
+        ...others,
+      ]);
+    const offer = (price: string, priceCurrency = "USD") => ({
+      "@type": "Offer",
+      price,
+      priceCurrency,
+    });
+    expect(read([offer("19.00"), offer("19")])).toMatchObject({
+      price: 19,
+      currency: "USD",
+      priceState: { kind: "stated", price: 19 },
+    });
+    expect(
+      read({
+        "@type": "Offer",
+        priceSpecification: { price: 14.5, priceCurrency: "USD" },
+      }),
+    ).toMatchObject({
+      price: 14.5,
+      priceState: { kind: "stated", price: 14.5 },
+    });
+    expect(
+      productFromJsonLd([
+        {
+          "@type": "Product",
+          name: "Synthetic Canvas Tote",
+          brand: "Acme",
+          url: "https://shop.example.test/tote",
+        },
+      ]),
+    ).toMatchObject({ price: null, priceState: { kind: "silent" } });
+    expect(read([offer("19.00"), offer("39.00")])?.priceState).toEqual({
+      kind: "unclear",
+    });
+    expect(
+      read(offer("19.00"), [
+        {
+          "@type": "Product",
+          name: "Synthetic Shirt - Large",
+          offers: offer("39.00"),
+        },
+      ])?.priceState,
+    ).toEqual({ kind: "unclear" });
+    expect(
+      read({
+        "@type": "Offer",
+        priceSpecification: { price: 2500, priceCurrency: "JPY" },
+      })?.priceState,
+    ).toEqual({ kind: "unclear" });
+    expect(read([offer("19.00"), offer("19.00", "CAD")])?.priceState).toEqual({
+      kind: "unclear",
+    });
+  });
+
+  it.each([
+    [
+      "unpriced lamp followed by priced bulb",
+      [
+        { "@type": "Product", name: "Synthetic Lamp" },
+        {
+          "@type": "Product",
+          name: "Synthetic Bulb",
+          offers: { "@type": "Offer", price: "7.00", priceCurrency: "USD" },
+        },
+      ],
+    ],
+    [
+      "AggregateOffer JPY wrapping currency-less child offer",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Kettle",
+          offers: {
+            "@type": "AggregateOffer",
+            priceCurrency: "JPY",
+            offers: [{ "@type": "Offer", price: 2500 }],
+          },
+        },
+      ],
+    ],
+    [
+      "direct price with foreign priceSpecification currency",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Mug",
+          offers: {
+            "@type": "Offer",
+            price: "19.00",
+            priceSpecification: { priceCurrency: "EUR" },
+          },
+        },
+      ],
+    ],
+    [
+      "valid offer paired with unreadable offer",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Mug",
+          offers: [
+            { "@type": "Offer", price: "19.00", priceCurrency: "USD" },
+            { "@type": "Offer", price: "TBD", priceCurrency: "USD" },
+          ],
+        },
+      ],
+    ],
+    [
+      "zero-dollar offer",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Free Guide",
+          offers: { "@type": "Offer", price: "0.00", priceCurrency: "USD" },
+        },
+      ],
+    ],
+    [
+      "sub-cent offer rounding to $0",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Washer",
+          offers: { "@type": "Offer", price: "0.004", priceCurrency: "USD" },
+        },
+      ],
+    ],
+    [
+      "untitled Product with USD offer",
+      [
+        {
+          "@type": "Product",
+          offers: { "@type": "Offer", price: "19.00", priceCurrency: "USD" },
+        },
+      ],
+    ],
+    [
+      "priced offer beside an offer with no price",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Mug",
+          offers: [
+            { "@type": "Offer", price: "19.00", priceCurrency: "USD" },
+            { "@type": "Offer", availability: "https://schema.org/OutOfStock" },
+          ],
+        },
+      ],
+    ],
+    [
+      "lowPrice alone without highPrice",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Mug",
+          offers: {
+            "@type": "AggregateOffer",
+            lowPrice: "19.00",
+            priceCurrency: "USD",
+          },
+        },
+      ],
+    ],
+    [
+      "negative offer price",
+      [
+        {
+          "@type": "Product",
+          name: "Synthetic Bad Price",
+          offers: { "@type": "Offer", price: "-4.50", priceCurrency: "USD" },
+        },
+      ],
+    ],
+  ])("marks unclear markup pricing for %s", (_label, docs) => {
+    const parsed = productFromJsonLd(docs);
+    expect(parsed?.price).toBeNull();
+    expect(parsed?.priceState).toEqual({ kind: "unclear" });
+  });
+
+  it("agrees with brand-stripped reader titles on silent markup and refuses variant or identifier conflicts", () => {
+    const markup = productFromJsonLd([
+      {
+        "@type": "Product",
+        name: "Acme Mini",
+        brand: "Acme",
+        size: "Small",
+        sku: "M1",
+      },
+    ]);
+    for (const [title, brand] of [
+      ["Acme Mini", "Acme"],
+      ["Acme Mini", null],
+      ["Mini", "Acme"],
+      ["Mini", null],
+    ] as const) {
+      expect(
+        resolveClipProductPrice(markup, {
+          title,
+          brand,
+          variant: null,
+          price: 39,
+          currency: "USD",
+          identifiers: [],
+          confidence: "high",
+        }),
+      ).toBe(39);
+    }
+    expect(
+      resolveClipProductPrice(markup, {
+        title: "Acme Mini",
+        brand: "Acme",
+        variant: "Large",
+        price: 39,
+        currency: "USD",
+        identifiers: [],
+        confidence: "high",
+      }),
+    ).toBeNull();
+    expect(
+      resolveClipProductPrice(markup, {
+        title: "Acme Mini",
+        brand: "Acme",
+        variant: null,
+        price: 39,
+        currency: "USD",
+        identifiers: [{ kind: "sku", value: "M2" }],
+        confidence: "high",
+      }),
+    ).toBeNull();
   });
 });

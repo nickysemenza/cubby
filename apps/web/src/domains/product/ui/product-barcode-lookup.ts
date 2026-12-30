@@ -40,8 +40,6 @@ export async function applyBarcodeLookup({
     filled.push(label);
   };
   if (result.name && open("name")) fill("name", "name", result.name);
-  if (result.priceDollars !== null && open("price"))
-    fill("price", "price", result.priceDollars);
   let brandError: string | null = null;
   if (open("brandId")) {
     try {

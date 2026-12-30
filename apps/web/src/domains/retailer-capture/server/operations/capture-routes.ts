@@ -8,6 +8,7 @@ import {
   parseShortcodeFor,
   userId as userIdSchema,
   type ImageShortcode,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
 import {
@@ -15,6 +16,7 @@ import {
   QUIET_HOURS_END,
   QUIET_HOURS_START,
 } from "@cubby/schemas/values/client-constants";
+import { wholeCentToMinor } from "@cubby/schemas/values/money";
 import { and, desc, eq, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 
 import {
@@ -36,6 +38,7 @@ import {
   findLiveRecipesBySourceUrls,
 } from "~/domains/recipe/server/repo/source-url";
 import { listTrackingSiteConfig } from "~/domains/shipment/server/repo/browser-carrier-target";
+import { householdLocalDate } from "~/lib/household-date";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import {
   PARCEL_REVIEW_FEATURE,
@@ -53,6 +56,8 @@ import {
   outingSet,
   outingSetArtist,
   place,
+  price,
+  vendor,
 } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -75,6 +80,7 @@ import {
 } from "~/server/http/request-context";
 import { createLogger } from "~/server/observability/log";
 
+import { positiveDollarPrice } from "../policy/ai-receipt-extraction";
 import { handleBrowserEvidence } from "../repo/browser-evidence";
 import { stageCapturedLabel } from "../repo/captured-label";
 import {
@@ -93,6 +99,7 @@ import { buildKnownIndex, knownIndexVersion } from "../repo/known-index";
 import { reserveBrowserMedia } from "../repo/media-reservations";
 import { readMemberPurchaseByShortcode } from "../repo/order-memory";
 import { recordProductEvidence } from "../repo/product-evidence";
+import { productPriceState } from "../repo/product-price";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { reusedNumberHolds } from "../repo/receipt-hold";
 import { resolveStoreVendor } from "../repo/store-resolver";
@@ -252,6 +259,26 @@ function clipPorts(
     operation,
     interactive: true,
   });
+  const savePrice = async (
+    tx: Database,
+    productShortcode: string,
+    page: { price: number; vendorId: VendorId | null; sourceUrl: string },
+  ) => {
+    const [seller] = page.vendorId
+      ? await repositoryQueries(tx)
+          .select({ shortcode: vendor.shortcode })
+          .from(vendor)
+          .where(and(eq(vendor.id, page.vendorId), isNull(vendor.deletedAt)))
+      : [];
+    await kernelCreate(tx, actor, "price", {
+      productId: productShortcode,
+      vendorId: seller?.shortcode ?? null,
+      seenOn: householdLocalDate(),
+      price: page.price,
+      amount: { value: 1, unit: "each" },
+      sourceUrl: page.sourceUrl,
+    });
+  };
   return {
     classifyPage: (clipInput) => classifyBrowserClipPage(db, clipInput),
     pickHeroMedia: ({ stagedMediaKeys, expectedTitle, kind }) =>
@@ -333,13 +360,16 @@ function clipPorts(
         },
         { vendorIds, exactVendorIds },
       );
-      return found.kind === "none" ? null : found;
+      return found.kind === "none"
+        ? null
+        : found.kind === "ambiguous"
+          ? { kind: "ambiguous" as const }
+          : { shortcode: found.shortcode, name: found.name };
     },
     createProduct: async (input) => {
-      const shortcode = await withGrantFence(db, grant, (tx) =>
-        kernelCreate(tx, actor, "product", {
+      const shortcode = await withGrantFence(db, grant, async (tx) => {
+        const created = await kernelCreate(tx, actor, "product", {
           name: input.name,
-          ...(input.price !== null ? { price: input.price } : {}),
           ...(input.asin
             ? {
                 externalIds: [
@@ -348,10 +378,49 @@ function clipPorts(
               }
             : {}),
           notes: `Clipped from ${input.sourceUrl}`,
-        }),
-      );
+        });
+        const rounded = positiveDollarPrice(input.price);
+        if (rounded !== null)
+          await savePrice(tx, created, { ...input, price: rounded });
+        return created;
+      });
       return { shortcode, name: input.name };
     },
+    recordProductPrice: ({ productShortcode, price: asked, ...page }) =>
+      withGrantFence(db, grant, async (tx) => {
+        const id = await resolveLiveShortcode(tx, productShortcode, "product");
+        if (!id) return "unchanged";
+        const productId = parseEntityId("product", id);
+        const state = await productPriceState(tx, productId);
+        if (state === "service") return "unchanged";
+        const rounded = positiveDollarPrice(asked);
+        if (rounded === null)
+          return state === "missing" ? "missing" : "unchanged";
+        const [seen] = await repositoryQueries(tx)
+          .select({ id: price.id })
+          .from(price)
+          .where(
+            and(
+              eq(price.productId, productId),
+              page.vendorId
+                ? eq(price.vendorId, page.vendorId)
+                : and(
+                    isNull(price.vendorId),
+                    eq(price.sourceUrl, page.sourceUrl),
+                  ),
+              eq(price.seenOn, householdLocalDate()),
+              eq(price.amountValue, 1),
+              eq(price.amountUnit, "each"),
+              eq(price.estimated, false),
+              eq(price.price, wholeCentToMinor(rounded)),
+              notDeleted(price),
+            ),
+          )
+          .limit(1);
+        if (seen) return "unchanged";
+        await savePrice(tx, productShortcode, { ...page, price: rounded });
+        return "added";
+      }),
     saveToWishlist: (input) => saveWishlistItem(db, grant, actor, input),
     reviewProductLabel: (shortcode, jsonLd) =>
       withGrantFence(db, grant, (tx) =>

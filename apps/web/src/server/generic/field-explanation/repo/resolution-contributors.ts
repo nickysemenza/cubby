@@ -784,13 +784,20 @@ async function productPriceEvidence(
       }),
     )
     .parse(result);
+  const savedPrice = resolution.fallbackSource ?? null;
   const steps: Step[] = [
     selfStep("product", resolution),
     {
       title: "Expense-derived unit price",
       ref: null,
-      value: resolution.fallbackValue,
-      assigned: resolution.fallbackValue !== null,
+      value: savedPrice ? null : resolution.fallbackValue,
+      assigned: !savedPrice && resolution.fallbackValue !== null,
+    },
+    {
+      title: "Saved price",
+      ref: savedPrice,
+      value: savedPrice ? resolution.fallbackValue : null,
+      assigned: savedPrice !== null,
     },
   ];
   const contributors: NonNullable<Evidence["contributors"]> = rows.map(
@@ -853,7 +860,7 @@ async function productPriceEvidence(
     "price",
     steps,
     winnerIndex(steps, resolution),
-    null,
+    savedPrice,
   );
   return {
     evidence: {

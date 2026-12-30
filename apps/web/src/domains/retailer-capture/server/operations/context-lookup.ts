@@ -73,6 +73,7 @@ import {
   type KnownPurchase,
 } from "../repo/order-memory";
 import { productsByEvidence } from "../repo/product-evidence";
+import { productPriceState } from "../repo/product-price";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { orderStatusOf, recommendedActionOf } from "../repo/purchase-state";
 import {
@@ -394,7 +395,7 @@ async function hydrateProductMemory(
 ): Promise<NonNullable<BrowserContextOut["product"]>> {
   const q = repositoryQueries(db);
   const productId = found.id;
-  const [[history], wishlistRows] = await Promise.all([
+  const [[history], wishlistRows, priceState] = await Promise.all([
     q
       .select({
         purchaseCount: sql<number>`count(DISTINCT ${expense.purchaseId})::int`,
@@ -421,6 +422,7 @@ async function hydrateProductMemory(
           isNull(ledgerParty.deletedAt),
         ),
       ),
+    productPriceState(db, productId),
   ]);
   return {
     shortcode: found.shortcode,
@@ -435,6 +437,7 @@ async function hydrateProductMemory(
       ),
     ],
     hasCover: found.hasCover,
+    lacksPrice: priceState === "missing",
   };
 }
 

@@ -657,7 +657,7 @@ const { definition, readSchemas } = defineEntityModel(
           explanation: {
             ruleId: "inventory.valuation",
             description:
-              "Cubby values the remaining quantity using its receipt, then the average paid for this product, then its share of a purchased kit. A manual price estimates replacement cost separately.",
+              "Cubby values the remaining quantity using its receipt, then the average paid for this product, then its share of a purchased kit. Replacement cost is estimated separately, from the latest price seen or paid.",
             resolver: "productValuation",
             readPath: "valuation",
             sourceDependencies: [

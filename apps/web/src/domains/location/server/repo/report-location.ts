@@ -105,7 +105,7 @@ export async function locationContentsValuationReport(
       ? [
           {
             kind: "note" as const,
-            text: `Replacement estimate: ${formatCurrency(replacement.value, 2, { fixedCents: true })} for ${replacement.count} of ${totalItems} items with a separate price.`,
+            text: `Replacement estimate: ${formatCurrency(replacement.value, 2, { fixedCents: true })} for ${replacement.count} of ${totalItems} items, from the latest price seen or paid.`,
           },
         ]
       : []),

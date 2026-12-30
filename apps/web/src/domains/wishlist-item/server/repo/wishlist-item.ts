@@ -9,6 +9,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 
+import { loadSavedPrices } from "~/domains/product/server/repo/pricing";
 import {
   wishlistItemRepositoryReadSchema,
   wishlistItemSchemaBindings,
@@ -78,61 +79,63 @@ export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
         const productIds = [...new Set(rows.map((row) => row.productId))];
         const partyIds = [...new Set(rows.map((row) => row.ledgerPartyId))];
 
-        const [productRows, partyRows, purchaseRows] = await Promise.all([
-          productIds.length
-            ? client
-                .select({
-                  id: product.id,
-                  name: product.name,
-                  price: product.price,
-                  brandName: vendor.name,
-                })
-                .from(product)
-                .leftJoin(
-                  vendor,
-                  and(eq(product.brandId, vendor.id), notDeleted(vendor)),
-                )
-                .where(
-                  and(inArray(product.id, productIds), notDeleted(product)),
-                )
-            : [],
-          partyIds.length
-            ? client
-                .select({ id: ledgerParty.id, name: ledgerParty.name })
-                .from(ledgerParty)
-                .where(
-                  and(
-                    inArray(ledgerParty.id, partyIds),
-                    notDeleted(ledgerParty),
-                  ),
-                )
-            : [],
-          productIds.length
-            ? client
-                .select({
-                  productId: expense.productId,
-                  purchaseShortcode: purchase.shortcode,
-                })
-                .from(expense)
-                .innerJoin(
-                  purchase,
-                  and(
-                    eq(expense.purchaseId, purchase.id),
-                    notDeleted(purchase),
-                  ),
-                )
-                .where(
-                  and(
-                    inArray(expense.productId, productIds),
-                    notDeleted(expense),
-                    eq(expense.economicRole, "vendor"),
-                    gt(expense.cost, 0n),
-                    actualExpense(),
-                  ),
-                )
-                .orderBy(desc(expense.date), desc(expense.createdAt))
-            : [],
-        ]);
+        const [prices, productRows, partyRows, purchaseRows] =
+          await Promise.all([
+            loadSavedPrices(db, productIds),
+            productIds.length
+              ? client
+                  .select({
+                    id: product.id,
+                    name: product.name,
+                    price: product.price,
+                    brandName: vendor.name,
+                  })
+                  .from(product)
+                  .leftJoin(
+                    vendor,
+                    and(eq(product.brandId, vendor.id), notDeleted(vendor)),
+                  )
+                  .where(
+                    and(inArray(product.id, productIds), notDeleted(product)),
+                  )
+              : [],
+            partyIds.length
+              ? client
+                  .select({ id: ledgerParty.id, name: ledgerParty.name })
+                  .from(ledgerParty)
+                  .where(
+                    and(
+                      inArray(ledgerParty.id, partyIds),
+                      notDeleted(ledgerParty),
+                    ),
+                  )
+              : [],
+            productIds.length
+              ? client
+                  .select({
+                    productId: expense.productId,
+                    purchaseShortcode: purchase.shortcode,
+                  })
+                  .from(expense)
+                  .innerJoin(
+                    purchase,
+                    and(
+                      eq(expense.purchaseId, purchase.id),
+                      notDeleted(purchase),
+                    ),
+                  )
+                  .where(
+                    and(
+                      inArray(expense.productId, productIds),
+                      notDeleted(expense),
+                      eq(expense.economicRole, "vendor"),
+                      gt(expense.cost, 0n),
+                      actualExpense(),
+                    ),
+                  )
+                  .orderBy(desc(expense.date), desc(expense.createdAt))
+              : [],
+          ]);
 
         const byProduct = new Map(productRows.map((row) => [row.id, row]));
         const byParty = new Map(partyRows.map((row) => [row.id, row.name]));
@@ -146,7 +149,7 @@ export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
           );
         }
 
-        return { byProduct, byParty, latestPurchaseByProduct };
+        return { prices, byProduct, byParty, latestPurchaseByProduct };
       });
 
       return [
@@ -159,7 +162,7 @@ export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
             latestPurchaseId: true,
             effectiveBought: true,
           }),
-          (row, { byProduct, byParty, latestPurchaseByProduct }) => {
+          (row, { prices, byProduct, byParty, latestPurchaseByProduct }) => {
             const prod = byProduct.get(row.productId);
             const latestPurchaseId =
               latestPurchaseByProduct.get(row.productId) ?? null;
@@ -168,7 +171,8 @@ export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
               productName,
               ledgerPartyName: byParty.get(row.ledgerPartyId) ?? null,
               brandName: prod?.brandName ?? null,
-              price: prod?.price ?? null,
+              // What a store asks now, not what an earlier one cost.
+              price: prices.get(row.productId)?.price ?? prod?.price ?? null,
               latestPurchaseId,
               effectiveBought: row.boughtAt != null || latestPurchaseId != null,
             };

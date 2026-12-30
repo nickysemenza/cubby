@@ -144,8 +144,10 @@ const { definition, readSchemas } = defineEntityModel({
         },
         validation: requiredVal(
           settledMoney
-            .positive()
-            .describe("Dollars asked for the whole `amount`, before tax."),
+            .nonnegative()
+            .describe(
+              "Dollars asked for the whole `amount`, before tax. 0 means free.",
+            ),
         ),
       },
       {
@@ -280,7 +282,7 @@ const { definition, readSchemas } = defineEntityModel({
   storage: {
     indexes: [{ on: ["productId", "seenOn"] }, { on: ["vendorId"] }],
     checks: [
-      { name: "Price_priceMinor_positive", sql: "{price} > 0" },
+      { name: "Price_priceMinor_nonnegative", sql: "{price} >= 0" },
       { name: "Price_amountValue_positive", sql: "{amountValue} > 0" },
     ],
   },

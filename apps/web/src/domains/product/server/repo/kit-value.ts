@@ -10,7 +10,7 @@ import {
   kitSharesText,
   projectionRows,
 } from "~/domains/product/server/repo/kit-projection";
-import { loadExactEffectivePrices } from "~/domains/product/server/repo/pricing";
+import { loadExactPaidPrices } from "~/domains/product/server/repo/pricing";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -55,10 +55,7 @@ export async function kitValueReport(
     kitPart,
   );
   if (parts.length === 0) return [];
-  const paid =
-    (await loadExactEffectivePrices(db, [{ id: kitId, price: null }])).get(
-      kitId,
-    ) ?? null;
+  const paid = (await loadExactPaidPrices(db, [kitId])).get(kitId) ?? null;
 
   const unpriced = parts.filter((part) => part.unitPrice === null).length;
   const estimates = parts.filter((part) => part.estimated).length;

@@ -198,6 +198,7 @@ describe("operation cache tags", () => {
       "expense",
       "purchase",
       "product",
+      "price",
       "ledgerParty",
       "location",
       "inventory",
@@ -210,6 +211,25 @@ describe("operation cache tags", () => {
       expect(invalidated, `${entity} must invalidate entityReport.get`).toBe(
         true,
       );
+    }
+  });
+
+  it("ripples price mutations to wishlist items, products, stock, recipes, and meals", () => {
+    const tags = entityRipple("price");
+    for (const expected of [
+      ["price"],
+      ["wishlistItem"],
+      ["product"],
+      ["ingredient"],
+      ["vendor"],
+      ["inventory"],
+      ["location"],
+      ["recipe"],
+      ["meal"],
+      ["problems"],
+      ["search"],
+    ]) {
+      expect(tags).toContainEqual(expected);
     }
   });
 

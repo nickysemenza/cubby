@@ -3,8 +3,8 @@ import {
   rawProductCategorySummary,
 } from "./product-category-fields";
 import { z } from "zod";
-import { productShortcode } from "./identifier-fields";
-import { moneyNullable, positiveMoneyNullable } from "./money";
+import { priceShortcode, productShortcode } from "./identifier-fields";
+import { money, moneyNullable, positiveMoneyNullable } from "./money";
 
 /** A USDA food link is a positive fdc_id, shared by identity and cache policy. */
 export const hasFdcLink = (fdc_id: number | null | undefined): boolean =>
@@ -38,6 +38,14 @@ export const productCost = z.discriminatedUnion("kind", [
   }),
 ]);
 
+/** The saved Price that stands in when no purchase prices a product. */
+export const productRecordedPrice = z.object({
+  id: priceShortcode,
+  price: money,
+  estimated: z.boolean(),
+  seller: z.string().nullable(),
+});
+
 export const productPricingOut = z.object({
   cost: z
     .object({
@@ -49,7 +57,9 @@ export const productPricingOut = z.object({
     })
     .nullish(),
   derivedPrice: moneyNullable,
+  recordedPrice: productRecordedPrice.nullish(),
   effectivePrice: moneyNullable,
+  // "derived" also covers a saved Price, so a rolled-back server still parses it.
   source: z.enum(["explicit", "derived", "none"]),
   knownExpenseCount: z.number().int().nonnegative(),
   unknownExpenseCount: z.number().int().nonnegative(),
@@ -71,6 +81,7 @@ export const productPriceFacts = z.object({
   value: moneyNullable,
   evidence: z.object({
     manualPrice: moneyNullable,
+    recordedPrice: productRecordedPrice.nullish(),
     service: z.boolean(),
     knownCost: z.number(),
     knownUnitCount: z.number(),
