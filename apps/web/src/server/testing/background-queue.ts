@@ -18,7 +18,6 @@ import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/disp
 import { withDirectRunExecution } from "~/server/workflows/runs/run-step-executor";
 
 export {
-  drainDerivedPage,
   drainDerivedRefreshFrontier,
   drainRecipeRefreshJobs,
   drainStoredDerived,

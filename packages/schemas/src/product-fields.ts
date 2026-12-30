@@ -4,7 +4,7 @@ import {
 } from "./product-category-fields";
 import { z } from "zod";
 import { priceShortcode, productShortcode } from "./identifier-fields";
-import { money, moneyNullable, positiveMoneyNullable } from "./money";
+import { money, moneyNullable } from "./money";
 
 /** A USDA food link is a positive fdc_id, shared by identity and cache policy. */
 export const hasFdcLink = (fdc_id: number | null | undefined): boolean =>
@@ -94,7 +94,7 @@ export const productPriceFacts = z.object({
   }),
 });
 
-export { moneyNullable, positiveMoneyNullable };
+export { moneyNullable };
 
 /** Strict sign of a product's expected ledger quantity (`ledgerExpectedQuantitySign`). */
 export const productExpectedQuantitySign = z.enum([
