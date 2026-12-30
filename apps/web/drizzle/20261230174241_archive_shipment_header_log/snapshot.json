@@ -1,0 +1,109 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "36ea4c5f-3799-4633-a59c-2215d527b388",
+  "prevIds": [
+    "99f8394c-97aa-4429-9ef8-cd10904d1984"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentIdentityLock"
+      ],
+      "writes": [
+        "s|tbl|public.ShipmentIdentityLock",
+        "n|tbl|public.ShipmentIdentityLock",
+        "e|tbl|public.ShipmentIdentityLock",
+        "n|rel|public.ShipmentIdentityLock",
+        "n|type|public.ShipmentIdentityLock"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "ShipmentPackageObservation"
+      ],
+      "writes": [
+        "s|tbl|public.ShipmentPackageObservation",
+        "n|tbl|public.ShipmentPackageObservation",
+        "e|tbl|public.ShipmentPackageObservation",
+        "n|rel|public.ShipmentPackageObservation",
+        "n|type|public.ShipmentPackageObservation"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"ShipmentIdentityLock\"]"
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"ShipmentPackageObservation\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentIdentityLock\",\"key\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentIdentityLock\",\"revision\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"scopeKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"sourceKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"packageKey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"actorUserId\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"values\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"manual\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"ShipmentPackageObservation\",\"createdAt\"]"
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"ShipmentPackageObservation_scope_idx\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"ShipmentIdentityLock\",\"ShipmentIdentityLock_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"ShipmentPackageObservation\",\"ShipmentPackageObservation_pkey\"]"
+    }
+  ]
+}
