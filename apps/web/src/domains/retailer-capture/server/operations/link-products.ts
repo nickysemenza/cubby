@@ -64,6 +64,7 @@ import { decisionCurrentState, expense, product } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { AppError, constraintViolation } from "~/server/errors/app-error";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -136,12 +137,13 @@ type Cited = Awaited<ReturnType<typeof readOrderPage>>;
  * Link item lines of a repair Run's purchase to the Products whose listings
  * its order page links. Each line is written or refused by itself.
  */
-export function linkProducts(
+export async function linkProducts(
   db: Database,
   actor: ActorContext,
   enter: EnterRepair,
   request: LinkProductsRequest,
 ): Promise<LinkProductsResult> {
+  await preloadEntityRuntime(["expense", "product"]);
   return enterToWrite(db, enter, (tx, dispatch) =>
     linkLines(tx, actor, dispatch, request),
   );

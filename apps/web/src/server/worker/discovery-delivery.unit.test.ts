@@ -126,28 +126,32 @@ it("retries a twin when its original's lease ends, and still settles its sibling
   expect(discoverPurchases).not.toHaveBeenCalled();
 });
 
-it("returns a twin's retry delay through the placed Worker", async () => {
+it("returns a twin's retry delay through the placed fetch handler without recursing", async () => {
   await own("twin", "original", 45_000);
   const twin = message("twin", { wake: "sweep" });
   const { runPlacedQueue } = await import("./queue");
+  const fetchSpy = vi.fn(
+    async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { queue, messages } = JSON.parse(String(init?.body));
+      return runPlacedQueue(
+        queue,
+        messages,
+        fromPartial<Env>({
+          CF_VERSION_METADATA: { id: "synthetic" },
+          BETTER_AUTH_SECRET: "synthetic-secret",
+          HYPERDRIVE_BACKGROUND: { connectionString: "postgres://synthetic" },
+          CRON_GATE: { idFromName: () => fromPartial({}), get: () => gate },
+          BACKGROUND_WORKER: fromPartial({ fetch: fetchSpy }),
+        }),
+        new Headers(init?.headers).get(FORWARD_ID_HEADER) ?? undefined,
+      );
+    },
+  );
   await deliver([twin], {
     BETTER_AUTH_SECRET: "synthetic-secret",
-    BACKGROUND_WORKER: fromPartial({
-      fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
-        const { queue, messages } = JSON.parse(String(init?.body));
-        return runPlacedQueue(
-          queue,
-          messages,
-          fromPartial<Env>({
-            CF_VERSION_METADATA: { id: "synthetic" },
-            HYPERDRIVE_BACKGROUND: { connectionString: "postgres://synthetic" },
-            CRON_GATE: { idFromName: () => fromPartial({}), get: () => gate },
-          }),
-          new Headers(init?.headers).get(FORWARD_ID_HEADER) ?? undefined,
-        );
-      },
-    }),
+    BACKGROUND_WORKER: fromPartial({ fetch: fetchSpy }),
   });
+  expect(fetchSpy).toHaveBeenCalledOnce();
   expect(twin.ack).not.toHaveBeenCalled();
   expect(twin.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 45 });
 });

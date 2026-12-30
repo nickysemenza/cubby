@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { MCP_RESOURCE } from "~/lib/auth-constants";
+import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
 import { createPkcePair } from "~/server/lib/external-oauth-session";
 
 import {
+  PURCHASE_AGENT_OAUTH_CLIENT_ID,
   clearPurchaseAgentOAuthCookie,
   createPurchaseAgentOAuthState,
   issuePurchaseAgentDelegation,
@@ -12,7 +13,12 @@ import {
   purchaseAgentOAuthCookie,
   verifyPurchaseAgentDelegation,
   verifyPurchaseAgentOAuthState,
+  type PurchaseAgentDelegationClaims,
 } from "./agent-auth";
+import {
+  PURCHASE_AGENT_DELEGATION_ISSUER,
+  isPurchaseAgentDelegationToken,
+} from "./agent-delegation-token";
 
 const secret = "test-secret-with-more-than-enough-entropy";
 
@@ -60,14 +66,32 @@ describe("purchase agent auth tokens", () => {
       secret,
     });
 
-    const verified = await verifyPurchaseAgentDelegation(token, secret);
+    const verified: PurchaseAgentDelegationClaims | null =
+      await verifyPurchaseAgentDelegation(token, secret);
     expect(verified).toMatchObject({
       sub: "user-1",
       run_id: runId,
       grant_id: "grant-1",
-      azp: "cubby-purchase-agent",
+      azp: PURCHASE_AGENT_OAUTH_CLIENT_ID,
+      iss: PURCHASE_AGENT_DELEGATION_ISSUER,
     });
     expect(verified!.exp - verified!.iat).toBe(5 * 60);
+    expect(isPurchaseAgentDelegationToken(token)).toBe(true);
+  });
+
+  it("distinguishes purchase-agent delegation issuers from standard OAuth tokens", () => {
+    const encodeSegment = (value: unknown) =>
+      Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+    const header = encodeSegment({ alg: "RS256" });
+    const standardOAuth = `${header}.${encodeSegment({ iss: OAUTH_ISSUER })}.sig`;
+    const delegation = `${header}.${encodeSegment({ iss: PURCHASE_AGENT_DELEGATION_ISSUER })}.sig`;
+    const otherIssuer = `${header}.${encodeSegment({ iss: "https://other.invalid" })}.sig`;
+
+    expect(isPurchaseAgentDelegationToken(delegation)).toBe(true);
+    expect(isPurchaseAgentDelegationToken(standardOAuth)).toBe(false);
+    expect(isPurchaseAgentDelegationToken(otherIssuer)).toBe(false);
+    expect(isPurchaseAgentDelegationToken("not-a-jwt")).toBe(false);
+    expect(isPurchaseAgentDelegationToken("a.!!!.c")).toBe(false);
   });
 
   it("generates an S256-compatible verifier and challenge", async () => {

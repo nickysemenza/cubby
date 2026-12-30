@@ -32,7 +32,9 @@ import {
   captureForwardUnknownOutcome,
   FORWARD_ID_HEADER,
   forwardToPlaced,
+  isInPlacedInvocation,
   placedQueueReceiptSchema,
+  withPlacedInvocation,
   type PlacedEvent,
   type PlacedQueueMessage,
   type PlacedQueueOutcome,
@@ -217,40 +219,42 @@ export async function runPlacedQueue(
   env: Env,
   forwardId?: string,
 ) {
-  const outcomes: (PlacedQueueOutcome | undefined)[] = [];
-  const messages = forwardedMessages.map((entry, index) => ({
-    ...(entry.id !== undefined ? { id: entry.id } : {}),
-    ...(entry.attempts !== undefined ? { attempts: entry.attempts } : {}),
-    body: entry.body,
-    ack: () => {
-      outcomes[index] ??= {
-        action: "ack",
-        ...(entry.id !== undefined ? { id: entry.id } : {}),
-        settled: "explicit",
-      };
-    },
-    retry: (options?: { delaySeconds: number }) => {
-      outcomes[index] ??= {
-        action: "retry",
-        ...(entry.id !== undefined ? { id: entry.id } : {}),
-        delaySeconds: options?.delaySeconds,
-        settled: "explicit",
-      };
-    },
-  }));
-  await runQueueInvocation({ queue, messages }, env, true, forwardId);
-  // A delivery that returns without settling a message acknowledges it implicitly.
-  const settledOutcomes: PlacedQueueOutcome[] = forwardedMessages.map(
-    (entry, index) =>
-      outcomes[index] ?? {
-        action: "ack",
-        ...(entry.id !== undefined ? { id: entry.id } : {}),
-        settled: "implicit",
+  return withPlacedInvocation(async () => {
+    const outcomes: (PlacedQueueOutcome | undefined)[] = [];
+    const messages = forwardedMessages.map((entry, index) => ({
+      ...(entry.id !== undefined ? { id: entry.id } : {}),
+      ...(entry.attempts !== undefined ? { attempts: entry.attempts } : {}),
+      body: entry.body,
+      ack: () => {
+        outcomes[index] ??= {
+          action: "ack",
+          ...(entry.id !== undefined ? { id: entry.id } : {}),
+          settled: "explicit",
+        };
       },
-  );
-  return Response.json({
-    forwardId: forwardId ?? null,
-    outcomes: settledOutcomes,
+      retry: (options?: { delaySeconds: number }) => {
+        outcomes[index] ??= {
+          action: "retry",
+          ...(entry.id !== undefined ? { id: entry.id } : {}),
+          delaySeconds: options?.delaySeconds,
+          settled: "explicit",
+        };
+      },
+    }));
+    await runQueueInvocation({ queue, messages }, env, true, forwardId);
+    // A delivery that returns without settling a message acknowledges it implicitly.
+    const settledOutcomes: PlacedQueueOutcome[] = forwardedMessages.map(
+      (entry, index) =>
+        outcomes[index] ?? {
+          action: "ack",
+          ...(entry.id !== undefined ? { id: entry.id } : {}),
+          settled: "implicit",
+        },
+    );
+    return Response.json({
+      forwardId: forwardId ?? null,
+      outcomes: settledOutcomes,
+    });
   });
 }
 
@@ -470,6 +474,7 @@ async function runQueueInvocation(
             }
             if (
               !placed &&
+              !isInPlacedInvocation() &&
               batch.queue === QUEUE_NAMES.background &&
               (await forwardBackgroundQueue(batch, env))
             )

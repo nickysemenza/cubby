@@ -1,9 +1,8 @@
-import inlineDesignCss from "@cubby/design-tokens/inline-css.json";
 import { MCP_DEFAULT_BATCH_MAX_ITEMS } from "@cubby/schemas/batch";
 import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition-constants";
 import { MAX_LIST_FILTER_IDS } from "@cubby/schemas/pagination";
 import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
-import { Client } from "@modelcontextprotocol/client";
+import type { Client } from "@modelcontextprotocol/client";
 import {
   InMemoryTransport,
   type AuthInfo,
@@ -11,6 +10,7 @@ import {
   McpServer,
   createMcpHandler,
 } from "@modelcontextprotocol/server";
+import { SkillsExtension } from "@modelcontextprotocol/server/ext/skills";
 import { type JSONType, z } from "zod";
 
 import {
@@ -20,18 +20,36 @@ import {
 import { env } from "~/env";
 import { APP_ORIGIN } from "~/lib/auth-constants";
 import { MCP_TOOL_DECLARATIONS } from "~/server/generated/mcp-tool-data.gen";
-import entityPreviewTemplate from "~/server/mcp/entity-preview.html?raw";
 import { MCP_TOOL_SOURCES } from "~/server/mcp/tool-binding";
 
-const entityPreviewHtml = entityPreviewTemplate
-  .replace(
-    "/* __CUBBY_DESIGN_TOKENS__ */",
-    `${inlineDesignCss.brandCss}\n${inlineDesignCss.orchardCss}`,
-  )
-  .replace(
-    "/* __CUBBY_WAYFINDING_DOMAINS__ */",
-    JSON.stringify(WAYFINDING_DOMAINS),
-  );
+let cachedEntityPreviewHtml: Promise<string> | undefined;
+
+function loadEntityPreviewHtml(): Promise<string> {
+  if (!cachedEntityPreviewHtml) {
+    cachedEntityPreviewHtml = Promise.all([
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- preview HTML template loads only when an MCP Apps host reads ui://cubby/entity-preview.html.
+      import("~/server/mcp/entity-preview.html?raw"),
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- inline design CSS loads only when an MCP Apps host reads ui://cubby/entity-preview.html.
+      import("@cubby/design-tokens/inline-css.json"),
+    ])
+      .then(([{ default: template }, { default: inlineDesignCss }]) =>
+        template
+          .replace(
+            "/* __CUBBY_DESIGN_TOKENS__ */",
+            `${inlineDesignCss.brandCss}\n${inlineDesignCss.orchardCss}`,
+          )
+          .replace(
+            "/* __CUBBY_WAYFINDING_DOMAINS__ */",
+            JSON.stringify(WAYFINDING_DOMAINS),
+          ),
+      )
+      .catch((error) => {
+        cachedEntityPreviewHtml = undefined;
+        throw error;
+      });
+  }
+  return cachedEntityPreviewHtml;
+}
 
 const MCP_APPS_INSTRUCTIONS = `Cubby MCP Apps UI surface — compact Orchard inline preview cards for Cubby records.
 
@@ -45,7 +63,6 @@ const MCP_APP_TOOL_SOURCES = Object.fromEntries(
 
 import { verifyCubbyRequestState } from "./elicitation";
 import { createCubbyEventsExtension } from "./events";
-import { cubbySkillsExtension } from "./playbooks";
 import { isMcpPrincipal, withMcpPrincipal } from "./principal-context";
 import { registerCubbyResourceTemplates } from "./resources";
 import {
@@ -61,12 +78,40 @@ import { cubbyTasksExtension } from "./tasks";
 import { installToolCallTelemetryHandler } from "./tools/tool-call-telemetry";
 import { installMockStrippedListToolsHandler } from "./tools/tool-catalog";
 import { compiledMcpTools, registerMcpTools } from "./tools/tool-registration";
-import { createMcpClientValidator } from "./validation";
 
 const STATIC_CATALOG_CACHE_HINT: CacheHint = {
   ttlMs: 300_000,
   cacheScope: "public",
 };
+
+const loadPlaybookSkillSource = () =>
+  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- playbooks.gen.ts (~750 kB) loads only when a client lists or reads skills.
+  import("./playbooks").then((mod) => mod.cubbySkillSource);
+
+/**
+ * SEP-2640 `io.modelcontextprotocol/skills` extension for Cubby's household
+ * playbooks. `directoryRead` is omitted because Cloudflare MCP Portals do not
+ * support `resources/directory/read`.
+ */
+const cubbySkillsExtension = new SkillsExtension({
+  source: {
+    async list(params, ctx) {
+      return (await loadPlaybookSkillSource()).list(params, ctx);
+    },
+    async get(uri, ctx) {
+      return (await loadPlaybookSkillSource()).get(uri, ctx);
+    },
+    async read(uri, ctx) {
+      return (await loadPlaybookSkillSource()).read(uri, ctx);
+    },
+    async listResources(ctx) {
+      const source = await loadPlaybookSkillSource();
+      return source.listResources ? source.listResources(ctx) : [];
+    },
+  },
+  cacheHint: STATIC_CATALOG_CACHE_HINT,
+  strict: true,
+});
 
 const CATALOG_CACHE_HINTS = {
   "server/discover": STATIC_CATALOG_CACHE_HINT,
@@ -211,7 +256,7 @@ function registerEntityPreviewResource(server: McpServer) {
         {
           uri: ENTITY_PREVIEW_RESOURCE,
           mimeType: "text/html;profile=mcp-app",
-          text: entityPreviewHtml,
+          text: await loadEntityPreviewHtml(),
           _meta: {
             ui: {
               prefersBorder: false,
@@ -279,6 +324,12 @@ export function createMcpServer(surface: McpServerSurface = "full") {
 
 /** Run one introspection call against a throwaway in-process client/server pair. */
 async function introspect<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+  const [{ Client }, { createMcpClientValidator }] = await Promise.all([
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the MCP client SDK loads only for in-process catalog introspection, never for incoming MCP requests.
+    import("@modelcontextprotocol/client"),
+    // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the client schema validator loads only for in-process catalog introspection.
+    import("./validation"),
+  ]);
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
   const server = createMcpServer();

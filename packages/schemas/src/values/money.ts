@@ -196,11 +196,13 @@ export const formatSourceMoney = (minor: number, currency: string): string => {
     : `${sign}${prefix}${amount}`;
 };
 
-const forwardFxRateFormat = new Intl.NumberFormat("en-US", {
-  minimumFractionDigits: 4,
-  maximumFractionDigits: 4,
-  useGrouping: false,
-});
+let forwardFxRateFormat: Intl.NumberFormat | undefined;
+const getForwardFxRateFormat = (): Intl.NumberFormat =>
+  (forwardFxRateFormat ??= new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: 4,
+    maximumFractionDigits: 4,
+    useGrouping: false,
+  }));
 
 /**
  * One FX rate (quote units per one source unit) as reader-facing text. A
@@ -218,7 +220,7 @@ export const formatFxRate = (
   const source = sourceCurrency.trim().toUpperCase();
   const quote = quoteCurrency.trim().toUpperCase();
   if (rate >= 0.1)
-    return `1 ${source} = ${forwardFxRateFormat.format(rate)} ${quote}`;
+    return `1 ${source} = ${getForwardFxRateFormat().format(rate)} ${quote}`;
   const inverse = 1 / rate;
   if (!Number.isFinite(inverse)) return "";
   // Four significant figures, never rounding away integer digits.

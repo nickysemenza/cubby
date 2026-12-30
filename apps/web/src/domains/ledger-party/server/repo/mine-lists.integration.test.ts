@@ -18,7 +18,7 @@ import { parseEntityListInput } from "~/entity/model/list-contracts";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { derivedDirtyTarget } from "~/server/db/schema";
-import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { SHORTCODE_TABLE } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { isMineSql } from "./record-party";
@@ -133,7 +133,7 @@ it("opens each list on exactly the records the shared rule calls Mine", async ()
     entity: (typeof mineLists)[number],
     who: LedgerPartyShortcode,
   ) => {
-    const scaffold = kernelScaffold(entity);
+    const scaffold = await loadKernelScaffold(entity);
     if (!scaffold) throw new Error(`No list scaffold for ${entity}`);
     // The kernel resolves the token before a repository reads it.
     const opening = entitySummary[entity].list.initialFilter.map(

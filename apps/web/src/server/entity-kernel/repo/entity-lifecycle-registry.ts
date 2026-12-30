@@ -2,9 +2,12 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { OperationDisposition } from "@cubby/schemas/entity-integrity";
 import { entityManifest } from "@cubby/schemas/entity-manifest";
 
-import { effectiveIncomingEdgePolicy } from "~/server/db/entity-incoming-edges";
+import {
+  declaredPolicy,
+  effectiveIncomingEdgePolicy,
+} from "~/server/db/entity-incoming-edges";
+import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
 import { generatedEntityKernelEntities } from "~/server/generated/entity-kernel-entities.gen";
-import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 
 export interface EntityLifecycleRegistryEntry {
   entity: Entity;
@@ -12,33 +15,60 @@ export interface EntityLifecycleRegistryEntry {
   policy: Record<string, OperationDisposition>;
 }
 
+const kernelEntities = new Set<string>(generatedEntityKernelEntities);
+const policyCache = new Map<
+  string,
+  Record<string, OperationDisposition> | null
+>();
+let fullRegistryCache: EntityLifecycleRegistryEntry[] | null = null;
+
 /**
- * Runtime lifecycle policies come from the compiled kernel bindings; a
- * read-only repository can still have a workflow-owned delete (cookbook).
+ * Effective incoming-edge lifecycle policy for a single entity and operation,
+ * derived directly from the manifest and declared edge policies without loading
+ * any entity repository.
  */
-export const ENTITY_LIFECYCLE_REGISTRY: EntityLifecycleRegistryEntry[] =
-  generatedEntityKernelEntities.flatMap((entity) => {
-    const lifecycle = ENTITY_KERNEL_BINDINGS[entity].lifecycle;
+export function getEntityLifecyclePolicy(
+  entity: Entity,
+  operation: "delete" | "merge",
+): Record<string, OperationDisposition> | undefined {
+  if (!kernelEntities.has(entity)) return undefined;
+  const cacheKey = `${entity}:${operation}`;
+  const cached = policyCache.get(cacheKey);
+  if (cached !== undefined) return cached ?? undefined;
+  // SAFETY: `kernelEntities` is populated from `generatedEntityKernelEntities`.
+  const kernelEntity = entity as EntityKernelEntity;
+  const ownership = entityManifest[kernelEntity].lifecycle;
+  const enabled =
+    operation === "delete"
+      ? ownership.delete !== null
+      : Boolean(ownership.merge);
+  const policy = enabled
+    ? effectiveIncomingEdgePolicy(
+        kernelEntity,
+        declaredPolicy(kernelEntity, operation),
+      )
+    : null;
+  policyCache.set(cacheKey, policy);
+  return policy ?? undefined;
+}
+
+/**
+ * Full lifecycle policy registry across all kernel entities, assembled lazily
+ * on demand for the entity-integrity catalog without importing repositories.
+ */
+export function getEntityLifecycleRegistry(): EntityLifecycleRegistryEntry[] {
+  if (fullRegistryCache) return fullRegistryCache;
+  fullRegistryCache = generatedEntityKernelEntities.flatMap((entity) => {
+    const deletePolicy = getEntityLifecyclePolicy(entity, "delete");
+    const mergePolicy = getEntityLifecyclePolicy(entity, "merge");
     return [
-      // An immutable entity (`capabilities.delete: null`) binds an adapter
-      // with no delete policy; it claims no lifecycle operation here.
-      ...(entityManifest[entity].lifecycle.delete !== null
-        ? [
-            {
-              entity,
-              operation: "delete" as const,
-              policy: effectiveIncomingEdgePolicy(entity, lifecycle.delete),
-            },
-          ]
+      ...(deletePolicy
+        ? [{ entity, operation: "delete" as const, policy: deletePolicy }]
         : []),
-      ...(lifecycle.merge
-        ? [
-            {
-              entity,
-              operation: "merge" as const,
-              policy: effectiveIncomingEdgePolicy(entity, lifecycle.merge),
-            },
-          ]
+      ...(mergePolicy
+        ? [{ entity, operation: "merge" as const, policy: mergePolicy }]
         : []),
     ];
   });
+  return fullRegistryCache;
+}

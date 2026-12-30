@@ -14,14 +14,10 @@ const repoRoot = path.resolve(webRoot, "../..");
 const secretsFile = ".cloudflare/source-release.json";
 
 /**
- * Deploy `cubby-background` before `cubby`:
- * - On the first split deploy, `cubby-background` exists before `cubby` binds it.
- * - On every subsequent deploy, `cubby` still talks to a compatible background
- *   Worker if the second deploy fails.
- * - Sentry upload runs only after both Workers deploy so a Sentry failure never
- *   leaves `cubby` and `cubby-background` on different versions.
+ * Deploy the single `cubby` Worker and upload Sentry sourcemaps afterwards so a
+ * Sentry failure never blocks the Worker deploy.
  */
-export const PREBUILT_DEPLOY_WORKERS = ["cubby-background", "cubby"] as const;
+export const PREBUILT_DEPLOY_WORKERS = ["cubby"] as const;
 
 export type DeployStep =
   | {

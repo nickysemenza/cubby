@@ -70,8 +70,8 @@ describe("withHtmlNoCache", () => {
       { ok: true },
       {
         headers: {
-          "x-cubby-worker": "cubby-background",
-          "x-cubby-worker-version": "bg-version-1",
+          "x-cubby-worker": "cubby-upstream",
+          "x-cubby-worker-version": "upstream-version-1",
         },
       },
     );
@@ -81,9 +81,9 @@ describe("withHtmlNoCache", () => {
       workerVersion: "web-version-2",
     });
 
-    expect(decorated.headers.get("x-cubby-worker")).toBe("cubby-background");
+    expect(decorated.headers.get("x-cubby-worker")).toBe("cubby-upstream");
     expect(decorated.headers.get("x-cubby-worker-version")).toBe(
-      "bg-version-1",
+      "upstream-version-1",
     );
     expect(decorated.headers.get("x-request-id")).toBe("ray-forward-test");
     expect(await decorated.json()).toEqual({ ok: true });

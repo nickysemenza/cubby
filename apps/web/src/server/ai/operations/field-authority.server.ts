@@ -7,6 +7,7 @@ import {
 } from "~/server/ai/fields/research-record";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { buildCrudServices } from "~/server/http/request-context";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -22,8 +23,9 @@ export const fieldAuthorityHandlers = implementOperationDomain(
         input.field,
       ),
     }),
-    apply: (context, input) =>
-      applyDirectFieldAuthorityAction(
+    apply: async (context, input) => {
+      if (input.entity === "product") await preloadEntityRuntime("product");
+      return applyDirectFieldAuthorityAction(
         context.db,
         context.actorContext,
         input,
@@ -41,10 +43,12 @@ export const fieldAuthorityHandlers = implementOperationDomain(
               data: { [field]: value },
             }),
           ).then(() => undefined),
-      ),
+      );
+    },
     researchBasis: (context, input) => readResearchBasis(context.db, input),
-    research: (context, input) =>
-      recordFieldResearch(
+    research: async (context, input) => {
+      await preloadEntityRuntime(input.entity);
+      return recordFieldResearch(
         context.db,
         context.actorContext,
         input,
@@ -62,6 +66,7 @@ export const fieldAuthorityHandlers = implementOperationDomain(
               data: { notes },
             }),
           ).then(() => undefined),
-      ),
+      );
+    },
   },
 );

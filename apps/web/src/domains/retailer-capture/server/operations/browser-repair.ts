@@ -175,6 +175,7 @@ import {
 } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
   AppError,
@@ -4073,6 +4074,7 @@ export async function undoBrowserRepairProposal(
     );
   }
 
+  await preloadEntityRuntime(["purchase", "expense", "product"]);
   return withTransaction(db, async (tx) => {
     const txDb = databaseForTransaction(tx);
     const [row] = await tx

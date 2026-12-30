@@ -11,7 +11,12 @@ import { handlers as oauthResource } from "~/server/http/routes/well-known/oauth
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
 import { dispatchDirectRoute, handleHttpRequest } from "./http";
-import { FORWARD_ID_HEADER, forwardToPlaced } from "./placed";
+import {
+  FORWARD_ID_HEADER,
+  forwardToPlaced,
+  isInPlacedInvocation,
+  withPlacedInvocation,
+} from "./placed";
 import { handleQueueInvocation } from "./queue";
 import { handleScheduledInvocation } from "./scheduled";
 
@@ -890,6 +895,88 @@ describe("Worker event composition", () => {
         },
       ],
     });
+  });
+
+  it("self-fetches placed queue batches on cubby exactly once without recursing", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date"],
+      now: new Date("2026-01-01T20:00:00Z"),
+    });
+    const observed: { worker: string | null; forwardId: string | null } = {
+      worker: null,
+      forwardId: null,
+    };
+    const selfFetch = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const response = await handleHttpRequest(request, env, context);
+        observed.worker = response.headers.get("x-cubby-worker");
+        observed.forwardId = response.headers.get(FORWARD_ID_HEADER);
+        return response;
+      },
+    );
+    const env = fromPartial<Env>({
+      CUBBY_WORKER_NAME: "cubby",
+      BETTER_AUTH_SECRET: "synthetic-secret",
+      CF_VERSION_METADATA: version,
+      BACKGROUND_WORKER: { fetch: selfFetch },
+    });
+    const message = {
+      id: "msg-self-placed-1",
+      attempts: 1,
+      // Future envelope bypasses staleRoutineBatch and settles via backoff without DB.
+      body: { version: 5, kind: "future_job" },
+      ack: vi.fn(),
+      retry: vi.fn(),
+    };
+    await handleQueueInvocation(
+      { queue: "cubby-background", messages: [message] },
+      env,
+      context,
+    );
+    expect(selfFetch).toHaveBeenCalledTimes(1);
+    expect(observed.worker).toBe("cubby");
+    expect(observed.forwardId).toEqual(expect.any(String));
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(message.retry).toHaveBeenCalledWith({ delaySeconds: 30 });
+  });
+
+  it("blocks nested forwardToPlaced and queue forwarding inside a placed invocation", async () => {
+    const selfFetch = vi.fn();
+    const env = fromPartial<Env>({
+      CUBBY_WORKER_NAME: "cubby",
+      BETTER_AUTH_SECRET: "synthetic-secret",
+      CF_VERSION_METADATA: version,
+      BACKGROUND_WORKER: { fetch: selfFetch },
+    });
+    expect(isInPlacedInvocation()).toBe(false);
+    await withPlacedInvocation(async () => {
+      expect(isInPlacedInvocation()).toBe(true);
+      const nestedForward = await forwardToPlaced(env, {
+        event: "queue",
+        queue: "cubby-background",
+        messages: [
+          { id: "nested-1", body: { version: 5, kind: "future_job" } },
+        ],
+      });
+      expect(nestedForward).toBeNull();
+      const nestedMessage = {
+        id: "nested-2",
+        attempts: 1,
+        body: { version: 5, kind: "future_job" },
+        ack: vi.fn(),
+        retry: vi.fn(),
+      };
+      await handleQueueInvocation(
+        { queue: "cubby-background", messages: [nestedMessage] },
+        env,
+        context,
+      );
+      expect(nestedMessage.ack).not.toHaveBeenCalled();
+      expect(nestedMessage.retry).toHaveBeenCalledWith({ delaySeconds: 30 });
+    });
+    expect(isInPlacedInvocation()).toBe(false);
+    expect(selfFetch).not.toHaveBeenCalled();
   });
 
   it("rejects unexpected schedules before resolving a database", async () => {

@@ -1686,6 +1686,7 @@ function toolHandler(
             toolName: action.name,
             args: input,
             execution,
+            preloadEntities: action.telemetryEntities(input),
             authorizeBeforePrepare: async () => {
               await checkScope(unit.principal.context.db);
             },

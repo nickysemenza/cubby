@@ -1,11 +1,9 @@
 import { z } from "zod";
 
-import { UI_CATALOG_LAYERS, type UiCatalogLayer } from "./catalog";
-
-const layerIds = UI_CATALOG_LAYERS.map((layer) => layer.id);
+import { UI_CATALOG_LAYER_IDS, type UiCatalogLayer } from "./layers";
 
 /** `all` draws every layer on one long page; `audit` is the completeness table alone. */
-const UI_CATALOG_VIEWS = ["all", ...layerIds, "audit"] as const;
+const UI_CATALOG_VIEWS = ["all", ...UI_CATALOG_LAYER_IDS, "audit"] as const;
 export type UiCatalogView = "all" | UiCatalogLayer | "audit";
 
 // `?stress=1` and `?stress=true` both arrive; anything else reads as off.

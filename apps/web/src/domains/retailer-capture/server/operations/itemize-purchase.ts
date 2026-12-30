@@ -83,6 +83,7 @@ import {
   spendingCategory,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { AppError } from "~/server/errors/app-error";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { createLogger } from "~/server/observability/log";
@@ -707,6 +708,7 @@ export async function itemizePurchase(
       mails,
       settle: deps.settle ?? settleOrderEvidence,
     };
+    await preloadEntityRuntime("vendorAccount");
     if (!request.purchaseShortcode) {
       const written = await withRetriedMoneyLock(
         db,

@@ -9,66 +9,72 @@
  * schema read it without loading any component.
  */
 
-export const UI_CATALOG_LAYERS = [
-  {
-    id: "examples",
+import { UI_CATALOG_LAYER_IDS, type UiCatalogLayer } from "./layers";
+
+export type { UiCatalogLayer };
+
+interface UiCatalogLayerMeta {
+  readonly label: string;
+  readonly blurb: string;
+}
+
+const UI_CATALOG_LAYER_META = {
+  examples: {
     label: "Examples",
     blurb: "Edit a task or inspect a receipt import using sample data.",
   },
-  {
-    id: "tokens",
+  tokens: {
     label: "Tokens & type",
     blurb:
       "Surfaces, colour roles, radii, spacing, type and motion from tokens.json.",
   },
-  {
-    id: "primitives",
+  primitives: {
     label: "Primitives",
     blurb: "Base UI behaviour with Cubby's own skins, from ui/primitives.",
   },
-  {
-    id: "surfaces",
+  surfaces: {
     label: "Surfaces",
     blurb: "Sheets, overlays, page chrome and layout, from ui/surfaces.",
   },
-  {
-    id: "data-ink",
+  "data-ink": {
     label: "Data ink",
     blurb:
       "The entity table, charts, money, dates and trees, from ui/data-ink.",
   },
-  {
-    id: "machinery",
+  machinery: {
     label: "Machinery",
     blurb: "Proposals, provenance, lifecycle and scoring, from ui/machinery.",
   },
-  {
-    id: "domain",
+  domain: {
     label: "Domain",
     blurb:
       "Record pills, state badges, lists, facts and media, from ui/domain.",
   },
-  {
-    id: "forms",
+  forms: {
     label: "Forms",
     blurb:
       "Fields, pickers, number and date inputs and file drop, from ui/forms.",
   },
-  {
-    id: "entity-chrome",
+  "entity-chrome": {
     label: "Entity chrome",
     blurb:
       "Record links, covers, navigation, totals, proposals and Needs You from ~/entity.",
   },
-  {
-    id: "domain-widgets",
+  "domain-widgets": {
     label: "Domain widgets",
     blurb:
       "Today, Calendar, Money, Meals, Recipes, Garden, analytics, Runs, Search and Sources surfaces from domains/*/ui.",
   },
-] as const;
+} as const satisfies Record<UiCatalogLayer, UiCatalogLayerMeta>;
 
-export type UiCatalogLayer = (typeof UI_CATALOG_LAYERS)[number]["id"];
+export const UI_CATALOG_LAYERS: readonly {
+  readonly id: UiCatalogLayer;
+  readonly label: string;
+  readonly blurb: string;
+}[] = UI_CATALOG_LAYER_IDS.map((id) => ({
+  id,
+  ...UI_CATALOG_LAYER_META[id],
+}));
 
 export interface UiSpecimenMeta {
   readonly id: UiSpecimenId;

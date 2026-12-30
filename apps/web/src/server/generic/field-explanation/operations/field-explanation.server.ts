@@ -37,16 +37,14 @@ import { fieldExplanationContract } from "~/contracts/field-explanation.contract
 import { fieldEnvelopeAtPath } from "~/entity/read-path";
 import { describeFieldOrigin } from "~/server/ai/fields/repo/field-origin";
 import { storedDerived } from "~/server/db/derived-declarations";
-import type {
-  EntityKernelContext,
-  EntityBindingSchemas,
-  EntityKernelCoreBinding,
-} from "~/server/entity-kernel/adapter";
+import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { ENTITY_KERNEL_ENTITIES } from "~/server/entity-kernel/contracts";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
+import {
+  loadEntityBinding,
+  preloadEntityRuntime,
+} from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
-import type { EntitySchemaBindingEntity } from "~/server/generated/entity-bindings.gen";
-import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import {
   buildQualityBreakdown,
   loadQualityBreakdown,
@@ -579,10 +577,7 @@ async function loadSourceProjection(
   const supported = z.enum(ENTITY_KERNEL_ENTITIES).safeParse(entity);
   if (!supported.success)
     return loadProjection(context, entity, entityId, surface);
-  const binding: EntityKernelCoreBinding<
-    EntitySchemaBindingEntity,
-    EntityBindingSchemas
-  > = ENTITY_KERNEL_BINDINGS[supported.data];
+  const binding = await loadEntityBinding(supported.data);
   const item = await binding.repository.get(
     context,
     binding.schemas.id.parse(entityId),
@@ -762,6 +757,9 @@ async function loadExplanationSnapshot(
       currentQualityValues: undefined,
     };
   }
+  // Preload this entity's kernel binding and operations before opening the MVCC
+  // snapshot transaction so no dynamic import runs while holding a DB connection.
+  await preloadEntityRuntime(entity);
   return withFieldExplanationSnapshot(context.db, async (snapshotDb) => {
     const snapshotContext: EntityKernelContext = {
       ...context,

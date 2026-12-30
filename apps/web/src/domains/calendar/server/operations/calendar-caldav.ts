@@ -69,6 +69,7 @@ import {
 } from "~/server/db/schema";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { buildCrudServices } from "~/server/http/request-context";
 import { createLogger } from "~/server/observability/log";
@@ -127,6 +128,12 @@ export async function executeCalDavWrite(
             ((summary) => suggestTaskTrade(db, write.actorId, summary)),
         )
       : write.input.trade;
+  const collectionEntity = CALDAV_COLLECTION_SPEC[write.collection].entity;
+  await preloadEntityRuntime(
+    write.expected
+      ? [collectionEntity, write.expected.projection.entity]
+      : collectionEntity,
+  );
   return withTransactionDatabase(db, async (transactionDb) => {
     const { result, auditIds } = await withAuditReceipts(() =>
       mutateCalDavWrite(transactionDb, write, trade),

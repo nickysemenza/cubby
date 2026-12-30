@@ -20,6 +20,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { recipe } from "~/server/db/schema";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 
@@ -143,11 +144,12 @@ export function locateRecipeLine(recipe: RecipeDetail, lineId: string) {
 }
 
 /** Rebuild the section update from the locked, live recipe and replace one line. */
-export function writeRecipeLine(
+export async function writeRecipeLine(
   context: EntityKernelContext,
   input: { recipeId: RecipeShortcode; lineId: string },
   edit: (line: StoredLine) => LineInput,
 ) {
+  await preloadEntityRuntime("recipe");
   return withTransaction(context.db, async (tx) => {
     await enterRemovalGate(tx);
     const db = databaseForTransaction(tx);

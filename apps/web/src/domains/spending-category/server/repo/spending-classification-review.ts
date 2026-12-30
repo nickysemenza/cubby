@@ -68,6 +68,7 @@ import {
 } from "~/server/db/schema";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { constraintViolation } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import {
@@ -973,14 +974,27 @@ export async function applySpendingClassificationReview(
   raw: SpendingClassificationReviewApplyInput,
 ) {
   const input = spendingClassificationReviewApplyInput.parse(raw);
-  // Resolved before the transaction so the lock is its first statement.
-  const mergedCategories =
+  // Resolved and warmed before the transaction so the lock is its first statement.
+  const reviewedEntity =
+    input.request.action === "products"
+      ? "product"
+      : input.request.action === "purchase"
+        ? "purchase"
+        : input.request.action === "spendingCategoryMerge"
+          ? "spendingCategory"
+          : input.request.action === "productCategory" ||
+              input.request.action === "vendor"
+            ? null
+            : "expense";
+  const [mergedCategories] = await Promise.all([
     input.request.action === "spendingCategoryMerge"
-      ? await resolveAllOrThrow(ctx.db, "spendingCategory", [
+      ? resolveAllOrThrow(ctx.db, "spendingCategory", [
           input.request.keepId,
           ...input.request.mergeIds,
         ])
-      : [];
+      : Promise.resolve([]),
+    reviewedEntity ? preloadEntityRuntime(reviewedEntity) : Promise.resolve(),
+  ]);
   return withMoneyLock(ctx.db, async (db) => {
     if (mergedCategories.length)
       await lockLiveSpendingCategories(db, mergedCategories);

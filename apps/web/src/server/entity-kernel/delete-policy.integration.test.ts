@@ -167,6 +167,7 @@ import {
   type EntityKernelEntity,
 } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { loadEntityBinding } from "~/server/entity-kernel/plugins";
 import {
   buildKernelContext,
   collectShortcodePaths,
@@ -177,8 +178,8 @@ import {
   setAtPath,
 } from "~/server/entity-kernel/reference-universe.fixtures";
 import { AppError } from "~/server/errors/app-error";
+import { ENTITY_SCHEMA_BINDINGS } from "~/server/generated/entity-bindings.gen";
 import { generatedEntityKernelContractCases } from "~/server/generated/entity-kernel-entities.gen";
-import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
 import { vendorAccount } from "~/server/generated/entity-table-definitions.gen";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { linkValues } from "~/server/generic/entity-links/repo/entity-links";
@@ -820,7 +821,7 @@ async function enrichUniverse(
   shortcodeByPrefix: ReadonlyMap<string, string>,
 ) {
   for (const entity of ENTITY_KERNEL_ENTITIES) {
-    const schema = ENTITY_KERNEL_BINDINGS[entity].schemas.createInput;
+    const schema = ENTITY_SCHEMA_BINDINGS[entity].createInput;
     if (!schema) continue;
     try {
       const probe = mock(schema, { seed: 4242, fillOptionals: true });
@@ -1971,7 +1972,7 @@ describe("entity delete policy — declared dispositions at the DB boundary", ()
     const uncovered: string[] = [];
     let covered = 0;
     for (const entity of deletableEntities) {
-      const policy = ENTITY_KERNEL_BINDINGS[entity].lifecycle.delete;
+      const policy = (await loadEntityBinding(entity)).lifecycle.delete;
       const blockEdges = Object.entries(policy)
         .filter(([, disposition]) => disposition.effect === "block")
         .map(([edge]) => edgeOf(entity, edge));

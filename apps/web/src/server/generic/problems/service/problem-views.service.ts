@@ -17,7 +17,10 @@ import {
 } from "~/entity/model/list-contracts";
 import type { Database } from "~/server/db";
 import { loadConversionCoverageHooks } from "~/server/entity-kernel/plugins";
-import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
+import {
+  hasKernelScaffold,
+  loadKernelScaffold,
+} from "~/server/entity-kernel/scaffolds";
 import { selectedListProjection } from "~/server/generic/list/repo/list-projection";
 import { selectListReadRows } from "~/server/generic/list/repo/list-read-schema";
 import { compileProblemFilters } from "~/server/generic/problems/repo/problem-filter-semantics";
@@ -56,7 +59,7 @@ const readEntityProblem = async (
   { intent, sorts, pagination, fields, diagnostic }: EntityRead,
 ) => {
   const entity = listEntities.find((entity) => entity === source.entity);
-  const scaffold = kernelScaffold(source.entity);
+  const scaffold = await loadKernelScaffold(source.entity);
   if (!entity || !scaffold)
     throw new Error(`No list scaffold for entity "${source.entity}"`);
   const request = {
@@ -87,7 +90,7 @@ const validateRegistry = () => {
   if (registryValidated) return;
   validateCompleteProblemRegistry(problemQueryDeclarations(), {
     listEntities: new Set(
-      listEntities.filter((entity) => kernelScaffold(entity)),
+      listEntities.filter((entity) => hasKernelScaffold(entity)),
     ),
     diagnostics: new Set(Object.keys(diagnosticAdapters) as DiagnosticKey[]),
   });

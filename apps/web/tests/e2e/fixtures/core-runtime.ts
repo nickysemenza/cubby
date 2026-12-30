@@ -1,5 +1,5 @@
 import { getDb } from "~/server/db/helpers/core";
-import { relationalSchema } from "~/server/db/schema";
+import { relationalSchema } from "~/server/db/relations";
 import { createDatabase } from "~/server/db/database-runtime";
 import { createPostgresPool } from "#web/tooling/db/postgres-pool.ts";
 import { installBuildConstants } from "../support/build-constants";

@@ -55,7 +55,7 @@ import {
   isShortcodeEntity,
   resolveEntityIdentity,
 } from "~/server/entity-kernel/repo/entity-identity";
-import { ENTITY_LIFECYCLE_REGISTRY } from "~/server/entity-kernel/repo/entity-lifecycle-registry";
+import { getEntityLifecyclePolicy } from "~/server/entity-kernel/repo/entity-lifecycle-registry";
 import { createAppError } from "~/server/errors/app-error";
 import { ENTITY_EDGE_OWNERS } from "~/server/generated/declared-edges.gen";
 import {
@@ -391,7 +391,7 @@ const countedEdgeRow = edgeRow.extend({ count: z.number().int().positive() });
 /** Each entity's list scaffold, from the kernel bindings the caller holds. */
 export type ScaffoldOf = (
   entity: ShortcodeEntity,
-) => EntityListScaffold | undefined;
+) => EntityListScaffold | undefined | Promise<EntityListScaffold | undefined>;
 
 const readRepositoryConnections = async (
   db: Database | DrizzleTransaction,
@@ -419,7 +419,7 @@ const readRepositoryConnections = async (
               : sourceKind === subject.kind,
         );
         if (directions.length === 0) continue;
-        const scaffold = scaffoldOf(sourceKind);
+        const scaffold = await scaffoldOf(sourceKind);
         if (!scaffold)
           throw new Error(
             `${sourceKind}.model.rows.${key} declares connections but has no list scaffold`,
@@ -544,11 +544,7 @@ export async function getEntityConnections(
   const policy =
     input.operation === undefined
       ? undefined
-      : ENTITY_LIFECYCLE_REGISTRY.find(
-          (entry) =>
-            entry.entity === subject.kind &&
-            entry.operation === input.operation,
-        )?.policy;
+      : getEntityLifecyclePolicy(subject.kind, input.operation);
 
   type Draft = Omit<EntityConnectionGroup, "items"> & {
     others: { id: string; kind: ShortcodeEntity; code: string }[];
