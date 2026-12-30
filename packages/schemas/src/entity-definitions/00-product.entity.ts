@@ -694,6 +694,27 @@ const { definition, readSchemas } = defineEntityModel(
         },
       }),
       fkEdge({
+        column: "Price.productId",
+        from: "price",
+        to: "product",
+        toEnd: {
+          role: "association",
+          label: "prices",
+          description: "Prices this Product was offered for.",
+        },
+        order: 16,
+        onDelete: {
+          code: "soft-delete-price",
+          effect: "soft-delete",
+          description: "Deleting a product soft-deletes its recorded prices.",
+        },
+        onMerge: {
+          code: "repoint-price",
+          effect: "repoint",
+          description: "Recorded prices move to the surviving product.",
+        },
+      }),
+      fkEdge({
         column: "WishlistItem.productId",
         from: "wishlistItem",
         to: "product",
@@ -3133,6 +3154,11 @@ Rules:
             columns: ["deletedAt"],
           },
           {
+            table: "Price",
+            match: { productId: "id" },
+            columns: ["deletedAt"],
+          },
+          {
             table: "ShipmentItem",
             match: { productId: "id" },
           },
@@ -3206,7 +3232,13 @@ Rules:
             table: "Expense",
             match: { productId: "id" },
             path: [
-              { table: "EntityLink", from: "fromEntityId", to: "toEntityId" },
+              {
+                table: "EntityLink",
+                from: "fromEntityId",
+                to: "toEntityId",
+                where: { kind: "productComponent" },
+                recursive: { maxDepth: 4 },
+              },
             ],
           },
           {

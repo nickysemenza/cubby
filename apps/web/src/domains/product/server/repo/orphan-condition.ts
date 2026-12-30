@@ -105,6 +105,11 @@ const PRODUCT_RETAINING_NOT_EXISTS = {
     WHERE dq_orphan_shipment_item."productId" = ${t.id}
       AND ${notDeleted("dq_orphan_shipment")}
   )`,
+  "Price.productId": (t) => sql`NOT EXISTS (
+    SELECT 1 FROM "Price" dq_orphan_price
+    WHERE dq_orphan_price."productId" = ${t.id}
+      AND ${notDeleted("dq_orphan_price")}
+  )`,
   "WishlistItem.productId": (t) => sql`NOT EXISTS (
     SELECT 1 FROM "WishlistItem" dq_orphan_wishlist_item
     WHERE dq_orphan_wishlist_item."productId" = ${t.id}

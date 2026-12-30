@@ -1,0 +1,620 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "e55f4926-b082-4ec7-aca6-182f678e85a3",
+  "prevIds": [
+    "d1e9c08f-6951-464b-aa2a-8de45f86368e"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "Price"
+      ],
+      "writes": [
+        "s|tbl|public.Price",
+        "n|tbl|public.Price",
+        "e|tbl|public.Price",
+        "n|rel|public.Price",
+        "n|type|public.Price",
+        "n|rel|public.Price_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Price",
+        "Price_shortcode_unique"
+      ],
+      "writes": [
+        "s|idx|public.Price_shortcode_unique",
+        "n|idx|public.Price_shortcode_unique",
+        "e|idx|public.Price_shortcode_unique",
+        "n|rel|public.Price_shortcode_unique"
+      ],
+      "reads": [
+        "n|tbl|public.Price",
+        "n|sch|public",
+        "n|col|public.Price.shortcode"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Price",
+        "Price_productId_seenOn_idx"
+      ],
+      "writes": [
+        "s|idx|public.Price_productId_seenOn_idx",
+        "n|idx|public.Price_productId_seenOn_idx",
+        "e|idx|public.Price_productId_seenOn_idx",
+        "n|rel|public.Price_productId_seenOn_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Price",
+        "n|sch|public",
+        "n|col|public.Price.productId",
+        "n|col|public.Price.seenOn"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Price",
+        "Price_vendorId_idx"
+      ],
+      "writes": [
+        "s|idx|public.Price_vendorId_idx",
+        "n|idx|public.Price_vendorId_idx",
+        "e|idx|public.Price_vendorId_idx",
+        "n|rel|public.Price_vendorId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Price",
+        "n|sch|public",
+        "n|col|public.Price.vendorId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Price"
+      ],
+      "writes": [
+        "s|fk|public.Price.Price_productId_Product_id_fk",
+        "n|fk|public.Price.Price_productId_Product_id_fk",
+        "e|fk|public.Price.Price_productId_Product_id_fk",
+        "n|con|public.Price.Price_productId_Product_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Price",
+        "n|sch|public",
+        "n|tbl|public.Product",
+        "n|sch|public",
+        "n|col|public.Price.productId",
+        "n|col|public.Product.id",
+        "e|uniqueness|public.Product.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Price"
+      ],
+      "writes": [
+        "s|fk|public.Price.Price_vendorId_Vendor_id_fk",
+        "n|fk|public.Price.Price_vendorId_Vendor_id_fk",
+        "e|fk|public.Price.Price_vendorId_Vendor_id_fk",
+        "n|con|public.Price.Price_vendorId_Vendor_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Price",
+        "n|sch|public",
+        "n|tbl|public.Vendor",
+        "n|sch|public",
+        "n|col|public.Price.vendorId",
+        "n|col|public.Vendor.id",
+        "e|uniqueness|public.Vendor.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "Price"
+      ],
+      "writes": [
+        "s|fk|public.Price.Price_entity_identity_fk",
+        "n|fk|public.Price.Price_entity_identity_fk",
+        "e|fk|public.Price.Price_entity_identity_fk",
+        "n|con|public.Price.Price_entity_identity_fk"
+      ],
+      "reads": [
+        "n|tbl|public.Price",
+        "n|sch|public",
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Price.id",
+        "n|col|public.Price.shortcode",
+        "n|col|public.Entity.id",
+        "n|col|public.Entity.shortcode",
+        "e|uniqueness|public.Entity.id.shortcode"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Entity"
+      ],
+      "writes": [
+        "s|ck|public.Entity.Entity_kind_check"
+      ],
+      "reads": [
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Entity.kind",
+        "e|col|public.Entity.kind"
+      ],
+      "sqlHash": "008d8f7f089016ac"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Entity"
+      ],
+      "writes": [
+        "s|ck|public.Entity.Entity_shortcode_prefix_check"
+      ],
+      "reads": [
+        "n|tbl|public.Entity",
+        "n|sch|public",
+        "n|col|public.Entity.shortcode",
+        "n|col|public.Entity.kind",
+        "e|col|public.Entity.shortcode",
+        "e|col|public.Entity.kind"
+      ],
+      "sqlHash": "0d398ac1b310b36a"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "Price",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "shortcode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "productId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "vendorId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "seenOn",
+        "type": "date",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "priceMinor",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "amountValue",
+        "type": "double precision",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "amountUnit",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "estimated",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "sourceUrl",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "note",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "updatedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "deletedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "Price_shortcode_unique",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "shortcode",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "Price_productId_seenOn_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "productId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "seenOn",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "Price_vendorId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "vendorId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "Price_productId_Product_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "productId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Product",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "Price_vendorId_Vendor_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "vendorId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Vendor",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "Price_entity_identity_fk",
+        "nameExplicit": true,
+        "columns": [
+          "id",
+          "shortcode"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Entity",
+        "columnsTo": [
+          "id",
+          "shortcode"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "Price_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "Price_priceMinor_positive",
+        "value": "\"priceMinor\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Price",
+        "name": "Price_amountValue_positive",
+        "value": "\"amountValue\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Entity\",\"Entity_kind_check\"]",
+      "set": {
+        "value": "\"kind\" IN ('product', 'recipe', 'ingredient', 'cookbook', 'location', 'inventory', 'meal', 'ledgerParty', 'ledgerTransfer', 'project', 'task', 'vendor', 'purchase', 'financialAccount', 'financialTransaction', 'expense', 'image', 'planting', 'gardenEntry', 'vendorAccount', 'productCategory', 'run', 'device', 'deviceInstall', 'plant', 'spendingCategory', 'email', 'imageJob', 'sourceTransactionRecord', 'transactionImport', 'shipment', 'shopOrder', 'wishlistItem', 'artist', 'place', 'outing', 'inventorySet', 'price')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"Entity\",\"Entity_shortcode_prefix_check\"]",
+      "set": {
+        "value": "\"shortcode\" IS NULL OR CASE \"kind\" WHEN 'product' THEN \"shortcode\" LIKE 'PRD-%' WHEN 'recipe' THEN \"shortcode\" LIKE 'RCP-%' WHEN 'ingredient' THEN \"shortcode\" LIKE 'ING-%' WHEN 'cookbook' THEN \"shortcode\" LIKE 'CKB-%' WHEN 'location' THEN \"shortcode\" LIKE 'LOC-%' WHEN 'inventory' THEN \"shortcode\" LIKE 'INV-%' WHEN 'meal' THEN \"shortcode\" LIKE 'MEL-%' WHEN 'ledgerParty' THEN \"shortcode\" LIKE 'LPY-%' WHEN 'ledgerTransfer' THEN \"shortcode\" LIKE 'LTR-%' WHEN 'project' THEN \"shortcode\" LIKE 'PRJ-%' WHEN 'task' THEN \"shortcode\" LIKE 'TSK-%' WHEN 'vendor' THEN \"shortcode\" LIKE 'VEN-%' WHEN 'purchase' THEN \"shortcode\" LIKE 'PUR-%' WHEN 'financialAccount' THEN \"shortcode\" LIKE 'FAC-%' WHEN 'financialTransaction' THEN \"shortcode\" LIKE 'FTX-%' WHEN 'expense' THEN \"shortcode\" LIKE 'EXP-%' WHEN 'image' THEN \"shortcode\" LIKE 'IMG-%' WHEN 'planting' THEN \"shortcode\" LIKE 'PLT-%' WHEN 'gardenEntry' THEN \"shortcode\" LIKE 'GDE-%' WHEN 'vendorAccount' THEN \"shortcode\" LIKE 'VACCT-%' WHEN 'productCategory' THEN \"shortcode\" LIKE 'CAT-%' WHEN 'run' THEN \"shortcode\" LIKE 'RUN-%' WHEN 'device' THEN \"shortcode\" LIKE 'DEV-%' WHEN 'deviceInstall' THEN \"shortcode\" LIKE 'DVI-%' WHEN 'plant' THEN \"shortcode\" LIKE 'PLANT-%' WHEN 'spendingCategory' THEN \"shortcode\" LIKE 'SPC-%' WHEN 'email' THEN \"shortcode\" LIKE 'EML-%' WHEN 'imageJob' THEN \"shortcode\" LIKE 'IPR-%' WHEN 'sourceTransactionRecord' THEN \"shortcode\" LIKE 'STR-%' WHEN 'transactionImport' THEN \"shortcode\" LIKE 'TIM-%' WHEN 'shipment' THEN \"shortcode\" LIKE 'SHIP-%' WHEN 'shopOrder' THEN \"shortcode\" LIKE 'SHO-%' WHEN 'wishlistItem' THEN \"shortcode\" LIKE 'WSH-%' WHEN 'artist' THEN \"shortcode\" LIKE 'ART-%' WHEN 'place' THEN \"shortcode\" LIKE 'PLC-%' WHEN 'outing' THEN \"shortcode\" LIKE 'OUT-%' WHEN 'inventorySet' THEN \"shortcode\" LIKE 'SET-%' WHEN 'price' THEN \"shortcode\" LIKE 'PRC-%' ELSE false END"
+      }
+    }
+  ]
+}

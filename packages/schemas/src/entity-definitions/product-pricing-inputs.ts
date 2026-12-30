@@ -5,6 +5,8 @@ const COMPONENTS = {
   from: "fromEntityId",
   to: "toEntityId",
   where: { kind: "productComponent" },
+  // A kit inside a kit passes the change on to its own parts.
+  recursive: { maxDepth: 4 },
 };
 const PRICE_COLUMNS = ["price", "categoryId", "deletedAt"];
 const EXPENSE_COLUMNS = [
@@ -24,7 +26,8 @@ export const PRODUCT_PRICING_INPUTS: DerivedStoredInput[] = [
   ...[[], [COMPONENTS]].map((suffix) => ({
     table: "Purchase",
     match: { id: "id" },
-    columns: ["lifecycleDisposition", "deletedAt"],
+    // The order's date picks which recorded price weighs each kit part.
+    columns: ["lifecycleDisposition", "date", "deletedAt"],
     path: [
       { table: "Expense", from: "purchaseId", to: "productId" },
       ...suffix,
@@ -32,6 +35,20 @@ export const PRODUCT_PRICING_INPUTS: DerivedStoredInput[] = [
   })),
   { table: "Product", match: { id: "id" }, columns: PRICE_COLUMNS },
   { table: "Expense", match: { productId: "id" }, columns: EXPENSE_COLUMNS },
+  // One part's recorded price reweighs every part of each kit it is in.
+  {
+    table: "Price",
+    match: { productId: "id" },
+    path: [
+      {
+        table: "EntityLink",
+        from: "toEntityId",
+        to: "fromEntityId",
+        where: { kind: "productComponent" },
+      },
+      COMPONENTS,
+    ],
+  },
   {
     table: "EntityLink",
     match: { fromEntityId: "id" },

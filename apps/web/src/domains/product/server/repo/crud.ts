@@ -200,6 +200,7 @@ import {
   mealFoodEntry,
   photoGroupProposal,
   planting,
+  price,
   product,
   productExperience,
   productFit,
@@ -2964,6 +2965,7 @@ const PRODUCT_RETAINING_DEPENDENTS = {
     shipmentItem.productId,
     false,
   ),
+  "Price.productId": liveColumnDependents(price, price.productId),
   "WishlistItem.productId": liveColumnDependents(
     wishlistItem,
     wishlistItem.productId,

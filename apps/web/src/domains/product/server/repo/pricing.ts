@@ -23,6 +23,12 @@ import {
 import { z } from "zod";
 
 import {
+  ACTUAL_PRINCIPAL_PRODUCT_LINES,
+  PRICING_OWN_PREDICATES,
+  PRICING_PACK_COUNT,
+  PRINCIPAL_PRODUCT_FACTS,
+} from "~/domains/product/server/repo/acquisition-lines";
+import {
   costWeighted,
   kitAncestorCteSql,
   kitAncestorCteText,
@@ -39,7 +45,6 @@ import {
 } from "~/domains/product/server/repo/service-category";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { expensePackCountSql } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -167,30 +172,11 @@ export const resolveProductPriceField = (
   canReset: !service && storedPrice !== null,
 });
 
-/**
- * This product's OWN acquisition rows: all-history, live, actual, positive,
- * principal. Correlated on `ka."productId"` so the kit walk can evaluate it for
- * an ancestor as readily as for the product itself.
- *
- * These predicates and measures define an acquisition once. Scalar and batch
- * pricing use the correlated aggregate through {@link kitProjectionFrom};
- * the full-filter footer groups the same measures for visited ancestors.
- */
-const PRICING_PACK_COUNT = expensePackCountSql("kpe");
-
+/** The measures of one product's {@link PRICING_OWN_PREDICATES} rows, for {@link kitProjectionFrom}. */
 const PRICING_OWN_MEASURES = `(sum(kpe."costMinor") FILTER (WHERE ${PRICING_PACK_COUNT} IS NOT NULL) / 100.0)::double precision AS "knownCost",
          sum(abs(${PRICING_PACK_COUNT})) AS "knownUnitCount",
          count(*) FILTER (WHERE ${PRICING_PACK_COUNT} IS NOT NULL) AS "knownExpenseCount",
          count(*) FILTER (WHERE ${PRICING_PACK_COUNT} IS NULL) AS "unknownExpenseCount"`;
-
-const PRINCIPAL_PRODUCT_FACTS = `NOT ${serviceProductSqlText('kpe."productId"')}
-     AND ${actualExpenseSql("kpe")}
-     AND kpe."lineKind" = 'principal'
-     AND NOT EXISTS (SELECT 1 FROM "Purchase" kpp WHERE kpp.id = kpe."purchaseId" AND ${liveAliasSqlText("kpp")} AND kpp."lifecycleDisposition" = 'cancelled')`;
-
-const ACTUAL_PRINCIPAL_PRODUCT_LINES = `${liveAliasSqlText("kpe")} AND ${PRINCIPAL_PRODUCT_FACTS}`;
-export const PRICING_OWN_PREDICATES = `${ACTUAL_PRINCIPAL_PRODUCT_LINES}
-     AND kpe."costMinor" > 0`;
 
 /** Bound receipt history per product, not across the entire list. Preserve
  * each line so repeated purchases on one date remain inspectable. */
@@ -308,7 +294,7 @@ const PROJECTED_KNOWN_UNITS = unitWeighted(`"knownUnitCount"`);
 
 /**
  * The blended aggregate per Product: its own acquisition rows PLUS its
- * quantity-weighted share of every kit it is a live component of. The one query
+ * share of every kit it is a live component of. The one query
  * behind both {@link loadProductPricing} and {@link loadExactEffectivePrices},
  * so the two can never disagree about which Expense rows count.
  *
@@ -327,6 +313,7 @@ const loadPricingAggregates = async (
 > => {
   const query = sql`${kitAncestorCteSql(
     kitSeedForProductIds(ids, options.wholeCatalog ?? false),
+    { costShares: true },
   )}
     SELECT ka.target AS "productId",
            ${sql.raw(serviceProductSqlText("ka.target"))} AS "service",
@@ -566,7 +553,7 @@ export function hasVisibleProductPrice(
  * left to diverge.
  */
 const derivedProductPriceSql = (productAlias = '"product"') =>
-  `(${kitAncestorCteText(kitSeedForProductAlias(productAlias))}
+  `(${kitAncestorCteText(kitSeedForProductAlias(productAlias), { costShares: true })}
     SELECT ${PROJECTED_DERIVED_PRICE}
     ${PRICING_PROJECTION_FROM})`;
 

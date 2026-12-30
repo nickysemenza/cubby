@@ -43,6 +43,7 @@ export const ICONS = {
   // ── Entities (key = entity key in camelCase) ───────────────────────────
   cookbook: { iconify: "ph:book-open", sfSymbol: "book.closed", emoji: "📖" },
   wishlistItem: { iconify: "ph:heart", sfSymbol: "heart", emoji: "❤️" },
+  price: { iconify: "ph:seal-percent", sfSymbol: "tag.circle", emoji: "💲" },
   artist: {
     iconify: "ph:microphone-stage",
     sfSymbol: "music.mic",

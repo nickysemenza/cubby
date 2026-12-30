@@ -1,11 +1,14 @@
 import type { ReportBlock, ReportTime } from "@cubby/schemas/entity-report";
+import { minorToMoney } from "@cubby/schemas/values/money";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { unitPriceText } from "~/domains/price/server/repo/price";
 import type { Database } from "~/server/db";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
+import { price, product, vendor } from "~/server/db/schema";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 const rankedRow = z.object({
   id: z.string(),
@@ -57,6 +60,51 @@ export async function ingredientSellersSummary(
         viewKey: "vendors",
       },
       empty: "No purchases of its products yet.",
+    },
+  ];
+}
+
+/** What each seller asks for this ingredient's products, newest first. */
+export async function ingredientPricesReport(
+  db: Database,
+  code: string,
+): Promise<ReportBlock[]> {
+  const id = await resolveOrThrow(db, "ingredient", code);
+  const rows = await getDb(db)
+    .select({
+      id: price.shortcode,
+      product: product.name,
+      seller: vendor.name,
+      price: price.price,
+      amountValue: price.amountValue,
+      amountUnit: price.amountUnit,
+      seenOn: price.seenOn,
+      estimated: price.estimated,
+    })
+    .from(price)
+    .innerJoin(
+      product,
+      and(eq(product.id, price.productId), notDeleted(product)),
+    )
+    .leftJoin(vendor, and(eq(vendor.id, price.vendorId), notDeleted(vendor)))
+    .where(and(eq(product.ingredientId, id), notDeleted(price)))
+    .orderBy(desc(price.seenOn), price.id);
+  if (rows.length === 0) return [];
+  return [
+    {
+      kind: "records",
+      rows: rows.map((row) => ({
+        entity: "price",
+        id: row.id,
+        title: row.product,
+        trailing: unitPriceText(minorToMoney(row.price), row),
+        time: { kind: "date", value: row.seenOn } satisfies ReportTime,
+        lines: [
+          { text: row.estimated ? "Estimate" : (row.seller ?? "No seller") },
+        ],
+      })),
+      totalCount: rows.length,
+      empty: "No prices recorded.",
     },
   ];
 }

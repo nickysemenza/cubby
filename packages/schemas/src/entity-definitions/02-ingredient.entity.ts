@@ -321,6 +321,12 @@ const { definition, readSchemas } = defineEntityModel(
           report: "ingredient.sellers",
         },
         {
+          kind: "report",
+          id: "prices",
+          title: "Prices",
+          report: "ingredient.prices",
+        },
+        {
           kind: "facts",
           id: "about",
           title: "About",

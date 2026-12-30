@@ -308,6 +308,12 @@ export async function seedReferenceUniverse(
   await seed("product");
   const project = await seed("project");
   const vendor = await seed("vendor");
+  await seed("price", {
+    ...(vendor && { vendorId: vendor.id }),
+    seenOn: "2024-01-15",
+    price: 12.5,
+    amount: { value: 1, unit: "each" },
+  });
   await seed("spendingCategory", { parentId: null });
   const ingredient = await seed("ingredient");
   // Before planting: a planting's required plantId resolves through it.

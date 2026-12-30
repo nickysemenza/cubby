@@ -219,6 +219,12 @@ export const ENTITY_IDENTITIES = [
     basePath: "inventory-sets",
     imageStorage: null,
   },
+  {
+    key: "price",
+    shortcode: "PRC-",
+    basePath: "prices",
+    imageStorage: null,
+  },
 ] as const satisfies readonly EntityIdentitySpec[];
 
 type Identity = (typeof ENTITY_IDENTITIES)[number];

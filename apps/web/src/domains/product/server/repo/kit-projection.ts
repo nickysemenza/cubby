@@ -7,21 +7,22 @@ import type { ProductId } from "@cubby/schemas/identifiers";
  * expenses. `productComponent` says what came out of it, and this module is how
  * that edge carries money and units to the parts:
  *
- *   componentShare = parentKnownCost × qtyᵢ / Σqty(that parent's live components)
+ *   componentShare = parentKnownCost × weightᵢ / Σweight(that parent's live components)
  *   componentUnits = parentKnownUnits × qtyᵢ
  *
- * Cost is divided by the sibling total and units are not, which is what makes
- * the two agree: nine single-quantity parts of a $199 kit each derive
- * $199/9 = $22.11 for one unit, and a 4-pack recorded as one row with
- * `quantity: 4` derives the whole $20 spread over four units — $5 each. It is
- * deliberately an approximation. A "correct" per-part price inside a bundle is
- * usually a guess, and `Product.price` is the escape hatch for the case where a
- * real ratio is known and worth recording.
+ * A component weighs `qtyᵢ × its recorded unit price` once every live component
+ * of the kit has a `Price`, and plain `qtyᵢ` until then: mixing real prices with
+ * a count would hand the unpriced parts an arbitrary share. See
+ * {@link kitSharesText}. Cost is divided by the sibling total and units are not,
+ * which is what makes the two agree: nine single-quantity unpriced parts of a
+ * $199 kit each derive $199/9 = $22.11 for one unit, and a 4-pack recorded as
+ * one row with `quantity: 4` derives the whole $20 spread over four units — $5
+ * each. Either way the shares add up to what the kit cost.
  *
  * The walk is UPWARD, from each target product through the kits it is listed
  * inside, carrying two multiplicative weights:
  *
- *   costWeight = Π (qty / Σqty)   unitWeight = Π qty
+ *   costWeight = Π (weight / Σweight)   unitWeight = Π qty
  *
  * so a target's projected total is `Σ over ancestor paths (ancestor's own
  * aggregate × that path's weight)`. That is algebraically identical to pushing
@@ -35,7 +36,7 @@ import type { ProductId } from "@cubby/schemas/identifiers";
  *
  *  - **Every kit on a path is live.** Each step joins the parent Product and
  *    requires it live, the edge itself must be undeleted, and the sibling total
- *    counts only live components — so detaching or deleting a part reweights its
+ *    counts only live components — so detaching or deleting a part reweighs its
  *    siblings rather than leaking a share into nothing.
  *
  *  - **Depth is capped, and exceeding the cap stops projecting rather than
@@ -44,6 +45,7 @@ import type { ProductId } from "@cubby/schemas/identifiers";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { PRICING_OWN_PREDICATES } from "~/domains/product/server/repo/acquisition-lines";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { liveAliasSqlText } from "~/server/lib/live-row";
 
@@ -69,35 +71,55 @@ import { liveAliasSqlText } from "~/server/lib/live-row";
 export const MAX_KIT_PROJECTION_DEPTH = 4;
 
 /**
- * Σ quantity over one parent's LIVE components — the denominator of the share.
+ * One row per live link of the kit `parentExpr`: the component's `quantity`, the
+ * recorded price it is weighed at, and its `share` of the kit's cost.
  *
- * Scalar and page-sized calls keep this correlated: a global grouped CTE
- * would scan unrelated kits for each call. The full-filter footer opts into
- * grouping once because it visits many products in a single projection.
+ * The price is per `each`, the unit a component quantity counts. A real price
+ * beats an estimate; among those, the one seen nearest the kit's first purchase
+ * wins, so a price recorded later does not rewrite an old kit. A kit never bought
+ * directly uses the newest.
+ *
+ * The denominator counts live components only. A deleted component keeps a share
+ * of its own, because what it cost stays answerable after it is deleted.
  */
-const liveSiblingRows = (parentPredicate = "") =>
-  `FROM "EntityLink" ksib
-      JOIN "Product" ksibp
-        ON ksibp."id" = ksib."toEntityId"
-       AND ${liveAliasSqlText("ksibp")}
-     WHERE ${liveAliasSqlText("ksib")} AND ksib."kind" = 'productComponent'
-       ${parentPredicate}`;
-
-const liveSiblingQuantitySum = (parentExpr: string) =>
-  `(SELECT sum(ksib."quantity")
-      ${liveSiblingRows(`AND ksib."fromEntityId" = ${parentExpr}`)})`;
+export const kitSharesText = (parentExpr: string) => `
+  SELECT kw.*,
+         kw."weight" / NULLIF(sum(kw."weight") FILTER (WHERE kw."live") OVER (), 0) AS "share"
+    FROM (
+      SELECT kl."id" AS "linkId", kl."toEntityId" AS "componentId", kl."quantity",
+             ${liveAliasSqlText("kc")} AS "live",
+             kp."priceId", kp."unitPrice",
+             bool_and(kp."unitPrice" IS NOT NULL) FILTER (WHERE ${liveAliasSqlText("kc")}) OVER () AS "priced",
+             kl."quantity"::numeric * CASE
+               WHEN bool_and(kp."unitPrice" IS NOT NULL) FILTER (WHERE ${liveAliasSqlText("kc")}) OVER ()
+               THEN COALESCE(kp."unitPrice", 0) ELSE 1 END AS "weight"
+        FROM "EntityLink" kl
+        JOIN "Product" kc ON kc."id" = kl."toEntityId"
+        CROSS JOIN (
+          SELECT min(coalesce(kpo."date", kpe."date")) AS "boughtOn"
+            FROM "Expense" kpe
+            LEFT JOIN "Purchase" kpo ON kpo."id" = kpe."purchaseId" AND ${liveAliasSqlText("kpo")}
+           WHERE kpe."productId" = ${parentExpr} AND ${PRICING_OWN_PREDICATES}
+        ) kb
+        LEFT JOIN LATERAL (
+          SELECT kpr."id" AS "priceId",
+                 kpr."priceMinor"::numeric / 100 / kpr."amountValue"::numeric AS "unitPrice"
+            FROM "Price" kpr
+           WHERE kpr."productId" = kc."id" AND ${liveAliasSqlText("kpr")} AND kpr."amountUnit" = 'each'
+           ORDER BY kpr."estimated", abs(kpr."seenOn" - kb."boughtOn"), kpr."seenOn" DESC, kpr."id"
+           LIMIT 1
+        ) kp ON true
+       WHERE kl."fromEntityId" = ${parentExpr} AND kl."kind" = 'productComponent' AND ${liveAliasSqlText("kl")}
+    ) kw`;
 
 /**
  * The recursive term. One copy, shared by every projection in every consumer:
  * this is the "keep the four copies in agreement" clause made structural rather
  * than aspirational.
  */
-const kitAncestorStep = (
-  groupedSiblingQuantities: boolean,
-) => `SELECT ka.target,
+const kitAncestorStep = (costShares: boolean) => `SELECT ka.target,
            kpc."fromEntityId",
-           ka."costWeight" * kpc."quantity"::numeric
-             / NULLIF(${groupedSiblingQuantities ? 'ksq."quantitySum"' : liveSiblingQuantitySum(`kpc."fromEntityId"`)}, 0),
+           ${costShares ? 'ka."costWeight" * ks."share"' : "NULL::numeric"},
            ka."unitWeight" * kpc."quantity",
            ka.depth + 1
       FROM kit_anc ka
@@ -107,7 +129,7 @@ const kitAncestorStep = (
       JOIN "Product" kparent
         ON kparent."id" = kpc."fromEntityId"
        AND ${liveAliasSqlText("kparent")}
-      ${groupedSiblingQuantities ? 'LEFT JOIN kit_sibling_qty ksq ON ksq."fromEntityId" = kpc."fromEntityId"' : ""}
+      ${costShares ? `JOIN LATERAL (${kitSharesText('kpc."fromEntityId"')}) ks ON ks."linkId" = kpc."id"` : ""}
      WHERE ka.depth < ${MAX_KIT_PROJECTION_DEPTH}`;
 
 /**
@@ -118,25 +140,25 @@ const kitAncestorStep = (
 const KIT_ANCESTOR_COLUMNS = `(target, "productId", "costWeight", "unitWeight", depth)`;
 
 const cteOpen = `WITH RECURSIVE kit_anc ${KIT_ANCESTOR_COLUMNS} AS (`;
-const cteClose = `UNION ALL ${kitAncestorStep(false)})`;
+const cteClose = (costShares: boolean) =>
+  `UNION ALL ${kitAncestorStep(costShares)})`;
 
-export const kitAncestorCteText = (seed: string) =>
-  `${cteOpen} ${seed} ${cteClose}`;
+/**
+ * Weighing a kit's parts reads their prices and the kit's orders, so only a
+ * caller that reads `"costWeight"` asks for it. Without `costShares` that column
+ * is NULL past the seed.
+ */
+type KitAncestorOptions = { costShares?: boolean };
+
+export const kitAncestorCteText = (
+  seed: string,
+  { costShares = false }: KitAncestorOptions = {},
+) => `${cteOpen} ${seed} ${cteClose(costShares)}`;
 
 export const kitAncestorCteSql = (
   seed: SQL,
-  options: { groupedSiblingQuantities?: boolean } = {},
-): SQL => {
-  if (options.groupedSiblingQuantities) {
-    const groupedOpen = `WITH RECURSIVE kit_sibling_qty AS MATERIALIZED (
-      SELECT ksib."fromEntityId", sum(ksib."quantity") AS "quantitySum"
-        ${liveSiblingRows()}
-       GROUP BY ksib."fromEntityId"
-    ), kit_anc ${KIT_ANCESTOR_COLUMNS} AS (`;
-    return sql`${sql.raw(groupedOpen)} ${seed} ${sql.raw(`UNION ALL ${kitAncestorStep(true)})`)}`;
-  }
-  return sql`${sql.raw(cteOpen)} ${seed} ${sql.raw(cteClose)}`;
-};
+  { costShares = false }: KitAncestorOptions = {},
+): SQL => sql`${sql.raw(cteOpen)} ${seed} ${sql.raw(cteClose(costShares))}`;
 
 /**
  * Seed one product, correlated to the enclosing query's alias. No FROM: the id
