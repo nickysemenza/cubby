@@ -91,6 +91,7 @@ const PRINT_PHRASES: readonly {
     phrases: [
       ["check", "print"],
       ["check", "pattern"],
+      ["check", "mix"],
       ["plaid"],
       ["gingham"],
       ["grid"],
@@ -280,7 +281,7 @@ function withoutPrint(
 ): string {
   const fillers = tokens.filter(({ norm }) => PRINT_FILLERS.has(norm));
   const rest = blankSpans(input, [...matched, ...fillers])
-    .replace(/[([]\s*[)\]]/gu, " ")
+    .replace(/[([]\s*[)\]]|:/gu, " ")
     .replace(DOUBLED_CONNECTOR, " ")
     .replace(DANGLING, "")
     .replace(/\s+/gu, " ");
@@ -305,7 +306,11 @@ function wordsAfter(
     )
       continue;
     const [segment = ""] = input.slice(end).split(SEGMENT_END, 1);
-    if (/\p{L}/u.test(segment)) return segment.replace(DANGLING, "");
+    const fillers = tokenize(segment).filter(({ norm }) =>
+      PRINT_FILLERS.has(norm),
+    );
+    const words = blankSpans(segment, fillers);
+    if (/\p{L}/u.test(words)) return words.replace(DANGLING, "");
   }
   return "";
 }
@@ -318,7 +323,7 @@ function wordsAfter(
 export function readDrawingWords(name: string): DrawingWords | null {
   const input = name
     .trim()
-    .replace(/\s*\(\d+\)\s*$/u, "")
+    .replace(/(?:\s*\(\d+\))+\s*$/u, "")
     .trim();
   if (!input) return null;
   const tokens = tokenize(input);

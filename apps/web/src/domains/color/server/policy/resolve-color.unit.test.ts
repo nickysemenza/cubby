@@ -620,11 +620,15 @@ describe("unknownColorNames", () => {
     ["Playa & Ember Stripe", ["Playa", "Ember"]],
     ["Snake River Blue", ["Snake River Blue"]],
     ["Python Green", []],
-    ["Python Green / Playa", ["Playa"]],
+    ["Pinstripe Gray Mix", []],
+    ["Gray Check Mix", []],
     ["Check Print Playa", ["Playa"]],
     ["Striped: Playa", ["Playa"]],
     ["Crystal Clear / Playa", ["Playa"]],
     ["Crystal Clear Stripe", []],
+    ["Black with Crystal Clear Lid", []],
+    ["Black Check (123) (456)", []],
+    ["Playa / Striped: Ember", ["Playa", "Ember"]],
     ["Multicolor Stripe", []],
     ["Multicolor / Playa", ["Playa"]],
     ["Dots & Stripes", []],
@@ -697,6 +701,8 @@ describe("unknownColorNames", () => {
     "Playa Dots & Stripes",
     "Glossy Fog & Matte Ember",
     "Playa & Ember (123) (456)",
+    "Dark Plaid Playa / Playa",
+    "Snake Playa / Snake Ember / Playa",
   ])("asks about %s once", (color) => {
     const input = { brandId: brand, color };
     const asked = unknownColorNames(colorBook([]), input);

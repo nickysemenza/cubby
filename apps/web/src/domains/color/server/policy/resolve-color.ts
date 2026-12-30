@@ -34,7 +34,7 @@ export function colorNameKey(name: string): string {
     .toLowerCase()
     .replace(/\bgrey\b/gu, "gray")
     // A maker's stock number, as in "Ivory White (11100)".
-    .replace(/(?:\(\d+\)\s*)+$/u, "")
+    .replace(/(?:\(\d+\)[\s-]*)+$/u, "")
     .replace(/['’]/gu, "")
     .replace(/[^\p{L}\p{N}/&+,]+/gu, " ")
     .replace(/\s*([/&+,])\s*/gu, "$1")
@@ -389,13 +389,12 @@ function readName(
       ? readDrawingWords(color)
       : null;
   if (words) {
-    const { after, rest } = words;
-    if (
-      !after ||
-      statesNoColor(after) ||
-      splitName(book, brandId, after).every(({ shade }) => shade)
-    )
-      return { words, parts: splitName(book, brandId, rest) };
+    const parts = splitName(book, brandId, words.rest);
+    const mayBeMakerName = words.after && !statesNoColor(words.after);
+    // Every part, not only the words after the print: a color learned for one
+    // part must never change how the rest of the name is read.
+    if (!mayBeMakerName || parts.every(({ shade }) => shade))
+      return { words, parts };
   }
   return { words: null, parts: splitName(book, brandId, color) };
 }
@@ -454,8 +453,8 @@ export const mainColorName = (
  */
 export const plainColorName = (name: string): string =>
   (minBy(spellings(name), (spelling) => colorNameKey(spelling).length) ?? "")
-    .replace(/(?:\s*\(\d+\))+\s*$/u, "")
-    .replace(/^[\s/&+,-]+|[\s/&+,-]+$/gu, "");
+    .replace(/(?:[\s-]*\(\d+\))+[\s-]*$/u, "")
+    .replace(/^[\s/&+,:-]+|[\s/&+,:-]+$/gu, "");
 
 /** The family of a name that is one color as a whole, never of a split one. */
 export const wholeNameFamily = (
@@ -475,7 +474,9 @@ const canAskAbout = (name: string) => {
     /\p{L}/u.test(colorNameKey(rest)) &&
     !statesNoColor(rest) &&
     // As written too: "Crystal Clear" is only "Crystal" without its finish.
-    ![name, plainColorName(name)].some(isOnlyDrawingWords)
+    ![name, withoutTrailingWord(name), plainColorName(name)].some(
+      isOnlyDrawingWords,
+    )
   );
 };
 
