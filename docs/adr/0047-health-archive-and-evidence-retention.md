@@ -1,6 +1,6 @@
 # ADR 0047: Private R2 health archive and evidence-preserving retention
 
-Status: Accepted (2026-12-30)
+Status: Accepted December 30, 2026.
 
 At 9.54 GB, Neon's 0.25 CU compute (1 GB RAM) ran at a 76.9% heap cache hit rate and >1 TB/month transfer because ~97% of database bytes were raw Apple Health samples (`HealthReading*`: 3.03 GB, 11.9M rows), unpruned AI/pipeline telemetry, legacy `SearchDocument.searchVector` indexes, and ~210k unrelated scanned emails stored as full entities, while the core interactive household tables totaled ~200 MB.
 
@@ -20,4 +20,4 @@ We separate personal archival data from transient telemetry:
 ## Consequences
 
 - Only raw HealthKit drill-downs need an R2 read path; telemetry compaction requires no archive reader.
-- Destructive `HealthReading` cutover requires full reconciliation, restore verification, and explicit approval before dropping Postgres tables.
+- Destructive `HealthReading` retirement requires full reconciliation, restore verification, and explicit approval before dropping Postgres tables.

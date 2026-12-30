@@ -12,6 +12,7 @@ import { usePageLoads } from "~/entity/entity-detail/page/page-loads";
 import { connectedViews } from "~/entity/entity-detail/plan/plan-detail-page";
 import { entityMetadata } from "~/entity/metadata";
 import { getEntityDetailOutputSchema } from "~/entity/model/read-schemas/detail-contracts";
+import { ensureEntityWebPlugin } from "~/entity/plugin-registry";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
@@ -375,6 +376,7 @@ describe("detailPage", () => {
 
       const page = entityMetadata(editorHarness.queryClient, "purchase").summary
         .page;
+      await ensureEntityWebPlugin("purchase");
       function MountedPageLoads() {
         const { loadOf } = usePageLoads({
           entity: "purchase",

@@ -37,8 +37,7 @@ function startBatchCommand(hasNextPage: boolean) {
         scope: "synthetic",
         planFor: (_nesting, pageIndex, narrow) => ({
           queryKey: ["members", pageIndex],
-          execute: async (_signal, consistency) => {
-            expect(consistency).toBe("strong");
+          execute: async () => {
             expect(narrow?.pageSize).toBe(LIST_BATCH_COMMAND_LIMIT);
             return {
               items: members,

@@ -1,8 +1,8 @@
 # ADR 0046: Single Worker with structural lazy entity and table seams
 
-Status: Accepted (2026-12-30)
+Status: Accepted December 30, 2026.
 
-Cubby split background jobs and `/api/mcp*` onto a second Worker (`cubby-background`) running the exact same 3,007-module bundle before `new_module_registry` (`#6239`) landed. Production telemetry proved `#6239` eliminated all memory resets and cut startup heap 7.5× (60.7 → 8.1 MiB), whereas the second Worker fragmented isolate warmth, increased queue cold starts 2.8–3.4×, and introduced two-phase deploy version-skew hazards. Meanwhile, ~1.27 s cold first-call CPU came from monolithic static barrels (`entity-kernel-runtime.gen.ts` importing all 39 entity repos, `db/schema.ts` imported by 1,155 files, 10,281 eager top-level Zod builder calls, and `agent-auth.ts` leaking `db/schema` into cold MCP `tools/list`).
+Cubby split background jobs and `/api/mcp*` onto a second Worker (`cubby-background`) running the exact same 3,007-module bundle before `new_module_registry` landed. Production telemetry proved `new_module_registry` eliminated all memory resets and cut startup heap 7.5× (60.7 → 8.1 MiB), whereas the second Worker fragmented isolate warmth, increased queue cold starts 2.8–3.4×, and introduced two-phase deploy version-skew hazards. Meanwhile, ~1.27 s cold first-call CPU came from monolithic static barrels (`entity-kernel-runtime.gen.ts` importing all 39 entity repos, `db/schema.ts` imported by 1,155 files, 10,281 eager top-level Zod builder calls, and `agent-auth.ts` leaking `db/schema` into cold MCP `tools/list`).
 
 We consolidate `cubby-background` back into the single `cubby` Worker (using same-Worker placed-fetch for queue batches because Cloudflare placement applies only to `fetch()`), and replace monolithic static closures with lazy per-entity `EntityRuntime` loading (resolved before acquiring transaction locks), per-domain table modules separated from `defineRelations()`, lazy generated Zod schemas, and pure-JWT delegation verification decoupled from `db/schema`.
 
@@ -15,4 +15,4 @@ We consolidate `cubby-background` back into the single `cubby` Worker (using sam
 ## Consequences
 
 - Web, MCP, and placed queue invocations share one warm isolate pool in `aws:us-west-2` with single-phase deploys.
-- Post-build closure verification (`check-server-closure.ts`) and the prebuilt `#6275` static MCP catalog remain in place to guard against bundled leaks and preserve protocol compatibility.
+- Post-build closure verification (`check-server-closure.ts`) and the prebuilt static MCP catalog remain in place to guard against bundled leaks and preserve protocol compatibility.

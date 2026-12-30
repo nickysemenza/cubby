@@ -1,6 +1,6 @@
 # ADR 0048: Durable catalog replication for on-device search
 
-Status: Accepted (2026-12-30)
+Status: Accepted December 30, 2026.
 
 Even with a RAM-hot Neon database and single-round-trip SQL, server-only ⌘K and list typing cannot beat client-to-`aws:us-west-2` network RTT plus input debounce (~160–220 ms) and stops working when Neon sleeps overnight.
 
