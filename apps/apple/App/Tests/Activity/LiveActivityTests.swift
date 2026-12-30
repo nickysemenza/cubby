@@ -357,6 +357,39 @@ struct LiveActivityTests {
             #expect(registry.pendingReport == .dismissed(sessionID: "s1"))
         }
 
+        @Test func aSuccessorRetiresAVanishedActivityBeforeItsOwnReports() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            registry.recordToken("t1", for: "a1")
+            registry.acknowledge(.active(.init(sessionID: "s1", token: "t1")))
+            _ = registry.settle(running: [])
+
+            // s2 is dismissed before s1's end event arrives. The server must drop s1 first.
+            registry.attach(activityID: "a2", sessionID: "s2")
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            let dismissed = registry.end("a2", dismissed: true)
+            #expect(dismissed)
+            let late = registry.end("a1", dismissed: true)
+            #expect(!late)
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            registry.acknowledge(.ended(sessionID: "s1"))
+            #expect(registry.pendingReport == .dismissed(sessionID: "s2"))
+            registry.acknowledge(.dismissed(sessionID: "s2"))
+            #expect(registry.pendingReport == nil)
+        }
+
+        @Test func anActivityMissingWhileASuccessorAttachesIsRetired() {
+            // The successor attached after the empty list was read.
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            let attached = registry.attachedActivityIDs
+            registry.attach(activityID: "a2", sessionID: "s2")
+            let kept = registry.settle(running: [], attachedBefore: attached)
+            #expect(kept == nil)
+            #expect(registry.activeActivityID == "a2")
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+        }
+
         @Test func anActivityAttachedAfterTheListWasReadIsNotMissing() {
             var registry = DeliveryActivityRegistry()
             registry.attach(activityID: "a1", sessionID: "s1")

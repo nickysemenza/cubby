@@ -722,7 +722,9 @@ export async function syncDeliveryLiveActivities(
 
 /**
  * Matches the registration only while it still holds the session this pass read, so a
- * slow APNs result never lands on a later Activity.
+ * slow APNs result never lands on a later Activity. Every write that changes
+ * `activityState` must also set a new `generation`: idle and dismissed rows have no
+ * session to tell them apart.
  */
 function stillHeld(reg: LiveRegistrationRow) {
   return and(
@@ -765,6 +767,7 @@ async function reconcileInstallActivity(
       await getDb(db)
         .update(deliveryLiveActivityRegistration)
         .set({
+          generation: crypto.randomUUID(),
           activityState: "idle",
           activityToken: null,
           activitySessionId: null,
@@ -1049,6 +1052,7 @@ async function deliverAndRecord(
           ? {
               activityToken: null,
               activitySessionId: null,
+              generation: crypto.randomUUID(),
               activityState: "idle" as const,
               startRequestedAt: null,
               dismissedStateKey: null,
@@ -1076,6 +1080,7 @@ async function deliverAndRecord(
         ...(params.mode === "start"
           ? {
               pushToStartToken: null,
+              generation: crypto.randomUUID(),
               activityState: "idle" as const,
               activitySessionId: null,
               startRequestedAt: null,
@@ -1083,6 +1088,7 @@ async function deliverAndRecord(
           : {
               activityToken: null,
               activitySessionId: null,
+              generation: crypto.randomUUID(),
               activityState: "idle" as const,
               startRequestedAt: null,
               lastStateKey: null,
@@ -1102,6 +1108,7 @@ async function deliverAndRecord(
       nextAttemptAt: retryAt,
       ...(params.mode === "start"
         ? {
+            generation: crypto.randomUUID(),
             activityState: "idle" as const,
             activitySessionId: null,
             startRequestedAt: null,

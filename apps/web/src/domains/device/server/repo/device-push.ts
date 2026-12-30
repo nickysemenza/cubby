@@ -210,47 +210,69 @@ function applyDeliveryActivityReport(
   retired: readonly string[],
   input: DeliveryLiveActivityRegisterInput,
   currentStateKey: string | null,
-): DeliveryActivityLifecycle {
+): { lifecycle: DeliveryActivityLifecycle; retired: readonly string[] } {
+  const unchanged = { lifecycle: held, retired };
   if (typeof input.activityToken === "string") {
     const activitySessionId =
       input.activitySessionId ?? held.activitySessionId ?? crypto.randomUUID();
-    if (retired.includes(activitySessionId)) return held;
+    if (retired.includes(activitySessionId)) return unchanged;
     return {
-      activityToken: input.activityToken,
-      activitySessionId,
-      activityState: "active",
-      startRequestedAt: null,
-      dismissedStateKey: null,
-      lastStateKey:
-        held.activitySessionId === activitySessionId ? held.lastStateKey : null,
+      lifecycle: {
+        activityToken: input.activityToken,
+        activitySessionId,
+        activityState: "active",
+        startRequestedAt: null,
+        dismissedStateKey: null,
+        lastStateKey:
+          held.activitySessionId === activitySessionId
+            ? held.lastStateKey
+            : null,
+      },
+      retired,
     };
   }
 
   if (input.dismissedSessionId) {
-    if (retired.includes(input.dismissedSessionId)) return held;
+    if (retired.includes(input.dismissedSessionId)) return unchanged;
     const sameSession = held.activitySessionId === input.dismissedSessionId;
-    // Only an idle install can be dismissing an Activity the server never heard of. A live
-    // session is a different Activity, and an earlier dismissal keeps the state it captured.
-    if (!sameSession && held.activityState !== "idle") return held;
+    const anotherIsLive =
+      !sameSession &&
+      (held.activityState === "starting" || held.activityState === "active");
+    // Not accepted, so not retired either.
+    if (anotherIsLive) return unchanged;
+    const nextRetired = retireSession(retired, input.dismissedSessionId);
+    // An earlier dismissal keeps the state it captured.
+    if (held.activityState === "dismissed")
+      return { lifecycle: held, retired: nextRetired };
     return {
-      ...IDLE_LIFECYCLE,
-      activityState: "dismissed",
-      // Prefer the state APNs last delivered to this Activity: a delivery the member
-      // never saw must still start a new one. An unregistered Activity has none.
-      dismissedStateKey:
-        (sameSession ? held.lastStateKey : null) ?? currentStateKey,
+      lifecycle: {
+        ...IDLE_LIFECYCLE,
+        activityState: "dismissed",
+        // Prefer the state APNs last delivered to this Activity: a delivery the member
+        // never saw must still start a new one. An unregistered Activity has none.
+        dismissedStateKey:
+          (sameSession ? held.lastStateKey : null) ?? currentStateKey,
+      },
+      retired: nextRetired,
     };
   }
 
-  if (
-    input.activityToken === null &&
-    held.activityState !== "dismissed" &&
-    (!input.activitySessionId ||
-      held.activitySessionId === input.activitySessionId)
-  )
-    return IDLE_LIFECYCLE;
+  if (input.activityToken === null) {
+    const endedSessionId = input.activitySessionId ?? held.activitySessionId;
+    return {
+      lifecycle:
+        held.activityState !== "dismissed" &&
+        held.activitySessionId === endedSessionId
+          ? IDLE_LIFECYCLE
+          : held,
+      // Retired even when the server never held it: its token may still be in flight.
+      retired: endedSessionId
+        ? retireSession(retired, endedSessionId)
+        : retired,
+    };
+  }
 
-  return held;
+  return unchanged;
 }
 
 /**
@@ -328,17 +350,12 @@ export async function registerDeliveryLiveActivity(
         (sameOwner ? existing.pushToStartToken : null);
 
       const held = sameOwner ? existing : IDLE_LIFECYCLE;
-      const retired = existing?.retiredSessionIds ?? [];
-      const next = applyDeliveryActivityReport(
+      const { lifecycle: next, retired } = applyDeliveryActivityReport(
         held,
-        retired,
+        existing?.retiredSessionIds ?? [],
         input,
         currentStateKey,
       );
-      const retiredSessionIds =
-        input.dismissedSessionId && typeof input.activityToken !== "string"
-          ? retireSession(retired, input.dismissedSessionId)
-          : retired;
       const activityRegistered =
         next.activityToken !== null &&
         (next.activityToken !== held.activityToken ||
@@ -389,7 +406,7 @@ export async function registerDeliveryLiveActivity(
               appIdentity: input.appIdentity,
               pushToStartToken: nextPushToStart,
               ...lifecycle,
-              retiredSessionIds,
+              retiredSessionIds: [...retired],
               lastError: null,
               nextAttemptAt: null,
               updatedAt: now,
@@ -407,7 +424,7 @@ export async function registerDeliveryLiveActivity(
               appIdentity: input.appIdentity,
               pushToStartToken: nextPushToStart,
               ...lifecycle,
-              retiredSessionIds,
+              retiredSessionIds: [...retired],
             });
         }
       });

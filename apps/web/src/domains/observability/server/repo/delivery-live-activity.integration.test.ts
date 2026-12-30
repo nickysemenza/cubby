@@ -989,3 +989,94 @@ it.each([
     expect(await heldRegistration(alex.install)).toEqual(claimed);
   },
 );
+
+it("retires a session cleared before any registration row exists", async () => {
+  const alex = await createMemberInstall("Alex EarlyClear");
+  const [a, b] = [randomUUID(), randomUUID()];
+  const register = (activitySessionId: string, activityToken: string | null) =>
+    registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+      activityToken,
+      activitySessionId,
+      ...TARGET,
+    });
+
+  await register(a, null);
+  const created = await heldRegistration(alex.install);
+  expect(created.activityState).toBe("idle");
+  expect(created.retiredSessionIds).toEqual([a]);
+
+  await register(b, "b8".repeat(32));
+  await register(a, "a8".repeat(32));
+  expect((await heldRegistration(alex.install)).activitySessionId).toBe(b);
+
+  // Clearing another session leaves the live one; clearing its own returns to idle.
+  await register(randomUUID(), null);
+  expect((await heldRegistration(alex.install)).activityState).toBe("active");
+  await register(b, null);
+  expect((await heldRegistration(alex.install)).activityState).toBe("idle");
+});
+
+it("does not retire a session whose dismissal it ignored for a live one", async () => {
+  const alex = await createMemberInstall("Alex IgnoredDismiss");
+  const [a, b] = [randomUUID(), randomUUID()];
+  const register = (
+    input: Pick<
+      Parameters<typeof registerDeliveryLiveActivity>[3],
+      "activityToken" | "activitySessionId" | "dismissedSessionId"
+    >,
+  ) =>
+    registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+      ...input,
+      ...TARGET,
+    });
+
+  await register({ activityToken: "a9".repeat(32), activitySessionId: a });
+  await register({ dismissedSessionId: b });
+  const held = await heldRegistration(alex.install);
+  expect(held.activitySessionId).toBe(a);
+  expect(held.retiredSessionIds).toEqual([]);
+
+  await register({ activityToken: null, activitySessionId: a });
+  await register({ dismissedSessionId: b });
+  const dismissed = await heldRegistration(alex.install);
+  expect(dismissed.activityState).toBe("dismissed");
+  expect(dismissed.retiredSessionIds).toEqual([a, b]);
+});
+
+it.each([
+  { from: "dismissed", status: 200 },
+  { from: "active, ended", status: 200 },
+  { from: "active, dead token", status: 410 },
+])("rotates generation when $from becomes idle", async ({ from, status }) => {
+  const alex = await createMemberInstall("Alex Rotation");
+  const session = randomUUID();
+  await registerDeliveryLiveActivity(
+    ctx.db,
+    alex.actor,
+    alex.sessionId,
+    from === "dismissed"
+      ? { dismissedSessionId: session, ...TARGET }
+      : {
+          activityToken: "c9".repeat(32),
+          activitySessionId: session,
+          ...TARGET,
+        },
+    { now: MIDDAY },
+  );
+  const before = await heldRegistration(alex.install);
+  expect(before.activityState).not.toBe("idle");
+
+  // Nothing is out for delivery, so this pass returns the install to idle.
+  const { transport } = captureTransport(() => ({
+    status,
+    reason: status === 200 ? null : "Unregistered",
+  }));
+  await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials: await syntheticApnsCredentials(),
+    now: MIDDAY,
+  });
+  const after = await heldRegistration(alex.install);
+  expect(after.activityState).toBe("idle");
+  expect(after.generation).not.toBe(before.generation);
+});

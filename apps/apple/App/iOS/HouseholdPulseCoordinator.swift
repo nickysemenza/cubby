@@ -274,7 +274,7 @@ final class HouseholdPulseCoordinator {
     }
 
     /// The next request the server needs, or `nil` when it is up to date. An ended session goes
-    /// out alone and first, because it has its own endpoint.
+    /// out alone: a start token beside it could start an Activity before the report that follows.
     private var pendingRegistration: PendingRegistration? {
         let report = registry.pendingReport
         if case .ended = report { return PendingRegistration(pushToStartToken: nil, report: report) }
@@ -333,21 +333,26 @@ final class HouseholdPulseCoordinator {
     }
 
     private static func send(_ attempt: PendingRegistration, client: CubbyClient) async throws {
-        var token: DeliveryActivityRegistry.Registration?
+        var activityToken = NativeField<String?>.absent
+        var activitySessionID = NativeField<String?>.absent
         var dismissedSessionID: String?
         switch attempt.report {
         case .ended(let sessionID):
-            _ = try await client.clearDeliveryLiveActivity(.init(sessionId: sessionID))
-            return
-        case .active(let registration): token = registration
+            // Registers rather than clears: this retires the session even when the server has no
+            // registration for the install yet.
+            activityToken = .value(nil)
+            activitySessionID = .value(sessionID)
+        case .active(let registration):
+            activityToken = .value(registration.token)
+            activitySessionID = .value(registration.sessionID)
         case .dismissed(let sessionID): dismissedSessionID = sessionID
         case nil: break
         }
         _ = try await client.registerDeliveryLiveActivity(
             DeliveryLiveActivityRegisterInput(
                 pushToStartToken: attempt.pushToStartToken,
-                activityToken: token.map { .value($0.token) } ?? .absent,
-                activitySessionId: token.map { .value($0.sessionID) } ?? .absent,
+                activityToken: activityToken,
+                activitySessionId: activitySessionID,
                 dismissedSessionId: dismissedSessionID,
                 environment: currentApnsEnvironment,
                 appIdentity: AppleAppIdentity.current == .development ? .development : .production))
@@ -882,8 +887,8 @@ nonisolated struct DeliveryActivityRegistry {
     /// Live Activities in the order they were seen. Each keeps its latest token because ActivityKit
     /// does not emit it again when that Activity later becomes the active one.
     private var live: [Entry] = []
-    /// Activities ActivityKit no longer lists but whose end event is still due. They can never
-    /// become active again; the event only decides whether the member dismissed them.
+    /// Activities ActivityKit no longer lists but whose end event is still due. The event decides
+    /// whether the member dismissed them, unless another Activity attaches first and retires them.
     private var vanished: [Entry] = []
     /// Activities that ended, so a late event cannot bring one back.
     private var retired: Set<String> = []
@@ -913,6 +918,9 @@ nonisolated struct DeliveryActivityRegistry {
         else { return false }
         if !live.contains(where: { $0.activityID == activityID }) {
             live.append(Entry(activityID: activityID, sessionID: sessionID))
+            for entry in vanished {
+                retire(activityID: entry.activityID, sessionID: entry.sessionID)
+            }
         }
         if active == nil { activeActivityID = activityID }
         return true
@@ -944,9 +952,15 @@ nonisolated struct DeliveryActivityRegistry {
             let survivor = candidates.first(where: { $0.activityID == activeActivityID })
                 ?? candidates.first
         else {
-            // Nothing replaced them, so their end events may still turn out to be a dismissal.
             for entry in missing { remove(entry.activityID) }
-            vanished += missing
+            if live.isEmpty {
+                // Nothing replaced them, so their end events may still turn out to be a dismissal.
+                vanished += missing
+            } else {
+                for entry in missing {
+                    retire(activityID: entry.activityID, sessionID: entry.sessionID)
+                }
+            }
             return nil
         }
         attach(activityID: survivor.activityID, sessionID: survivor.sessionID)
