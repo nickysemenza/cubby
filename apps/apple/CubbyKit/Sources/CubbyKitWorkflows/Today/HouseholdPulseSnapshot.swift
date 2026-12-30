@@ -27,6 +27,27 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         case quiet
     }
 
+    /// Anonymized same-day delivery belonging to another household member.
+    /// Carries only opaque identity, first name, carrier, and confirmed delivery clock.
+    public struct HouseholdDelivery: Codable, Hashable, Sendable, Identifiable {
+        public var id: String
+        public var recipientFirstName: String
+        public var carrier: String?
+        public var deliveredAt: Date?
+        public var statusDay: String
+
+        public init(
+            id: String, recipientFirstName: String, carrier: String? = nil,
+            deliveredAt: Date? = nil, statusDay: String
+        ) {
+            self.id = id
+            self.recipientFirstName = recipientFirstName
+            self.carrier = carrier
+            self.deliveredAt = deliveredAt
+            self.statusDay = statusDay
+        }
+    }
+
     /// One arriving shipment from the pulse.
     public struct Delivery: Codable, Hashable, Sendable, Identifiable {
         public var shipmentShortcode: String
@@ -38,6 +59,16 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         public var etaDate: String?
         /// Displayable delivery time window for `etaDate` (e.g. "10:45 AM – 2:45 PM"), when known.
         public var etaWindow: String?
+        /// Timezone-resolved start of a same-day delivery window, when both bounds are known.
+        public var etaWindowStart: Date?
+        /// Timezone-resolved end of a same-day delivery window, strictly after `etaWindowStart`.
+        public var etaWindowEnd: Date?
+        /// Latest non-estimate scan city/location, when reported by the carrier.
+        public var latestLocation: String?
+        /// Short delay reason extracted from the latest delayed/exception scan, when known.
+        public var delayReason: String?
+        /// Confirmed delivery timestamp from the winning stated delivered scan, when it carries a clock.
+        public var deliveredAt: Date?
         /// Leading item summary from the linked purchase ("Air Filter + 2 more"), when known.
         public var itemSummary: String?
         public var itemCount: Int
@@ -67,7 +98,10 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
 
         public init(
             shipmentShortcode: String, purchaseShortcode: String?, vendorName: String,
-            carrier: String?, etaDate: String?, etaWindow: String? = nil, itemSummary: String? = nil,
+            carrier: String?, etaDate: String?, etaWindow: String? = nil,
+            etaWindowStart: Date? = nil, etaWindowEnd: Date? = nil,
+            latestLocation: String? = nil, delayReason: String? = nil,
+            deliveredAt: Date? = nil, itemSummary: String? = nil,
             itemCount: Int = 0, imageURL: String? = nil, imageIsBrandMark: Bool = false,
             carrierImageURL: String? = nil, status: String? = nil, statusDay: String? = nil,
             delivered: Bool, outForDelivery: Bool = true, delayed: Bool = false,
@@ -79,6 +113,11 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             self.carrier = carrier
             self.etaDate = etaDate
             self.etaWindow = etaWindow
+            self.etaWindowStart = etaWindowStart
+            self.etaWindowEnd = etaWindowEnd
+            self.latestLocation = latestLocation
+            self.delayReason = delayReason
+            self.deliveredAt = deliveredAt
             self.itemSummary = itemSummary
             self.itemCount = itemCount
             self.imageURL = imageURL
@@ -98,6 +137,7 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
 
         private enum CodingKeys: String, CodingKey {
             case shipmentShortcode, purchaseShortcode, vendorName, carrier, etaDate, etaWindow
+            case etaWindowStart, etaWindowEnd, latestLocation, delayReason, deliveredAt
             case itemSummary, itemCount, imageURL, imageIsBrandMark, carrierImageURL, status, statusDay
             case delivered
             case outForDelivery, delayed, etaFrom, itemNames, receivableCount, trackingSuffix
@@ -111,6 +151,11 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
             carrier = try container.decodeIfPresent(String.self, forKey: .carrier)
             etaDate = try container.decodeIfPresent(String.self, forKey: .etaDate)
             etaWindow = try container.decodeIfPresent(String.self, forKey: .etaWindow)
+            etaWindowStart = try container.decodeIfPresent(Date.self, forKey: .etaWindowStart)
+            etaWindowEnd = try container.decodeIfPresent(Date.self, forKey: .etaWindowEnd)
+            latestLocation = try container.decodeIfPresent(String.self, forKey: .latestLocation)
+            delayReason = try container.decodeIfPresent(String.self, forKey: .delayReason)
+            deliveredAt = try container.decodeIfPresent(Date.self, forKey: .deliveredAt)
             itemSummary = try container.decodeIfPresent(String.self, forKey: .itemSummary)
             itemCount = try container.decodeIfPresent(Int.self, forKey: .itemCount) ?? 0
             imageURL = try container.decodeIfPresent(String.self, forKey: .imageURL)
@@ -204,6 +249,29 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
                 ?? SharedConstants.unknownShipmentStatusLabel
         }
 
+        /// Normalized carrier badge slug matching the server APNs builder.
+        public var carrierCode: String? {
+            Self.normalizeCarrierCode(carrier)
+        }
+
+        public static func normalizeCarrierCode(_ carrier: String?) -> String? {
+            guard let lower = carrier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                !lower.isEmpty
+            else { return nil }
+            if lower.contains("ups") { return "ups" }
+            if lower.contains("usps") || lower.contains("postal") { return "usps" }
+            if lower.contains("fedex") { return "fedex" }
+            if lower.contains("amazon") || lower.contains("amzl") { return "amazon" }
+            if lower.contains("dhl") { return "dhl" }
+            if lower.contains("ontrac") { return "ontrac" }
+            if lower.contains("lasership") { return "lasership" }
+            if lower.contains("gofo") { return "gofo" }
+            if lower.contains("uniuni") { return "uniuni" }
+            if lower.contains("veho") { return "veho" }
+            if lower.contains("speedx") { return "speedx" }
+            return nil
+        }
+
         /// Stable cache key combining shipment identity and current cover URL so cover edits
         /// or removals invalidate cached bytes and force ActivityKit/WidgetKit redraws.
         public var thumbnailKey: String? {
@@ -228,6 +296,8 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
     public var arrivingCount: Int
     /// The member's arriving shipments, in server order; `today(on:)` picks and orders today's.
     public var deliveries: [Delivery]
+    /// Anonymized same-day deliveries belonging to other household members.
+    public var householdDeliveredToday: [HouseholdDelivery]
     public var quietHoursActive: Bool
     public var quietHoursUntil: Date?
     /// When the server computed this pulse (or, without one, when the app read it).
@@ -235,7 +305,8 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
 
     public init(
         caughtUpSentence: String, statusTone: Tone, needsYouCount: Int, arrivingCount: Int,
-        deliveries: [Delivery], quietHoursActive: Bool, quietHoursUntil: Date?,
+        deliveries: [Delivery], householdDeliveredToday: [HouseholdDelivery] = [],
+        quietHoursActive: Bool, quietHoursUntil: Date?,
         updatedAt: Date
     ) {
         self.caughtUpSentence = caughtUpSentence
@@ -243,9 +314,29 @@ nonisolated public struct HouseholdPulseSnapshot: Codable, Hashable, Sendable {
         self.needsYouCount = needsYouCount
         self.arrivingCount = arrivingCount
         self.deliveries = deliveries
+        self.householdDeliveredToday = householdDeliveredToday
         self.quietHoursActive = quietHoursActive
         self.quietHoursUntil = quietHoursUntil
         self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case caughtUpSentence, statusTone, needsYouCount, arrivingCount, deliveries
+        case householdDeliveredToday, quietHoursActive, quietHoursUntil, updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        caughtUpSentence = try container.decode(String.self, forKey: .caughtUpSentence)
+        statusTone = try container.decode(Tone.self, forKey: .statusTone)
+        needsYouCount = try container.decode(Int.self, forKey: .needsYouCount)
+        arrivingCount = try container.decode(Int.self, forKey: .arrivingCount)
+        deliveries = try container.decode([Delivery].self, forKey: .deliveries)
+        householdDeliveredToday =
+            try container.decodeIfPresent([HouseholdDelivery].self, forKey: .householdDeliveredToday) ?? []
+        quietHoursActive = try container.decode(Bool.self, forKey: .quietHoursActive)
+        quietHoursUntil = try container.decodeIfPresent(Date.self, forKey: .quietHoursUntil)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
     }
 
     /// Quiet hours hold until the server's `quietHoursUntil`; without one, for as long as the
@@ -282,9 +373,10 @@ extension HouseholdPulseSnapshot {
         /// Still in transit with an estimate (or estimate window) covering today.
         public var dueToday: [Delivery] = []
         public var deliveredToday: [Delivery] = []
+        public var householdDeliveredToday: [HouseholdDelivery] = []
 
-        /// Out for delivery, then delayed, due today and delivered today.
-        public var ordered: [Delivery] { outForDelivery + delayed + dueToday + deliveredToday }
+        /// Out for delivery, then delivered today, delayed, and due today.
+        public var ordered: [Delivery] { outForDelivery + deliveredToday + delayed + dueToday }
     }
 
     /// Buckets `deliveries` (one row per shipment) for `day` (`yyyy-MM-dd`).
@@ -302,6 +394,7 @@ extension HouseholdPulseSnapshot {
                 today.dueToday.append(item)
             }
         }
+        today.householdDeliveredToday = householdDeliveredToday.filter { $0.statusDay == day }
         return today
     }
 

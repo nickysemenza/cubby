@@ -37,7 +37,8 @@ struct HouseholdPulseSnapshotTests {
     }
 
     private static func pulse(
-        data: Bool = true, quiet: Bool = false, needsYou: Int = 0, arriving: [String] = []
+        data: Bool = true, quiet: Bool = false, needsYou: Int = 0, arriving: [String] = [],
+        householdDeliveredToday: [String] = []
     ) throws -> HouseholdPulse {
         let body =
             data
@@ -50,6 +51,7 @@ struct HouseholdPulseSnapshotTests {
              "paidAiWeekCents":0,"statusTone":"\(needsYou > 0 ? "warn" : "ok")",
              "handledDigest":{"sinceAt":null,"windowDays":7,"items":[]},
              "arriving":[\(arriving.joined(separator: ","))],
+             "householdDeliveredToday":[\(householdDeliveredToday.joined(separator: ","))],
              "whereIsMyUpdate":{"photoRun":null,
                "calendarFeed":{"publishedAt":null,"changeSeq":null,"statusLabel":"Not published"}}}
             """
@@ -266,10 +268,12 @@ struct HouseholdPulseSnapshotTests {
         }
         #expect(
             summary.items.map(\.shipmentShortcode) == [
-                "SHIP-OUT1", "SHIP-DELY", "SHIP-LABL", "SHIP-TRNS", "SHIP-DELV",
+                "SHIP-OUT1", "SHIP-DELV", "SHIP-DELY", "SHIP-LABL", "SHIP-TRNS",
             ])
         #expect(summary.totalCount == 5)
         #expect(summary.outForDeliveryCount == 1)
+        #expect(summary.deliveredCount == 1)
+        #expect(summary.delayedCount == 1)
         #expect(!summary.allDelivered)
 
         // Default cap keeps the top 3 while preserving totalCount and outForDeliveryCount.
@@ -282,7 +286,7 @@ struct HouseholdPulseSnapshotTests {
         }
         #expect(
             capped.items.map(\.shipmentShortcode) == [
-                "SHIP-OUT1", "SHIP-DELY", "SHIP-LABL",
+                "SHIP-OUT1", "SHIP-DELV", "SHIP-DELY",
             ])
         #expect(capped.totalCount == 5)
         #expect(capped.outForDeliveryCount == 1)
@@ -303,8 +307,28 @@ struct HouseholdPulseSnapshotTests {
             Issue.record("expected .update for running delayed Activity")
             return
         }
-        #expect(kept.items.map(\.shipmentShortcode) == ["SHIP-DELY", "SHIP-DELV"])
+        #expect(kept.items.map(\.shipmentShortcode) == ["SHIP-DELV", "SHIP-DELY"])
         #expect(kept.outForDeliveryCount == 0)
         #expect(kept.totalCount == 2)
+
+        // Anonymized household deliveries join an active/ending Activity without starting a new one alone.
+        let otherDelivered = """
+            {"id":"household-abc123","recipientFirstName":"Alex","carrier":"UPS",
+             "deliveredAt":"2027-01-15T20:12:00.000Z","statusDay":"2027-01-15"}
+            """
+        let householdOnly = try #require(
+            HouseholdPulseSnapshot(
+                try Self.pulse(arriving: [], householdDeliveredToday: [otherDelivered]),
+                readAt: Self.now))
+        #expect(DeliveryActivityPlan.plan(for: householdOnly, hasRunningActivity: false) == .none)
+        guard
+            case .endDelivered(let finishedWithOther) = DeliveryActivityPlan.plan(
+                for: householdOnly, hasRunningActivity: true)
+        else {
+            Issue.record("expected .endDelivered with household row")
+            return
+        }
+        #expect(finishedWithOther.householdDelivered.map(\.id) == ["household-abc123"])
+        #expect(finishedWithOther.totalCount == 1)
     }
 }

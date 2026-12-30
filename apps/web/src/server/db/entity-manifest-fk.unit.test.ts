@@ -505,6 +505,11 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     reason:
       "pending and accepted result-alert receipts owned by the native install",
   },
+  "DeliveryLiveActivityRegistration.deviceId": {
+    classification: "ownership",
+    reason:
+      "delivery Live Activity push-to-start and update tokens owned by the native install",
+  },
   "RunPushRegistration.deviceId": {
     classification: "metadata",
     reason: "the native install that registered for pushes",

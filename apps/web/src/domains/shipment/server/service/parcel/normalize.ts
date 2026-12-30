@@ -3,6 +3,8 @@ import type {
   RecordShipmentEvidenceInput,
   ShipmentObservationInput,
 } from "@cubby/schemas/shipment-evidence";
+import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
+import { TZDate } from "@date-fns/tz";
 import { z } from "zod";
 
 import { parcelAmazonPackageKey } from "~/domains/shipment/server/repo/carrier-recognition";
@@ -312,35 +314,121 @@ function dayOf(time: EventTime): string | null {
 const MIN_EPOCH_SECONDS = 946_684_800;
 const MAX_EPOCH_SECONDS = 4_102_444_800;
 
-function expectedTime(
-  delivery: ParcelDelivery,
+type ParsedExpectedEndpoint = {
+  time: Exclude<EventTime, { kind: "unknown" }>;
+  raw: string;
+};
+
+function parseExpectedEndpoint(
+  stamp: number | null | undefined,
+  printed: string | null | undefined,
   capturedAt: Date,
-): { time: Exclude<EventTime, { kind: "unknown" }>; raw: string } | null {
+): ParsedExpectedEndpoint | null {
   // Out-of-range epochs would make `toISOString` throw.
-  for (const stamp of [
-    delivery.timestamp_expected_end,
-    delivery.timestamp_expected,
-  ]) {
-    if (
-      typeof stamp === "number" &&
-      Number.isFinite(stamp) &&
-      stamp >= MIN_EPOCH_SECONDS &&
-      stamp <= MAX_EPOCH_SECONDS
-    )
-      return {
-        time: {
-          kind: "instant",
-          value: new Date(Math.round(stamp * 1000)).toISOString(),
-        },
-        raw: String(stamp),
-      };
+  if (
+    typeof stamp === "number" &&
+    Number.isFinite(stamp) &&
+    stamp >= MIN_EPOCH_SECONDS &&
+    stamp <= MAX_EPOCH_SECONDS
+  ) {
+    return {
+      time: {
+        kind: "instant",
+        value: new Date(Math.round(stamp * 1000)).toISOString(),
+      },
+      raw: String(stamp),
+    };
   }
-  for (const printed of [delivery.date_expected_end, delivery.date_expected]) {
-    if (!printed) continue;
+  if (printed) {
     const time = parseParcelDate(printed, capturedAt);
     if (time) return { time, raw: printed.trim() };
   }
   return null;
+}
+
+function localDayAndClock(
+  time: Exclude<EventTime, { kind: "unknown" }>,
+): { day: string; hour: number; minute: number } | null {
+  if (time.kind === "local") {
+    const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/u.exec(time.value);
+    if (!match) return null;
+    return {
+      day: match[1]!,
+      hour: Number(match[2]),
+      minute: Number(match[3]),
+    };
+  }
+  if (time.kind === "instant") {
+    const date = new Date(time.value);
+    if (!Number.isFinite(date.getTime())) return null;
+    const zoned = new TZDate(date, HOUSEHOLD_TIMEZONE);
+    return {
+      day: householdLocalDate(date),
+      hour: zoned.getHours(),
+      minute: zoned.getMinutes(),
+    };
+  }
+  return null;
+}
+
+function formatParcelClock(hour24: number, minute: number): string {
+  const period = hour24 >= 12 ? "PM" : "AM";
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${hour12}:${String(minute).padStart(2, "0")} ${period}`;
+}
+
+function isMeaningfulClock(hour: number, minute: number): boolean {
+  return !(hour === 0 && minute === 0) && !(hour === 23 && minute === 59);
+}
+
+function expectedTime(
+  delivery: ParcelDelivery,
+  capturedAt: Date,
+): {
+  time: Exclude<EventTime, { kind: "unknown" }>;
+  sourceEventKey: string;
+  rawStatus: string;
+} | null {
+  const start = parseExpectedEndpoint(
+    delivery.timestamp_expected,
+    delivery.date_expected,
+    capturedAt,
+  );
+  const end = parseExpectedEndpoint(
+    delivery.timestamp_expected_end,
+    delivery.date_expected_end,
+    capturedAt,
+  );
+  if (start && end) {
+    const startClock = localDayAndClock(start.time);
+    const endClock = localDayAndClock(end.time);
+    if (
+      startClock &&
+      endClock &&
+      startClock.day === endClock.day &&
+      isMeaningfulClock(startClock.hour, startClock.minute) &&
+      isMeaningfulClock(endClock.hour, endClock.minute) &&
+      startClock.hour * 60 + startClock.minute <
+        endClock.hour * 60 + endClock.minute
+    ) {
+      return {
+        time: end.time,
+        sourceEventKey: `estimate:${start.raw}..${end.raw}`.slice(0, 500),
+        rawStatus:
+          `Expected delivery ${endClock.day} between ${formatParcelClock(startClock.hour, startClock.minute)} and ${formatParcelClock(endClock.hour, endClock.minute)}`.slice(
+            0,
+            4000,
+          ),
+      };
+    }
+  }
+  const primary = end ?? start;
+  if (!primary) return null;
+  return {
+    time: primary.time,
+    sourceEventKey: `estimate:${primary.raw}`.slice(0, 500),
+    rawStatus: `Expected delivery ${primary.raw}`.slice(0, 4000),
+  };
 }
 
 const MAX_OBSERVATIONS = 400;
@@ -442,11 +530,11 @@ export function normalizeParcelDelivery(
   if (expected)
     observations.push({
       ...base,
-      sourceEventKey: `estimate:${expected.raw}`.slice(0, 500),
+      sourceEventKey: expected.sourceEventKey,
       kind: "delivered",
       time: expected.time,
       timeBasis: "estimate",
-      rawStatus: `Expected delivery ${expected.raw}`.slice(0, 4000),
+      rawStatus: expected.rawStatus,
     });
   const content = JSON.stringify(delivery);
   const source: CarrierApiSource = {

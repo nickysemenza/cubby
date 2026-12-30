@@ -1,7 +1,9 @@
 import type { ActivityExecutor } from "@cubby/schemas/activity";
 import {
   appleAppIdentity,
+  deliveryActivityState,
   type AppleAppIdentity,
+  type DeliveryActivityState,
 } from "@cubby/schemas/device-fields";
 import { mailImportQuestion } from "@cubby/schemas/email-fields";
 import type { EntityId } from "@cubby/schemas/identifiers";
@@ -549,5 +551,75 @@ export const deviceAlertDelivery = pgTable(
     index("DeviceAlertDelivery_pending_idx")
       .on(table.availableAt)
       .where(sql`"acceptedAt" IS NULL`),
+  ],
+);
+
+/**
+ * Per-install ActivityKit push tokens and lifecycle state for the consolidated
+ * delivery Live Activity. Keyed 1:1 by `DeviceInstall.id`, independent of
+ * standard `UNUserNotificationCenter` alert permission.
+ */
+export const deliveryLiveActivityRegistration = pgTable(
+  "DeliveryLiveActivityRegistration",
+  {
+    id: pkUuid(),
+    deviceId: uuid("deviceId").notNull().$type<DeviceInstallId>(),
+    userId: text("userId").notNull(),
+    sessionId: text("sessionId").notNull(),
+    generation: uuid("generation").notNull(),
+    apnsEnvironment: text("apnsEnvironment").notNull().$type<ApnsEnvironment>(),
+    appIdentity: text("appIdentity").notNull().$type<AppleAppIdentity>(),
+    pushToStartToken: text("pushToStartToken"),
+    activityToken: text("activityToken"),
+    activitySessionId: text("activitySessionId"),
+    activityState: text("activityState")
+      .notNull()
+      .$type<DeliveryActivityState>()
+      .default("idle"),
+    /** Recent sessions the device reported over, newest last; their late reports are ignored. */
+    retiredSessionIds: text("retiredSessionIds")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    startRequestedAt: timestamp("startRequestedAt", { mode: "date" }),
+    dismissedStateKey: text("dismissedStateKey"),
+    lastStateKey: text("lastStateKey"),
+    lastSentAt: timestamp("lastSentAt", { mode: "date" }),
+    lastError: text("lastError"),
+    nextAttemptAt: timestamp("nextAttemptAt", { mode: "date" }),
+    ...baseTimestamps(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      name: [
+        "DeliveryLiveActivityRegistration",
+        "deviceId",
+        getTableName(deviceInstall),
+        "id",
+        "fk",
+      ]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.deviceId],
+      foreignColumns: [deviceInstall.id],
+    }).onDelete("cascade"),
+    uniqueIndex("DeliveryLiveActivityRegistration_device_key").on(
+      table.deviceId,
+    ),
+    index("DeliveryLiveActivityRegistration_next_attempt_idx")
+      .on(table.nextAttemptAt)
+      .where(sql`"nextAttemptAt" IS NOT NULL`),
+    check(
+      "DeliveryLiveActivityRegistration_state_check",
+      sql`${table.activityState} IN (${sqlEnumList(deliveryActivityState)})`,
+    ),
+    check(
+      "DeliveryLiveActivityRegistration_environment_check",
+      sql`${table.apnsEnvironment} IN (${sqlEnumList(apnsEnvironment)})`,
+    ),
+    check(
+      "DeliveryLiveActivityRegistration_app_identity_check",
+      sql`${table.appIdentity} IN (${sqlEnumList(appleAppIdentity)})`,
+    ),
   ],
 );

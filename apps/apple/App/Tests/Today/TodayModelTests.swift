@@ -587,6 +587,7 @@ struct TodayModelTests {
                 }
               }
             ],
+            "householdDeliveredToday": [],
             "whereIsMyUpdate": {
               "photoRun": null,
               "calendarFeed": {

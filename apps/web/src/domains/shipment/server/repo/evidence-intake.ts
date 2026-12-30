@@ -2511,17 +2511,16 @@ export async function processShipmentPacket(
     { identified: prepared.identified, ...written },
     state,
   );
-  // A new carrier milestone (out for delivery, delivered, delayed) pushes once per device.
-  if (
-    state.insertedObservations > inserted &&
-    (await admitShipmentMilestoneAlerts(tdb, [written.row.id]))
-  )
+  // New carrier observations admit milestone alerts and wake Live Activity pushes.
+  if (state.insertedObservations > inserted) {
+    await admitShipmentMilestoneAlerts(tdb, [written.row.id]);
     await runAfterCommit(tdb, async () => {
       await enqueueBackgroundJob(
         { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "push_deliver" },
         { delaySeconds: 5 },
       );
     });
+  }
   await convergeShipmentAfterObservations(
     tdb,
     written.row,
