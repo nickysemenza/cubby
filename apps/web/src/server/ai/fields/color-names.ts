@@ -320,16 +320,23 @@ export async function planColors(
 const writeLearned = (
   db: Database,
   target: { brandId: VendorId | null; name: string },
-  next: Parameters<typeof writeColor>[2],
+  next: (existing: ColorRow | null) => ColorValues | null,
   actor: ActorContext,
   holds: (tx: Database) => Promise<boolean> = async () => true,
 ) =>
   withTransactionDatabase(db, async (tx) =>
-    (await actorStopped(tx, actor, true)) ||
-    !(await holds(tx)) ||
-    (await colorWasRemoved(tx, target.brandId, target.name))
+    (await actorStopped(tx, actor, true)) || !(await holds(tx))
       ? null
-      : writeColor(tx, target, next, actor),
+      : writeColor(
+          tx,
+          target,
+          async (existing, locked) =>
+            !existing &&
+            (await colorWasRemoved(locked, target.brandId, target.name))
+              ? null
+              : next(existing),
+          actor,
+        ),
   );
 
 /** Create a planned entry; one that exists by now is left as it is. */

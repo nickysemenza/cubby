@@ -171,12 +171,16 @@ const liveColor = (brandId: VendorId | null, nameKey: string) =>
 /**
  * Create a brand's color or the shared word (null brand), or change the one
  * already there. `next` sees the locked entry and returns null to leave it, so
- * two writers of one name never make two entries or undo each other.
+ * two writers of one name never make two entries or undo each other. A delete it
+ * waited for has committed by then, so `next` can read that too.
  */
 export async function writeColor(
   db: Database,
   target: { brandId: VendorId | null; name: string },
-  next: (existing: ColorRow | null) => ColorValues | null,
+  next: (
+    existing: ColorRow | null,
+    tx: Database,
+  ) => ColorValues | null | Promise<ColorValues | null>,
   actor: ActorContext,
 ): Promise<{ row: ColorRow; brand: Brand; written: boolean } | null> {
   const nameKey = colorNameKey(target.name);
@@ -191,7 +195,7 @@ export async function writeColor(
         .from(color)
         .where(liveColor(target.brandId, nameKey))
         .for("update");
-      const values = next(existing ?? null);
+      const values = await next(existing ?? null, tx);
       if (existing) {
         const before = valuesOf(existing);
         if (!values || sameValues(before, values))

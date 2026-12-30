@@ -25,7 +25,11 @@ import {
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { runFieldFillJob } from "~/server/ai/fields/fill-job";
 import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import {
   auditLog,
   product,
@@ -385,6 +389,32 @@ describe("Colors", () => {
       );
       await undoColorChange(ctx.db, twin, systemActor());
       expect(await learn("Reef")).not.toBeNull();
+    });
+
+    it("keeps a color deleted while Cubby waits to write it", async () => {
+      const brand = await brandNamed("Synthetic Waiting");
+      const plan = {
+        brandId: brand.id,
+        values: {
+          name: "Tide",
+          family: "Blue" as const,
+          hex: null,
+          source: "ai" as const,
+        },
+      };
+      const first = await createColor(ctx.db, plan, systemActor());
+      let writing: ReturnType<typeof createColor> | undefined;
+      await withTransaction(ctx.db, async (tx) => {
+        await deleteColor(
+          databaseForTransaction(tx),
+          first!.row.shortcode,
+          ctx.actor,
+        );
+        writing = createColor(ctx.db, plan, systemActor());
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      });
+      expect(await writing).toBeNull();
+      expect(await rowsOf(brand.id)).toHaveLength(1);
     });
 
     it("keeps a brandless made-up name and an overlong one out of Colors", async () => {
