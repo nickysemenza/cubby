@@ -8,9 +8,9 @@ import { householdLocalDate } from "~/lib/household-date";
 import { getFixtureDb, fixtureUserId, createFixtureGraph } from "./core";
 
 /**
- * An ingredient priced by one linked product: 1 cup = $2.50 and 100 g = $1.50.
- * Recipe cost assertions depend on these exact mappings (2 cups → $5.00, and
- * 333 g through the chained cup → g conversion).
+ * An ingredient priced by one linked product: $2.50 per 1 cup (saved Price)
+ * and 1 cup = 166.5 g. Recipe cost assertions depend on these exact values
+ * (2 cups → $5.00, and 333 g through the cup → g conversion).
  */
 export async function seedCostedIngredientPrerequisite(
   page: Page,
@@ -26,15 +26,19 @@ export async function seedCostedIngredientPrerequisite(
       unitMappings: [
         {
           a: { value: 1, unit: "cup" },
-          b: { value: 2.5, unit: "dollar" },
-          source: "E2E fixture",
-        },
-        {
-          a: { value: 1, unit: "cup" },
           b: { value: 166.5, unit: "grams" },
           source: "E2E fixture",
         },
       ],
+    });
+    await create("price", {
+      productId: product.id,
+      vendorId: null,
+      seenOn: householdLocalDate(),
+      price: 2.5,
+      amount: { value: 1, unit: "cup" },
+      estimated: false,
+      sourceUrl: null,
     });
     return { ingredient, product };
   });

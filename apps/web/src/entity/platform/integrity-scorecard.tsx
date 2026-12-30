@@ -265,7 +265,7 @@ const INTEGRITY_SCORECARD_CHECKS: Record<ProblemKey, IntegrityCheckDefinition> =
       group: "coverage",
       title: "Weight-sold products without weight mapping",
       description:
-        "Products bought by weight but recorded as a count without a weight-to-money edge.",
+        "Products bought by weight but recorded as a count without a weight mapping or by-weight Price.",
       remediation: {
         kind: "quality-view",
         view: "lineage",

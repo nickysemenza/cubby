@@ -121,7 +121,8 @@ export const derivedProblemQueries = [
     title: "Products priced by weight with no weight mapping",
     description:
       "Bought by the pound but recorded as a count, so the per-each price is an average of items that each weighed something different. Recipes measured in grams read no price at all through these.",
-    emptyMessage: "Every weight-sold product has a weight-to-money mapping.",
+    emptyMessage:
+      "Every weight-sold product has a weight mapping or by-weight Price.",
     source: {
       kind: "derived",
       diagnostic: "weight-sold-products",
@@ -130,7 +131,9 @@ export const derivedProblemQueries = [
         { label: "Group priced principal expense lines by product" },
         { label: "Keep a 2x or wider spread in unit cost" },
         { label: "Keep those whose prices rarely repeat" },
-        { label: "Exclude products that already have a unit mapping" },
+        {
+          label: "Exclude products with a unit mapping or a by-weight Price",
+        },
       ],
     },
   }),

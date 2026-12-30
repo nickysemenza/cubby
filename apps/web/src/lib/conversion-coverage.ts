@@ -2,6 +2,7 @@ import type { IngredientApplicabilityKey } from "@cubby/schemas/codec";
 import { baseKind } from "@cubby/schemas/problems";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 
+import { isMoneyMapping } from "~/lib/price-mapping-utils";
 import {
   getAllUnitMappingsFromProduct,
   priceProductAmounts,
@@ -110,6 +111,21 @@ const coverageFromPairs = (
   return { covered, kindsCovered, pairs, tier, islands };
 };
 
+/**
+ * Connected components over physical mappings only. Money edges (the
+ * synthesized `1 each = $price` edge or legacy stored money rows) are excluded
+ * so a money group is never reported as an island or offered as a bridge side.
+ */
+export function physicalUnitMappingIslands(
+  mappings: ReadonlyArray<
+    Pick<UnitMapping, "a" | "b"> & { source?: string | null }
+  >,
+): string[][] {
+  const physical = mappings.filter((mapping) => !isMoneyMapping(mapping));
+  if (physical.length === 0) return [];
+  return wasm.detect_unit_mapping_islands(physical);
+}
+
 export function conversionCoverage(
   mappings: UnitMapping[],
   kinds: readonly BaseKind[] = BASE_KINDS,
@@ -122,8 +138,11 @@ export function conversionCoverage(
       ? [{ from: p.from, to: p.to, success: p.success }]
       : [],
   );
+  const islands = mappings.some(isMoneyMapping)
+    ? physicalUnitMappingIslands(mappings)
+    : diagnostics.islands;
 
-  return coverageFromPairs(pairs, kinds, diagnostics.islands);
+  return coverageFromPairs(pairs, kinds, islands);
 }
 
 const canConvertToCalories = (

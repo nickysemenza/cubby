@@ -2,7 +2,7 @@ import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import { ingredientWithFoodLeanOut } from "@cubby/schemas/ingredient";
 import { toStoredTotals } from "@cubby/schemas/nutrition";
 import { QueryClient } from "@tanstack/react-query";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -12,13 +12,14 @@ import {
   inventoryValuationBasis,
   loadPublishedInventoryValuations,
 } from "~/domains/inventory/server/repo/valuation";
+import { unitMappingColumns } from "~/domains/product/server/repo/unit-mappings";
 import { getRecipesForCosting } from "~/domains/recipe/server/repo/crud";
 import { loadRecipeCostingData } from "~/entity/hooks/load-recipe-costing-data";
 import { ingredient as ingredientOps } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
 import { computeRecipeCosting } from "~/lib/recipe-costing";
 import { getRecipeIngredientName } from "~/lib/recipe-graph";
 import { getDb } from "~/server/db/helpers/core";
-import { recipe } from "~/server/db/schema";
+import { productUnitMappings, recipe } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
@@ -257,16 +258,105 @@ describe("measured (by-weight / non-each) prices across recipe costing and inven
       makeProductInput({
         name: "Synthetic loose berries",
         ingredientId: ing.id,
-        unitMappings: [
-          {
-            a: { value: 1, unit: "lb" },
-            b: { value: 4, unit: "dollar" },
-            source: "manual",
-          },
-        ],
       }),
       ctx.actor,
     );
+    // Seed a legacy stored money row directly — the write API refuses new ones,
+    // while reading/replacing already-stored rows stays supported.
+    const legacy = {
+      a: { value: 1, unit: "lb" },
+      b: { value: 4, unit: "dollar" },
+    };
+    const [legacyRow] = await getDb(ctx.db)
+      .insert(productUnitMappings)
+      .values({
+        productId: prod.entityId,
+        ...unitMappingColumns(legacy),
+        source: "manual",
+      })
+      .returning({ id: productUnitMappings.id });
+    const stored = { ...legacy, id: legacyRow!.id, source: "manual" };
+    const saveMappings = (unitMappings: unknown[]) =>
+      kernel({
+        action: "update",
+        entity: "product",
+        id: prod.id,
+        data: { unitMappings },
+      });
+    // Resending the untouched row (including with a spoofed label-nutrition
+    // source) keeps the stored row frozen and lets other conversions change;
+    // adding or altering a money row is refused.
+    const serving = {
+      a: { value: 1, unit: "serving" },
+      b: { value: 40, unit: "g" },
+      source: null,
+    };
+    await saveMappings([stored, serving]);
+    await saveMappings([{ ...stored, source: "label nutrition" }, serving]);
+    const [storedAfterSpoof] = await getDb(ctx.db)
+      .select({ source: productUnitMappings.source })
+      .from(productUnitMappings)
+      .where(eq(productUnitMappings.id, stored.id));
+    expect(storedAfterSpoof?.source).toBe("manual");
+
+    const refusal = /Record a Price/;
+    await expect(
+      saveMappings([{ ...stored, b: { value: 5, unit: "dollar" } }]),
+    ).rejects.toThrow(refusal);
+    await expect(
+      saveMappings([{ ...stored, b: { value: 400, unit: "cents" } }]),
+    ).rejects.toThrow(refusal);
+    await expect(
+      saveMappings([stored, { ...legacy, source: null }]),
+    ).rejects.toThrow(refusal);
+    await expect(
+      saveMappings([
+        stored,
+        { ...legacy, id: crypto.randomUUID(), source: null },
+      ]),
+    ).rejects.toThrow(refusal);
+    await expect(
+      saveMappings([
+        stored,
+        {
+          a: { value: 1, unit: "lb" },
+          b: { value: 4, unit: "dollar " },
+          source: null,
+        },
+      ]),
+    ).rejects.toThrow(refusal);
+    await expect(
+      kernel({
+        action: "create",
+        entity: "product",
+        data: makeProductInput({
+          name: "Synthetic refused money product",
+          unitMappings: [{ ...legacy, source: null }],
+        }),
+      }),
+    ).rejects.toThrow(refusal);
+
+    // Physical row edited into a money row is also refused.
+    const [servingRow] = await getDb(ctx.db)
+      .select({ id: productUnitMappings.id })
+      .from(productUnitMappings)
+      .where(
+        and(
+          eq(productUnitMappings.productId, prod.entityId),
+          eq(productUnitMappings.aUnit, "serving"),
+        ),
+      );
+    await expect(
+      saveMappings([
+        stored,
+        {
+          id: servingRow!.id,
+          a: { value: 1, unit: "serving" },
+          b: { value: 2, unit: "dollar" },
+          source: null,
+        },
+      ]),
+    ).rejects.toThrow(refusal);
     const rec = await createRecipeFixture(
       ctx.db,
       makeRecipeInput({
@@ -393,5 +483,131 @@ describe("measured (by-weight / non-each) prices across recipe costing and inven
       valuationBasis: null,
       replacementValue: 4,
     });
+  });
+
+  it("keeps stored money rows frozen across bulk collection patches and allows editing to physical or deleting", async () => {
+    const prod = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic legacy priced product" }),
+      ctx.actor,
+    );
+    const [emptySourceRow, nullSourceRow] = await getDb(ctx.db)
+      .insert(productUnitMappings)
+      .values([
+        {
+          productId: prod.entityId,
+          ...unitMappingColumns({
+            a: { value: 1, unit: "lb" },
+            b: { value: 4, unit: "dollar" },
+          }),
+          source: "",
+        },
+        {
+          productId: prod.entityId,
+          ...unitMappingColumns({
+            a: { value: 1, unit: "oz" },
+            b: { value: 25, unit: "cents" },
+          }),
+          source: null,
+        },
+      ])
+      .returning({ id: productUnitMappings.id });
+
+    // Bulk collection patch normalizes stored `source: ""` to `null` through
+    // `wireValue`; the frozen money rows stay untouched while the new physical
+    // conversion is added.
+    await kernel({
+      action: "bulkUpdate",
+      entity: "product",
+      ids: [prod.id],
+      data: {
+        unitMappings: [
+          {
+            op: "add",
+            key: { a: { value: 1, unit: "serving" } },
+            value: { b: { value: 40, unit: "g" }, source: null },
+          },
+        ],
+      },
+    });
+    const afterBulk = await getDb(ctx.db)
+      .select()
+      .from(productUnitMappings)
+      .where(eq(productUnitMappings.productId, prod.entityId));
+    expect(afterBulk).toHaveLength(3);
+    expect(afterBulk.find((r) => r.id === emptySourceRow!.id)?.source).toBe("");
+    expect(
+      afterBulk.find((r) => r.id === nullSourceRow!.id)?.source,
+    ).toBeNull();
+    expect(afterBulk.find((r) => r.aUnit === "serving")).toMatchObject({
+      aValue: 1,
+      bValue: 40,
+      bUnit: "g",
+    });
+
+    // Untouched resend with null source passes; editing one legacy money row
+    // into a physical conversion replaces it; omitting the other deletes it.
+    await kernel({
+      action: "update",
+      entity: "product",
+      id: prod.id,
+      data: {
+        unitMappings: [
+          {
+            id: emptySourceRow!.id,
+            a: { value: 1, unit: "lb" },
+            b: { value: 4, unit: "dollar" },
+            source: null,
+          },
+          {
+            id: nullSourceRow!.id,
+            a: { value: 1, unit: "oz" },
+            b: { value: 25, unit: "cents" },
+            source: null,
+          },
+        ],
+      },
+    });
+    const afterUntouched = await getDb(ctx.db)
+      .select()
+      .from(productUnitMappings)
+      .where(eq(productUnitMappings.productId, prod.entityId));
+    expect(afterUntouched).toHaveLength(2);
+    expect(
+      afterUntouched.find((r) => r.id === emptySourceRow!.id)?.source,
+    ).toBe("");
+    expect(
+      afterUntouched.find((r) => r.id === nullSourceRow!.id)?.source,
+    ).toBeNull();
+
+    await kernel({
+      action: "update",
+      entity: "product",
+      id: prod.id,
+      data: {
+        unitMappings: [
+          {
+            id: emptySourceRow!.id,
+            a: { value: 1, unit: "lb" },
+            b: { value: 454, unit: "g" },
+            source: "manual",
+          },
+        ],
+      },
+    });
+    const afterReplace = await getDb(ctx.db)
+      .select()
+      .from(productUnitMappings)
+      .where(eq(productUnitMappings.productId, prod.entityId));
+    expect(afterReplace).toEqual([
+      expect.objectContaining({
+        id: emptySourceRow!.id,
+        aValue: 1,
+        aUnit: "lb",
+        bValue: 454,
+        bUnit: "g",
+        source: "manual",
+      }),
+    ]);
   });
 });

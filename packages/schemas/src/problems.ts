@@ -82,8 +82,8 @@ const orphanedProductSchema = withFieldEnvelopes(
  * household's ledger, weight-sold produce and meat sit at 0.80-0.97 while
  * per-each and packaged goods sit at 0.19-0.32.
  *
- * The fix is a weight-to-money unit mapping; `price` is the wrong shape here
- * and setting it papers over the gap.
+ * The fix is a by-weight Price record (or weighed Expense lines); a per-each
+ * `price` is the wrong shape here and setting it papers over the gap.
  */
 const rawWeightSoldProductSchema = z.object({
   ...productProblemFields,
@@ -385,8 +385,8 @@ export const rawProblemDetectors = {
   // household keeps buying weight-sold groceries, so new rows keep arriving no
   // matter how diligently the backlog is worked. Classing it `defect` would put
   // a standing population into the navbar badge, which is what that class is
-  // meant to keep clear. Each row is still real work — the fix is a
-  // weight-to-money mapping — it just never reaches zero and stays there.
+  // meant to keep clear. Each row is still real work — the fix is a by-weight
+  // Price or weight mapping — it just never reaches zero and stays there.
   weightSoldProducts: detector("fast", "coverage", rawWeightSoldProductSchema),
   // Two roster rows for one real vendor is simply wrong — that vendor's spend is
   // split across both — and it converges to zero: `mergeVendors` folds the pair
