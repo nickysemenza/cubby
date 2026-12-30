@@ -837,6 +837,7 @@ it("sends an inspector's tab and Activity links to the record's full page", asyn
         references: {},
         userId: "synthetic-user",
         channel: "system",
+        source: { icon: "automation", label: "Cubby" },
         oauthClient: null,
         device: null,
         runId: null,

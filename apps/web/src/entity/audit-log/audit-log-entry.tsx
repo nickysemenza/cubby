@@ -1,5 +1,4 @@
 import type { AuditJsonValue, AuditLogListOut } from "@cubby/schemas/audit";
-import { writeSourceLabels } from "@cubby/schemas/context";
 import { storedDateRangeSchema } from "@cubby/schemas/date-range";
 import type { Entity } from "@cubby/schemas/entity";
 import { identifierEffects } from "@cubby/schemas/external-id";
@@ -13,6 +12,7 @@ import { sortBy } from "es-toolkit";
 import { useState } from "react";
 
 import { EntityAuditLink } from "~/entity/components/entity-ref-link";
+import { EventSources } from "~/entity/components/event-sources";
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import { EntityIcon } from "~/entity/entities";
 import { peekEntityMetadata } from "~/entity/metadata";
@@ -424,24 +424,6 @@ function ChangesList({
   );
 }
 
-/**
- * Show the workflow first. Fall back to the client, device or channel.
- * Plain web edits are the default route and read as null.
- */
-const auditVia = (entry: AuditLogEntry): string | null =>
-  entry.writeSource
-    ? writeSourceLabels[entry.writeSource]
-    : // The app itself says more than the OAuth client that relayed it.
-      entry.clientName
-      ? entry.clientName
-      : entry.oauthClient
-        ? (entry.oauthClient.name ?? "OAuth client")
-        : entry.device
-          ? (entry.device.name ?? entry.device.id)
-          : entry.channel === "web"
-            ? null
-            : entry.channel;
-
 const actorName = (entry: AuditLogEntry) =>
   !entry.user || entry.channel === "system"
     ? "System"
@@ -478,17 +460,10 @@ function AuditActor({ entry }: { entry: AuditLogEntry }) {
 
 /** Who wrote a change, through which client, device or channel, and its Run as an icon link. */
 export function AuditOrigin({ entry }: { entry: AuditLogEntry }) {
-  const via = auditVia(entry);
-  const reportedClient = entry.writeSource ? entry.clientName : null;
-  const label = [via, reportedClient].filter(Boolean).join(" · ") || null;
   return (
     <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:shrink">
       <AuditActor entry={entry} />
-      {label ? (
-        <span className="max-w-40 min-w-0 truncate" title={label}>
-          {label}
-        </span>
-      ) : null}
+      <EventSources sources={[entry.source]} />
       {entry.runId ? (
         <Link
           to="/runs/$shortcode"

@@ -5,6 +5,7 @@ import { cn } from "cn";
 
 import { ReceiveArrival } from "~/domains/home/ui/arriving";
 import { useHouseholdPulse } from "~/domains/home/ui/household-pulse";
+import { EventSources } from "~/entity/components/event-sources";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import {
   type CustomSectionPlace,
@@ -19,7 +20,6 @@ import {
 import {
   ledgerDay,
   RecordLedger,
-  ReportRefLink,
   rowCalendarDay,
 } from "~/entity/entity-detail/records-ledger";
 import { useReportCommands } from "~/entity/entity-detail/report-commands";
@@ -84,15 +84,11 @@ function estimateFreshness(row: ReportRecordRow | undefined): string | null {
   return relative && relative !== seen.text ? `Checked ${relative}` : null;
 }
 
-/** First non-reference muted text line on the newest scan is its normalized city/facility location. */
+/** The newest scan's first evidence line is its normalized city or facility. */
 function latestScanLocation(row: ReportRecordRow | undefined): string | null {
   const line = row?.lines?.find(
     (entry) =>
-      !entry.ref &&
-      !entry.url &&
-      entry.text !== "Notification received" &&
-      !entry.text.startsWith("Parcel ·") &&
-      !entry.text.startsWith("SMS "),
+      !entry.ref && !entry.url && entry.text !== "Notification received",
   );
   return line?.text ?? null;
 }
@@ -199,20 +195,12 @@ function ShipmentReceive({ shipment }: { shipment: string }) {
 }
 
 function ConflictStrip({ row }: { row: ReportRecordRow }) {
-  const sourceRef = row.lines?.find((line) => line.ref)?.ref;
-  const sourceLine = row.lines?.find(
-    (line) => !line.text.startsWith("Last seen "),
-  );
   return (
     <Alert variant="warning">
       <AlertTitle>Another estimate says {row.title}</AlertTitle>
-      {sourceLine ? (
+      {row.sources?.length ? (
         <AlertDescription>
-          {sourceRef ? (
-            <ReportRefLink reference={sourceRef} text={sourceLine.text} />
-          ) : (
-            sourceLine.text
-          )}
+          <EventSources sources={row.sources} />
         </AlertDescription>
       ) : null}
     </Alert>

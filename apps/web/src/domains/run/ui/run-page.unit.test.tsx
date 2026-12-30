@@ -486,6 +486,7 @@ describe("Changes tab on the Run page", () => {
         references: {},
         userId: "user-1",
         channel: "api",
+        source: { icon: "integration", label: "API" },
         oauthClient: null,
         device: null,
         runId: null,

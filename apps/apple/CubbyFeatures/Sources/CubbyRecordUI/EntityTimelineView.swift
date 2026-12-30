@@ -120,6 +120,11 @@ private struct TimelineEventRow: View {
                 if case .value(.some(let detail)) = event.detail, detail != displayKind {
                     Text(detail).font(.caption).foregroundStyle(.secondary)
                 }
+                if let source = event.source {
+                    Label(source.label, icon: source.symbol)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel("Source: \(source.label)")
+                }
             }
             Spacer(minLength: CubbyTokens.Space.sm)
             amount

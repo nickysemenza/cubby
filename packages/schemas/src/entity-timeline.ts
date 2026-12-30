@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { plainDate } from "./base-entity";
+import { eventSource } from "./event-source";
 import { sortDirection } from "./pagination";
 
 /**
@@ -76,6 +77,8 @@ const entityTimelineEvent = z
     amount: z.number().nullable().optional(),
     link: entityTimelineLink.nullable().optional(),
     detail: z.string().nullable().optional(),
+    /** What reported or made the change; absent when the record does not say. */
+    source: eventSource.optional(),
   })
   .meta({ id: "EntityTimelineEvent" });
 export type EntityTimelineEvent = z.infer<typeof entityTimelineEvent>;

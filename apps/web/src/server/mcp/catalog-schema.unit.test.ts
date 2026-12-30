@@ -275,6 +275,7 @@ describe("MCP catalog schemas", () => {
       references: {},
       userId: "synthetic-user",
       channel: "system",
+      source: { icon: "automation", label: "Cubby" },
       oauthClient: null,
       device: null,
       runId: "RUN-4K7MN",

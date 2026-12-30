@@ -3,6 +3,7 @@ import type {
   ReportRecordRow,
   ReportTime,
 } from "@cubby/schemas/entity-report";
+import type { EventSource } from "@cubby/schemas/event-source";
 import {
   datedShipmentEventTime,
   type ShipmentObservationInput,
@@ -12,6 +13,7 @@ import {
   SHIPMENT_STATUS_LABELS,
 } from "@cubby/schemas/shipment-fields";
 import { inArray } from "drizzle-orm";
+import { uniqBy } from "es-toolkit";
 
 import { readShipmentTimeline } from "~/domains/shipment/server/repo/timeline";
 import { formatCalendarDay, formatTimestamp } from "~/lib/date-format";
@@ -183,50 +185,73 @@ const eventTime = (
     ? { kind: "unknown", ...(receiptAt ? { receiptAt } : {}) }
     : event.time;
 
-const sourceLines = (
-  rows: Observation[],
-  options?: { omitPrimaryCarrierTracking?: string | null },
-): NonNullable<ReportRecordRow["lines"]> => {
-  const primaryTracking =
-    options?.omitPrimaryCarrierTracking &&
-    normalizeShipmentTrackingNumber(options.omitPrimaryCarrierTracking);
-  const lines = new Map<
-    string,
-    NonNullable<ReportRecordRow["lines"]>[number]
-  >();
-  for (const { source, sourceCaptureId } of rows) {
-    if (source.kind === "email")
-      lines.set(source.emailId, {
-        text: source.emailId,
+interface SourceContext {
+  emailSenders: ReadonlyMap<string, string | null>;
+  primaryTracking: string | null;
+}
+
+/** An observation's source in words; the parcel's own feed needs no number. */
+function eventSourceOf(
+  source: Observation["source"],
+  { emailSenders, primaryTracking }: SourceContext,
+): EventSource {
+  switch (source.kind) {
+    case "email": {
+      const domain = emailSenders.get(source.emailId)?.split("@")[1];
+      return {
+        icon: "email",
+        label: domain ? `Email from ${domain}` : `Email ${source.emailId}`,
         ref: { entity: "email", id: source.emailId },
-      });
-    else if (source.kind === "shop_order")
-      lines.set(source.shopOrderId, {
-        text: "Shop order",
+      };
+    }
+    case "shop_order":
+      return {
+        icon: "shopOrder",
+        label: "Shop",
         ref: { entity: "shopOrder", id: source.shopOrderId },
-      });
-    else if (source.kind === "tracking_page")
-      lines.set(source.url, { text: "Carrier tracking", url: source.url });
-    else if (source.kind === "carrier_api") {
-      if (
-        primaryTracking &&
-        normalizeShipmentTrackingNumber(source.trackingNumber) ===
-          primaryTracking
-      )
-        continue;
-      lines.set(`${source.provider}:${source.trackingNumber}`, {
-        text: `Parcel · ${source.carrierCode} ${source.trackingNumber}`,
-      });
-    } else if (source.kind === "sms_message")
-      lines.set(sourceCaptureId, {
-        text: `SMS message from ${source.sender}`,
-      });
-    else
-      lines.set(sourceCaptureId, {
-        text: `SMS from ${source.sender} · ${source.fileName}`,
-      });
+      };
+    case "tracking_page":
+      return { icon: "web", label: "Carrier tracking", url: source.url };
+    case "carrier_api":
+      return {
+        icon: "shipment",
+        label:
+          primaryTracking !== null &&
+          normalizeShipmentTrackingNumber(source.trackingNumber) ===
+            normalizeShipmentTrackingNumber(primaryTracking)
+            ? "Parcel"
+            : `Parcel · ${source.carrierCode} ${source.trackingNumber}`,
+      };
+    case "sms_message":
+      return { icon: "textMessage", label: `Text from ${source.sender}` };
+    case "sms_export":
+      return {
+        icon: "textMessage",
+        label: `Text from ${source.sender} · ${source.fileName}`,
+      };
   }
-  return [...lines.values()];
+}
+
+/** Each distinct source of these observations. */
+const eventSources = (
+  rows: readonly Observation[],
+  context: SourceContext,
+): EventSource[] =>
+  uniqBy(
+    rows.map((row) => eventSourceOf(row.source, context)),
+    (source) => source.ref?.id ?? source.url ?? source.label,
+  );
+
+/** The number the parcel is followed by: the carrier feed's, else the first one reported. */
+const primaryTrackingNumber = (
+  observations: readonly Observation[],
+): string | null => {
+  const active = observations.filter((row) => !row.superseded);
+  return (
+    active.find((row) => row.source.kind === "carrier_api")?.trackingNumber ??
+    active.find((row) => row.trackingNumber)?.trackingNumber ??
+    null
+  );
 };
 
 function estimateSourceKey(
@@ -374,8 +399,11 @@ function deliveryForecastBlock(
               tone: index > 0 ? "warning" : "muted",
             },
           ],
+          sources: eventSources([row], {
+            emailSenders,
+            primaryTracking: primaryTrackingNumber(observations),
+          }),
           lines: [
-            ...sourceLines([row]),
             {
               text: `Last seen ${formatTimestamp(row.lastSeenAt)}`,
               tone: "muted",
@@ -425,13 +453,10 @@ export async function shipmentTrackingReport(
   const actualTimeline = report.timeline.filter(
     (row) => row.event.timeBasis !== "estimate",
   );
-  const primaryTracking =
-    report.observations.find(
-      (obs) => !obs.superseded && obs.source.kind === "carrier_api",
-    )?.trackingNumber ??
-    report.observations.find((obs) => !obs.superseded && obs.trackingNumber)
-      ?.trackingNumber ??
-    null;
+  const sourceContext = {
+    emailSenders,
+    primaryTracking: primaryTrackingNumber(report.observations),
+  };
   const hasStatedCarrierScans = actualTimeline.some(
     (row) =>
       row.event.timeBasis !== "notification_received" &&
@@ -479,17 +504,13 @@ export async function shipmentTrackingReport(
       time: eventTime(row.event, reportedAt),
       ...(options.includeState ? { state: timelineRowState(row.event) } : {}),
       ...(badges?.length ? { badges } : {}),
+      sources: eventSources(sources, sourceContext),
       lines: [
         ...(row.event.timeBasis === "notification_received" &&
         !options.omitCarrierBoilerplate
           ? [{ text: "Notification received", tone: "muted" as const }]
           : []),
         ...(location ? [{ text: location, tone: "muted" as const }] : []),
-        ...sourceLines(sources, {
-          omitPrimaryCarrierTracking: options.omitCarrierBoilerplate
-            ? primaryTracking
-            : null,
-        }),
       ],
     };
   };
@@ -543,12 +564,12 @@ export async function shipmentTrackingReport(
             ? [{ label: "Superseded", tone: "muted" as const }]
             : []),
         ],
+        sources: eventSources([row], sourceContext),
         lines: [
           ...(row.timeBasis === "notification_received"
             ? [{ text: "Notification received", tone: "muted" as const }]
             : []),
           ...(row.location ? [{ text: row.location }] : []),
-          ...sourceLines([row]),
           {
             text: `First seen ${formatTimestamp(row.firstSeenAt)} · Last seen ${formatTimestamp(row.lastSeenAt)}`,
             tone: "muted",

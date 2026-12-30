@@ -2,6 +2,8 @@ import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { connectedPathNodeSchema } from "./connected-records";
 import { entityGraphRootSchema } from "./entity-graph";
 import { z } from "zod";
+
+import { eventSource } from "./event-source";
 import { reportScope } from "./entity-report-scope";
 
 import {
@@ -449,6 +451,8 @@ const reportRecordRow = z.object({
       }),
     )
     .optional(),
+  /** Who told Cubby about this row, most direct first; several when reports were merged. */
+  sources: z.array(eventSource).optional(),
   /** Raw material kept out of the way (an operation's arguments). */
   detail: z.object({ label: z.string(), text: z.string() }).optional(),
   /** An external diagnostic or reference page, opened by each client as a link. */
