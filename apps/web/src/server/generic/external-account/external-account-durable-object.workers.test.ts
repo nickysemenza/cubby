@@ -227,6 +227,7 @@ describe("Shop on ExternalAccountDurableObject", () => {
     expect(await stub.consumePrefetchedOrders(runId, request, 1)).toEqual({
       state: "ready",
       response: { ok: true, data: { orders: [], shipments: [] } },
+      fetchedAt: expect.any(Number),
     });
     // Consumed once and removed.
     expect(await stub.consumePrefetchedOrders(runId, request, 1)).toEqual({
@@ -274,6 +275,7 @@ describe("Shop on ExternalAccountDurableObject", () => {
     expect(await stub.consumePrefetchedOrders(runId, request, 2)).toEqual({
       state: "ready",
       response: { ok: true, data: { orders: [], shipments: [] } },
+      fetchedAt: expect.any(Number),
     });
   });
 });

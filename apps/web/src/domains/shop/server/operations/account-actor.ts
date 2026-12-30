@@ -224,7 +224,12 @@ export class ShopAccountActor implements ShopAccountRpc {
         ? null
         : this.shop.pendingFetch(runId, generation, request);
     await this.host.rearmAlarm();
-    if (result) return { state: "ready", response: result };
+    if (result)
+      return {
+        state: "ready",
+        response: result.response,
+        fetchedAt: result.fetchedAt,
+      };
     return pending
       ? { state: "pending", readyAt: pending.readyAt }
       : { state: "none" };
@@ -246,6 +251,7 @@ export class ShopAccountActor implements ShopAccountRpc {
     if (!due) return;
     const isCurrent = () =>
       this.shop.pendingFetch(due.runId, due.generation, due.request);
+    const fetchedAt = Date.now();
     let response: ShopRead<ShopOrders>;
     try {
       response = await this.searchOrders(due.request);
@@ -276,14 +282,13 @@ export class ShopAccountActor implements ShopAccountRpc {
       });
       return;
     }
-    const fetchedAt = Date.now();
-    this.shop.recordPacedFetch(fetchedAt, ALARM_FETCH_PACE_MS);
+    this.shop.recordPacedFetch(Date.now(), ALARM_FETCH_PACE_MS);
     const cached: PrefetchedShopFetch = {
       runId: due.runId,
       generation: due.generation,
       requestKey: shopSearchCacheKey(due.request),
       fetchedAt,
-      lastWakeAt: fetchedAt,
+      lastWakeAt: Date.now(),
       response,
     };
     if (this.shop.savePrefetched(cached)) {

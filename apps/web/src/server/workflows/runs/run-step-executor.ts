@@ -1732,7 +1732,7 @@ async function fetchShopPage(
   backstopAtIso: string | undefined,
   waitingUntilIso: string | undefined,
 ): Promise<
-  | { kind: "response"; response: ShopRead<ShopOrders> }
+  | { kind: "response"; response: ShopRead<ShopOrders>; fetchedAt: Date }
   | { kind: "result"; result: ExecuteRunStepJobResult }
 > {
   const prefetch: ShopPrefetchState = await retryDoCall(
@@ -1772,9 +1772,11 @@ async function fetchShopPage(
       };
     }
   }
+  const ready = prefetch.state === "ready" ? prefetch : null;
+  const fetchedAt = new Date(ready?.fetchedAt ?? Date.now());
   try {
     const response =
-      (prefetch.state === "ready" ? prefetch.response : null) ??
+      ready?.response ??
       (await retryDoCall(
         async (): Promise<ShopRead<ShopOrders>> =>
           ctx.account.searchOrders(request, {
@@ -1782,7 +1784,7 @@ async function fetchShopPage(
           }),
         { maxAttempts: 2 },
       ));
-    return { kind: "response", response };
+    return { kind: "response", response, fetchedAt };
   } catch (error) {
     const accountStatus = await ctx.account.status().catch(() => null);
     if (accountStatus?.connected === false || isShopAuthError(error)) {
@@ -1822,9 +1824,21 @@ async function fetchShopPage(
   }
 }
 
+class ShopPageSuperseded extends Error {
+  override name = "ShopPageSuperseded";
+}
+
+/**
+ * Commit each order of a page on its own, so a member's edit waits for one
+ * order, then the receipt and checkpoint together. The checkpoint is the only
+ * record that a page is done: a crash or a duplicate wake before it repeats
+ * the page, which each order's intake absorbs, and every commit first proves
+ * that this step still owns the Run.
+ */
 async function commitShopSyncPage(
   ctx: ShopStepContext,
   input: {
+    fetchedAt: Date;
     mappedRecords: readonly MappedShopOrder[];
     parseFallbacks: readonly { mapped: MappedShopOrder; reason: string }[];
     unretainableFailures: readonly ShopBackfillUnresolvedSample[];
@@ -1850,12 +1864,11 @@ async function commitShopSyncPage(
   }>;
 }> {
   const {
+    attemptShopOrder,
     countLinkedShopPurchases,
-    intakeShopOrder,
-    isRecoverableShopOrderRefusal,
     reintakeUnlinkedShopifyOrders,
     retainUnresolvedShopOrder,
-    withShopSavepoint,
+    unlessStoredNewer,
   } =
     // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only Shop needs its intake writers in the queue isolate (#5075).
     await import("~/domains/shop/server/operations/order-intake");
@@ -1864,185 +1877,182 @@ async function commitShopSyncPage(
     ctx.row.channel,
     { runId: ctx.row.id },
   );
+  const ledgerPartyId = ctx.row.ledgerPartyId!;
   const thumbnailTasks: Array<{
     purchaseId: PurchaseId;
     lines: readonly ExtractedPurchaseLine[];
   }> = [];
+  const unresolvedAdditions: ShopBackfillUnresolvedSample[] = [
+    ...input.unretainableFailures,
+  ];
+  const noteUnresolved = (
+    mapped: MappedShopOrder,
+    shopOrderCode: string,
+    reason: string,
+  ) => {
+    unresolvedAdditions.push({
+      shopOrder: shopOrderCode,
+      sellerName: mapped.row.sellerName,
+      reason: reason.slice(0, 240),
+    });
+    log.warn("shop_sync_order_retained_unresolved", {
+      runId: ctx.row.id,
+      shopOrderId: mapped.row.shopOrderId,
+      shopOrder: shopOrderCode,
+      error: reason,
+    });
+  };
 
-  const committed = await withDirectRunExecution(
-    ctx.db,
-    ctx.row.id,
-    ctx.generation,
-    () =>
-      withTransactionDatabase(ctx.db, async (tx) => {
-        const q = getDb(tx);
-        // Serialize concurrent duplicate wakes on this Run row before mutating
-        // orders or checkpoints so a stale wake can never rewind progress.
-        const [locked] = await q
-          .select({
-            id: runTable.id,
-            status: runTable.status,
-            deletedAt: runTable.deletedAt,
-            retiredAt: runTable.retiredAt,
-            progress: runTable.progress,
-          })
-          .from(runTable)
-          .where(eq(runTable.id, ctx.row.id))
-          .for("update");
-        if (
-          !locked ||
-          locked.deletedAt ||
-          locked.retiredAt ||
-          locked.status !== "running" ||
-          attemptFromProgress(locked.progress) !== ctx.generation ||
-          shopStepSeqOf(locked.progress) !== ctx.expectedStepSeq
-        ) {
-          return false;
-        }
+  const inOwnedStep = <T>(write: (tx: Database) => Promise<T>) =>
+    withTransactionDatabase(ctx.db, async (tx) => {
+      const [locked] = await getDb(tx)
+        .select({
+          status: runTable.status,
+          deletedAt: runTable.deletedAt,
+          retiredAt: runTable.retiredAt,
+          progress: runTable.progress,
+        })
+        .from(runTable)
+        .where(eq(runTable.id, ctx.row.id))
+        .for("update");
+      if (
+        !locked ||
+        locked.deletedAt ||
+        locked.retiredAt ||
+        locked.status !== "running" ||
+        attemptFromProgress(locked.progress) !== ctx.generation ||
+        shopStepSeqOf(locked.progress) !== ctx.expectedStepSeq
+      )
+        throw new ShopPageSuperseded();
+      return write(tx);
+    });
 
-        const unresolvedAdditions: ShopBackfillUnresolvedSample[] = [
-          ...input.unretainableFailures,
-        ];
-        const retainOrderUnresolved = async (
-          mapped: MappedShopOrder,
-          reason: string,
-        ) => {
-          const retained = await withTransactionDatabase(tx, (sp) =>
-            retainUnresolvedShopOrder(
-              sp,
-              actor,
-              ctx.row.ledgerPartyId!,
-              ctx.row.id,
-              mapped,
-            ),
-          );
-          unresolvedAdditions.push({
-            shopOrder: retained.shortcode,
-            sellerName: mapped.row.sellerName,
-            reason: reason.slice(0, 240),
-          });
-          log.warn("shop_sync_order_retained_unresolved", {
+  const commitOrder = <T>(
+    mapped: MappedShopOrder,
+    write: (tx: Database) => Promise<T>,
+  ) =>
+    inOwnedStep((tx) =>
+      unlessStoredNewer(tx, ledgerPartyId, mapped, input.fetchedAt, write),
+    );
+
+  const commitPage = async () => {
+    for (const mapped of input.mappedRecords) {
+      const attempt = await commitOrder(mapped, (tx) =>
+        attemptShopOrder(
+          tx,
+          actor,
+          ledgerPartyId,
+          ctx.row.id,
+          mapped,
+          input.fetchedAt,
+        ),
+      );
+      if (attempt?.refusal)
+        noteUnresolved(mapped, attempt.shopOrder, attempt.refusal);
+      if (attempt?.thumbnails) thumbnailTasks.push(attempt.thumbnails);
+    }
+    for (const { mapped, reason } of input.parseFallbacks) {
+      const retained = await commitOrder(mapped, (tx) =>
+        retainUnresolvedShopOrder(
+          tx,
+          actor,
+          ledgerPartyId,
+          ctx.row.id,
+          mapped,
+          input.fetchedAt,
+        ),
+      );
+      if (retained) noteUnresolved(mapped, retained.shortcode, reason);
+    }
+    if (input.completeRun && ctx.parsedInput.mode !== "tracking")
+      thumbnailTasks.push(
+        ...(await reintakeUnlinkedShopifyOrders(
+          ctx.db,
+          actor,
+          ledgerPartyId,
+          ctx.row.id,
+          new Set(
+            [
+              ...input.mappedRecords,
+              ...input.parseFallbacks.map(({ mapped }) => mapped),
+            ].map(({ row }) => row.shopOrderId),
+          ),
+          inOwnedStep,
+        )),
+      );
+
+    return inOwnedStep(async (tx) => {
+      const nextSummary = buildNextShopSummary({
+        priorSummary: ctx.priorSummary,
+        fullHistory: ctx.fullHistory,
+        pageCounts: input.counts,
+        pageDelta: input.pageDelta,
+        oldestPlacedAt: input.oldestPlacedAt,
+        lastPageAt: input.pageNowIso,
+        unresolvedAdditions,
+      });
+
+      if (input.writeReceipt && ctx.page.scope !== "all") {
+        const linkedPurchases = await countLinkedShopPurchases(
+          tx,
+          ledgerPartyId,
+          input.windowOrderIds,
+        );
+        await getDb(tx)
+          .insert(shopSyncWindowReceipt)
+          .values({
+            ...input.counts,
+            linkedPurchases,
             runId: ctx.row.id,
-            shopOrderId: mapped.row.shopOrderId,
-            shopOrder: retained.shortcode,
-            error: reason,
-          });
-        };
-        for (const mapped of input.mappedRecords) {
-          try {
-            const result = await withShopSavepoint(tx, (sp) =>
-              intakeShopOrder(
-                sp,
-                actor,
-                ctx.row.ledgerPartyId!,
-                ctx.row.id,
-                mapped,
-              ),
-            );
-            if (
-              result.purchaseId &&
-              mapped.candidate?.lines.some((line) => line.imageUrl)
-            ) {
-              thumbnailTasks.push({
-                purchaseId: result.purchaseId,
-                lines: mapped.candidate.lines,
-              });
-            }
-          } catch (error) {
-            if (
-              isWorkflowInterrupted(error) ||
-              isTransientShopInfraError(error) ||
-              !isRecoverableShopOrderRefusal(error)
-            ) {
-              throw error;
-            }
-            await retainOrderUnresolved(
-              mapped,
-              scrubText(getErrorMessage(error)),
-            );
-          }
-        }
-        for (const fallback of input.parseFallbacks) {
-          await retainOrderUnresolved(fallback.mapped, fallback.reason);
-        }
-        if (input.completeRun && ctx.parsedInput.mode !== "tracking") {
-          thumbnailTasks.push(
-            ...(await reintakeUnlinkedShopifyOrders(
-              tx,
-              actor,
-              ctx.row.ledgerPartyId!,
-              ctx.row.id,
-              new Set([
-                ...input.mappedRecords.map((mapped) => mapped.row.shopOrderId),
-                ...input.parseFallbacks.map(
-                  (fallback) => fallback.mapped.row.shopOrderId,
-                ),
-              ]),
-            )),
-          );
-        }
+            ledgerPartyId,
+            mode: ctx.parsedInput.mode,
+            windowFrom: householdDateTime(ctx.page.from),
+            windowTo: householdDateTime(shiftPlainDate(ctx.page.to, 1)),
+          })
+          .onConflictDoNothing();
+      }
 
-        const nextSummary = buildNextShopSummary({
-          priorSummary: ctx.priorSummary,
-          fullHistory: ctx.fullHistory,
-          pageCounts: input.counts,
-          pageDelta: input.pageDelta,
-          oldestPlacedAt: input.oldestPlacedAt,
-          lastPageAt: input.pageNowIso,
-          unresolvedAdditions,
-        });
-
-        if (input.writeReceipt && ctx.page.scope !== "all") {
-          const linkedPurchases = await countLinkedShopPurchases(
-            tx,
-            ctx.row.ledgerPartyId!,
-            input.windowOrderIds,
-          );
-          await q
-            .insert(shopSyncWindowReceipt)
-            .values({
-              ...input.counts,
-              linkedPurchases,
-              runId: ctx.row.id,
-              ledgerPartyId: ctx.row.ledgerPartyId!,
-              mode: ctx.parsedInput.mode,
-              windowFrom: householdDateTime(ctx.page.from),
-              windowTo: householdDateTime(shiftPlainDate(ctx.page.to, 1)),
-            })
-            .onConflictDoNothing();
-        }
-
-        if (input.completeRun) {
-          return completeShopSyncRun(
-            tx,
-            ctx.row.id,
-            ctx.generation,
-            ctx.expectedStepSeq,
-            ctx.nextStepSeq,
-            {
-              skippedDays:
-                input.nextCursor.scope === "all"
-                  ? []
-                  : (input.nextCursor.skippedDays ?? []),
-              provenCoveredThrough: ctx.fullHistory
-                ? null
-                : input.provenCoveredThrough,
-              shopSummary: nextSummary,
-              fullHistory: ctx.fullHistory,
-            },
-          );
-        }
-        return saveShopCursorCas(
+      if (input.completeRun) {
+        return completeShopSyncRun(
           tx,
           ctx.row.id,
           ctx.generation,
           ctx.expectedStepSeq,
           ctx.nextStepSeq,
-          input.nextCursor,
-          nextSummary,
+          {
+            skippedDays:
+              input.nextCursor.scope === "all"
+                ? []
+                : (input.nextCursor.skippedDays ?? []),
+            provenCoveredThrough: ctx.fullHistory
+              ? null
+              : input.provenCoveredThrough,
+            shopSummary: nextSummary,
+            fullHistory: ctx.fullHistory,
+          },
         );
-      }),
-  );
+      }
+      return saveShopCursorCas(
+        tx,
+        ctx.row.id,
+        ctx.generation,
+        ctx.expectedStepSeq,
+        ctx.nextStepSeq,
+        input.nextCursor,
+        nextSummary,
+      );
+    });
+  };
+
+  const committed = await withDirectRunExecution(
+    ctx.db,
+    ctx.row.id,
+    ctx.generation,
+    commitPage,
+  ).catch((error: unknown) => {
+    if (error instanceof ShopPageSuperseded) return false;
+    throw error;
+  });
   return { committed, thumbnailTasks };
 }
 
@@ -2304,6 +2314,7 @@ async function executeShopSyncStep(
   let txResult: Awaited<ReturnType<typeof commitShopSyncPage>>;
   try {
     txResult = await commitShopSyncPage(ctx, {
+      fetchedAt: fetched.fetchedAt,
       mappedRecords: mapped.records,
       parseFallbacks: mapped.parseFallbacks,
       unretainableFailures: mapped.unretainableFailures,
