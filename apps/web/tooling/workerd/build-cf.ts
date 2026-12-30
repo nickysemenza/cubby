@@ -25,6 +25,7 @@ import { walkFiles } from "cubby/tooling/tree-digest";
 import { backgroundWorker } from "../../cloudflare.config.ts";
 import { checkClientBundle } from "../checks/check-client-bundle.ts";
 import { checkServerClosure } from "../checks/check-server-closure.ts";
+import { loadModulesOnFirstUse } from "./lazy-modules.ts";
 import { resolveSentryCliPath } from "./sentry-cli-path.ts";
 
 const execFileAsync = promisify(execFile);
@@ -394,6 +395,8 @@ async function buildCloudflare() {
       NODE_ENV: "production",
     },
   });
+  // Before the debug IDs, so an ID names the code that runs.
+  loadModulesOnFirstUse(getWorkerBundleDir(webRoot));
   const previewBuild = process.env.CUBBY_DEV_PREVIEW_BUILD === "true";
   if (previewBuild) {
     await checkClientBundle(webRoot, true);

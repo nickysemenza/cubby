@@ -32,8 +32,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const MB = 1_000_000;
+// `lazy-modules.ts` turns most static imports into `__lzr("./x.js")`, which
+// loads on first use. A closure still follows those: it is what a path can
+// load, and what it holds once warm.
 const STATIC_IMPORT =
-  /(?:import|export)\s*(?:[\w*{}\s,$]*?from\s*)?["'`](\.{1,2}\/[^"'`]+\.js)["'`]/g;
+  /(?:(?:import|export)\s*(?:[\w*{}\s,$]*?from\s*)?|__lzr\()["'`](\.{1,2}\/[^"'`]+\.js)["'`]/g;
 const DYNAMIC_IMPORT = /import\(\s*["'`](\.{1,2}\/[^"'`]+\.js)["'`]\s*\)/g;
 // Worker chunks are named after their source module (vite.config.ts
 // `workerChunkFileName`).

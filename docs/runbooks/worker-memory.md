@@ -100,3 +100,7 @@ pnpm --dir apps/web bench:cold --runs 3 --routes discover,home
 ```
 
 CPU covers the whole `workerd` process in 10 ms steps. Production takes about 1.6 to 2 times as long as a laptop, so compare builds rather than reading the numbers as production values. `check-server-closure.ts` fails the build when a budgeted path grows.
+
+`cf build` output goes through `tooling/workerd/lazy-modules.ts`, which makes each chunk, and each constant in it, evaluate on first use. So a static import costs nothing until something reads the binding, while reading every entry of an all-entity map still loads every entity it references.
+
+The pass changes evaluation order in the built Worker only, not in dev or tests. A module that has to run for its side effects belongs in `REGISTRATIONS`; the build fails when it finds one that is not listed.

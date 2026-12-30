@@ -563,6 +563,12 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@babel/parser':
+        specifier: 8.0.7
+        version: 8.0.7
+      '@babel/traverse':
+        specifier: 8.0.7
+        version: 8.0.7
       '@cloudflare/build-output-utils':
         specifier: 1.0.0
         version: 1.0.0
@@ -587,6 +593,9 @@ importers:
       '@hookform/devtools':
         specifier: ^4.4.0
         version: 4.4.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
+      '@jridgewell/sourcemap-codec':
+        specifier: 1.6.0
+        version: 1.6.0
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.66.0
