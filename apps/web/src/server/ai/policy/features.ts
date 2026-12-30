@@ -560,7 +560,7 @@ export const COLOR_NAME_FEATURE = defineFeature({
   tier: "fast",
   effort: "low",
   cache: true,
-  maxTokens: 200,
+  maxTokens: 1_000,
   schema: colorNameMeaning,
 });
 
@@ -572,7 +572,7 @@ export const TITLE_COLOR_FEATURE = defineFeature({
   tier: "fast",
   effort: "low",
   cache: true,
-  maxTokens: 200,
+  maxTokens: 1_000,
   schema: titleColor,
 });
 
