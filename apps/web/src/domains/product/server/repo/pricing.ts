@@ -66,6 +66,7 @@ export type PricingAggregate = Omit<
 >;
 
 export type RecordedPrice = z.infer<typeof productRecordedPrice>;
+export type SavedPrice = RecordedPrice & { seenOn: string };
 
 const EMPTY_AGGREGATE: PricingAggregate = {
   service: false,
@@ -124,7 +125,15 @@ export const resolveProductPricing = (
     : aggregate.derivedPrice === undefined
       ? roundOrNull(derivedPriceExact(aggregate))
       : aggregate.derivedPrice;
-  const recordedPrice = aggregate.service ? null : recorded;
+  const recordedPrice =
+    aggregate.service || !recorded
+      ? null
+      : {
+          id: recorded.id,
+          price: recorded.price,
+          estimated: recorded.estimated,
+          seller: recorded.seller,
+        };
   const effectivePrice = aggregate.service
     ? null
     : (explicitPrice ?? derivedPrice ?? recordedPrice?.price ?? null);
@@ -275,6 +284,7 @@ const inventoryPaidLine = z.object({
   shortcode: expenseShortcode,
   purchaseId: purchaseId.nullable(),
   productId,
+  date: z.iso.date().nullable(),
   cost: z.number().nullable(),
   quantity: z.number().nullable(),
 });
@@ -291,9 +301,11 @@ export const loadInventoryPaidLines = async (
   return projectionRows(
     await unwrapDb(db).execute(sql`
       SELECT kpe.id, kpe.shortcode, kpe."purchaseId", kpe."productId",
+             coalesce(po.date, kpe.date)::text AS date,
              (kpe."costMinor" / 100.0)::double precision AS cost,
              ${sql.raw(PRICING_PACK_COUNT)} AS quantity
         FROM "Expense" kpe
+        LEFT JOIN "Purchase" po ON po.id = kpe."purchaseId" AND ${sql.raw(liveAliasSqlText("po"))}
        WHERE kpe."productId" = ANY(${uuidArrayParam(ids)})
          AND ${sql.raw(ACTUAL_PRINCIPAL_PRODUCT_LINES)}
          AND (kpe."costMinor" IS NULL OR kpe."costMinor" >= 0)
@@ -385,18 +397,22 @@ const SAVED_UNIT_PRICE = `round(spr."priceMinor"::numeric / 100 / spr."amountVal
 const savedProductPriceSql = (productAlias: string) =>
   `(SELECT ${SAVED_UNIT_PRICE} FROM ${savedPriceRows} AND spr."productId" = ${productAlias}."id" ORDER BY ${SAVED_PRICE_ORDER} LIMIT 1)`;
 
-const savedPriceRow = productRecordedPrice.extend({ productId });
+const savedPriceRow = productRecordedPrice.extend({
+  productId,
+  seenOn: z.iso.date(),
+});
 
 /** One winner per product, read apart from the kit walk so it adds one lookup. */
 export const loadSavedPrices = async (
   db: Database | DrizzleTransaction,
   ids: readonly ProductId[],
-): Promise<Map<ProductId, RecordedPrice>> => {
+): Promise<Map<ProductId, SavedPrice>> => {
   if (ids.length === 0) return new Map();
   const rows = projectionRows(
     await unwrapDb(db).execute(sql`
       SELECT DISTINCT ON (spr."productId") spr."productId", spr.shortcode AS id,
              ${sql.raw(SAVED_UNIT_PRICE)} AS price, spr."estimated",
+             spr."seenOn"::text AS "seenOn",
              (SELECT v.name FROM "Vendor" v WHERE v.id = spr."vendorId" AND ${notDeleted("v")}) AS seller
         FROM ${sql.raw(savedPriceRows)} AND spr."productId" = ANY(${uuidArrayParam(ids)})
        ORDER BY spr."productId", ${sql.raw(SAVED_PRICE_ORDER)}`),

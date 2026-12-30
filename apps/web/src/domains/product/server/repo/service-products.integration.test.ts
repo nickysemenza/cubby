@@ -56,6 +56,26 @@ describe("category-based service Products", () => {
         }),
         ctx.actor,
       );
+      await executeEntity(
+        entityKernelContextSchema.parse(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }),
+        ),
+        {
+          action: "create",
+          entity: "price",
+          data: {
+            productId: service.id,
+            vendorId: null,
+            seenOn: "2026-03-01",
+            price: 55,
+            amount: { value: 1, unit: "each" },
+            estimated: false,
+            sourceUrl: null,
+          },
+        },
+      );
       for (const [date, cost, quantity] of [
         ["2026-01-01", 40, 10],
         ["2026-02-01", 90, 30],
@@ -96,6 +116,8 @@ describe("category-based service Products", () => {
       expect(detail.category?.feature).toBe(feature);
       expect(detail.price).toBe(123); // Stored intent survives; it does not value a service.
       expect(detail.pricing.effectivePrice).toBeNull();
+      expect(detail.pricing.recordedPrice).toBeNull();
+      expect(detail.pricing.source).toBe("none");
       expect(detail.pricing.cost).toMatchObject({
         amount: 65,
         label: "$65 / charge",

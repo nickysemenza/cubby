@@ -1,7 +1,7 @@
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
-import { priceInventoryGroup } from "./valuation";
+import { priceInventoryGroup, replacementUnitPrice } from "./valuation";
 
 const productId = testEntityId("product", "stock");
 const good = {
@@ -15,6 +15,7 @@ const receipt = {
   shortcode: testShortcode("expense", "EXP-TEST"),
   purchaseId: testEntityId("purchase", "purchase"),
   productId,
+  date: "2026-03-01",
   cost: 10,
   quantity: 2,
 };
@@ -153,5 +154,144 @@ describe("inventory acquisition valuation", () => {
       value: 2.5,
       evidence: { basis: "receipt" },
     });
+  });
+});
+
+describe("replacementUnitPrice", () => {
+  const realPrice = (price: number, seenOn: string) => ({
+    price,
+    estimated: false,
+    seenOn,
+  });
+  const estimatedPrice = (price: number, seenOn = "2026-05-01") => ({
+    price,
+    estimated: true,
+    seenOn,
+  });
+  const paid = (
+    cost: number | null,
+    quantity: number | null,
+    date: string | null,
+    id = "line-1",
+  ) => ({ id, cost, quantity, date });
+
+  it("picks the newer date between a real saved Price and the latest dated purchase, with ties going to the saved Price", () => {
+    // Newer receipt beats older real saved Price.
+    expect(
+      replacementUnitPrice({
+        savedPrice: realPrice(24, "2026-02-01"),
+        paidLines: [
+          paid(20, 2, "2026-01-15", "older"),
+          paid(45, 3, "2026-03-10", "newer"),
+        ],
+        kitShare: 8,
+        manualPrice: 99,
+      }),
+    ).toBe(15);
+
+    // Newer real saved Price beats older receipt.
+    expect(
+      replacementUnitPrice({
+        savedPrice: realPrice(18, "2026-04-01"),
+        paidLines: [paid(45, 3, "2026-03-10")],
+        kitShare: 8,
+        manualPrice: 99,
+      }),
+    ).toBe(18);
+
+    // Same date: real saved Price wins, including $0 (free).
+    expect(
+      replacementUnitPrice({
+        savedPrice: realPrice(22, "2026-03-10"),
+        paidLines: [paid(45, 3, "2026-03-10")],
+        kitShare: 8,
+        manualPrice: 99,
+      }),
+    ).toBe(22);
+    expect(
+      replacementUnitPrice({
+        savedPrice: realPrice(0, "2026-03-10"),
+        paidLines: [paid(45, 3, "2026-03-10")],
+        kitShare: 8,
+        manualPrice: 99,
+      }),
+    ).toBe(0);
+  });
+
+  it("ignores zero, negative, and incomplete purchase lines when picking real evidence", () => {
+    expect(
+      replacementUnitPrice({
+        savedPrice: null,
+        paidLines: [
+          paid(0, 1, "2026-05-01", "free"),
+          paid(-10, 1, "2026-05-02", "refund"),
+          paid(30, null, "2026-05-03", "no-qty"),
+          paid(null, 2, "2026-05-04", "no-cost"),
+          paid(18, 2, "2026-02-01", "valid"),
+        ],
+        kitShare: 7,
+        manualPrice: 50,
+      }),
+    ).toBe(9);
+  });
+
+  it("falls back through undated purchase, estimated Price, kit share, manual price, and null", () => {
+    // Step 2: undated priced purchase beats an estimated saved Price.
+    expect(
+      replacementUnitPrice({
+        savedPrice: estimatedPrice(30),
+        paidLines: [paid(25, 2, null)],
+        kitShare: 8,
+        manualPrice: 99,
+      }),
+    ).toBe(12.5);
+
+    // Step 3: estimated saved Price beats kit share and manual price, including $0.
+    expect(
+      replacementUnitPrice({
+        savedPrice: estimatedPrice(30),
+        paidLines: [paid(0, 1, "2026-04-01")],
+        kitShare: 8,
+        manualPrice: 99,
+      }),
+    ).toBe(30);
+    expect(
+      replacementUnitPrice({
+        savedPrice: estimatedPrice(0),
+        paidLines: [],
+        kitShare: 8,
+        manualPrice: 99,
+      }),
+    ).toBe(0);
+
+    // Step 4: kit share beats manual price.
+    expect(
+      replacementUnitPrice({
+        savedPrice: null,
+        paidLines: [],
+        kitShare: 8.5,
+        manualPrice: 99,
+      }),
+    ).toBe(8.5);
+
+    // Step 5: legacy typed-in Product.price as last fallback.
+    expect(
+      replacementUnitPrice({
+        savedPrice: null,
+        paidLines: [],
+        kitShare: null,
+        manualPrice: 99,
+      }),
+    ).toBe(99);
+
+    // Nothing available.
+    expect(
+      replacementUnitPrice({
+        savedPrice: null,
+        paidLines: [],
+        kitShare: null,
+        manualPrice: null,
+      }),
+    ).toBeNull();
   });
 });

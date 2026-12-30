@@ -108,6 +108,80 @@ const pricedLine = (
   quantity: number;
 } => line != null && line.cost != null && line.quantity != null;
 
+const positivePaidLine = (
+  line: PaidLine | undefined,
+): line is PaidLine & {
+  cost: number;
+  quantity: number;
+} => pricedLine(line) && line.cost > 0 && line.quantity > 0;
+
+export type SavedReplacementPrice = {
+  price: number;
+  estimated: boolean;
+  seenOn: string;
+};
+
+export type ReplacementPaidLine = {
+  id?: string;
+  cost: number | null;
+  quantity: number | null;
+  date: string | null;
+};
+
+/**
+ * Pick the replacement unit price from the most recent real evidence (saved
+ * Price vs latest dated purchase; tie goes to the saved Price), then an undated
+ * purchase, then an estimated saved Price, then a kit share, and finally the
+ * legacy manual price.
+ */
+export function replacementUnitPrice(input: {
+  savedPrice: SavedReplacementPrice | null;
+  paidLines: readonly ReplacementPaidLine[];
+  kitShare: number | null;
+  manualPrice: number | null;
+}): number | null {
+  const { savedPrice, paidLines, kitShare, manualPrice } = input;
+  const realSaved = savedPrice && !savedPrice.estimated ? savedPrice : null;
+
+  let latestDated: { date: string; id: string; unitCost: number } | null = null;
+  let undated: { id: string; unitCost: number } | null = null;
+  for (const line of paidLines) {
+    if (
+      line.cost == null ||
+      line.cost <= 0 ||
+      line.quantity == null ||
+      line.quantity <= 0
+    ) {
+      continue;
+    }
+    const unitCost = line.cost / line.quantity;
+    const id = line.id ?? "";
+    if (line.date != null) {
+      if (
+        !latestDated ||
+        line.date > latestDated.date ||
+        (line.date === latestDated.date && id > latestDated.id)
+      ) {
+        latestDated = { date: line.date, id, unitCost };
+      }
+    } else if (!undated || id > undated.id) {
+      undated = { id, unitCost };
+    }
+  }
+
+  if (realSaved && latestDated) {
+    return realSaved.seenOn >= latestDated.date
+      ? realSaved.price
+      : latestDated.unitCost;
+  }
+  if (realSaved) return realSaved.price;
+  if (latestDated) return latestDated.unitCost;
+  if (undated) return undated.unitCost;
+  if (savedPrice) return savedPrice.price;
+  if (kitShare !== null) return kitShare;
+  return manualPrice;
+}
+
 export const priceInventoryGroup = (
   rows: readonly InventoryValuationRow[],
   good: Omit<Parameters<typeof getAllUnitMappingsFromProduct>[0], "price">,
@@ -220,10 +294,10 @@ export const loadInventoryValuationFacts = async (
     .from(product)
     .where(and(inArray(product.id, ids), notDeleted(product)));
   const paidLines = await loadInventoryPaidLines(db, ids);
-  // Without a priced line for the product itself, the existing expense
-  // projection can only supply a kit share.
+  // Without a positive-cost line for the product itself, the existing expense
+  // projection can supply a kit share (for paid value and replacement fallback).
   const directlyPriced = new Set(
-    paidLines.filter(pricedLine).map((line) => line.productId),
+    paidLines.filter(positivePaidLine).map((line) => line.productId),
   );
   const [kitShares, savedPrices] = await Promise.all([
     loadExactPaidPrices(
@@ -251,6 +325,8 @@ export const loadInventoryValuationFacts = async (
   const facts = new Map<InventoryId, ValuationFacts>();
   for (const good of goods) {
     const group = entriesByProduct[good.id] ?? [];
+    const productPaidLines = paidByProduct[good.id] ?? [];
+    const kitShare = kitShares.get(good.id) ?? null;
     const results = priceInventoryGroup(
       group,
       {
@@ -259,9 +335,14 @@ export const loadInventoryValuationFacts = async (
         food: good.food,
         labelNutrition: good.labelNutrition,
       },
-      paidByProduct[good.id] ?? [],
-      good.price ?? savedPrices.get(good.id)?.price ?? null,
-      kitShares.get(good.id) ?? null,
+      productPaidLines,
+      replacementUnitPrice({
+        savedPrice: savedPrices.get(good.id) ?? null,
+        paidLines: productPaidLines,
+        kitShare,
+        manualPrice: good.price,
+      }),
+      kitShare,
     );
     group.forEach((row, index) => {
       facts.set(row.id, results[index]!);
