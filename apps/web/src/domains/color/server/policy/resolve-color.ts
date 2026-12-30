@@ -34,7 +34,7 @@ export function colorNameKey(name: string): string {
     .toLowerCase()
     .replace(/\bgrey\b/gu, "gray")
     // A maker's stock number, as in "Ivory White (11100)".
-    .replace(/\(\d+\)\s*$/u, "")
+    .replace(/(?:\(\d+\)[\s-]*)+$/u, "")
     .replace(/['’]/gu, "")
     .replace(/[^\p{L}\p{N}/&+,]+/gu, " ")
     .replace(/\s*([/&+,])\s*/gu, "$1")
@@ -391,6 +391,8 @@ function readName(
   if (words) {
     const parts = splitName(book, brandId, words.rest);
     const mayBeMakerName = words.after && !statesNoColor(words.after);
+    // Every part, not only the words after the print: a color learned for one
+    // part must never change how the rest of the name is read.
     if (!mayBeMakerName || parts.every(({ shade }) => shade))
       return { words, parts };
   }
@@ -451,8 +453,8 @@ export const mainColorName = (
  */
 export const plainColorName = (name: string): string =>
   (minBy(spellings(name), (spelling) => colorNameKey(spelling).length) ?? "")
-    .replace(/\s*\(\d+\)\s*$/u, "")
-    .replace(/^[\s/&+,-]+|[\s/&+,-]+$/gu, "");
+    .replace(/(?:[\s-]*\(\d+\))+[\s-]*$/u, "")
+    .replace(/^[\s/&+,:-]+|[\s/&+,:-]+$/gu, "");
 
 /** The family of a name that is one color as a whole, never of a split one. */
 export const wholeNameFamily = (
@@ -471,7 +473,10 @@ const canAskAbout = (name: string) => {
   return (
     /\p{L}/u.test(colorNameKey(rest)) &&
     !statesNoColor(rest) &&
-    !isOnlyDrawingWords(plainColorName(name))
+    // As written too: "Crystal Clear" is only "Crystal" without its finish.
+    ![name, withoutTrailingWord(name), plainColorName(name)].some(
+      isOnlyDrawingWords,
+    )
   );
 };
 
@@ -582,12 +587,12 @@ export function resolveProductColor(
   const named = noColor
     ? []
     : readName(book, product.brandId, product.color).parts;
-  // "No second color" says nothing about a "Leopard" that names no color.
+  // "No second color" changes nothing about a "Leopard" or a "Pink Leopard".
   const ownsColor =
     product.colorFamily ||
     product.secondaryColorFamily ||
     product.colorSwatchHex ||
-    (product.noSecondColor && named.length > 0);
+    (product.noSecondColor && named.length > 1);
   if (!ownsColor) return { name, ...resolveNamedColor(book, product) };
   return {
     name,

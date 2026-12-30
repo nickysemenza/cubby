@@ -91,6 +91,7 @@ const PRINT_PHRASES: readonly {
     phrases: [
       ["check", "print"],
       ["check", "pattern"],
+      ["check", "mix"],
       ["plaid"],
       ["gingham"],
       ["grid"],
@@ -126,7 +127,7 @@ const PRINT_PHRASES: readonly {
   },
 ];
 
-const PRINT_FILLERS = new Set(["print", "pattern"]);
+const PRINT_FILLERS = new Set(["print", "pattern", "mix"]);
 const SEE_THROUGH_WORDS = new Set(["clear", "translucent", "transparent"]);
 const CONNECTOR =
   "(?:[/&+,]|(?<![\\p{L}\\p{N}])(?:w/|(?:and|with|on)(?![\\p{L}\\p{N}])))";
@@ -135,7 +136,7 @@ const DOUBLED_CONNECTOR = new RegExp(
   "giu",
 );
 const DANGLING = new RegExp(
-  `^(?:[\\s-]|${CONNECTOR})+|(?:[\\s-]|${CONNECTOR})+$`,
+  `^(?:[\\s:-]|${CONNECTOR})+|(?:[\\s:-]|${CONNECTOR})+$`,
   "giu",
 );
 const SEGMENT_END = new RegExp(`${CONNECTOR}|[()[\\]]`, "iu");
@@ -280,7 +281,7 @@ function withoutPrint(
 ): string {
   const fillers = tokens.filter(({ norm }) => PRINT_FILLERS.has(norm));
   const rest = blankSpans(input, [...matched, ...fillers])
-    .replace(/[([]\s*[)\]]/gu, " ")
+    .replace(/[([]\s*[)\]]|:/gu, " ")
     .replace(DOUBLED_CONNECTOR, " ")
     .replace(DANGLING, "")
     .replace(/\s+/gu, " ");
@@ -299,10 +300,17 @@ function wordsAfter(
   for (const { end } of matched) {
     const last = tokens.find((token) => token.end === end);
     const next = tokens.find((token) => token.start >= end);
-    if (last?.norm.endsWith("ed") || (next && PRINT_FILLERS.has(next.norm)))
+    if (
+      last?.norm.endsWith("ed") ||
+      [last, next].some((token) => token && PRINT_FILLERS.has(token.norm))
+    )
       continue;
     const [segment = ""] = input.slice(end).split(SEGMENT_END, 1);
-    if (/\p{L}/u.test(segment)) return segment.replace(DANGLING, "");
+    const fillers = tokenize(segment).filter(({ norm }) =>
+      PRINT_FILLERS.has(norm),
+    );
+    const words = blankSpans(segment, fillers);
+    if (/\p{L}/u.test(words)) return words.replace(DANGLING, "");
   }
   return "";
 }
@@ -315,7 +323,7 @@ function wordsAfter(
 export function readDrawingWords(name: string): DrawingWords | null {
   const input = name
     .trim()
-    .replace(/\s*\(\d+\)\s*$/u, "")
+    .replace(/(?:\s*\(\d+\))+\s*$/u, "")
     .trim();
   if (!input) return null;
   const tokens = tokenize(input);

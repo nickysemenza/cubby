@@ -53,11 +53,12 @@ export function ColorEditor({
     secondaryFamily: null,
   };
   const mixed = mixedNameText(target.record, target.shade);
+  const unedited = mixed !== null && !edited;
   const save = useMutation(colorOperations.setColor.mutationOptions());
   const saved = useColorSaved();
   const reading = readShadeDraft(draft, palette, target.typical ?? NO_SHADE);
   const submit = () => {
-    if (!reading.value || save.isPending) return;
+    if (!reading.value || unedited || save.isPending) return;
     const { family, hex } = reading.value;
     save.mutate(
       {
@@ -84,7 +85,7 @@ export function ColorEditor({
         label: "Save color",
         form: formId,
         pending: save.isPending,
-        disabled: !reading.value || (mixed !== null && !edited),
+        disabled: !reading.value || unedited,
       }}
     >
       <form
