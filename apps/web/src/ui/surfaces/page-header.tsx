@@ -60,7 +60,7 @@ export function PageHeader({
 }: PageHeaderProps) {
   const factLine = facts?.length ? <FactLine facts={facts} /> : null;
   const actionGroup = actions != null && (
-    <div className="flex max-w-full flex-wrap items-center gap-2 print:hidden">
+    <div className="flex max-w-full flex-wrap items-center gap-1 print:hidden">
       {actions}
     </div>
   );
@@ -93,7 +93,7 @@ export function PageHeader({
             </div>
           )}
           {tools != null && (
-            <div className="flex min-w-0 flex-1 items-center gap-2 max-md:basis-full md:min-w-64 max-md:[&:has([data-workbench-utilities]:empty):not(:has([data-workbench-controls]:not(:empty)))]:hidden">
+            <div className="flex min-w-0 flex-1 items-center gap-1 max-md:basis-full md:min-w-64 max-md:[&:has([data-workbench-utilities]:empty):not(:has([data-workbench-controls]:not(:empty)))]:hidden">
               {tools}
             </div>
           )}
@@ -120,7 +120,7 @@ export function PageHeader({
         )}
         {/* Identity has a minimum basis so actions wrap before the title. */}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <div className="flex min-w-0 flex-[1_1_20rem] items-start gap-3">
+          <div className="flex min-w-0 flex-[1_1_20rem] items-start gap-2">
             {media != null && <div className="shrink-0">{media}</div>}
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
               {heading}
@@ -133,7 +133,7 @@ export function PageHeader({
             </div>
           )}
         </div>
-        {factLine && <div className="mt-1">{factLine}</div>}
+        {factLine && <div className="mt-0.5">{factLine}</div>}
         {description != null && (
           <p className="min-w-0 text-sm/5 wrap-anywhere text-muted-foreground">
             {description}
@@ -187,7 +187,7 @@ export const PageWrapper = ({
         // Dense tables opt into `full`; immersive tools reserve the viewport
         // between the shell's fixed top and bottom chrome.
         layout === "contained" &&
-          "mx-auto max-w-7xl px-3 pt-3 md:px-4 2xl:max-w-[90rem]",
+          "mx-auto max-w-7xl px-2 pt-2 md:px-3 2xl:max-w-[90rem]",
         layout === "viewport" &&
           "h-[calc(100dvh-var(--app-chrome-top)-var(--app-chrome-bottom)-var(--app-hub-row,0px))] overflow-hidden",
         className,

@@ -32,15 +32,15 @@ export function TodaySection({
   children: ReactNode;
 }) {
   return (
-    <section aria-labelledby={id} className="flex min-w-0 flex-col gap-2">
-      <div className="flex min-h-8 min-w-0 items-baseline justify-between gap-2 px-0.5">
+    <section aria-labelledby={id} className="flex min-w-0 flex-col gap-1">
+      <div className="flex min-h-6 min-w-0 items-baseline justify-between gap-2 px-0.5">
         <div className="flex min-w-0 items-baseline gap-2">
           {domain ? (
             <DomainDot domain={domain} className="size-2 self-center" />
           ) : null}
           <h2
             id={id}
-            className="truncate text-lg font-semibold tracking-[-0.015em] text-foreground-strong"
+            className="truncate text-base font-semibold tracking-[-0.015em] text-foreground-strong"
           >
             {title}
           </h2>
@@ -59,7 +59,7 @@ export function TodaySection({
 
 /**
  * One hairline Today sheet. Section headings inside it (Coming up, Arriving,
- * Cubby handled, nutrition, Your views) read at 14px over a soft hairline, so
+ * Cubby handled, nutrition, Your views) read at 13px over a soft hairline, so
  * every sheet title sits one step under its section.
  */
 export function HomeCard({ children }: { children: ReactNode }) {
@@ -67,7 +67,7 @@ export function HomeCard({ children }: { children: ReactNode }) {
     <Panel
       tone="default"
       flush
-      className="px-4 py-3 [&_[data-slot=section-heading]]:border-hairline-soft [&_[data-slot=section-heading]_h2]:text-base/5 [&_[data-slot=section-heading]_h2]:tracking-[-0.01em] [&_[data-slot=section-heading]_h2]:text-foreground-strong"
+      className="px-3 py-2 [&_[data-slot=section-heading]]:border-hairline-soft [&_[data-slot=section-heading]_h2]:text-sm/5 [&_[data-slot=section-heading]_h2]:tracking-[-0.01em] [&_[data-slot=section-heading]_h2]:text-foreground-strong"
     >
       {children}
     </Panel>
@@ -140,7 +140,7 @@ export function HomeLedgerLine({
     <li className="record-ledger-line">
       <span
         className={cn(
-          "record-ledger-name flex items-center gap-2",
+          "record-ledger-name flex items-center gap-1",
           digest == null && "col-span-2",
         )}
       >

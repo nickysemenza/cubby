@@ -109,7 +109,7 @@ function NeedsYouRows() {
         <Panel
           tone="default"
           flush
-          className="flex min-h-10 flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm"
+          className="flex min-h-10 flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm"
         >
           <Link
             to="/tasks"
@@ -132,7 +132,7 @@ function NeedsYouRows() {
         <Panel
           tone="default"
           flush
-          className="flex min-h-10 items-center gap-2 px-4 py-2 text-sm text-muted-foreground"
+          className="flex min-h-10 items-center gap-2 px-3 py-2 text-sm text-muted-foreground"
         >
           <span
             aria-hidden
@@ -144,7 +144,7 @@ function NeedsYouRows() {
           </span>
         </Panel>
       ) : priority.length > 0 ? (
-        <ul aria-label="Priority questions" className="grid gap-2">
+        <ul aria-label="Priority questions" className="grid gap-1">
           {priority.map((item, index) => (
             <li key={item.id}>
               <NeedsYouCard
@@ -161,7 +161,7 @@ function NeedsYouRows() {
         <Panel
           tone="default"
           flush
-          className="flex min-h-10 flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm text-muted-foreground"
+          className="flex min-h-10 flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm text-muted-foreground"
         >
           <span className="min-w-0">
             <span className="text-foreground">No priority questions.</span>{" "}

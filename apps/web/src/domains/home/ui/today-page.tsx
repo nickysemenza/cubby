@@ -58,9 +58,9 @@ function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
         </PageBand>
       }
     >
-      <div className="@container/today mt-4 pb-8">
-        <div className="grid grid-cols-1 gap-6 @min-[1000px]/today:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-          <div className="flex min-w-0 flex-col gap-6">
+      <div className="@container/today mt-3 pb-6">
+        <div className="grid grid-cols-1 gap-4 @min-[1000px]/today:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+          <div className="flex min-w-0 flex-col gap-4">
             <NeedsYouDigest />
             <TodaySection
               id="today-schedule"
@@ -77,9 +77,9 @@ function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
           </div>
           <aside
             aria-label="Household context"
-            className="flex min-w-0 flex-col gap-6"
+            className="flex min-w-0 flex-col gap-4"
           >
-            <div className="flex min-w-0 flex-col gap-3">
+            <div className="flex min-w-0 flex-col gap-1">
               <HomeCard>
                 <CubbyHandled />
               </HomeCard>

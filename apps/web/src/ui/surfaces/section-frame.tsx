@@ -118,10 +118,7 @@ export function SectionFrame({
   const body = (
     <div
       data-slot="section-frame-body"
-      className={cn(
-        "min-w-0 empty:hidden",
-        !untitled && (place === "main" ? "mt-3" : "mt-2"),
-      )}
+      className={cn("min-w-0 empty:hidden", !untitled && "mt-2")}
     >
       {failure ? (
         <InlineLoadFailure error={failure.error} onRetry={failure.onRetry} />
@@ -146,7 +143,7 @@ export function SectionFrame({
         <DisclosureRoot state={{ ...fold, open }}>
           {untitled && fold.pinned ? null : heading}
           {!open && failure ? (
-            <div className={cn("min-w-0", place === "main" ? "mt-3" : "mt-2")}>
+            <div className="mt-2 min-w-0">
               <InlineLoadFailure
                 error={failure.error}
                 onRetry={failure.onRetry}

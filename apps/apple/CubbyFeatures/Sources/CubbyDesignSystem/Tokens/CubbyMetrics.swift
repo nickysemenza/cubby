@@ -2,7 +2,7 @@
 import SwiftUI
 
 package enum CubbyMetrics {
-    static let radiusTray: CGFloat = 16
+    static let radiusTray: CGFloat = 12
     static let radiusSheet: CGFloat = 12
     static let radiusWell: CGFloat = 8
     static let radiusControl: CGFloat = 8

@@ -146,7 +146,7 @@ function SidePanelFrame({
     >
       <div className="@container/panel min-h-0 flex-1 scroll-pt-16 overflow-y-auto overscroll-contain">
         <header className="sticky top-0 z-20 border-b border-border bg-sheet px-4 py-2">
-          <div className="flex items-start gap-3">
+          <div className="flex items-start gap-2">
             {icon ? <div className="shrink-0">{icon}</div> : null}
             <div className="min-w-0 flex-1">
               {eyebrow ? (
@@ -191,7 +191,7 @@ function SidePanelFrame({
       {isRoot && (stepping || close || minimize) ? (
         <footer
           aria-hidden
-          className="hidden shrink-0 items-center gap-3 border-t border-border bg-sidebar px-4 py-2 text-xs text-muted-foreground md:flex"
+          className="hidden shrink-0 items-center gap-3 border-t border-border bg-sidebar px-4 py-1 text-xs text-muted-foreground md:flex"
         >
           {stepping ? (
             <span className="inline-flex items-center gap-1">

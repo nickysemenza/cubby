@@ -193,7 +193,7 @@ export function BulkActionDialog<T extends { id: string }>({
                 // A projection with nothing to show yet marks no outcome.
                 rendered
               ) : (
-                <span className="flex min-w-0 items-center gap-2">
+                <span className="flex min-w-0 items-center gap-1">
                   <ActionGlyph outcome={outcome} />
                   <span className="min-w-0 flex-1 break-words">{rendered}</span>
                 </span>

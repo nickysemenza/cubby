@@ -47,7 +47,7 @@ export function SidebarBuildPopover({
         title={`Build · ${metadata.branch}@${shortCommit}`}
         data-testid="build-metadata"
         className={cn(
-          "size-8 gap-1 px-1 text-muted-foreground hover:text-primary",
+          "size-7 gap-1 px-0.5 text-muted-foreground hover:text-primary",
           expanded && "lg:w-auto",
         )}
       >
@@ -64,28 +64,28 @@ export function SidebarBuildPopover({
         sideOffset={8}
         align="start"
         alignOffset={4}
-        className="max-h-(--available-height) w-[266px] gap-0 overflow-y-auto rounded-sheet p-4"
+        className="max-h-(--available-height) w-[266px] gap-0 overflow-y-auto rounded-sheet p-3"
       >
-        <div className="mb-1 flex items-center justify-between">
+        <div className="mb-0.5 flex items-center justify-between">
           <PopoverTitle className="text-base font-semibold">
             Cubby build
           </PopoverTitle>
           <PopoverPrimitive.Close
             render={<Button variant="ghost" size="icon" />}
             aria-label="Close build details"
-            className="size-8 text-muted-foreground"
+            className="size-7 text-muted-foreground"
           >
-            <CloseIcon aria-hidden className="size-4" />
+            <CloseIcon aria-hidden className="size-3.5" />
           </PopoverPrimitive.Close>
         </div>
         <dl>
-          <div className="flex items-center justify-between gap-2 border-b border-border py-2">
+          <div className="flex items-center justify-between gap-2 border-b border-border py-1">
             <dt className="text-muted-foreground">Branch</dt>
             <dd className="min-w-0 text-right font-mono text-xs wrap-anywhere">
               {metadata.branch}
             </dd>
           </div>
-          <div className="flex items-center justify-between gap-2 border-b border-border py-2">
+          <div className="flex items-center justify-between gap-2 border-b border-border py-1">
             <dt className="text-muted-foreground">Commit</dt>
             <dd className="font-mono text-xs">
               {commit ? (
@@ -104,7 +104,7 @@ export function SidebarBuildPopover({
             </dd>
           </div>
           {buildDate && (
-            <div className="flex items-center justify-between gap-2 border-b border-border py-2">
+            <div className="flex items-center justify-between gap-2 border-b border-border py-1">
               <dt className="text-muted-foreground">Built</dt>
               <dd>{buildDate}</dd>
             </div>
@@ -156,7 +156,7 @@ export function AppFooter({ metadata }: { metadata: BuildMetadata }) {
         align="center"
         justify="between"
         gap="sm"
-        className="mx-auto w-full max-w-7xl px-4 py-2 font-mono text-2xs text-muted-foreground md:px-6"
+        className="mx-auto w-full max-w-7xl px-4 py-1 font-mono text-2xs text-muted-foreground md:px-6"
       >
         <Row align="center" gap="sm">
           <span data-testid="build-metadata">

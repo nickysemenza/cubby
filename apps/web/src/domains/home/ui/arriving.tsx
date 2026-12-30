@@ -126,7 +126,7 @@ function Convergence({ convergence }: { convergence: Arrival["convergence"] }) {
             key={key}
             data-seen={seen ? "true" : "false"}
             className={cn(
-              "inline-flex items-center gap-1 rounded-chip border px-2 py-0.5 text-2xs leading-tight whitespace-nowrap",
+              "inline-flex items-center gap-1 rounded-chip border px-1 py-0.5 text-2xs leading-tight whitespace-nowrap",
               seen
                 ? "border-positive/30 bg-positive/12 text-foreground"
                 : "border-dashed border-border text-muted-foreground",
@@ -200,10 +200,10 @@ function ArrivalDetails({
           {arrival.purchaseShortcode ? "Contents unknown" : "Unlinked shipment"}
         </span>
       )}
-      <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs leading-tight text-muted-foreground">
+      <span className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-2xs leading-tight text-muted-foreground">
         <span
           className={cn(
-            "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 whitespace-nowrap",
+            "inline-flex items-center gap-1 rounded-full border px-1 py-0.5 whitespace-nowrap",
             status.tone === "live" &&
               "border-positive/35 bg-positive/12 text-positive",
             status.tone === "warn" &&
@@ -366,7 +366,7 @@ export function Arriving() {
                       />
                     }
                     trailing={
-                      <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                      <span className="inline-flex flex-wrap items-center justify-end gap-1">
                         {arrival.convergence.delivered &&
                         arrival.receivable.length > 0 ? (
                           <ReceiveArrival receivable={arrival.receivable} />

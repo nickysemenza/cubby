@@ -53,7 +53,7 @@
   align-items: center;
   gap: var(--brand-space-1);
   height: 20px;
-  padding: 0 var(--brand-space-2);
+  padding: 0 var(--brand-space-1);
   border-radius: var(--brand-radius-chip);
   font-size: var(--orchard-text-floor);
   font-weight: 500;
@@ -91,7 +91,7 @@
   font-size: var(--orchard-text-floor);
   font-variant-numeric: tabular-nums;
   line-height: 1.25;
-  padding: 2px var(--brand-space-2);
+  padding: 2px var(--brand-space-1);
   border-radius: var(--brand-radius-chip);
   background: var(--brand-inset);
   color: var(--brand-foreground-secondary);
@@ -119,8 +119,8 @@
   align-items: center;
   justify-content: center;
   gap: var(--brand-space-1);
-  height: 32px;
-  padding: 0 var(--brand-space-3);
+  height: 28px;
+  padding: 0 var(--brand-space-2);
   border-radius: var(--brand-radius-control);
   background: var(--brand-interaction);
   color: var(--brand-on-accent);

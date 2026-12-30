@@ -139,8 +139,8 @@
     {
       "name": "tray",
       "token": "radius-tray",
-      "value": "16px",
-      "px": 16
+      "value": "12px",
+      "px": 12
     },
     {
       "name": "sheet",

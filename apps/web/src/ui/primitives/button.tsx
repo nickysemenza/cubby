@@ -29,10 +29,10 @@ const buttonVariants = cva(
         // that same opacity dim with no transform. Compact table controls
         // (`sm`, `xs`, `icon-*`) keep the immediate opacity-only feedback.
         default:
-          "h-(--control-height) gap-2 px-3 text-sm has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-4 transition-[color,background-color,border-color,transform,opacity] duration-(--brand-motion-fast) ease-cozy enabled:active:scale-[0.98] aria-disabled:active:scale-100 active:opacity-100 motion-reduce:active:scale-100 motion-reduce:active:opacity-90",
-        xs: "h-(--control-height-xs) gap-1 px-2 text-2xs has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-(--control-height-sm) gap-1 px-2 text-sm has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-3",
-        lg: "h-10 gap-2 px-4 text-base [&_svg:not([class*='size-'])]:size-4 transition-[color,background-color,border-color,transform,opacity] duration-(--brand-motion-fast) ease-cozy enabled:active:scale-[0.98] aria-disabled:active:scale-100 active:opacity-100 motion-reduce:active:scale-100 motion-reduce:active:opacity-90",
+          "h-(--control-height) gap-1 px-2 text-sm has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*='size-'])]:size-4 transition-[color,background-color,border-color,transform,opacity] duration-(--brand-motion-fast) ease-cozy enabled:active:scale-[0.98] aria-disabled:active:scale-100 active:opacity-100 motion-reduce:active:scale-100 motion-reduce:active:opacity-90",
+        xs: "h-(--control-height-xs) gap-1 px-1 text-2xs has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 [&_svg:not([class*='size-'])]:size-3",
+        sm: "h-(--control-height-sm) gap-1 px-2 text-sm has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 [&_svg:not([class*='size-'])]:size-3",
+        lg: "h-10 gap-2 px-3 text-base [&_svg:not([class*='size-'])]:size-4 transition-[color,background-color,border-color,transform,opacity] duration-(--brand-motion-fast) ease-cozy enabled:active:scale-[0.98] aria-disabled:active:scale-100 active:opacity-100 motion-reduce:active:scale-100 motion-reduce:active:opacity-90",
         icon: "size-(--control-height) [&_svg:not([class*='size-'])]:size-4",
         "icon-xs": "size-(--control-height-xs) [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-(--control-height-sm) [&_svg:not([class*='size-'])]:size-3",

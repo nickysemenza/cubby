@@ -222,14 +222,14 @@
 }
 
 @utility heading-page {
-  @apply font-display text-2xl font-semibold tracking-[-0.02em] text-foreground-strong;
+  @apply font-display text-xl font-semibold tracking-[-0.02em] text-foreground-strong;
 
-  /* A desktop title sits in the 48px frame row, clearly leading section headings. */
+  /* A desktop title sits in the 40px frame row, clearly leading 14px section headings. */
   @media (min-width: 48rem) and (hover: hover) and (pointer: fine) {
     :root:not([data-hosted-workspace]) & {
-      font-size: var(--text-xl);
-      line-height: var(--text-xl--line-height);
-      letter-spacing: -0.02em;
+      font-size: var(--text-lg);
+      line-height: var(--text-lg--line-height);
+      letter-spacing: -0.015em;
     }
   }
 }
@@ -395,12 +395,12 @@
   --table-subline-leading: 1rem;
   --table-checkbox-size: 1rem;
   --table-checkbox-glyph: 0.875rem;
-  --nav-row-height: 28px;
+  --nav-row-height: 24px;
   --pill-height: 20px;
   --pill-font-size: var(--text-2xs);
   --record-pill-height: 22px;
   --record-pill-mark: 16px;
-  --fact-row-height: 1.75rem;
+  --fact-row-height: 1.5rem;
   --control-height: 32px;
   --control-height-sm: 24px;
   --control-height-xs: 24px;
@@ -409,11 +409,11 @@
   --ledger-label-width: 9rem;
   --ledger-column-gap: 0.75rem;
   --ledger-label-height: var(--input-height);
-  --section-heading-pad: 0.5rem;
+  --section-heading-pad: 0.25rem;
   --section-body-gap: 0.5rem;
-  --app-sidebar-expanded-width: 13rem;
+  --app-sidebar-expanded-width: 12.5rem;
   --app-sidebar-collapsed-width: 3rem;
-  --app-sidebar-header-height: 3rem;
+  --app-sidebar-header-height: 2.5rem;
   --side-panel-width: 28rem;
 }
 
@@ -425,14 +425,14 @@
     --table-cell-leading: 16px;
     --table-identity-gap: 0px;
     --table-subline-leading: 16px;
-    --input-height: 32px;
-    --control-height: 32px;
+    --input-height: 28px;
+    --control-height: 28px;
     --control-height-sm: 24px;
-    --fact-row-height: 1.75rem;
+    --fact-row-height: 1.5rem;
     --ledger-label-width: 8rem;
-    --ledger-column-gap: 0.75rem;
+    --ledger-column-gap: 0.5rem;
     --section-heading-pad: 0.25rem;
-    --section-body-gap: 0.5rem;
+    --section-body-gap: 0.25rem;
     --compact-fact-pad: 0.125rem;
   }
 }
@@ -632,7 +632,7 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  /* Concentric Radius Ladder (4px chip, 8px control/well, 12px sheet/card, 16px tray, 999px pill) */
+  /* Concentric Radius Ladder (4px chip, 8px control/well, 12px sheet/card/tray, 999px pill) */
   --radius-inner-chip: var(--brand-radius-inner-chip);
   --radius-inner-control: var(--brand-radius-inner-control);
   --radius-chip: var(--brand-radius-chip);

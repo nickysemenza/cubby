@@ -6,7 +6,7 @@
   the grid places it, so that order needs no second copy.
 */
 .record-page {
-  --section-frame-pad: 1rem;
+  --section-frame-pad: 0.75rem 1rem;
 }
 .record-page-columns {
   display: grid;
@@ -32,8 +32,8 @@
   flex: 0 1 auto;
 }
 .record-page-tabs .record-tab {
-  height: 2.5rem;
-  gap: 0.5rem;
+  height: 2rem;
+  gap: 0.25rem;
   padding: 0 0.5rem;
   font-size: var(--text-sm);
 }
@@ -42,7 +42,7 @@
   color: var(--primary);
 }
 .record-page-summary {
-  padding: 1rem 1rem 0;
+  padding: 0.75rem 1rem 0;
 }
 .record-page-empty {
   padding: var(--section-frame-pad);
@@ -51,7 +51,7 @@
 }
 
 .record-page-side {
-  --section-frame-pad: 0.75rem 1rem;
+  --section-frame-pad: 0.75rem;
   /* Hollow source dots fill with the popover colour: match the surface. */
   --color-popover: var(--card);
 }
@@ -156,9 +156,9 @@
   width: 100%;
   min-height: 2.75rem;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.25rem;
   border-top: 1px solid var(--hairline-soft);
-  padding: 0 1rem;
+  padding: 0 0.75rem;
   color: var(--link);
   font-size: var(--text-sm);
   outline: none;
@@ -204,7 +204,7 @@
     grid-template-columns: minmax(0, 1fr) 18.5rem;
     /* An empty notice row must not push the content down. */
     grid-template-rows: auto minmax(0, 1fr);
-    gap: 0 1rem;
+    gap: 0 0.75rem;
   }
   .record-page-main {
     grid-column: 1;
@@ -219,7 +219,7 @@
   .record-page-notices {
     grid-column: 1;
     grid-row: 1;
-    margin-bottom: 1rem;
+    margin-bottom: 0.75rem;
   }
   /* Beside the content, the figures keep the top of the column. */
   .record-page-figures {

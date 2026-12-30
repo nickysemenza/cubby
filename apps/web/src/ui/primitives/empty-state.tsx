@@ -36,7 +36,7 @@ export function EmptyState({
         data-slot="empty-state"
         data-size="inline"
         className={cn(
-          "rounded-sheet border border-dashed border-hairline-strong px-3 py-3 text-sm/4.5 text-muted-foreground [&_a]:text-link [&_a]:hover:underline",
+          "rounded-sheet border border-dashed border-hairline-strong px-3 py-2 text-sm/4.5 text-muted-foreground [&_a]:text-link [&_a]:hover:underline",
           className,
         )}
         {...props}
@@ -57,7 +57,7 @@ export function EmptyState({
       {...props}
     >
       {Mark && (
-        <Mark aria-hidden className="mb-2 size-5 text-muted-foreground" />
+        <Mark aria-hidden className="mb-1 size-5 text-muted-foreground" />
       )}
       <p className="max-w-md">{children}</p>
       {description != null && (

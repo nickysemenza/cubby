@@ -53,14 +53,14 @@ export function SidebarRailLeaf({
           {...navItemLinkProps(item, active)}
           current={active}
           className={cn(
-            "relative mb-0.5 flex size-8 items-center justify-center rounded-control transition-colors",
+            "relative mb-0.5 flex size-7 items-center justify-center rounded-control transition-colors",
             active
               ? navCurrentClass
               : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
           )}
         >
           <Icon
-            className={cn("size-4", !active && navIconClass(item))}
+            className={cn("size-3.5", !active && navIconClass(item))}
             weight={active ? "fill" : "regular"}
           />
           {badge}
@@ -94,7 +94,7 @@ const SidebarFullLeaf = memo(function SidebarFullLeaf({
           {...navItemLinkProps(item, active)}
           current={active}
           className={cn(
-            "flex min-h-8 min-w-0 items-center gap-2 rounded-control px-2 py-1 text-sm leading-5",
+            "flex min-h-7 min-w-0 items-center gap-2 rounded-control px-2 py-0.5 text-sm leading-5",
             active
               ? navCurrentClass
               : heading
@@ -110,7 +110,7 @@ const SidebarFullLeaf = memo(function SidebarFullLeaf({
             <Icon
               // Centred on the 20px domain tiles below, so every label lines up.
               className={cn(
-                "mx-0.5 size-4 shrink-0",
+                "mx-0.5 size-3.5 shrink-0",
                 !active && navIconClass(item),
               )}
               weight={active ? "fill" : "regular"}
@@ -167,7 +167,7 @@ function SidebarSection({
     <li
       className={
         expanded
-          ? "not-first:mt-2"
+          ? "not-first:mt-1"
           : links.length > 0
             ? "mb-1 border-b border-border pb-1"
             : undefined

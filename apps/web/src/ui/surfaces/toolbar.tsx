@@ -36,12 +36,12 @@ export function Toolbar({
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {start != null && (
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
             {start}
           </div>
         )}
         {end != null && (
-          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
             {end}
           </div>
         )}

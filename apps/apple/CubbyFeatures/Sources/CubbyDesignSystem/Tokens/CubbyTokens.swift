@@ -15,7 +15,7 @@ package enum CubbyTokens {
 
     /// The window and screen ground.
     package static let canvas = Color("Canvas")
-    /// A sidebar or edge region on the canvas (`Radius.tray`, 16pt). Never wraps inline sheets.
+    /// A sidebar or edge region on the canvas (`Radius.tray`, 12pt). Never wraps inline sheets.
     package static let tray = Color("Tray")
     /// A flat sheet or card on the canvas, edged by a 1pt hairline (`Radius.sheet`, 12pt).
     package static let surface = Color("Surface")
@@ -147,7 +147,7 @@ package enum CubbyTokens {
         package static let sectionGap = Space.sm
         package static let sheetInset = Space.sm
     #else
-        package static let sectionGap = Space.xl
+        package static let sectionGap = Space.lg
         package static let sheetInset = Space.lg
     #endif
 
@@ -160,10 +160,10 @@ package enum CubbyTokens {
         package static let hitTarget: CGFloat = 44
     #endif
     /// Ink density, web's desktop metrics on Mac and the touch target on iOS. A control or text
-    /// input is at least `controlHeight` tall (32pt Mac, 44pt iOS); a list, table or checklist row
+    /// input is at least `controlHeight` tall (28pt Mac, 44pt iOS); a list, table or checklist row
     /// at least `rowHeight` (34pt Mac, 44pt iOS). Rows and controls grow with Dynamic Type.
     #if os(macOS)
-        package static let controlHeight: CGFloat = 32
+        package static let controlHeight: CGFloat = 28
         package static let rowHeight: CGFloat = 34
     #else
         package static let controlHeight: CGFloat = touchTarget

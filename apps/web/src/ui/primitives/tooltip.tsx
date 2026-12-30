@@ -234,7 +234,7 @@ function TooltipContent({
           data-slot="tooltip-content"
           className={cn(
             popoverElevationClassName,
-            "origin-(--transform-origin) bg-foreground text-background z-50 w-fit max-w-xs rounded-control px-3 py-2 text-xs **:data-[slot=kbd]:rounded-chip",
+            "origin-(--transform-origin) bg-foreground text-background z-50 w-fit max-w-xs rounded-control px-2 py-1 text-xs **:data-[slot=kbd]:rounded-chip",
             "transition-[opacity,transform,scale,translate] duration-(--brand-motion-fast) ease-cozy data-ending-style:duration-(--brand-motion-exit) data-instant:transition-none",
             "data-starting-style:opacity-0 data-starting-style:scale-[0.96] data-ending-style:opacity-0 data-ending-style:scale-[0.96]",
             "data-[side=bottom]:data-starting-style:-translate-y-1 data-[side=bottom]:data-ending-style:-translate-y-1",

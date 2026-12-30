@@ -22,7 +22,7 @@ export function WhereIsMyUpdate() {
     {
       label: "Photos",
       value: photoRun ? (
-        <span className="inline-flex flex-wrap items-center gap-x-2">
+        <span className="inline-flex flex-wrap items-center gap-x-1">
           <EntityRefLink
             entity="run"
             id={photoRun.shortcode}

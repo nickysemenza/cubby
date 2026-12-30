@@ -71,7 +71,7 @@ export function DisclosureTrigger({
   return (
     <Collapsible.Trigger
       className={cn(
-        "group/disclosure -my-1 flex min-h-11 min-w-0 items-center gap-2 rounded-sm py-1 text-left outline-none hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0",
+        "group/disclosure -my-1 flex min-h-11 min-w-0 items-center gap-1 rounded-sm py-1 text-left outline-none hover:text-foreground-strong focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0",
         className,
       )}
     >

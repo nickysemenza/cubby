@@ -76,7 +76,7 @@ function RouteTabs({
           >
             <span
               className={cn(
-                "inline-flex h-7 items-center gap-2 rounded-full px-3 text-sm font-medium transition-colors duration-(--brand-motion-fast) ease-cozy",
+                "inline-flex h-7 items-center gap-1 rounded-full px-2 text-sm font-medium transition-colors duration-(--brand-motion-fast) ease-cozy",
                 active
                   ? "bg-fill-2 text-foreground-strong"
                   : "group-hover/hub-tab:bg-fill-1",
