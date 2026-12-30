@@ -22,6 +22,11 @@ extension HouseholdPulseSnapshot {
             needsYouCount: data.needsYouCount,
             arrivingCount: arriving.count,
             deliveries: arriving.map(Delivery.init),
+            householdDeliveredToday: data.householdDeliveredToday.map {
+                HouseholdDelivery(
+                    id: $0.id, recipientFirstName: $0.recipientFirstName, carrier: $0.carrier,
+                    deliveredAt: $0.deliveredAt, statusDay: $0.statusDay)
+            },
             quietHoursActive: pulse.meta.quietHoursActive,
             quietHoursUntil: pulse.meta.quietHoursUntil,
             updatedAt: pulse.meta.computedAt ?? now)
@@ -33,7 +38,13 @@ extension HouseholdPulseSnapshot.Delivery {
         self.init(
             shipmentShortcode: item.shipmentShortcode, purchaseShortcode: item.purchaseShortcode,
             vendorName: item.vendorName, carrier: item.carrier, etaDate: item.etaDate,
-            etaWindow: item.etaWindow, itemSummary: item.itemSummary, itemCount: item.itemCount,
+            etaWindow: item.etaWindow,
+            etaWindowStart: item.etaWindowStart.valueIfPresent ?? nil,
+            etaWindowEnd: item.etaWindowEnd.valueIfPresent ?? nil,
+            latestLocation: item.latestLocation.valueIfPresent ?? nil,
+            delayReason: item.delayReason.valueIfPresent ?? nil,
+            deliveredAt: item.deliveredAt.valueIfPresent ?? nil,
+            itemSummary: item.itemSummary, itemCount: item.itemCount,
             imageURL: item.imageUrl, imageIsBrandMark: item.imageIsBrandMark,
             carrierImageURL: item.carrierImageUrl, status: item.status,
             statusDay: item.statusDay.valueIfPresent ?? nil,
@@ -104,20 +115,32 @@ public enum DeliveryActivityPlan: Equatable, Sendable {
     /// Three two-line rows plus the single-line header stay comfortably under iOS's 160pt ceiling.
     public static let maxVisible = 3
 
-    /// Visible delivery rows plus total today count and out-for-delivery count.
+    /// Visible delivery rows plus total today count and per-bucket counts.
     public struct Summary: Equatable, Sendable {
         public var items: [HouseholdPulseSnapshot.Delivery]
+        public var householdDelivered: [HouseholdPulseSnapshot.HouseholdDelivery]
         public var totalCount: Int
         public var outForDeliveryCount: Int
+        public var deliveredCount: Int
+        public var delayedCount: Int
         public var allDelivered: Bool
 
         public init(
-            items: [HouseholdPulseSnapshot.Delivery], totalCount: Int,
-            outForDeliveryCount: Int? = nil, allDelivered: Bool
+            items: [HouseholdPulseSnapshot.Delivery],
+            householdDelivered: [HouseholdPulseSnapshot.HouseholdDelivery] = [],
+            totalCount: Int,
+            outForDeliveryCount: Int? = nil,
+            deliveredCount: Int? = nil,
+            delayedCount: Int? = nil,
+            allDelivered: Bool
         ) {
             self.items = items
+            self.householdDelivered = householdDelivered
             self.totalCount = totalCount
             self.outForDeliveryCount = outForDeliveryCount ?? (allDelivered ? 0 : totalCount)
+            self.deliveredCount =
+                deliveredCount ?? (allDelivered ? totalCount : householdDelivered.count)
+            self.delayedCount = delayedCount ?? 0
             self.allDelivered = allDelivered
         }
     }
@@ -141,23 +164,38 @@ public enum DeliveryActivityPlan: Equatable, Sendable {
         let today = snapshot.today(on: HouseholdDay.string(for: now ?? snapshot.updatedAt))
         let outForDelivery = today.outForDelivery
         let deliveredToday = today.deliveredToday
+        let otherDelivered = today.householdDeliveredToday
+        let totalDelivered = deliveredToday.count + otherDelivered.count
         // Starts when something is out for delivery; stays running while something is out for
         // delivery or delayed.
         let hasActive = !outForDelivery.isEmpty || (hasRunningActivity && !today.delayed.isEmpty)
 
         if hasActive {
-            let ordered = today.ordered
+            // Order: out for delivery -> own delivered -> household delivered -> delayed -> due today.
+            let beforeHousehold = outForDelivery + deliveredToday
+            let afterHousehold = today.delayed + today.dueToday
+            let ownBeforeCap = Array(beforeHousehold.prefix(cap))
+            let remainingAfterBefore = max(0, cap - ownBeforeCap.count)
+            let visibleHousehold = Array(otherDelivered.prefix(remainingAfterBefore))
+            let remainingAfterHousehold = max(0, remainingAfterBefore - visibleHousehold.count)
+            let ownAfterCap = Array(afterHousehold.prefix(remainingAfterHousehold))
+            let visibleOwn = ownBeforeCap + ownAfterCap
+            let total = beforeHousehold.count + otherDelivered.count + afterHousehold.count
             let summary = Summary(
-                items: Array(ordered.prefix(cap)), totalCount: ordered.count,
-                outForDeliveryCount: outForDelivery.count, allDelivered: false)
+                items: visibleOwn, householdDelivered: visibleHousehold, totalCount: total,
+                outForDeliveryCount: outForDelivery.count, deliveredCount: totalDelivered,
+                delayedCount: today.delayed.count, allDelivered: false)
             return hasRunningActivity ? .update(summary) : .start(summary)
         }
         guard hasRunningActivity else { return .none }
-        if !deliveredToday.isEmpty {
+        if totalDelivered > 0 {
+            let visibleOwn = Array(deliveredToday.prefix(cap))
+            let visibleHousehold = Array(otherDelivered.prefix(max(0, cap - visibleOwn.count)))
             return .endDelivered(
                 Summary(
-                    items: Array(deliveredToday.prefix(cap)), totalCount: deliveredToday.count,
-                    outForDeliveryCount: 0, allDelivered: true))
+                    items: visibleOwn, householdDelivered: visibleHousehold,
+                    totalCount: totalDelivered, outForDeliveryCount: 0,
+                    deliveredCount: totalDelivered, delayedCount: 0, allDelivered: true))
         }
         return .endImmediate
     }

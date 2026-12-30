@@ -9,10 +9,10 @@ enum KitchenSinkTokensSection {
         .rendered(
             "tokensOverview",
             layer: .tokens,
-            title: "CubbyTokens: Colour Grammar, Geometry & Type",
+            title: "CubbyTokens: Colour Grammar, Geometry, Type & Lists",
             files: ["Tokens/CubbyTokens.swift"],
             summary:
-                "Generated colour groups (including input, menu-focus and proposal edges), 7 AppDomains, spacing rhythm, the flat paper-and-hairline radius ladder, and Dynamic Type styles from packages/design-tokens/tokens.json."
+                "Generated colour groups (including input, menu-focus and proposal edges), 7 AppDomains, spacing rhythm, the flat paper-and-hairline radius ladder, native list density, and Dynamic Type styles from packages/design-tokens/tokens.json."
         ) { KitchenSinkTokensSpecimen(config: $0) },
         .nonVisual(
             "cubbyMetrics",
@@ -118,6 +118,8 @@ private struct KitchenSinkTokensSpecimen: View {
                 }
             }
 
+            KitchenSinkListDensitySpecimen(config: config)
+
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("Type scale (Font.cubby*)").cubbyEyebrow()
                 let sample = config.pick(
@@ -165,6 +167,37 @@ private struct KitchenSinkTokensSpecimen: View {
                 .foregroundStyle(CubbyTokens.foregroundSecondary)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct KitchenSinkListDensitySpecimen: View {
+    let config: KitchenSinkConfig
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            Text("Native list spacing").cubbyEyebrow()
+            List {
+                Section("Section insets") {
+                    Text("Sand the potting bench")
+                    Text("Oil the bench")
+                }
+            }
+            .listStyle(.inset)
+            .cubbySectionStyle()
+            .frame(height: 110)
+
+            List {
+                Section("Compact detail") {
+                    LabeledContent("Location") {
+                        Text(config.pick("Workshop", "Covered work area beside the potting shed"))
+                    }
+                    LabeledContent("Time", value: "45 min")
+                }
+            }
+            .listStyle(.inset)
+            .cubbyDetailDensity()
+            .frame(height: config.pick(110, 145))
         }
     }
 }

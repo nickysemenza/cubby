@@ -25,8 +25,7 @@ const sourceUse = z.strictObject({ spentUsd: z.number().nonnegative() });
 
 /**
  * Frontier chat-model spend in the current fixed UTC window, reported for
- * diagnostics only (ADR 0027). Each included source sums standard API cost.
- * Paid sums charged cost.
+ * diagnostics only (ADR 0045). Each included source sums standard API cost.
  */
 const aiBudgetStatus = z.strictObject({
   windowStart: z.iso.datetime(),
@@ -54,9 +53,9 @@ export type ChatGptPlanAvailability = z.infer<typeof chatGptPlanAvailability>;
 
 /**
  * Whether a provider accepts this funding source: `refused` after a recorded
- * funding refusal (a Console spend limit, a spent credit balance, an empty AI
- * Gateway balance) until the date it names or the window end (`until`), probed
- * once per window; `reason` keeps the provider's raw refusal.
+ * funding refusal (a Console spend limit or a spent credit balance) until the
+ * date it names or the window end (`until`), probed once per window; `reason`
+ * keeps the provider's raw refusal.
  */
 const fundingRefusalState = z.strictObject({
   state: z.enum(["available", "refused"]),
@@ -65,10 +64,7 @@ const fundingRefusalState = z.strictObject({
 });
 
 /** The funding sources whose recorded refusal a member can clear. */
-export const fundingRefusalSource = z.enum([
-  ...CREDIT_SOURCE_IDS,
-  "paid",
-] as const);
+export const fundingRefusalSource = z.enum(CREDIT_SOURCE_IDS);
 export type FundingRefusalSource = z.infer<typeof fundingRefusalSource>;
 
 /**
@@ -84,7 +80,6 @@ const fundingAvailability = z.strictObject({
       "plan_limit",
       "disconnected",
       "needs_reauthorization",
-      "gateway_balance_empty",
     ])
     .nullable(),
   until: z.iso.datetime().nullable(),
@@ -94,8 +89,8 @@ export type FundingAvailability = z.infer<typeof fundingAvailability>;
 const withAvailability = { availability: fundingAvailability };
 
 /**
- * Household-wide frontier AI funding (ADR 0027): provider credit refusals, the
- * plan's state and the paid gateway refusal decide when background work waits.
+ * Household-wide frontier AI funding (ADR 0045): provider credit refusals and
+ * the plan's state decide when background work waits.
  */
 export const aiFundingStatus = aiBudgetStatus.extend({
   /**
@@ -114,7 +109,6 @@ export const aiFundingStatus = aiBudgetStatus.extend({
   plan: sourceUse
     .extend(chatGptPlanAvailability.shape)
     .extend(withAvailability),
-  paid: sourceUse.extend(fundingRefusalState.shape).extend(withAvailability),
 });
 export type AiFundingStatus = z.infer<typeof aiFundingStatus>;
 

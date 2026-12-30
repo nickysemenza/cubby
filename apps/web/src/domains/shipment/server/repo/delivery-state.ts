@@ -13,7 +13,11 @@ import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import { type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
+import {
+  householdDateTime,
+  householdLocalDate,
+  shiftPlainDate,
+} from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
@@ -75,16 +79,29 @@ function formatTwelveHour(hour24: number, minute: number): string {
   return `${hour12}:${String(minute).padStart(2, "0")} ${period}`;
 }
 
+function parseClockMinutes(
+  hourRaw: string,
+  minuteRaw: string | undefined,
+  meridiemRaw: string,
+): { label: string; minutes: number } | null {
+  const hour = Number(hourRaw);
+  const minute = Number(minuteRaw ?? "0");
+  if (hour < 1 || hour > 12 || minute < 0 || minute > 59) return null;
+  const isPm = meridiemRaw.toLowerCase().startsWith("p");
+  const period = isPm ? "PM" : "AM";
+  const hour24 = (hour % 12) + (isPm ? 12 : 0);
+  return {
+    label: `${hour}:${String(minute).padStart(2, "0")} ${period}`,
+    minutes: hour24 * 60 + minute,
+  };
+}
+
 function normalizeClockToken(
   hourRaw: string,
   minuteRaw: string | undefined,
   meridiemRaw: string,
 ): string | null {
-  const hour = Number(hourRaw);
-  const minute = Number(minuteRaw ?? "0");
-  if (hour < 1 || hour > 12 || minute < 0 || minute > 59) return null;
-  const period = meridiemRaw.toLowerCase().startsWith("p") ? "PM" : "AM";
-  return `${hour}:${String(minute).padStart(2, "0")} ${period}`;
+  return parseClockMinutes(hourRaw, minuteRaw, meridiemRaw)?.label ?? null;
 }
 
 const CLOCK_PART = String.raw`(\d{1,2})(?::(\d{2}))?\s*([ap](?:\.?\s?m\.?)?)`;
@@ -99,18 +116,34 @@ const DEADLINE_CLOCK_PATTERN = new RegExp(
 const LOCAL_CLOCK_PATTERN =
   /^\d{4}-\d{2}-\d{2}[T ](\d{2}):(\d{2})(?::\d{2})?$/u;
 
-function explicitEtaClock(raw: string): string | null {
+function explicitEtaClock(raw: string): {
+  label: string;
+  startMinutes: number | null;
+  endMinutes: number | null;
+} | null {
   const range = EXPLICIT_RANGE_PATTERN.exec(raw);
   if (range) {
-    const start = normalizeClockToken(range[1]!, range[2], range[3]!);
-    const end = normalizeClockToken(range[4]!, range[5], range[6]!);
-    if (start && end) return `${start} – ${end}`;
+    const start = parseClockMinutes(range[1]!, range[2], range[3]!);
+    const end = parseClockMinutes(range[4]!, range[5], range[6]!);
+    if (start && end) {
+      return {
+        label: `${start.label} – ${end.label}`,
+        startMinutes: start.minutes < end.minutes ? start.minutes : null,
+        endMinutes: start.minutes < end.minutes ? end.minutes : null,
+      };
+    }
   }
 
   const deadline = DEADLINE_CLOCK_PATTERN.exec(raw);
   if (!deadline) return null;
   const clock = normalizeClockToken(deadline[2]!, deadline[3], deadline[4]!);
-  return clock ? `${deadline[1]!.toLowerCase()} ${clock}` : null;
+  return clock
+    ? {
+        label: `${deadline[1]!.toLowerCase()} ${clock}`,
+        startMinutes: null,
+        endMinutes: null,
+      }
+    : null;
 }
 
 function fallbackEtaClock(candidate: EtaCandidate): string | null {
@@ -130,7 +163,12 @@ function fallbackEtaClock(candidate: EtaCandidate): string | null {
 export function resolveDeliveryEstimate(
   etaDay: string | null,
   candidates: readonly EtaCandidate[] | null | undefined,
-): { bounds: ShipmentEstimateBounds | null; window: string | null } {
+): {
+  bounds: ShipmentEstimateBounds | null;
+  window: string | null;
+  windowStart: string | null;
+  windowEnd: string | null;
+} {
   const onDay =
     candidates?.filter((candidate) => candidate.day === etaDay) ?? [];
   const carrier = onDay.filter((candidate) => candidate.carrier);
@@ -139,16 +177,37 @@ export function resolveDeliveryEstimate(
     const bounds = candidate.bounds ?? null;
     const dates = formatDeliveryEstimateBounds(bounds);
     const clock = explicitEtaClock(candidate.rawStatus ?? "");
-    if (bounds || clock)
+    if (bounds || clock) {
+      let windowStart: string | null = null;
+      let windowEnd: string | null = null;
+      if (
+        etaDay &&
+        /^\d{4}-\d{2}-\d{2}$/u.test(etaDay) &&
+        clock?.startMinutes != null &&
+        clock.endMinutes != null &&
+        clock.startMinutes < clock.endMinutes
+      ) {
+        const start = householdDateTime(etaDay, clock.startMinutes);
+        const end = householdDateTime(etaDay, clock.endMinutes);
+        if (start.getTime() < end.getTime()) {
+          windowStart = start.toISOString();
+          windowEnd = end.toISOString();
+        }
+      }
       return {
         bounds,
-        window: [dates, clock].filter(Boolean).join(" · ") || null,
+        window: [dates, clock?.label].filter(Boolean).join(" · ") || null,
+        windowStart,
+        windowEnd,
       };
+    }
   }
 
   return {
     bounds: null,
     window: sameDay.map(fallbackEtaClock).find(Boolean) ?? null,
+    windowStart: null,
+    windowEnd: null,
   };
 }
 

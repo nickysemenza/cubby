@@ -1,8 +1,4 @@
-import {
-  CHAT_PROVIDERS,
-  QUALITY_MODEL,
-  getChatModelConfig,
-} from "@cubby/schemas/values/ai/models";
+import { CHAT_PROVIDERS, QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
   afterEach,
@@ -69,21 +65,19 @@ describe("gatewayFetch provider transport", () => {
     });
 
     const sent = calls[0];
-    expect(sent?.url).toMatch(/\/ai\/v1\/messages\?beta=true$/);
+    expect(sent?.url).toMatch(/\/anthropic\/v1\/messages\?beta=true$/);
     expect(sent?.headers.get("anthropic-version")).toBe("2023-06-01");
-    for (const name of ["cf-aig-authorization", "x-api-key", "content-length"])
+    for (const name of ["authorization", "x-api-key", "content-length"])
       expect(sent?.headers.has(name)).toBe(false);
-    expect(sent?.headers.get("authorization")).toBe(
+    expect(sent?.headers.get("cf-aig-authorization")).toBe(
       "Bearer synthetic-gateway-token",
     );
-    expect(sent?.headers.get("cf-aig-gateway-id")).toBe("cubby");
     expect(sent?.headers.get("cf-aig-skip-cache")).toBe("true");
     expect(JSON.parse(sent?.headers.get("cf-aig-metadata") ?? "{}")).toEqual(
       outbound,
     );
     expect(await sent?.json()).toEqual({
-      model: getChatModelConfig(CHAT_PROVIDERS.anthropic.models.standard)
-        .unifiedModelId,
+      model: CHAT_PROVIDERS.anthropic.models.standard,
     });
     controller.abort();
     expect(sent?.signal.aborted).toBe(true);

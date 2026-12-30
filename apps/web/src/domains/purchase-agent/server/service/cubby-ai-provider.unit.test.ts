@@ -7,7 +7,7 @@ import {
 import { createModels } from "@earendil-works/pi-ai/models";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { chatAttemptOutcome } from "~/server/ai/pi-providers";
+import { chatAttemptOutcome, piTokenUsage } from "~/server/ai/pi-providers";
 
 import { createContextRecorder } from "./context-breakdown";
 import {
@@ -93,7 +93,7 @@ describe("createCubbyGatewayFetch", () => {
         {
           path: "/openai/responses",
           body: expect.objectContaining({ model: QUALITY_MODEL, input: [] }),
-          credit: null,
+          credit: "subscriber-credit",
         },
       ]);
     },
@@ -238,11 +238,10 @@ describe("createCubbyGatewayFetch", () => {
           "subscriber_credit",
           "subscription",
           ...(search ? [] : ["google_credit"]),
-          ...(includedOnly ? [] : ["paid"]),
         ]);
-        expect(result.stopReason === "error").toBe(includedOnly);
-        expect(chatAttemptOutcome(result)?.refusal != null).toBe(includedOnly);
-        expect(paid).toHaveBeenCalledTimes(includedOnly ? 0 : 1);
+        expect(result.stopReason).toBe("error");
+        expect(chatAttemptOutcome(result)?.refusal).not.toBeNull();
+        expect(paid).not.toHaveBeenCalled();
         expect(hosted.mock.calls.length > 0).toBe(search);
       }
     },
@@ -372,7 +371,7 @@ describe("createCubbyGatewayFetch", () => {
       gateway: () => gateway(run),
       recorder: createContextRecorder(),
       subscription: async () => null,
-      beforePaidRequest: async () => {
+      beforeCreditRequest: async () => {
         throw new Error("AI budget reached: synthetic window");
       },
     }))
@@ -433,49 +432,75 @@ describe("createCubbyGatewayFetch", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  // Subscription responses must not acquire API prices in the persisted pi
-  // transcript, and a subsequent paid response must retain its API price.
-  it("normalizes subscription costs before forwarding terminal events", async () => {
-    let subscribed = true;
-    const models = createModels();
+  // Subscription and included-credit responses must not acquire charged API
+  // prices in the persisted pi transcript while retaining standard cost.
+  it("normalizes subscription and credit costs before forwarding terminal events", async () => {
+    const planModels = createModels();
     for (const provider of cubbyAgentProviders({
-      policy: { mode: "direct" },
+      policy: { mode: "direct", funding: "subscription" },
       gateway: () => gateway(async () => completedResponse()),
       recorder: createContextRecorder(),
       subscription: async (_body, options) => {
-        if (!subscribed) return null;
         options?.onSelected?.();
         return completedResponse();
       },
     }))
-      models.setProvider(provider);
-    const model = models.getModel("openai", QUALITY_MODEL);
-    if (!model) throw new Error("Missing test model");
-    const stream = models.stream(model, { messages: [] });
+      planModels.setProvider(provider);
+    const planModel = planModels.getModel("openai", QUALITY_MODEL);
+    if (!planModel) throw new Error("Missing test model");
+    const stream = planModels.stream(planModel, { messages: [] });
     let terminalCost: number | undefined;
     for await (const event of stream) {
       if (event.type === "done") terminalCost = event.message.usage.cost.total;
     }
     expect(terminalCost).toBe(0);
     expect((await stream.result()).usage.cost.total).toBe(0);
-    subscribed = false;
-    const paid = await models.complete(model, { messages: [] });
-    expect(paid.usage.cost.total).toBeGreaterThan(0);
+
+    const creditModels = createModels();
+    for (const provider of cubbyAgentProviders({
+      policy: { mode: "direct" },
+      gateway: () => gateway(async () => completedResponse()),
+      recorder: createContextRecorder(),
+    }))
+      creditModels.setProvider(provider);
+    const creditModel = creditModels.getModel("openai", QUALITY_MODEL);
+    if (!creditModel) throw new Error("Missing test model");
+    const credit = await creditModels.complete(creditModel, { messages: [] });
+    expect(credit.usage.cost.total).toBe(0);
+    expect(piTokenUsage(credit).standardCost).toBeGreaterThan(0);
   });
 
-  // Selecting the plan precedes quota refusal. Marking pi unbilled at that
-  // selection would incorrectly erase the final paid fallback's catalog cost.
+  // Selecting the plan precedes quota refusal. A refused subscription advances
+  // to Google credit and records its standard comparison without charging.
   it.each(["http429", "pre-output-stream"] as const)(
-    "keeps paid fallback costs after a selected subscription refuses quota through %s",
+    "advances to Google credit after a selected subscription refuses quota through %s",
     async (protocol) => {
       const transports: string[] = [];
-      const admitted = vi.fn(async () => {});
-      const paid = vi.fn(() =>
-        completedResponse({ "cf-aig-log-id": "synthetic-paid-log" }),
+      const google = vi.fn(
+        () =>
+          new Response(
+            `data: ${JSON.stringify({
+              candidates: [
+                {
+                  content: { role: "model", parts: [{ text: "ok" }] },
+                  finishReason: "STOP",
+                },
+              ],
+              usageMetadata: {
+                promptTokenCount: 100,
+                candidatesTokenCount: 20,
+                totalTokenCount: 120,
+              },
+            })}\n\n`,
+            {
+              headers: {
+                "content-type": "text/event-stream",
+                "cf-aig-log-id": "synthetic-google-log",
+              },
+            },
+          ),
       );
-      const run: AgentGateway["send"] = async (provider, { headers }) => {
-        if (headers.get("cf-aig-byok-alias") !== "subscriber-credit")
-          return paid();
+      const run: AgentGateway["send"] = async (provider) => {
         if (provider === "openai")
           return Response.json(
             { error: { code: "credit_balance_exhausted" } },
@@ -486,22 +511,13 @@ describe("createCubbyGatewayFetch", () => {
             { error: { message: "Your credit balance is too low" } },
             { status: 400 },
           );
-        return Response.json(
-          {
-            error: {
-              code: 402,
-              message: "Your prepayment credits are depleted.",
-            },
-          },
-          { status: 402 },
-        );
+        return google();
       };
       const models = createModels();
       for (const provider of cubbyAgentProviders({
         policy: { mode: "tier" },
         gateway: () => gateway(run),
         recorder: createContextRecorder(),
-        beforePaidRequest: admitted,
         subscription: async (_body, options) => {
           options?.onSelected?.();
           if (protocol === "pre-output-stream") {
@@ -558,17 +574,10 @@ describe("createCubbyGatewayFetch", () => {
           terminalCost = event.message.usage.cost.total;
       const result = await stream.result();
       expect(result.errorMessage).toBeUndefined();
-      expect(terminalCost).toBeGreaterThan(0);
-      expect(result.usage.cost.total).toBeGreaterThan(0);
-      expect(transports).toEqual([
-        "gateway",
-        "gateway",
-        "chatgpt",
-        "gateway",
-        "gateway",
-      ]);
-      expect(admitted).toHaveBeenCalledOnce();
-      expect(paid).toHaveBeenCalledOnce();
+      expect(terminalCost).toBe(0);
+      expect(piTokenUsage(result).standardCost).toBeGreaterThan(0);
+      expect(transports).toEqual(["gateway", "gateway", "chatgpt", "gateway"]);
+      expect(google).toHaveBeenCalledOnce();
     },
   );
   // A gateway cache HIT is not billed, but it still rode the gateway and its
@@ -612,10 +621,10 @@ describe("createCubbyGatewayFetch", () => {
       | undefined;
     const models = createModels();
     for (const provider of cubbyAgentProviders({
-      policy: { mode: "direct" },
+      policy: { mode: "direct", funding: "subscription" },
       gateway: () =>
         gateway(async () => {
-          throw new Error("Unexpected paid gateway call");
+          throw new Error("Unexpected gateway call");
         }),
       recorder: createContextRecorder(),
       subscription: async (_body, options) => {

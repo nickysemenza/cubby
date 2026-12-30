@@ -25,6 +25,7 @@ import {
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { controlRun } from "~/domains/run/server/repo/run-control";
+import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
 import { db as invocationDb, withInvocationDb } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -40,6 +41,7 @@ import {
   WorkSupersededError,
 } from "~/server/errors/work-errors";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { recordWorkflowSend } from "~/server/workflows/runs/execution";
 
 import { seedSubjectLiftWithDerivative } from "../testing/image-execution.fixtures";
 import { CLOUD_DRAIN_LANES, dispatchDueCloudImageJobs } from "./dispatch";
@@ -517,5 +519,37 @@ describe("cloud image drain", () => {
       await next("run_first"),
       await next("run_first"),
     ]).toEqual([...blocking, optional[0]]);
+  });
+
+  // Regression: a metered describe attempt rejected for missing BYOK (HTTP 400)
+  // or auth (401/403) did not receive a provider result and must defer instead
+  // of burning its lease and failure budget as a terminal failure.
+  it("defers a metered description on a classified configuration stop without burning failure budget", async () => {
+    const [jobId] = await queue(1);
+    const { describeImage } = provider(async () => {
+      await recordWorkflowSend({ provider: "openai" });
+      throw new GatewayProviderStopError(
+        "configuration",
+        400,
+        "Provider 'openai' has no BYOK credential named 'subscriber-credit'.",
+      );
+    });
+    const wakes: number[] = [];
+    await drain(describeImage, (delay) => wakes.push(delay));
+    const [row] = await getDb(ctx.db)
+      .select({
+        state: imageProcessingJob.state,
+        failures: imageProcessingJob.failures,
+        leaseUntil: imageProcessingJob.leaseUntil,
+        waitReason: imageProcessingJob.waitReason,
+      })
+      .from(imageProcessingJob)
+      .where(eq(imageProcessingJob.id, jobId!));
+    expect(row).toEqual({
+      state: "pending",
+      failures: 0,
+      leaseUntil: null,
+      waitReason: "provider_capacity",
+    });
   });
 });

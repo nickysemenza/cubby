@@ -143,6 +143,7 @@ export async function sendNativeInference<Result, Answer>(args: {
     : gatewayFetch(gatewayProvider, {
         funding,
         beforePaidRequest: ctx.beforePaidRequest,
+        beforeIncludedRequest: ctx.beforeIncludedRequest,
         collectPayload: feature.collectPayload,
         ...(feature.cache
           ? cachedCall({ metadata, force: ctx.force })

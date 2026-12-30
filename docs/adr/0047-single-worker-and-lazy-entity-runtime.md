@@ -1,4 +1,4 @@
-# ADR 0046: Single Worker with structural lazy entity and table seams
+# ADR 0047: Single Worker with structural lazy entity and table seams
 
 Status: Accepted December 30, 2026.
 

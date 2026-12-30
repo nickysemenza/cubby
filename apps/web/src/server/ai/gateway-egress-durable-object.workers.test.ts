@@ -1,17 +1,13 @@
 import {
   CHAT_PROVIDERS,
-  DECISION_MODEL,
   DEFAULT_EMBEDDING_MODEL,
-  getChatModelConfig,
+  TYPESAFE_DECISION_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { aiBudgetWindow } from "~/server/ai/budget-window";
-import {
-  classifyFundingRefusal,
-  paidFundingRefusal,
-} from "~/server/ai/funding-refusal";
+import { classifyFundingRefusal } from "~/server/ai/funding-refusal";
 
 const CREDIT = "subscriber-credit:anthropic";
 const SIX_HOURS = 6 * 60 * 60_000;
@@ -120,14 +116,34 @@ describe("Claude credit refusal", () => {
           }),
         ).toMatchObject({ kind: "credit_exhausted", local: true });
 
-        const paid = await instance.fetch(egressRequest({}));
-        expect(await paid.text()).toBe("synthetic unified response");
+        const openAiCredit = await instance.fetch(
+          new Request("https://gateway.internal/egress", {
+            method: "POST",
+            body: JSON.stringify({
+              provider: "openai",
+              endpoint: "responses",
+              query: { model: CHAT_PROVIDERS.openai.models.fast, input: [] },
+              headers: {
+                "cf-aig-byok-alias": "subscriber-credit",
+                "cf-aig-no-wholesale": "true",
+              },
+              controls: {
+                metadata: {
+                  environment: "development",
+                  feature: "synthetic",
+                  operation: "probe",
+                },
+              },
+            }),
+          }),
+        );
+        expect(await openAiCredit.text()).toBe("synthetic unified response");
         expect(upstream).toHaveBeenCalledTimes(2);
         expect(
-          new Headers(upstream.mock.calls[1]?.[1]?.headers).has(
+          new Headers(upstream.mock.calls[1]?.[1]?.headers).get(
             "cf-aig-byok-alias",
           ),
-        ).toBe(false);
+        ).toBe("subscriber-credit");
       } finally {
         upstream.mockRestore();
       }
@@ -287,13 +303,10 @@ describe("Claude credit refusal", () => {
       );
       try {
         const response = await instance.fetch(
-          egressRequest(
-            {},
-            {
-              stream: true,
-              requestTimeoutMs: 100,
-            },
-          ),
+          creditRequest({
+            stream: true,
+            requestTimeoutMs: 100,
+          }),
         );
         const body = response.body!.getReader();
         expect((await body.read()).done).toBe(false);
@@ -302,7 +315,7 @@ describe("Claude credit refusal", () => {
         );
         expect(cancel).toHaveBeenCalledOnce();
         for (let i = 0; i < 4; i++)
-          expect((await instance.admit("unified")).kind).toBe("admitted");
+          expect((await instance.admit("workers-ai")).kind).toBe("admitted");
       } finally {
         upstream.mockRestore();
       }
@@ -330,13 +343,12 @@ describe("Claude credit refusal", () => {
       const now = Date.parse("2099-10-01T02:00:00Z");
       const bucket = `subscriber-credit:${provider}`;
       await stub.noteFundingResponse(source, status, body, now);
-      expect((await stub.admit("unified", now)).kind).toBe("admitted");
+      expect((await stub.admit("workers-ai", now)).kind).toBe("admitted");
       const end = aiBudgetWindow(new Date(now)).end.getTime();
       expect(await stub.fundingRefusals(now)).toEqual({
         credit: null,
         openaiCredit: null,
         googleCredit: null,
-        paid: null,
         [source]: { until: end, reason: body },
       });
       // Reopen populated storage with the v0 ledger: v1 must name receipts without replaying DDL.
@@ -422,11 +434,11 @@ describe("Claude credit refusal", () => {
     );
   });
 
-  it("clears on reset and never refuses unified traffic", async () => {
+  it("clears on reset and never refuses Workers AI traffic", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     const now = Date.now();
     await stub.noteFundingResponse("credit", 400, CONSOLE_LIMIT, now);
-    expect((await stub.admit("unified", now)).kind).toBe("admitted");
+    expect((await stub.admit("workers-ai", now)).kind).toBe("admitted");
     expect((await stub.admit(CREDIT, now)).kind).toBe("refused");
     await stub.resetFundingRefusal();
     expect((await stub.fundingRefusals(now)).credit).toBeNull();
@@ -434,13 +446,8 @@ describe("Claude credit refusal", () => {
   });
 });
 
-const GATEWAY_EMPTY =
-  '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}';
-
-// Regression: an empty gateway balance refused every paid call while Settings
-// said Paid was "within budget", because only credit refusals were recorded.
-describe("paid gateway refusal", () => {
-  it("records an empty balance, refuses paid calls without calling the gateway, and clears only on its own reset", async () => {
+describe("Unified Billing disabled", () => {
+  it("rejects uncredited third-party requests with HTTP 400 without calling upstream", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance) => {
       Object.defineProperty(instance, "env", {
@@ -448,67 +455,29 @@ describe("paid gateway refusal", () => {
       });
       const upstream = vi
         .spyOn(globalThis, "fetch")
-        .mockResolvedValueOnce(new Response(GATEWAY_EMPTY, { status: 403 }))
-        .mockImplementation(async () => new Response("synthetic response"));
+        .mockResolvedValue(new Response("synthetic response"));
       try {
-        const first = await instance.fetch(egressRequest({}));
-        expect(first.status).toBe(403);
-        expect(await first.text()).toBe(GATEWAY_EMPTY);
-        expect((await instance.fundingRefusals()).paid).toEqual({
-          until: aiBudgetWindow(new Date()).end.getTime(),
-          reason: GATEWAY_EMPTY,
-        });
-
         const refused = await instance.fetch(egressRequest({}));
-        expect(upstream).toHaveBeenCalledTimes(1);
-        expect(refused.status).toBe(402);
-        expect(paidFundingRefusal(await refused.text())).toMatchObject({
-          kind: "gateway_balance_empty",
-        });
+        expect(refused.status).toBe(400);
+        expect(await refused.text()).toMatch(/Unified Billing is disabled/u);
+        expect(upstream).not.toHaveBeenCalled();
 
-        // Credit is a separate source and still reaches the provider.
+        // Credit requests still reach the provider.
         const credit = await instance.fetch(creditRequest());
         expect(await credit.text()).toBe("synthetic response");
-        expect(upstream).toHaveBeenCalledTimes(2);
-
-        await instance.resetFundingRefusal("credit");
-        expect((await instance.fundingRefusals()).paid).not.toBeNull();
-        await instance.resetFundingRefusal("paid");
-        expect((await instance.fundingRefusals()).paid).toBeNull();
-        const probe = await instance.fetch(egressRequest({}));
-        expect(await probe.text()).toBe("synthetic response");
-        expect(upstream).toHaveBeenCalledTimes(3);
+        expect(upstream).toHaveBeenCalledTimes(1);
       } finally {
         upstream.mockRestore();
       }
     });
   });
 
-  it("clears on a paid success and ignores non-funding failures", async () => {
+  it("keeps Workers AI admission isolated from credit holds", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     const now = Date.now();
-    await stub.noteFundingResponse(
-      "paid",
-      403,
-      '{"error":"synthetic forbidden"}',
-      now,
-    );
-    // One provider's missing credential leaves the other paid providers usable.
-    await stub.noteFundingResponse(
-      "paid",
-      400,
-      "Provider 'openai' has no BYOK credential named 'default'.",
-      now,
-    );
-    expect((await stub.fundingRefusals(now)).paid).toBeNull();
-    await stub.noteFundingResponse("paid", 403, GATEWAY_EMPTY, now);
-    expect((await stub.admit("unified", now + 1, "paid:gateway")).kind).toBe(
-      "refused",
-    );
-    // Unified traffic without the paid gate (Workers AI) is unaffected.
-    expect((await stub.admit("unified", now + 1)).kind).toBe("admitted");
-    await stub.noteFundingResponse("paid", 200, "", now + 2);
-    expect((await stub.fundingRefusals(now + 2)).paid).toBeNull();
+    await stub.noteFundingResponse("credit", 400, CONSOLE_LIMIT, now);
+    expect((await stub.admit(CREDIT, now + 1)).kind).toBe("refused");
+    expect((await stub.admit("workers-ai", now + 1)).kind).toBe("admitted");
   });
 });
 
@@ -562,7 +531,7 @@ describe("credit refusal observations", () => {
 
 // A shared gateway window must survive different stubs and release capacity on cancellation.
 describe("shared Gateway admission", () => {
-  it("keeps subscriber-credit cooldown from delaying unified fallback", async () => {
+  it("keeps subscriber-credit cooldown from delaying Workers AI calls", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     const now = Date.now();
     const credit = await stub.admit("subscriber-credit:anthropic", now);
@@ -574,10 +543,10 @@ describe("shared Gateway admission", () => {
       until: now + 60_000,
       providerRateLimit: true,
     });
-    const unified = await stub.admit("unified", now + 1);
-    expect(unified.kind).toBe("admitted");
-    if (unified.kind === "admitted")
-      await stub.finish(unified.token, 200, null, now + 1);
+    const workersAi = await stub.admit("workers-ai", now + 1);
+    expect(workersAi.kind).toBe("admitted");
+    if (workersAi.kind === "admitted")
+      await stub.finish(workersAi.token, 200, null, now + 1);
   });
 
   it("shares the aggregate budget and cooldown across callers without spending capacity on a refusal", async () => {
@@ -587,21 +556,25 @@ describe("shared Gateway admission", () => {
     const now = Date.now();
     const tokens: string[] = [];
     for (let i = 0; i < 64; i++) {
-      const admitted = await first.admit("unified", now);
+      const admitted = await first.admit("workers-ai", now);
       expect(admitted.kind).toBe("admitted");
       if (admitted.kind === "admitted") tokens.push(admitted.token);
     }
-    expect(await second.admit("unified", now)).toMatchObject({ kind: "wait" });
+    expect(await second.admit("workers-ai", now)).toMatchObject({
+      kind: "wait",
+    });
     expect((await second.admit(CREDIT, now)).kind).toBe("admitted");
     await second.finish(tokens[0]!, 429, "60", now);
-    expect(await first.admit("unified", now + 1)).toMatchObject({
+    expect(await first.admit("workers-ai", now + 1)).toMatchObject({
       kind: "wait",
       until: now + 60_000,
       providerRateLimit: true,
     });
     for (const token of tokens.slice(1))
       await first.finish(token, 200, null, now);
-    expect((await second.admit("unified", now + 60_001)).kind).toBe("admitted");
+    expect((await second.admit("workers-ai", now + 60_001)).kind).toBe(
+      "admitted",
+    );
   });
   // Capacity evidence counts actual requests, independently of how many
   // questions the shared decision runner consolidates into each request.
@@ -613,7 +586,7 @@ describe("shared Gateway admission", () => {
     for (let elapsed = 0; elapsed < 60_000; elapsed += 10_000) {
       const tokens: string[] = [];
       for (let request = 0; request < 64; request++) {
-        const admission = await stub.admit("unified", now + elapsed);
+        const admission = await stub.admit("workers-ai", now + elapsed);
         if (admission.kind === "admitted") tokens.push(admission.token);
         else {
           refusals.push(admission);
@@ -627,11 +600,13 @@ describe("shared Gateway admission", () => {
     for (const refusal of refusals)
       expect(refusal).toEqual({ kind: "wait", until: now + 60_000 });
     expect(starts).toBe(180);
-    expect(await stub.admit("unified", now + 59_999)).toEqual({
+    expect(await stub.admit("workers-ai", now + 59_999)).toEqual({
       kind: "wait",
       until: now + 60_000,
     });
-    expect((await stub.admit("unified", now + 60_000)).kind).toBe("admitted");
+    expect((await stub.admit("workers-ai", now + 60_000)).kind).toBe(
+      "admitted",
+    );
   });
 
   it("refuses request 181 across independent stubs until the rolling window expires", async () => {
@@ -639,17 +614,19 @@ describe("shared Gateway admission", () => {
     const now = Date.now();
     for (let i = 0; i < 180; i++) {
       const stub = env.AI_GATEWAY_EGRESS.getByName(name);
-      const admitted = await stub.admit("unified", now);
+      const admitted = await stub.admit("workers-ai", now);
       expect(admitted.kind).toBe("admitted");
       if (admitted.kind === "admitted")
         await stub.finish(admitted.token, 200, null, now);
     }
     const stub = env.AI_GATEWAY_EGRESS.getByName(name);
-    expect(await stub.admit("unified", now + 59_999)).toEqual({
+    expect(await stub.admit("workers-ai", now + 59_999)).toEqual({
       kind: "wait",
       until: now + 60_000,
     });
-    expect((await stub.admit("unified", now + 60_000)).kind).toBe("admitted");
+    expect((await stub.admit("workers-ai", now + 60_000)).kind).toBe(
+      "admitted",
+    );
   });
 
   it("forwards provider headers and releases the durable permit when a stream completes or cancellation rejects", async () => {
@@ -681,26 +658,30 @@ describe("shared Gateway admission", () => {
           );
         });
       const request = () =>
-        egressRequest({ "anthropic-version": "2023-06-01" });
+        egressRequest({
+          "cf-aig-byok-alias": "subscriber-credit",
+          "cf-aig-no-wholesale": "true",
+          "anthropic-version": "2023-06-01",
+        });
       try {
         expect(await (await instance.fetch(request())).text()).toBe(
           "synthetic response",
         );
-        expect(calls[0]?.url).toMatch(/\/ai\/v1\/messages$/);
+        expect(calls[0]?.url).toMatch(/\/anthropic\/v1\/messages$/);
         expect(calls[0]?.headers.get("anthropic-version")).toBe("2023-06-01");
-        expect(calls[0]?.headers.get("authorization")).toBe(
+        expect(calls[0]?.headers.get("cf-aig-authorization")).toBe(
           "Bearer synthetic-gateway-key",
         );
-        expect(calls[0]?.headers.has("cf-aig-authorization")).toBe(false);
-        expect(calls[0]?.headers.get("cf-aig-gateway-id")).toBe("cubby");
+        expect(calls[0]?.headers.has("authorization")).toBe(false);
         expect(await calls[0]?.json()).toEqual({
-          model: getChatModelConfig(CHAT_PROVIDERS.anthropic.models.standard)
-            .unifiedModelId,
+          model: CHAT_PROVIDERS.anthropic.models.standard,
           messages: [],
           thinking: { type: "adaptive" },
         });
-        expect(calls[0]?.headers.has("cf-aig-byok-alias")).toBe(false);
-        expect(calls[0]?.headers.has("cf-aig-no-wholesale")).toBe(false);
+        expect(calls[0]?.headers.get("cf-aig-byok-alias")).toBe(
+          "subscriber-credit",
+        );
+        expect(calls[0]?.headers.get("cf-aig-no-wholesale")).toBe("true");
         failCancel = true;
         const response = await instance.fetch(request());
         await Promise.allSettled([
@@ -708,11 +689,9 @@ describe("shared Gateway admission", () => {
         ]);
         expect(cancellationFailed).toBe(true);
         runtime.AI_GATEWAY_API_KEY = "";
-        await expect(instance.fetch(request())).rejects.toThrow(
-          "Paid third-party AI requires the AI Gateway token",
-        );
+        expect((await instance.fetch(request())).status).toBe(401);
         for (let i = 0; i < 4; i++)
-          expect((await instance.admit("unified")).kind).toBe("admitted");
+          expect((await instance.admit("workers-ai")).kind).toBe("admitted");
       } finally {
         upstream.mockRestore();
       }
@@ -721,16 +700,16 @@ describe("shared Gateway admission", () => {
 });
 
 describe("Jev BYOK egress", () => {
-  it("uses stored TypeSafe credentials without consuming Unified Billing or inheriting its cooldown", async () => {
+  it("uses stored TypeSafe credentials without inheriting Workers AI cooldown", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance) => {
       Object.defineProperty(instance, "env", {
         value: { AI_GATEWAY_API_KEY: "synthetic-gateway-key" },
       });
-      const unified = await instance.admit("unified");
-      expect(unified.kind).toBe("admitted");
-      if (unified.kind !== "admitted") throw new Error("Expected permit");
-      await instance.finish(unified.token, 429, "60");
+      const workersAi = await instance.admit("workers-ai");
+      expect(workersAi.kind).toBe("admitted");
+      if (workersAi.kind !== "admitted") throw new Error("Expected permit");
+      await instance.finish(workersAi.token, 429, "60");
       const upstream = vi
         .spyOn(globalThis, "fetch")
         .mockResolvedValue(new Response('{"answers":{}}'));
@@ -739,7 +718,7 @@ describe("Jev BYOK egress", () => {
           method: "POST",
           body: JSON.stringify({
             provider: "workers-ai",
-            endpoint: `run/${DECISION_MODEL}`,
+            endpoint: `run/${TYPESAFE_DECISION_MODEL}`,
             query: { state: "synthetic", questions: {} },
             controls: {
               metadata: {
@@ -765,10 +744,10 @@ describe("Jev BYOK egress", () => {
           "true",
         );
         expect(JSON.parse(String(init?.body))).toEqual({
-          model: DECISION_MODEL,
+          model: TYPESAFE_DECISION_MODEL,
           input: { state: "synthetic", questions: {} },
         });
-        expect((await instance.admit("unified")).kind).toBe("wait");
+        expect((await instance.admit("workers-ai")).kind).toBe("wait");
       } finally {
         upstream.mockRestore();
       }
@@ -811,7 +790,7 @@ describe("interactive priority admission lane", () => {
     // Saturate all 64 background in-flight slots.
     for (let i = 0; i < 64; i++) {
       const admitted = await stub.admit(
-        "unified",
+        "workers-ai",
         now,
         undefined,
         "background",
@@ -820,14 +799,14 @@ describe("interactive priority admission lane", () => {
       if (admitted.kind === "admitted") backgroundTokens.push(admitted.token);
     }
     expect(
-      await stub.admit("unified", now, undefined, "background"),
+      await stub.admit("workers-ai", now, undefined, "background"),
     ).toMatchObject({ kind: "wait" });
 
     // Interactive draws from dedicated headroom and admits immediately.
     const interactiveTokens: string[] = [];
     for (let i = 0; i < 8; i++) {
       const admitted = await stub.admit(
-        "unified",
+        "workers-ai",
         now,
         undefined,
         "interactive",
@@ -837,7 +816,7 @@ describe("interactive priority admission lane", () => {
     }
     // Interactive is still bounded once its 8-slot in-flight reserve fills.
     expect(
-      await stub.admit("unified", now, undefined, "interactive"),
+      await stub.admit("workers-ai", now, undefined, "interactive"),
     ).toMatchObject({ kind: "wait" });
 
     for (const token of [...backgroundTokens, ...interactiveTokens]) {
@@ -847,7 +826,7 @@ describe("interactive priority admission lane", () => {
     // Now saturate the 180 starts/60s background window (72 already started).
     for (let i = 0; i < 108; i++) {
       const admitted = await stub.admit(
-        "unified",
+        "workers-ai",
         now,
         undefined,
         "background",
@@ -857,13 +836,13 @@ describe("interactive priority admission lane", () => {
         await stub.finish(admitted.token, 200, null, now);
     }
     expect(
-      await stub.admit("unified", now + 1, undefined, "background"),
+      await stub.admit("workers-ai", now + 1, undefined, "background"),
     ).toEqual({ kind: "wait", until: now + 60_000 });
 
     // Interactive still gets 16 dedicated window starts above the 180 background cap.
     for (let i = 0; i < 16; i++) {
       const admitted = await stub.admit(
-        "unified",
+        "workers-ai",
         now + 1,
         undefined,
         "interactive",
@@ -873,24 +852,24 @@ describe("interactive priority admission lane", () => {
         await stub.finish(admitted.token, 200, null, now + 1);
     }
     expect(
-      await stub.admit("unified", now + 1, undefined, "interactive"),
+      await stub.admit("workers-ai", now + 1, undefined, "interactive"),
     ).toEqual({ kind: "wait", until: now + 60_000 });
   });
 
   it("still enforces funding refusals, provider 429 cooldowns, and emits timing headers for interactive requests", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
-    const now = Date.now();
+    const now = Date.parse("2099-10-01T02:00:00Z");
 
-    // Paid funding refusal blocks interactive paid requests too.
-    await stub.noteFundingResponse("paid", 403, GATEWAY_EMPTY, now);
+    // Credit funding refusal blocks interactive requests too.
+    await stub.noteFundingResponse("credit", 400, CONSOLE_LIMIT, now);
     expect(
-      await stub.admit("unified", now + 1, "paid:gateway", "interactive"),
+      await stub.admit("workers-ai", now + 1, CREDIT, "interactive"),
     ).toMatchObject({ kind: "refused" });
-    await stub.resetFundingRefusal("paid");
+    await stub.resetFundingRefusal("credit");
 
     // Provider 429 cooldown blocks interactive requests too.
     const admitted = await stub.admit(
-      "unified",
+      "workers-ai",
       now + 2,
       undefined,
       "background",
@@ -900,7 +879,7 @@ describe("interactive priority admission lane", () => {
       await stub.finish(admitted.token, 429, "30", now + 2);
     }
     expect(
-      await stub.admit("unified", now + 3, undefined, "interactive"),
+      await stub.admit("workers-ai", now + 3, undefined, "interactive"),
     ).toEqual({
       kind: "wait",
       until: now + 30_002,
@@ -933,7 +912,7 @@ describe("interactive priority admission lane", () => {
       const held: string[] = [];
       for (let i = 0; i < 64; i++) {
         const permit = await instance.admit(
-          "unified",
+          "workers-ai",
           Date.now(),
           undefined,
           "background",
@@ -1066,6 +1045,25 @@ describe("Workers AI daily usage", () => {
     });
     expect(await stub.claimWorkersAiNeurons(today, "next-event", 5)).toEqual({
       priorNeurons: 21.818,
+    });
+  });
+
+  it("ignores retired paid refusal rows in providerGateState", async () => {
+    const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
+    const now = Date.parse("2099-10-01T02:00:00Z");
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO credit_refusals (bucket, until_ms, reason, probe_window) VALUES (?, ?, ?, ?)",
+        "paid:gateway",
+        now + 3_600_000,
+        "Legacy Unified Billing exhausted",
+        0,
+      );
+    });
+    expect(await stub.providerGateState(now)).toMatchObject({
+      status: "open",
+      blockedUntil: null,
+      lastErrorDetail: null,
     });
   });
 });

@@ -38,7 +38,6 @@ describe("AI window spend", () => {
     expect(await readAiBudget(ctx.db, now)).toMatchObject({
       credit: { spentUsd: 0 },
       plan: { spentUsd: 0 },
-      paid: { spentUsd: 0 },
     });
     const runId = await ensureRun(ctx.db, ctx.actor, { purpose: "ai_suggest" });
     for (const [billingReason, standardCost, chargedCost] of [
@@ -95,7 +94,6 @@ describe("AI window spend", () => {
       openaiCredit: { spentUsd: 0.25 },
       googleCredit: { spentUsd: 0 },
       plan: { spentUsd: 0.5 },
-      paid: { spentUsd: 0.6 },
     });
   });
 });
@@ -161,7 +159,6 @@ describe("AI funding availability", () => {
           credit: refusal,
           openaiCredit: refusal,
           googleCredit: refusal,
-          paid: refusal,
         }),
         planAvailability: async () => null,
       });
@@ -191,7 +188,7 @@ describe("AI funding availability", () => {
     }
   });
 
-  it("keeps included-only purchase_repair Runs paused when only paid funding is available", async () => {
+  it("keeps every funding-paused Run paused while all included sources are refused and resumes them once any included source returns", async () => {
     const queue = captureBackgroundQueue();
     try {
       await insertWithShortcode(ctx.db, "ledgerParty", {
@@ -268,7 +265,7 @@ describe("AI funding availability", () => {
         until: now.getTime() + 60_000,
         reason: "Synthetic included refusal",
       };
-      const paidOnly = await fundingSources.readAiFundingSources({
+      const allRefused = await fundingSources.readAiFundingSources({
         gatewayRefusals: async () => ({
           credit: refusal,
           openaiCredit: refusal,
@@ -285,23 +282,22 @@ describe("AI funding availability", () => {
         )[0]?.status;
       const sources = vi
         .spyOn(fundingSources, "readAiFundingSources")
-        .mockResolvedValueOnce(paidOnly);
+        .mockResolvedValueOnce(allRefused);
       try {
-        expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(2);
+        expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(0);
       } finally {
         sources.mockRestore();
       }
-      expect(await statusOf(defaultRepair)).toBe("running");
-      expect(await statusOf(mailImport)).toBe("running");
+      expect(await statusOf(defaultRepair)).toBe("paused_auth");
+      expect(await statusOf(mailImport)).toBe("paused_auth");
       expect(await statusOf(publicIncluded)).toBe("paused_auth");
       expect(await statusOf(privateIncluded)).toBe("paused_auth");
-      expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 2, work: 0 });
+      expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 4, work: 0 });
 
       const includedAvailable = await fundingSources.readAiFundingSources({
         gatewayRefusals: async () => ({
           credit: refusal,
           openaiCredit: refusal,
-          paid: refusal,
         }),
         planAvailability: async () => null,
       });
@@ -309,10 +305,12 @@ describe("AI funding availability", () => {
         .spyOn(fundingSources, "readAiFundingSources")
         .mockResolvedValueOnce(includedAvailable);
       try {
-        expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(2);
+        expect(await resumeFundingPausedRuns(ctx.db, now)).toBe(4);
       } finally {
         includedSpy.mockRestore();
       }
+      expect(await statusOf(defaultRepair)).toBe("running");
+      expect(await statusOf(mailImport)).toBe("running");
       expect(await statusOf(publicIncluded)).toBe("running");
       expect(await statusOf(privateIncluded)).toBe("running");
       expect(await readFundingWaits(ctx.db, now)).toEqual({ runs: 0, work: 0 });

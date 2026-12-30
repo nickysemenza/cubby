@@ -1,0 +1,761 @@
+[
+  {
+    "web": ["ui/data-ink/activity-calendar-card"],
+    "only": "Activity heatmap for desktop analytics"
+  },
+  {
+    "web": ["ui/data-ink/ai-cost"],
+    "only": "AI cost figures for operators; Apple prints plain text"
+  },
+  { "web": ["ui/data-ink/calendar"], "only": "SwiftUI DatePicker" },
+  {
+    "web": ["ui/data-ink/chart-card"],
+    "apple": [
+      "CubbyDesignSystem/DataInk/AllocationBar",
+      "CubbyDesignSystem/DataInk/PlotChart",
+      "CubbyDesignSystem/DataInk/PlotSeriesStyle",
+      "CubbyDesignSystem/Surfaces/Summary/HeroFigureStripView"
+    ]
+  },
+  {
+    "web": ["ui/data-ink/chart-range"],
+    "apple": ["CubbyDesignSystem/DataInk/MarkSelection"]
+  },
+  {
+    "web": ["ui/data-ink/chart-skeleton"],
+    "only": "Swift Charts draw without a separate loading canvas"
+  },
+  {
+    "web": ["ui/data-ink/copyable-shortcode"],
+    "only": "Copy shortcode is a menu command on Apple"
+  },
+  {
+    "web": ["ui/data-ink/currency-value"],
+    "only": "Apple formats money with ValueFormat; no shared FX or signed-tone view yet"
+  },
+  {
+    "web": ["ui/data-ink/date-display"],
+    "apple": ["CubbyDesignSystem/DataInk/DateDisplay"]
+  },
+  { "web": ["ui/data-ink/date-picker-input"], "only": "SwiftUI DatePicker" },
+  {
+    "web": ["ui/data-ink/date-span-input"],
+    "only": "SwiftUI DatePicker pairs"
+  },
+  {
+    "web": ["ui/data-ink/dependency-graph-canvas"],
+    "only": "Desktop graph canvas"
+  },
+  {
+    "web": ["ui/data-ink/dependency-graph-viewer"],
+    "only": "Desktop graph; Apple lists the steps"
+  },
+  {
+    "web": ["ui/data-ink/dual-cost-display"],
+    "only": "Table cell; Apple prints both costs in detail rows"
+  },
+  { "web": ["ui/data-ink/echarts-client"], "only": "ECharts loader" },
+  {
+    "web": ["ui/data-ink/echarts"],
+    "only": "ECharts host; Apple uses Swift Charts"
+  },
+  {
+    "web": ["ui/data-ink/graph-flow-primitives"],
+    "only": "Controls for desktop graph canvases"
+  },
+  {
+    "web": ["ui/data-ink/inline-spark-cell"],
+    "apple": ["CubbyDesignSystem/DataInk/PeriodSeriesChart"]
+  },
+  {
+    "web": ["ui/data-ink/inspectable-value"],
+    "only": "Opens the desktop value inspector"
+  },
+  {
+    "web": ["ui/data-ink/kit"],
+    "apple": [
+      "CubbyDesignSystem/DataInk/AllocationBar",
+      "CubbyDesignSystem/DataInk/PeriodSeriesChart"
+    ]
+  },
+  {
+    "web": ["ui/data-ink/live-readout"],
+    "apple": ["CubbyDesignSystem/DataInk/PeriodSeriesChart"]
+  },
+  {
+    "web": ["ui/data-ink/liveline-chart"],
+    "only": "Live operations charts are web only"
+  },
+  {
+    "web": ["ui/data-ink/matrix/hierarchical-sheet"],
+    "only": "Desktop spreadsheet"
+  },
+  {
+    "web": ["ui/data-ink/matrix/matrix-slice-panel"],
+    "only": "Desktop matrix panel"
+  },
+  { "web": ["ui/data-ink/matrix/relational-matrix"], "only": "Desktop matrix" },
+  {
+    "web": ["ui/data-ink/meter-bar"],
+    "apple": ["CubbyDesignSystem/DataInk/ProgressMeter"]
+  },
+  {
+    "web": ["ui/data-ink/middle-truncate"],
+    "only": "SwiftUI truncationMode(.middle)"
+  },
+  { "web": ["ui/data-ink/network-chart"], "only": "Desktop graph" },
+  {
+    "web": ["ui/data-ink/network-flow-canvas"],
+    "only": "Desktop graph canvas"
+  },
+  {
+    "web": ["ui/data-ink/nutrition-bars"],
+    "only": "Apple nutrition screens use ProgressMeter"
+  },
+  {
+    "web": ["ui/data-ink/period-chart"],
+    "apple": ["CubbyDesignSystem/DataInk/PeriodSeriesChart"]
+  },
+  {
+    "web": ["ui/data-ink/quantity-display"],
+    "only": "Apple formats quantities as text; no alternate-unit view yet"
+  },
+  { "web": ["ui/data-ink/range-pill-cell"], "only": "Desktop table cell" },
+  { "web": ["ui/data-ink/scalar-value"], "only": "SwiftUI number formatting" },
+  {
+    "web": ["ui/data-ink/scrub-range"],
+    "apple": ["CubbyDesignSystem/DataInk/MarkSelection"]
+  },
+  { "web": ["ui/data-ink/slope-chart"], "only": "Desktop analytics chart" },
+  {
+    "web": ["ui/data-ink/spark-echarts"],
+    "apple": ["CubbyDesignSystem/DataInk/PeriodSeriesChart"]
+  },
+  { "web": ["ui/data-ink/stacked-value"], "only": "Dense table cell" },
+  {
+    "web": ["ui/data-ink/table/bulk/bulk-action-bar"],
+    "apple": ["CubbyRecordLists/Selection/EntitySelection"]
+  },
+  {
+    "web": ["ui/data-ink/table/cell-edit-trigger"],
+    "only": "Desktop table editing"
+  },
+  {
+    "web": ["ui/data-ink/table/cell-editor-overlay"],
+    "only": "Desktop table editing"
+  },
+  { "web": ["ui/data-ink/table/cell-frame"], "only": "Desktop table cell" },
+  {
+    "web": ["ui/data-ink/table/column-presentation"],
+    "only": "Desktop column menu"
+  },
+  {
+    "web": ["ui/data-ink/table/columns"],
+    "only": "Column helpers; draws nothing"
+  },
+  {
+    "web": ["ui/data-ink/table/data-table-pagination"],
+    "only": "Apple lists scroll continuously"
+  },
+  {
+    "web": ["ui/data-ink/table/data-table-view-options"],
+    "only": "SwiftUI Table customizes its own columns"
+  },
+  {
+    "web": ["ui/data-ink/table/filter-bar"],
+    "apple": [
+      "CubbyRecordLists/EntityFilterChipBar",
+      "CubbyRecordLists/EntityFilterSheet"
+    ]
+  },
+  {
+    "web": ["ui/data-ink/table/indexed-sections"],
+    "only": "Web workspace layout"
+  },
+  {
+    "web": ["ui/data-ink/table/row-activity"],
+    "only": "Row state; draws nothing"
+  },
+  {
+    "web": ["ui/data-ink/table/row-selection"],
+    "only": "Selection state; draws nothing"
+  },
+  {
+    "web": ["ui/data-ink/table/section-header"],
+    "apple": [
+      "CubbyDesignSystem/Primitives/CubbySectionHeader",
+      "CubbyRecordLists/EntityListSectionHeader"
+    ]
+  },
+  {
+    "web": ["ui/data-ink/table/static-table"],
+    "only": "Apple shows small tables as rows or a Grid"
+  },
+  {
+    "web": ["ui/data-ink/table/table-cell-workbench"],
+    "only": "Desktop table inspection"
+  },
+  {
+    "web": ["ui/data-ink/table/tree-node-cell"],
+    "apple": ["CubbyRecordLists/EntityTreeRows"]
+  },
+  {
+    "web": ["ui/data-ink/table/use-local-grouping"],
+    "only": "Grouping state; draws nothing"
+  },
+  {
+    "web": ["ui/data-ink/table/virtual-body"],
+    "only": "SwiftUI List and Table virtualize themselves"
+  },
+  {
+    "web": ["ui/data-ink/table/visuals/cell-visual"],
+    "apple": ["CubbyDesignSystem/DataInk/ProgressMeter"]
+  },
+  {
+    "web": ["ui/data-ink/tree-outline"],
+    "only": "Apple drills down through NavigationStack"
+  },
+  {
+    "web": ["ui/data-ink/tree-status-row"],
+    "apple": [
+      "CubbyRecordLists/EntityTreeRows",
+      "CubbyRecordLists/FoldedProductGroupRow"
+    ]
+  },
+  {
+    "web": ["ui/data-ink/visualization"],
+    "only": "Swift Charts provide their own accessibility"
+  },
+  { "web": ["ui/data-ink/waffle-chart"], "only": "Desktop analytics chart" },
+  { "web": ["ui/data-ink/waterfall-chart"], "only": "Desktop analytics chart" },
+  {
+    "web": ["ui/domain/attribute-icon"],
+    "apple": ["CubbyDesignSystem/Primitives/CubbyIcon+SwiftUI"]
+  },
+  {
+    "web": ["ui/domain/chip-cluster"],
+    "apple": [
+      "CubbyDesignSystem/Primitives/ChipCluster",
+      "CubbyRecordLists/EntityFilterChipBar"
+    ]
+  },
+  {
+    "web": ["ui/domain/decision-steps"],
+    "only": "Web import and triage flows"
+  },
+  {
+    "web": ["ui/domain/document-viewer-list"],
+    "only": "Loads the web document viewer"
+  },
+  {
+    "web": ["ui/domain/facts"],
+    "apple": ["CubbyRecords/Entity/Detail/RecordHeaderFacts"]
+  },
+  {
+    "web": ["ui/domain/icon-tile"],
+    "apple": [
+      "CubbyDesignSystem/DataInk/MonogramTile",
+      "CubbyDesignSystem/Domain/DomainMark"
+    ]
+  },
+  {
+    "web": ["ui/domain/image"],
+    "apple": [
+      "CubbyDesignSystem/DataInk/Thumb",
+      "CubbyRecordWorkflows/PhotoBatch"
+    ]
+  },
+  {
+    "web": ["ui/domain/key-numbers"],
+    "apple": [
+      "CubbyDesignSystem/Surfaces/Summary/HeroFigureStripView",
+      "CubbyRecordUI/GlanceCell"
+    ]
+  },
+  {
+    "web": ["ui/domain/ledger"],
+    "only": "SwiftUI Grid, List or SheetCard rows"
+  },
+  {
+    "web": ["ui/domain/media-cover"],
+    "apple": ["CubbyDesignSystem/DataInk/Thumb"]
+  },
+  {
+    "web": ["ui/domain/option-glyph"],
+    "apple": ["CubbyDesignSystem/Primitives/StatusPill"]
+  },
+  {
+    "web": ["ui/domain/person-avatar"],
+    "apple": ["CubbyDesignSystem/DataInk/PeopleMark"]
+  },
+  {
+    "web": ["ui/domain/phone-rows"],
+    "apple": [
+      "CubbyDesignSystem/DataInk/CompactEntityRow",
+      "CubbyRecordUI/EntityRowView"
+    ]
+  },
+  {
+    "web": ["ui/domain/record-list"],
+    "apple": [
+      "CubbyDesignSystem/DataInk/CompactEntityRow",
+      "CubbyDesignSystem/Primitives/CubbySectionHeader",
+      "CubbyRecordLists/EntityListSectionHeader",
+      "CubbyRecordUI/EntityRowView",
+      "CubbyRecordWorkflows/Report/RecordsBlockView"
+    ]
+  },
+  {
+    "web": ["ui/domain/record-pill"],
+    "apple": [
+      "CubbyRecordUI/Reference/EntityRefPill",
+      "CubbyRecordUI/Reference/RecordReferenceLink"
+    ]
+  },
+  {
+    "web": ["ui/domain/state-badge"],
+    "apple": ["CubbyDesignSystem/Primitives/StatusPill"]
+  },
+  {
+    "web": ["ui/domain/tile-overlay"],
+    "apple": ["CubbyRecordWorkflows/PhotoBatch"]
+  },
+  {
+    "web": ["ui/domain/track-timeline"],
+    "apple": ["CubbyRecordUI/EntityTimelineView"]
+  },
+  {
+    "web": ["ui/forms/array-field-manager"],
+    "apple": ["CubbyRecordWorkflows/Editors/StructuredValueEditor"]
+  },
+  {
+    "web": ["ui/forms/chips-input"],
+    "apple": ["CubbyRecordWorkflows/Editors/EntityFieldControls"]
+  },
+  {
+    "web": ["ui/forms/date-span-field"],
+    "apple": ["CubbyRecordWorkflows/Editors/EntityFieldControls"]
+  },
+  {
+    "web": ["ui/forms/drag-preview-frame"],
+    "only": "SwiftUI draggable preview"
+  },
+  {
+    "web": ["ui/forms/file-drop-field"],
+    "apple": ["CubbyPhoto/Library/CubbyPhotoPicker"]
+  },
+  {
+    "web": ["ui/forms/foreign-amount-field"],
+    "apple": ["CubbyRecordWorkflows/Editors/EntityFieldControls"]
+  },
+  { "web": ["ui/forms/form-field-group"], "only": "SwiftUI Form Section" },
+  {
+    "web": ["ui/forms/form-utils"],
+    "apple": [
+      "CubbyRecordWorkflows/Editors/EntityEditorSheet",
+      "CubbyRecordWorkflows/Editors/EntityFieldControls"
+    ]
+  },
+  {
+    "web": ["ui/forms/inline-edit-actions"],
+    "apple": ["CubbyRecords/Editors/InlineFieldEditor"]
+  },
+  { "web": ["ui/forms/number-input"], "only": "SwiftUI TextField(format:)" },
+  {
+    "web": ["ui/forms/picker-visual"],
+    "apple": [
+      "CubbyDesignSystem/DataInk/Thumb",
+      "CubbyRecordUI/Reference/RecordMark"
+    ]
+  },
+  {
+    "web": ["ui/forms/picker"],
+    "apple": [
+      "CubbyDesignSystem/Primitives/ChoiceStrip",
+      "CubbyRecordWorkflows/Editors/EntityPickerSheet"
+    ]
+  },
+  {
+    "web": ["ui/forms/quantity-input"],
+    "apple": ["CubbyRecordWorkflows/Editors/EntityFieldControls"]
+  },
+  {
+    "web": ["ui/forms/remove-button"],
+    "only": "Plain Button with the clear icon"
+  },
+  { "web": ["ui/forms/search-field"], "only": "SwiftUI searchable" },
+  {
+    "web": ["ui/machinery/decision-levels"],
+    "apple": [
+      "CubbyRecordWorkflows/SourceStackView",
+      "CubbyRecordWorkflows/WhyThisValueView"
+    ]
+  },
+  {
+    "web": ["ui/machinery/iridescent-proposal-frame"],
+    "only": "No shared Apple proposal frame yet"
+  },
+  {
+    "web": ["ui/machinery/record-value"],
+    "apple": ["CubbyRecordUI/FieldValueStatus", "CubbyRecordUI/InheritedMarker"]
+  },
+  {
+    "web": ["ui/machinery/score-contribution"],
+    "apple": [
+      "CubbyDesignSystem/DataInk/SegmentedScoreBar",
+      "CubbyRecordWorkflows/QualityExplanationView"
+    ]
+  },
+  {
+    "web": ["ui/machinery/source-stack"],
+    "apple": ["CubbyRecordWorkflows/SourceStackView"]
+  },
+  { "web": ["ui/machinery/value-change"], "only": "SwiftUI transitions" },
+  {
+    "web": ["ui/machinery/value-mark"],
+    "apple": ["CubbyRecordUI/FieldValueStatus", "CubbyRecordUI/InheritedMarker"]
+  },
+  {
+    "web": ["ui/primitives/alert"],
+    "apple": ["CubbyRecords/Entity/Detail/RecordPageNotice"]
+  },
+  {
+    "web": ["ui/primitives/avatar"],
+    "apple": ["CubbyDesignSystem/DataInk/PeopleMark"]
+  },
+  {
+    "web": ["ui/primitives/background-refresh-status"],
+    "apple": [
+      "App/Shared/Activity/BackgroundActivityBar",
+      "CubbyDesignSystem/Surfaces/ScreenStyle"
+    ]
+  },
+  {
+    "web": ["ui/primitives/badge"],
+    "apple": [
+      "CubbyDesignSystem/Primitives/ActionChip",
+      "CubbyDesignSystem/Primitives/StatusPill"
+    ]
+  },
+  {
+    "web": ["ui/primitives/breadcrumb"],
+    "apple": ["CubbyRecords/Entity/Detail/DetailSectionViews"]
+  },
+  {
+    "web": ["ui/primitives/browser-only-lazy"],
+    "only": "Browser code loading"
+  },
+  {
+    "web": ["ui/primitives/button"],
+    "apple": ["CubbyDesignSystem/Primitives/CubbyButton"]
+  },
+  { "web": ["ui/primitives/checkbox"], "only": "SwiftUI Toggle" },
+  {
+    "web": ["ui/primitives/code-block"],
+    "apple": [
+      "CubbyDesignSystem/Domain/ErrorReportSheet",
+      "CubbyRecordUI/RawEvidenceView",
+      "CubbyRecordUI/RawRecordDisclosure"
+    ]
+  },
+  { "web": ["ui/primitives/command"], "apple": ["App/macOS/CommandPalette"] },
+  {
+    "web": ["ui/primitives/description"],
+    "only": "Text with a secondary style"
+  },
+  {
+    "web": ["ui/primitives/dialog"],
+    "apple": ["CubbyDesignSystem/Surfaces/ScreenStyle"]
+  },
+  { "web": ["ui/primitives/dropdown-menu"], "only": "SwiftUI Menu" },
+  {
+    "web": ["ui/primitives/empty-state"],
+    "apple": ["CubbyDesignSystem/Surfaces/CubbyEmptyState"]
+  },
+  {
+    "web": ["ui/primitives/enum-pill"],
+    "apple": ["CubbyDesignSystem/Primitives/StatusPill"]
+  },
+  {
+    "web": ["ui/primitives/error-details-dialog"],
+    "apple": ["CubbyDesignSystem/Domain/ErrorReportSheet"]
+  },
+  {
+    "web": ["ui/primitives/error-details"],
+    "apple": [
+      "CubbyDesignSystem/Domain/ErrorReportSheet",
+      "CubbyDesignSystem/Surfaces/ScreenStyle"
+    ]
+  },
+  {
+    "web": ["ui/primitives/error-display"],
+    "apple": ["CubbyDesignSystem/Surfaces/ScreenStyle"]
+  },
+  {
+    "web": ["ui/primitives/error-toast"],
+    "only": "Toast helper; draws through Toaster"
+  },
+  {
+    "web": ["ui/primitives/external-link"],
+    "apple": ["CubbyAppCore/AppShell/OpenOnWebButton"]
+  },
+  {
+    "web": ["ui/primitives/eyebrow"],
+    "apple": ["CubbyDesignSystem/Primitives/StatusPill"]
+  },
+  { "web": ["ui/primitives/field"], "only": "SwiftUI Form and LabeledContent" },
+  {
+    "web": ["ui/primitives/format-amount"],
+    "only": "Formatter; Apple uses ValueFormat"
+  },
+  {
+    "web": ["ui/primitives/highlight-match"],
+    "only": "Apple search results do not highlight matches yet"
+  },
+  {
+    "web": ["ui/primitives/inline-text-diff"],
+    "only": "Apple shows before and after as separate values"
+  },
+  {
+    "web": ["ui/primitives/input"],
+    "apple": ["CubbyDesignSystem/Primitives/CubbyField"]
+  },
+  {
+    "web": ["ui/primitives/json-renderer"],
+    "apple": [
+      "CubbyRecordUI/RawEvidenceView",
+      "CubbyRecordUI/RawRecordDisclosure"
+    ]
+  },
+  {
+    "web": ["ui/primitives/kbd"],
+    "only": "Mac menus show their own shortcuts"
+  },
+  {
+    "web": ["ui/primitives/label"],
+    "only": "SwiftUI controls own their labels"
+  },
+  {
+    "web": ["ui/primitives/loading-line"],
+    "apple": ["CubbyDesignSystem/Surfaces/ScreenStyle"]
+  },
+  {
+    "web": ["ui/primitives/loading-skeletons"],
+    "apple": ["CubbyDesignSystem/Surfaces/ScreenStyle"]
+  },
+  {
+    "web": ["ui/primitives/none-value"],
+    "only": "Apple writes the dash as text"
+  },
+  {
+    "web": ["ui/primitives/pill"],
+    "apple": ["CubbyDesignSystem/Primitives/StatusPill"]
+  },
+  { "web": ["ui/primitives/popover"], "only": "SwiftUI popover" },
+  {
+    "web": ["ui/primitives/progress-meter"],
+    "apple": ["CubbyDesignSystem/DataInk/ProgressMeter"]
+  },
+  { "web": ["ui/primitives/query-section"], "only": "React loading boundary" },
+  {
+    "web": ["ui/primitives/route-error"],
+    "apple": ["CubbyDesignSystem/Surfaces/ScreenStyle"]
+  },
+  {
+    "web": ["ui/primitives/route-not-found"],
+    "apple": ["CubbyDesignSystem/Surfaces/CubbyEmptyState"]
+  },
+  {
+    "web": ["ui/primitives/separator"],
+    "apple": ["CubbyDesignSystem/Surfaces/SheetCard"]
+  },
+  {
+    "web": ["ui/primitives/sheet"],
+    "apple": ["CubbyDesignSystem/Surfaces/ScreenStyle"]
+  },
+  {
+    "web": ["ui/primitives/skeleton"],
+    "only": "SwiftUI redacted or LoadingIndicator"
+  },
+  { "web": ["ui/primitives/sonner"], "apple": ["CubbyPhoto/PhotoCommitToast"] },
+  {
+    "web": ["ui/primitives/sortable-head"],
+    "only": "SwiftUI Table sorts its own headers"
+  },
+  {
+    "web": ["ui/primitives/spinner"],
+    "apple": ["CubbyDesignSystem/Surfaces/ScreenStyle"]
+  },
+  { "web": ["ui/primitives/status-text"], "only": "Text with a token color" },
+  { "web": ["ui/primitives/switch"], "only": "SwiftUI Toggle" },
+  {
+    "web": ["ui/primitives/table"],
+    "only": "SwiftUI Table on Mac, List on iPhone"
+  },
+  {
+    "web": ["ui/primitives/tabs"],
+    "apple": ["CubbyDesignSystem/Primitives/ChoiceStrip"]
+  },
+  {
+    "web": ["ui/primitives/textarea"],
+    "apple": ["CubbyDesignSystem/Primitives/CubbyField"]
+  },
+  {
+    "web": ["ui/primitives/toggle-group"],
+    "apple": ["CubbyDesignSystem/Primitives/ChoiceStrip"]
+  },
+  {
+    "web": ["ui/primitives/tooltip"],
+    "only": "SwiftUI help on Mac; iPhone has no hover"
+  },
+  {
+    "web": ["ui/primitives/trace"],
+    "apple": ["CubbyRecords/Entity/Detail/DetailTraceSection"]
+  },
+  {
+    "web": ["ui/surfaces/bulk-action-dialog"],
+    "apple": [
+      "CubbyRecordLists/Selection/EntityBulkEditSheet",
+      "CubbyRecordLists/Selection/EntityMergeSheet"
+    ]
+  },
+  {
+    "web": ["ui/surfaces/confirm-dialog"],
+    "apple": ["CubbyDesignSystem/Domain/DraftDismissal"]
+  },
+  { "web": ["ui/surfaces/disclosure"], "only": "SwiftUI DisclosureGroup" },
+  {
+    "web": ["ui/surfaces/floating-inspector"],
+    "apple": [
+      "CubbyRecordLists/EntityInspectorRail",
+      "CubbyRecordWorkflows/WhyThisValueView"
+    ]
+  },
+  { "web": ["ui/surfaces/grid"], "only": "SwiftUI Grid" },
+  { "web": ["ui/surfaces/more-menu-trigger"], "only": "SwiftUI Menu" },
+  {
+    "web": ["ui/surfaces/overlay"],
+    "apple": ["CubbyDesignSystem/Surfaces/ScreenStyle"]
+  },
+  {
+    "web": ["ui/surfaces/page-header"],
+    "apple": [
+      "CubbyDesignSystem/Surfaces/ScreenStyle",
+      "CubbyRecords/Entity/Detail/RecordHeaderFacts"
+    ]
+  },
+  {
+    "web": ["ui/surfaces/panel-drill"],
+    "apple": ["CubbyRecords/Entity/Detail/DetailSectionViews"]
+  },
+  {
+    "web": ["ui/surfaces/panel"],
+    "apple": [
+      "CubbyDesignSystem/Surfaces/SheetCard",
+      "CubbyDesignSystem/Surfaces/WellInset"
+    ]
+  },
+  {
+    "web": ["ui/surfaces/peek-popover"],
+    "apple": ["CubbyRecordUI/Reference/RecordPeek"]
+  },
+  {
+    "web": ["ui/surfaces/prev-next-buttons"],
+    "only": "Apple inspectors do not step between rows"
+  },
+  { "web": ["ui/surfaces/row"], "only": "SwiftUI HStack" },
+  {
+    "web": ["ui/surfaces/section-frame"],
+    "apple": ["CubbyRecords/Entity/Detail/RecordPageSectionViews"]
+  },
+  {
+    "web": ["ui/surfaces/section"],
+    "apple": ["CubbyDesignSystem/Primitives/CubbySectionHeader"]
+  },
+  {
+    "web": ["ui/surfaces/side-panel"],
+    "apple": [
+      "CubbyDesignSystem/Primitives/CubbySectionHeader",
+      "CubbyDesignSystem/Surfaces/TrayContainer",
+      "CubbyRecordLists/EntityInspectorRail"
+    ]
+  },
+  { "web": ["ui/surfaces/stack"], "only": "SwiftUI VStack" },
+  { "web": ["ui/surfaces/toolbar"], "only": "SwiftUI toolbar" },
+  {
+    "web": ["ui/surfaces/user-avatar-dropdown"],
+    "only": "Apple keeps the account in Settings"
+  },
+  {
+    "apple": ["CubbyDesignSystem/DataInk/ChartAxes"],
+    "only": "Swift Charts axes; ECharts options set these on web"
+  },
+  {
+    "apple": ["CubbyDesignSystem/DataInk/PlotAdapter"],
+    "only": "Maps plot data for Swift Charts; draws nothing"
+  },
+  {
+    "apple": ["CubbyDesignSystem/DataInk/WrappingFactsLayout"],
+    "only": "CSS flex-wrap"
+  },
+  {
+    "apple": ["CubbyDesignSystem/Domain/CurrentDeviceBadge"],
+    "only": "Marks this device; browsers have no install to match"
+  },
+  {
+    "apple": ["CubbyDesignSystem/Domain/ImageCaches"],
+    "only": "Image cache setup; draws nothing"
+  },
+  {
+    "web": ["entity/components/order-scope-picker"],
+    "apple": ["CubbyDesignSystem/Domain/OrderScopePicker"]
+  },
+  {
+    "apple": ["CubbyDesignSystem/Domain/RefreshControl"],
+    "only": "Pull to refresh"
+  },
+  {
+    "apple": ["CubbyDesignSystem/Domain/ScanFeedback"],
+    "only": "Scan haptics and sound"
+  },
+  {
+    "apple": ["CubbyDesignSystem/Domain/WebHandoff"],
+    "only": "Opens Cubby on the web"
+  },
+  {
+    "apple": ["CubbyDesignSystem/Machinery/CameraCaptureTrayView"],
+    "only": "Live camera burst capture"
+  },
+  {
+    "web": ["ui/machinery/score-contribution", "ui/surfaces/side-panel"],
+    "apple": ["CubbyDesignSystem/Machinery/DataQualityInspectorRail"]
+  },
+  {
+    "web": ["domains/color/ui/color-swatch"],
+    "apple": ["CubbyDesignSystem/Primitives/ColorSwatch"]
+  },
+  {
+    "web": ["entity/navigation/badge-link"],
+    "apple": ["CubbyDesignSystem/Primitives/NativeCountBadge"]
+  },
+  {
+    "web": ["entity/table/folded-group-row"],
+    "apple": ["CubbyDesignSystem/Primitives/ProductFamilyIndicator"]
+  },
+  {
+    "web": ["entity/entity-media/photo-grid"],
+    "apple": ["CubbyDesignSystem/Surfaces/Summary/CompactPhotoGridView"]
+  },
+  {
+    "web": ["ui/primitives/separator"],
+    "apple": ["CubbyDesignSystem/Surfaces/Summary/SummaryBlockModels"]
+  },
+  {
+    "apple": ["CubbyDesignSystem/Tokens/CubbyMetrics"],
+    "only": "Generated tokens; web uses brand.css"
+  },
+  {
+    "apple": ["CubbyDesignSystem/Tokens/CubbyTokens"],
+    "only": "Token accessors; web uses CSS variables"
+  }
+]

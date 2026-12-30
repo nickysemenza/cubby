@@ -64,7 +64,7 @@ export const UI_CATALOG_LAYERS = [
     id: "domain-widgets",
     label: "Domain widgets",
     blurb:
-      "Today, Calendar, Money, Meals, Recipes and Garden surfaces from domains/*/ui.",
+      "Today, Calendar, Money, Meals, Recipes, Garden, analytics, Runs, Search and Sources surfaces from domains/*/ui.",
   },
 ] as const;
 
@@ -321,12 +321,12 @@ const SPECIMEN_SPECS = {
       undefined,
       { files: ["ui/data-ink/table/indexed-sections.tsx"] },
     ],
-    ["chart-card", "ChartCard, ChartSwatch and ChartInlineLegend"],
+    ["chart-card", "ChartCard, ChartRows, ChartSwatch and LineSwatch"],
     ["chart-kit", "Chart kit", { files: ["ui/data-ink/kit.tsx"] }],
     ["waffle-chart", "WaffleChart (10×10 unit grid)", { compact: true }],
     [
       "echarts",
-      "Apache ECharts canvas renderer",
+      "Apache ECharts and ChartSkeleton",
       {
         files: [
           "ui/data-ink/echarts.tsx",
@@ -339,7 +339,7 @@ const SPECIMEN_SPECS = {
     ],
     [
       "chart-comparisons",
-      "Waterfall and slope charts",
+      "Waterfall, slope charts and LiveReadout",
       {
         files: [
           "ui/data-ink/waterfall-chart.tsx",
@@ -470,7 +470,7 @@ const SPECIMEN_SPECS = {
     "document-viewer-list",
   ],
   forms: [
-    ["search-field", undefined, { compact: true }],
+    ["search-field", "SearchField and CountedSearch", { compact: true }],
     "picker",
     ["picker-visual", undefined, { compact: true }],
     ["number-input", undefined, { compact: true }],
@@ -489,8 +489,15 @@ const SPECIMEN_SPECS = {
   "entity-chrome": [
     [
       "entity-ref-link",
-      "EntityRefLink",
-      { sourceFiles: ["entity/components/entity-ref-link.tsx"] },
+      "Record links (EntityRefLink, SelectableEntityChip, ReportRefLink, GraphRecordLink)",
+      {
+        sourceFiles: [
+          "entity/components/entity-ref-link.tsx",
+          "entity/components/ref-link/leaf.tsx",
+          "entity/components/report-ref-link.tsx",
+          "entity/relationships/graph-record-content.tsx",
+        ],
+      },
     ],
     [
       "entity-cover",
@@ -499,25 +506,40 @@ const SPECIMEN_SPECS = {
     ],
     [
       "page-header-chrome",
-      "Page header chrome",
-      { sourceFiles: ["entity/page/entity-page-header.tsx"] },
+      "Page header chrome and RecordTitle",
+      {
+        sourceFiles: [
+          "entity/page/entity-page-header.tsx",
+          "entity/page/record-title.tsx",
+        ],
+      },
     ],
     [
       "entity-identity-marks",
-      "Identity marks (RecordMark, EntityPill, VendorMark, MemberAvatar)",
+      "Identity marks (EntityIdentityMark, RecordEmoji, EntityIcon, LocationIcon, …)",
       {
         sourceFiles: [
           "entity/components/record-mark.tsx",
           "entity/components/entity-pill.tsx",
           "entity/components/vendor-cell.tsx",
           "entity/components/member-avatar.tsx",
+          "entity/components/entity-identity-mark.tsx",
+          "entity/components/record-emoji.tsx",
+          "entity/entity-identity.tsx",
+          "entity/presentation/location-icons.tsx",
         ],
       },
     ],
     [
       "sidebar-nav",
-      "Sidebar sections",
-      { sourceFiles: ["entity/navigation/sidebar-nav.tsx"] },
+      "Sidebar sections, BadgeLink, BadgeCount and QuickActionsMenu",
+      {
+        sourceFiles: [
+          "entity/navigation/sidebar-nav.tsx",
+          "entity/navigation/badge-link.tsx",
+          "entity/navigation/quick-actions-menu.tsx",
+        ],
+      },
     ],
     [
       "list-totals-evidence",
@@ -546,18 +568,141 @@ const SPECIMEN_SPECS = {
     ],
     [
       "check-outcome",
-      "CheckOutcome",
-      { sourceFiles: ["entity/display/check-outcome.tsx"] },
+      "Data quality (DataQualityValue, QualityResult and CheckOutcome)",
+      {
+        sourceFiles: [
+          "entity/display/check-outcome.tsx",
+          "entity/display/data-quality-value.tsx",
+          "entity/entity-detail/record-quality.tsx",
+        ],
+      },
     ],
     [
       "ai-proposal-card",
-      "AiProposalCard, AiProvenance and AiTextDiff",
-      { sourceFiles: ["entity/suggestions/ai-proposal-card.tsx"] },
+      "AI proposals (AiProposalCard, FieldSuggestionHint, AiProvenance)",
+      {
+        sourceFiles: [
+          "entity/suggestions/ai-proposal-card.tsx",
+          "entity/suggestions/field-suggestion-hint.tsx",
+        ],
+      },
     ],
     [
       "needs-you-chrome",
-      "Needs you triage chrome",
-      { sourceFiles: ["entity/machinery/needs-you-parts.tsx"] },
+      "Needs you (NeedsYouCard, DuplicateCompareTable and triage chrome)",
+      {
+        sourceFiles: [
+          "entity/machinery/needs-you-parts.tsx",
+          "entity/machinery/needs-you-card.tsx",
+          "entity/machinery/duplicate-compare-table.tsx",
+        ],
+      },
+    ],
+    [
+      "entity-action-verbs",
+      "Action verbs, bulk bar and work actions",
+      {
+        sourceFiles: [
+          "entity/actions/action-verb-ui.tsx",
+          "entity/hooks/use-list-bulk-actions.tsx",
+          "entity/work-queue/work-actions.tsx",
+        ],
+      },
+    ],
+    [
+      "product-facts-nutrition",
+      "Product cost, identifiers, nutrition and USDA marks",
+      {
+        sourceFiles: [
+          "entity/display/product-cost-value.tsx",
+          "entity/components/product-gtin.tsx",
+          "entity/components/product-external-ids.tsx",
+          "entity/presentation/nutrients-summary.tsx",
+          "lib/usda-data-type.tsx",
+        ],
+      },
+    ],
+    [
+      "record-metadata-pills",
+      "Tags, project sites, recipe sources and order scope",
+      {
+        sourceFiles: [
+          "entity/components/tag-pills.tsx",
+          "entity/components/project-sites.tsx",
+          "entity/presentation/recipe-source.tsx",
+          "entity/components/order-scope-picker.tsx",
+        ],
+      },
+    ],
+    [
+      "entity-prose-search",
+      "Markdown, shortcode prose and search snippets",
+      {
+        sourceFiles: [
+          "entity/prose/markdown.tsx",
+          "entity/prose/shortcode-prose.tsx",
+          "entity/presentation/search-utils.tsx",
+          "entity/presentation/search-facts.tsx",
+        ],
+      },
+    ],
+    [
+      "entity-field-provenance",
+      "Field provenance, value source, inheritance and applicability",
+      {
+        sourceFiles: [
+          "entity/fields/field-provenance.tsx",
+          "entity/fields/explanation/value-source.tsx",
+          "entity/fields/field-resolution.tsx",
+          "entity/fields/field-applicability.tsx",
+          "entity/display/resolved-list-value.tsx",
+        ],
+      },
+    ],
+    [
+      "field-explanation-evidence",
+      "Field explanations and resolution evidence",
+      {
+        sourceFiles: [
+          "entity/fields/explanation/explanation-primitives.tsx",
+          "entity/fields/explanation/decision-chain.tsx",
+          "entity/fields/explanation/resolution-evidence.tsx",
+        ],
+      },
+    ],
+    [
+      "entity-reports-events",
+      "Report blocks, report times and event sources",
+      {
+        sourceFiles: [
+          "entity/entity-detail/report-slot.tsx",
+          "entity/entity-detail/records-ledger.tsx",
+          "entity/components/event-sources.tsx",
+        ],
+      },
+    ],
+    [
+      "entity-editing-controls",
+      "Entity editing controls (OptionSelectField and StructuredValueFieldCore)",
+      {
+        sourceFiles: [
+          "entity/editing/option-select-field.tsx",
+          "entity/editing/structured-value-field-core.tsx",
+        ],
+      },
+    ],
+    [
+      "entity-media-previews-pending",
+      "Photo grid, record previews and route pending states",
+      {
+        sourceFiles: [
+          "entity/entity-media/photo-grid.tsx",
+          "entity/preview/linked-record-context.tsx",
+          "entity/preview/preview-query.tsx",
+          "entity/navigation/route-pending.tsx",
+        ],
+        note: "DetailPagePending renders its generic specification plate here; its record-identity header activates during a live detail route transition.",
+      },
     ],
   ],
   "domain-widgets": [
@@ -619,6 +764,185 @@ const SPECIMEN_SPECS = {
       {
         sourceFiles: ["domains/color/ui/color-swatch.tsx"],
         note: "The server resolves every shade; these only draw it. The name always sits beside the swatch.",
+      },
+    ],
+    [
+      "background-sync",
+      "SourceSyncCard and SyncDayStrip",
+      {
+        sourceFiles: ["domains/account/ui/source-sync-card.tsx"],
+      },
+    ],
+    [
+      "public-pages",
+      "Sign-in, legal and docs frames",
+      {
+        sourceFiles: [
+          "domains/auth/ui/auth-entry-frame.tsx",
+          "domains/legal/ui/legal-page.tsx",
+          "domains/docs/ui/components/prose.tsx",
+          "domains/shell/ui/brand-link.tsx",
+        ],
+      },
+    ],
+    [
+      "member-scope",
+      "Member toggle, cell and Household tag",
+      {
+        sourceFiles: ["domains/ledger-party/ui/member-scope.tsx"],
+      },
+    ],
+    [
+      "work-marks",
+      "Small work and status marks",
+      {
+        sourceFiles: [
+          "domains/task/ui/subtask-progress.tsx",
+          "domains/schedule/ui/schedule-counts.tsx",
+          "domains/project/ui/report/report-parts.tsx",
+          "domains/maintenance/ui/pending-button.tsx",
+        ],
+      },
+    ],
+    [
+      "analytics-chrome",
+      "Analytics toolbar, range and calculation",
+      {
+        sourceFiles: [
+          "domains/plot/ui/analytics-chrome.tsx",
+          "domains/plot/ui/calculation-disclosure.tsx",
+        ],
+      },
+    ],
+    [
+      "suggested-spend",
+      "Suggested-spend notes and series roles",
+      {
+        sourceFiles: [
+          "domains/expense/ui/suggested-spend.tsx",
+          "domains/plot/ui/plot-legend.tsx",
+        ],
+      },
+    ],
+    [
+      "spend-sparks",
+      "Trend sparks and month cohorts",
+      {
+        sourceFiles: [
+          "domains/finance/ui/spending-sparks.tsx",
+          "domains/plot/ui/month-cohorts.tsx",
+        ],
+      },
+    ],
+    [
+      "report-kit",
+      "ReportChart and ReportList",
+      {
+        sourceFiles: ["domains/plot/ui/outings/report-kit.tsx"],
+      },
+    ],
+    [
+      "plot-canvas",
+      "PlotCanvas",
+      {
+        sourceFiles: ["domains/plot/ui/plot-canvas.tsx"],
+      },
+    ],
+    [
+      "calendar-range-bar",
+      "CalendarRangeBar",
+      {
+        sourceFiles: ["domains/calendar/ui/calendar-range-bar.tsx"],
+      },
+    ],
+    [
+      "schedule-grid",
+      "ScheduleGrid",
+      {
+        sourceFiles: ["domains/schedule/ui/schedule-grid.tsx"],
+      },
+    ],
+    [
+      "experience-photo",
+      "Experience photo layout and field",
+      {
+        sourceFiles: ["domains/ranking/ui/products/experience-photo.tsx"],
+      },
+    ],
+    [
+      "rating-pieces",
+      "Rating candidates, targets and movement",
+      {
+        sourceFiles: [
+          "domains/ranking/ui/products/product-target.tsx",
+          "domains/ranking/ui/products/ratings-link.tsx",
+          "domains/ranking/ui/ranking-table-parts.tsx",
+        ],
+      },
+    ],
+    [
+      "run-detail",
+      "Run photos, steps and traces",
+      {
+        sourceFiles: [
+          "domains/run/ui/photo-run-photos.tsx",
+          "domains/run/ui/run-step-timeline.tsx",
+          "domains/run/ui/run-tracing.tsx",
+        ],
+      },
+    ],
+    [
+      "search-chrome",
+      "Search scopes and inspector",
+      {
+        sourceFiles: [
+          "domains/search/ui/search-scope-strip.tsx",
+          "domains/search/ui/search-inspector-pane.tsx",
+        ],
+      },
+    ],
+    [
+      "quality-values",
+      "Quality counts, percentages and codes",
+      {
+        sourceFiles: ["domains/system/ui/quality/shared.tsx"],
+      },
+    ],
+    [
+      "freshness-recovery",
+      "Snapshot freshness and recovery",
+      {
+        sourceFiles: [
+          "domains/system/ui/freshness-strip.tsx",
+          "domains/system/ui/recovery-detail.tsx",
+          "domains/system/ui/impact-ledger.tsx",
+        ],
+      },
+    ],
+    [
+      "source-tables",
+      "Source tables and household values",
+      {
+        sourceFiles: ["domains/system/ui/sources/paged-table.tsx"],
+      },
+    ],
+    [
+      "source-syncs",
+      "Shop, Parcel and Calendar syncs",
+      {
+        sourceFiles: [
+          "domains/system/ui/sources/shop-sync.tsx",
+          "domains/system/ui/sources/parcel-sync.tsx",
+          "domains/system/ui/sources/google-calendar-sync.tsx",
+          "domains/system/ui/sources/source-days-chart.tsx",
+        ],
+      },
+    ],
+    [
+      "intake-ledgers",
+      "Bank imports and attachment search",
+      {
+        sourceFiles: ["domains/system/ui/sources/intake-ledgers.tsx"],
       },
     ],
   ],

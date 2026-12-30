@@ -1,4 +1,4 @@
-# ADR 0048: Durable catalog replication for on-device search
+# ADR 0049: Durable catalog replication for on-device search
 
 Status: Accepted December 30, 2026.
 

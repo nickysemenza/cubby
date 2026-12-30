@@ -701,6 +701,7 @@ package final class AppModel {
         await AppHooks.stopHealth()
         guard session == sessionGeneration else { return }
         await PhotoImportNotificationCoordinator.shared.stop(client: client)
+        await AppHooks.stopDeliveryLiveActivity(client)
         await imageWork.value
         var failure: (any Error)?
         do {

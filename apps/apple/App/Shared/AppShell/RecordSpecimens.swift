@@ -6,7 +6,10 @@ import Foundation
 import SwiftUI
 
 enum RecordSpecimens {
-    static let entries: [DesignSystemCatalogEntry] = [
+    static let entries =
+        references + ScheduleSpecimens.entries + RecordDetailSpecimens.entries + ToolSpecimens.entries
+
+    private static let references: [DesignSystemCatalogEntry] = [
         .rendered(
             "recordMark", layer: .entityChrome,
             title: "RecordMark",

@@ -13,6 +13,7 @@ import { retryAfterMs, sleep } from "~/lib/retry";
 import {
   gatewayFundingRefusalStatus,
   gatewayFundingRefused,
+  isByokMissingError,
   readFundingErrorBody,
 } from "~/server/ai/funding-refusal";
 import type {
@@ -58,13 +59,14 @@ export function waitsForCapacity(error: UnparsedError): boolean {
 }
 
 /** Native classification and extraction use one fixed gateway route.
- * Unrestricted interactive calls keep their existing transport. */
+ * Unrestricted interactive calls keep their existing transport; `included`
+ * blocks non-credit routes (Workers AI and TypeSafe BYOK). */
 export function nativeInferenceFunding(
   provider: string,
   policy: FundingPolicy | undefined,
 ) {
   const funding = creditFundingFor(provider);
-  if (!allowsFunding(policy, funding ?? "paid")) {
+  if (funding ? !allowsFunding(policy, funding) : policy !== undefined) {
     throw refusedBeforeSending(
       new WorkDeferredError(
         `The ${provider} route cannot use the requested funding source.`,
@@ -103,7 +105,11 @@ export class GatewayProviderStopError extends WorkDeferredError {
 export function gatewayProviderStop(status: number, body: string) {
   if (gatewayFundingRefused(status, body))
     return new GatewayProviderStopError("funding", status, body);
-  if (status === 401 || status === 403)
+  if (
+    status === 401 ||
+    status === 403 ||
+    (status === 400 && isByokMissingError(body))
+  )
     return new GatewayProviderStopError("configuration", status, body);
   return null;
 }
@@ -213,7 +219,11 @@ export async function coordinatedGatewayRequest(
 export async function receivedGatewayResponse(
   response: Response,
 ): Promise<Response> {
-  if (response.status !== 401 && !gatewayFundingRefusalStatus(response.status))
+  if (
+    response.status !== 401 &&
+    response.status !== 403 &&
+    !gatewayFundingRefusalStatus(response.status)
+  )
     return response;
   const body = await readFundingErrorBody(response);
   const stop = gatewayProviderStop(response.status, body);

@@ -233,12 +233,12 @@ export const aiStreamsContract = defineContract("ai", {
   }),
 });
 
-/** Household-wide frontier AI funding (ADR 0027), shared by every feature. */
+/** Household-wide frontier AI funding (ADR 0045), shared by every feature. */
 export const aiFundingContract = defineContract(
   "aiFunding",
   {
     status: query({
-      description: `Frontier AI funding in order: ${FUNDING_SOURCE_IDS.map((id) => `${id} (${AI_FUNDING_SOURCES[id].label})`).join(", ")}. Each source reports spend and availability for the current six-hour window. Included sources report standard API cost and paid reports charged cost. A refusal includes the raw reason and next retry, when known. Cubby advances only on a refusal. Use ai_funding.reset_funding_refusal to clear a recorded refusal.`,
+      description: `Frontier AI funding in order: ${FUNDING_SOURCE_IDS.map((id) => `${id} (${AI_FUNDING_SOURCES[id].label})`).join(", ")}. Each source reports standard API cost and availability for the current six-hour window. A refusal includes the raw reason and next retry, when known. Cubby advances only on a refusal. Use ai_funding.reset_funding_refusal to clear a recorded refusal.`,
       input: zod.strictObject({}),
       output: aiFundingStatus,
       // Spend and refusals move with model calls; Run writes refresh it.

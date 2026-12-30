@@ -1,20 +1,14 @@
-import {
-  FAST_VISION_DECISION_MODEL,
-  VISION_DECISION_MODEL,
-} from "@cubby/schemas/values/ai/models";
+import { VISION_DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { expect, it, vi } from "vite-plus/test";
 
 import { coverChoice, coverChoices } from "./cover-choice";
 
-it("keeps failed checks distinct from an unusable photo", async () => {
+it("keeps failed checks distinct from an unusable photo on Clef-2", async () => {
   const unavailable = vi.fn().mockRejectedValue(new Error("send refused"));
   await expect(coverChoice(unavailable)).rejects.toThrow(
     "Cover verification unavailable",
   );
-  expect(unavailable.mock.calls).toEqual([
-    [FAST_VISION_DECISION_MODEL],
-    [VISION_DECISION_MODEL],
-  ]);
+  expect(unavailable.mock.calls).toEqual([[VISION_DECISION_MODEL]]);
   expect(
     await coverChoice(async () => ({
       selectedIndex: coverChoices.indexOf("unusable"),
@@ -23,11 +17,11 @@ it("keeps failed checks distinct from an unusable photo", async () => {
   ).toEqual({
     verdict: "unusable",
     confidence: 0.95,
-    model: FAST_VISION_DECISION_MODEL,
+    model: VISION_DECISION_MODEL,
   });
 });
 
-it("does not promote abstention or an uncertain first choice when fallback fails", async () => {
+it("refuses abstention or null probability as unavailable", async () => {
   const abstain = vi
     .fn()
     .mockResolvedValue({ selectedIndex: null, probability: 0 });
@@ -37,25 +31,19 @@ it("does not promote abstention or an uncertain first choice when fallback fails
   expect(abstain).toHaveBeenCalledTimes(1);
   await expect(
     coverChoice(
-      vi
-        .fn()
-        .mockResolvedValueOnce({ selectedIndex: 0, probability: 0.6 })
-        .mockRejectedValueOnce(new Error("offline")),
+      vi.fn().mockResolvedValueOnce({ selectedIndex: 0, probability: null }),
     ),
   ).rejects.toThrow("Cover verification unavailable");
 });
 
-it("uses a verified fallback after a failed first check", async () => {
+it("returns the Clef-2 verdict directly without a flash escalation step", async () => {
   expect(
     await coverChoice(
-      vi
-        .fn()
-        .mockRejectedValueOnce(new Error("offline"))
-        .mockResolvedValueOnce({ selectedIndex: 0, probability: 0.9 }),
+      vi.fn().mockResolvedValueOnce({ selectedIndex: 0, probability: 0.6 }),
     ),
   ).toEqual({
     verdict: "product_photo",
-    confidence: 0.9,
+    confidence: 0.6,
     model: VISION_DECISION_MODEL,
   });
 });

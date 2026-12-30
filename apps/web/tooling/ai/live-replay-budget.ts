@@ -39,7 +39,7 @@ const requestSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("reserve"),
     model: z.string(),
-    route: z.enum(["openai", "anthropic", "workers-ai"]),
+    route: z.enum(["openai", "anthropic", "google-ai-studio", "workers-ai"]),
     count: z.number().int().positive(),
   }),
   z.object({ action: z.literal("failed"), id: z.string() }),
@@ -294,7 +294,7 @@ export async function liveReplayBudget({
                     model: input.model,
                   })
                 : declaration?.role === "decision" &&
-                    input.route === "workers-ai"
+                    declaration.gatewayProvider === input.route
                   ? quoteAiDecisionRequest(pricing, {
                       provider: declaration.provider,
                       model: input.model,
@@ -370,7 +370,6 @@ export async function liveReplayBudget({
     const vars = {
       PRICING_CATALOG: catalog,
       EVAL_BUDGET_URL: `http://127.0.0.1:${address.port}/${token}`,
-      ...(process.env.MAIL_REPLAY_ALLOW_PAID === "1" && { ALLOW_PAID: "1" }),
     };
     return {
       receiptIds: () => [...caseReceipts],

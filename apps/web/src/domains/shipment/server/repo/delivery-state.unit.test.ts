@@ -160,6 +160,8 @@ describe("delivery estimate revisions", () => {
     ).toEqual({
       bounds: { from: "2026-12-10", until: day },
       window: "Dec 10 – Dec 12",
+      windowStart: null,
+      windowEnd: null,
     });
   });
 

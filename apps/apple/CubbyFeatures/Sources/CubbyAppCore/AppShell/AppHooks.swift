@@ -8,6 +8,7 @@ import SwiftUI
 /// hook before the first scene renders; until then they draw nothing, which is what previews see.
 package enum AppHooks {
     package static var stopHealth: @MainActor () async -> Void = {}
+    package static var stopDeliveryLiveActivity: @MainActor (CubbyClient) async -> Void = { _ in }
 
     /// The screen for a pushed `Route` (`AppRouteDestinationView`).
     package static var routeDestination: (Route) -> AnyView = { _ in AnyView(EmptyView()) }

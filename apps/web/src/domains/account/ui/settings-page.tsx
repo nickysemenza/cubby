@@ -202,7 +202,7 @@ function settingsSplitBands(
           id: "chatgpt",
           title: "ChatGPT plan",
           description:
-            "Use each member's ChatGPT plan for OpenAI tasks before paid billing.",
+            "Use each member's ChatGPT plan in the included AI funding ladder.",
           renderMember: (member) => (
             <ChatGptPlanSettings target={member} compact />
           ),

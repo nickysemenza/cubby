@@ -24,8 +24,12 @@ import { Calendar } from "~/ui/data-ink/calendar";
 import {
   ChartCard,
   ChartInlineLegend,
+  ChartRows,
   type ChartRowsDatum,
+  ChartSwatch,
+  LineSwatch,
 } from "~/ui/data-ink/chart-card";
+import { ChartSkeleton } from "~/ui/data-ink/chart-skeleton";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
 import {
   CurrencyTooltip,
@@ -51,6 +55,7 @@ import { EChart } from "~/ui/data-ink/echarts";
 import { InlineSparkCell } from "~/ui/data-ink/inline-spark-cell";
 import { InspectableValue } from "~/ui/data-ink/inspectable-value";
 import { RankedBarBreakdown, SpendTrend } from "~/ui/data-ink/kit";
+import { LiveReadout } from "~/ui/data-ink/live-readout";
 import { LivelineCard } from "~/ui/data-ink/liveline-chart";
 import { HierarchicalSheet } from "~/ui/data-ink/matrix/hierarchical-sheet";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
@@ -759,26 +764,77 @@ function ChartCardSpecimen() {
   };
   const totalSpend = rows.reduce((acc, row) => acc + (row.value ?? 0), 0);
   return (
-    <ChartCard
-      eyebrow={`${CHART_MONTHS[0]} to ${CHART_MONTHS[2]}`}
-      hero={formatCurrency(totalSpend)}
-      rows={rows}
-      rowsLabel="Spend by category"
-      legend={
-        <ChartInlineLegend
-          items={series.map((each) => ({
-            key: each.key,
-            label: each.label,
-            value: formatCurrency(sum(each.key)),
-            color: each.color,
-          }))}
-        />
-      }
-    >
-      <div className="h-52">
-        <EChart option={option} ariaLabel="Spend by category" />
+    <div className="grid min-w-0 gap-4">
+      <ChartCard
+        eyebrow={`${CHART_MONTHS[0]} to ${CHART_MONTHS[2]}`}
+        hero={formatCurrency(totalSpend)}
+        rows={rows}
+        rowsLabel="Spend by category"
+        legend={
+          <ChartInlineLegend
+            items={series.map((each) => ({
+              key: each.key,
+              label: each.label,
+              value: formatCurrency(sum(each.key)),
+              color: each.color,
+            }))}
+          />
+        }
+      >
+        <div className="h-52">
+          <EChart option={option} ariaLabel="Spend by category" />
+        </div>
+      </ChartCard>
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+        <Demo label="ChartRows (signed breakdown with total)" stack>
+          <div className="rounded-sheet border border-border p-2">
+            <ChartRows
+              rows={rows}
+              label="Category spend breakdown"
+              total={totalSpend}
+            />
+          </div>
+        </Demo>
+        <Demo label="LineSwatch, ChartSwatch and empty ChartRows" stack>
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <span className="inline-flex items-center gap-1.5">
+              <LineSwatch color="var(--chart-1)" /> Actual
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <LineSwatch color="var(--chart-2)" dashed /> Projected
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <ChartSwatch color="var(--chart-3)" pattern="hatch" /> Hatched
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <ChartSwatch color="var(--chart-4)" pattern="dots" /> Dotted
+            </span>
+          </div>
+          <ChartInlineLegend
+            items={[
+              {
+                key: "actual",
+                label: "Rolling avg",
+                value: formatCurrency(482),
+                color: "var(--chart-1)",
+                swatch: "line",
+              },
+              {
+                key: "budget",
+                label: "Target",
+                value: formatCurrency(500),
+                color: "var(--chart-5)",
+                swatch: "line",
+                dashed: true,
+              },
+            ]}
+          />
+          <div className="rounded-sheet border border-border p-2">
+            <ChartRows rows={[]} label="Empty breakdown" />
+          </div>
+        </Demo>
       </div>
-    </ChartCard>
+    </div>
   );
 }
 
@@ -890,13 +946,22 @@ function EChartSpecimen() {
     ],
   };
   return (
-    <div className="h-48">
-      <PeriodChart
-        option={option}
-        ariaLabel="Monthly spend sample"
-        periods={periods}
-        describe={(i) => formatCompactCurrency(spend[i]!)}
-      />
+    <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+      <Demo label="PeriodChart (ECharts canvas)" stack>
+        <div className="h-48">
+          <PeriodChart
+            option={option}
+            ariaLabel="Monthly spend sample"
+            periods={periods}
+            describe={(i) => formatCompactCurrency(spend[i]!)}
+          />
+        </div>
+      </Demo>
+      <Demo label="ChartSkeleton (loading frame)" stack>
+        <div className="rounded-sheet border border-border p-3">
+          <ChartSkeleton height={168} />
+        </div>
+      </Demo>
     </div>
   );
 }
@@ -1051,8 +1116,58 @@ function SparkBarsSpecimen() {
 }
 
 function ComparisonSpecimen() {
+  const f = useFixture();
+  const [locked, setLocked] = useState(true);
   return (
     <div className="grid gap-4">
+      <Demo label="LiveReadout (idle, scrub, locked and compact)" stack>
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className="rounded-sheet border border-border p-3">
+            <LiveReadout
+              title="Monthly spend · 12 months"
+              state="idle"
+              status="Window total"
+              value={formatCurrency(f.amount * 18)}
+              delta="+6.4% vs prior"
+              deltaTone="positive"
+              context="Dec partial"
+            />
+          </div>
+          <div className="rounded-sheet border border-border p-3">
+            <LiveReadout
+              title="Monthly spend"
+              state={locked ? "locked" : "scrub"}
+              status={locked ? "Locked · Nov 2026" : "Scrub · Nov 2026"}
+              value={formatCurrency(f.amount * 3)}
+              delta="-$42.10 vs Oct"
+              deltaTone="destructive"
+              onUnlock={() => setLocked(false)}
+              action={
+                !locked ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => setLocked(true)}
+                  >
+                    Lock
+                  </Button>
+                ) : undefined
+              }
+            />
+          </div>
+        </div>
+        <div className="rounded-sheet border border-border p-3">
+          <LiveReadout
+            size="compact"
+            title="Groceries"
+            state="scrub"
+            status="Scrub · Week 48"
+            value={formatCurrency(128.4)}
+            delta="steady"
+            deltaTone="muted"
+          />
+        </div>
+      </Demo>
       <WaterfallChart
         ariaLabel="Monthly cash flow"
         steps={[

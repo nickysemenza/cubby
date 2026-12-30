@@ -1,4 +1,4 @@
-# ADR 0047: Private R2 health archive and evidence-preserving retention
+# ADR 0048: Private R2 health archive and evidence-preserving retention
 
 Status: Accepted December 30, 2026.
 

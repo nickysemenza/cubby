@@ -1,4 +1,5 @@
 import {
+  deliveryLiveActivityRegisterInput,
   devicePushRegisterInput,
   devicePushRegisterOutput,
 } from "@cubby/schemas/device-fields";
@@ -19,6 +20,18 @@ export const devicePushContract = defineContract(
     end: mutation({
       native: { method: "endDevicePush" },
       note: "Native push token teardown for the signed-in install",
+      input: z.null(),
+      output: devicePushRegisterOutput,
+    }),
+    registerDeliveryActivity: mutation({
+      native: { method: "registerDeliveryLiveActivity" },
+      note: "Register push-to-start, active ActivityKit push token, or user dismissal for delivery Live Activities",
+      input: deliveryLiveActivityRegisterInput,
+      output: devicePushRegisterOutput,
+    }),
+    clearDeliveryActivity: mutation({
+      native: { method: "clearDeliveryLiveActivity" },
+      note: "Clear delivery Live Activity push tokens for the signed-in install on sign-out",
       input: z.null(),
       output: devicePushRegisterOutput,
     }),

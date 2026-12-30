@@ -162,14 +162,20 @@ package enum CalendarStyle {
 /// status mark) and title; context beside the money; then any gap and the detail, with the
 /// record's people trailing. A late Task or planned Expense says how late in terracotta. Grid chips
 /// (`showsDetail == false`) keep the title and the money on one line.
-struct CalendarEntryRow: View {
+package struct CalendarEntryRow: View {
     let entry: CalendarEntry
     let today: EpochDay
     var showsDetail = true
 
     @ScaledMetric(relativeTo: .body) private var leadSize: CGFloat = 32
 
-    var body: some View {
+    package init(entry: CalendarEntry, today: EpochDay, showsDetail: Bool = true) {
+        self.entry = entry
+        self.today = today
+        self.showsDetail = showsDetail
+    }
+
+    package var body: some View {
         if entry.kind == .event {
             CalendarEventRow(entry: entry, compact: !showsDetail, showsCalendars: showsDetail)
         } else {

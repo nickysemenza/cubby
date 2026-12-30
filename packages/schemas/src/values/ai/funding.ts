@@ -18,7 +18,6 @@ export const AI_FUNDING_SOURCES = {
     provider: "google-ai-studio",
     label: "Gemini credit",
   },
-  paid: { funding: "paid", label: "Paid" },
 } as const;
 
 export const FUNDING_SOURCE_IDS = recordKeys(AI_FUNDING_SOURCES);
@@ -57,13 +56,12 @@ export const creditFundingFor = (provider: string) => {
 export const creditProvider = (source: CreditSourceId): ChatGatewayProvider =>
   AI_FUNDING_SOURCES[source].provider;
 
-/** An exact source or a named filter on the default funding order. */
+/** An exact source or the included-only filter across all chat funding sources. */
 export type FundingPolicy = InferenceFunding | "included";
 
 export function allowsFunding(
   policy: FundingPolicy | undefined,
   source: InferenceFunding,
 ): boolean {
-  if (policy === "included") return source !== "paid";
-  return policy === undefined || policy === source;
+  return policy === undefined || policy === "included" || policy === source;
 }

@@ -111,10 +111,11 @@ struct LiveActivityTests {
             #expect(state.items.map(\.title) == ["Synthetic Item 1", "Synthetic Item 2", "Synthetic Item 3"])
             #expect(state.items.allSatisfy { $0.thumbnailKey != nil })
             #expect(state.items.map { $0.isLogoThumbnail == true } == [false, true, false])
-            #expect(state.items[0].subtitle == "Synthetic Vendor 1 · Carrier")
+            #expect(state.items[0].subtitle == "Synthetic Vendor 1 · Out for delivery")
             #expect(state.items[0].statusText == "Out for delivery")
+            #expect(state.items[0].statusPill == "Out today")
             #expect(state.items[0].outForDelivery == true)
-            #expect(state.items[1].subtitle == "Synthetic Vendor 2")
+            #expect(state.items[1].subtitle == "Synthetic Vendor 2 · Out for delivery")
             #expect(state.items[1].statusText == "Out for delivery")
             #expect(state.outForDeliveryCount == 3)
             #expect(state.overflowCount == 4)
@@ -147,7 +148,7 @@ struct LiveActivityTests {
             #expect(updatedState.items[0].thumbnailKey != state.items[0].thumbnailKey)
             #expect(updatedState.items[1].thumbnailKey == nil)
             #expect(updatedState.items[1].isLogoThumbnail == false)
-            #expect(updatedState.items[1].subtitle == "Synthetic Vendor 2 · Carrier")
+            #expect(updatedState.items[1].subtitle == "Synthetic Vendor 2 · Out for delivery")
             #expect(updatedState.items[1].statusText == "Out for delivery")
 
             let seenMainThread = Mutex(false)
@@ -191,6 +192,314 @@ struct LiveActivityTests {
                 Issue.record("A granted request reports its id: \(started)")
                 return
             }
+        }
+
+        @Test func deliveryApnsPayloadDecodesWithDefaultJsonDecoder() throws {
+            let payload = Data(
+                """
+                {
+                  "items": [
+                    {
+                      "shipmentShortcode": "SHIP-0001",
+                      "title": "Synthetic Item",
+                      "subtitle": "UPS · Out for delivery · San Francisco",
+                      "statusText": "Out for delivery",
+                      "statusPill": "10:45–12:45",
+                      "statusTone": "active",
+                      "carrierCode": "ups",
+                      "delivered": false,
+                      "outForDelivery": true,
+                      "delayed": false,
+                      "anonymized": false,
+                      "windowStartEpoch": 1798656300,
+                      "windowEndEpoch": 1798663500,
+                      "thumbnailKey": null,
+                      "isLogoThumbnail": false,
+                      "destination": "cubby://entity/SHIP-0001"
+                    },
+                    {
+                      "shipmentShortcode": "household-a1b2c3",
+                      "title": "Package for Alex",
+                      "subtitle": "Delivered · UPS",
+                      "statusText": "Delivered",
+                      "statusPill": "12:12 PM",
+                      "statusTone": "delivered",
+                      "carrierCode": "ups",
+                      "delivered": true,
+                      "outForDelivery": false,
+                      "delayed": false,
+                      "anonymized": true,
+                      "thumbnailKey": null,
+                      "isLogoThumbnail": false,
+                      "destination": "cubby://today"
+                    }
+                  ],
+                  "totalCount": 2,
+                  "outForDeliveryCount": 1,
+                  "deliveredCount": 1,
+                  "delayedCount": 0,
+                  "allDelivered": false,
+                  "updatedAtEpoch": 1798662120
+                }
+                """.utf8)
+            // ActivityKit uses Swift's default JSONDecoder strategy (no custom date decoding).
+            let state = try JSONDecoder().decode(DeliveryActivityAttributes.ContentState.self, from: payload)
+            #expect(state.headline == "1 out · 1 delivered")
+            #expect(state.items[0].liveWindowInterval != nil)
+            #expect(CubbyLink(url: try #require(URL(string: state.items[0].destination))) != nil)
+            #expect(state.items[1].anonymized == true)
+            #expect(state.items[1].destination == "cubby://today")
+            #expect(state.updatedDate == Date(timeIntervalSince1970: 1_798_662_120))
+        }
+
+        @Test func contentStateFitsUnderActivityKitByteBudget() throws {
+            let hugeText = String(repeating: "A", count: 900)
+            let items = (1...3).map { index in
+                DeliveryActivityAttributes.Item(
+                    shipmentShortcode: "SHIP-BIG\(index)",
+                    title: "\(hugeText)-\(index)",
+                    subtitle: hugeText,
+                    statusText: "Out for delivery",
+                    statusPill: "by 7:50 PM",
+                    statusTone: "active",
+                    carrierCode: "ups",
+                    delivered: false,
+                    outForDelivery: true,
+                    contents: "In this box: \(hugeText)",
+                    thumbnailKey: nil,
+                    destination: "cubby://entity/SHIP-BIG\(index)")
+            }
+            let raw = DeliveryActivityAttributes.ContentState(
+                items: items, totalCount: 3, outForDeliveryCount: 3, allDelivered: false,
+                updatedAtEpoch: 1_798_662_120)
+            let fitted = raw.fittedForActivityKit()
+            let encodedSize = try JSONEncoder().encode(fitted).count
+            #expect(encodedSize <= 3800)
+            #expect(fitted.items.allSatisfy { $0.contents == nil })
+        }
+
+        @Test func collapsingDuplicatesReassertsTheSurvivorsToken() {
+            let survivor = DeliveryActivityRegistry.Report.active(.init(sessionID: "s1", token: "t1"))
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            registry.attach(activityID: "a2", sessionID: "s2")
+
+            // While both coexist, only the active Activity is ever reported.
+            registry.recordToken("t2", for: "a2")
+            #expect(registry.pendingReport == nil)
+            registry.recordToken("t1", for: "a1")
+            #expect(registry.pendingReport == survivor)
+            registry.acknowledge(survivor)
+            #expect(registry.pendingReport == nil)
+
+            // ActivityKit's order does not decide the survivor. The duplicate is cleared, then the
+            // survivor registers again.
+            let kept = registry.settle(running: [("a2", "s2"), ("a1", "s1")])
+            #expect(kept == "a1")
+            #expect(registry.pendingReport == .ended(sessionID: "s2"))
+            registry.acknowledge(.ended(sessionID: "s2"))
+            #expect(registry.pendingReport == survivor)
+            registry.acknowledge(survivor)
+
+            // Late events from the retired duplicate change nothing.
+            registry.recordToken("t2-late", for: "a2")
+            let reattached = registry.attach(activityID: "a2", sessionID: "s2")
+            let dismissed = registry.end("a2", dismissed: true)
+            #expect(!reattached)
+            #expect(!dismissed)
+            #expect(registry.activeActivityID == "a1")
+            #expect(registry.pendingReport == nil)
+        }
+
+        @Test func endingTheActiveActivityPromotesTheRemainingOne() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            registry.attach(activityID: "a2", sessionID: "s2")
+            registry.recordToken("t1", for: "a1")
+            registry.recordToken("t2", for: "a2")
+            registry.acknowledge(.active(.init(sessionID: "s1", token: "t1")))
+
+            // ActivityKit will not emit t2 again, so settlement confirms a2 and retires s1 first.
+            let dismissed = registry.end("a1", dismissed: true)
+            #expect(!dismissed)
+            #expect(registry.hasPendingAmbiguousDismissal)
+            _ = registry.settle(running: [("a2", "s2")])
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            registry.acknowledge(.ended(sessionID: "s1"))
+            #expect(registry.pendingReport == .active(.init(sessionID: "s2", token: "t2")))
+        }
+
+        @Test func anActivityMissingFromActivityKitNeverBecomesActiveAgain() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            registry.attach(activityID: "a2", sessionID: "s2")
+            registry.recordToken("t1", for: "a1")
+
+            let kept = registry.settle(running: [("a2", "s2")])
+            #expect(kept == "a2")
+            registry.acknowledge(.ended(sessionID: "s1"))
+            let dismissed = registry.end("a2", dismissed: true)
+            #expect(dismissed)
+            #expect(registry.activeActivityID == nil)
+            #expect(registry.pendingReport == .dismissed(sessionID: "s2"))
+        }
+
+        @Test func anActivityGoneBeforeItsEndEventCanStillBeDismissed() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            registry.recordToken("t1", for: "a1")
+            registry.acknowledge(.active(.init(sessionID: "s1", token: "t1")))
+
+            let kept = registry.settle(running: [])
+            #expect(kept == nil)
+            #expect(registry.activeActivityID == nil)
+            #expect(registry.pendingReport == nil)
+            let dismissed = registry.end("a1", dismissed: true)
+            #expect(dismissed)
+            #expect(registry.pendingReport == .dismissed(sessionID: "s1"))
+        }
+
+        @Test func aSuccessorRetiresAVanishedActivityBeforeItsOwnReports() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            registry.recordToken("t1", for: "a1")
+            registry.acknowledge(.active(.init(sessionID: "s1", token: "t1")))
+            _ = registry.settle(running: [])
+
+            // s2 is dismissed before s1's end event arrives. The server must drop s1 first.
+            registry.attach(activityID: "a2", sessionID: "s2")
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            let dismissed = registry.end("a2", dismissed: true)
+            #expect(dismissed)
+            let late = registry.end("a1", dismissed: true)
+            #expect(!late)
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            registry.acknowledge(.ended(sessionID: "s1"))
+            #expect(registry.pendingReport == .dismissed(sessionID: "s2"))
+            registry.acknowledge(.dismissed(sessionID: "s2"))
+            #expect(registry.pendingReport == nil)
+        }
+
+        @Test func anActivityMissingWhileASuccessorAttachesIsRetired() {
+            // The successor attached after the empty list was read.
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            let attached = registry.attachedActivityIDs
+            registry.attach(activityID: "a2", sessionID: "s2")
+            let kept = registry.settle(running: [], attachedBefore: attached)
+            #expect(kept == nil)
+            #expect(registry.activeActivityID == "a2")
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+        }
+
+        @Test func aSuccessorDismissedDuringAnEmptyReadKeepsItsDismissal() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            registry.attach(activityID: "a2", sessionID: "s2")
+            let attached = registry.attachedActivityIDs
+            registry.attach(activityID: "a3", sessionID: "s3")
+            let dismissedEarly = registry.end("a3", dismissed: true)
+            #expect(!dismissedEarly)
+            // Must NOT emit `.ended("s3")` before settlement resolves whether a1/a2 vanished.
+            #expect(registry.pendingReport == nil)
+
+            let kept = registry.settle(running: [], attachedBefore: attached)
+            #expect(kept == nil)
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            registry.acknowledge(.ended(sessionID: "s1"))
+            #expect(registry.pendingReport == .ended(sessionID: "s2"))
+            registry.acknowledge(.ended(sessionID: "s2"))
+            #expect(registry.pendingReport == .dismissed(sessionID: "s3"))
+            registry.acknowledge(.dismissed(sessionID: "s3"))
+            #expect(registry.pendingReport == nil)
+        }
+
+        @Test func aStaleReadStartedBeforeDismissalNeverDemotesIt() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            let staleAttached = registry.attachedActivityIDs
+            let staleEpoch = registry.dismissalEpoch
+
+            // a2 attaches and is dismissed while the older read is still in flight.
+            registry.attach(activityID: "a2", sessionID: "s2")
+            _ = registry.end("a2", dismissed: true)
+            #expect(registry.hasPendingAmbiguousDismissal)
+
+            // Stale reads returning either a1 or an unseen a3 must be discarded without mutating state.
+            _ = registry.settle(
+                running: [("a1", "s1")], attachedBefore: staleAttached, readEpoch: staleEpoch)
+            _ = registry.settle(
+                running: [("a3", "s3")], attachedBefore: staleAttached, readEpoch: staleEpoch)
+            #expect(registry.hasPendingAmbiguousDismissal)
+            #expect(registry.pendingReport == nil)
+            #expect(!registry.attachedActivityIDs.contains("a3"))
+
+            // Fresh read started after the dismissal sees empty and promotes s2 after retiring s1.
+            let freshAttached = registry.attachedActivityIDs
+            let freshEpoch = registry.dismissalEpoch
+            _ = registry.settle(running: [], attachedBefore: freshAttached, readEpoch: freshEpoch)
+            #expect(!registry.hasPendingAmbiguousDismissal)
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            registry.acknowledge(.ended(sessionID: "s1"))
+            #expect(registry.pendingReport == .dismissed(sessionID: "s2"))
+        }
+
+        @Test func anActivityAttachedAfterTheListWasReadIsNotMissing() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            let attached = registry.attachedActivityIDs
+            registry.attach(activityID: "a2", sessionID: "s2")
+
+            let kept = registry.settle(running: [("a1", "s1")], attachedBefore: attached)
+            #expect(kept == "a1")
+            #expect(registry.attachedActivityIDs == ["a1", "a2"])
+            #expect(registry.pendingReport == nil)
+        }
+
+        @Test func aRetiredDuplicateIsClearedBeforeTheSurvivorsDismissal() {
+            // The server holds push-started s2 while local s1 has no token yet.
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            _ = registry.settle(running: [("a1", "s1"), ("a2", "s2")])
+            let dismissed = registry.end("a1", dismissed: true)
+            #expect(dismissed)
+            #expect(registry.pendingReport == .ended(sessionID: "s2"))
+            registry.acknowledge(.ended(sessionID: "s2"))
+            #expect(registry.pendingReport == .dismissed(sessionID: "s1"))
+            registry.acknowledge(.dismissed(sessionID: "s1"))
+            #expect(registry.pendingReport == nil)
+        }
+
+        @Test func anEndDuringRegistrationStaysPendingUntilAcknowledged() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            registry.recordToken("t1", for: "a1")
+            let inFlight = registry.pendingReport
+            #expect(inFlight == .active(.init(sessionID: "s1", token: "t1")))
+            registry.retire(activityID: "a1", sessionID: "s1")
+            registry.acknowledge(.active(.init(sessionID: "s1", token: "t1")))
+
+            // A failed clear is never acknowledged, so it outlives new Activities and is sent first.
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            registry.attach(activityID: "a2", sessionID: "s2")
+            registry.recordToken("t2", for: "a2")
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            registry.acknowledge(.ended(sessionID: "s1"))
+            #expect(registry.pendingReport == .active(.init(sessionID: "s2", token: "t2")))
+        }
+
+        @Test func dismissalBeforeTheFirstTokenIsReported() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            let dismissed = registry.end("a1", dismissed: true)
+            #expect(dismissed)
+            registry.recordToken("t1", for: "a1")
+            #expect(registry.pendingReport == .dismissed(sessionID: "s1"))
+
+            // A replacement supersedes the unsent dismissal, but the server still retires s1.
+            registry.attach(activityID: "a2", sessionID: "s2")
+            registry.recordToken("t2", for: "a2")
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
         }
 
         @Test func startBackoffBoundsRetriesAndResetsOnSuccess() {

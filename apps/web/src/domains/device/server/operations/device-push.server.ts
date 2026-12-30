@@ -1,7 +1,9 @@
 import { devicePushContract } from "~/domains/device/device-push.contract";
 import {
-  registerDevicePush,
+  clearDeliveryLiveActivity,
   endDevicePush,
+  registerDeliveryLiveActivity,
+  registerDevicePush,
   testDevicePush,
 } from "~/domains/device/server/repo/device-push";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -15,5 +17,14 @@ export const devicePushHandlers = implementOperationDomain(devicePushContract, {
       input,
     ),
   end: (context) => endDevicePush(context.db, context.actorContext),
+  registerDeliveryActivity: (context, input) =>
+    registerDeliveryLiveActivity(
+      context.db,
+      context.actorContext,
+      context.auth.sessionId,
+      input,
+    ),
+  clearDeliveryActivity: (context) =>
+    clearDeliveryLiveActivity(context.db, context.actorContext),
   test: (context, input) => testDevicePush(context.db, input.deviceInstallId),
 });

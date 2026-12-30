@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         if let model = AppModel.active {
             HealthSyncCoordinator.shared.prepareBackgroundLaunch(model)
         }
+        HouseholdPulseCoordinator.shared.installBackgroundObservers()
         DeviceSyncCoordinator.register()
         return true
     }

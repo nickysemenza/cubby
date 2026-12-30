@@ -1,4 +1,4 @@
-# ADR 0045: Unified database session and single interactive Hyperdrive pool
+# ADR 0046: Unified database session and single interactive Hyperdrive pool
 
 Status: Accepted December 30, 2026.
 

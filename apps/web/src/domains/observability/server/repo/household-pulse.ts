@@ -158,7 +158,7 @@ export async function readHouseholdPulse(
         pulseFacts(db, member.id, user, now),
         readVitals(db, now),
       ]);
-      const [arriving, photoRun] = await Promise.all([
+      const [arrivals, photoRun] = await Promise.all([
         readArrivals(db, member.party, now),
         readLatestPhoto(db, facts.photo),
       ]);
@@ -216,7 +216,8 @@ export async function readHouseholdPulse(
           runsByHour: facts.runsByHour,
           paidAiWeekCents: facts.paidAiWeekCents,
           handledDigest: { sinceAt: member.since, windowDays: 7, items },
-          arriving,
+          arriving: arrivals.arriving,
+          householdDeliveredToday: arrivals.householdDeliveredToday,
           vitals,
           sourceHeartbeats,
           whereIsMyUpdate: {

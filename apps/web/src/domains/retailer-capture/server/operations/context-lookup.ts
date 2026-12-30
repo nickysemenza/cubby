@@ -15,7 +15,6 @@ import {
 } from "@cubby/schemas/identifiers";
 import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import { recipeSourceValues } from "@cubby/schemas/recipe-shared";
-import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { extractUrlAsin } from "@cubby/schemas/values/browser-domains";
 import {
   and,
@@ -577,7 +576,6 @@ async function matchFuzzyProducts(
   ];
   const decision = await runDecisionChoice({
     feature: BROWSER_CONTEXT_MATCH_FEATURE,
-    decisionModel: DECISION_MODEL,
     subject: subjectLines.join("\n"),
     rules:
       "Choose the existing household catalog Product that is the EXACT same physical product shown on this webpage (allowing different store phrasing, retailer suffixes, or wording). If none is the same product — including different models, accessories, or merely related items — choose none.",
@@ -637,7 +635,6 @@ async function matchFuzzyRecipe(
 
   const decision = await runDecisionChoice({
     feature: BROWSER_CONTEXT_MATCH_FEATURE,
-    decisionModel: DECISION_MODEL,
     subject: [`Page title: ${title}`, `Page URL: ${input.url}`].join("\n"),
     rules:
       "Choose the existing household Recipe that is the EXACT same recipe as this webpage (allowing site name suffixes or minor punctuation differences). Otherwise choose none.",

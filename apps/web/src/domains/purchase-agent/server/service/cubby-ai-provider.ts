@@ -211,7 +211,10 @@ const COORDINATOR_CALL = {
 
 type AgentTransportPolicy = Pick<
   GatewayFetchRoutes,
-  "beforePaidRequest" | "beforeHostedSearchRequest" | "beforePlanRequest"
+  | "beforePaidRequest"
+  | "beforeCreditRequest"
+  | "beforeHostedSearchRequest"
+  | "beforePlanRequest"
 >;
 
 interface AgentFetchOptions extends AgentTransportPolicy {
@@ -303,6 +306,7 @@ export function createCubbyGatewayFetch(
     if (rejection) return rejection;
     const policy = {
       beforePaidRequest: options.beforePaidRequest,
+      beforeCreditRequest: options.beforeCreditRequest,
       beforeHostedSearchRequest: options.beforeHostedSearchRequest,
       beforePlanRequest: options.beforePlanRequest,
       ...options.transportPolicy?.(),
@@ -325,6 +329,7 @@ export function createCubbyGatewayFetch(
       return await routedFetch({
         ...policy,
         beforePaidRequest: admission(policy.beforePaidRequest),
+        beforeCreditRequest: admission(policy.beforeCreditRequest),
         beforePlanRequest: admission(policy.beforePlanRequest),
         beforeHostedSearchRequest: admission(
           policy.beforeHostedSearchRequest ?? policy.beforePaidRequest,

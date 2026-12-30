@@ -200,10 +200,14 @@ enum PurchaseReceipt {
     }
 }
 
-struct PurchaseReceiptTotals: View {
+package struct PurchaseReceiptTotals: View {
     let row: EntityRow
 
-    var body: some View {
+    package init(row: EntityRow) {
+        self.row = row
+    }
+
+    package var body: some View {
         let descriptor = EntityCatalog[.purchase]
         let unpriced = PurchaseReceipt.unpricedLineNote(in: row)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {

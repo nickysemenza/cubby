@@ -57,7 +57,6 @@ import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import {
   FIELD_SUGGESTION_FEATURE,
-  SELECTION_OVERFLOW_FEATURE,
   RUN_SUMMARY_FEATURE,
 } from "~/server/ai/policy/features";
 import {
@@ -79,6 +78,7 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { answer } from "~/server/db/tables/field-provenance";
 import { loadShipmentIdentityGuard } from "~/server/entity-kernel/plugins";
 import { writeRowsWithIdentityGuard } from "~/server/entity-kernel/repo/guarded-row-write";
+import { WorkSupersededError } from "~/server/errors/work-errors";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { fieldWriteRevision } from "~/server/generic/audit-log/repo/field-write";
 import { publishBrandResearchCollision } from "~/server/generic/data-quality/repo/exceptions";
@@ -336,122 +336,112 @@ async function fieldQuestionAnswer(
     }
     return { kind: "answered", inputHash, output };
   }
-  let fundingWait: ReturnType<typeof findFundingWait>;
-  for (const includedModel of fieldPredictionModels) {
-    const question = { ...input, includedModel };
-    let overflow = false;
-    const produced = await runProduce(async () => {
-      if (ports.produce)
-        return {
-          output: await ports.produce(question),
-          model: includedModel,
-          tier: feature.tier,
-        };
-      const [prepared] = await prepareFieldQuestions(db, [question]);
-      if (!prepared || prepared.incomplete || !prepared.questions.length)
-        return null;
-      // An oversized choice already uses the structured funding ladder.
-      // Changing the pinned decision model would repeat that same request.
-      overflow = prepared.questions.some(
-        (q) => q.feature === SELECTION_OVERFLOW_FEATURE.feature,
-      );
-      return produceFieldAnswer(
-        db,
-        { ...question, questions: prepared.questions },
-        runId,
-      );
-    });
-    // A cancellation during inference must also stop fallback and delayed retries.
-    if (produced.status === "failed") {
-      if (owner && (await fieldWorkStopped(db, owner))) return stopped;
-      const wait = findFundingWait(produced.error);
-      if (wait) {
-        if (!fundingWait || wait.until < fundingWait.until) fundingWait = wait;
-        if (overflow) break;
-        continue;
-      }
-      const configuration = findErrorCause(
-        produced.error,
-        (cause): cause is GatewayProviderStopError =>
-          cause instanceof GatewayProviderStopError &&
-          cause.kind === "configuration",
-      );
-      if (configuration) {
-        log.error("prediction_provider_configuration", {
+  const produced = await runProduce(async () => {
+    if (ports.produce)
+      return {
+        output: await ports.produce(input),
+        model: input.includedModel ?? fieldPredictionModels[0] ?? null,
+        tier: feature.tier,
+      };
+    const [prepared] = await prepareFieldQuestions(db, [input]);
+    if (!prepared || prepared.incomplete || !prepared.questions.length)
+      return null;
+    return produceFieldAnswer(
+      db,
+      { ...input, questions: prepared.questions },
+      runId,
+      owner
+        ? {
+            beforeIncludedRequest: async () => {
+              if (await fieldWorkStopped(db, owner))
+                throw new WorkSupersededError();
+            },
+          }
+        : undefined,
+    );
+  });
+  // A cancellation during inference must also stop delayed retries.
+  if (produced.status === "failed") {
+    if (owner && (await fieldWorkStopped(db, owner))) return stopped;
+    const fundingWait = findFundingWait(produced.error);
+    if (fundingWait) {
+      await deferPrediction(
+        fundingWait,
+        {
+          version: 4,
+          kind: "field_fill",
           entity: input.entity,
-          field: input.field,
-          status: configuration.status,
-          model: includedModel,
-        });
-        // An unavailable fallback must not discard the first route's retry.
-        if (fundingWait) break;
-        return { kind: "skipped", reason: configuration.message };
-      }
-      throw produced.error;
+          recordId: input.recordId,
+          fields: [input.field],
+          ...(runId ? { runId } : {}),
+        },
+        ports.enqueue,
+      );
+      return {
+        kind: "skipped",
+        reason: "Queued until included prediction capacity returns",
+      };
     }
-    if (!produced.value) {
-      if (fundingWait) break;
-      return { kind: "skipped", reason: "The field question is not ready" };
-    }
-    const output = fieldAnswer.parse(produced.value.output);
-    const { model, tier } = produced.value;
-    const save = async (tx: Database) => {
-      // Serialize publication with cancellation without holding a lock during inference.
-      if (owner && (await fieldWorkStopped(tx, owner, true))) return null;
-      const saved = await insertAnswer(tx, {
-        inputHash,
-        feature: feature.feature,
-        producer: "model",
-        promptVersion: feature.promptVersion,
-        output,
-        model: model ?? null,
-        tier: tier ?? null,
-        costMicros: produced.costMicros,
-        runId,
+    const configuration = findErrorCause(
+      produced.error,
+      (cause): cause is GatewayProviderStopError =>
+        cause instanceof GatewayProviderStopError &&
+        cause.kind === "configuration",
+    );
+    if (configuration) {
+      log.error("prediction_provider_configuration", {
+        entity: input.entity,
         field: input.field,
-        recordKey: recordScopeKey(input.entity, input.recordId),
+        status: configuration.status,
+        model: input.includedModel ?? fieldPredictionModels[0] ?? null,
       });
-      // This answer is the last rung of the Expense's category, so its stored
-      // shares are out of date as soon as it is saved.
-      if (
-        saved &&
-        input.entity === "expense" &&
-        input.field === "spendingCategoryId"
-      )
-        await requestDerivedRefresh(tx, {
-          table: "Expense",
-          ids: [input.recordId],
-        });
-      return saved;
-    };
-    const saved = await withTransactionDatabase(db, save);
-    if (saved === null) return stopped;
-    // A concurrent job can win the insert. Apply only the value its receipt names.
-    if (!saved) {
-      const winner = await readFieldAnswer(db, input, inputHash);
-      if (winner) return winner;
-      throw new Error("The concurrent field answer disappeared");
+      return { kind: "skipped", reason: configuration.message };
     }
-    return { kind: "answered", inputHash, output };
+    throw produced.error;
   }
-  if (!fundingWait) throw new Error("A field question requires a model");
-  if (owner && (await fieldWorkStopped(db, owner))) return stopped;
-  await deferPrediction(
-    fundingWait,
-    {
-      version: 4,
-      kind: "field_fill",
-      entity: input.entity,
-      recordId: input.recordId,
-      fields: [input.field],
-      ...(runId ? { runId } : {}),
-    },
-    ports.enqueue,
-  );
-  return {
-    kind: "skipped",
-    reason: "Queued until included prediction capacity returns",
+  if (!produced.value) {
+    return { kind: "skipped", reason: "The field question is not ready" };
+  }
+  const output = fieldAnswer.parse(produced.value.output);
+  const { model, tier } = produced.value;
+  const save = async (tx: Database) => {
+    // Serialize publication with cancellation without holding a lock during inference.
+    if (owner && (await fieldWorkStopped(tx, owner, true))) return null;
+    const saved = await insertAnswer(tx, {
+      inputHash,
+      feature: feature.feature,
+      producer: "model",
+      promptVersion: feature.promptVersion,
+      output,
+      model: model ?? null,
+      tier: tier ?? null,
+      costMicros: produced.costMicros,
+      runId,
+      field: input.field,
+      recordKey: recordScopeKey(input.entity, input.recordId),
+    });
+    // This answer is the last rung of the Expense's category, so its stored
+    // shares are out of date as soon as it is saved.
+    if (
+      saved &&
+      input.entity === "expense" &&
+      input.field === "spendingCategoryId"
+    )
+      await requestDerivedRefresh(tx, {
+        table: "Expense",
+        ids: [input.recordId],
+      });
+    return saved;
   };
+  const saved = await withTransactionDatabase(db, save);
+  if (saved === null) return stopped;
+  // A concurrent job can win the insert. Apply only the value its receipt names.
+  if (!saved) {
+    const winner = await readFieldAnswer(db, input, inputHash);
+    if (winner) return winner;
+    throw new Error("The concurrent field answer disappeared");
+  }
+  return { kind: "answered", inputHash, output };
 }
 
 /** Each referenced id that still names a live record of its entity. */

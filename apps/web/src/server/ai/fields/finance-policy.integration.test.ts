@@ -234,7 +234,7 @@ describe("reviewed finance suggestions", () => {
       },
       {
         produce: async (input) => {
-          expect(input.includedModel).toBe(INCLUDED_DECISION_MODEL);
+          expect(input.includedModel).toBeUndefined();
           return {
             proposal: {
               value: "required",
@@ -623,7 +623,7 @@ describe("scoped itemization reviews", () => {
         .mockImplementation(async (input) => {
           if (preparingAiInputs()) return original(input);
           expect(input.usage).toMatchObject({ funding: "included" });
-          expect(input.decisionModel).toBe(INCLUDED_DECISION_MODEL);
+          expect(input.decisionModel).toBeUndefined();
           sent.push(input.subject);
           return original({ ...input, port: modelPicking("required:") });
         });

@@ -1,18 +1,18 @@
 import { isCreditFunding } from "@cubby/schemas/values/ai/funding";
 import {
   CHAT_PROVIDERS,
-  DECISION_MODEL,
   FAST_MODEL,
-  FAST_VISION_DECISION_MODEL,
   QUALITY_MODEL,
+  RETIRED_FAST_VISION_DECISION_MODEL,
   STANDARD_MODEL,
+  TYPESAFE_DECISION_MODEL,
   VISION_DECISION_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { createModels, type Context } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { creditRefusedResponse, paidRefusedResponse } from "./gateway-request";
+import { creditRefusedResponse } from "./gateway-request";
 import {
   chatAttemptOutcome,
   type ChatAttemptOutcome,
@@ -272,12 +272,12 @@ it.each([
   {
     route: "openai",
     modelId: QUALITY_MODEL,
-    fundingOrder: ["openai_credit", "subscription", "paid"],
+    fundingOrder: ["openai_credit", "subscription"],
   },
   {
     route: "anthropic",
     modelId: CHAT_PROVIDERS.anthropic.models.standard,
-    fundingOrder: ["subscriber_credit", "paid"],
+    fundingOrder: ["subscriber_credit"],
   },
   {
     route: "google-ai-studio",
@@ -285,7 +285,7 @@ it.each([
     fundingOrder: ["google_credit"],
   },
 ])(
-  "keeps a pinned $route model on its own funding sources",
+  "keeps a pinned $route model on its own included funding sources",
   async ({ route, modelId, fundingOrder }) => {
     const attempts: string[] = [];
     const models = createModels();
@@ -316,9 +316,8 @@ it.each([
     if (!model) throw new Error(`Missing ${modelId}`);
     const result = await models.completeSimple(model, syntheticContext);
     expect(result.model).toBe(modelId);
-    const reachesPaid = fundingOrder.includes("paid");
-    expect(result.errorMessage === undefined).toBe(reachesPaid);
-    expect(chatAttemptOutcome(result)?.refusal != null).toBe(!reachesPaid);
+    expect(result.errorMessage).toBeDefined();
+    expect(chatAttemptOutcome(result)?.refusal).not.toBeNull();
     expect(attempts).toEqual(
       fundingOrder.map((funding) => `${route}:${funding}`),
     );
@@ -523,8 +522,22 @@ it("discards a partial tool call before falling through both included funding ro
           { error: { code: "usage_limit_reached" } },
           { status: 429 },
         );
-      if (funding === "google_credit") return geminiDepleted();
-      return openAiCompleted();
+      return new Response(
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: { role: "model", parts: [{ text: "ok" }] },
+              finishReason: "STOP",
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 50,
+            candidatesTokenCount: 5,
+            totalTokenCount: 55,
+          },
+        })}\n\n`,
+        { headers: { "content-type": "text/event-stream" } },
+      );
     },
     {
       policy: { mode: "tier" },
@@ -546,16 +559,16 @@ it("discards a partial tool call before falling through both included funding ro
     "subscriber_credit",
     "subscription",
     "google_credit",
-    "paid",
   ]);
   expect(refused).toEqual([
     QUALITY_MODEL,
     CHAT_PROVIDERS.anthropic.models.standard,
     QUALITY_MODEL,
-    CHAT_PROVIDERS["google-ai-studio"].models.quality,
   ]);
   expect(emitted).not.toContain("toolcall_start");
-  expect(piTokenUsage(result).costEvidence?.billingReason).toBe("standard");
+  expect(piTokenUsage(result).costEvidence?.billingReason).toBe(
+    "subscriber_credit",
+  );
 });
 
 it.each(["error", "response.failed", "named_error"])(
@@ -600,8 +613,22 @@ it.each(["error", "response.failed", "named_error"])(
             headers: { "content-type": "text/event-stream" },
           });
         }
-        if (funding === "google_credit") return geminiDepleted();
-        return openAiCompleted();
+        return new Response(
+          `data: ${JSON.stringify({
+            candidates: [
+              {
+                content: { role: "model", parts: [{ text: "ok" }] },
+                finishReason: "STOP",
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 50,
+              candidatesTokenCount: 5,
+              totalTokenCount: 55,
+            },
+          })}\n\n`,
+          { headers: { "content-type": "text/event-stream" } },
+        );
       },
       { policy: { mode: "tier" } },
     ))
@@ -615,7 +642,6 @@ it.each(["error", "response.failed", "named_error"])(
       "subscriber_credit",
       "subscription",
       "google_credit",
-      "paid",
     ]);
   },
 );
@@ -663,66 +689,54 @@ it.each([
 );
 
 // A request the plan cannot carry is a funding refusal, not a model error.
-it.each([
-  [
-    true,
-    [
-      "openai_credit",
-      "subscriber_credit",
-      "subscription",
-      "google_credit",
-      "paid",
-    ],
-  ],
-  [
-    false,
-    ["openai_credit", "subscriber_credit", "subscription", "google_credit"],
-  ],
-] as const)(
-  "advances past an unsupported plan request only when paid is allowed (paid=%s)",
-  async (paid, expected) => {
-    const attempts: string[] = [];
-    const models = createModels();
-    for (const provider of cubbyPiProviders(
-      (_route, _unbilled, funding) => async () => {
-        attempts.push(String(funding));
-        if (funding === "openai_credit")
-          return Response.json(
-            { error: { code: "credit_balance_exhausted" } },
-            { status: 429 },
-          );
-        if (funding === "subscriber_credit")
-          return Response.json(
-            { error: { message: "Your credit balance is too low" } },
-            { status: 400 },
-          );
-        if (funding === "subscription")
-          return Response.json(
-            {
-              error: {
-                type: "invalid_request_error",
-                param: "input",
-                code: "subscription_sharing_unsupported_capability",
-              },
+it("advances past an unsupported plan request to Google credit and stops when every included source refuses", async () => {
+  const attempts: string[] = [];
+  const models = createModels();
+  for (const provider of cubbyPiProviders(
+    (_route, _unbilled, funding) => async () => {
+      attempts.push(String(funding));
+      if (funding === "openai_credit")
+        return Response.json(
+          { error: { code: "credit_balance_exhausted" } },
+          { status: 429 },
+        );
+      if (funding === "subscriber_credit")
+        return Response.json(
+          { error: { message: "Your credit balance is too low" } },
+          { status: 400 },
+        );
+      if (funding === "subscription")
+        return Response.json(
+          {
+            error: {
+              type: "invalid_request_error",
+              param: "input",
+              code: "subscription_sharing_unsupported_capability",
             },
-            { status: 400 },
-          );
-        if (funding === "google_credit") return geminiDepleted();
-        return openAiCompleted();
-      },
-      { policy: { mode: "tier", funding: paid ? undefined : "included" } },
-    ))
-      models.setProvider(provider);
-    const model = models.getModel("openai", FAST_MODEL);
-    if (!model) throw new Error("Missing Luna");
-    const response = await models.completeSimple(model, syntheticContext);
-    expect(attempts).toEqual(expected);
-    expect(response.model).toBe(
-      paid ? FAST_MODEL : CHAT_PROVIDERS["google-ai-studio"].models.fast,
-    );
-    expect(Boolean(response.errorMessage)).toBe(!paid);
-  },
-);
+          },
+          { status: 400 },
+        );
+      return geminiDepleted();
+    },
+    { policy: { mode: "tier" } },
+  ))
+    models.setProvider(provider);
+  const model = models.getModel("openai", FAST_MODEL);
+  if (!model) throw new Error("Missing Luna");
+  const response = await models.completeSimple(model, syntheticContext);
+  expect(attempts).toEqual([
+    "openai_credit",
+    "subscriber_credit",
+    "subscription",
+    "google_credit",
+  ]);
+  expect(response.model).toBe(CHAT_PROVIDERS["google-ai-studio"].models.fast);
+  expect(response.errorMessage).toBeDefined();
+  expect(chatAttemptOutcome(response)?.refusal).toMatchObject({
+    funding: "google_credit",
+    kind: "credit_exhausted",
+  });
+});
 
 it("sends PDF user content and nested tool results as Anthropic documents", async () => {
   let body = "";
@@ -943,10 +957,10 @@ describe("cubbyPiProviders cost normalization", () => {
     ).toBeGreaterThan(0);
   });
 
-  it("keeps the catalog price on a cache miss", async () => {
-    expect(
-      (await costFor({ "cf-aig-cache-status": "MISS" })).cost,
-    ).toBeGreaterThan(0);
+  it("records standard catalog comparison on a direct credit cache miss with zero charged cost", async () => {
+    const result = await costFor({ "cf-aig-cache-status": "MISS" });
+    expect(result.cost).toBe(0);
+    expect(result.standardCost).toBeGreaterThan(0);
   });
 });
 
@@ -1077,7 +1091,7 @@ describe("cubbyPiClassifierProviders", () => {
     const jev = models.getModelOfType(
       "classifier",
       "workers-ai",
-      DECISION_MODEL,
+      TYPESAFE_DECISION_MODEL,
     );
     const clef = models.getModelOfType(
       "classifier",
@@ -1087,7 +1101,7 @@ describe("cubbyPiClassifierProviders", () => {
     const clefFlash = models.getModelOfType(
       "classifier",
       "workers-ai",
-      FAST_VISION_DECISION_MODEL,
+      RETIRED_FAST_VISION_DECISION_MODEL,
     );
     const luna = models.getModelOfType("classifier", "openai", FAST_MODEL);
     expect(jev).toBeDefined();
@@ -1237,7 +1251,7 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
       const models = createModels();
       for (const provider of cubbyPiProviders(
         (_route, markUnbilled, funding, onTransport) => async () => {
-          expect(funding).toBeUndefined();
+          expect(funding).toBe("openai_credit");
           onTransport?.(selectedTransport);
           if (selectedTransport === "chatgpt") markUnbilled?.();
           return openAiCompleted();
@@ -1253,7 +1267,7 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
       expect(chatAttemptOutcome(result)).toEqual({
         route: "openai",
         model: QUALITY_MODEL,
-        funding: selectedTransport === "chatgpt" ? "subscription" : "paid",
+        funding: "openai_credit",
         status: 200,
         refusal: null,
       });
@@ -1304,32 +1318,35 @@ describe("typed ChatAttemptOutcome and direct routing", () => {
       costEvidence: { billingReason: "subscriber_credit" },
     });
 
-    const paidLocalModels = createModels();
+    const localCreditModels = createModels();
     for (const provider of cubbyPiProviders(
       () => async () =>
-        paidRefusedResponse({
-          reason:
-            '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
-        }),
+        creditRefusedResponse(
+          {
+            until: Date.parse("2099-11-01T00:00:00Z"),
+            reason: "Synthetic credit exhaustion",
+          },
+          "openai_credit",
+        ),
       { policy: { mode: "direct" } },
     ))
-      paidLocalModels.setProvider(provider);
-    const paidModel = paidLocalModels.getModel("openai", FAST_MODEL);
-    if (!paidModel) throw new Error("Missing Luna");
-    const paidRefused = await paidLocalModels.complete(
-      paidModel,
+      localCreditModels.setProvider(provider);
+    const creditModel = localCreditModels.getModel("openai", FAST_MODEL);
+    if (!creditModel) throw new Error("Missing Luna");
+    const creditRefused = await localCreditModels.complete(
+      creditModel,
       syntheticContext,
       { maxRetries: 0 },
     );
-    expect(chatAttemptOutcome(paidRefused)?.refusal?.local).toBe(true);
-    expect(chatAttemptOutcome(paidRefused)).toMatchObject({
+    expect(chatAttemptOutcome(creditRefused)?.refusal?.local).toBe(true);
+    expect(chatAttemptOutcome(creditRefused)).toMatchObject({
       route: "openai",
       model: FAST_MODEL,
-      funding: "paid",
-      status: 402,
+      funding: "openai_credit",
+      status: 400,
       refusal: {
-        funding: "paid",
-        kind: "gateway_balance_empty",
+        funding: "openai_credit",
+        kind: "credit_exhausted",
         local: true,
       },
     });

@@ -1,16 +1,29 @@
+import type { FieldSuggestion } from "@cubby/schemas/ai";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
 import type { RelatednessOut } from "@cubby/schemas/relatedness";
 import { useState } from "react";
 
 import { EntityCover } from "~/entity/components/entity-cover";
+import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityPill } from "~/entity/components/entity-pill";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { MemberAvatar } from "~/entity/components/member-avatar";
+import { RecordEmoji } from "~/entity/components/record-emoji";
 import { RecordBucketLabel, RecordMark } from "~/entity/components/record-mark";
+import { SelectableEntityChip } from "~/entity/components/ref-link/leaf";
+import { ReportRefLink } from "~/entity/components/report-ref-link";
 import { VendorMark } from "~/entity/components/vendor-cell";
 import { CheckOutcome } from "~/entity/display/check-outcome";
+import { DataQualityValue } from "~/entity/display/data-quality-value";
+import {
+  QualityResult,
+  type RecordQualityCheck,
+} from "~/entity/entity-detail/record-quality";
+import { EntityIcon } from "~/entity/entity-identity";
 import { ListEvidenceSummary } from "~/entity/entity-list/list-evidence-summary";
 import { ListTotalSummary } from "~/entity/entity-list/list-total-summary";
+import { DuplicateCompareTable } from "~/entity/machinery/duplicate-compare-table";
+import { NeedsYouCard } from "~/entity/machinery/needs-you-card";
 import {
   AiSuggestionNote,
   ComparedRefs,
@@ -19,18 +32,25 @@ import {
   NeedsYouDetail,
   UrgencyBadge,
 } from "~/entity/machinery/needs-you-parts";
+import { BadgeCount, BadgeLink } from "~/entity/navigation/badge-link";
 import { currentSidebarItem, navSections } from "~/entity/navigation/nav-items";
+import { QuickActionsMenu } from "~/entity/navigation/quick-actions-menu";
 import { SidebarNav } from "~/entity/navigation/sidebar-nav";
+import { RecordTitle } from "~/entity/page/record-title";
+import { LocationIcon } from "~/entity/presentation/location-icons";
 import { RelatedRecordRow } from "~/entity/relatedness/related-record-row";
+import { GraphRecordLink } from "~/entity/relationships/graph-record-content";
 import {
   AiProposalCard,
   AiProvenance,
   AiTextDiff,
 } from "~/entity/suggestions/ai-proposal-card";
+import { FieldSuggestionHint } from "~/entity/suggestions/field-suggestion-hint";
 import { TableEmptyState } from "~/entity/table/entity-empty-states";
 import { TableFooterBar } from "~/entity/table/table-footer-bar";
 import { formatCount } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
+import { DenseCellContext } from "~/ui/data-ink/stacked-value";
 import { DataTablePagination } from "~/ui/data-ink/table/data-table-pagination";
 import {
   createCubbyColumnCollection,
@@ -41,10 +61,25 @@ import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { RecordList } from "~/ui/domain/record-list";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { StateBadge } from "~/ui/domain/state-badge";
+import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { PageHeader } from "~/ui/surfaces/page-header";
 import { Panel } from "~/ui/surfaces/panel";
 
+import {
+  EntityFieldProvenanceSpecimen,
+  EntityReportsEventsSpecimen,
+  FieldExplanationEvidenceSpecimen,
+} from "./layer-entity-chrome-explanations";
+import {
+  EntityActionVerbsSpecimen,
+  EntityEditingControlsSpecimen,
+  EntityMediaPreviewsPendingSpecimen,
+  EntityProseSearchSpecimen,
+  ProductFactsNutritionSpecimen,
+  RecordMetadataPillsSpecimen,
+  SeededEntityQueryScope,
+} from "./layer-entity-chrome-records";
 import { SAMPLE_IMAGE_URL, useFixture } from "./sandbox-context";
 import { Demo, type SpecimenRenderers } from "./specimen-kit";
 
@@ -56,51 +91,125 @@ function interceptLinks(event: React.MouseEvent) {
 
 function EntityRefLinkSpecimen() {
   const f = useFixture();
+  const [selectedChip, setSelectedChip] = useState<string>("product");
   return (
-    <div className="grid gap-3" onClickCapture={interceptLinks}>
-      <Demo label="Pills by entity">
-        <EntityRefLink
-          entity="product"
-          id={f.productCode}
-          name={f.productName}
-        />
-        <EntityRefLink
-          entity="recipe"
-          id={f.recipeCode}
-          name="Weeknight lentil soup"
-        />
-        <EntityRefLink entity="vendor" id={f.vendorCode} name={f.vendorName} />
-      </Demo>
-      <Demo label="Parent, qualifier, emoji and bare">
-        <EntityRefLink
-          entity="location"
-          id="LOC-3H8N"
-          name="Shelf B"
-          parent="Kitchen"
-        />
-        <EntityRefLink
-          entity="product"
-          id={f.productCode}
-          name={f.productShort}
-          qualifier="3 L tin"
-        />
-        <EntityRefLink
-          entity="project"
-          id="PRJ-2K8D"
-          name="Spring garden"
-          emoji="🌱"
-        />
-        <EntityRefLink bare entity="task" id="TSK-4M7Q" name="Order seeds" />
-      </Demo>
-      <Demo label="With a cover image">
-        <EntityRefLink
-          entity="product"
-          id={f.productCode}
-          name={f.productShort}
-          displayImage={{ url: SAMPLE_IMAGE_URL }}
-        />
-      </Demo>
-    </div>
+    <SeededEntityQueryScope>
+      <div className="grid gap-3" onClickCapture={interceptLinks}>
+        <Demo label="Pills by entity">
+          <EntityRefLink
+            entity="product"
+            id={f.productCode}
+            name={f.productName}
+          />
+          <EntityRefLink
+            entity="recipe"
+            id={f.recipeCode}
+            name="Weeknight lentil soup"
+          />
+          <EntityRefLink
+            entity="vendor"
+            id={f.vendorCode}
+            name={f.vendorName}
+          />
+        </Demo>
+        <Demo label="Parent, qualifier, emoji and bare">
+          <EntityRefLink
+            entity="location"
+            id="LOC-3H8N"
+            name="Shelf B"
+            parent="Kitchen"
+          />
+          <EntityRefLink
+            entity="product"
+            id={f.productCode}
+            name={f.productShort}
+            qualifier="3 L tin"
+          />
+          <EntityRefLink
+            entity="project"
+            id="PRJ-2K8D"
+            name="Spring garden"
+            emoji="🌱"
+          />
+          <EntityRefLink bare entity="task" id="TSK-4M7Q" name="Order seeds" />
+        </Demo>
+        <Demo label="With a cover image">
+          <EntityRefLink
+            entity="product"
+            id={f.productCode}
+            name={f.productShort}
+            displayImage={{ url: SAMPLE_IMAGE_URL }}
+          />
+        </Demo>
+        <Demo label="SelectableEntityChip">
+          <SelectableEntityChip
+            entity="product"
+            id={f.productCode}
+            name={f.productShort}
+            selected={selectedChip === "product"}
+            onSelect={() => setSelectedChip("product")}
+            showTypeCode
+            fact="3 L"
+            badge="default"
+            displayImage={{ url: SAMPLE_IMAGE_URL }}
+          />
+          <SelectableEntityChip
+            entity="ingredient"
+            id="ING-5R2K"
+            name="Extra-virgin olive oil"
+            selected={selectedChip === "ingredient"}
+            onSelect={() => setSelectedChip("ingredient")}
+            showTypeCode
+            fact="2 tbsp"
+            displayImage={null}
+          />
+          <SelectableEntityChip
+            entity="recipe"
+            id={f.recipeCode}
+            name="Weeknight lentil soup"
+            selected={false}
+            disabled
+            onSelect={() => undefined}
+            emoji="🍲"
+            displayImage={null}
+          />
+        </Demo>
+        <Demo label="ReportRefLink and GraphRecordLink">
+          <ReportRefLink
+            reference={{ entity: "product", id: f.productCode }}
+            text={f.productShort}
+          />
+          <ReportRefLink
+            reference={{ entity: "unroutedKind", id: "EXT-1" }}
+            text="Unrouted report ref"
+          />
+          <GraphRecordLink
+            node={{
+              entityKind: "product",
+              entityId: f.productCode,
+              label: f.productShort,
+              image: { url: SAMPLE_IMAGE_URL },
+            }}
+          />
+          <GraphRecordLink
+            node={{
+              entityKind: "vendor",
+              entityId: f.vendorCode,
+              label: f.vendorName,
+            }}
+            disambiguate
+          />
+          <GraphRecordLink
+            node={{
+              entityKind: "recipe",
+              entityId: f.recipeCode,
+              label: "Weeknight lentil soup",
+            }}
+            bare
+          />
+        </Demo>
+      </div>
+    </SeededEntityQueryScope>
   );
 }
 
@@ -182,6 +291,9 @@ function PageHeaderChromeSpecimen() {
           }
         />
       </Demo>
+      <Demo label="RecordTitle" stack>
+        <RecordTitle>{f.productName}</RecordTitle>
+      </Demo>
       <Demo label="Inline: list and workbench pages" stack>
         <PageHeader
           layout="inline"
@@ -246,6 +358,69 @@ function EntityIdentityMarksSpecimen() {
           />
         </RecordPillHost>
       </Demo>
+      <Demo label="EntityIdentityMark (image, emoji, icon, person, sizes)">
+        <EntityIdentityMark
+          entity="product"
+          displayImage={{ url: SAMPLE_IMAGE_URL }}
+          size="compact"
+        />
+        <EntityIdentityMark
+          entity="product"
+          displayImage={{ url: SAMPLE_IMAGE_URL }}
+          size="row"
+        />
+        <EntityIdentityMark
+          entity="product"
+          displayImage={{ url: SAMPLE_IMAGE_URL }}
+          size="card"
+        />
+        <EntityIdentityMark
+          entity="recipe"
+          displayImage={null}
+          emoji="🍲"
+          size="row"
+        />
+        <EntityIdentityMark entity="vendor" displayImage={null} size="row" />
+        <EntityIdentityMark
+          entity="ledgerParty"
+          id="LPY-2D9F"
+          name={f.personName}
+          displayImage={null}
+          size="row"
+        />
+      </Demo>
+      <Demo label="RecordEmoji, EntityIcon and LocationIcon">
+        <RecordEmoji entity="product" emoji="🫒" size={18} />
+        <RecordEmoji
+          entity="productCategory"
+          record={{ effectiveFeature: "food" }}
+          size={18}
+        />
+        <RecordEmoji entity="recipe" size={18} />
+        {(
+          [
+            "product",
+            "recipe",
+            "vendor",
+            "purchase",
+            "plant",
+            "project",
+          ] as const
+        ).map((entity) => (
+          <EntityIcon key={entity} entity={entity} size={18} />
+        ))}
+        {(
+          ["room", "shelf", "drawer", "box", "cabinet", "furniture"] as const
+        ).map((type) => (
+          <LocationIcon
+            key={type}
+            type={type}
+            product={null}
+            size={18}
+            colored
+          />
+        ))}
+      </Demo>
       <Demo label="VendorMark and MemberAvatar">
         <VendorMark
           vendor={f.vendorName}
@@ -267,6 +442,7 @@ const specimenSections = navSections.filter(
 );
 
 function SidebarNavSpecimen() {
+  const f = useFixture();
   const countFor = (item: { entity?: string }) =>
     item.entity === "inventory"
       ? { count: 418 }
@@ -297,6 +473,40 @@ function SidebarNavSpecimen() {
             current={current}
             countFor={countFor}
           />
+        </div>
+      </Demo>
+      <Demo label="BadgeCount, BadgeLink and QuickActionsMenu" stack>
+        <div className="flex flex-wrap items-center gap-3">
+          <Badge variant="secondary">
+            <BadgeCount count={42} noun="items" />
+          </Badge>
+          <Badge variant="secondary">
+            <BadgeCount count={f.bigCount} noun="records" />
+          </Badge>
+          <BadgeLink
+            railLabel="Inventory"
+            stale
+            badge={
+              <Badge size="xs" variant="secondary">
+                <BadgeCount count={418} noun="items" />
+              </Badge>
+            }
+            render={(badge) => (
+              <a
+                href="#inventory"
+                className="inline-flex items-center gap-2 rounded-chip border border-border px-2.5 py-1 text-xs font-medium text-foreground"
+              >
+                <span>Inventory</span>
+                {badge}
+              </a>
+            )}
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <QuickActionsMenu expanded={false} />
+          <div className="w-40">
+            <QuickActionsMenu expanded />
+          </div>
         </div>
       </Demo>
     </div>
@@ -545,60 +755,260 @@ function RelatedRecordRowSpecimen() {
 }
 
 function CheckOutcomeSpecimen() {
+  const f = useFixture();
+  const qualityChecks: readonly RecordQualityCheck[] = [
+    {
+      check: "product_image",
+      label: "Product photo",
+      kind: "missing",
+      weight: 3,
+      state: "gap",
+      stateLabel: "Missing",
+    },
+    {
+      check: "product_orphaned",
+      label: "Orphaned record",
+      kind: "defect",
+      weight: 5,
+      state: "gap",
+      stateLabel: "Defect",
+    },
+    {
+      check: "product_nutrition",
+      label: "Nutrition facts",
+      kind: "missing",
+      weight: 1,
+      state: "excepted",
+      stateLabel: "Exempt",
+    },
+  ];
+
   return (
-    <Demo label="Data-quality check outcomes">
-      <CheckOutcome state="pass" />
-      <CheckOutcome state="gap" />
-      <CheckOutcome state="gap" defect label="Problem" />
-      <CheckOutcome state="excepted" />
-      <CheckOutcome state="not_applicable" />
-      <CheckOutcome state="pass" iconOnly label="Passed (icon only)" />
-    </Demo>
+    <div className="grid min-w-0 gap-4">
+      <Demo label="DataQualityValue (detail & compact)">
+        <DataQualityValue
+          quality={{
+            status: "complete",
+            missing: 0,
+            passed: 6,
+            score: 100,
+            earnedWeight: 12,
+            totalWeight: 12,
+            gaps: [],
+            exceptions: [],
+          }}
+        />
+        <DataQualityValue
+          quality={{
+            status: "needs_data",
+            missing: 2,
+            passed: 4,
+            score: 72,
+            earnedWeight: 8,
+            totalWeight: 11,
+            gaps: [
+              {
+                check: "product_image",
+                facet: "content",
+                kind: "missing",
+                targetType: "product",
+                targetId: f.productCode,
+                message: "Missing product photo",
+              },
+              {
+                check: "product_brand",
+                facet: "identity",
+                kind: "missing",
+                targetType: "product",
+                targetId: f.productCode,
+                message: "Missing brand name",
+              },
+            ],
+            exceptions: [],
+          }}
+        />
+        <DataQualityValue
+          quality={{
+            status: "defect",
+            missing: 1,
+            passed: 4,
+            score: 40,
+            halved: true,
+            earnedWeight: 6,
+            totalWeight: 10,
+            gaps: [
+              {
+                check: "product_orphaned",
+                facet: "integrity",
+                kind: "defect",
+                targetType: "product",
+                targetId: f.productCode,
+                message: "Product has no linked inventory or purchases",
+              },
+            ],
+            exceptions: [],
+          }}
+        />
+        <DataQualityValue
+          quality={{
+            status: "complete_with_exceptions",
+            missing: 0,
+            passed: 5,
+            exempt: 1,
+            score: 92,
+            earnedWeight: 10,
+            totalWeight: 11,
+            gaps: [],
+            exceptions: [
+              {
+                check: "product_nutrition",
+                reason: "not_applicable",
+                note: "Non-food supply item",
+                targetType: "product",
+                targetId: f.productCode,
+                state: "active",
+              },
+            ],
+          }}
+        />
+        <DataQualityValue quality={undefined} />
+        <DenseCellContext value={{ linksTo: null }}>
+          <DataQualityValue
+            compact
+            quality={{
+              status: "needs_data",
+              missing: 2,
+              passed: 4,
+              score: 72,
+            }}
+          />
+          <DataQualityValue
+            compact
+            quality={{
+              status: "complete",
+              missing: 0,
+              passed: 6,
+              score: 100,
+            }}
+          />
+        </DenseCellContext>
+      </Demo>
+      <Demo label="QualityResult (inline, aside and mark)">
+        <QualityResult check={qualityChecks[0]!} />
+        <QualityResult check={qualityChecks[1]!} />
+        <QualityResult check={qualityChecks[2]!} />
+        <QualityResult check={qualityChecks[0]!} mark />
+        <div className="w-56 rounded-chip border border-border px-2.5 py-1">
+          <QualityResult check={qualityChecks[0]!} aside />
+        </div>
+      </Demo>
+      <Demo label="CheckOutcome">
+        <CheckOutcome state="pass" />
+        <CheckOutcome state="gap" />
+        <CheckOutcome state="gap" defect label="Problem" />
+        <CheckOutcome state="excepted" />
+        <CheckOutcome state="not_applicable" />
+        <CheckOutcome state="pass" iconOnly label="Passed (icon only)" />
+      </Demo>
+    </div>
   );
 }
 
 function AiProposalCardSpecimen() {
   const f = useFixture();
+  const [applied, setApplied] = useState(false);
+  const sampleSuggestion: FieldSuggestion = {
+    value: "CAT-6M3R",
+    label: "Pantry · Cooking Oils",
+    detail: "Matched across 6 prior receipts",
+    confidence: "high",
+    probability: 0.91,
+    reasoning:
+      "Cold-pressed olive oil purchases consistently map to Cooking Oils.",
+    alternatives: [
+      {
+        value: "CAT-8T1K",
+        label: "Pantry · Condiments",
+        detail: null,
+        probability: 0.06,
+      },
+    ],
+    operation: "set",
+    removals: [],
+  };
   return (
-    <div className="grid min-w-0 gap-4 lg:grid-cols-2">
-      <Demo label="Evidence-mode proposal with text diff" stack>
-        <AiProposalCard
-          label="Suggested description"
-          icon="product"
-          confidence="high"
-          probability={0.93}
-          reasoning="Label photo and vendor receipt agree on cold-pressed Koroneiki 3 L tin."
-          diff={
-            <AiTextDiff current={f.productShort} proposed={f.productName} />
-          }
-          provenance={
-            <AiProvenance
-              model="synthetic-model"
-              analyzedAt={new Date("2026-12-17T18:00:00Z")}
-              cacheStatus="miss"
-            />
-          }
-        />
-      </Demo>
-      <Demo label="Medium confidence with cache hit" stack>
-        <AiProposalCard
-          label="Suggested category"
-          confidence="medium"
-          probability={0.68}
-          reasoning="Matches pantry cooking oils used across 6 logged recipes."
-          provenance={
-            <AiProvenance
-              model="synthetic-model"
-              analyzedAt={new Date("2026-12-17T12:30:00Z")}
-              cacheStatus="hit"
-            />
-          }
-        >
-          <p className="text-sm font-medium text-foreground-strong">
-            Pantry · Cooking Oils
-          </p>
-        </AiProposalCard>
-      </Demo>
+    <div className="grid min-w-0 gap-4">
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+        <Demo label="Evidence-mode proposal with text diff" stack>
+          <AiProposalCard
+            label="Suggested description"
+            icon="product"
+            confidence="high"
+            probability={0.93}
+            reasoning="Label photo and vendor receipt agree on cold-pressed Koroneiki 3 L tin."
+            diff={
+              <AiTextDiff current={f.productShort} proposed={f.productName} />
+            }
+            provenance={
+              <AiProvenance
+                model="synthetic-model"
+                analyzedAt={new Date("2026-12-17T18:00:00Z")}
+                cacheStatus="miss"
+              />
+            }
+          />
+        </Demo>
+        <Demo label="Medium confidence with cache hit" stack>
+          <AiProposalCard
+            label="Suggested category"
+            confidence="medium"
+            probability={0.68}
+            reasoning="Matches pantry cooking oils used across 6 logged recipes."
+            provenance={
+              <AiProvenance
+                model="synthetic-model"
+                analyzedAt={new Date("2026-12-17T12:30:00Z")}
+                cacheStatus="hit"
+              />
+            }
+          >
+            <p className="text-sm font-medium text-foreground-strong">
+              Pantry · Cooking Oils
+            </p>
+          </AiProposalCard>
+        </Demo>
+      </div>
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+        <Demo label="FieldSuggestionHint (actionable)" stack>
+          <FieldSuggestionHint
+            suggestion={sampleSuggestion}
+            applied={applied}
+            onApply={() => setApplied(true)}
+            currentValue="CAT-0000"
+            currentLabel="Uncategorized"
+            questionKey="categoryId"
+          />
+          {applied ? (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => setApplied(false)}
+            >
+              Reset suggestion
+            </Button>
+          ) : null}
+        </Demo>
+        <Demo label="FieldSuggestionHint (evidence limit outcome)" stack>
+          <FieldSuggestionHint
+            suggestion={null}
+            applied={false}
+            outcome={{
+              kind: "skipped",
+              reason: "evidence_limit",
+            }}
+          />
+        </Demo>
+      </div>
     </div>
   );
 }
@@ -684,48 +1094,82 @@ function NeedsYouChromeSpecimen() {
     ],
   };
 
+  const [answered, setAnswered] = useState<string | null>(null);
+
   return (
-    <div className="grid min-w-0 gap-4" onClickCapture={interceptLinks}>
-      <Demo label="Band filter">
-        <NeedsYouBandFilter
-          value={band}
-          onValueChange={setBand}
-          counts={{ totalCount: 9, alertCount: 2, missingFactCount: 7 }}
-        />
-      </Demo>
-      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
-        <Panel tone="default" flush className="space-y-2.5 p-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <UrgencyBadge item={alertCard} />
-            <EntityRefLink
-              entity="purchase"
-              id="PUR-8B2C"
-              name={f.vendorName}
-            />
-          </div>
-          <p className="text-sm text-foreground">{alertCard.prompt}</p>
-          <NeedsYouDetail item={alertCard} />
-        </Panel>
-        <Panel tone="default" flush className="space-y-2.5 p-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <UrgencyBadge item={missingFactCard} />
-            <EntityRefLink
-              entity="product"
-              id={f.productCode}
-              name={f.productShort}
-            />
-            <ComparedRefs refs={[missingFactCard.secondaryRef!]} />
-          </div>
-          <NeedsYouDetail item={missingFactCard} />
-          {missingFactCard.aiSuggestion ? (
-            <AiSuggestionNote
-              suggestion={missingFactCard.aiSuggestion}
-              actions={missingFactCard.actions}
-            />
+    <SeededEntityQueryScope>
+      <div className="grid min-w-0 gap-4" onClickCapture={interceptLinks}>
+        <Demo label="Band filter">
+          <NeedsYouBandFilter
+            value={band}
+            onValueChange={setBand}
+            counts={{ totalCount: 9, alertCount: 2, missingFactCount: 7 }}
+          />
+          {answered ? (
+            <span className="text-xs text-muted-foreground">
+              Answered: {answered}
+            </span>
           ) : null}
-        </Panel>
+        </Demo>
+        <Demo
+          label="NeedsYouCard (alert & duplicate with embedded compare)"
+          stack
+        >
+          <NeedsYouCard
+            item={alertCard}
+            primary
+            onAnswer={(action) => setAnswered(action.id)}
+          />
+          <NeedsYouCard
+            item={missingFactCard}
+            onAnswer={(action) => setAnswered(action.id)}
+          />
+        </Demo>
+        <Demo label="DuplicateCompareTable (standalone)" stack>
+          <DuplicateCompareTable
+            item={missingFactCard}
+            trailingNote="and 2 similar records"
+          />
+        </Demo>
+        <Demo
+          label="NeedsYou parts (UrgencyBadge, ComparedRefs, NeedsYouDetail, AiSuggestionNote)"
+          stack
+        >
+          <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+            <Panel tone="default" flush className="space-y-2.5 p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <UrgencyBadge item={alertCard} />
+                <EntityRefLink
+                  entity="purchase"
+                  id="PUR-8B2C"
+                  name={f.vendorName}
+                />
+              </div>
+              <p className="text-sm text-foreground">{alertCard.prompt}</p>
+              <NeedsYouDetail item={alertCard} />
+            </Panel>
+            <Panel tone="default" flush className="space-y-2.5 p-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <UrgencyBadge item={missingFactCard} />
+                <EntityRefLink
+                  entity="product"
+                  id={f.productCode}
+                  name={f.productShort}
+                />
+                <ComparedRefs refs={[missingFactCard.secondaryRef!]} />
+              </div>
+              <NeedsYouDetail item={missingFactCard} />
+              {missingFactCard.aiSuggestion ? (
+                <AiSuggestionNote
+                  suggestion={missingFactCard.aiSuggestion}
+                  actions={missingFactCard.actions}
+                />
+              ) : null}
+            </Panel>
+          </div>
+        </Demo>
       </div>
-    </div>
+    </SeededEntityQueryScope>
   );
 }
 
@@ -742,4 +1186,13 @@ export const entityChromeSpecimens: SpecimenRenderers<"entity-chrome"> = {
   "check-outcome": CheckOutcomeSpecimen,
   "ai-proposal-card": AiProposalCardSpecimen,
   "needs-you-chrome": NeedsYouChromeSpecimen,
+  "entity-action-verbs": EntityActionVerbsSpecimen,
+  "product-facts-nutrition": ProductFactsNutritionSpecimen,
+  "record-metadata-pills": RecordMetadataPillsSpecimen,
+  "entity-prose-search": EntityProseSearchSpecimen,
+  "entity-field-provenance": EntityFieldProvenanceSpecimen,
+  "field-explanation-evidence": FieldExplanationEvidenceSpecimen,
+  "entity-reports-events": EntityReportsEventsSpecimen,
+  "entity-editing-controls": EntityEditingControlsSpecimen,
+  "entity-media-previews-pending": EntityMediaPreviewsPendingSpecimen,
 };

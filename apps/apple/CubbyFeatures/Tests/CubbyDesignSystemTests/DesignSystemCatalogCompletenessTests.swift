@@ -72,6 +72,35 @@ struct DesignSystemCatalogCompletenessTests {
             "Duplicate paths in DesignSystemCatalog: \(duplicates.joined(separator: ", "))")
     }
 
+    /// `packages/schemas/golden-vectors/component-map.json` pairs each file with its web
+    /// counterpart, or says why it stands alone. Web holds its half in
+    /// `catalog-completeness.unit.test.ts`.
+    @Test func everyDesignSystemFileIsMappedToWebOrSaysWhyNot() throws {
+        struct Entry: Decodable {
+            let web: [String]?
+            let apple: [String]?
+            let only: String?
+        }
+        let root = Self.designSystemSourceRoot()
+        let sources = root.deletingLastPathComponent()  // CubbyFeatures/Sources
+        let appleRoot = sources.deletingLastPathComponent().deletingLastPathComponent()  // apps/apple
+        let map = appleRoot.deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "packages/schemas/golden-vectors/component-map.json")
+        let entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: map))
+        let mapped = Set(entries.flatMap { $0.apple ?? [] })
+
+        let onDisk = try Self.discoverNonKitchenSinkSwiftFiles(in: root)
+            .map { "CubbyDesignSystem/" + $0.replacingOccurrences(of: ".swift", with: "") }
+        let missing = Set(onDisk).subtracting(mapped).sorted()
+        let stale = mapped.filter { path in
+            let base = path.hasPrefix("App/") ? appleRoot : sources
+            return !FileManager.default.fileExists(atPath: base.appending(path: path + ".swift").path)
+        }.sorted()
+
+        #expect(missing.isEmpty, "Add to component-map.json: \(missing.joined(separator: ", "))")
+        #expect(stale.isEmpty, "Stale paths in component-map.json: \(stale.joined(separator: ", "))")
+    }
+
     @Test func everyExportedDesignSystemViewHasAProductionCaller() throws {
         let appleRoot = Self.designSystemSourceRoot()
             .deletingLastPathComponent()  // Sources

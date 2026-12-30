@@ -1,9 +1,6 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { verifyStagedImageResult } from "@cubby/schemas/purchase-agent-services";
-import {
-  FAST_VISION_DECISION_MODEL,
-  VISION_DECISION_MODEL,
-} from "@cubby/schemas/values/ai/models";
+import { VISION_DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import type { z } from "zod";
 
@@ -36,7 +33,7 @@ export async function verifyCoverOnce(
       "product-photo-v1",
       ...(input.verifier
         ? ["included", input.verifier]
-        : [FAST_VISION_DECISION_MODEL, VISION_DECISION_MODEL]),
+        : [VISION_DECISION_MODEL]),
       input.digest,
       input.contentType,
       input.expectedProduct,

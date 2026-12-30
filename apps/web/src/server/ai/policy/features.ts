@@ -54,7 +54,7 @@ import {
   trackingPageExtraction,
   type TrackingPageExtraction,
 } from "@cubby/schemas/shipment-evidence";
-import { CHAT_CLASSIFIER_MODEL } from "@cubby/schemas/values/ai/models";
+import { VISION_DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import {
   wardrobeStyleProviderOut,
   type WardrobeStyleProviderOut,
@@ -274,7 +274,7 @@ export const BROWSER_STAGED_IMAGE_VERIFY_FEATURE = defineFeature({
   promptVersion: "2026-12-15.1",
 }) satisfies AiDecisionFeature;
 
-/** Closed-set Jev fuzzy matching for Browser Companion popup memory (`DECISION_MODEL`). */
+/** Closed-set fuzzy matching for Browser Companion popup memory (shared text decision ladder). */
 export const BROWSER_CONTEXT_MATCH_FEATURE = defineFeature({
   feature: "browser-context-match",
   tier: "decision",
@@ -283,7 +283,7 @@ export const BROWSER_CONTEXT_MATCH_FEATURE = defineFeature({
   promptVersion: "2026-12-15.1",
 }) satisfies AiDecisionFeature;
 
-/** Closed-set Jev page-type and refund-vs-policy classifier for browser clips (`DECISION_MODEL`). */
+/** Closed-set page-type and refund-vs-policy classifier for browser clips (shared text decision ladder). */
 export const BROWSER_CLIP_CLASSIFY_FEATURE = defineFeature({
   feature: "browser-clip-classify",
   tier: "decision",
@@ -292,7 +292,7 @@ export const BROWSER_CLIP_CLASSIFY_FEATURE = defineFeature({
   promptVersion: "2026-12-15.1",
 }) satisfies AiDecisionFeature;
 
-/** Clef-flash hero-photo selector for staged browser clip candidate images (`FAST_VISION_DECISION_MODEL` -> `VISION_DECISION_MODEL`). */
+/** Clef-2 hero-photo selector for staged browser clip candidate images (`VISION_DECISION_MODEL`). */
 export const BROWSER_HERO_PHOTO_PICK_FEATURE = defineFeature({
   feature: "browser-hero-photo-pick",
   tier: "decision",
@@ -319,10 +319,10 @@ export const COOKBOOK_IMAGE_TRIAGE_FEATURE = {
     collectPayload: false,
     promptVersion: "2026-12-05.1",
   }),
-  model: CHAT_CLASSIFIER_MODEL,
+  model: VISION_DECISION_MODEL,
 } satisfies AiDecisionFeature;
 
-/** Post-extraction chunk QA gate for cookbook extraction (`DECISION_MODEL` -> `VISION_DECISION_MODEL`). */
+/** Post-extraction chunk QA gate for cookbook extraction (text decision ladder -> `VISION_DECISION_MODEL` semantic escalation). */
 export const COOKBOOK_CHUNK_QA_FEATURE = defineFeature({
   prompt: cookbookChunkQaPrompt,
   choices: COOKBOOK_QA_VERDICTS,

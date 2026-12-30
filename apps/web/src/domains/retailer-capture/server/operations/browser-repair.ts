@@ -2626,6 +2626,7 @@ async function classifyStagedImage(
       {
         ...usage,
         funding: "included",
+        softFundingFailure: true,
         beforeIncludedRequest: admit,
         interactive: true,
         minTier: "standard",

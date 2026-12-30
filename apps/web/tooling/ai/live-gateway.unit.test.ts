@@ -1,7 +1,9 @@
 import {
+  CHAT_CLASSIFIER_MODEL,
   CHAT_PROVIDERS,
   DECISION_MODEL,
   FAST_MODEL,
+  INCLUDED_DECISION_MODEL,
   QUALITY_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
@@ -84,6 +86,43 @@ async function guardedPeer(options: { paid?: boolean; held?: number } = {}) {
             limit: { context: 1_000_000, output: 100_000 },
             cost: { input: 0.5, output: 1, cache_read: 0.05, cache_write: 0.5 },
           },
+          [CHAT_CLASSIFIER_MODEL]: {
+            id: CHAT_CLASSIFIER_MODEL,
+            name: "Synthetic Luna Classifier",
+            description: "",
+            attachment: false,
+            reasoning: false,
+            tool_call: false,
+            release_date: "2026-01",
+            last_updated: "2026-01",
+            modalities: { input: ["text"], output: ["text"] },
+            open_weights: false,
+            limit: { context: 100_000, output: 0 },
+            cost: { input: 0.5, output: 0 },
+          },
+        },
+      },
+      google: {
+        id: "google",
+        env: [],
+        npm: "",
+        name: "Synthetic Google",
+        doc: "",
+        models: {
+          [INCLUDED_DECISION_MODEL]: {
+            id: INCLUDED_DECISION_MODEL,
+            name: "Synthetic Gemini Decision",
+            description: "",
+            attachment: false,
+            reasoning: false,
+            tool_call: false,
+            release_date: "2026-01",
+            last_updated: "2026-01",
+            modalities: { input: ["text"], output: ["text"] },
+            open_weights: false,
+            limit: { context: 100_000, output: 0 },
+            cost: { input: 0.1, output: 0 },
+          },
         },
       },
     }),
@@ -110,7 +149,6 @@ async function guardedPeer(options: { paid?: boolean; held?: number } = {}) {
   );
   vi.stubEnv("MAIL_REPLAY_BUDGET_FILE", ledger);
   vi.stubEnv("MAIL_REPLAY_PRICING_FILE", catalog);
-  if (options.paid) vi.stubEnv("MAIL_REPLAY_ALLOW_PAID", "1");
   if (options.held) vi.stubEnv("MAIL_REPLAY_CARRY_RESERVATIONS", "1");
   const book = await liveReplayBudget({
     receiptWaitMs: 20,
@@ -138,16 +176,10 @@ async function guardedPeer(options: { paid?: boolean; held?: number } = {}) {
     liveGateway.fetch(
       new Request("https://model.test/openai/responses", {
         method: "POST",
-        headers: options.paid
-          ? {
-              "x-cubby-inference-funding": "paid",
-              "cf-aig-byok-alias": "subscriber-credit",
-              "cf-aig-no-wholesale": "true",
-            }
-          : {
-              "cf-aig-byok-alias": "subscriber-credit",
-              "cf-aig-no-wholesale": "true",
-            },
+        headers: {
+          "cf-aig-byok-alias": "subscriber-credit",
+          "cf-aig-no-wholesale": "true",
+        },
         body: JSON.stringify({ model: FAST_MODEL }),
       }),
       gatewayEnv,
@@ -267,7 +299,7 @@ it.each([
   async (route, funding) => {
     vi.stubGlobal("fetch", upstream);
     upstream.mockResolvedValue(new Response(null, { status: 429 }));
-    const creditEnv = { ...env, CREDIT_ONLY_ROUTE: route, ALLOW_PAID: "1" };
+    const creditEnv = { ...env, CREDIT_ONLY_ROUTE: route };
     const makeRequest = (
       override: {
         url?: string;
@@ -382,65 +414,52 @@ it.each([
   },
 );
 
-it("preserves credit headers when ALLOW_PAID is set without EVAL_BUDGET_URL", async () => {
+it("preserves credit headers on forwarded requests without EVAL_BUDGET_URL", async () => {
   vi.stubGlobal("fetch", upstream);
   upstream.mockResolvedValue(new Response("ok"));
   await liveGateway.fetch(
     new Request("https://model.test/openai/responses", {
       method: "POST",
       headers: {
-        "x-cubby-inference-funding": "paid",
+        "x-cubby-inference-funding": "openai_credit",
         "cf-aig-byok-alias": "subscriber-credit",
         "cf-aig-no-wholesale": "true",
       },
       body: JSON.stringify(responsesBody),
     }),
-    { ...env, ALLOW_PAID: "1" },
+    env,
   );
   const headers = new Headers(upstream.mock.lastCall?.[1]?.headers);
   expect(headers.get("cf-aig-byok-alias")).toBe("subscriber-credit");
   expect(headers.get("cf-aig-no-wholesale")).toBe("true");
 });
 
-// An explicit paid comparison must not reclaim unknown earlier calls or
-// reserve more than the same allowance when both peers race for capacity.
-it("admits authorized paid calls while retaining earlier full-window reservations", async () => {
-  const peer = await guardedPeer({ paid: true, held: 0.2 });
-  const credit = await liveGateway.fetch(
-    new Request("https://model.test/openai/responses", {
-      method: "POST",
-      headers: {
-        "cf-aig-byok-alias": "subscriber-credit",
-        "cf-aig-no-wholesale": "true",
-      },
-      body: JSON.stringify({ model: FAST_MODEL }),
-    }),
-    peer.gatewayEnv,
-  );
-  expect(credit.status).toBe(429);
-  const anthropicPaid = await liveGateway.fetch(
+// Carried reservations must not be reclaimed or exceeded when concurrent
+// guarded calls race for capacity.
+it("admits credit calls while retaining earlier full-window reservations", async () => {
+  const peer = await guardedPeer({ held: 0.2 });
+  const uncredited = await liveGateway.fetch(
     new Request("https://model.test/anthropic/v1/messages", {
       method: "POST",
-      headers: { "x-cubby-inference-funding": "paid" },
       body: JSON.stringify({ model: CHAT_PROVIDERS.anthropic.models.standard }),
     }),
     peer.gatewayEnv,
   );
-  expect(anthropicPaid.status).toBe(403);
+  expect(uncredited.status).toBe(403);
   expect(upstream).not.toHaveBeenCalled();
   const responses = await Promise.all([peer.send(), peer.send()]);
   expect(
     responses.map((response) => response.status).sort((a, b) => a - b),
   ).toEqual([200, 429]);
   const first = responses.find((response) => response.status === 200);
-  if (!first) throw new Error("Authorized paid call was not admitted");
+  if (!first) throw new Error("Guarded call was not admitted");
   const forwarded = upstream.mock.calls.find(([url]) =>
     String(url).startsWith(GATEWAY_BASE_URL),
   );
-  if (!forwarded) throw new Error("Paid call never reached the gateway");
+  if (!forwarded) throw new Error("Credit call never reached the gateway");
   const headers = new Headers(forwarded[1]?.headers);
-  expect(headers.get("cf-aig-byok-alias")).toBeNull();
-  expect(headers.get("cf-aig-no-wholesale")).toBeNull();
+  expect(headers.get("cf-aig-byok-alias")).toBe("subscriber-credit");
+  expect(headers.get("cf-aig-no-wholesale")).toBe("true");
   peer.record(first);
   await peer.book.finish();
   expect(await peer.ledger()).toMatchObject({
@@ -885,4 +904,62 @@ it("runs Workers AI through the account run route, scoped to evaluation", async 
   );
   expect(response.status).toBe(400);
   expect(upstream).not.toHaveBeenCalled();
+});
+
+it("admits Gemini Decisions and OpenAI Decisions calls under the guarded replay budget", async () => {
+  const peer = await guardedPeer();
+  const gemini = await liveGateway.fetch(
+    new Request("https://model.test/google-ai-studio/v1beta/decisions", {
+      method: "POST",
+      headers: {
+        "x-cubby-inference-funding": "google_credit",
+        "cf-aig-byok-alias": "subscriber-credit",
+        "cf-aig-no-wholesale": "true",
+      },
+      body: JSON.stringify({
+        model: INCLUDED_DECISION_MODEL,
+        input: "synthetic",
+        questions: {
+          q0: { type: "choice", criteria: { c0: "red", c1: "blue" } },
+          q1: { type: "choice", criteria: { c0: "yes", c1: "no" } },
+        },
+      }),
+    }),
+    peer.gatewayEnv,
+  );
+  expect(gemini.status).toBe(200);
+  peer.record(gemini, "succeeded", {
+    model: INCLUDED_DECISION_MODEL,
+    standardCost: 0.001,
+  });
+
+  const openai = await liveGateway.fetch(
+    new Request("https://model.test/openai/decisions", {
+      method: "POST",
+      headers: {
+        "x-cubby-inference-funding": "openai_credit",
+        "cf-aig-byok-alias": "subscriber-credit",
+        "cf-aig-no-wholesale": "true",
+      },
+      body: JSON.stringify({
+        model: FAST_MODEL,
+        input: "synthetic",
+        questions: [{ name: "q0", type: "choice", choices: [] }],
+      }),
+    }),
+    peer.gatewayEnv,
+  );
+  expect(openai.status).toBe(200);
+  peer.record(openai, "succeeded", {
+    model: CHAT_CLASSIFIER_MODEL,
+    standardCost: 0.002,
+  });
+
+  await peer.book.finish();
+  expect(await peer.ledger()).toMatchObject({
+    accountedUsd: 0.003,
+    outstandingUsd: 0,
+    stopped: false,
+    reservations: [],
+  });
 });
