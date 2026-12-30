@@ -5,7 +5,6 @@ import {
 } from "@modelcontextprotocol/server";
 import {
   type Skill,
-  SkillsExtension,
   type SkillSource,
 } from "@modelcontextprotocol/server/ext/skills";
 
@@ -18,12 +17,6 @@ import {
 /** Above this size an unsectioned read returns the outline, not the text. */
 const PLAYBOOK_READ_LIMIT = 40_000;
 
-/** Static per Worker deploy; 5 min freshness hint per SEP-2640 examples. */
-const SKILLS_CACHE_HINT = {
-  ttlMs: 300_000,
-  cacheScope: "public",
-} as const;
-
 const HEADING = /^(#{1,6})\s+(.+?)\s*#*\s*$/u;
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)\r?$/u;
 
@@ -35,67 +28,97 @@ function canonicalSkillUri(uri: string): string | undefined {
   }
 }
 
-const SKILL_ENTRIES: readonly Skill[] = PLAYBOOK_SKILLS.map((skill) => ({
-  uri: skill.uri,
-  frontmatter: { ...skill.frontmatter },
-  resources: skill.resources.map(({ uri, digest, size }) => ({
-    uri,
-    digest,
-    size,
-  })),
-})).toSorted((a, b) => a.uri.localeCompare(b.uri));
-
-const SKILL_BY_URI = new Map<string, Skill>(
-  SKILL_ENTRIES.map((entry) => [entry.uri, entry]),
-);
-
-const FILE_BY_URI = new Map<string, string>();
-const FILE_BY_SCOPED_PATH = new Map<string, string>();
-const RELATIVE_PATH_MATCHES = new Map<string, Set<string>>();
-
-for (const skill of PLAYBOOK_SKILLS) {
-  for (const resource of skill.resources) {
-    FILE_BY_URI.set(resource.uri, resource.file);
-    const scopedPath = resource.uri.slice("skill://".length);
-    FILE_BY_SCOPED_PATH.set(scopedPath, resource.file);
-    const skillPrefix = `${skill.name}/`;
-    const relative = scopedPath.slice(skillPrefix.length);
-    const matches = RELATIVE_PATH_MATCHES.get(relative) ?? new Set<string>();
-    matches.add(resource.file);
-    RELATIVE_PATH_MATCHES.set(relative, matches);
-  }
+interface PlaybookIndex {
+  readonly skillEntries: readonly Skill[];
+  readonly skillByUri: ReadonlyMap<string, Skill>;
+  readonly fileByUri: ReadonlyMap<string, string>;
+  readonly fileByScopedPath: ReadonlyMap<string, string>;
+  readonly fileByUniqueRelativePath: ReadonlyMap<string, string>;
+  readonly listedSkillResources: readonly Resource[];
 }
 
-const FILE_BY_UNIQUE_RELATIVE_PATH = new Map<string, string>();
-for (const [relative, files] of RELATIVE_PATH_MATCHES) {
-  if (files.size === 1) {
-    for (const only of files) {
-      FILE_BY_UNIQUE_RELATIVE_PATH.set(relative, only);
+let cachedPlaybookIndex: PlaybookIndex | undefined;
+
+function getPlaybookIndex(): PlaybookIndex {
+  if (cachedPlaybookIndex) return cachedPlaybookIndex;
+
+  const skillEntries: readonly Skill[] = PLAYBOOK_SKILLS.map((skill) => ({
+    uri: skill.uri,
+    frontmatter: { ...skill.frontmatter },
+    resources: skill.resources.map(({ uri, digest, size }) => ({
+      uri,
+      digest,
+      size,
+    })),
+  })).toSorted((a, b) => a.uri.localeCompare(b.uri));
+
+  const skillByUri = new Map<string, Skill>(
+    skillEntries.map((entry) => [entry.uri, entry]),
+  );
+
+  const fileByUri = new Map<string, string>();
+  const fileByScopedPath = new Map<string, string>();
+  const relativePathMatches = new Map<string, Set<string>>();
+
+  for (const skill of PLAYBOOK_SKILLS) {
+    for (const resource of skill.resources) {
+      fileByUri.set(resource.uri, resource.file);
+      const scopedPath = resource.uri.slice("skill://".length);
+      fileByScopedPath.set(scopedPath, resource.file);
+      const skillPrefix = `${skill.name}/`;
+      const relative = scopedPath.slice(skillPrefix.length);
+      const matches = relativePathMatches.get(relative) ?? new Set<string>();
+      matches.add(resource.file);
+      relativePathMatches.set(relative, matches);
     }
   }
+
+  const fileByUniqueRelativePath = new Map<string, string>();
+  for (const [relative, files] of relativePathMatches) {
+    if (files.size === 1) {
+      for (const only of files) {
+        fileByUniqueRelativePath.set(relative, only);
+      }
+    }
+  }
+
+  const listedSkillResources: readonly Resource[] = PLAYBOOK_SKILLS.flatMap(
+    (skill) => {
+      const ownFiles = new Set<string>(skill.files);
+      return skill.resources
+        .filter((resource) => ownFiles.has(resource.file))
+        .map((resource) => {
+          const isEntry = resource.uri === skill.uri;
+          return {
+            uri: resource.uri,
+            name: isEntry ? skill.name : resource.uri.slice("skill://".length),
+            description: isEntry
+              ? skill.description
+              : `Supporting reference for the ${skill.name} skill.`,
+            mimeType: "text/markdown",
+            size: resource.size,
+          };
+        });
+    },
+  ).toSorted((a, b) => a.uri.localeCompare(b.uri));
+
+  cachedPlaybookIndex = {
+    skillEntries,
+    skillByUri,
+    fileByUri,
+    fileByScopedPath,
+    fileByUniqueRelativePath,
+    listedSkillResources,
+  };
+  return cachedPlaybookIndex;
 }
 
-const LISTED_SKILL_RESOURCES: readonly Resource[] = PLAYBOOK_SKILLS.flatMap(
-  (skill) => {
-    const ownFiles = new Set<string>(skill.files);
-    return skill.resources
-      .filter((resource) => ownFiles.has(resource.file))
-      .map((resource) => {
-        const isEntry = resource.uri === skill.uri;
-        return {
-          uri: resource.uri,
-          name: isEntry ? skill.name : resource.uri.slice("skill://".length),
-          description: isEntry
-            ? skill.description
-            : `Supporting reference for the ${skill.name} skill.`,
-          mimeType: "text/markdown",
-          size: resource.size,
-        };
-      });
-  },
-).toSorted((a, b) => a.uri.localeCompare(b.uri));
-
-const cubbySkillSource: SkillSource = {
+/**
+ * SEP-2640 `SkillSource` backed by build-time playbook digests (`playbooks.gen.ts`).
+ * Imported lazily by `mcp/server.ts` so the ~750 kB playbook bundle stays off
+ * cold MCP server startup unless a client lists or reads skills.
+ */
+export const cubbySkillSource: SkillSource = {
   async list({ cursor }) {
     if (cursor !== undefined) {
       throw new ProtocolError(
@@ -103,35 +126,25 @@ const cubbySkillSource: SkillSource = {
         "Invalid cursor",
       );
     }
-    return { skills: [...SKILL_ENTRIES] };
+    return { skills: [...getPlaybookIndex().skillEntries] };
   },
   async get(uri) {
     const canonical = canonicalSkillUri(uri);
-    return canonical ? SKILL_BY_URI.get(canonical) : undefined;
+    return canonical ? getPlaybookIndex().skillByUri.get(canonical) : undefined;
   },
   async read(uri) {
     const canonical = canonicalSkillUri(uri);
-    const file = canonical ? FILE_BY_URI.get(canonical) : undefined;
+    const file = canonical
+      ? getPlaybookIndex().fileByUri.get(canonical)
+      : undefined;
     if (!file) return undefined;
     const text = PLAYBOOK_FILES[file];
     return text === undefined ? undefined : { text, mimeType: "text/markdown" };
   },
   async listResources() {
-    return [...LISTED_SKILL_RESOURCES];
+    return [...getPlaybookIndex().listedSkillResources];
   },
 };
-
-/**
- * SEP-2640 `io.modelcontextprotocol/skills` extension for Cubby's household
- * playbooks. Built once per isolate from build-time digests (`playbooks.gen.ts`)
- * and attached per request in `createMcpServer()`. `directoryRead` is omitted
- * because Cloudflare MCP Portals do not support `resources/directory/read`.
- */
-export const cubbySkillsExtension = new SkillsExtension({
-  source: cubbySkillSource,
-  cacheHint: SKILLS_CACHE_HINT,
-  strict: true,
-});
 
 /** GitHub's heading anchor: lowercase, punctuation dropped, spaces hyphenated. */
 const headingSlug = (text: string) =>
@@ -198,16 +211,17 @@ const outline = (markdown: string) =>
   );
 
 function resolvePlaybookPath(rawPath: string): string | undefined {
+  const index = getPlaybookIndex();
   const cleaned = rawPath.split("#", 1)[0] ?? "";
   if (cleaned.startsWith("skill://")) {
     const canonical = canonicalSkillUri(cleaned);
-    return canonical ? FILE_BY_URI.get(canonical) : undefined;
+    return canonical ? index.fileByUri.get(canonical) : undefined;
   }
   const normalized = cleaned.replace(/^(?:\.\.?\/)+/u, "");
   if (PLAYBOOK_FILES[normalized] !== undefined) return normalized;
   return (
-    FILE_BY_SCOPED_PATH.get(normalized) ??
-    FILE_BY_UNIQUE_RELATIVE_PATH.get(normalized)
+    index.fileByScopedPath.get(normalized) ??
+    index.fileByUniqueRelativePath.get(normalized)
   );
 }
 

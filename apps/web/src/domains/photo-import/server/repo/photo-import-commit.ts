@@ -97,6 +97,8 @@ export interface PhotoImportRouteCommitResult {
  * to the import's one outer transaction.
  */
 export interface PhotoImportRouteAdapter {
+  /** Warm any lazy entity runtime needed by `validate` / `apply` before opening the commit transaction. */
+  preload?(input: PhotoImportCommitInput): Promise<void>;
   validate(
     context: EntityKernelContext,
     input: PhotoImportCommitInput,
@@ -551,6 +553,7 @@ export async function commitPhotoImport(
   // transaction compares the locked row status and key with this snapshot before any route
   // write, so only one request can consume a PENDING image.
   const verified = await verifyCommitImages(context, input, ports);
+  await routeAdapter.preload?.(input);
   return withBoundStagedImages(context.db, verified, ports, () =>
     ports.withTransaction(context.db, async (transactionDb) => {
       const imageCodes = verified.map(({ row }) =>

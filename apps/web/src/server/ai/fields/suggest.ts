@@ -134,7 +134,7 @@ export const resolveFieldReferenceLabels: LabelResolverPort = async (
 export interface SuggestFieldsPorts {
   savedContext?: SavedSuggestionContext;
   funding?: AiRunContext["funding"];
-  beforeIncludedRequest?: AiRunContext["beforeIncludedRequest"];
+  beforeRequest?: AiRunContext["beforeRequest"];
   onAnswered?: AiRunContext["onAnswered"];
   onDecisionAnswered?: AiRunContext["onDecisionAnswered"];
   /** The caller already resolved this saved subject in its finite batch. */
@@ -193,7 +193,7 @@ function suggestionUsage(
       : null,
     cacheStatus: "none",
     funding: ports?.funding ?? (ports?.decisionModel ? undefined : "included"),
-    beforeIncludedRequest: ports?.beforeIncludedRequest,
+    beforeRequest: ports?.beforeRequest,
     onAnswered: ports?.onAnswered,
     onDecisionAnswered: ports?.onDecisionAnswered,
     force: ports?.force,

@@ -19,7 +19,6 @@ import { z } from "zod";
 
 import { getDb } from "~/server/db/helpers/core";
 import { run as runTable } from "~/server/db/schema";
-import { dispatchOperation } from "~/server/operation-runtime/operation-dispatch.server";
 
 import { readDirectMemberPrincipal } from "./principal-context";
 
@@ -293,6 +292,10 @@ export class RunTaskStore implements TaskStore {
       .limit(1);
     if (!row) return false;
     if (TERMINAL_RUN_STATUSES.has(row.status)) return true;
+
+    const { dispatchOperation } =
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- operation dispatch loads only when cancelling an active Run task.
+      await import("~/server/operation-runtime/operation-dispatch.server");
 
     const dispatch = (
       operation: string,

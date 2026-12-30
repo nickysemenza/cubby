@@ -3,8 +3,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 import type { z } from "zod";
 
-import { paidRunPreflight } from "~/domains/purchase-import/server/service/execution-transport";
-import { assertRunExecutable } from "~/domains/run/server/repo/execution-context";
+import { runRequestPreflight } from "~/domains/purchase-import/server/service/execution-transport";
 import {
   decisionChoiceFitsContext,
   decisionModelFor,
@@ -59,10 +58,7 @@ export const productionMailTriage =
         runId: executionRunId,
         operation: "mailbox-triage",
         entity: emailEntity(emailId),
-        beforeIncludedRequest: async () => {
-          await assertRunExecutable(db, executionRunId);
-        },
-        beforePaidRequest: paidRunPreflight(db, executionRunId),
+        beforeRequest: runRequestPreflight(db, executionRunId),
       },
     };
     let model = decisionModelFor(question);
@@ -111,10 +107,7 @@ export const productionMailRelevance =
         runId: executionRunId,
         operation: "mailbox-relevance",
         entity: emailEntity(emailId),
-        beforeIncludedRequest: async () => {
-          await assertRunExecutable(db, executionRunId);
-        },
-        beforePaidRequest: paidRunPreflight(db, executionRunId),
+        beforeRequest: runRequestPreflight(db, executionRunId),
         onAnswered: (model) => {
           answeredModel = model;
         },

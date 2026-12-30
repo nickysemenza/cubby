@@ -6,7 +6,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { uniq } from "es-toolkit";
 
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
-import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
+import { loadEntityBinding } from "~/server/entity-kernel/plugins";
 
 /**
  * The statement entries a settlement review shows, read as one set: one
@@ -27,7 +27,7 @@ export async function loadSettlementTransactions(
     ),
   );
   if (codes.size === 0) return new Map();
-  const binding = ENTITY_KERNEL_BINDINGS.financialTransaction;
+  const binding = await loadEntityBinding("financialTransaction");
   const { data } = await binding.repository.scaffold.get(
     context.db,
     uniq([...codes.values()]),

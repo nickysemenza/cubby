@@ -42,7 +42,7 @@ import {
 } from "~/server/db/tables/needs-you";
 import { loadQuestionHooks } from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayCovers } from "~/server/entity-kernel/repo/entity-display-image";
-import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
 import {
   DAILY_QUESTIONS_KEY_PREFIX,
   RUN_QUESTIONS_KEY_PREFIX,
@@ -248,7 +248,7 @@ async function resultContent(
     }
   >();
   for (const receipt of receipts) {
-    const scaffold = kernelScaffold(receipt.entityKind);
+    const scaffold = await loadKernelScaffold(receipt.entityKind);
     if (!scaffold) continue;
     const read = await scaffold.getByIds(db, [receipt.entityId]);
     const parsed = resultRecord.safeParse(read.data[0]);
@@ -258,7 +258,9 @@ async function resultContent(
     const group = policies[entity]?.group;
     const parentCode = group ? record[group.field] : null;
     if (group && typeof parentCode === "string") {
-      const parent = await kernelScaffold(group.entity)?.get(db, [parentCode]);
+      const parent = await (
+        await loadKernelScaffold(group.entity)
+      )?.get(db, [parentCode]);
       const parsedParent = resultRecord.safeParse(parent?.data[0]);
       if (parsedParent.success) {
         record = parsedParent.data;
@@ -523,10 +525,9 @@ async function questionContent(
   if (!first) return null;
   const purchaseIds = [...new Set(open.map((q) => q.primaryEntityId))];
   const multiplePurchases = purchaseIds.length > 1;
-  const { data } = (await kernelScaffold("purchase")?.getByIds(
-    db,
-    purchaseIds.slice(0, 3),
-  )) ?? { data: [] };
+  const { data } = (await (
+    await loadKernelScaffold("purchase")
+  )?.getByIds(db, purchaseIds.slice(0, 3))) ?? { data: [] };
   const titles = z
     .array(resultRecord)
     .parse(data)

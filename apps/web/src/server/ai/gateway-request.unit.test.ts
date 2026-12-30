@@ -98,7 +98,7 @@ it("does not invoke the live test peer if paid admission cancels the request", a
     provider: "openai",
     gateway: peer,
     testPeer: () => peer,
-    beforePaidRequest: async () => controller.abort(),
+    beforeRequest: async () => controller.abort(),
   });
   await expect(
     send(`${gatewayBaseURL("openai")}/responses`, {
@@ -134,14 +134,14 @@ describe("gateway paid-route admission", () => {
         events.push("transmit");
         return new Response("synthetic response");
       };
-      const beforePaidRequest = vi.fn(async () => {
+      const beforeRequest = vi.fn(async () => {
         events.push("admission");
         await admission;
         events.push("admitted");
       });
       const send = gatewayFetchThrough({
         provider: "workers-ai",
-        beforePaidRequest,
+        beforeRequest,
         testPeer: route === "testPeer" ? () => transmit : undefined,
         gateway: transmit,
         onTransport: () => events.push("observed transport"),
@@ -154,7 +154,7 @@ describe("gateway paid-route admission", () => {
         releaseAdmission();
         await pending;
       }
-      expect(beforePaidRequest).toHaveBeenCalledOnce();
+      expect(beforeRequest).toHaveBeenCalledOnce();
       expect(events).toEqual([
         "admission",
         "admitted",
@@ -174,7 +174,7 @@ describe("gateway paid-route admission", () => {
       const onResponse = vi.fn();
       const send = gatewayFetchThrough({
         provider: "workers-ai",
-        beforePaidRequest: async (request) => {
+        beforeRequest: async ({ request }) => {
           expect(request.endpoint).toBe(`run/${DECISION_MODEL}`);
           expect(request.headers.get("x-synthetic-request")).toBe("preserved");
           controller.abort("Synthetic caller cancellation");
@@ -206,17 +206,17 @@ describe("gateway paid-route admission", () => {
     },
   );
 
-  it("admits each retry separately instead of reusing the first paid reservation", async () => {
-    const beforePaidRequest = vi.fn(async () => {});
+  it("admits each retry separately instead of reusing the first reservation", async () => {
+    const beforeRequest = vi.fn(async () => {});
     const gateway = vi.fn(async () => new Response("retry", { status: 429 }));
     const send = gatewayFetchThrough({
       provider: "workers-ai",
-      beforePaidRequest,
+      beforeRequest,
       gateway,
     });
     await send(decisionUrl, decisionInit);
     await send(decisionUrl, decisionInit);
-    expect(beforePaidRequest).toHaveBeenCalledTimes(2);
+    expect(beforeRequest).toHaveBeenCalledTimes(2);
     expect(gateway).toHaveBeenCalledTimes(2);
   });
 });
@@ -244,7 +244,7 @@ describe("gateway required subscription", () => {
     const gateway = vi.fn(async () => new Response("must not transmit"));
     const send = gatewayFetchThrough({
       provider: "workers-ai",
-      beforePaidRequest: async () => {
+      beforeRequest: async () => {
         controller.abort(new Error("Synthetic caller cancelled"));
       },
       gateway,
@@ -264,7 +264,9 @@ describe("gateway required subscription", () => {
         provider: "openai",
         funding: "subscription",
         chatGpt: state === "disconnected" ? async () => null : undefined,
-        beforePaidRequest,
+        beforeRequest: async ({ metered }) => {
+          if (metered) await beforePaidRequest();
+        },
         gateway,
       });
       const response = await send(url, init);
@@ -288,7 +290,9 @@ describe("gateway required subscription", () => {
         options?.onSelected?.();
         return new Response("subscription original");
       },
-      beforePaidRequest,
+      beforeRequest: async ({ metered }) => {
+        if (metered) await beforePaidRequest();
+      },
       gateway,
       onTransport: (route) => transports.push(route),
     });
@@ -307,7 +311,9 @@ describe("gateway required subscription", () => {
       chatGpt: async () => {
         throw new Error("Synthetic connected-plan failure.");
       },
-      beforePaidRequest,
+      beforeRequest: async ({ metered }) => {
+        if (metered) await beforePaidRequest();
+      },
       gateway,
     });
     await expect(send(url, init)).rejects.toThrow(
@@ -359,7 +365,9 @@ describe("subscription stream diagnostics", () => {
       const send = gatewayFetchThrough({
         provider: "openai",
         funding: "subscription",
-        beforePaidRequest: admission,
+        beforeRequest: async ({ metered }) => {
+          if (metered) await admission();
+        },
         chatGpt: async (_query, options) => {
           options?.onSelected?.();
           return new Response(
@@ -644,7 +652,9 @@ describe("requested stream diagnostics", () => {
       const admission = vi.fn();
       const send = gatewayFetchThrough({
         provider: "openai",
-        beforePaidRequest: admission,
+        beforeRequest: async ({ metered }) => {
+          if (metered) await admission();
+        },
         chatGpt: async () => upstream(refusal, contentType),
         gateway,
         onErrorResponse: (failure) => failures.push(failure),
@@ -904,7 +914,7 @@ describe("flex service tier", () => {
       funding: "openai_credit",
       flex: true,
       gateway,
-      beforeCreditRequest: admission,
+      beforeRequest: async () => admission(),
     });
     await expect(
       send(`${gatewayBaseURL("openai")}/responses`, {
@@ -1023,5 +1033,35 @@ describe("runProviderGateway paid chat routing", () => {
       gatewayAuth: "Bearer example-token",
       body: { model: QUALITY_MODEL, messages: [] },
     });
+  });
+
+  it("enforces unified beforeRequest admission before sending a ChatGPT subscription request", async () => {
+    const refusal = new Error("run cancelled before subscription send");
+    const chatGpt = vi.fn(async () => new Response("unexpected"));
+    const gateway = vi.fn(async () => new Response("unexpected"));
+    const beforeRequest = vi.fn(async () => {
+      throw refusal;
+    });
+    const send = gatewayFetchThrough({
+      provider: "openai",
+      funding: "subscription",
+      chatGpt,
+      gateway,
+      beforeRequest,
+    });
+    await expect(
+      send(`${gatewayBaseURL("openai")}/responses`, {
+        method: "POST",
+        body: JSON.stringify({ model: QUALITY_MODEL }),
+      }),
+    ).rejects.toBe(refusal);
+    expect(beforeRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metered: false,
+        funding: "subscription",
+      }),
+    );
+    expect(chatGpt).not.toHaveBeenCalled();
+    expect(gateway).not.toHaveBeenCalled();
   });
 });

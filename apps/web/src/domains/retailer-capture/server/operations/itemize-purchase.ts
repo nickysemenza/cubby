@@ -83,6 +83,7 @@ import {
   spendingCategory,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { AppError } from "~/server/errors/app-error";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { createLogger } from "~/server/observability/log";
@@ -502,11 +503,8 @@ async function askModel<T>(
           applicationCache: false,
         }
       : {}),
-    // Credits and the plan are asked before a paid route is.
-    beforeIncludedRequest: admit,
-    ...(includedOnly
-      ? { funding: "included" as const }
-      : { beforePaidRequest: admit }),
+    beforeRequest: admit,
+    ...(includedOnly ? { funding: "included" as const } : {}),
     onAnswered: (answered) => {
       model = answered;
     },
@@ -710,6 +708,7 @@ export async function itemizePurchase(
       mails,
       settle: deps.settle ?? settleOrderEvidence,
     };
+    await preloadEntityRuntime("vendorAccount");
     if (!request.purchaseShortcode) {
       const written = await withRetriedMoneyLock(
         db,

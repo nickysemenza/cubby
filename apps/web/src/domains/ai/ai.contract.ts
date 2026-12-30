@@ -1,6 +1,8 @@
 import {
   aiBackfillLocationDescriptionsEventSchema,
   aiCacheMetadataSchema,
+  aiLadderOverviewInput,
+  aiLadderOverviewOut,
   aiLocationIdInput,
   aiModelPricingInput,
   aiModelPricingOut,
@@ -221,6 +223,18 @@ export const aiContract = defineContract(
       input: aiRunUsageBenchmarksInput,
       output: aiRunUsageBenchmarksOut,
       cache: { tags: [["ai", "usage"]] },
+    }),
+    ladderOverview: query({
+      exposure: "capability",
+      note: "Unified Infra AI Ladders & Spend console",
+      description:
+        "Read live AI funding availability, Workers AI daily free-neuron usage, model pricing rates, run benchmarks, daily usage summary rows, and raw-observation failure/p95 health per routing ladder rung.",
+      input: aiLadderOverviewInput,
+      output: aiLadderOverviewOut,
+      cache: {
+        tags: [["ai", "usage"], ["ai", "pricing"], ["run"]],
+        profile: "live-status",
+      },
     }),
   },
   { exposure: "view" },

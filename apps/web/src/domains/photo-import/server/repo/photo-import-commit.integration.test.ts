@@ -30,7 +30,7 @@ import {
   location,
 } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
-import { ENTITY_KERNEL_BINDINGS } from "~/server/generated/entity-kernel-runtime.gen";
+import { loadAllEntityBindings } from "~/server/entity-kernel/plugins";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import {
   createImageFixture,
@@ -809,7 +809,8 @@ describe("manifest photo import runtime bindings", () => {
   // The generator only sees the manifest `contract.create`; `createDestination` needs the
   // runtime binding's `createInput` and hand-written `repository.create`, so a route enabled
   // against an entity whose repository lacks `create` would fail only at commit time.
-  it("binds a runtime create for every enabled creating route", () => {
+  it("binds a runtime create for every enabled creating route", async () => {
+    const bindings = await loadAllEntityBindings();
     const creating = Object.values(imageIngressRouteById).filter(
       (route) =>
         route.enabled &&
@@ -817,7 +818,7 @@ describe("manifest photo import runtime bindings", () => {
     );
     const uncreatable = creating
       .filter((route) => {
-        const binding = Object.entries(ENTITY_KERNEL_BINDINGS).find(
+        const binding = Object.entries(bindings).find(
           ([entity]) => entity === route.targetEntity,
         )?.[1];
         return (

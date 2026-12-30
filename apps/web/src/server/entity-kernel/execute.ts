@@ -13,14 +13,6 @@ import { runAfterCommit } from "~/server/db/helpers/core";
 import { withEntityWrite, withMoneyLock } from "~/server/db/money-lock";
 import { createAppError } from "~/server/errors/app-error";
 import { generatedEntityResolveCapabilities } from "~/server/generated/entity-kernel-entities.gen";
-import {
-  ENTITY_KERNEL_BINDINGS,
-  ENTITY_KERNEL_OPERATIONS,
-} from "~/server/generated/entity-kernel-runtime.gen";
-import {
-  executeGeneratedRelationMutation,
-  listGeneratedRelation,
-} from "~/server/generated/entity-relation-bindings.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { checkSurvivorValues } from "~/server/generic/merge/repo/merge-preview";
@@ -43,6 +35,11 @@ import {
   type entityQueryResultSchema,
 } from "./contracts";
 import type { UpdateManyOutcome } from "./entity-operations";
+import {
+  loadEntityBinding,
+  loadEntityOperations,
+  loadEntityRelationBindings,
+} from "./plugins";
 import { resolveNames } from "./resolve";
 
 function refuseCreateOnlyFields(command: EntityCommand): void {
@@ -90,7 +87,12 @@ const executeMerge = async (
   context: EntityKernelContext,
   input: MergeCommand,
 ) => {
-  const binding = ENTITY_KERNEL_BINDINGS[input.entity];
+  // Load binding and operations before acquiring `withMoneyLock` so no dynamic
+  // import runs while holding a database transaction or money lock.
+  const [binding, operations] = await Promise.all([
+    loadEntityBinding(input.entity),
+    loadEntityOperations(input.entity),
+  ]);
   const operation = binding.mergeOperation;
   if (!operation || !binding.lifecycle.merge) {
     throw createAppError(
@@ -136,7 +138,7 @@ const executeMerge = async (
     // longer collides with that candidate's live unique key (Vendor names).
     if (survivorValues) {
       // The kernel update parses `data` with the entity's update schema.
-      await ENTITY_KERNEL_OPERATIONS[input.entity].update(writeContext, {
+      await operations.update(writeContext, {
         id: plan.data.keepId,
         data: survivorValues,
       });
@@ -181,9 +183,10 @@ export const entityMergeBlockers = async (
   ctx: EntityKernelContext,
   entity: MergeCommand["entity"],
   plan: { keepId: string; mergeIds: string[] },
-): Promise<string[]> =>
-  (await ENTITY_KERNEL_BINDINGS[entity].mergeOperation?.blockers(ctx, plan)) ??
-  [];
+): Promise<string[]> => {
+  const binding = await loadEntityBinding(entity);
+  return (await binding.mergeOperation?.blockers(ctx, plan)) ?? [];
+};
 
 /**
  * The kernel `resolve` action over the declared `capabilities.resolve`. A
@@ -278,11 +281,13 @@ export async function executeEntity(
 
   switch (command.action) {
     case "get": {
-      return ENTITY_KERNEL_OPERATIONS[command.entity].get(ctx, command);
+      const operations = await loadEntityOperations(command.entity);
+      return operations.get(ctx, command);
     }
 
     case "list": {
-      return ENTITY_KERNEL_OPERATIONS[command.entity].list(ctx, command);
+      const operations = await loadEntityOperations(command.entity);
+      return operations.list(ctx, command);
     }
 
     case "search": {
@@ -290,30 +295,35 @@ export async function executeEntity(
     }
 
     case "listRelation": {
+      const { listGeneratedRelation } = await loadEntityRelationBindings();
       return generatedEntityRelationListResultSchema.parse(
         await listGeneratedRelation(ctx, command),
       );
     }
 
     case "create": {
-      return ENTITY_KERNEL_OPERATIONS[command.entity].create(ctx, {
+      const operations = await loadEntityOperations(command.entity);
+      return operations.create(ctx, {
         data: command.data,
       });
     }
 
     case "update": {
-      return ENTITY_KERNEL_OPERATIONS[command.entity].update(ctx, {
+      const operations = await loadEntityOperations(command.entity);
+      return operations.update(ctx, {
         id: command.id,
         data: command.data,
       });
     }
 
     case "delete": {
-      return ENTITY_KERNEL_OPERATIONS[command.entity].delete(ctx, command.ids);
+      const operations = await loadEntityOperations(command.entity);
+      return operations.delete(ctx, command.ids);
     }
 
     case "bulkUpdate": {
-      return ENTITY_KERNEL_OPERATIONS[command.entity].bulkUpdate(ctx, {
+      const operations = await loadEntityOperations(command.entity);
+      return operations.bulkUpdate(ctx, {
         ids: command.ids,
         data: command.data,
       });
@@ -325,6 +335,8 @@ export async function executeEntity(
 
     case "attach":
     case "detach": {
+      const { executeGeneratedRelationMutation } =
+        await loadEntityRelationBindings();
       return executeGeneratedRelationMutation(ctx, command);
     }
   }
@@ -376,17 +388,21 @@ export async function executeEntityMutationRead(
 ): Promise<z.infer<typeof entityMutationReadResultSchema>> {
   refuseCreateOnlyFields(rawCommand);
   const command = entityCommandSchema.parse(rawCommand);
-  if (command.action === "create")
-    return ENTITY_KERNEL_OPERATIONS[command.entity].createRead(context, {
+  if (command.action === "create") {
+    const operations = await loadEntityOperations(command.entity);
+    return operations.createRead(context, {
       data: command.data,
       fields,
     });
-  if (command.action === "update")
-    return ENTITY_KERNEL_OPERATIONS[command.entity].updateRead(context, {
+  }
+  if (command.action === "update") {
+    const operations = await loadEntityOperations(command.entity);
+    return operations.updateRead(context, {
       id: command.id,
       data: command.data,
       fields,
     });
+  }
   throw new Error("Requested mutation output requires create or update");
 }
 
@@ -421,7 +437,8 @@ export async function executeEntityUpdates(
   )
     return null;
   const commands = parsed.flatMap((entry) => (entry.ok ? [entry.command] : []));
-  const outcomes = await ENTITY_KERNEL_OPERATIONS[entity].updateMany(context, {
+  const operations = await loadEntityOperations(entity);
+  const outcomes = await operations.updateMany(context, {
     items: commands.map((command) => ({ id: command.id, data: command.data })),
     detail,
   });

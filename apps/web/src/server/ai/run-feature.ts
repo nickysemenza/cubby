@@ -197,8 +197,7 @@ export function planStructuredRun<T = unknown>(
         remaining === undefined
           ? defaultTimeout
           : Math.min(remaining, defaultTimeout ?? Infinity),
-      beforeIncludedRequest: ctx.beforeIncludedRequest,
-      beforePaidRequest: ctx.beforePaidRequest,
+      beforeRequest: ctx.beforeRequest,
       beforePlanRequest: withPlanAvailability(
         ctx.db,
         { model: spec.model },

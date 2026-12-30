@@ -1,22 +1,18 @@
 import type { Entity } from "@cubby/schemas/entity";
 
+import { loadAllEntityBindings } from "~/server/entity-kernel/plugins";
 import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 
-type ScaffoldsModule = typeof import("./scaffolds");
-let pending: Promise<ScaffoldsModule> | null = null;
-
 /**
- * Lazy seam into the generated entity scaffold registry. Domain and generic
- * repositories import this loader instead of `scaffolds.ts` directly so they
- * stay off `entity-kernel-runtime.gen.ts`'s cross-repository import graph.
+ * Lazy seam into the generated entity scaffold registry for batch callers
+ * (search indexing and full-roster tests) that inspect multiple entities.
+ * Single-entity callers should use `loadKernelScaffold` instead.
  */
 export async function loadKernelScaffoldLookup(): Promise<
   (entity: Entity) => EntityListScaffold | undefined
 > {
-  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- keeps repositories off the kernel runtime's cross-repository graph.
-  pending ??= import("./scaffolds").catch((error) => {
-    pending = null;
-    throw error;
-  });
-  return (await pending).kernelScaffold;
+  const bindings = await loadAllEntityBindings();
+  return (entity: Entity) =>
+    Object.entries(bindings).find(([key]) => key === entity)?.[1].repository
+      .scaffold;
 }

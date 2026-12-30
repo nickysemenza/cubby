@@ -28,8 +28,8 @@ export function withResponseDiagnostics(
   if (diagnostics.requestId) {
     headers.set(REQUEST_ID_HEADER, diagnostics.requestId);
   }
-  // Preserve the handling Worker identity and version when `cubby` forwards a
-  // response produced by `cubby-background`.
+  // Preserve any upstream Worker identity and version headers already set on
+  // a forwarded response.
   if (diagnostics.workerName && !headers.has(WORKER_NAME_HEADER)) {
     headers.set(WORKER_NAME_HEADER, diagnostics.workerName);
   }

@@ -11,7 +11,7 @@ import { sumBy } from "es-toolkit";
 
 import { ENTITY_EDGE_SEMANTICS } from "~/server/db/entity-edge-semantics";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
-import { ENTITY_LIFECYCLE_REGISTRY } from "~/server/entity-kernel/repo/entity-lifecycle-registry";
+import { getEntityLifecycleRegistry } from "~/server/entity-kernel/repo/entity-lifecycle-registry";
 
 /** Flatten one entity's incoming edges, pairing each with its stable semantics. */
 function physicalEdgesFor(
@@ -55,7 +55,7 @@ export function buildIntegrityCatalog(): IntegrityCatalog {
     incomingEdges: physicalEdgesFor(entity),
   }));
 
-  const operations = ENTITY_LIFECYCLE_REGISTRY.map((entry) => ({
+  const operations = getEntityLifecycleRegistry().map((entry) => ({
     entity: entry.entity,
     operation: entry.operation,
     owner:

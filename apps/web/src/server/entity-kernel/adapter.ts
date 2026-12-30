@@ -313,6 +313,24 @@ export interface EntityMergePort<
   ) => Promise<string[]>;
 }
 
+interface EntityMergeOperation {
+  execute: <TInput>(
+    ctx: EntityKernelContext,
+    input: TInput,
+  ) => Promise<{
+    output: unknown;
+    entityId: string | null;
+    detachedImageKeys?: string[];
+    item: unknown;
+    mergeSummary: unknown;
+  }>;
+  readKeeper: (ctx: EntityKernelContext, keepId: string) => Promise<unknown>;
+  blockers: (
+    ctx: EntityKernelContext,
+    input: { keepId: string; mergeIds: string[] },
+  ) => Promise<string[]>;
+}
+
 export interface EntityKernelCoreBinding<
   E extends EntitySchemaBindingEntity,
   S extends EntityBindingSchemas = SchemasFor<E>,
@@ -322,6 +340,7 @@ export interface EntityKernelCoreBinding<
   sort: EntitySortContract;
   lifecycle: EntityLifecycleContract;
   repository: EntityRepository<E, S>;
+  mergeOperation?: EntityMergeOperation | null;
 }
 
 /** The read surface omits lifecycle and mutation ports. */

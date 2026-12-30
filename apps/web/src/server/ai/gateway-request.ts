@@ -563,6 +563,13 @@ export interface GatewayFetchRequest {
   query: () => Promise<GatewayQuery>;
 }
 
+interface GatewayRequestPreflight {
+  request: GatewayFetchRequest;
+  /** True for postpaid routes (Workers AI, TypeSafe BYOK); false for included credits or ChatGPT plan. */
+  metered: boolean;
+  funding?: InferenceFunding;
+}
+
 export interface GatewayFetchRoutes extends GatewayResponseObservers {
   funding?: InferenceFunding;
   /** The gateway provider segment the SDK's placeholder base names. */
@@ -579,24 +586,18 @@ export interface GatewayFetchRoutes extends GatewayResponseObservers {
   /** Hosted tools can incur fees on a credit or plan route. */
   beforeHostedSearchRequest?: (request: GatewayFetchRequest) => Promise<void>;
   /**
-   * Execution fence before metered/postpaid gateway routes (Workers AI,
-   * TypeSafe BYOK) or unladdered synthetic peers.
+   * Unified execution fence before any outbound request (included credit,
+   * ChatGPT plan, or postpaid Workers AI / TypeSafe BYOK). A thrown error
+   * stops the request as an admission failure.
    */
-  beforePaidRequest?: (request: GatewayFetchRequest) => Promise<void>;
+  beforeRequest?: (context: GatewayRequestPreflight) => Promise<void>;
   /**
    * ChatGPT plan admission: a returned reason refuses the plan attempt as a
    * funding refusal (`cubby_plan_budget_reached`), so the ladder moves on; an
-   * unladdered call skips the plan for its paid or subscription-required path.
-   * A thrown error is an admission failure. Provider credits have no window
-   * budget (ADR 0027).
+   * unladdered call skips the plan for its subscription-required path.
+   * A thrown error is an admission failure.
    */
   beforePlanRequest?: (request: GatewayFetchRequest) => Promise<string | null>;
-  /**
-   * Execution admission before a provider credit attempt, such as the
-   * workflow's ownership fence. Credits have no window budget, so it only
-   * throws: a thrown error is an admission failure.
-   */
-  beforeCreditRequest?: (request: GatewayFetchRequest) => Promise<void>;
   requestTimeoutMs?: number;
   /** Rewrites the provider body on every route that decodes it. */
   rewriteQuery?: (query: GatewayQuery) => GatewayQuery;
@@ -682,11 +683,14 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
       if (routes.funding)
         request.headers.set("x-cubby-inference-funding", routes.funding);
       request.signal?.throwIfAborted();
-      if (isCreditFunding(routes.funding)) {
-        await routes.beforeCreditRequest?.(request);
-        await admitHostedTools();
-      } else if (routes.funding === "subscription") await admitHostedTools();
-      else await routes.beforePaidRequest?.(request);
+      const metered =
+        !isCreditFunding(routes.funding) && routes.funding !== "subscription";
+      await routes.beforeRequest?.({
+        request,
+        metered,
+        funding: routes.funding,
+      });
+      if (!metered) await admitHostedTools();
       request.signal?.throwIfAborted();
       routes.onTransport?.("gateway");
       return observe(await testPeer(request));
@@ -714,6 +718,11 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
       );
     }
     if (routes.chatGpt && planRefusal === null) {
+      await routes.beforeRequest?.({
+        request,
+        metered: false,
+        funding: "subscription",
+      });
       await admitHostedTools();
       const subscription = await routes.chatGpt(await request.query(), {
         signal: request.signal,
@@ -745,10 +754,13 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
       outbound.signal?.throwIfAborted();
       // The flex capacity refusal is unbilled. Recheck the same funding
       // admission and execution fence before the standard transmission.
-      if (isCreditFunding(routes.funding)) {
-        await routes.beforeCreditRequest?.(outbound);
-        await admitHostedTools();
-      } else await routes.beforePaidRequest?.(outbound);
+      const metered = !isCreditFunding(routes.funding);
+      await routes.beforeRequest?.({
+        request: outbound,
+        metered,
+        funding: routes.funding,
+      });
+      if (!metered) await admitHostedTools();
       outbound.signal?.throwIfAborted();
       routes.onTransport?.("gateway");
       return routes.gateway(outbound);

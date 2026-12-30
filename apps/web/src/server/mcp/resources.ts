@@ -22,8 +22,6 @@ import {
   image as imageTable,
   run as runTable,
 } from "~/server/db/schema";
-import { entityMcpGetCommandSchema } from "~/server/entity-kernel/contracts";
-import { executeEntity } from "~/server/entity-kernel/execute";
 
 import { readDirectMemberPrincipal } from "./principal-context";
 
@@ -104,6 +102,13 @@ export function registerCubbyResourceTemplates(server: McpServer): void {
       if (!parsed) {
         throw new ResourceNotFoundError(uri.href);
       }
+      const [{ entityMcpGetCommandSchema }, { executeEntity }] =
+        await Promise.all([
+          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- entity-kernel contracts and executor load only when reading a cubby://entity/ resource.
+          import("~/server/entity-kernel/contracts"),
+          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- entity-kernel contracts and executor load only when reading a cubby://entity/ resource.
+          import("~/server/entity-kernel/execute"),
+        ]);
       const command = entityMcpGetCommandSchema.safeParse({
         action: "get",
         entity: parsed.type,

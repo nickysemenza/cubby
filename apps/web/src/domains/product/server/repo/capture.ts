@@ -10,13 +10,15 @@ import { withStagedUploads } from "~/domains/image/server/repo/staged-upload-pro
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 
 /** A failed placement preserves staging; normal kernel effects wait for the outer commit. */
 export const createProductWithInventory = async (
   context: EntityKernelContext,
   input: ProductCreateWithInventoryInput,
-): Promise<ProductCreateWithInventoryOut> =>
-  withStagedUploads(
+): Promise<ProductCreateWithInventoryOut> => {
+  await preloadEntityRuntime(["product", "inventory"]);
+  return withStagedUploads(
     context.db,
     input.product.pendingImageIds,
     { entityKind: "product", folder: "product" },
@@ -57,3 +59,4 @@ export const createProductWithInventory = async (
         });
       }),
   );
+};

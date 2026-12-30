@@ -1,8 +1,13 @@
 import { userId } from "@cubby/schemas/identifiers";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 
+// oxlint-disable-next-line cubby/domain-layers -- pure-JWT delegation verifier with zero DB imports; keeps cold MCP auth off entity-kernel/plugins.ts and db/schema.
+import {
+  PURCHASE_AGENT_OAUTH_CLIENT_ID,
+  isPurchaseAgentDelegationToken,
+  verifyPurchaseAgentDelegation,
+} from "~/domains/run/server/repo/agent-delegation-token";
 import { MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
-import { loadMcpAuthHooks } from "~/server/entity-kernel/plugins";
 import { getAuth } from "~/server/http/auth";
 import { getAuthSecret } from "~/server/lib/auth-configuration";
 import { createLogger } from "~/server/observability/log";
@@ -72,25 +77,27 @@ const verifyStandardMcpToken = createMcpTokenVerifier({
 
 /** Verify either a normal OAuth access token or a private, run-bound delegation. */
 export const verifyMcpToken = async (request: Request) => {
-  const { PURCHASE_AGENT_OAUTH_CLIENT_ID, verifyPurchaseAgentDelegation } =
-    await loadMcpAuthHooks();
   const authorization = request.headers.get("authorization");
   if (authorization?.startsWith("Bearer ")) {
     const token = authorization.slice("Bearer ".length).trim();
-    const delegation = token
-      ? await verifyPurchaseAgentDelegation(token, getAuthSecret())
-      : null;
-    if (delegation) {
-      return {
-        userId: userId.parse(delegation.sub),
-        sessionId: null,
-        clientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
-        purchaseAgentRunId: delegation.run_id,
-        purchaseAgentGrantId: delegation.grant_id,
-        purchaseAgentGeneration: delegation.generation,
-        purchaseAgentPassToken: delegation.pass_token,
-        purchaseAgentModel: delegation.model,
-      };
+    if (token && isPurchaseAgentDelegationToken(token)) {
+      const delegation = await verifyPurchaseAgentDelegation(
+        token,
+        getAuthSecret(),
+      );
+      if (delegation) {
+        return {
+          userId: userId.parse(delegation.sub),
+          sessionId: null,
+          clientId: PURCHASE_AGENT_OAUTH_CLIENT_ID,
+          purchaseAgentRunId: delegation.run_id,
+          purchaseAgentGrantId: delegation.grant_id,
+          purchaseAgentGeneration: delegation.generation,
+          purchaseAgentPassToken: delegation.pass_token,
+          purchaseAgentModel: delegation.model,
+        };
+      }
+      return null;
     }
   }
   const member = await verifyStandardMcpToken(request);

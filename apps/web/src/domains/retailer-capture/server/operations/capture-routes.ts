@@ -76,6 +76,7 @@ import {
 import { decisionCurrentState } from "~/server/db/tables/field-provenance";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { singularAttachmentImageIds } from "~/server/entity-kernel/repo/singular-attachment";
 import { AppError } from "~/server/errors/app-error";
 import { isLockContention } from "~/server/errors/db-errors";
@@ -192,6 +193,7 @@ async function saveWishlistItem(
     tags?: readonly string[];
   },
 ) {
+  await preloadEntityRuntime("wishlistItem");
   const shortcode = await withGrantFence(db, grant, (tx) =>
     kernelCreate(tx, actor, "wishlistItem", {
       productId: input.productShortcode,
@@ -306,6 +308,7 @@ export async function fillPriceSeller(
   input: SellerFill,
 ): Promise<boolean> {
   try {
+    await preloadEntityRuntime("price");
     await withMoneyLock(db, async (tx) => {
       await fenceGrant(tx, grant);
       const host = await clipHost(tx, grant.member, input);
@@ -533,6 +536,7 @@ function clipPorts(
           : { shortcode: found.shortcode, name: found.name };
     },
     createProduct: async (input) => {
+      await preloadEntityRuntime(["product", "price"]);
       const createOnce = (withBrand: boolean) =>
         withGrantFence(db, grant, async (tx) => {
           const created = await kernelCreate(tx, actor, "product", {
@@ -569,8 +573,9 @@ function clipPorts(
       return { shortcode, name: input.name };
     },
     // A Product update takes the money lock, which every path takes before the grant.
-    setProductBrand: ({ productShortcode, brandId }) =>
-      withMoneyLock(db, async (tx) => {
+    setProductBrand: async ({ productShortcode, brandId }) => {
+      await preloadEntityRuntime("product");
+      return withMoneyLock(db, async (tx) => {
         await fenceGrant(tx, grant);
         const [row] = await repositoryQueries(tx)
           .select({ id: product.id, brandId: product.brandId })
@@ -617,10 +622,12 @@ function clipPorts(
           }),
         );
         return true;
-      }),
+      });
+    },
     fillSellers: (input) => fillSellers(db, grant, actor, input),
-    recordProductPrice: ({ productShortcode, price: asked, ...page }) =>
-      withGrantFence(db, grant, async (tx) => {
+    recordProductPrice: async ({ productShortcode, price: asked, ...page }) => {
+      await preloadEntityRuntime("price");
+      return withGrantFence(db, grant, async (tx) => {
         const id = await resolveLiveShortcode(tx, productShortcode, "product");
         if (!id) return "unchanged";
         const productId = parseEntityId("product", id);
@@ -641,7 +648,8 @@ function clipPorts(
           return "unchanged";
         await savePrice(tx, productShortcode, { ...page, price: rounded });
         return "added";
-      }),
+      });
+    },
     saveToWishlist: (input) => saveWishlistItem(db, grant, actor, input),
     reviewProductLabel: (shortcode, jsonLd) =>
       stageCapturedLabel(db, shortcode, jsonLd, (tx) => fenceGrant(tx, grant)),
@@ -668,8 +676,9 @@ function clipPorts(
     findRecipeByUrl: (urls) => findLiveRecipesBySourceUrls(db, urls),
     findRecipeByShortcode: (shortcode) =>
       findLiveRecipeByShortcode(db, shortcode),
-    recordRecipeSourceUrl: ({ recipeShortcode, url }) =>
-      withGrantFence(db, grant, async (tx) => {
+    recordRecipeSourceUrl: async ({ recipeShortcode, url }) => {
+      await preloadEntityRuntime("recipe");
+      return withGrantFence(db, grant, async (tx) => {
         const existing = await findLiveRecipeByShortcode(tx, recipeShortcode);
         if (!existing) return false;
         await executeEntity(
@@ -684,7 +693,8 @@ function clipPorts(
           }),
         );
         return true;
-      }),
+      });
+    },
     importRecipe: async ({ html, text, url, hasStagedImages }) => {
       const operation = requireActor(
         await createRequestContext({
@@ -713,8 +723,9 @@ function clipPorts(
     },
     queueRecipeCover: (input) => queueRecipeCover(grant, input),
     addRecipeCover: (input) => addRecipeCover(db, grant, input, "popup"),
-    saveOuting: ({ extracted }) =>
-      withGrantFence(db, grant, async (tx) => {
+    saveOuting: async ({ extracted }) => {
+      await preloadEntityRuntime(["outing", "place", "artist"]);
+      return withGrantFence(db, grant, async (tx) => {
         const q = repositoryQueries(tx);
         const [existing] = await q
           .select({
@@ -882,7 +893,8 @@ function clipPorts(
           title: outingTitle,
           deduped: stage === "updated" && addedSets === 0,
         };
-      }),
+      });
+    },
     attachStaged: (input) => attachStagedMedia(db, grant, actor, input),
   };
 }
@@ -1222,6 +1234,7 @@ export function captureDepsForDatabase(
         );
       try {
         if (input.target.kind === "project") {
+          await preloadEntityRuntime("project");
           const projectShortcode = input.target.shortcode;
           let linkedTool = false;
           const { outcome: summaryLabel, attachedMedia } =
@@ -1306,6 +1319,7 @@ export function captureDepsForDatabase(
 
         // Task target: attach staged media, link subjectProductId when empty,
         // and append the page link to the owning Project's notes when present.
+        await preloadEntityRuntime(["task", "project"]);
         const taskShortcode = input.target.shortcode;
         const { outcome, attachedMedia } = await writeWithAttachments(
           async (tx) => {

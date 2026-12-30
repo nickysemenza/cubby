@@ -24,11 +24,11 @@ import {
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityBrowserMutationResultSchema } from "~/server/entity-kernel/contracts";
 import { executeEntityMutationRead } from "~/server/entity-kernel/execute";
+import { loadEntityOperations } from "~/server/entity-kernel/plugins";
 import {
   generatedMcpEntityMutationCreateResultSchema,
   generatedMcpEntityMutationUpdateResultSchema,
 } from "~/server/generated/entity-bindings.gen";
-import { ENTITY_KERNEL_OPERATIONS } from "~/server/generated/entity-kernel-runtime.gen";
 import { createMcpServer } from "~/server/mcp/server";
 import { drainDerivedRefreshFrontier } from "~/server/testing/background-queue";
 import {
@@ -147,7 +147,8 @@ describe("mutation response demand", () => {
     const context = entityKernelContextSchema.parse(
       createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
     );
-    const result = await ENTITY_KERNEL_OPERATIONS.product.create(context, {
+    const productOperations = await loadEntityOperations("product");
+    const result = await productOperations.create(context, {
       data: makeProductInput({ name: "Synthetic full operation demand" }),
     });
     expect(entityBrowserMutationResultSchema.parse(result)).toMatchObject({
@@ -156,11 +157,11 @@ describe("mutation response demand", () => {
     });
     const name = "Synthetic absent read demand";
     await expect(
-      ENTITY_KERNEL_OPERATIONS.product.createRead(
+      productOperations.createRead(
         context,
-        fromPartial<
-          Parameters<typeof ENTITY_KERNEL_OPERATIONS.product.createRead>[1]
-        >({ data: makeProductInput({ name }) }),
+        fromPartial<Parameters<typeof productOperations.createRead>[1]>({
+          data: makeProductInput({ name }),
+        }),
       ),
     ).rejects.toThrow("expected array");
     expect(

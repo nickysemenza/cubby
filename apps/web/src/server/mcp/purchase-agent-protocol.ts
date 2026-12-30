@@ -6,13 +6,17 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { prepareShipmentEvidenceCapture } from "~/domains/shipment/server/repo/evidence";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { withRetriedMoneyLock } from "~/server/db/money-lock";
 import { PiEvidenceHold } from "~/server/db/pi-write-context";
 import { run as runTable } from "~/server/db/schema";
-import { loadPurchaseAgentProtocolHooks } from "~/server/entity-kernel/plugins";
+import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
+import {
+  isEntityKernelEntity,
+  loadPurchaseAgentProtocolHooks,
+  preloadEntityRuntime,
+} from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import type { Principal, RunDelegation } from "~/server/http/authenticate";
 import { bindWriteContext } from "~/server/http/request-context";
@@ -38,6 +42,65 @@ export const purchaseAgentSelfGoverned = (action: string) =>
   SELF_GOVERNED_ACTIONS.has(action);
 
 const purchaseAgentArguments = z.json();
+const preloadEntityArg = z.object({
+  entity: z.string().min(1).optional(),
+  action: z.string().min(1).optional(),
+});
+const preloadBatchItemArg = z.object({
+  item: preloadEntityArg,
+});
+const RELATION_TOOL_ACTIONS = new Set([
+  "entity.link",
+  "entity.unlink",
+  "purchase.attach_products",
+]);
+
+function preloadTargetsForDelegatedTool(
+  toolName: string,
+  rawArgs: unknown,
+  explicitEntities?: readonly string[],
+): { entities: EntityKernelEntity[]; relations: boolean } {
+  const candidates = new Set<string>(explicitEntities ?? []);
+  const direct = preloadEntityArg.safeParse(rawArgs).data;
+  const nested = preloadBatchItemArg.safeParse(rawArgs).data?.item;
+  if (direct?.entity) candidates.add(direct.entity);
+  if (nested?.entity) candidates.add(nested.entity);
+  const dot = toolName.indexOf(".");
+  if (dot > 0) {
+    const prefix = toolName.slice(0, dot);
+    const camel = prefix.replace(/_([a-z])/gu, (_, ch: string) =>
+      ch.toUpperCase(),
+    );
+    candidates.add(prefix);
+    candidates.add(camel);
+  }
+  if (toolName === "product.create_with_inventory") {
+    candidates.add("product");
+    candidates.add("inventory");
+  }
+  if (toolName === "ingredient.resolve") {
+    candidates.add("ingredient");
+    candidates.add("product");
+  }
+  if (toolName.startsWith("spending_classification.")) {
+    candidates.add("product");
+    candidates.add("purchase");
+    candidates.add("expense");
+    candidates.add("spendingCategory");
+  }
+  if (toolName.startsWith("finance_")) {
+    candidates.add("expense");
+    candidates.add("purchase");
+  }
+  const entities = [...candidates].filter(isEntityKernelEntity);
+  const action = direct?.action ?? nested?.action;
+  const relations =
+    RELATION_TOOL_ACTIONS.has(toolName) ||
+    action === "attach" ||
+    action === "detach" ||
+    action === "listRelation";
+  return { entities, relations };
+}
 /**
  * Run one delegated write in a single transaction under the same principal.
  * Kernel units inside it nest as savepoints. Pass intents commit with the
@@ -74,6 +137,8 @@ export async function executePurchaseAgentMutation<T>(input: {
   toolName: string;
   args: unknown;
   execution: z.infer<typeof purchaseImportRunExecution>;
+  /** Target entity names to warm before opening the delegated transaction. */
+  preloadEntities?: readonly string[];
   /** Scope check run before any unlocked preparation (rechecked inside tx). */
   authorizeBeforePrepare?: () => Promise<void>;
   run: (principal: Principal) => Promise<T>;
@@ -225,12 +290,27 @@ export async function executePurchaseAgentMutation<T>(input: {
     }
     if (prepareAuthorized) {
       // Its R2 read and upload must not run under the transaction's money lock.
+      const { prepareShipmentEvidenceCapture } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- shipment evidence capture loads only for delegated shipments.record calls.
+        await import("~/domains/shipment/server/repo/evidence");
       await prepareShipmentEvidenceCapture(
         input.principal.context.db,
         input.args,
         actor,
       );
     }
+  }
+  // Warm entity bindings/operations before acquiring the delegated money lock
+  // so no first-time dynamic import runs while holding a transaction lock.
+  const preload = preloadTargetsForDelegatedTool(
+    input.toolName,
+    input.args,
+    input.preloadEntities,
+  );
+  if (preload.entities.length > 0 || preload.relations) {
+    await preloadEntityRuntime(preload.entities, {
+      relations: preload.relations,
+    });
   }
   const outcome = await inPurchaseAgentTransaction(input.principal, apply);
   if ("refusal" in outcome)

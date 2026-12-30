@@ -2750,7 +2750,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         minTier: "quality",
         force: true,
         applicationCache: false,
-        beforePaidRequest: expect.any(Function),
+        beforeRequest: expect.any(Function),
       });
     });
 

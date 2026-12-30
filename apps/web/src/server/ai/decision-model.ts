@@ -30,10 +30,11 @@ import {
 } from "@earendil-works/pi-ai";
 import { z } from "zod";
 
-import { findErrorCause } from "~/lib/error-diagnostics";
-import { findFundingWait } from "~/server/ai/budget";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
-import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
+import {
+  evaluateLadderStepError,
+  runSequentialLadder,
+} from "~/server/ai/funded-ladder";
 import { gatewayBaseURL } from "~/server/ai/gateway-request";
 import {
   cubbyPiClassifierProviders,
@@ -676,7 +677,13 @@ async function settleDecisionChoices<T>(
   const results = Array.from<
     PromiseSettledResult<DecisionChoiceResult> & { item: T }
   >({ length: items.length });
-  const fundingWaits = new Map<number, ReturnType<typeof findFundingWait>>();
+  const fundingWaits = new Map<
+    number,
+    Extract<
+      ReturnType<typeof evaluateLadderStepError>,
+      { kind: "advance" }
+    >["fundingWait"]
+  >();
   let active = items.map((_, index) => index);
 
   for (let rung = 0; active.length > 0; rung += 1) {
@@ -708,12 +715,11 @@ async function settleDecisionChoices<T>(
         results[itemIndex] = { ...settled, item };
         continue;
       }
-      const fallback = nextDecisionRungError(
-        args[itemIndex]!,
-        rung,
-        settled.reason,
-        fundingWaits.get(itemIndex),
-      );
+      const fallback = evaluateLadderStepError({
+        error: settled.reason,
+        hasNextRung: rung + 1 < decisionModelsFor(args[itemIndex]!).length,
+        priorWait: fundingWaits.get(itemIndex),
+      });
       if (fallback.kind === "advance") {
         fundingWaits.set(itemIndex, fallback.fundingWait);
         nextWave.push(itemIndex);
@@ -802,43 +808,6 @@ export function decisionModelFor(
   input = buildChoiceInput(args),
 ): SupportedDecisionModel {
   return decisionModelsFor(args, input)[0]!;
-}
-
-function isConfigurationStop(error: unknown) {
-  return (
-    findErrorCause(
-      error,
-      (cause): cause is GatewayProviderStopError =>
-        cause instanceof GatewayProviderStopError &&
-        cause.kind === "configuration",
-    ) !== undefined
-  );
-}
-
-function nextDecisionRungError(
-  args: DecisionChoiceArgs,
-  rung: number,
-  error: unknown,
-  priorWait: ReturnType<typeof findFundingWait>,
-):
-  | {
-      kind: "advance";
-      fundingWait: NonNullable<ReturnType<typeof findFundingWait>>;
-    }
-  | { kind: "stop"; error: unknown } {
-  const models = decisionModelsFor(args);
-  const wait = findFundingWait(error);
-  if (wait) {
-    const earliest =
-      !priorWait || wait.until < priorWait.until ? wait : priorWait;
-    if (rung + 1 < models.length)
-      return { kind: "advance", fundingWait: earliest };
-    return { kind: "stop", error: earliest };
-  }
-  // An unavailable fallback must not discard the primary route's funding retry.
-  if (priorWait && isConfigurationStop(error))
-    return { kind: "stop", error: priorWait };
-  return { kind: "stop", error };
 }
 
 function buildClairicEnumFields(
@@ -1130,32 +1099,13 @@ async function runDecisionChoiceInternal(
     value: DecisionChoiceResult;
     model: SupportedDecisionModel;
   }> => {
-    let fundingWait: ReturnType<typeof findFundingWait>;
-    for (let rung = 0; rung < models.length; rung += 1) {
-      const candidateModel = models[rung]!;
-      try {
-        const value = await executeDecisionChoice(
-          runArgs,
-          input,
-          candidateModel,
-          validate,
-        );
-        return { value, model: candidateModel };
-      } catch (error) {
-        const fallback = nextDecisionRungError(
-          runArgs,
-          rung,
-          error,
-          fundingWait,
-        );
-        if (fallback.kind === "advance") {
-          fundingWait = fallback.fundingWait;
-          continue;
-        }
-        throw fallback.error;
-      }
-    }
-    throw fundingWait ?? new Error("Decision question has no eligible model.");
+    const answered = await runSequentialLadder({
+      rungs: models,
+      emptyMessage: "Decision question has no eligible model.",
+      run: (candidateModel) =>
+        executeDecisionChoice(runArgs, input, candidateModel, validate),
+    });
+    return { value: answered.value, model: answered.rung };
   };
   if (args.usage.db && !args.usage.ownAsk && !insideProduce() && !args.port) {
     return runDecisionChoiceWithDirectAnswer(

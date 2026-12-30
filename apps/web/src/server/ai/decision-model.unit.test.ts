@@ -1704,7 +1704,7 @@ describe("unified text decision ladder", () => {
     ]);
   });
 
-  it("checks beforeIncludedRequest before every credit rung in the decision ladder", async () => {
+  it("checks beforeRequest before every credit rung in the decision ladder", async () => {
     let checks = 0;
     const urls: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
@@ -1722,7 +1722,7 @@ describe("unified text decision ladder", () => {
         usage: {
           ...unpinned.usage,
           funding: "included",
-          beforeIncludedRequest: async () => {
+          beforeRequest: async () => {
             checks += 1;
             if (checks === 2) throw new Error("Synthetic superseded");
           },

@@ -175,6 +175,7 @@ import {
 } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { preloadEntityRuntime } from "~/server/entity-kernel/plugins";
 import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image-media-sql";
 import {
   AppError,
@@ -2611,7 +2612,7 @@ async function classifyStagedImage(
     runId: options.runId,
     feature: "purchase_import_agent" as const,
     operation: "browser_repair.verify_staged_image",
-    beforePaidRequest: () =>
+    beforeRequest: () =>
       assertCoordinatorSend(options.db, options.runId, "paid"),
   };
   if (options.includedOnly) {
@@ -2627,7 +2628,7 @@ async function classifyStagedImage(
         ...usage,
         funding: "included",
         softFundingFailure: true,
-        beforeIncludedRequest: admit,
+        beforeRequest: admit,
         interactive: true,
         minTier: "standard",
         // verifyCoverOnce owns the durable verdict for these exact bytes.
@@ -4073,6 +4074,7 @@ export async function undoBrowserRepairProposal(
     );
   }
 
+  await preloadEntityRuntime(["purchase", "expense", "product"]);
   return withTransaction(db, async (tx) => {
     const txDb = databaseForTransaction(tx);
     const [row] = await tx

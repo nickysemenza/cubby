@@ -21,7 +21,6 @@ import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { uniqBy } from "es-toolkit";
 import { z } from "zod";
 
-import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
 import { scopedChangeIds } from "~/lib/doorbell";
 import { deleteStoredObjects } from "~/server/clients/s3";
 import {
@@ -54,7 +53,6 @@ import { findPgError } from "~/server/errors/db-errors";
 import { ENTITY_REPOSITORY_READ_SCHEMAS } from "~/server/generated/entity-bindings.gen";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
-import type { EntityTimelineImplementation } from "~/server/generic/entity-timeline/service/contracts";
 import { withListGroupBy } from "~/server/generic/list/repo/list";
 import {
   withChildCounts,
@@ -1449,7 +1447,7 @@ const buildEntityOperations = <
   };
 };
 
-const defineEntityOperations = <
+export const defineEntityOperations = <
   const E extends EntityKernelEntity,
   const S extends EntityBindingSchemas,
 >(
@@ -1459,6 +1457,15 @@ const defineEntityOperations = <
   const reads = buildEntityOperations(binding, true);
   return {
     ...operations,
+    get: async (
+      context: EntityKernelContext,
+      input: Parameters<typeof operations.get>[1],
+    ): Promise<z.infer<typeof entityQueryResultSchema>> =>
+      // SAFETY: `defineEntityGet` validates `item` against `binding.schemas.detail`,
+      // which is `binding.entity`'s exact branch of `generatedEntityGetResultSchema`.
+      (await operations.get(context, input)) as z.infer<
+        typeof entityQueryResultSchema
+      >,
     create: async (
       context: EntityKernelContext,
       input: Parameters<typeof operations.create>[1],
@@ -1486,32 +1493,6 @@ const defineEntityOperations = <
   };
 };
 
-export type CorrelatedEntityKernelBindings = {
-  [E in EntityKernelEntity]: EntityKernelCoreBinding<E>;
-};
-
-export type EntityTimelineBindingMap = {
-  [E in TimelineEntity]?: EntityTimelineImplementation<E>;
-};
-
-type EntityKernelOperationMap<Bindings extends CorrelatedEntityKernelBindings> =
-  {
-    readonly [
-      E in keyof Bindings & EntityKernelEntity
-    ]: Bindings[E] extends EntityKernelCoreBinding<E, infer S>
-      ? ReturnType<typeof defineEntityOperations<E, S>>
-      : never;
-  };
-
-/** Build every entity's correlated kernel operations map from data-only generated bindings. */
-export function defineEntityOperationMap<
-  const Bindings extends CorrelatedEntityKernelBindings,
->(bindings: Bindings): EntityKernelOperationMap<Bindings> {
-  // SAFETY: each entry preserves its entity-correlated `defineEntityOperations` return type.
-  return Object.fromEntries(
-    Object.entries(bindings).map(([entity, binding]) => [
-      entity,
-      defineEntityOperations(binding as never),
-    ]),
-  ) as EntityKernelOperationMap<Bindings>;
-}
+export type EntityOperations<
+  E extends EntityKernelEntity = EntityKernelEntity,
+> = ReturnType<typeof defineEntityOperations<E, EntityBindingSchemas>>;

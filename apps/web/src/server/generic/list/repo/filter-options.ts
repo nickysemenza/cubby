@@ -38,8 +38,8 @@ import {
 } from "~/server/db/schema";
 import { loadLocationTreeHooks } from "~/server/entity-kernel/plugins";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
-import type { kernelScaffold as kernelScaffoldType } from "~/server/entity-kernel/scaffolds";
-import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
+import type { loadKernelScaffold as loadKernelScaffoldType } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { loadRelatedOptions } from "~/server/generic/entity-links/repo/related-view";
 import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 import {
@@ -111,10 +111,10 @@ type FilterOptionSpec = {
   decorate?: (db: Database, rows: DecorableRow[]) => Promise<OptionRow[]>;
 };
 
-const optionSpec = (
+const optionSpec = async (
   kind: FilterOptionKind,
-  kernelScaffold: typeof kernelScaffoldType,
-): FilterOptionSpec => {
+  loadScaffold: typeof loadKernelScaffoldType,
+): Promise<FilterOptionSpec> => {
   const entity =
     kind === "ingredientWithProduct"
       ? "ingredient"
@@ -124,7 +124,7 @@ const optionSpec = (
           ? "location"
           : kind;
   const table: ShortcodeTable = SHORTCODE_TABLE[entity];
-  const scaffold = kernelScaffold(entity);
+  const scaffold = await loadScaffold(entity);
   const label = scaffold?.title() ?? sql`${table.shortcode}`;
   const base = {
     from: table,
@@ -238,7 +238,7 @@ async function loadRows(
   selectedOnly: boolean,
 ): Promise<{ rows: OptionRow[]; hasNextPage: boolean }> {
   const dbClient = getDb(db);
-  const spec = optionSpec(input.kind, kernelScaffold);
+  const spec = await optionSpec(input.kind, loadKernelScaffold);
   const offset = selectedOnly ? 0 : Number(input.cursor ?? "0");
   const limit = selectedOnly ? undefined : input.limit + 1;
   const selected = selectedOnly ? input.selectedIds : [];
@@ -310,7 +310,7 @@ async function loadEntityRows(
 ): Promise<{ rows: EntityOptionRow[]; hasNextPage: boolean }> {
   const entity: ShortcodeEntity = input.entity;
   const table: ShortcodeTable = SHORTCODE_TABLE[entity];
-  const scaffold = kernelScaffold(entity);
+  const scaffold = await loadKernelScaffold(entity);
   const labelColumn = scaffold?.title() ?? sql`${table.shortcode}`;
   const label =
     scaffold?.optionSearch ??
@@ -402,7 +402,7 @@ async function withOptionDates(
   input: Extract<FilterOptionsInput, { source: "entity" }>,
   rows: EntityOptionRow[],
 ): Promise<EntityOptionRow[]> {
-  const optionDates = kernelScaffold(input.entity)?.optionDates;
+  const optionDates = (await loadKernelScaffold(input.entity))?.optionDates;
   if (!optionDates)
     throw new Error(`Filter option dates are not defined for ${input.entity}`);
   const byShortcode = await optionDates(db, {

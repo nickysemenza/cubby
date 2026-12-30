@@ -2,8 +2,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 
 import { readCandidateOwnerEmail } from "~/domains/purchase-import/server/repo/gmail/candidate-source";
-import { paidRunPreflight } from "~/domains/purchase-import/server/service/execution-transport";
-import { assertRunExecutable } from "~/domains/run/server/repo/execution-context";
+import { runRequestPreflight } from "~/domains/purchase-import/server/service/execution-transport";
 import {
   decisionChoiceFitsContext,
   decisionModelFor,
@@ -49,10 +48,7 @@ export async function productionCandidateChoice(
         db,
         runId: executionRunId,
         operation: "mailbox-order-candidate",
-        beforeIncludedRequest: async () => {
-          await assertRunExecutable(db, executionRunId);
-        },
-        beforePaidRequest: paidRunPreflight(db, executionRunId),
+        beforeRequest: runRequestPreflight(db, executionRunId),
       },
     };
     model = decisionModelFor(question);

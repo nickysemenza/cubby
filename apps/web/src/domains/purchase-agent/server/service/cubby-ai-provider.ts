@@ -17,7 +17,6 @@ import {
 import {
   type ChatGptInference,
   type GatewayQuery,
-  type GatewayFetchRequest,
   type GatewayFetchRoutes,
   gatewayFetchThrough,
   type GatewayResponseInfo,
@@ -211,10 +210,7 @@ const COORDINATOR_CALL = {
 
 type AgentTransportPolicy = Pick<
   GatewayFetchRoutes,
-  | "beforePaidRequest"
-  | "beforeCreditRequest"
-  | "beforeHostedSearchRequest"
-  | "beforePlanRequest"
+  "beforeRequest" | "beforeHostedSearchRequest" | "beforePlanRequest"
 >;
 
 interface AgentFetchOptions extends AgentTransportPolicy {
@@ -305,20 +301,17 @@ export function createCubbyGatewayFetch(
     const rejection = options.beforeTransmission?.();
     if (rejection) return rejection;
     const policy = {
-      beforePaidRequest: options.beforePaidRequest,
-      beforeCreditRequest: options.beforeCreditRequest,
+      beforeRequest: options.beforeRequest,
       beforeHostedSearchRequest: options.beforeHostedSearchRequest,
       beforePlanRequest: options.beforePlanRequest,
       ...options.transportPolicy?.(),
     };
     let refusal: { error: unknown } | undefined;
-    function admission<T>(
-      check?: (request: GatewayFetchRequest) => Promise<T>,
-    ) {
+    function admission<A, T>(check?: (arg: A) => Promise<T>) {
       if (!check) return undefined;
-      return async (request: GatewayFetchRequest) => {
+      return async (arg: A) => {
         try {
-          return await check(request);
+          return await check(arg);
         } catch (error: unknown) {
           refusal = { error };
           throw error;
@@ -328,11 +321,13 @@ export function createCubbyGatewayFetch(
     try {
       return await routedFetch({
         ...policy,
-        beforePaidRequest: admission(policy.beforePaidRequest),
-        beforeCreditRequest: admission(policy.beforeCreditRequest),
+        beforeRequest: admission(policy.beforeRequest),
         beforePlanRequest: admission(policy.beforePlanRequest),
         beforeHostedSearchRequest: admission(
-          policy.beforeHostedSearchRequest ?? policy.beforePaidRequest,
+          policy.beforeHostedSearchRequest ??
+            (policy.beforeRequest
+              ? (request) => policy.beforeRequest!({ request, metered: true })
+              : undefined),
         ),
       })(input, init);
     } catch (error: unknown) {

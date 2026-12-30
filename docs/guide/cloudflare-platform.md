@@ -1,8 +1,8 @@
 # Cloudflare platform architecture
 
-Cubby runs as two Cloudflare Workers built from the same server bundle (both placed in `aws:us-west-2` near Neon): `cubby` serves the public web app, operation API, static assets, Durable Objects, cron triggers, and queue consumers; `cubby-background` runs the queue batches `cubby` hands it (`/__internal/background`) and serves MCP (`/api/mcp`) through its own route. All Durable Objects remain hosted on `cubby` (zero DO declarations or migrations on `cubby-background`), and both Workers share one binding/secrets definition in [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts).
+Cubby runs as a single Cloudflare Worker (`cubby`, placed in `aws:us-west-2` near Neon) declared in [`apps/web/cloudflare.config.ts`](../../apps/web/cloudflare.config.ts). It serves the public web app, operation API, MCP (`/api/mcp`), static assets, Durable Objects, cron triggers, and queue consumers from one shared isolate pool.
 
-The `/api/mcp*` route takes precedence over the custom domain on `cubby`, so MCP never passes through `cubby`. Remove the route and `cubby` serves MCP itself. Queue batches still go through `cubby`: [placement](https://developers.cloudflare.com/workers/configuration/placement/#placement-behavior) applies only to `fetch()` handlers, so the consumer hands each batch to `cubby-background` over a service binding. Deploys always publish `cubby-background` first, then `cubby`, then upload Sentry sourcemaps (`apps/web/tooling/workerd/deploy-prebuilt.ts`).
+Cloudflare [placement](https://developers.cloudflare.com/workers/configuration/placement/#placement-behavior) applies only to `fetch()` handlers, not queue consumers. When a `cubby-background` queue batch arrives, the consumer forwards it over the same-Worker `BACKGROUND_WORKER` service binding to `POST /__internal/background`, where `cubby`'s placed `fetch()` handler verifies the HMAC key and runs the batch directly without recursing. Deploys publish `cubby` and then upload Sentry sourcemaps (`apps/web/tooling/workerd/deploy-prebuilt.ts`).
 
 ### Shared secrets
 

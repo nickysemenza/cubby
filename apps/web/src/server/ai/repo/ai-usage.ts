@@ -1,14 +1,21 @@
 import {
+  type AiLadderRungHealth,
   type AiRunUsageBenchmarkRow,
   type AiUsageRecentFilters,
   type AiUsageRecentInput,
+  aiUsageStatus,
 } from "@cubby/schemas/ai";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { imageProcessingAttemptState } from "@cubby/schemas/image-processing";
 import { photoRunProcessor } from "@cubby/schemas/photo-run-input";
 import { runPurpose } from "@cubby/schemas/run-fields";
+import { aiUsageTransport } from "@cubby/schemas/telemetry";
+import { AI_LADDERS } from "@cubby/schemas/values/ai/ladders";
 import { supportedChatModelSchema } from "@cubby/schemas/values/ai/models";
-import { type AiCostEvidence } from "@cubby/schemas/values/ai/pricing";
+import {
+  aiCostEvidenceSchema,
+  type AiCostEvidence,
+} from "@cubby/schemas/values/ai/pricing";
 import {
   type AnyColumn,
   type SQL,
@@ -34,6 +41,7 @@ import {
   shiftPlainDate,
 } from "~/lib/household-date";
 import type { Database } from "~/server/db";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -91,6 +99,9 @@ function recentFilterConditions(filters: AiUsageRecentFilters = {}) {
     filters.provider ? eq(aiUsage.provider, filters.provider) : undefined,
     filters.model ? eq(aiUsage.model, filters.model) : undefined,
     filters.feature ? eq(aiUsage.feature, filters.feature) : undefined,
+    filters.rung
+      ? sql`${ladderRungIdSql(aiUsage)} = ${filters.rung}`
+      : undefined,
     pattern
       ? or(
           ilike(aiUsage.feature, pattern),
@@ -391,6 +402,128 @@ export async function summarizeAiUsage(
         },
       }),
     );
+}
+
+const ladderHealthRow = z.object({
+  ladderId: z.string(),
+  rungId: z.string(),
+  observedCalls: z.coerce.number().int().nonnegative(),
+  failedCalls: z.coerce.number().int().nonnegative(),
+  p95DurationMs: z.coerce.number().nonnegative().nullable(),
+  dailyFailedCalls: z.record(z.string(), z.coerce.number().int().nonnegative()),
+});
+
+/**
+ * SQL `CASE` matching `attributeUsageToLadderRung` from `AI_LADDERS` so raw
+ * `AiUsage` observations partition into the exact same ladder rungs for
+ * single-pass `percentile_cont(0.95)` and failure aggregation.
+ */
+function ladderRungIdSql(
+  table: {
+    model: AnyColumn;
+    provider: AnyColumn;
+    transport: AnyColumn;
+    costEvidence: AnyColumn;
+  } = u,
+): SQL {
+  const chatLadder = AI_LADDERS.find((ladder) => ladder.id === "chat");
+  const allChatModels = supportedChatModelSchema.options;
+  const planReason = aiCostEvidenceSchema.shape.billingReason.enum.plan;
+  const isPlanSql = sql`(${table.transport} = ${aiUsageTransport.enum.chatgpt} OR ${table.costEvidence}->>'billingReason' = ${planReason})`;
+
+  const clauses: SQL[] = [
+    sql`WHEN ${table.model} = ANY(${textArrayParam(allChatModels)}) AND ${isPlanSql} THEN 'chat:plan'`,
+  ];
+
+  for (const rung of chatLadder?.rungs ?? []) {
+    if (rung.billingChannel !== "credit" || rung.models.length === 0) continue;
+    clauses.push(
+      sql`WHEN ${table.model} = ANY(${textArrayParam(rung.models)}) THEN ${rung.id}`,
+    );
+  }
+
+  for (const ladder of AI_LADDERS) {
+    if (ladder.id === "chat") continue;
+    for (const rung of ladder.rungs) {
+      if (rung.models.length === 0) continue;
+      clauses.push(
+        sql`WHEN ${table.model} = ANY(${textArrayParam(rung.models)}) THEN ${rung.id}`,
+      );
+    }
+  }
+
+  return sql`CASE ${sql.join(clauses, sql` `)} ELSE 'historical:' || ${table.provider} || ':' || ${table.model} END`;
+}
+
+/**
+ * Exact raw-observation failure counts and p95 latency per attributed ladder
+ * rung over retained `AiUsage` rows within `days`. Percentiles are computed
+ * across individual observations (`percentile_cont(0.95)`), never averaged.
+ */
+export async function summarizeAiLadderHealth(
+  db: Database,
+  days: number,
+  now = new Date(),
+): Promise<AiLadderRungHealth[]> {
+  const since = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+  const rungIdExpr = ladderRungIdSql();
+  const result = await getDb(db).execute<z.input<typeof ladderHealthRow>>(sql`
+    WITH scoped AS (
+      SELECT
+        ${rungIdExpr} AS "rungId",
+        to_char(${aiUsageRawDay}, 'YYYY-MM-DD') AS "day",
+        ${u.status} AS "status",
+        ${u.durationMs} AS "durationMs"
+      FROM ${aiUsage} u
+      WHERE ${u.createdAt} >= ${since}
+    ),
+    daily_failures AS (
+      SELECT
+        "rungId",
+        jsonb_object_agg("day", "failedCount") AS "dailyFailedCalls"
+      FROM (
+        SELECT "rungId", "day", count(*)::int AS "failedCount"
+        FROM scoped
+        WHERE "status" = ${aiUsageStatus.enum.failed}
+        GROUP BY "rungId", "day"
+      ) d
+      GROUP BY "rungId"
+    )
+    SELECT
+      split_part(s."rungId", ':', 1) AS "ladderId",
+      s."rungId",
+      count(*)::int AS "observedCalls",
+      count(*) FILTER (WHERE s."status" = ${aiUsageStatus.enum.failed})::int AS "failedCalls",
+      round((percentile_cont(0.95) WITHIN GROUP (ORDER BY s."durationMs"))::numeric)::int AS "p95DurationMs",
+      coalesce(df."dailyFailedCalls", '{}'::jsonb) AS "dailyFailedCalls"
+    FROM scoped s
+    LEFT JOIN daily_failures df ON df."rungId" = s."rungId"
+    GROUP BY s."rungId", df."dailyFailedCalls"
+    ORDER BY s."rungId"
+  `);
+  return z.array(ladderHealthRow).parse(result.rows);
+}
+
+/** Continuous ascending household day buckets (`YYYY-MM-DD`) covering `days` and any earlier data day. */
+export function buildHouseholdDayBuckets(
+  days: number,
+  observedDays: Iterable<string>,
+  now = new Date(),
+): string[] {
+  const endDay = householdLocalDate(now);
+  let startDay = shiftPlainDate(endDay, 1 - days);
+  for (const day of observedDays) {
+    if (day < startDay) startDay = day;
+  }
+  const buckets: string[] = [];
+  for (
+    let current = startDay;
+    current <= endDay;
+    current = shiftPlainDate(current, 1)
+  ) {
+    buckets.push(current);
+  }
+  return buckets;
 }
 
 /**

@@ -34,7 +34,7 @@ import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { loadExpenseAnalyticsHooks } from "~/server/entity-kernel/plugins";
-import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
+import { loadKernelScaffold } from "~/server/entity-kernel/scaffolds";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
 import { compiledConnectedRoutes } from "~/server/generic/entity-links/repo/connected-records";
 import { resolvePublicEntityDisplayImagesWithAvatars } from "~/server/generic/entity-links/repo/entity-media";
@@ -111,7 +111,9 @@ export async function getMonthlyExpenseSpend(
     throw new Error(
       `Monthly spend must target Expense: ${entityKind}.${viewKey}`,
     );
-  const scopedSpend = kernelScaffold(entityKind)?.monthlySpendScope?.(entityId);
+  const scopedSpend = (
+    await loadKernelScaffold(entityKind)
+  )?.monthlySpendScope?.(entityId);
   if (scopedSpend) {
     const current = startOfMonth(parseISO(today));
     const months = Array.from({ length: 12 }, (_, index) =>
@@ -175,7 +177,9 @@ export async function getDetailActivity(
     const target = viewTarget(entityKind, `relation:${entry.relation}`);
     if (input.entity && input.entity !== target) continue;
     const date = sql`t.${sql.identifier(entry.dateField)}`;
-    const amountColumn = kernelScaffold(target)?.activityAmountColumn();
+    const amountColumn = (
+      await loadKernelScaffold(target)
+    )?.activityAmountColumn();
     const amount = amountColumn
       ? sql`t.${sql.identifier(amountColumn)}::float`
       : sql`NULL::float`;

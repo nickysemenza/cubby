@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import * as Sentry from "@sentry/cloudflare";
@@ -5,20 +6,29 @@ import { z } from "zod";
 
 import { createLogger } from "~/server/observability/log";
 import { annotateActiveSpan } from "~/server/observability/tracing";
-import {
-  CUBBY_BACKGROUND_WORKER_NAME,
-  isBackgroundWorker,
-  resolveWorkerName,
-} from "~/server/worker/worker-name";
+import { resolveWorkerName } from "~/server/worker/worker-name";
 
 const forwardLog = createLogger("placed-forward");
 const MAX_CORRELATION_MESSAGE_IDS = 50;
 
+// Guards against same-Worker self-fetch recursion: once an invocation enters
+// `/__internal/background`, nested calls to `forwardToPlaced` or queue
+// forwarding stay in-process instead of re-entering `BACKGROUND_WORKER`.
+const placedInvocationContext = new AsyncLocalStorage<boolean>();
+
+export function isInPlacedInvocation(): boolean {
+  return placedInvocationContext.getStore() === true;
+}
+
+export function withPlacedInvocation<T>(run: () => Promise<T>): Promise<T> {
+  return placedInvocationContext.run(true, run);
+}
+
 /**
  * Placement applies to the default fetch handler, not queue or scheduled events:
  * https://developers.cloudflare.com/workers/configuration/placement/#placement-behavior
- * Queue batches enter `cubby-background` through the `BACKGROUND_WORKER`
- * binding, so they run next to Postgres and away from page loads.
+ * Queue batches re-enter `cubby` through the same-Worker `BACKGROUND_WORKER`
+ * binding, so they run placed next to Postgres in the shared warm isolate pool.
  */
 export const PLACED_PATH = "/__internal/background";
 // Sentry collects request headers; it always filters names containing "key".
@@ -150,18 +160,19 @@ export function captureForwardUnknownOutcome(
 
 /**
  * Runs the event in the placed fetch handler. Returns null when the event must
- * run in this invocation instead: no binding (local dev, the workerd harness) or
- * a callee that refused the route (an old version, a key mismatch), so a bad
- * binding never stops background work. Any other failure throws, which is what
- * an in-place failure of the same event does.
+ * run in this invocation instead: no binding (local dev, the workerd harness),
+ * already executing inside a placed invocation (recursion guard), or a callee
+ * that refused the route (an old version, a key mismatch), so a bad binding
+ * never stops background work. Any other failure throws, which is what an
+ * in-place failure of the same event does.
  */
 export async function forwardToPlaced(env: Env, event: PlacedEvent) {
-  if (!env.BACKGROUND_WORKER || isBackgroundWorker(env)) return null;
+  if (!env.BACKGROUND_WORKER || isInPlacedInvocation()) return null;
   const startedAt = performance.now();
   const forwardId = crypto.randomUUID();
   annotateActiveSpan({
     "cubby.forward.id": forwardId,
-    "cubby.forward.target": CUBBY_BACKGROUND_WORKER_NAME,
+    "cubby.forward.target": resolveWorkerName(env),
   });
   let response: Response | undefined;
   try {
