@@ -536,6 +536,68 @@ describe("inlineActions", () => {
       "dismiss",
     ]);
   });
+
+  it("renders a vendor_sender card with Email and Vendor pills and never offers inline actions on a multi-card cluster", () => {
+    const onAnswer = vi.fn();
+    const vendorSender: NeedsYouQuestionWire = {
+      ...base,
+      kind: "vendor_sender",
+      clusterKey: "vendor_sender",
+      clusterCount: 1,
+      prompt:
+        "Confirm from@notifications.synth-sport.example as a sender for Synthetic Sporting Goods?",
+      primaryRef: {
+        entity: "email",
+        id: "EML-AAA1",
+        label: "Your order #1001",
+      },
+      secondaryRef: {
+        entity: "vendor",
+        id: "VEN-AAA1",
+        label: "Synthetic Sporting Goods",
+      },
+      senderAddress: "from@notifications.synth-sport.example",
+      actions: [
+        {
+          id: "confirm_vendor_sender:v1",
+          kind: "confirm_vendor_sender",
+          label: "Confirm sender for Synthetic Sporting Goods",
+          standing: true,
+        },
+        {
+          id: "dismiss_vendor_sender:v1",
+          kind: "dismiss",
+          label: "Not this vendor",
+          standing: false,
+        },
+      ],
+    };
+
+    expect(inlineActions({ ...vendorSender, clusterCount: 3 })).toEqual([]);
+
+    render(
+      <NeedsYouCard
+        item={vendorSender}
+        showClusterReview={false}
+        onAnswer={onAnswer}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(screen.getByTestId("needs-you-sender-address")).toHaveTextContent(
+      "from@notifications.synth-sport.example",
+    );
+    expect(screen.getByText("Your order #1001")).toBeInTheDocument();
+    expect(screen.getByText("Synthetic Sporting Goods")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Confirm sender for Synthetic Sporting Goods",
+      }),
+    );
+    expect(onAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "confirm_vendor_sender:v1" }),
+    );
+  });
 });
 
 describe("namedActionLabel", () => {

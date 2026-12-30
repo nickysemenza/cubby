@@ -75,6 +75,8 @@ export function needsYouCandidates(
  * 4. `triage_decision` — how to classify one record (kind or ignore),
  *    usually with `metadata.aiSuggestion`
  * 5. `world_anomaly` — a real-world anomaly (`metadata.anomaly`) to acknowledge
+ * 6. `vendor_sender` — confirm whether an unmapped email sender belongs to a
+ *    candidate `Vendor` (always per-card, never bulk-confirmed)
  *
  * `urgency` splits the queue: `alert` rows drive badge counts; `missing_fact`
  * rows (with `metadata.missingFact`) stay quiet.

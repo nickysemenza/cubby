@@ -929,6 +929,17 @@ private struct NeedsYouQuestionCard: View {
             if let primary = question.primaryRef {
                 NeedsYouRefChip(ref: primary)
             }
+            if let sender = question.senderAddress, let vendor = question.secondaryRef,
+                !question.isDuplicateOrConflict
+            {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text(sender)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(CubbyTokens.foreground)
+                        .textSelection(.enabled)
+                    NeedsYouRefChip(ref: vendor)
+                }
+            }
             let candidates = question.candidateRefs
             if !candidates.isEmpty {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {

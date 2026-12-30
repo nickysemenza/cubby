@@ -1,9 +1,12 @@
 import type { ActorContext } from "@cubby/schemas/context";
-import type { VendorId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
 import type { SenderAttribution } from "@cubby/schemas/mail-coverage";
 import type { setVendorSenderInput } from "@cubby/schemas/vendor";
-import { vendorEmailSenderPolicies } from "@cubby/schemas/vendor-import-fields";
-import { and, eq, or, sql } from "drizzle-orm";
+import {
+  vendorEmailSender,
+  vendorEmailSenderPolicies,
+} from "@cubby/schemas/vendor-import-fields";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -23,7 +26,13 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { vendor } from "~/server/db/retained-tables";
-import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+import { auditLog } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
+import {
+  decodeAuditCursor,
+  encodeAuditCursor,
+  logAuditEntry,
+} from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 type Db = Database | DrizzleTransaction;
 
@@ -59,7 +68,7 @@ const namesOneSeller = (address: string): boolean =>
   (/\+[^@]+@/u.test(address) &&
     SHARED_PLATFORM_DOMAINS.has(senderDomain(address) ?? ""));
 
-function isLessSpecificSiblingSender(
+export function isLessSpecificSiblingSender(
   seller: { website: string | null; browserDomains: readonly string[] },
   address: string,
 ): boolean {
@@ -152,11 +161,12 @@ async function learnFromProof(
   )
     return false;
   const senders = [...new Set([...row.orderEmailSenders, address])];
+  const nextPolicies = { ...policies, [address]: "learned" as const };
   await client
     .update(vendor)
     .set({
       orderEmailSenders: senders,
-      orderEmailSenderPolicies: { ...policies, [address]: "learned" },
+      orderEmailSenderPolicies: nextPolicies,
     })
     .where(eq(vendor.id, vendorId));
   await logAuditEntry(db, actor, {
@@ -165,10 +175,47 @@ async function learnFromProof(
     action: "update",
     changes: {
       orderEmailSenders: { from: row.orderEmailSenders, to: senders },
+      orderEmailSenderPolicies: { from: policies, to: nextPolicies },
     },
   });
   await recordChange(db, { kind: "source", categories: ["vendor", "email"] });
   return true;
+}
+
+type SenderAttributionAuditEntry = {
+  vendorId: VendorId;
+  vendorShortcode: string;
+  auditEntryKey: string;
+};
+
+export type SenderAttributionReceipt = {
+  sender: string;
+  entries: SenderAttributionAuditEntry[];
+};
+
+const senderAttributionChangeSchema = z.object({
+  orderEmailSenders: z.object({
+    from: z.array(z.string()),
+    to: z.array(z.string()),
+  }),
+  orderEmailSenderPolicies: z.object({
+    from: vendorEmailSenderPolicies,
+    to: vendorEmailSenderPolicies,
+  }),
+});
+
+function canonicalPolicyEntries(
+  policies: Record<string, "learned" | "confirmed" | "excluded">,
+): string {
+  return JSON.stringify(
+    Object.entries(policies).sort(([a], [b]) => a.localeCompare(b)),
+  );
+}
+
+function staleSenderAttributionUndo(
+  message = "This sender attribution changed afterward and cannot be undone.",
+) {
+  return createAppError("RECORD_WORK_STALE", message);
 }
 
 /** Optimistic ownership check prevents a stale inspector from silently moving a newer decision. */
@@ -176,7 +223,7 @@ export async function setSenderAttribution(
   db: Db,
   input: z.infer<typeof setVendorSenderInput>,
   actor: ActorContext,
-): Promise<void> {
+): Promise<SenderAttributionReceipt> {
   if (broadcastSender(input.sender) && input.vendorId)
     throw new Error(
       "This provider-wide address serves multiple sellers; use receipt-level attribution.",
@@ -213,11 +260,12 @@ export async function setSenderAttribution(
     ? rows.find((row) => row.shortcode === input.vendorId)
     : null;
   if (input.vendorId && !target) throw new Error("Vendor not found.");
+  const entries: SenderAttributionAuditEntry[] = [];
   for (const row of rows.filter(
     (row) =>
       row.id === target?.id || owners.some((owner) => owner.id === row.id),
   )) {
-    const policies = vendorEmailSenderPolicies.parse(
+    const previousPolicies = vendorEmailSenderPolicies.parse(
       row.orderEmailSenderPolicies,
     );
     const senders =
@@ -228,21 +276,259 @@ export async function setSenderAttribution(
           );
     if (senders.length > 50)
       throw new Error("This Vendor already has fifty sender addresses.");
-    policies[input.sender] = row.id === target?.id ? "confirmed" : "excluded";
+    const nextPolicies = {
+      ...previousPolicies,
+      [input.sender]:
+        row.id === target?.id ? ("confirmed" as const) : ("excluded" as const),
+    };
     await client
       .update(vendor)
-      .set({ orderEmailSenders: senders, orderEmailSenderPolicies: policies })
+      .set({
+        orderEmailSenders: senders,
+        orderEmailSenderPolicies: nextPolicies,
+      })
+      .where(eq(vendor.id, row.id));
+    const auditEntryKey = await logAuditEntry(db, actor, {
+      entityKind: "vendor",
+      entityId: row.id,
+      action: "update",
+      changes: {
+        orderEmailSenders: { from: row.orderEmailSenders, to: senders },
+        orderEmailSenderPolicies: {
+          from: previousPolicies,
+          to: nextPolicies,
+        },
+      },
+    });
+    if (auditEntryKey) {
+      entries.push({
+        vendorId: row.id,
+        vendorShortcode: row.shortcode,
+        auditEntryKey,
+      });
+    }
+  }
+  await recordChange(db, { kind: "source", categories: ["vendor", "email"] });
+  return { sender: input.sender, entries };
+}
+
+/**
+ * Dependency-checked undo for `setSenderAttribution`. Acquires locks in the
+ * same order (address lock, then affected + currently owning Vendors sorted by
+ * `Vendor.id`) and restores both `orderEmailSenders` and
+ * `orderEmailSenderPolicies` only if no subsequent edit changed them.
+ */
+export async function undoSenderAttribution(
+  db: Db,
+  input: {
+    sender: string;
+    auditEntryKeys: readonly string[];
+  },
+  actor: ActorContext,
+): Promise<{
+  sender: string;
+  restoredVendorIds: VendorId[];
+  replayed: boolean;
+}> {
+  const normalizedSender = vendorEmailSender.parse(input.sender);
+  const requestedKeys = [...new Set(input.auditEntryKeys)];
+  if (requestedKeys.length === 0) {
+    throw staleSenderAttributionUndo(
+      "No sender attribution audit entries were provided to undo.",
+    );
+  }
+  const decodedIds: string[] = [];
+  for (const key of requestedKeys) {
+    try {
+      decodedIds.push(z.uuid().parse(decodeAuditCursor(key).id));
+    } catch {
+      throw staleSenderAttributionUndo();
+    }
+  }
+
+  const client = unwrapDb(db);
+  await lockSenderAttributionAddress(db, normalizedSender);
+
+  const auditRows = await client
+    .select({
+      id: auditLog.id,
+      createdAt: auditLog.createdAt,
+      entityId: auditLog.entityId,
+      changes: auditLog.changes,
+    })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.entityKind, "vendor"),
+        eq(auditLog.action, "update"),
+        inArray(auditLog.id, decodedIds),
+      ),
+    );
+  const rowByKey = new Map(
+    auditRows.map((row) => [encodeAuditCursor(row), row]),
+  );
+  if (rowByKey.size !== requestedKeys.length) {
+    throw staleSenderAttributionUndo();
+  }
+
+  const parsedEntries: Array<{
+    key: string;
+    vendorId: VendorId;
+    sendersFrom: string[];
+    sendersTo: string[];
+    policiesFrom: Record<string, "learned" | "confirmed" | "excluded">;
+    policiesTo: Record<string, "learned" | "confirmed" | "excluded">;
+  }> = [];
+  const seenVendorIds = new Set<string>();
+  for (const key of requestedKeys) {
+    const entry = rowByKey.get(key);
+    if (!entry) throw staleSenderAttributionUndo();
+    const parsed = senderAttributionChangeSchema.safeParse(entry.changes);
+    if (!parsed.success) throw staleSenderAttributionUndo();
+    if (seenVendorIds.has(entry.entityId)) throw staleSenderAttributionUndo();
+    const touchesSender =
+      parsed.data.orderEmailSenders.from.some(
+        (address) => senderAddress(address) === normalizedSender,
+      ) ||
+      parsed.data.orderEmailSenders.to.some(
+        (address) => senderAddress(address) === normalizedSender,
+      ) ||
+      Object.keys(parsed.data.orderEmailSenderPolicies.from).some(
+        (address) => senderAddress(address) === normalizedSender,
+      ) ||
+      Object.keys(parsed.data.orderEmailSenderPolicies.to).some(
+        (address) => senderAddress(address) === normalizedSender,
+      );
+    if (!touchesSender) throw staleSenderAttributionUndo();
+    seenVendorIds.add(entry.entityId);
+    parsedEntries.push({
+      key,
+      vendorId: parseEntityId("vendor", entry.entityId),
+      sendersFrom: parsed.data.orderEmailSenders.from,
+      sendersTo: parsed.data.orderEmailSenders.to,
+      policiesFrom: parsed.data.orderEmailSenderPolicies.from,
+      policiesTo: parsed.data.orderEmailSenderPolicies.to,
+    });
+  }
+
+  const targetVendorIds = parsedEntries
+    .map((entry) => entry.vendorId)
+    .sort((a, b) => a.localeCompare(b));
+  const priorUndos = await client
+    .select({
+      undoneKey: sql<string>`${auditLog.changes}->'undoSenderAttribution'->>'to'`,
+    })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.entityKind, "vendor"),
+        eq(auditLog.action, "update"),
+        inArray(auditLog.entityId, targetVendorIds),
+        sql`${auditLog.changes}->'undoSenderAttribution'->>'to' = ANY(${textArrayParam(requestedKeys)})`,
+      ),
+    );
+  const undoneKeys = new Set(priorUndos.map((row) => row.undoneKey));
+  if (undoneKeys.size === requestedKeys.length) {
+    return {
+      sender: normalizedSender,
+      restoredVendorIds: targetVendorIds,
+      replayed: true,
+    };
+  }
+  if (undoneKeys.size > 0) {
+    throw staleSenderAttributionUndo();
+  }
+
+  const lockedVendors = await client
+    .select()
+    .from(vendor)
+    .where(
+      and(
+        notDeleted(vendor),
+        or(
+          inArray(vendor.id, targetVendorIds),
+          sql`EXISTS (SELECT 1 FROM unnest(${vendor.orderEmailSenders}) AS known(address) WHERE lower(trim(known.address)) = ${normalizedSender})`,
+        ),
+      ),
+    )
+    .orderBy(vendor.id)
+    .for("no key update");
+  const vendorById = new Map(lockedVendors.map((row) => [row.id, row]));
+
+  const restoredOwnerCount = parsedEntries.filter((entry) =>
+    entry.sendersFrom.some(
+      (address) => senderAddress(address) === normalizedSender,
+    ),
+  ).length;
+  if (restoredOwnerCount > 0) {
+    const unrelatedOwner = lockedVendors.find(
+      (row) =>
+        !seenVendorIds.has(row.id) &&
+        row.orderEmailSenders.some(
+          (address) => senderAddress(address) === normalizedSender,
+        ),
+    );
+    if (unrelatedOwner) {
+      throw staleSenderAttributionUndo();
+    }
+  }
+
+  const entriesInLockOrder = [...parsedEntries].sort((a, b) =>
+    a.vendorId.localeCompare(b.vendorId),
+  );
+  for (const entry of entriesInLockOrder) {
+    const row = vendorById.get(entry.vendorId);
+    if (!row) throw staleSenderAttributionUndo();
+    const currentPolicies = vendorEmailSenderPolicies.parse(
+      row.orderEmailSenderPolicies,
+    );
+    if (
+      JSON.stringify(row.orderEmailSenders) !==
+        JSON.stringify(entry.sendersTo) ||
+      canonicalPolicyEntries(currentPolicies) !==
+        canonicalPolicyEntries(entry.policiesTo) ||
+      entry.sendersFrom.length > 50
+    ) {
+      throw staleSenderAttributionUndo();
+    }
+  }
+
+  for (const entry of entriesInLockOrder) {
+    const row = vendorById.get(entry.vendorId)!;
+    const currentPolicies = vendorEmailSenderPolicies.parse(
+      row.orderEmailSenderPolicies,
+    );
+    await client
+      .update(vendor)
+      .set({
+        orderEmailSenders: entry.sendersFrom,
+        orderEmailSenderPolicies: entry.policiesFrom,
+      })
       .where(eq(vendor.id, row.id));
     await logAuditEntry(db, actor, {
       entityKind: "vendor",
       entityId: row.id,
       action: "update",
       changes: {
-        orderEmailSenders: { from: row.orderEmailSenders, to: senders },
+        orderEmailSenders: {
+          from: row.orderEmailSenders,
+          to: entry.sendersFrom,
+        },
+        orderEmailSenderPolicies: {
+          from: currentPolicies,
+          to: entry.policiesFrom,
+        },
+        undoSenderAttribution: { from: null, to: entry.key },
       },
     });
   }
+
   await recordChange(db, { kind: "source", categories: ["vendor", "email"] });
+  return {
+    sender: normalizedSender,
+    restoredVendorIds: entriesInLockOrder.map((entry) => entry.vendorId),
+    replayed: false,
+  };
 }
 
 /** Senders one bootstrap page can learn. */

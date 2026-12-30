@@ -4,11 +4,13 @@ import { financialTransactionKind } from "@cubby/schemas/financial-transaction-f
 import {
   parseEntityId,
   parseShortcodeFor,
+  vendorShortcode,
   type SourceTransactionRecordId,
 } from "@cubby/schemas/identifiers";
 import { isNeedsYouBulkAnswer } from "@cubby/schemas/needs-you";
 import { sourceTransactionRecordDispositionReason } from "@cubby/schemas/source-transaction-record-fields";
 import { minorToMoney } from "@cubby/schemas/values/money";
+import { vendorEmailSender } from "@cubby/schemas/vendor-import-fields";
 import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 
@@ -34,6 +36,11 @@ import {
   type NeedsYouScope,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
+import {
+  lockSenderAttributionAddress,
+  setSenderAttribution,
+} from "~/domains/purchase-import/server/repo/sender-attribution";
+import { dismissOpenVendorSenderQuestionsForSender } from "~/domains/purchase-import/server/repo/vendor-sender-question";
 import { reconcileSiblingSettlementReviews } from "~/domains/purchase-money/server/repo/duplicate-fold";
 import { recordExplicitLumpReplacement } from "~/domains/purchase-money/server/repo/purchase-itemization";
 import {
@@ -41,10 +48,12 @@ import {
   openGroupedDuplicateSettlementReview,
   reconcilePurchaseOrder,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
 import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
 import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-hold";
 import { createTask } from "~/domains/task/server/repo/crud";
 import { updateSourceObservationJudgments } from "~/domains/transaction-import/server/repo/source-occurrence";
+import { broadcastSender, distinctSenderDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -60,17 +69,20 @@ import {
   purchase,
   sourceOrderObservation,
   sourceTransactionRecord,
+  vendor,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import {
   needsYouCandidates,
   needsYouQuestion,
+  needsYouQuestionStatus,
   type NeedsYouQuestionAction,
   type NeedsYouQuestionRow,
 } from "~/server/db/tables/needs-you";
 import { AppError, createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { PHOTO_PURCHASE_DUPLICATE_CLUSTER } from "~/server/generic/data-quality/repo/sql";
+import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 const accountPayloadSchema = z.object({
   accountId: z.string().min(1),
@@ -87,6 +99,12 @@ const purchaserPayloadSchema = z.object({
   partyId: z.string().min(1),
   partyShortcode: z.string().optional(),
   checksum: z.string().nullable().optional(),
+});
+
+const confirmVendorSenderPayloadSchema = z.object({
+  sender: vendorEmailSender,
+  vendorId: vendorShortcode,
+  vendorEntityId: z.string().min(1).optional(),
 });
 
 const pairPayloadSchema = z.object({
@@ -1078,6 +1096,147 @@ async function applyUploadEvidenceAction(
   return `Re-checked ${row.primaryShortcode} with the new evidence.`;
 }
 
+async function applyConfirmVendorSenderAction(
+  tx: Database,
+  actor: ActorContext,
+  row: NeedsYouQuestionRow,
+  action: NeedsYouQuestionAction,
+): Promise<string> {
+  if (row.kind !== "vendor_sender") {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Sender confirmation is only valid on a sender-verification question.",
+    );
+  }
+  const parsed = confirmVendorSenderPayloadSchema.parse(action.payload);
+  if (broadcastSender(parsed.sender) || !distinctSenderDomain(parsed.sender)) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This sender address cannot be assigned to a single Vendor.",
+    );
+  }
+
+  // Established lock order: address advisory lock first, then Vendor rows
+  // sorted by `Vendor.id` inside `setSenderAttribution`.
+  await lockSenderAttributionAddress(tx, parsed.sender);
+  const [attribution] = await readSenderAttributions(tx, [parsed.sender]);
+  if (attribution?.state === "excluded") {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This sender address is excluded and cannot be confirmed here.",
+    );
+  }
+  if (attribution?.state === "shared") {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This sender address serves multiple sellers and cannot be assigned to one Vendor.",
+    );
+  }
+  if (attribution?.state === "disputed") {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This sender address has conflicting ownership. Review sender coverage first.",
+    );
+  }
+  if (attribution?.state === "verified") {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "This sender address is already attributed to a Vendor.",
+    );
+  }
+
+  try {
+    await setSenderAttribution(
+      tx,
+      {
+        sender: parsed.sender,
+        vendorId: parsed.vendorId,
+        expectedVendorIds: [],
+      },
+      actor,
+    );
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      error instanceof Error
+        ? error.message
+        : "Sender attribution could not be updated.",
+    );
+  }
+
+  await dismissOpenVendorSenderQuestionsForSender(tx, parsed.sender, {
+    excludeId: row.id,
+  });
+
+  // Publish after-commit wake so existing sender-revision recheck re-admits
+  // eligible waiting emails once (never synchronous nested admission).
+  await publishBackgroundTasks(tx, [
+    {
+      kind: "maintenance.purchase-discovery",
+      wake: "repair",
+      requestedAt: new Date().toISOString(),
+    },
+  ]);
+
+  const [targetVendor] = await repositoryQueries(tx)
+    .select({ name: vendor.name })
+    .from(vendor)
+    .where(and(eq(vendor.shortcode, parsed.vendorId), notDeleted(vendor)))
+    .limit(1);
+  const vendorName =
+    targetVendor?.name ??
+    (typeof row.metadata?.vendorName === "string" && row.metadata.vendorName
+      ? row.metadata.vendorName
+      : "Vendor");
+  return `Confirmed ${parsed.sender} for ${vendorName}.`;
+}
+
+async function applyDismissAction(
+  tx: Database,
+  actor: ActorContext,
+  row: NeedsYouQuestionRow,
+  action: NeedsYouQuestionAction,
+): Promise<AnswerNeedsYouResult> {
+  if (row.kind === "vendor_sender") {
+    const [closed] = await repositoryQueries(tx)
+      .update(needsYouQuestion)
+      .set({
+        status: needsYouQuestionStatus.enum.dismissed,
+        answeredActionId: action.id,
+        answeredByUserId: actor.userId,
+        answeredAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(needsYouQuestion.id, row.id),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      )
+      .returning({ id: needsYouQuestion.id });
+    if (!closed) {
+      throw createAppError(
+        "JOB_NOT_FOUND",
+        "This question has already been answered or dismissed.",
+      );
+    }
+    return {
+      questionId: row.id,
+      actionId: action.id,
+      kind: action.kind,
+      notice: "Dismissed without attaching the sender.",
+    };
+  }
+  await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
+  return {
+    questionId: row.id,
+    actionId: action.id,
+    kind: action.kind,
+    notice: "Dismissed.",
+  };
+}
+
 /**
  * Answers one open `NeedsYouQuestion` the member can see, directly inside a
  * serialized transaction: records `Decision` + `AuditLog` entries, invokes
@@ -1148,13 +1307,7 @@ export async function answerNeedsYouQuestion(
       }
 
       if (action.kind === "dismiss") {
-        await dismissNeedsYouByDedupeKey(tx, row.dedupeKey);
-        return {
-          questionId: row.id,
-          actionId: action.id,
-          kind: action.kind,
-          notice: "Dismissed.",
-        };
+        return applyDismissAction(tx, actor, row, action);
       }
 
       if (
@@ -1289,6 +1442,9 @@ export async function answerNeedsYouQuestion(
           break;
         case "upload_evidence":
           notice = await applyUploadEvidenceAction(tx, actor, row);
+          break;
+        case "confirm_vendor_sender":
+          notice = await applyConfirmVendorSenderAction(tx, actor, row, action);
           break;
         default: {
           const unreachable: never = action.kind;

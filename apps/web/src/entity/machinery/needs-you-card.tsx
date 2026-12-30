@@ -100,6 +100,24 @@ export function NeedsYouCard({
                 id={item.primaryRef.id}
                 name={item.primaryRef.label ?? undefined}
               />
+              {item.kind === "vendor_sender" ? (
+                <>
+                  <span
+                    data-testid="needs-you-sender-address"
+                    className="font-mono text-foreground"
+                  >
+                    {item.senderAddress}
+                  </span>
+                  <span aria-hidden="true" className="text-muted-foreground/80">
+                    →
+                  </span>
+                  <EntityRefLink
+                    entity={item.secondaryRef.entity}
+                    id={item.secondaryRef.id}
+                    name={item.secondaryRef.label ?? undefined}
+                  />
+                </>
+              ) : null}
               <ComparedRefs
                 refs={comparedRefs(item)}
                 showAll={showAllCandidates}

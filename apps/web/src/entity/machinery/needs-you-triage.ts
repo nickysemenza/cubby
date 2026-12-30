@@ -43,6 +43,7 @@ export const clusterBulkable = (
  */
 export function inlineActions(item: NeedsYouQuestionWire) {
   const ordered = orderedActions(item);
+  if (item.clusterCount > 1 && item.kind === "vendor_sender") return [];
   return item.clusterCount > 1
     ? ordered.filter(
         (action) =>
