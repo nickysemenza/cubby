@@ -22,7 +22,7 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::costing::{ProductGraphs, ProductPricing};
+use crate::costing::ProductGraphs;
 use crate::{WAmount, WAmounts, WUnitMapping, WUnitMappings};
 
 /// One USDA food portion row (the mapping-relevant subset of `FoodPortion`).
@@ -693,14 +693,22 @@ pub(crate) fn usda_food_rank(food: &WFoodInput) -> u8 {
 /// one need across products and merges `shared` (`ProductGraphs::new`), where
 /// the `package` split matters: every product's `1 each = <size>` normalizes
 /// onto the one `whole ↔ g` edge, and a graph keeps only the last one written.
+///
+/// Neither `package` nor `shared` ever carries money edges; stored money rows
+/// live in `money` so each resolves on its own single-edge graph without
+/// bridging physical units.
 pub(crate) struct ProductPairs {
-    /// Stored rows that mention a bare count (`each`/`whole`): the product's
-    /// own package. Never food-derived — a USDA `1 whole = 50 g` portion
-    /// describes the ingredient, and `serving_mapping` relabels bare counts.
+    /// Physical stored rows that mention a bare count (`each`/`whole`): the
+    /// product's own package. Never food-derived — a USDA `1 whole = 50 g`
+    /// portion describes the ingredient, and `serving_mapping` relabels bare
+    /// counts.
     pub package: Vec<(Measure, Measure)>,
-    /// Physical unit/density/portion/serving/money edges, plus any manual
-    /// non-label, non-USDA nutrient rows.
+    /// Physical unit/density/portion/serving edges, plus any manual non-label,
+    /// non-USDA nutrient rows. Never contains money rows.
     pub shared: Vec<(Measure, Measure)>,
+    /// Valid stored money rows oriented as `(amount, money)` (either side may
+    /// have been money; dollars or cents).
+    pub money: Vec<(Measure, Measure)>,
     /// Nutrition printed on this product's package label.
     pub label: Vec<(Measure, Measure)>,
     /// Zeros inferred from what the label omits.
@@ -717,6 +725,37 @@ fn mentions_package_unit(pair: &(Measure, Measure)) -> bool {
     pair.0.unit().normalize() == Unit::Each || pair.1.unit().normalize() == Unit::Each
 }
 
+/// Extract a valid stored money row oriented as `(amount, money)` when exactly
+/// one side is `MeasureKind::Money`. Returns `None` for non-money pairs,
+/// money-to-money pairs, or non-finite / out-of-range bounds.
+pub(crate) fn stored_money_edge(pair: (Measure, Measure)) -> Option<(Measure, Measure)> {
+    let a_money = pair.0.kind() == MeasureKind::Money;
+    let b_money = pair.1.kind() == MeasureKind::Money;
+    if a_money == b_money {
+        return None;
+    }
+    let (amount, money) = if b_money {
+        (pair.0, pair.1)
+    } else {
+        (pair.1, pair.0)
+    };
+    if amount.unit().to_str().trim().is_empty()
+        || !amount.value().is_finite()
+        || amount.value() <= 0.0
+        || amount
+            .upper_value()
+            .is_some_and(|upper| !upper.is_finite() || upper <= 0.0)
+        || !money.value().is_finite()
+        || money.value() < 0.0
+        || money
+            .upper_value()
+            .is_some_and(|upper| !upper.is_finite() || upper < 0.0)
+    {
+        return None;
+    }
+    Some((amount, money))
+}
+
 fn is_label_nutrition_mapping(mapping: &WUnitMapping) -> bool {
     mapping.source.as_deref() == Some("label nutrition")
 }
@@ -726,6 +765,7 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
     let mut label = Vec::new();
     let mut package = Vec::new();
     let mut shared = Vec::new();
+    let mut money = Vec::new();
 
     for mapping in &product.unit_mappings {
         if matches!(
@@ -743,6 +783,12 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
             continue;
         }
         let pair = mapping.to_pair();
+        if pair.0.kind() == MeasureKind::Money || pair.1.kind() == MeasureKind::Money {
+            if let Some(edge) = stored_money_edge(pair) {
+                money.push(edge);
+            }
+            continue;
+        }
         if mentions_package_unit(&pair) {
             package.push(pair);
         } else {
@@ -774,6 +820,7 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
     ProductPairs {
         package,
         shared,
+        money,
         label,
         inferred,
         usda,
@@ -969,7 +1016,7 @@ pub struct WOptionalPrices(pub Vec<Option<f64>>);
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn price_product_amounts(product: WProductInput, amounts: WAmounts) -> WOptionalPrices {
     let graphs = ProductGraphs::new([&product]);
-    let pricing = [ProductPricing::from_product(&product)];
+    let prices = [product.price];
     WOptionalPrices(
         amounts
             .0
@@ -985,7 +1032,7 @@ pub fn price_product_amounts(product: WProductInput, amounts: WAmounts) -> WOpti
                 }
                 let measure = amount.to_measure();
                 graphs
-                    .cheapest_money(&pricing, std::slice::from_ref(&measure), None)
+                    .cheapest_money(&prices, std::slice::from_ref(&measure), None)
                     .map(|resolved| resolved.measure.value())
                     .filter(|value| value.is_finite())
             })
@@ -1003,11 +1050,11 @@ pub fn product_display_batch(products: WProductDisplayInputs) -> WProductDisplay
             .map(|product| {
                 let mappings = product_mappings(&product);
                 let graphs = ProductGraphs::new([&product]);
-                let pricing = [ProductPricing::from_product(&product)];
+                let prices = [product.price];
                 let price = |unit| {
                     let measure = Measure::new(unit, 1.0);
                     graphs
-                        .cheapest_money(&pricing, std::slice::from_ref(&measure), None)
+                        .cheapest_money(&prices, std::slice::from_ref(&measure), None)
                         .map(|resolved| resolved.measure.value())
                         .filter(|value| value.is_finite())
                 };

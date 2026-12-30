@@ -81,7 +81,7 @@ export const toWFoodInput = (food: FoodSummaryCompact): WFoodInput => {
  * objects — the WASM proxy's cached results are shared/readonly. The metadata
  * fallback is defensive: every edge this boundary emits carries it.
  */
-export const toUnitMapping = (m: ReadonlyDeep<WUnitMapping>): UnitMapping => ({
+const toUnitMapping = (m: ReadonlyDeep<WUnitMapping>): UnitMapping => ({
   a: { value: m.a.value, unit: m.a.unit },
   b: { value: m.b.value, unit: m.b.unit },
   source: m.source ?? null,
@@ -259,9 +259,7 @@ export const getAllUnitMappingsFromProduct = (
  * products in one WASM call, honoring each product's measured prices without
  * pooling prices across products.
  */
-export const getProductDisplayBatch = (
-  products: readonly ProductMappingInput[],
-) =>
+export const getProductDisplays = (products: readonly ProductMappingInput[]) =>
   wasm
     .product_display_batch(products.map(toProductWasmInput))
     .map((display) => ({

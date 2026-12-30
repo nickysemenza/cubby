@@ -1329,7 +1329,7 @@ impl<'a> Engine<'a> {
             .collect();
         let gram = if measured.is_empty() {
             // A written mass needs no product.
-            let unlinked = ProductGraphs::single(Vec::new(), Vec::new());
+            let unlinked = ProductGraphs::single(Vec::new(), Vec::new(), Vec::new());
             sum_parts(parts.iter().map(|amounts| {
                 unlinked
                     .resolve(amounts, qualifier, MeasureKind::Weight)
@@ -3615,5 +3615,499 @@ mod tests {
             kcal / grams
         );
         assert!(result.rows[0].warnings.is_empty());
+    }
+
+    fn cost_single_row(
+        product: WProductInput,
+        amounts: Vec<WAmount>,
+        qualifier: Option<DensityQualifier>,
+    ) -> (WMeasureResult, f64, Option<f64>) {
+        let input = WCostingInput {
+            root_ids: vec!["root".into()],
+            ingredients: vec![crate::costing::WCostingIngredient {
+                id: "ing".into(),
+                products: vec![product],
+                ..Default::default()
+            }],
+            recipes: vec![WRecipe {
+                id: "root".into(),
+                name: "Test".into(),
+                rows: vec![WRecipeRow {
+                    id: "r1".into(),
+                    kind: WRowKind::Ingredient,
+                    target_id: "ing".into(),
+                    name: "synthetic item".into(),
+                    density_qualifier: qualifier,
+                    amounts,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let result = crate::costing::cost_recipes_impl(&input).expect("cost_recipes_impl");
+        let recipe = &result.recipes[0];
+        (
+            recipe.rows[0].price.clone(),
+            recipe.price,
+            recipe.price_upper,
+        )
+    }
+
+    fn price_tuple(result: &WMeasureResult) -> Result<(f64, &str, Option<f64>), &str> {
+        match result {
+            WMeasureResult::Ok(m) => Ok((m.value, m.unit.as_str(), m.upper_value)),
+            WMeasureResult::Err(e) => Err(e.error.as_str()),
+        }
+    }
+
+    fn ok_price(result: WMeasureResult, ctx: &str) -> (f64, Option<f64>) {
+        match result {
+            WMeasureResult::Ok(m) => (m.value, m.upper_value),
+            other => panic!("{ctx}: expected Ok price, got {other:?}"),
+        }
+    }
+
+    fn wamt(value: f64, unit: &str) -> WAmount {
+        WAmount {
+            value,
+            unit: unit.into(),
+            upper_value: None,
+        }
+    }
+
+    fn wrange(value: f64, upper: f64, unit: &str) -> WAmount {
+        WAmount {
+            value,
+            unit: unit.into(),
+            upper_value: Some(upper),
+        }
+    }
+
+    fn wmap(a_val: f64, a_unit: &str, b_val: f64, b_unit: &str) -> crate::WUnitMapping {
+        crate::WUnitMapping {
+            a: wamt(a_val, a_unit),
+            b: wamt(b_val, b_unit),
+            source: None,
+            source_metadata: None,
+        }
+    }
+
+    fn wmp(value: f64, unit: &str, price: f64) -> crate::food_mappings::WMeasuredPrice {
+        crate::food_mappings::WMeasuredPrice {
+            amount: wamt(value, unit),
+            price,
+        }
+    }
+
+    #[test]
+    fn measured_price_matches_time_tiny_volume_and_custom_units() {
+        for (priced_unit, need_unit) in [
+            ("seconds", "second"),
+            ("pinch", "pinch"),
+            ("dash", "dash"),
+            ("leaves", "leaves"),
+            ("leaves", "leaf"),
+            ("bean", "bean"),
+            ("stick", "stick"),
+        ] {
+            let product = WProductInput {
+                id: "p1".into(),
+                measured_prices: vec![wmp(1.0, priced_unit, 2.0)],
+                ..Default::default()
+            };
+            let (value, upper) = ok_price(
+                cost_single_row(product, vec![wamt(1.0, need_unit)], None).0,
+                priced_unit,
+            );
+            assert_eq!(value, 2.0, "priced={priced_unit}, need={need_unit}");
+            assert_eq!(upper, None);
+        }
+    }
+
+    #[test]
+    fn measured_qualified_cup_matches_unqualified_volume_like_stored() {
+        let measured_product = WProductInput {
+            id: "p1".into(),
+            measured_prices: vec![wmp(1.0, "cup, whole", 2.0)],
+            ..Default::default()
+        };
+        let stored_product = WProductInput {
+            id: "p1".into(),
+            unit_mappings: vec![wmap(1.0, "cup, whole", 2.0, "dollar")],
+            ..Default::default()
+        };
+        for need in [wamt(1.0, "cup"), wamt(16.0, "tbsp")] {
+            let (measured, m_total, m_upper) = cost_single_row(
+                WProductInput {
+                    id: measured_product.id.clone(),
+                    measured_prices: measured_product.measured_prices.clone(),
+                    ..Default::default()
+                },
+                vec![need.clone()],
+                None,
+            );
+            let (stored, s_total, s_upper) = cost_single_row(
+                WProductInput {
+                    id: stored_product.id.clone(),
+                    unit_mappings: stored_product.unit_mappings.clone(),
+                    ..Default::default()
+                },
+                vec![need.clone()],
+                None,
+            );
+            assert_eq!(
+                price_tuple(&measured),
+                price_tuple(&stored),
+                "parity mismatch for {need:?}"
+            );
+            assert_eq!((m_total, m_upper), (s_total, s_upper));
+            let (value, upper) = ok_price(measured, "cup, whole");
+            assert_eq!(value, 2.0, "expected $2 for {need:?}");
+            assert_eq!(upper, None);
+        }
+    }
+
+    #[test]
+    fn measured_cup_price_respects_product_cup_to_ml_override() {
+        let product = WProductInput {
+            id: "p1".into(),
+            unit_mappings: vec![wmap(1.0, "cup", 250.0, "ml")],
+            measured_prices: vec![wmp(1.0, "cup", 2.0)],
+            ..Default::default()
+        };
+        let (value, upper) = ok_price(
+            cost_single_row(product, vec![wamt(1.0, "cup")], None).0,
+            "cup",
+        );
+        assert_eq!(value, 2.0);
+        assert_eq!(upper, None);
+    }
+
+    #[test]
+    fn measured_cup_price_for_seven_tbsp_matches_stored_exactly() {
+        let (measured, m_total, m_upper) = cost_single_row(
+            WProductInput {
+                id: "p1".into(),
+                measured_prices: vec![wmp(1.0, "cup", 2.0)],
+                ..Default::default()
+            },
+            vec![wamt(7.0, "tbsp")],
+            None,
+        );
+        let (stored, s_total, s_upper) = cost_single_row(
+            WProductInput {
+                id: "p1".into(),
+                unit_mappings: vec![wmap(1.0, "cup", 2.0, "dollar")],
+                ..Default::default()
+            },
+            vec![wamt(7.0, "tbsp")],
+            None,
+        );
+        assert_eq!(price_tuple(&measured), price_tuple(&stored));
+        assert_eq!((m_total, m_upper), (s_total, s_upper));
+    }
+
+    #[test]
+    fn measured_price_follows_physical_chain_without_stored_money_interference() {
+        let product = WProductInput {
+            id: "p1".into(),
+            unit_mappings: vec![
+                wmap(1.0, "cup", 1.0, "piece"),
+                wmap(1.0, "piece", 1.0, "each"),
+                wmap(1.0, "each", 100.0, "g"),
+                wmap(1.0, "cup", 5.0, "dollar"),
+                wmap(100.0, "g", 3.0, "dollar"),
+            ],
+            measured_prices: vec![wmp(100.0, "g", 1.0)],
+            ..Default::default()
+        };
+        let (value, upper) = ok_price(
+            cost_single_row(product, vec![wamt(1.0, "cup")], None).0,
+            "physical chain",
+        );
+        assert_eq!(value, 1.0);
+        assert_eq!(upper, None);
+    }
+
+    #[test]
+    fn measured_price_and_stored_money_row_have_exact_recipe_cost_parity() {
+        struct Case {
+            label: &'static str,
+            priced_val: f64,
+            priced_unit: &'static str,
+            price: f64,
+            physical: Vec<(f64, &'static str, f64, &'static str)>,
+            need: WAmount,
+            qualifier: Option<DensityQualifier>,
+        }
+
+        let cases = vec![
+            Case {
+                label: "oz point",
+                priced_val: 16.0,
+                priced_unit: "oz",
+                price: 4.80,
+                physical: vec![],
+                need: wamt(6.0, "oz"),
+                qualifier: None,
+            },
+            Case {
+                label: "lb to g range",
+                priced_val: 1.0,
+                priced_unit: "lb",
+                price: 6.99,
+                physical: vec![],
+                need: wrange(100.0, 250.0, "g"),
+                qualifier: None,
+            },
+            Case {
+                label: "g with density",
+                priced_val: 100.0,
+                priced_unit: "g",
+                price: 1.25,
+                physical: vec![(1.0, "cup", 120.0, "g")],
+                need: wamt(1.5, "cup"),
+                qualifier: None,
+            },
+            Case {
+                label: "cup with 250ml override",
+                priced_val: 1.0,
+                priced_unit: "cup",
+                price: 2.0,
+                physical: vec![(1.0, "cup", 250.0, "ml")],
+                need: wamt(7.0, "tbsp"),
+                qualifier: None,
+            },
+            Case {
+                label: "cup whole unqualified",
+                priced_val: 1.0,
+                priced_unit: "cup, whole",
+                price: 2.0,
+                physical: vec![],
+                need: wamt(1.0, "cup"),
+                qualifier: None,
+            },
+            Case {
+                label: "cup whole with qualifier",
+                priced_val: 1.0,
+                priced_unit: "cup, whole",
+                price: 2.0,
+                physical: vec![],
+                need: wrange(8.0, 16.0, "tbsp"),
+                qualifier: Some(DensityQualifier::Whole),
+            },
+            Case {
+                label: "ml zero price",
+                priced_val: 100.0,
+                priced_unit: "ml",
+                price: 0.0,
+                physical: vec![],
+                need: wamt(250.0, "ml"),
+                qualifier: None,
+            },
+            Case {
+                label: "quart to cup",
+                priced_val: 1.0,
+                priced_unit: "quart",
+                price: 5.50,
+                physical: vec![],
+                need: wamt(3.0, "cup"),
+                qualifier: None,
+            },
+            Case {
+                label: "gallon to ml range",
+                priced_val: 1.0,
+                priced_unit: "gallon",
+                price: 4.20,
+                physical: vec![],
+                need: wrange(250.0, 500.0, "ml"),
+                qualifier: None,
+            },
+            Case {
+                label: "medium via weight",
+                priced_val: 1.0,
+                priced_unit: "medium",
+                price: 0.90,
+                physical: vec![(1.0, "medium", 118.0, "g")],
+                need: wamt(59.0, "g"),
+                qualifier: None,
+            },
+            Case {
+                label: "stalk medium",
+                priced_val: 1.0,
+                priced_unit: "stalk, medium",
+                price: 0.45,
+                physical: vec![(1.0, "stalk, medium", 40.0, "g")],
+                need: wamt(80.0, "g"),
+                qualifier: None,
+            },
+            Case {
+                label: "whole range",
+                priced_val: 1.0,
+                priced_unit: "whole",
+                price: 1.50,
+                physical: vec![(1.0, "each", 200.0, "g")],
+                need: wrange(1.0, 3.0, "whole"),
+                qualifier: None,
+            },
+            Case {
+                label: "bag direct",
+                priced_val: 1.0,
+                priced_unit: "bag",
+                price: 3.49,
+                physical: vec![(1.0, "bag", 454.0, "g")],
+                need: wamt(227.0, "g"),
+                qualifier: None,
+            },
+            Case {
+                label: "bunch direct",
+                priced_val: 1.0,
+                priced_unit: "bunch",
+                price: 2.25,
+                physical: vec![(1.0, "bunch", 85.0, "g")],
+                need: wamt(1.0, "bunch"),
+                qualifier: None,
+            },
+            Case {
+                label: "stick to tbsp",
+                priced_val: 1.0,
+                priced_unit: "stick",
+                price: 1.25,
+                physical: vec![],
+                need: wamt(4.0, "tbsp"),
+                qualifier: None,
+            },
+            Case {
+                label: "leaves plural and singular",
+                priced_val: 10.0,
+                priced_unit: "leaves",
+                price: 2.0,
+                physical: vec![],
+                need: wamt(5.0, "leaf"),
+                qualifier: None,
+            },
+            Case {
+                label: "bean point",
+                priced_val: 2.0,
+                priced_unit: "bean",
+                price: 5.0,
+                physical: vec![],
+                need: wamt(1.0, "bean"),
+                qualifier: None,
+            },
+            Case {
+                label: "radish via weight",
+                priced_val: 1.0,
+                priced_unit: "radish",
+                price: 0.25,
+                physical: vec![(1.0, "radish", 20.0, "g")],
+                need: wamt(60.0, "g"),
+                qualifier: None,
+            },
+            Case {
+                label: "seconds to minutes",
+                priced_val: 60.0,
+                priced_unit: "seconds",
+                price: 3.0,
+                physical: vec![],
+                need: wamt(2.0, "minute"),
+                qualifier: None,
+            },
+            Case {
+                label: "ft direct",
+                priced_val: 1.0,
+                priced_unit: "ft",
+                price: 1.75,
+                physical: vec![],
+                need: wamt(2.0, "ft"),
+                qualifier: None,
+            },
+            Case {
+                label: "chopped qualifier on physical density",
+                priced_val: 1.0,
+                priced_unit: "lb",
+                price: 4.0,
+                physical: vec![(1.0, "cup, chopped", 150.0, "g")],
+                need: wamt(2.0, "cup"),
+                qualifier: Some(DensityQualifier::Chopped),
+            },
+        ];
+
+        for case in cases {
+            let physical_mappings: Vec<_> = case
+                .physical
+                .iter()
+                .map(|&(av, au, bv, bu)| wmap(av, au, bv, bu))
+                .collect();
+            let measured_product = WProductInput {
+                id: "p1".into(),
+                unit_mappings: physical_mappings.clone(),
+                measured_prices: vec![wmp(case.priced_val, case.priced_unit, case.price)],
+                ..Default::default()
+            };
+            let mut stored_mappings = physical_mappings;
+            stored_mappings.push(wmap(
+                case.priced_val,
+                case.priced_unit,
+                case.price,
+                "dollar",
+            ));
+            let stored_product = WProductInput {
+                id: "p1".into(),
+                unit_mappings: stored_mappings,
+                ..Default::default()
+            };
+
+            let (measured, m_total, m_upper) =
+                cost_single_row(measured_product, vec![case.need.clone()], case.qualifier);
+            let (stored, s_total, s_upper) =
+                cost_single_row(stored_product, vec![case.need.clone()], case.qualifier);
+            assert!(
+                matches!(measured, WMeasureResult::Ok(_)),
+                "case '{}' failed to resolve measured: {measured:?}",
+                case.label
+            );
+            assert_eq!(
+                price_tuple(&measured),
+                price_tuple(&stored),
+                "case '{}' diverged: measured={measured:?}, stored={stored:?}",
+                case.label
+            );
+            assert_eq!(
+                (m_total, m_upper),
+                (s_total, s_upper),
+                "case '{}' total_price diverged",
+                case.label
+            );
+        }
+
+        // Stored money rows with money on side a or in cents also match measured prices.
+        for stored_row in [
+            wmap(90.0, "cent", 1.0, "medium"),
+            wmap(1.0, "medium", 90.0, "cent"),
+            wmap(0.90, "dollar", 1.0, "medium"),
+        ] {
+            let (measured, m_total, m_upper) = cost_single_row(
+                WProductInput {
+                    id: "p1".into(),
+                    measured_prices: vec![wmp(1.0, "medium", 0.90)],
+                    ..Default::default()
+                },
+                vec![wamt(2.0, "medium")],
+                None,
+            );
+            let (stored, s_total, s_upper) = cost_single_row(
+                WProductInput {
+                    id: "p1".into(),
+                    unit_mappings: vec![stored_row],
+                    ..Default::default()
+                },
+                vec![wamt(2.0, "medium")],
+                None,
+            );
+            assert_eq!(price_tuple(&measured), price_tuple(&stored));
+            assert_eq!((m_total, m_upper), (s_total, s_upper));
+        }
     }
 }

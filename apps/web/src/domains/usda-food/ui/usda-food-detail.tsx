@@ -22,6 +22,7 @@ import {
   unitMappingsFromFood,
   usdaServing,
 } from "~/lib/unit-mapping-utils";
+import { measuredPricesOf } from "~/lib/unit-price-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   AttributeIcon,
@@ -194,7 +195,7 @@ export const USDAFoodDetail: React.FC<{
       linkedProducts.find(
         (p) =>
           fieldValueOf(p.fields.price) != null ||
-          (fieldValueOf(p.fields.pricing)?.measuredPrices?.length ?? 0) > 0,
+          measuredPricesOf(p.fields).length > 0,
       ),
     [linkedProducts],
   );
@@ -217,8 +218,7 @@ export const USDAFoodDetail: React.FC<{
       // what's being inspected here regardless.
       labelNutrition: null,
       price: fieldValueOf(pricedProduct.fields.price),
-      measuredPrices:
-        fieldValueOf(pricedProduct.fields.pricing)?.measuredPrices ?? [],
+      measuredPrices: measuredPricesOf(pricedProduct.fields),
     };
     return {
       nutrientDensityMappings: getAllUnitMappingsFromProduct(productInput),

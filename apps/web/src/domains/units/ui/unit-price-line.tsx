@@ -6,7 +6,7 @@ import {
   type PerUnitPrices,
 } from "~/lib/price-mapping-utils";
 import {
-  getProductDisplayBatch,
+  getProductDisplays,
   type ProductMappingInput,
 } from "~/lib/unit-mapping-utils";
 import { formatPerUnitPrice, formatUnitPrice } from "~/lib/unit-price-format";
@@ -29,7 +29,7 @@ export const UnitPriceLine: FC<{
 }> = ({ mappings = [], product, prices: suppliedPrices, compact = false }) => {
   const computedPrices = useMemo(() => {
     if (suppliedPrices !== undefined) return suppliedPrices;
-    if (product) return getProductDisplayBatch([product])[0]?.unitPrice ?? null;
+    if (product) return getProductDisplays([product])[0]?.unitPrice ?? null;
     return computePerUnitPrices(mappings);
   }, [suppliedPrices, product, mappings]);
   const prices = computedPrices;

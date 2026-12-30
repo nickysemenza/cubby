@@ -17,6 +17,7 @@ import {
   type RecipeGraphRecipe,
   recipeLinkSignature,
 } from "~/lib/recipe-graph";
+import { measuredPricesOf } from "~/lib/unit-price-format";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
 type RecipeCostingData = {
@@ -81,11 +82,11 @@ export async function loadRecipeCostingData(
       naKinds: ing.naKinds,
       product: ing.product.map((product) => {
         const price = fieldValueOf(product.fields.price) ?? null;
-        const measuredPrices =
-          fieldValueOf(product.fields.pricing)?.measuredPrices ?? [];
+        const measuredPrices = measuredPricesOf(product.fields);
         return {
           id: product.id,
           name: product.name,
+          packageForm: product.packageForm,
           unitMappings: product.unitMappings,
           labelNutrition: product.labelNutrition,
           fdc_id: product.fdc_id,

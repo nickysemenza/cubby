@@ -2,12 +2,11 @@
 //! one need, without conflating their package counts.
 
 use std::cell::OnceCell;
-use std::sync::LazyLock;
 
 use ingredient::DensityQualifier;
 use ingredient::unit::{
-    ConversionStep, Measure, MeasureGraph, MeasureKind, Unit, convert_measure_with_graph,
-    convert_measure_with_qualifier_explained, make_graph, mapping_graph_unit, parse_portion_label,
+    ConversionStep, Measure, MeasureGraph, MeasureKind, Unit,
+    convert_measure_with_qualifier_explained, make_graph,
 };
 
 use crate::food_mappings::{
@@ -15,196 +14,44 @@ use crate::food_mappings::{
 };
 use crate::quantity::canonical_measure;
 
-/// Built-in volume bridge (`tsp <-> ml` seeded by `ingredient::unit::make_graph`,
-/// plus a non-denormalizing `__tsp__` alias for normalizing qualified US volume
-/// portions). Used to normalize priced amounts and to bridge US/metric volumes
-/// when a product's own graph carries no volume edges.
-static VOLUME_BRIDGE: LazyLock<MeasureGraph> =
-    LazyLock::new(|| make_graph(&[(Measure::new("tsp", 1.0), Measure::new("__tsp__", 1.0))]));
-
-/// Pricing inputs for one product in [`ProductGraphs::cheapest_money`].
-#[derive(Clone, Copy)]
-pub(crate) struct ProductPricing<'a> {
-    pub price: Option<f64>,
-    pub measured_prices: &'a [WMeasuredPrice],
-}
-
-impl<'a> ProductPricing<'a> {
-    pub(crate) fn from_product(product: &'a WProductInput) -> Self {
-        Self {
-            price: product.price,
-            measured_prices: &product.measured_prices,
-        }
-    }
-}
-
-/// One validated pricing rule: `price` dollars for `[denom_lo, denom_hi]` of
-/// normalized graph node `unit`. Both per-each scalar prices and measured
-/// prices normalize into this shape so they share one conversion resolver.
-struct PricedUnit {
-    target: MeasureKind,
-    unit: Unit,
-    qualified: Option<(Unit, DensityQualifier)>,
-    denom_lo: f64,
-    denom_hi: f64,
-    price: f64,
-}
-
-fn priced_unit_for_each(price: f64) -> Option<PricedUnit> {
-    if !price.is_finite() {
-        return None;
-    }
-    Some(PricedUnit {
-        target: MeasureKind::Other("each".to_string()),
-        unit: Unit::Each,
-        qualified: None,
-        denom_lo: 1.0,
-        denom_hi: 1.0,
-        price,
-    })
-}
-
-fn normalize_priced_measure(measure: &Measure, price: f64) -> Option<PricedUnit> {
-    let (target, unit, qualified, denom_lo, denom_hi) = if let Unit::Other(raw) = measure.unit()
-        && let (base_unit, Some(q)) = parse_portion_label(raw)
-        && !matches!(base_unit, Unit::Other(_))
-    {
-        let base_str = base_unit.to_str();
-        let base_measure = match measure.upper_value() {
-            Some(upper) => Measure::with_range(&base_str, measure.value(), upper),
-            None => Measure::new(&base_str, measure.value()),
-        };
-        let norm_base = mapping_graph_unit(&base_str);
-        let norm = match base_unit.kind() {
-            MeasureKind::Weight => {
-                convert_measure_with_graph(&base_measure, MeasureKind::Weight, &VOLUME_BRIDGE)?
-            }
-            MeasureKind::Volume => {
-                let target = if norm_base == Unit::Teaspoon {
-                    MeasureKind::Other("__tsp__".to_string())
-                } else {
-                    MeasureKind::Volume
-                };
-                convert_measure_with_graph(&base_measure, target, &VOLUME_BRIDGE)?
-            }
-            MeasureKind::Other(_) => base_measure,
-            _ => return None,
-        };
-        let node = Unit::Other(format!("{} ({})", norm_base.to_str(), q.as_str()));
-        let target = MeasureKind::Other(node.to_str().into_owned());
-        let lo = norm.value();
-        let hi = norm.upper_value().unwrap_or(lo);
-        (target, node, Some((norm_base, q)), lo, hi)
-    } else {
-        match measure.kind() {
-            MeasureKind::Weight => {
-                let norm =
-                    convert_measure_with_graph(measure, MeasureKind::Weight, &VOLUME_BRIDGE)?;
-                let lo = norm.value();
-                let hi = norm.upper_value().unwrap_or(lo);
-                (MeasureKind::Weight, Unit::Gram, None, lo, hi)
-            }
-            MeasureKind::Volume => {
-                let norm =
-                    convert_measure_with_graph(measure, MeasureKind::Volume, &VOLUME_BRIDGE)?;
-                let lo = norm.value();
-                let hi = norm.upper_value().unwrap_or(lo);
-                (MeasureKind::Volume, Unit::Milliliter, None, lo, hi)
-            }
-            MeasureKind::Other(_) => {
-                let unit = measure.unit().normalize();
-                let target = MeasureKind::Other(unit.to_str().into_owned());
-                let lo = measure.value();
-                let hi = measure.upper_value().unwrap_or(lo);
-                (target, unit, None, lo, hi)
-            }
-            _ => return None,
-        }
-    };
-    if !denom_lo.is_finite() || denom_lo <= 0.0 || !denom_hi.is_finite() || denom_hi <= 0.0 {
-        return None;
-    }
-    Some(PricedUnit {
-        target,
-        unit,
-        qualified,
-        denom_lo,
-        denom_hi,
-        price,
-    })
-}
-
-fn parse_measured_price(mp: &WMeasuredPrice) -> Option<PricedUnit> {
-    if !mp.price.is_finite() || mp.price < 0.0 {
-        return None;
-    }
-    if !mp.amount.value.is_finite() || mp.amount.value <= 0.0 {
-        return None;
-    }
-    if mp
-        .amount
-        .upper_value
-        .is_some_and(|upper| !upper.is_finite() || upper <= 0.0)
+/// Validate one measured price and return its physical amount plus non-negative
+/// dollar price. Rejects non-finite/non-positive amounts, blank units,
+/// money-to-money prices, and negative or non-finite prices ($0 is valid).
+pub(crate) fn valid_measured_price(mp: &WMeasuredPrice) -> Option<(Measure, f64)> {
+    if !mp.price.is_finite()
+        || mp.price < 0.0
+        || !mp.amount.value.is_finite()
+        || mp.amount.value <= 0.0
+        || mp
+            .amount
+            .upper_value
+            .is_some_and(|upper| !upper.is_finite() || upper <= 0.0)
+        || mp.amount.unit.trim().is_empty()
     {
         return None;
     }
-    if mp.amount.unit.trim().is_empty() {
+    let amount = mp.amount.to_measure();
+    if amount.kind() == MeasureKind::Money {
         return None;
     }
-    let measure = mp.amount.to_measure();
-    let price = if mp.price == 0.0 { 0.0 } else { mp.price };
-    normalize_priced_measure(&measure, price)
+    let dollars = if mp.price == 0.0 { 0.0 } else { mp.price };
+    Some((amount, dollars))
 }
 
-pub(crate) fn is_valid_measured_price(mp: &WMeasuredPrice) -> bool {
-    parse_measured_price(mp).is_some()
-}
-
-fn conversion_uses_money(steps: &[ConversionStep]) -> bool {
-    steps.iter().any(|step| {
-        step.from_unit.kind() == MeasureKind::Money || step.to_unit.kind() == MeasureKind::Money
-    })
-}
-
-fn match_qualified_priced_unit(
-    amount: &Measure,
-    qualifier: Option<DensityQualifier>,
-    priced_base: &Unit,
-    priced_qualifier: DensityQualifier,
-) -> Option<ResolvedConversion> {
-    let (base_measure, eff_qualifier) = if let Unit::Other(raw) = amount.unit() {
-        let (base_u, parsed_q) = parse_portion_label(raw);
-        if let Some(q) = parsed_q
-            && !matches!(base_u, Unit::Other(_))
-        {
-            let base_str = base_u.to_str();
-            let base_m = match amount.upper_value() {
-                Some(upper) => Measure::with_range(&base_str, amount.value(), upper),
-                None => Measure::new(&base_str, amount.value()),
-            };
-            (base_m, qualifier.or(Some(q)))
-        } else {
-            (amount.clone(), qualifier)
-        }
-    } else {
-        (amount.clone(), qualifier)
-    };
-    if eff_qualifier != Some(priced_qualifier) {
-        return None;
-    }
-    let target = match priced_base {
-        Unit::Gram => MeasureKind::Weight,
-        Unit::Milliliter => MeasureKind::Volume,
-        Unit::Teaspoon => MeasureKind::Other("__tsp__".to_string()),
-        _ => MeasureKind::Other(priced_base.to_str().into_owned()),
-    };
-    convert(&base_measure, None, &VOLUME_BRIDGE, target).map(|mut resolved| {
-        // Strip the internal `__tsp__` sentinel step from explain paths.
-        resolved
-            .steps
-            .retain(|step| step.to_unit != Unit::Other("__tsp__".to_string()));
-        resolved
-    })
+/// Ordered price edges `(amount, money)` for one product: valid measured prices
+/// first, followed by stored money rows.
+pub(crate) fn product_price_edges(
+    measured_prices: &[WMeasuredPrice],
+    stored_money: Vec<(Measure, Measure)>,
+) -> Vec<(Measure, Measure)> {
+    measured_prices
+        .iter()
+        .filter_map(|mp| {
+            let (amount, dollars) = valid_measured_price(mp)?;
+            Some((amount, Measure::new("dollar", dollars)))
+        })
+        .chain(stored_money)
+        .collect()
 }
 
 #[derive(Clone)]
@@ -299,17 +146,25 @@ fn convert(
     Some(ResolvedConversion { measure, steps })
 }
 
+struct PriceEdgeGraph {
+    pair: (Measure, Measure),
+    graph: OnceCell<MeasureGraph>,
+}
+
 struct PackageGraph {
     pairs: Vec<(Measure, Measure)>,
     graph: OnceCell<MeasureGraph>,
+    price_edges: Vec<PriceEdgeGraph>,
 }
 
 #[derive(Debug)]
 pub(crate) struct AmbiguousPackage;
 
-/// Physical and money edges are shared. A route may use the package edges of one
-/// product at a time. When a need has no product identity, all reachable package
-/// interpretations must agree before it is a known quantity.
+/// Physical edges are shared; money rows stay out of every physical graph. A
+/// route may use the package edges of one product at a time, and each price
+/// edge resolves on its own lazily-built single-edge graph so money can never
+/// bridge physical units. When a need has no product identity, all reachable
+/// package interpretations must agree before it is a known quantity.
 ///
 /// Costing never merges siblings: it holds one [`ProductGraphs::single`] per
 /// product (see `ProductAlternatives`).
@@ -320,37 +175,39 @@ pub(crate) struct ProductGraphs {
 }
 
 impl PackageGraph {
-    fn new(pairs: Vec<(Measure, Measure)>) -> Self {
+    fn new(pairs: Vec<(Measure, Measure)>, price_edges: Vec<(Measure, Measure)>) -> Self {
         Self {
             pairs,
             graph: OnceCell::new(),
+            price_edges: price_edges
+                .into_iter()
+                .map(|pair| PriceEdgeGraph {
+                    pair,
+                    graph: OnceCell::new(),
+                })
+                .collect(),
         }
     }
 }
 
 impl ProductGraphs {
     /// Merge products for planning a physical need. Nutrition is left out: no
-    /// merged figure would describe a real product. Legacy stored money edges
-    /// stay private to their own product so one product's stored row never
-    /// overrides another's measured price.
+    /// merged figure would describe a real product. Money rows stay private to
+    /// their own product as single-edge price graphs.
     pub fn new<'a>(products: impl IntoIterator<Item = &'a WProductInput>) -> Self {
         let mut shared_pairs = Vec::new();
         let products = products
             .into_iter()
             .map(|product| {
                 let ProductPairs {
-                    mut package,
+                    package,
                     shared,
+                    money,
                     ..
                 } = product_non_price_mapping_pairs(product);
-                for pair in shared {
-                    if pair.0.kind() == MeasureKind::Money || pair.1.kind() == MeasureKind::Money {
-                        package.push(pair);
-                    } else {
-                        shared_pairs.push(pair);
-                    }
-                }
-                PackageGraph::new(package)
+                shared_pairs.extend(shared);
+                let price_edges = product_price_edges(&product.measured_prices, money);
+                PackageGraph::new(package, price_edges)
             })
             .collect();
         Self {
@@ -360,12 +217,16 @@ impl ProductGraphs {
         }
     }
 
-    /// One product's own edges, or no product at all when both are empty.
-    pub(super) fn single(edges: Vec<(Measure, Measure)>, package: Vec<(Measure, Measure)>) -> Self {
+    /// One product's own edges, or no product at all when all lists are empty.
+    pub(super) fn single(
+        edges: Vec<(Measure, Measure)>,
+        package: Vec<(Measure, Measure)>,
+        price_edges: Vec<(Measure, Measure)>,
+    ) -> Self {
         Self {
             shared_pairs: edges,
             shared_graph: OnceCell::new(),
-            products: vec![PackageGraph::new(package)],
+            products: vec![PackageGraph::new(package, price_edges)],
         }
     }
 
@@ -375,6 +236,12 @@ impl ProductGraphs {
                 .products
                 .iter()
                 .any(|product| !product.pairs.is_empty())
+    }
+
+    pub fn has_price_edges(&self) -> bool {
+        self.products
+            .iter()
+            .any(|product| !product.price_edges.is_empty())
     }
 
     fn shared_graph(&self) -> &MeasureGraph {
@@ -392,6 +259,21 @@ impl ProductGraphs {
                 .shared_pairs
                 .iter()
                 .chain(&product.pairs)
+                .cloned()
+                .collect();
+            make_graph(&pairs)
+        }))
+    }
+
+    fn price_edge_graph(&self, product_index: usize, edge_index: usize) -> Option<&MeasureGraph> {
+        let product = self.products.get(product_index)?;
+        let edge = product.price_edges.get(edge_index)?;
+        Some(edge.graph.get_or_init(|| {
+            let pairs: Vec<_> = self
+                .shared_pairs
+                .iter()
+                .chain(&product.pairs)
+                .chain(std::iter::once(&edge.pair))
                 .cloned()
                 .collect();
             make_graph(&pairs)
@@ -535,35 +417,18 @@ impl ProductGraphs {
         convert(&each, None, graph, MeasureKind::Weight).map(|value| value.measure)
     }
 
-    /// Convert `amounts` to a priced unit through product `index`'s own graph
-    /// (shared + package) and density qualifier, never traversing money edges.
-    /// Shared by measured prices and per-each scalar prices.
-    fn convert_to_priced_unit(
+    /// A priced product must resolve `each` through its own package mappings
+    /// (plus shared density/food edges); it must never borrow a different
+    /// sibling product's `each` package size.
+    pub(super) fn priced_each(
         &self,
         index: usize,
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
         bridge_container: bool,
-        priced: &PricedUnit,
     ) -> Option<ResolvedConversion> {
-        let graph = self.product_graph(index)?;
-        let convert_on = |amount: &Measure, g: &MeasureGraph| {
-            convert(amount, qualifier, g, priced.target.clone())
-                .filter(|resolved| !conversion_uses_money(&resolved.steps))
-        };
-        let direct = resolve_with_fallback(amounts, |amount| {
-            convert_on(amount, graph)
-                .or_else(|| {
-                    (priced.target == MeasureKind::Volume)
-                        .then(|| convert_on(amount, &VOLUME_BRIDGE))
-                        .flatten()
-                })
-                .or_else(|| {
-                    priced.qualified.as_ref().and_then(|(base, q)| {
-                        match_qualified_priced_unit(amount, qualifier, base, *q)
-                    })
-                })
-        });
+        let target = MeasureKind::Other("each".to_string());
+        let direct = resolve_on_graph(amounts, qualifier, self.product_graph(index)?, target);
         if direct.is_some() {
             return direct;
         }
@@ -576,52 +441,26 @@ impl ProductGraphs {
             if !self.can_bridge_container(amount.unit()) {
                 return None;
             }
-            let each = as_each_measure(amount);
-            let resolved = convert_on(&each, graph)?;
-            Some(prepend_container_step(amount, resolved))
+            Some(ResolvedConversion {
+                measure: as_each_measure(amount),
+                steps: vec![ConversionStep {
+                    from_unit: amount.unit().clone(),
+                    to_unit: Unit::Each,
+                    factor: 1.0,
+                }],
+            })
         })
     }
 
-    /// Price `amounts` through one [`PricedUnit`] on product `index`.
-    fn price_with_unit(
+    fn resolve_price_edge(
         &self,
         index: usize,
-        amounts: &[Measure],
-        qualifier: Option<DensityQualifier>,
-        bridge_container: bool,
-        priced: &PricedUnit,
-    ) -> Option<ResolvedConversion> {
-        let resolved =
-            self.convert_to_priced_unit(index, amounts, qualifier, bridge_container, priced)?;
-        let conv_lo = resolved.measure.value();
-        let conv_hi = resolved.measure.upper_value().unwrap_or(conv_lo);
-        let value = (conv_lo / priced.denom_hi) * priced.price;
-        let upper = (conv_hi / priced.denom_lo) * priced.price;
-        if !value.is_finite() || !upper.is_finite() {
-            return None;
-        }
-        let measure = if upper > value {
-            Measure::with_range("dollar", value, upper)
-        } else {
-            Measure::new("dollar", value)
-        };
-        let mut steps = resolved.steps;
-        steps.push(ConversionStep {
-            from_unit: priced.unit.clone(),
-            to_unit: Unit::Cent,
-            factor: (priced.price / priced.denom_hi) * 100.0,
-        });
-        Some(ResolvedConversion { measure, steps })
-    }
-
-    fn resolve_product_money_edge(
-        &self,
-        index: usize,
+        edge_index: usize,
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
         bridge_container: bool,
     ) -> Option<ResolvedConversion> {
-        let graph = self.product_graph(index)?;
+        let graph = self.price_edge_graph(index, edge_index)?;
         resolve_with_fallback(amounts, |amount| {
             if let Some(direct) = convert(amount, qualifier, graph, MeasureKind::Money) {
                 return Some(direct);
@@ -635,51 +474,61 @@ impl ProductGraphs {
         })
     }
 
-    /// Resolve `amounts` to money for one product: first convertible measured
-    /// price (else a legacy stored money edge), then the cheaper of that and
-    /// the per-each route.
+    /// Resolve `amounts` to money for one product: first price edge that
+    /// resolves (measured prices first, then stored money rows), then the
+    /// cheaper of it and the per-each route.
     fn product_money(
         &self,
         index: usize,
-        pricing: ProductPricing<'_>,
+        price: Option<f64>,
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
         bridge_container: bool,
     ) -> Option<ResolvedConversion> {
-        let measured = pricing.measured_prices.iter().find_map(|mp| {
-            let priced = parse_measured_price(mp)?;
-            self.price_with_unit(index, amounts, qualifier, bridge_container, &priced)
+        let edge = self.products.get(index).and_then(|product| {
+            (0..product.price_edges.len()).find_map(|edge_index| {
+                self.resolve_price_edge(index, edge_index, amounts, qualifier, bridge_container)
+            })
         });
-        let non_each = measured.or_else(|| {
-            self.resolve_product_money_edge(index, amounts, qualifier, bridge_container)
+        let scalar = price.filter(|price| price.is_finite()).and_then(|price| {
+            let each = self.priced_each(index, amounts, qualifier, bridge_container)?;
+            let value = each.measure.value() * price;
+            value.is_finite().then(|| {
+                let upper = each.measure.upper_value().map(|bound| bound * price);
+                let measure = match upper {
+                    Some(bound) if bound > value => Measure::with_range("dollar", value, bound),
+                    _ => Measure::new("dollar", value),
+                };
+                let mut steps = each.steps;
+                steps.push(ConversionStep {
+                    from_unit: Unit::Each,
+                    to_unit: Unit::Cent,
+                    factor: price * 100.0,
+                });
+                ResolvedConversion { measure, steps }
+            })
         });
-        let each = pricing
-            .price
-            .and_then(priced_unit_for_each)
-            .and_then(|priced| {
-                self.price_with_unit(index, amounts, qualifier, bridge_container, &priced)
-            });
-        match (each, non_each) {
-            (Some(s), Some(m)) => Some(if m.measure.value() < s.measure.value() {
-                m
+        match (scalar, edge) {
+            (Some(s), Some(e)) => Some(if e.measure.value() < s.measure.value() {
+                e
             } else {
                 s
             }),
-            (s, m) => s.or(m),
+            (s, e) => s.or(e),
         }
     }
 
     /// Resolve `amounts` to money across products, picking the cheapest finite
-    /// route. Each product resolves its own measured prices, legacy stored
-    /// money edges, and per-each price through one priced-unit resolver.
+    /// route. Each product resolves its own measured prices, stored money rows,
+    /// and per-each price without money ever bridging physical units.
     pub(crate) fn cheapest_money(
         &self,
-        pricing: &[ProductPricing<'_>],
+        prices: &[Option<f64>],
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
     ) -> Option<ResolvedConversion> {
         self.cheapest_money_bridging(
-            pricing,
+            prices,
             amounts,
             qualifier,
             self.container_package_is_unambiguous(),
@@ -690,30 +539,18 @@ impl ProductGraphs {
     /// caller that can see more products than this graph holds.
     pub(super) fn cheapest_money_bridging(
         &self,
-        pricing: &[ProductPricing<'_>],
+        prices: &[Option<f64>],
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
         bridge_container: bool,
     ) -> Option<ResolvedConversion> {
-        pricing
+        prices
             .iter()
             .enumerate()
-            .filter_map(|(index, &product_pricing)| {
-                self.product_money(index, product_pricing, amounts, qualifier, bridge_container)
+            .filter_map(|(index, &price)| {
+                self.product_money(index, price, amounts, qualifier, bridge_container)
             })
             .min_by(|left, right| left.measure.value().total_cmp(&right.measure.value()))
-    }
-
-    #[cfg(test)]
-    fn priced_each(
-        &self,
-        index: usize,
-        amounts: &[Measure],
-        qualifier: Option<DensityQualifier>,
-        bridge_container: bool,
-    ) -> Option<ResolvedConversion> {
-        let priced = priced_unit_for_each(1.0)?;
-        self.convert_to_priced_unit(index, amounts, qualifier, bridge_container, &priced)
     }
 }
 
@@ -757,18 +594,14 @@ mod tests {
         );
         let graphs = ProductGraphs::new([&each_priced]);
         let can = [Measure::new("can", 1.0)];
-        let unpriced = [ProductPricing {
-            price: None,
-            measured_prices: &[],
-        }];
         assert!(
             graphs
-                .cheapest_money_bridging(&unpriced, &can, None, false)
+                .cheapest_money_bridging(&[None], &can, None, false)
                 .is_none()
         );
         assert_eq!(
             graphs
-                .cheapest_money_bridging(&unpriced, &can, None, true)
+                .cheapest_money_bridging(&[None], &can, None, true)
                 .unwrap()
                 .measure
                 .value(),
@@ -783,7 +616,7 @@ mod tests {
         let graphs = ProductGraphs::new([&can_priced]);
         assert_eq!(
             graphs
-                .cheapest_money_bridging(&unpriced, &can, None, false)
+                .cheapest_money_bridging(&[None], &can, None, false)
                 .unwrap()
                 .measure
                 .value(),

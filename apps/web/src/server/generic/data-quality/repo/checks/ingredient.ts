@@ -1,6 +1,7 @@
 import { type ProductId, productShortcode } from "@cubby/schemas/identifiers";
 import { and, sql } from "drizzle-orm";
 
+import { getProductDisplays } from "~/lib/unit-mapping-utils";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -12,7 +13,6 @@ import { entityDisplayImagePresenceSql } from "~/server/entity-kernel/repo/entit
 import { hasOpenNeedsYouQuestionSql } from "~/server/generic/data-quality/repo/builders";
 import { not } from "~/server/generic/data-quality/repo/rules";
 import { defineStoredEntityChecks } from "~/server/generic/data-quality/repo/stored-registry";
-import { getProductDisplays } from "~/server/lib/product-display";
 
 import {
   comparableUnitPrice,

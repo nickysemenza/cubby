@@ -25,6 +25,7 @@ import {
   ingredientConversionCoverage,
 } from "~/lib/conversion-coverage";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
+import { measuredPricesOf } from "~/lib/unit-price-format";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -150,8 +151,7 @@ export const ingredientListOverride = defineListOverride<
         const products = ingredientProducts(ingredient).map((product) => ({
           ...product,
           price: fieldValueOf(product.fields.price),
-          measuredPrices:
-            fieldValueOf(product.fields.pricing)?.measuredPrices ?? [],
+          measuredPrices: measuredPricesOf(product.fields),
           food: foodByProductId[product.id] ?? null,
         }));
         return {

@@ -28,8 +28,8 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::costing::{ProductGraphs, ProductPricing};
-use crate::food_mappings::{WMeasuredPrice, WProductInput};
+use crate::costing::{ProductGraphs, valid_measured_price};
+use crate::food_mappings::{WMeasuredPrice, WProductInput, stored_money_edge};
 use crate::reconcile::finite;
 use crate::{WAmount, WUnitMapping};
 
@@ -815,11 +815,20 @@ struct ProductLabel {
     form: Option<String>,
     mapped: Option<String>,
     titled: Option<String>,
+    /// True when a physical row maps `each` to a multipack inner unit.
+    multipack: bool,
     /// A per-weight price listing with nothing naming a container.
     unit_priced: bool,
 }
 
 impl ProductLabel {
+    fn named_container(&self) -> Option<&str> {
+        self.form
+            .as_deref()
+            .or(self.mapped.as_deref())
+            .or(self.titled.as_deref())
+    }
+
     /// Read the package off a product's stored rows: `1 each = 28 oz`, or
     /// `1 can = 15.5 oz` when the row names the container itself. A multipack
     /// (`1 each = 6 can`) states no single size and yields none.
@@ -871,6 +880,7 @@ impl ProductLabel {
             form,
             mapped,
             titled,
+            multipack,
         })
     }
 }
@@ -925,17 +935,58 @@ fn basis_per_package(
     by_weight().or_else(by_volume).and_then(positive)
 }
 
-/// Dollars a price puts on one whole package: `1 each = $2`, a container unit,
-/// or a price on exactly the label size. A per-gram rate prices consumption,
-/// not a package.
-fn package_price_for_amount(dollars: f64, per: &Measure, label: &ProductLabel) -> Option<f64> {
+/// How many `container` units one `each` holds according to this product's
+/// physical rows (e.g. `1 each = 6 can` -> `Some(6.0)`).
+fn each_to_container_ratio(product: &WProductInput, container: &Unit) -> Option<f64> {
+    let mut ratio = None;
+    for mapping in &product.unit_mappings {
+        let (a, b) = mapping.to_pair();
+        if a.kind() == MeasureKind::Money || b.kind() == MeasureKind::Money {
+            continue;
+        }
+        for (each_side, container_side) in [(&a, &b), (&b, &a)] {
+            if each_side.unit().normalize() == Unit::Each
+                && container_side.unit().normalize() == *container
+                && let Some(per_each) = positive(container_side.value() / each_side.value())
+            {
+                ratio = Some(per_each);
+            }
+        }
+    }
+    ratio
+}
+
+/// Dollars a price puts on one whole package: `1 each = $2`, a container unit
+/// (scaled by an explicit `1 each = N <container>` row when present, or treated
+/// as one package only when not a multipack and not contradicting the product's
+/// container), or a price on exactly the label size. A per-gram rate prices
+/// consumption, not a package.
+fn package_price_for_amount(
+    dollars: f64,
+    per: &Measure,
+    product: &WProductInput,
+    label: &ProductLabel,
+) -> Option<f64> {
     if !dollars.is_finite() || dollars < 0.0 {
         return None;
     }
     let size = label.size.to_measure();
     let unit = per.unit().normalize();
-    let packages = if unit == Unit::Each || container_noun(&unit).is_some() {
+    let packages = if unit == Unit::Each {
         per.value()
+    } else if let Some(noun) = container_noun(&unit) {
+        if let Some(per_each) = each_to_container_ratio(product, &unit) {
+            per.value() / per_each
+        } else if let Some(named) = label.named_container() {
+            if named != noun.as_str() {
+                return None;
+            }
+            per.value()
+        } else if label.multipack {
+            return None;
+        } else {
+            per.value()
+        }
     } else if unit == size.unit().normalize()
         && (per.value() - size.value()).abs() <= size.value() * PACKAGE_COUNT_EPSILON
     {
@@ -946,38 +997,26 @@ fn package_price_for_amount(dollars: f64, per: &Measure, label: &ProductLabel) -
     finite(dollars / positive(packages)?)
 }
 
-/// Dollars a stored row puts on one whole package: `1 each = $2`, or a price on
-/// exactly the label size. A per-gram rate prices consumption, not a package.
-fn stored_package_price(mapping: &WUnitMapping, label: &ProductLabel) -> Option<f64> {
-    let (a, b) = mapping.to_pair();
-    [(&a, &b), (&b, &a)].into_iter().find_map(|(money, per)| {
-        if money.unit().kind() != MeasureKind::Money {
-            return None;
-        }
-        let dollars =
-            convert_measure_with_graph(money, MeasureKind::Money, &VOLUME_BRIDGE)?.value();
-        package_price_for_amount(dollars, per, label)
-    })
+/// Dollars a stored row puts on one whole package: `1 each = $2`, a matching
+/// container, or a price on exactly the label size. A per-gram rate prices
+/// consumption, not a package.
+fn stored_package_price(
+    mapping: &WUnitMapping,
+    product: &WProductInput,
+    label: &ProductLabel,
+) -> Option<f64> {
+    let (per, money) = stored_money_edge(mapping.to_pair())?;
+    let dollars = convert_measure_with_graph(&money, MeasureKind::Money, &VOLUME_BRIDGE)?.value();
+    package_price_for_amount(dollars, &per, product, label)
 }
 
-fn measured_package_price(mp: &WMeasuredPrice, label: &ProductLabel) -> Option<f64> {
-    if !mp.price.is_finite()
-        || mp.price < 0.0
-        || !mp.amount.value.is_finite()
-        || mp.amount.value <= 0.0
-        || mp
-            .amount
-            .upper_value
-            .is_some_and(|upper| !upper.is_finite() || upper <= 0.0)
-        || mp.amount.unit.trim().is_empty()
-    {
-        return None;
-    }
-    let per = mp.amount.to_measure();
-    if per.kind() == MeasureKind::Money {
-        return None;
-    }
-    package_price_for_amount(mp.price, &per, label)
+fn measured_package_price(
+    mp: &WMeasuredPrice,
+    product: &WProductInput,
+    label: &ProductLabel,
+) -> Option<f64> {
+    let (per, dollars) = valid_measured_price(mp)?;
+    package_price_for_amount(dollars, &per, product, label)
 }
 
 /// What one package of a product costs: the first matching measured price
@@ -987,12 +1026,12 @@ fn package_price(product: &WProductInput, label: &ProductLabel) -> Option<f64> {
     let measured = product
         .measured_prices
         .iter()
-        .find_map(|mp| measured_package_price(mp, label));
+        .find_map(|mp| measured_package_price(mp, product, label));
     let non_each = measured.or_else(|| {
         product
             .unit_mappings
             .iter()
-            .filter_map(|mapping| stored_package_price(mapping, label))
+            .filter_map(|mapping| stored_package_price(mapping, product, label))
             .min_by(f64::total_cmp)
     });
     non_each
@@ -1754,16 +1793,13 @@ fn evaluate_against(
         })
         .filter(|most| shortfall.is_some_and(|least| *most > least + COVERAGE_EPSILON));
     let to_buy = shortfall_upper.or(shortfall);
-    let pricing: Vec<ProductPricing<'_>> = products
-        .iter()
-        .map(|p| ProductPricing::from_product(&p.product))
-        .collect();
+    let prices: Vec<Option<f64>> = products.iter().map(|p| p.product.price).collect();
     let estimated_cost = to_buy
         .filter(|sf| *sf > 0.0 && !basis_unit.is_empty())
         .and_then(|sf| {
             let target = [Measure::new(&basis_unit, sf)];
             graphs
-                .cheapest_money(&pricing, &target, None)
+                .cheapest_money(&prices, &target, None)
                 .map(|resolved| resolved.measure.value())
                 .and_then(finite)
         });
@@ -4262,5 +4298,190 @@ mod tests {
             vec![expensive_with_stale_stored, cheaper_measured],
         ));
         assert!(close(siblings.estimated_cost, 4.0));
+    }
+
+    #[test]
+    fn availability_never_bridges_cup_to_grams_through_stored_money_rows() {
+        let product = WAvailabilityProduct {
+            product: WProductInput {
+                id: "p-no-density".into(),
+                unit_mappings: vec![
+                    mapping(1.0, "cup", 5.0, "dollar"),
+                    mapping(100.0, "g", 3.0, "dollar"),
+                ],
+                measured_prices: vec![WMeasuredPrice {
+                    amount: amt(100.0, "g"),
+                    price: 1.0,
+                }],
+                ..Default::default()
+            },
+            on_hand: vec![amt(100.0, "g")],
+        };
+
+        let graphs = ProductGraphs::new([&product.product]);
+        assert!(
+            graphs
+                .weight(&Measure::new("cup", 1.0), None)
+                .unwrap()
+                .is_none()
+        );
+
+        let result = eval(group(
+            "dry-item",
+            false,
+            vec![need(1.0, "cup", 0)],
+            vec![product],
+        ));
+        assert_eq!(result.basis_unit, "cup");
+        assert_eq!(result.status, WAvailabilityStatus::Unconvertible);
+        assert_eq!(result.have_value, None);
+    }
+
+    #[test]
+    fn multipack_and_mismatched_container_package_prices_apply_to_measured_and_stored() {
+        let mp = |value: f64, unit: &str, price: f64| WMeasuredPrice {
+            amount: amt(value, unit),
+            price,
+        };
+
+        for stored in [false, true] {
+            let with_price = |mut product: WProductInput, unit: &str, dollars: f64| {
+                if stored {
+                    product
+                        .unit_mappings
+                        .push(mapping(1.0, unit, dollars, "dollar"));
+                } else {
+                    product.measured_prices.push(mp(1.0, unit, dollars));
+                }
+                WAvailabilityProduct {
+                    product,
+                    on_hand: vec![],
+                }
+            };
+
+            // 1 each = 6 can, 1 each = 1200 g, $3/can => checkout for 1200 g is $18, not $3.
+            let six_pack = with_price(
+                WProductInput {
+                    id: "p-6pk".into(),
+                    unit_mappings: vec![
+                        mapping(1.0, "each", 6.0, "can"),
+                        mapping(1.0, "each", 1200.0, "g"),
+                    ],
+                    ..Default::default()
+                },
+                "can",
+                3.0,
+            );
+            let out = eval(group(
+                "beans",
+                false,
+                vec![need(1200.0, "g", 0)],
+                vec![six_pack],
+            ));
+            assert_eq!(
+                package(&out).package_price,
+                Some(18.0),
+                "stored={stored}: 6-pack package price"
+            );
+            assert_eq!(
+                out.checkout_cost,
+                Some(18.0),
+                "stored={stored}: 6-pack checkout cost"
+            );
+
+            // Multipack of cans must not accept an unmapped bag price as the package price.
+            let six_pack_bag = with_price(
+                WProductInput {
+                    id: "p-6pk-bag".into(),
+                    unit_mappings: vec![
+                        mapping(1.0, "each", 6.0, "can"),
+                        mapping(1.0, "each", 1200.0, "g"),
+                    ],
+                    ..Default::default()
+                },
+                "bag",
+                3.0,
+            );
+            let out_six_bag = eval(group(
+                "beans",
+                false,
+                vec![need(1200.0, "g", 0)],
+                vec![six_pack_bag],
+            ));
+            assert_eq!(
+                package(&out_six_bag).package_price,
+                None,
+                "stored={stored}: multipack ignores unrelated bag price"
+            );
+            assert_eq!(out_six_bag.checkout_cost, None);
+
+            // A bag price is not used for a product whose package_form, mapped label, or title
+            // names a different container.
+            for (case_name, prod) in [
+                (
+                    "package_form=can",
+                    WProductInput {
+                        id: "p-form".into(),
+                        package_form: Some("can".into()),
+                        unit_mappings: vec![mapping(1.0, "each", 400.0, "g")],
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "mapped can label",
+                    WProductInput {
+                        id: "p-mapped".into(),
+                        unit_mappings: vec![mapping(1.0, "can", 400.0, "g")],
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "titled jar",
+                    WProductInput {
+                        id: "p-titled".into(),
+                        name: Some("Synthetic Sauce Jar".into()),
+                        unit_mappings: vec![mapping(1.0, "each", 400.0, "g")],
+                        ..Default::default()
+                    },
+                ),
+            ] {
+                let g = eval(group(
+                    "item",
+                    false,
+                    vec![need(400.0, "g", 0)],
+                    vec![with_price(prod, "bag", 3.0)],
+                ));
+                assert_eq!(
+                    package(&g).package_price,
+                    None,
+                    "stored={stored}, {case_name}: bag price must not apply"
+                );
+                assert_eq!(g.checkout_cost, None);
+            }
+
+            // Matching container package_form accepts the bag price.
+            let matching_bag = with_price(
+                WProductInput {
+                    id: "p-bag".into(),
+                    package_form: Some("bag".into()),
+                    unit_mappings: vec![mapping(1.0, "each", 400.0, "g")],
+                    ..Default::default()
+                },
+                "bag",
+                3.0,
+            );
+            let out_bag = eval(group(
+                "item",
+                false,
+                vec![need(400.0, "g", 0)],
+                vec![matching_bag],
+            ));
+            assert_eq!(
+                package(&out_bag).package_price,
+                Some(3.0),
+                "stored={stored}: matching bag form"
+            );
+            assert_eq!(out_bag.checkout_cost, Some(3.0));
+        }
     }
 }

@@ -75,6 +75,7 @@ export type RecipeCostingIngredient = Pick<
       | "primaryGtin"
     > & {
       name?: string;
+      packageForm?: string | null;
       measuredPrices: readonly ProductMeasuredPrice[];
       pricing?: Pick<
         RawProductWithMappingsAndFood["pricing"],

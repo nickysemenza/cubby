@@ -16,12 +16,9 @@ use ingredient::DensityQualifier;
 use ingredient::unit::{Measure, MeasureKind};
 
 use super::graphs::{
-    ProductGraphs, ProductPricing, ResolvedConversion, is_valid_measured_price,
-    uniform_container_package_size,
+    ProductGraphs, ResolvedConversion, product_price_edges, uniform_container_package_size,
 };
-use crate::food_mappings::{
-    ProductPairs, WMeasuredPrice, WProductInput, product_non_price_mapping_pairs,
-};
+use crate::food_mappings::{ProductPairs, WProductInput, product_non_price_mapping_pairs};
 
 type Pair = (Measure, Measure);
 
@@ -149,7 +146,6 @@ pub(super) struct Alternative {
     pub formulation: usize,
     pub graphs: ProductGraphs,
     pub price: Option<f64>,
-    pub measured_prices: Vec<WMeasuredPrice>,
     /// Nutrient units this product knows only as label-inferred zeros.
     pub inferred_units: HashSet<String>,
     /// USDA supplements on a label, keyed by the nutrient unit actually used.
@@ -260,12 +256,13 @@ impl ProductAlternatives {
                     .chain(measured.iter().map(|e| e.pair.clone()))
                     .chain(pairs.label.iter().cloned())
                     .collect();
+                let price_edges =
+                    product_price_edges(&product.measured_prices, pairs.money.clone());
                 Alternative {
                     id: product.id.clone(),
                     formulation,
-                    graphs: ProductGraphs::single(edges, pairs.package.clone()),
+                    graphs: ProductGraphs::single(edges, pairs.package.clone(), price_edges),
                     price: product.price,
-                    measured_prices: product.measured_prices.clone(),
                     inferred_units: inferred.iter().map(|e| e.unit.clone()).collect(),
                     supplements: measured
                         .iter()
@@ -318,7 +315,7 @@ impl ProductAlternatives {
     pub fn has_price(&self) -> bool {
         self.products
             .iter()
-            .any(|p| p.price.is_some() || p.measured_prices.iter().any(is_valid_measured_price))
+            .any(|p| p.price.is_some() || p.graphs.has_price_edges())
     }
 
     /// True when reading an unmapped container (`1 can`) as one package cannot
@@ -344,15 +341,11 @@ impl ProductAlternatives {
         self.products
             .iter()
             .filter_map(|product| {
-                let pricing = [ProductPricing {
-                    price: product.price,
-                    measured_prices: &product.measured_prices,
-                }];
                 let resolved = parts
                     .iter()
                     .map(|amounts| {
                         product.graphs.cheapest_money_bridging(
-                            &pricing,
+                            &[product.price],
                             amounts,
                             qualifier,
                             bridge_container,

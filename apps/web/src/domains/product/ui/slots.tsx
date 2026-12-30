@@ -1,5 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductLabelNutrition } from "@cubby/schemas/nutrition";
+import type { ProductMeasuredPrice } from "@cubby/schemas/product-fields";
 import { type FunctionComponent, useMemo } from "react";
 
 import { EvidenceNotes } from "~/domains/nutrition/ui/evidence-notes";
@@ -17,10 +18,11 @@ import { productConversionCoverage } from "~/lib/conversion-coverage";
 import { productEvidence } from "~/lib/label-nutrition";
 import {
   getAllUnitMappingsFromProduct,
-  getProductDisplayBatch,
+  getProductDisplays,
   priceProductAmounts,
   type ProductMappingInput,
 } from "~/lib/unit-mapping-utils";
+import { measuredPricesOf } from "~/lib/unit-price-format";
 import { Description } from "~/ui/primitives/description";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -31,15 +33,13 @@ function productMappingInput(
   product: Parameters<DetailSlotComponent<"product">>[0]["record"],
   food: ReturnType<typeof fieldValueOf<typeof product.fields.food>>,
   price: ReturnType<typeof fieldValueOf<typeof product.fields.price>>,
-  measuredPrices: NonNullable<
-    ReturnType<typeof fieldValueOf<typeof product.fields.pricing>>
-  >["measuredPrices"],
+  measuredPrices: readonly ProductMeasuredPrice[],
 ): ProductMappingInput {
   return {
     ...product,
     food,
     price,
-    measuredPrices: measuredPrices ?? [],
+    measuredPrices,
   };
 }
 
@@ -55,9 +55,7 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
 }) => {
   const effectiveProductFood = fieldValueOf(product.fields.food);
   const effectiveProductPrice = fieldValueOf(product.fields.price);
-  const effectiveMeasuredPrices = fieldValueOf(
-    product.fields.pricing,
-  )?.measuredPrices;
+  const effectiveMeasuredPrices = measuredPricesOf(product.fields);
   const effectiveProductBrandName = fieldValueOf(product.fields.brandName);
 
   const mappingInput = useMemo(
@@ -161,7 +159,7 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
 }) => {
   const food = fieldValueOf(product.fields.food);
   const price = fieldValueOf(product.fields.price);
-  const measuredPrices = fieldValueOf(product.fields.pricing)?.measuredPrices;
+  const measuredPrices = measuredPricesOf(product.fields);
   const { mappingInput, mappings, unitPrice, coverage, differences } =
     useMemo(() => {
       const mappingInput = productMappingInput(
@@ -170,7 +168,7 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
         price,
         measuredPrices,
       );
-      const [display] = getProductDisplayBatch([mappingInput]);
+      const [display] = getProductDisplays([mappingInput]);
       const mappings = display?.unitPriceMappings ?? [];
       return {
         mappingInput,

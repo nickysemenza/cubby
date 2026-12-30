@@ -10,9 +10,11 @@ import type {
 } from "@cubby/schemas/product-raw-read";
 import { z } from "zod";
 
-import { type ProductMappingInput } from "~/lib/unit-mapping-utils";
+import {
+  getProductDisplays,
+  type ProductMappingInput,
+} from "~/lib/unit-mapping-utils";
 import { unitPriceLabel } from "~/server/generic/list/repo/list-display-labels";
-import { getProductDisplays } from "~/server/lib/product-display";
 
 // Nested categories are already public here; applicability comes from the selected price decision.
 const unitPriceReadInput = rawProductList.pick({

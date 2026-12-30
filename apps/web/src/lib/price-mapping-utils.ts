@@ -4,7 +4,7 @@ import { round2 } from "@cubby/schemas/values/money";
 
 import { convertAmountsToPrice } from "~/lib/recipe-costing";
 import {
-  getProductDisplayBatch,
+  getProductDisplays,
   type ProductMappingInput,
 } from "~/lib/unit-mapping-utils";
 import { unitKindOrNull } from "~/lib/wasm";
@@ -159,7 +159,7 @@ export const ingredientUnitPrices = (
   products: readonly ProductMappingInput[],
 ): PerUnitPrices => {
   if (products.length === 0) return { natural: null, perGram: null };
-  const displays = getProductDisplayBatch(products);
+  const displays = getProductDisplays(products);
   const priced = displays
     .map((d) => d.unitPrice)
     .filter((u) => u.natural !== null || u.perGram !== null);

@@ -3,10 +3,10 @@ import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { describe, expect, it } from "vite-plus/test";
 
 import { convertAmountToPrice, safeConvertAmount } from "~/lib/recipe-costing";
-import { getProductDisplays } from "~/server/lib/product-display";
 
 import {
   getAllUnitMappingsFromProduct,
+  getProductDisplays,
   toWFoodInput,
   usdaFoodState,
 } from "./unit-mapping-utils";
