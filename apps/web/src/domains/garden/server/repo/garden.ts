@@ -61,10 +61,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
-import {
-  buildPartialUpdateValues,
-  mapImages,
-} from "~/server/db/helpers/transform";
+import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   entityLink,
@@ -90,6 +87,7 @@ import {
   liveLinks,
   ofLinkKind,
 } from "~/server/generic/entity-links/repo/entity-links";
+import { galleryReads } from "~/server/generic/list/repo/declared-reads";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import {
   resolveAllOrThrow,
@@ -875,14 +873,6 @@ export const gardenEntryScaffold = listScaffold("gardenEntry", gardenEntry, {
         });
         return new Map(rows.map((row) => [row.id, row.location]));
       });
-      const attachments = bind.ids(async ({ db, ids }) => {
-        const rows = await getRelationalDb(db).query.gardenEntry.findMany({
-          where: byEntryIds(ids),
-          columns: { id: true },
-          with: { images: { with: { image: true } } },
-        });
-        return new Map(rows.map((row) => [row.id, mapImages(row.images)]));
-      });
       const plantings = bind.ids(({ db, ids }) => loadEntryPlantings(db, ids));
       const locationOf = (
         row: { id: string },
@@ -913,10 +903,7 @@ export const gardenEntryScaffold = listScaffold("gardenEntry", gardenEntry, {
           }),
           (row, loaded) => entryPlantingFields(loaded.get(row.id) ?? []),
         ),
-        attachments.fields(
-          rawGardenEntryListItemOut.pick({ images: true }),
-          (row, loaded) => ({ images: loaded.get(row.id) ?? [] }),
-        ),
+        galleryReads(bind, rawGardenEntryListItemOut),
       ];
     },
   },
