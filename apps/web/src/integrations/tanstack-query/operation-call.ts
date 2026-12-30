@@ -290,24 +290,26 @@ async function dispatchServerOperation(
   );
 }
 
-let dispatchOverride: StartDispatch | null = null;
+let dispatchOverrides: readonly { dispatch: StartDispatch }[] = [];
 
 /**
  * Test seam: route every operation through `dispatch` until the returned
  * restore runs. The browser test harness uses it so an unmocked read fails
  * inside the test instead of reaching the real dispatcher and rejecting after
- * teardown.
+ * teardown. Each restore removes only its own override, so harnesses disposed
+ * out of order cannot leave one behind for later test files.
  */
 export function overrideOperationDispatch(dispatch: StartDispatch): () => void {
-  const previous = dispatchOverride;
-  dispatchOverride = dispatch;
+  const override = { dispatch };
+  dispatchOverrides = [...dispatchOverrides, override];
   return () => {
-    dispatchOverride = previous;
+    dispatchOverrides = dispatchOverrides.filter((entry) => entry !== override);
   };
 }
 
 const dispatchStart: StartDispatch = (operation, input, transport) => {
-  if (dispatchOverride) return dispatchOverride(operation, input, transport);
+  const override = dispatchOverrides.at(-1);
+  if (override) return override.dispatch(operation, input, transport);
   if (!import.meta.env.SSR)
     return dispatchBrowserOperation(operation, input, transport);
   return dispatchServerOperation(operation, input, transport);
@@ -381,7 +383,7 @@ export function operationCall<Input, Output>(config: {
             const isClientDispatch =
               !config.dispatch &&
               (!import.meta.env.SSR ||
-                dispatchOverride !== null ||
+                dispatchOverrides.length > 0 ||
                 typeof window !== "undefined");
             const explicitKey = options?.idempotencyKey?.trim() || undefined;
             const embeddedKey = receiptSupported
