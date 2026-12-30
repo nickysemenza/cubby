@@ -48,18 +48,44 @@ describe("withHtmlNoCache", () => {
     expect(await decorated.json()).toEqual({ ok: true });
   });
 
-  it("adds canary correlation and schema diagnostics without reading the body", async () => {
+  it("adds canary correlation, worker identity, and schema diagnostics without reading the body", async () => {
     const response = Response.json({ ok: true });
     const decorated = withResponseDiagnostics(response, {
       requestId: "ray-canary-test",
+      workerName: "cubby",
       workerVersion: "worker-version-test",
     });
 
     expect(decorated.headers.get("x-request-id")).toBe("ray-canary-test");
+    expect(decorated.headers.get("x-cubby-worker")).toBe("cubby");
     expect(decorated.headers.get("x-cubby-worker-version")).toBe(
       "worker-version-test",
     );
     expect(decorated.headers.get("x-cubby-telemetry-schema")).toBe("1");
+    expect(await decorated.json()).toEqual({ ok: true });
+  });
+
+  it("preserves upstream worker identity and version on forwarded responses", async () => {
+    const upstream = Response.json(
+      { ok: true },
+      {
+        headers: {
+          "x-cubby-worker": "cubby-background",
+          "x-cubby-worker-version": "bg-version-1",
+        },
+      },
+    );
+    const decorated = withResponseDiagnostics(upstream, {
+      requestId: "ray-forward-test",
+      workerName: "cubby",
+      workerVersion: "web-version-2",
+    });
+
+    expect(decorated.headers.get("x-cubby-worker")).toBe("cubby-background");
+    expect(decorated.headers.get("x-cubby-worker-version")).toBe(
+      "bg-version-1",
+    );
+    expect(decorated.headers.get("x-request-id")).toBe("ray-forward-test");
     expect(await decorated.json()).toEqual({ ok: true });
   });
 

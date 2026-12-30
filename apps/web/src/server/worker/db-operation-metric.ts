@@ -15,6 +15,7 @@ import type {
   DbOpMetricInput,
 } from "~/server/observability/analytics-engine";
 import { createLogger } from "~/server/observability/log";
+import { resolveWorkerName } from "~/server/worker/worker-name";
 
 const log = createLogger("analytics-engine");
 
@@ -86,7 +87,16 @@ export function recordWorkerDbOperationMetric(
     (input.operations ?? "").slice(0, 256),
     input.release.slice(0, 64),
   ];
-  if (input.metrics.slowestQueryId) {
+  if (input.worker) {
+    blobs.push(
+      input.routine ? "routine" : "",
+      input.metrics.slowestQueryId?.slice(0, 64) ?? "",
+      input.metrics.slowestQueryId
+        ? (input.metrics.slowestQueryPhase ?? "control")
+        : "",
+      input.worker.slice(0, 64),
+    );
+  } else if (input.metrics.slowestQueryId) {
     blobs.push(
       input.routine ? "routine" : "",
       input.metrics.slowestQueryId.slice(0, 64),
@@ -159,6 +169,7 @@ export async function withInvocationDbOperationMetric<T>(
               ...labels,
               status,
               release,
+              worker: resolveWorkerName(env),
               durationMs: performance.now() - startedAt,
               metrics,
             },

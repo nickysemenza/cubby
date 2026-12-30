@@ -2,6 +2,7 @@
 // entry module does not import: that module loads the operation registry.
 const REQUEST_ID_HEADER = "x-request-id";
 const HTML_CACHE_CONTROL = "private, no-cache, must-revalidate";
+const WORKER_NAME_HEADER = "x-cubby-worker";
 const WORKER_VERSION_HEADER = "x-cubby-worker-version";
 const TELEMETRY_SCHEMA_HEADER = "x-cubby-telemetry-schema";
 export const TELEMETRY_SCHEMA_VERSION = "1";
@@ -10,6 +11,7 @@ export function withResponseDiagnostics(
   response: Response,
   diagnostics: {
     requestId?: string;
+    workerName?: string;
     workerVersion: string;
   },
 ): Response {
@@ -26,7 +28,14 @@ export function withResponseDiagnostics(
   if (diagnostics.requestId) {
     headers.set(REQUEST_ID_HEADER, diagnostics.requestId);
   }
-  headers.set(WORKER_VERSION_HEADER, diagnostics.workerVersion);
+  // Preserve the handling Worker identity and version when `cubby` forwards a
+  // response produced by `cubby-background`.
+  if (diagnostics.workerName && !headers.has(WORKER_NAME_HEADER)) {
+    headers.set(WORKER_NAME_HEADER, diagnostics.workerName);
+  }
+  if (!headers.has(WORKER_VERSION_HEADER)) {
+    headers.set(WORKER_VERSION_HEADER, diagnostics.workerVersion);
+  }
   headers.set(TELEMETRY_SCHEMA_HEADER, TELEMETRY_SCHEMA_VERSION);
   return new Response(response.body, {
     status: response.status,

@@ -22,6 +22,7 @@ import {
 } from "~/server/worker/background-jobs";
 
 import { TELEMETRY_SCHEMA_VERSION } from "./response-headers";
+import { resolveWorkerName } from "./worker-name";
 
 const cronLog = createLogger("cron");
 
@@ -76,13 +77,16 @@ export async function runScheduledInvocation(
   services: ScheduledServices = scheduledServices,
 ) {
   const workload = placed ? "scheduled.placed" : "scheduled";
+  const workerName = resolveWorkerName(env);
   Sentry.setTags({
+    worker: workerName,
     workload,
     cron: controller.cron,
     ...(forwardId ? { forward_id: forwardId } : {}),
   });
   return withLogContext(
     {
+      worker: workerName,
       workload,
       cron: controller.cron,
       ...(forwardId ? { forwardId } : {}),
@@ -168,6 +172,7 @@ export async function runScheduledInvocation(
             });
           },
           {
+            "cubby.worker": workerName,
             "cubby.workload": placed ? "scheduled.placed" : "scheduled",
             ...(forwardId ? { "cubby.forward.id": forwardId } : {}),
             "cloudflare.cron": controller.cron,
