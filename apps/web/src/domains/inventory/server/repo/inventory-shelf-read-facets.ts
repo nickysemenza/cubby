@@ -11,6 +11,7 @@ import type {
 import {
   nearbyProductColors,
   productColorFamily,
+  familySwatch,
 } from "@cubby/schemas/product-color";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 
@@ -162,10 +163,14 @@ export function selectInventoryShelfRows<Row extends FacetItem>(
             label: `All ${label}`,
             count: all.count,
             quantity: all.quantity,
+            hex: null,
           },
           ...[...options.values()]
             .sort((a, b) => a.label.localeCompare(b.label))
-            .map(({ unit: _unit, ...choice }) => choice),
+            .map(({ unit: _unit, ...choice }) => ({
+              ...choice,
+              hex: field === "color" ? familySwatch(choice.value) : null,
+            })),
         ],
       ] as const;
     },

@@ -14,8 +14,13 @@ extension CubbyClient {
 
     /// Saves a brand's color, or the shared word when `brandId` is nil.
     @discardableResult
-    public func setColor(_ input: SetColorInput) async throws -> ColorRecord {
+    public func setColor(_ input: SetColorInput) async throws -> SavedColor {
         try await native_color_setColor(body: input)
+    }
+
+    /// Puts a color back as it was before `saved`. Refuses when it changed since.
+    public func undoColor(_ saved: SavedColor) async throws {
+        _ = try await native_color_undoColorChange(body: .init(id: saved.id, savedAt: saved.updatedAt))
     }
 
     /// Gives one product its own shade; nil `own` returns it to its brand's color.

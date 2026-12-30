@@ -25,7 +25,13 @@ function show(tree = COLOR_TREE, initial?: FamilyChoice) {
     async (operation, input) => {
       calls.push({ operation, input });
       return operation === "color.setColor"
-        ? { ok: true, data: tree.colors.find(({ record }) => record)?.record }
+        ? {
+            ok: true,
+            data: {
+              ...tree.colors.find(({ record }) => record)?.record,
+              changed: true,
+            },
+          }
         : { ok: true, data: [] };
     },
   );

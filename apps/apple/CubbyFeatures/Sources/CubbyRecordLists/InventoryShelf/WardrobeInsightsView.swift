@@ -73,8 +73,13 @@
                     NavigationLink {
                         WardrobeOwnershipDetail(bucket: bucket, memberID: memberID)
                     } label: {
-                        LabeledContent(bucket.label) {
+                        LabeledContent {
                             Text(inventoryShelfPieceCount(bucket.count)).monospacedDigit()
+                        } label: {
+                            HStack(spacing: CubbyTokens.Space.sm) {
+                                if let shade = bucket.hex { ColorSwatch(hexes: [shade], size: .small) }
+                                Text(bucket.label)
+                            }
                         }
                     }
                 }

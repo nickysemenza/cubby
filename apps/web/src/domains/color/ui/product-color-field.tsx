@@ -3,7 +3,6 @@ import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import { toast } from "sonner";
 
 import { color as colorOperations } from "~/integrations/tanstack-query/generated/domains/color.gen";
 import { Button } from "~/ui/primitives/button";
@@ -26,6 +25,7 @@ import {
   shadeDraft,
 } from "./shade-draft";
 import { ShadeFields } from "./shade-fields";
+import { restoreOwn, useColorSaved } from "./use-color-undo";
 
 type Scope = "shared" | "product";
 
@@ -168,29 +168,34 @@ function ProductColorEditor({
   const setOwn = useMutation(colorOperations.setProductColor.mutationOptions());
   const pending = setColor.isPending || setOwn.isPending;
   const error = setColor.error ?? setOwn.error;
-  const done = (message: string) => {
-    toast.success(message);
+  const saved = useColorSaved();
+  const done = (...report: Parameters<typeof saved>) => {
+    saved(...report);
     onOpenChange(false);
   };
 
   const save = async () => {
     const { value } = reading;
     if (!value || pending) return;
-    const { productId, brand, color, own } = product;
+    const { productId, brand, own } = product;
     try {
       if (scope === "product") {
         await setOwn.mutateAsync({ productId, own: value });
-      } else if (color.name) {
-        await setColor.mutateAsync({
+        done("Color saved", { own: restoreOwn(product) });
+      } else if (product.color.name) {
+        const color = await setColor.mutateAsync({
           family: value.family,
           hex: value.hex,
-          name: entry?.name ?? color.name,
+          name: entry?.name ?? product.color.name,
           brandId: brand?.id ?? null,
         });
         // Choosing the shared color for this product means it uses it again.
         if (own) await setOwn.mutateAsync({ productId, own: null });
+        done("Color saved", {
+          color,
+          own: own ? restoreOwn(product) : undefined,
+        });
       }
-      done("Color saved");
     } catch {
       // SILENT: the overlay shows the mutation's own error.
     }
@@ -303,6 +308,7 @@ function ProductColorEditor({
                       product.brand
                         ? "Using the brand color"
                         : "Using the shared color",
+                      { own: restoreOwn(product) },
                     ),
                 },
               )

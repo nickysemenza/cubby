@@ -14,7 +14,7 @@ import {
 } from "./identifier-fields";
 import { inventoryTag, inventoryTagGroup } from "./inventory-tags";
 import { productColorFact } from "./color";
-import { productColorFamily } from "./product-color";
+import { productColorFamily, productSwatchHex } from "./product-color";
 import { withNativeMeta } from "./values/native-schema-meta";
 
 const scope = z
@@ -123,6 +123,8 @@ const facetChoice = z
     label: z.string(),
     count,
     quantity,
+    /** The shade to draw beside a color; null for any other choice. */
+    hex: productSwatchHex.nullable(),
   })
   .meta({ id: "InventoryShelfFacetChoice" });
 

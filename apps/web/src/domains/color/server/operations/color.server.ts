@@ -24,7 +24,12 @@ export const colorHandlers = implementOperationDomain(colorContract, {
     deleteColor(context.db, input.id, context.actorContext),
   undoColorChange: async (context, input) => ({
     id: input.id,
-    color: await undoColorChange(context.db, input.id, context.actorContext),
+    color: await undoColorChange(
+      context.db,
+      input.id,
+      context.actorContext,
+      input,
+    ),
   }),
   fillProductColors: (context, input) =>
     fillProductColors(context.db, input, context.actorContext),

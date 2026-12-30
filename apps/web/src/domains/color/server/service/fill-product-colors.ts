@@ -211,7 +211,7 @@ export async function undoColorFill(
     undoTitleColor(db, await resolveOrThrow(db, "product", id), actor),
   );
   await attempt(colorIds, undone.colorIds, async (id) => {
-    await undoColorChange(db, id, actor, "fill");
+    await undoColorChange(db, id, actor, { only: "fill" });
     return null;
   });
   return { undone, skipped };

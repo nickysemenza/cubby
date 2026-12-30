@@ -6,7 +6,6 @@ import type {
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import { toast } from "sonner";
 
 import { color as colorOperations } from "~/integrations/tanstack-query/generated/domains/color.gen";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -26,6 +25,7 @@ import {
   shadeDraft,
 } from "./shade-draft";
 import { ShadeFields } from "./shade-fields";
+import { useColorSaved } from "./use-color-undo";
 
 /** A brand's own color, or the word every brand shares when it has no brand. */
 export interface ColorTarget {
@@ -59,6 +59,7 @@ export function ColorEditor({
   };
   const mixed = isMixedName(target.record, target.shade);
   const save = useMutation(colorOperations.setColor.mutationOptions());
+  const saved = useColorSaved();
   const reading = readShadeDraft(draft, palette, target.typical ?? NO_SHADE);
   const submit = () => {
     if (!reading.value || save.isPending) return;
@@ -71,8 +72,8 @@ export function ColorEditor({
         brandId: target.brand?.id ?? null,
       },
       {
-        onSuccess: () => {
-          toast.success("Color saved");
+        onSuccess: (color) => {
+          saved("Color saved", { color });
           onOpenChange(false);
         },
       },

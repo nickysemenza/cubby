@@ -1,6 +1,10 @@
 import CubbyAPI
 import SwiftUI
 
+#if os(iOS)
+    import UIKit
+#endif
+
 /// The shades of one color, already resolved by the server. One shade fills the swatch, two split
 /// it in halves, an unknown shade is a dashed outline and three or more colors draw nothing.
 /// Decorative: the color's name always sits beside it, so VoiceOver skips the swatch.
@@ -99,6 +103,27 @@ package extension ProductColorFact {
         return families.isEmpty ? nil : families.map(\.rawValue).joined(separator: ", ")
     }
 }
+
+#if os(iOS)
+    package extension Image {
+        /// A small swatch for a menu row. Menus draw images and text, never other views.
+        init(menuSwatch hex: ProductSwatchHex) {
+            let side = 18.0
+            let format = UIGraphicsImageRendererFormat.preferred()
+            let bounds = CGRect(x: 0, y: 0, width: side, height: side)
+            let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
+                let dot = UIBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1))
+                UIColor(Color(swatchHex: hex) ?? .clear).setFill()
+                dot.fill()
+                // One gray edge keeps white and black shades visible in both appearances.
+                UIColor.systemGray.setStroke()
+                dot.lineWidth = 1
+                dot.stroke()
+            }
+            self.init(uiImage: image.withRenderingMode(.alwaysOriginal))
+        }
+    }
+#endif
 
 package extension Color {
     /// A stored `#RRGGBB` shade.

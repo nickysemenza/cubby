@@ -357,6 +357,7 @@ export async function readProductColor(
   if (!row) throw new Error("A resolved product has no row.");
   const { brand } = row;
   const name = row.color?.trim();
+  const held = noColor.get(id);
   const record = name ? colorRowOf(book, row.brandId, name) : undefined;
   const [images, productCount] = await Promise.all([
     brandImages(db, brand ? [brand] : []),
@@ -365,7 +366,13 @@ export async function readProductColor(
   return {
     productId: parseShortcodeFor("product", input.productId),
     brand: brand && pillBrand(brand, images),
-    color: resolveProductColor(book, { ...row, ...noColor.get(id) }),
+    color: resolveProductColor(book, { ...row, ...held }),
+    unset: [
+      ...(held?.noColor && !row.colorFamily ? (["colorFamily"] as const) : []),
+      ...(held?.noSecondColor && !row.secondaryColorFamily
+        ? (["secondaryColorFamily"] as const)
+        : []),
+    ],
     own: hasOwnColor(row)
       ? {
           family: productColorFamily.safeParse(row.colorFamily).data ?? null,
@@ -391,11 +398,12 @@ const OWN_COLOR_FIELDS = [
 /**
  * Give one product its own shade through the ordinary product update, which
  * audits it and holds it against Cubby's own fills. Null clears it and lets go
- * of the hold, so the brand's color applies again.
+ * of the hold, so the brand's color applies again, except for a family in
+ * `unset`: that one goes back to being held empty.
  */
 export async function setProductColor(
   db: Database,
-  { productId, own }: SetProductColorInput,
+  { productId, own, unset = [] }: SetProductColorInput,
   actor: ActorContext,
 ): Promise<ProductColorOut> {
   const id: ProductId = await resolveOrThrow(db, "product", productId);
@@ -415,7 +423,13 @@ export async function setProductColor(
       actor,
       decided.map((field) => ({
         channel: "assignment",
-        kind: own ? (values[field] ? "set" : "none") : "release",
+        kind: own
+          ? values[field]
+            ? "set"
+            : "none"
+          : unset.some((family) => family === field)
+            ? "none"
+            : "release",
         subject: recordScopeKey("product", id),
         field,
         value: values[field],
