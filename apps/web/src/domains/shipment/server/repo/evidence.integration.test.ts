@@ -78,6 +78,7 @@ import { getEntityGraph } from "~/server/generic/entity-graph/repo/entity-graph"
 import { getConnectedRecords } from "~/server/generic/entity-links/repo/connected-records";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import { insertWithShortcode as insertDirect } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import {
   createProductIdentityFixture,
   makeProductInput,
@@ -1283,6 +1284,7 @@ describe("Shipment retained evidence", () => {
       name: "Competing Store",
       website: "https://www.store.example/shop",
     });
+    await drainFixtureDerivedWrites(ctx.db);
     expect(await readShipmentVendor(uniqueIds)).toBeNull();
 
     // Carrier Vendor website never resolves as seller.
@@ -2187,6 +2189,7 @@ describe("Shipment retained evidence", () => {
         .update(email)
         .set({ orderKeys, mailKeysChecksum })
         .where(eq(email.messageId, messageId));
+      await drainFixtureDerivedWrites(ctx.db);
       return read();
     };
     expect(await keys([orderId], "a".repeat(64))).toMatchObject({
@@ -2207,6 +2210,7 @@ describe("Shipment retained evidence", () => {
       .update(email)
       .set({ ledgerPartyId: other.id })
       .where(eq(email.messageId, messageId));
+    await drainFixtureDerivedWrites(ctx.db);
     expect(await read()).toMatchObject({ vendorId: null });
 
     // Verify unlisted sender and excluded sender receipts do not resolve.
@@ -2230,6 +2234,7 @@ describe("Shipment retained evidence", () => {
         .update(email)
         .set({ orderKeys: [orderId], mailKeysChecksum: candidateChecksum })
         .where(eq(email.messageId, candidateId));
+      await drainFixtureDerivedWrites(ctx.db);
       expect(await read()).toMatchObject({ vendorId: null });
       await getDb(ctx.db)
         .update(email)
@@ -2246,6 +2251,7 @@ describe("Shipment retained evidence", () => {
         mailKeysChecksum: checksum,
       })
       .where(eq(email.messageId, messageId));
+    await drainFixtureDerivedWrites(ctx.db);
     expect(await read()).toMatchObject({ vendorId: seller.shortcode });
 
     await insertWithShortcode(ctx.db, "vendor", {
@@ -2266,6 +2272,7 @@ describe("Shipment retained evidence", () => {
       .update(email)
       .set({ orderKeys: [orderId], mailKeysChecksum: competingChecksum })
       .where(eq(email.messageId, competingId));
+    await drainFixtureDerivedWrites(ctx.db);
     expect(await read()).toMatchObject({ vendorId: null });
 
     // Clean up competing receipt and verify orderId shorter than 8 never matches.
@@ -2273,6 +2280,7 @@ describe("Shipment retained evidence", () => {
       .update(email)
       .set({ orderKeys: [], mailKeysChecksum: competingChecksum })
       .where(eq(email.messageId, competingId));
+    await drainFixtureDerivedWrites(ctx.db);
     expect(await read()).toMatchObject({ vendorId: seller.shortcode });
     await getDb(ctx.db)
       .update(email)
@@ -2283,6 +2291,7 @@ describe("Shipment retained evidence", () => {
       { orderId: "SYN-001" },
       eq(shipment.shortcode, result.shipmentIds[0]!),
     );
+    await drainFixtureDerivedWrites(ctx.db);
     expect(await read()).toMatchObject({ vendorId: null });
   });
 
@@ -2430,6 +2439,7 @@ describe("Shipment retained evidence", () => {
         mailKeysChecksum: receiptChecksum,
       })
       .where(eq(email.messageId, receiptId));
+    await drainFixtureDerivedWrites(ctx.db);
     expect(await readShipmentVendor(corroboratedIds)).toBe(store.shortcode);
 
     // R4b: learned mention resolves unlinked relay email, while carrier token blocks it.
@@ -2454,6 +2464,7 @@ describe("Shipment retained evidence", () => {
       "RELAY-LEARN-02",
       store.id,
     );
+    await drainFixtureDerivedWrites(ctx.db);
     expect(await readShipmentVendor(learnedIds)).toBe(store.shortcode);
 
     const carrier = await insertWithShortcode(ctx.db, "vendor", {
@@ -2515,8 +2526,10 @@ describe("Shipment retained evidence", () => {
         ])
       ).data[0];
     await record("100000000002", seller.id);
+    await drainFixtureDerivedWrites(ctx.db);
     expect(await read()).toMatchObject({ vendorId: null });
     await record("100000000003", seller.id);
+    await drainFixtureDerivedWrites(ctx.db);
     expect(await read()).toMatchObject({
       vendorId: seller.shortcode,
       purchaseId: null,
@@ -2629,6 +2642,7 @@ describe("Shipment retained evidence", () => {
       "100000000009",
       (await insertWithShortcode(ctx.db, "vendor", { name: "Other" })).id,
     );
+    await drainFixtureDerivedWrites(ctx.db);
     expect(await read()).toMatchObject({ vendorId: null });
   });
 

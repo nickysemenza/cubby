@@ -448,8 +448,12 @@ export const purchaseReadSnapshotSink = derivedSink({
   publish: refreshPurchaseReadSnapshots,
 });
 
-const UUID_TEXT_REGEX =
-  "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
+  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
+);
+const UUID_TEXT_REGEX_SQL = sql.raw(
+  "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'",
+);
 
 /**
  * Maximum narrow dirty targets resolved inline per child table and in total by
@@ -459,6 +463,12 @@ const UUID_TEXT_REGEX =
  * and directly dirty `table:Purchase` rows still compute live.
  */
 const DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT = 250;
+const DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT_SQL = sql.raw(
+  String(DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT),
+);
+const DIRTY_PURCHASE_LIVE_OVERLAY_PROBE_LIMIT_SQL = sql.raw(
+  String(DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT + 1),
+);
 
 /**
  * Bounded set of Purchase IDs invalidated by narrow pending child writes in
@@ -498,8 +508,8 @@ const narrowDirtyChildPurchaseIdsSql = (): SQL => sql`
       SELECT d."entityId", d.previous
       FROM "DerivedDirtyTarget" d
       WHERE d.compute = c.compute
-        AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid
-      LIMIT ${DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT + 1}
+        AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID_SQL}
+      LIMIT ${DIRTY_PURCHASE_LIVE_OVERLAY_PROBE_LIMIT_SQL}
     ) t
   ), narrow_dirty AS MATERIALIZED (
     SELECT ct.compute, ct."entityId", ct.previous
@@ -508,7 +518,7 @@ const narrowDirtyChildPurchaseIdsSql = (): SQL => sql`
       SELECT compute
       FROM child_targets
       GROUP BY compute
-      HAVING count(*) <= ${DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT}
+      HAVING count(*) <= ${DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT_SQL}
     )
   ), resolved_ids AS MATERIALIZED (
     (
@@ -532,7 +542,7 @@ const narrowDirtyChildPurchaseIdsSql = (): SQL => sql`
       ) prev
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS prior(id)
       JOIN "Expense" e ON e.id = CASE
-        WHEN prior.id ~* ${UUID_TEXT_REGEX}
+        WHEN prior.id ~* ${UUID_TEXT_REGEX_SQL}
         THEN prior.id::uuid END
       WHERE e."purchaseId" IS NOT NULL
       UNION
@@ -550,7 +560,7 @@ const narrowDirtyChildPurchaseIdsSql = (): SQL => sql`
           AND jsonb_typeof(d.previous->'purchaseId') = 'array'
       ) prev
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
-      WHERE val ~* ${UUID_TEXT_REGEX}
+      WHERE val ~* ${UUID_TEXT_REGEX_SQL}
       UNION
       SELECT NULLIF(val, '')::uuid AS id
       FROM (
@@ -560,7 +570,7 @@ const narrowDirtyChildPurchaseIdsSql = (): SQL => sql`
           AND jsonb_typeof(d.previous->'linkedPurchaseId') = 'array'
       ) prev
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
-      WHERE val ~* ${UUID_TEXT_REGEX}
+      WHERE val ~* ${UUID_TEXT_REGEX_SQL}
       UNION
       SELECT p.id
       FROM (
@@ -571,7 +581,7 @@ const narrowDirtyChildPurchaseIdsSql = (): SQL => sql`
       ) prev
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
       JOIN "Purchase" p ON p.id = CASE
-        WHEN val ~* ${UUID_TEXT_REGEX}
+        WHEN val ~* ${UUID_TEXT_REGEX_SQL}
         THEN val::uuid END
       UNION
       SELECT p.id
@@ -583,7 +593,7 @@ const narrowDirtyChildPurchaseIdsSql = (): SQL => sql`
       ) prev
       CROSS JOIN LATERAL jsonb_array_elements_text(prev.vals) AS val
       JOIN "Purchase" p ON p.id = CASE
-        WHEN val ~* ${UUID_TEXT_REGEX}
+        WHEN val ~* ${UUID_TEXT_REGEX_SQL}
         THEN val::uuid END
       UNION
       SELECT ea."entityId" AS id
@@ -670,11 +680,11 @@ const narrowDirtyChildPurchaseIdsSql = (): SQL => sql`
         AND d.compute = 'table:Run'
         AND ${notDeleted("p")}
     )
-    LIMIT ${DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT + 1}
+    LIMIT ${DIRTY_PURCHASE_LIVE_OVERLAY_PROBE_LIMIT_SQL}
   )
   SELECT id
   FROM resolved_ids
-  WHERE (SELECT count(*) <= ${DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT} FROM resolved_ids)
+  WHERE (SELECT count(*) <= ${DIRTY_PURCHASE_LIVE_OVERLAY_LIMIT_SQL} FROM resolved_ids)
 `;
 
 /**
@@ -737,7 +747,7 @@ export const dirtyPurchaseSnapshotIdsSql = (): SQL => sql`
   SELECT d."entityId"
   FROM "DerivedDirtyTarget" d
   WHERE d.compute IN ('table:Purchase', 'purchase.readSnapshot')
-    AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID}::uuid
+    AND d."entityId" <> ${DERIVED_BROAD_ENTITY_ID_SQL}
   UNION
   SELECT child_dirty.id
   FROM (${narrowDirtyChildPurchaseIdsSql()}) child_dirty
