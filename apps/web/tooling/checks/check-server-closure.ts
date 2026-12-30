@@ -54,6 +54,9 @@ const ROOTED_CLOSURES = {
   backgroundDispatch: "assets/server/workflows/background-tasks/dispatch-v4.js",
   /** The MCP server, before any tool loads its binding. */
   mcpServer: "assets/server/mcp/server.js",
+  /** What a typed search loads beyond browser dispatch: often a cold isolate's first request. */
+  lexicalSearch:
+    "assets/server/generic/search/operations/lexical-search.server.js",
 } as const;
 
 type ClosureScope =
@@ -152,6 +155,7 @@ function measureServerClosure(sources: ReadonlyMap<string, string>) {
       ROOTED_CLOSURES.backgroundDispatch,
     ),
     mcpServer: traceImports(staticImports, ROOTED_CLOSURES.mcpServer),
+    lexicalSearch: traceImports(staticImports, ROOTED_CLOSURES.lexicalSearch),
   };
   const graphs = { entry, browserDispatch, firstRequest: parent, ...rooted };
 
@@ -170,6 +174,11 @@ function measureServerClosure(sources: ReadonlyMap<string, string>) {
     coordinatorServices: closure(rooted.coordinatorServices.keys()),
     backgroundDispatch: closure(rooted.backgroundDispatch.keys()),
     mcpServer: closure(rooted.mcpServer.keys()),
+    lexicalSearch: closure(
+      [...rooted.lexicalSearch.keys()].filter(
+        (file) => !browserDispatch.has(file),
+      ),
+    ),
     total: closure(sources.keys()),
     chainTo(file: string, scope: ClosureScope = "firstRequest"): string[] {
       const graph = graphs[scope];
@@ -294,6 +303,19 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
     label: "entity kernel MCP actions",
     test: /(?:^|\/)apps\/web\/src\/server\/mcp\/kernel-actions\.ts$/,
   },
+  { scope: "lexicalSearch", ...DRIZZLE_SCHEMA_BAN },
+  { scope: "lexicalSearch", ...GENERATED_ENTITY_METADATA_BAN },
+  // Reading stored search rows needs none of the code that writes them.
+  {
+    scope: "lexicalSearch",
+    label: "domain repository, writer or reconciliation",
+    test: /(?:^|\/)apps\/web\/src\/domains\/[^/]+\/server\//,
+  },
+  {
+    scope: "lexicalSearch",
+    label: "entity repository runtime, search writer, derived or semantic code",
+    test: /(?:^|\/)apps\/web\/src\/server\/(?:entity-kernel\/(?:repo\/|scaffold)|generic\/(?!search\/)|generic\/search\/repo\/search-document\.ts$|ai\/)/,
+  },
 ];
 
 /** Bundler-synthesized runtime helpers emitted without user source maps. */
@@ -404,7 +426,7 @@ function finalizeClosureReport(
     `[check-server-closure] entry ${mb(report.entry.bytes)} (${report.entry.files.length} files), browser dispatch ${mb(report.browserDispatch.bytes)} (${report.browserDispatch.files.length} files), first request ${mb(report.firstRequest.bytes)} (${report.firstRequest.files.length} files), total ${mb(report.total.bytes)}`,
   );
   console.log(
-    `[check-server-closure] coordinator services ${mb(report.coordinatorServices.bytes)} (${report.coordinatorServices.files.length} files), background dispatch ${mb(report.backgroundDispatch.bytes)} (${report.backgroundDispatch.files.length} files), MCP server ${mb(report.mcpServer.bytes)} (${report.mcpServer.files.length} files)`,
+    `[check-server-closure] coordinator services ${mb(report.coordinatorServices.bytes)} (${report.coordinatorServices.files.length} files), background dispatch ${mb(report.backgroundDispatch.bytes)} (${report.backgroundDispatch.files.length} files), MCP server ${mb(report.mcpServer.bytes)} (${report.mcpServer.files.length} files), lexical search +${mb(report.lexicalSearch.bytes)} (${report.lexicalSearch.files.length} files)`,
   );
 }
 

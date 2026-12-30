@@ -11,15 +11,12 @@ import { searchDocumentPdfs } from "~/server/generic/search/service/document-sea
 import { withOptionalSearchDeadline } from "~/server/generic/search/service/optional-search-deadline";
 import { searchPhotos } from "~/server/generic/search/service/photo-search";
 import {
-  findGroupedSearchHits,
   findRelatedSearchGroups,
-  loadSearchProductFamily,
-} from "~/server/generic/search/service/search-grouping.service";
-import { repairSearchIndex } from "~/server/generic/search/service/search-index-repair.service";
-import {
   findRelatedSearchHits,
-  findSearchHits,
-} from "~/server/generic/search/service/search.service";
+} from "~/server/generic/search/service/related-search.service";
+import { repairSearchIndex } from "~/server/generic/search/service/search-index-repair.service";
+import { loadSearchProductFamily } from "~/server/generic/search/service/search-product-family.service";
+import { findSearchHits } from "~/server/generic/search/service/search.service";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { selectOperationContext } from "~/server/http/request-context";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
@@ -47,7 +44,7 @@ export async function requestEmbeddingRefreshWorkflow(
 const GLOBAL_RELATED_SEARCH_TIMEOUT_MS = 6_000;
 
 /**
- * Pure lexical, product-family, similarity, and PDF search reads ride the
+ * Product-family, similarity, and PDF search reads ride the
  * read-only cached handle (`HYPERDRIVE_CACHED`). Query-embedding operations
  * (`related`, `relatedGrouped`, `photos`, `debug`, `global`) declare
  * `readPolicy: "strong"` because `embedQuery` files durable `Ask`/`Answer` rows;
@@ -57,8 +54,6 @@ const GLOBAL_RELATED_SEARCH_TIMEOUT_MS = 6_000;
  * optional semantic arm so slow embeddings degrade gracefully.
  */
 export const searchHandlers = implementOperationDomain(searchContract, {
-  find: (context, input) => findSearchHits(context.db, input),
-  grouped: (context, input) => findGroupedSearchHits(context.db, input),
   productFamily: async (context, input) =>
     loadSearchProductFamily(
       context.db,

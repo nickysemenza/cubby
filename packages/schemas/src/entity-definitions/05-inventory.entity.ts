@@ -1125,6 +1125,7 @@ const { definition, readSchemas } = defineEntityModel(
     // Related rows the search document reads (ADR 0021).
     search: {
       mode: "semantic",
+      resultRole: "anchor",
       inputs: [
         ...imageDescriptionInputs("inventory"),
         ...borrowedProductCoverInputs({

@@ -18,8 +18,8 @@ import { resolveDocumentSearchKeys } from "~/server/generic/search/repo/document
 import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
+import { raceWithSignal } from "./optional-search-deadline";
 import { SearchTimings } from "./search-diagnostics";
-import { raceWithSignal } from "./search.service";
 
 const log = createLogger("document-search");
 

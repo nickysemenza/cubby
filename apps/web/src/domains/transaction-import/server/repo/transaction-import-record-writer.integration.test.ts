@@ -8,10 +8,8 @@ import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import type { Database } from "~/server/db/database";
-import {
-  DERIVED_BROAD_ENTITY_ID,
-  tableDirtyCompute,
-} from "~/server/db/derived-write-schema";
+import { tableDirtyCompute } from "~/server/db/derived-compute-names";
+import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   qualitySnapshot,

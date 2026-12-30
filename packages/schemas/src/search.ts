@@ -1,12 +1,8 @@
 import type { SearchType } from "./search-types";
-import { optionalAiUnavailableSchema } from "./ai";
 import { productGroupFacts } from "./product-group";
-import { rawSearchInventoryPlacement } from "./inventory-raw-read";
+import { amount, positiveAmount } from "./codec";
+import { inventoryPlacementValues } from "@cubby/schemas/values/category-theme";
 import { withFieldEnvelopes } from "./field-envelope";
-import {
-  inventoryFieldEnvelopeFields,
-  inventoryPublicReadFields,
-} from "./generated/entity-field-envelope-fields.inventory.gen";
 import { z } from "zod";
 import { includeExcludeValues } from "./filter-sentinel-fields";
 import { type EmbeddableEntity, type ShortcodeEntity } from "./entity-manifest";
@@ -16,14 +12,11 @@ import {
 } from "./generated/entity-roster.gen";
 import {
   anyShortcodeSchema,
+  inventoryShortcode,
+  locationShortcode,
   nonEmptyTuple,
   productShortcode,
 } from "./identifiers";
-import {
-  activeRelatednessPairKeys,
-  embeddingReadinessSchema,
-  relatednessPairRegistry,
-} from "./relatedness";
 
 export {
   embeddableEntities,
@@ -56,7 +49,7 @@ const searchableEntityRefFields = {
   entityId: searchableEntityIdSchema,
 };
 
-const searchableEntityRefSchema = z.object(searchableEntityRefFields);
+export const searchableEntityRefSchema = z.object(searchableEntityRefFields);
 export type SearchableEntityRef = z.infer<typeof searchableEntityRefSchema>;
 
 export type { SearchType };
@@ -103,23 +96,6 @@ export const searchScopeNarrowed = (input: SearchEntityScopeInput): boolean =>
   Boolean(input.entityKinds?.length || input.entityKindsExclude?.length);
 export const searchQueryInputSchema = z.object(searchQueryInputFields);
 export type SearchQueryInput = z.infer<typeof searchQueryInputSchema>;
-
-const similarEntityPairSchema = z.enum(activeRelatednessPairKeys);
-
-export const similarEntityPairs = Object.fromEntries(
-  activeRelatednessPairKeys.map((key) => [key, relatednessPairRegistry[key]]),
-);
-
-export const similarEntitiesInputSchema = z.object({
-  pair: similarEntityPairSchema.describe(
-    "Which direction to search: <sourceType>_to_<targetType>",
-  ),
-  sourceId: searchableEntityIdSchema.describe(
-    "Shortcode of the seed entity (the pair's source type)",
-  ),
-  limit: z.number().int().min(1).max(25).default(5),
-});
-export type SimilarEntitiesInput = z.infer<typeof similarEntitiesInputSchema>;
 
 export const requestEmbeddingRefreshInputSchema = z.object({
   entityKind: searchableEntitySchema,
@@ -233,13 +209,22 @@ export const searchDestinationSchema = searchHitSchema.pick({
 });
 export type SearchDestination = z.infer<typeof searchDestinationSchema>;
 
+/** Selected placement inputs, before canonical field serialization. */
+export const rawSearchInventoryPlacement = z.object({
+  id: inventoryShortcode,
+  locationId: locationShortcode,
+  locationPath: z.string(),
+  amount,
+  placement: z.enum(inventoryPlacementValues),
+});
+
+// The stored inputs are Inventory's own field validators. Importing its
+// generated field map instead would load the entity declaration graph into
+// every search request.
 export const searchInventoryPlacementSchema = withFieldEnvelopes(
   rawSearchInventoryPlacement,
-  {
-    locationId: inventoryFieldEnvelopeFields.locationId,
-    amount: inventoryFieldEnvelopeFields.amount,
-  },
-  inventoryPublicReadFields,
+  { locationId: locationShortcode, amount: positiveAmount },
+  {},
 );
 export type SearchInventoryPlacement = z.infer<
   typeof searchInventoryPlacementSchema
@@ -340,32 +325,6 @@ export const groupedSearchOutSchema = z.object({
   diagnostics: searchDiagnosticsSchema,
 });
 export type GroupedSearchOut = z.infer<typeof groupedSearchOutSchema>;
-
-/** Semantic results are separate so they cannot reorder lexical hits. */
-export const relatedSearchOutSchema = z.object({
-  status: z.enum(["ready", "unavailable"]),
-  diagnostics: searchDiagnosticsSchema.optional(),
-  reason: optionalAiUnavailableSchema.shape.reason.optional(),
-  detail: optionalAiUnavailableSchema.shape.detail.optional(),
-  results: z.array(searchHitSchema),
-});
-export type RelatedSearchOut = z.infer<typeof relatedSearchOutSchema>;
-
-export const relatedSearchGroupsOutSchema = relatedSearchOutSchema
-  .omit({ results: true })
-  .extend({ groups: searchResultGroupsOut });
-
-const similarEntityResultSchema = z.object({
-  similarity: z.number(),
-  entity: searchHitSchema,
-});
-
-export const similarEntitiesOut = z.object({
-  source: searchableEntityRefSchema,
-  status: embeddingReadinessSchema,
-  results: z.array(similarEntityResultSchema),
-});
-export type SimilarEntitiesOut = z.infer<typeof similarEntitiesOut>;
 
 /** Debug keeps the three-stage view, but exposes only public hit fields. */
 export const searchDebugOutSchema = z.object({

@@ -1,4 +1,39 @@
-import { raceWithSignal } from "./search.service";
+export function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new Error("Related search timed out");
+}
+
+export function raceWithSignal<T>(
+  work: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) {
+    // SILENT: prevent unhandled rejection if aborted background work later fails.
+    work.catch(() => undefined);
+    return Promise.reject(abortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      // SILENT: prevent unhandled rejection if aborted background work later fails.
+      work.catch(() => undefined);
+      reject(abortError(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    void work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- propagates the original rejection unchanged
+        reject(error);
+      },
+    );
+  });
+}
 
 /** Bound optional work without confusing our deadline with caller cancellation. */
 export async function withOptionalSearchDeadline<T, U>(

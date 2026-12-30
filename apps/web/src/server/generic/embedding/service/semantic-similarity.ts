@@ -1,16 +1,19 @@
+import { type SearchableEntity } from "@cubby/schemas/search";
 import {
   similarEntityPairs,
   type SimilarEntitiesInput,
   type SimilarEntitiesOut,
-  type SearchableEntity,
-} from "@cubby/schemas/search";
+} from "@cubby/schemas/search-related";
 
 import type { Database } from "~/server/db";
 import { findSimilarEntities } from "~/server/generic/embedding/repo/entity-embedding";
 import { getEmbeddingReadiness } from "~/server/generic/embedding/service/embedding-readiness.service";
 import { RELATEDNESS_MIN_SCORE } from "~/server/generic/embedding/service/semantic/constants";
 import { productionVectorStore } from "~/server/generic/embedding/service/semantic/vector-store";
-import { hydrateSearchHitRefs } from "~/server/generic/search/service/search.service";
+import {
+  publicSearchHit,
+  readSearchHitRefs,
+} from "~/server/generic/search/service/search-candidate";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { rankRowsByRef } from "./semantic-search.service";
@@ -49,14 +52,13 @@ export async function findSemanticNeighbours(
       minSimilarity: RELATEDNESS_MIN_SCORE,
     },
   );
-  const hits = await hydrateSearchHitRefs(db, candidates.candidates);
+  const hits = await readSearchHitRefs(db, candidates.candidates);
   return {
     source: { entityKind: input.entity, entityId: input.id },
     status: "ready",
     results: rankRowsByRef(candidates.candidates, hits).map(
       ({ row: hit, ref }) => {
-        const { entityId: _privateEntityId, ...entity } = hit;
-        return { similarity: ref.similarity, entity };
+        return { similarity: ref.similarity, entity: publicSearchHit(hit) };
       },
     ),
   };

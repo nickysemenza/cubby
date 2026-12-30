@@ -8,18 +8,18 @@ import {
   documentSearchInputSchema,
   documentSearchOutSchema,
   mediaSearchInputSchema,
-  similarEntitiesInputSchema,
-  relatedSearchGroupsOutSchema,
-  relatedSearchOutSchema,
   requestEmbeddingRefreshInputSchema,
   requestEmbeddingRefreshOutSchema,
   searchDebugOutSchema,
-  searchHitsOut,
   searchProductFamilyInputSchema,
   searchProductFamilyOutSchema,
   searchQueryInputSchema,
-  groupedSearchOutSchema,
 } from "@cubby/schemas/search";
+import {
+  similarEntitiesInputSchema,
+  relatedSearchGroupsOutSchema,
+  relatedSearchOutSchema,
+} from "@cubby/schemas/search-related";
 import { z } from "zod";
 
 import {
@@ -32,20 +32,6 @@ import {
 export const searchContract = defineContract(
   "search",
   {
-    find: query({
-      native: true,
-      exposure: "view",
-      input: searchQueryInputSchema.extend({
-        offset: z.number().int().nonnegative().optional(),
-      }),
-      output: searchHitsOut,
-    }),
-    grouped: query({
-      native: { method: "searchGrouped" },
-      exposure: "view",
-      input: searchQueryInputSchema,
-      output: groupedSearchOutSchema,
-    }),
     productFamily: query({
       exposure: "view",
       input: searchProductFamilyInputSchema,

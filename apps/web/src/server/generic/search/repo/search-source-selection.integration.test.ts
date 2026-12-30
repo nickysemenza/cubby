@@ -32,10 +32,8 @@ import {
 import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/server/entity-kernel/repo/image-media-sql";
 import { isDerivedSink } from "~/server/generic/derived/repo/compute";
 import { readCapturedWrites } from "~/server/generic/derived/repo/write-capture";
-import {
-  findGroupedSearchHits,
-  loadSearchProductFamily,
-} from "~/server/generic/search/service/search-grouping.service";
+import { findGroupedSearchHits } from "~/server/generic/search/service/search-grouping.service";
+import { loadSearchProductFamily } from "~/server/generic/search/service/search-product-family.service";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
@@ -224,6 +222,16 @@ describe("search source selection", () => {
       countsByKind: {},
       diagnostics: { directCount: 0, fuzzyCount: 0, returnedCount: 0 },
     });
+    expect(empty.diagnostics.unindexedCount).toBeUndefined();
+    // The Products above are captured but not drained, so a zero-hit answer
+    // over them has to say that publication is behind.
+    const behind = await findGroupedSearchHits(ctx.db, {
+      query: "unmatchedsyntheticword",
+      entityKinds: ["product"],
+      limit: 8,
+    });
+    expect(behind.groups).toEqual([]);
+    expect(behind.diagnostics.unindexedCount).toBeGreaterThan(0);
     for (const hits of [
       flat,
       grouped.groups.map((group) =>

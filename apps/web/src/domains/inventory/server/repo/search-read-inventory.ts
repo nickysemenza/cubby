@@ -108,15 +108,12 @@ async function loadEmbeddingText(
   }));
 }
 export const inventorySearch = {
-  productGrouping: {
-    role: "anchor",
-    productId: (candidateId) => sql`(
-            SELECT ie."productId"
-            FROM "InventoryEntry" ie
-            JOIN "Product" p ON p.id = ie."productId" AND ${liveAliasSql("p")}
-            WHERE ie.id = ${candidateId} AND ${liveAliasSql("ie")}
-    )`,
-  },
+  groupProductId: (candidateId) => sql`(
+      SELECT ie."productId"
+      FROM "InventoryEntry" ie
+      JOIN "Product" p ON p.id = ie."productId" AND ${liveAliasSql("p")}
+      WHERE ie.id = ${candidateId} AND ${liveAliasSql("ie")}
+  )`,
   facts: loadLocationSearchFacts,
   normalizeKeywords: normalizeProductSearchKeywords,
   document: ({ types, requested, bounded }) => sql`

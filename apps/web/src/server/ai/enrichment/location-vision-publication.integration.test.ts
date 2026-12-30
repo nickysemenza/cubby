@@ -170,6 +170,7 @@ describe("Location vision publication", () => {
         {
           item: {
             entityId: stocked.entityId,
+            groupProductId: null,
             entityKind: "product",
             id: stocked.id,
             name: "Universal windshield wiper",

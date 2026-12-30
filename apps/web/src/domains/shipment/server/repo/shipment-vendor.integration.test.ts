@@ -11,12 +11,12 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { sweepMarker } from "~/server/db/derived-compute-names";
 import { storedDerived } from "~/server/db/derived-declarations";
 import {
   DERIVED_BROAD_ENTITY_ID,
   derivedDirtyTarget,
   derivedWriteOpSchema,
-  sweepMarker,
 } from "~/server/db/derived-write-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { entityIdentity } from "~/server/db/retained-tables";

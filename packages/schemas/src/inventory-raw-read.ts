@@ -1,4 +1,3 @@
-import { inventoryPlacementValues } from "@cubby/schemas/values/category-theme";
 import { inventoryShortcode, locationShortcode } from "./identifier-fields";
 import { amount } from "./codec";
 import { z } from "zod";
@@ -25,12 +24,3 @@ export const rawReceivingInventoryStock = z.object({
 export type RawReceivingInventoryStock = z.output<
   typeof rawReceivingInventoryStock
 >;
-
-/** Selected grouped-search placement inputs, before canonical field serialization. */
-export const rawSearchInventoryPlacement = z.object({
-  id: inventoryShortcode,
-  locationId: locationShortcode,
-  locationPath: z.string(),
-  amount,
-  placement: z.enum(inventoryPlacementValues),
-});

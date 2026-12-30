@@ -1,13 +1,8 @@
-export { requestedRows as searchRequestedRows } from "~/server/db/helpers/requested";
 import { entityRefKey, entitySchema } from "@cubby/schemas/entity";
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import {
-  entityManifest,
-  entityMembership,
-} from "@cubby/schemas/entity-manifest";
+import { entityMembership } from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { selectImageRepresentationUrl } from "@cubby/schemas/image-summary";
-import { productGroupFacts } from "@cubby/schemas/product-group";
 import {
   embeddableEntities,
   isEmbeddableEntity,
@@ -29,12 +24,8 @@ import { z } from "zod";
 import { listEntities } from "~/entity/model/list-contracts";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { normalizeSearchText } from "~/lib/search-normalization";
-import {
-  extractKeyFromUrl,
-  getR2PublicUrl,
-} from "~/server/clients/r2-public-url";
+import { extractKeyFromUrl } from "~/server/clients/r2-public-url";
 import { Database, type DrizzleTransaction } from "~/server/db";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   databaseForTransaction,
   unwrapDb,
@@ -42,11 +33,11 @@ import {
   withTransactionOn,
 } from "~/server/db/helpers/core";
 import { retryTopLevelDeadlock } from "~/server/db/helpers/deadlock-retry";
-import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   requested as requestedRecords,
-  requestedRows as searchRequestedRowsLocal,
+  requestedRows,
 } from "~/server/db/helpers/requested";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { loadSearchDomainHooks } from "~/server/entity-kernel/plugins";
@@ -64,6 +55,11 @@ import {
   joinEmbeddingBody,
 } from "~/server/generic/embedding/repo/semantic/hash";
 import { validateListReadRows } from "~/server/generic/list/repo/list-read-schema";
+import {
+  executeSearchDocumentSql,
+  searchEntitySql,
+  searchResultRole,
+} from "~/server/generic/search/repo/search-document-read";
 import { weightedSearchVector } from "~/server/generic/search/repo/search-lexical";
 import type {
   SearchFactLoader,
@@ -96,28 +92,11 @@ async function getEmbeddingTextsForRefs(
   return chunks.flat();
 }
 
-/** Schema constants for search SQL; services reach them here, not in db/. */
-export const searchEntitySql = (kind: SearchableEntity) =>
-  sqlEnumConstant(searchableEntitySchema, kind);
-/** Product relation for source rows in the requested `refs` relation. */
-export function searchGroupingProductIdSql(
-  entities: readonly SearchableEntity[],
-  grouping: (
-    entity: SearchableEntity,
-  ) => { productId: (id: SQL) => SQL } | undefined,
-): SQL {
-  const arms = [...new Set(entities)].flatMap((entity) => {
-    const rule = grouping(entity);
-    return rule
-      ? [
-          sql`WHEN ${searchEntitySql(entity)} THEN ${rule.productId(sql`refs."entityId"`)}`,
-        ]
-      : [];
-  });
-  return arms.length
-    ? sql`CASE refs."entityKind" ${sql.join(arms, sql` `)} ELSE NULL END`
-    : sql`NULL`;
-}
+/** The Product role a kind stores; a place has none. */
+const productRole = (entity: SearchableEntity) => {
+  const role = searchResultRole(entity);
+  return role === "place" ? null : (role ?? null);
+};
 
 const imageEntity = sqlEnumConstant(entitySchema, entitySchema.enum.image);
 
@@ -142,15 +121,6 @@ export interface SearchDocumentProjection {
   placementSummary: SearchPlacementSummary | null;
 }
 
-/** Resolve a stored cover key or absolute URL into a public image URL. */
-export function resolveSearchCoverUrl(
-  coverImageKey: string | null | undefined,
-): string | null {
-  if (!coverImageKey) return null;
-  if (/^https?:\/\//iu.test(coverImageKey)) return coverImageKey;
-  return getR2PublicUrl(coverImageKey);
-}
-
 const asDatabase = (db: Database | DrizzleTransaction): Database =>
   db instanceof Database ? db : databaseForTransaction(db);
 
@@ -172,7 +142,7 @@ async function loadProductPlacementSummaries(
   productIds: readonly string[],
 ): Promise<Map<string, SearchPlacementSummary>> {
   if (productIds.length === 0) return new Map();
-  const requested = searchRequestedRowsLocal(
+  const requested = requestedRows(
     productIds.map((productId) => ({ productId })),
     { productId: "uuid" },
     "requested_products",
@@ -257,21 +227,24 @@ async function loadSearchDocumentProjections(
     entityId: source.entityId,
   }));
 
-  // 1. Product-family grouping links (non-product entities that declare productGrouping)
-  const groupedSources = sources.filter((source) => {
-    const rule = kernelScaffold(source.entityKind)?.search?.productGrouping;
-    return rule !== undefined && source.entityKind !== "product";
-  });
+  // 1. The Product each non-Product record with a Product role belongs under
   const loadRelations = async () => {
-    if (groupedSources.length === 0) return new Map<string, string | null>();
-    const requested = searchRequestedRowsLocal(
-      groupedSources,
+    const grouped = sources.filter(
+      ({ entityKind }) => entityKind !== "product" && productRole(entityKind),
+    );
+    if (grouped.length === 0) return new Map<string, string | null>();
+    const requested = requestedRows(
+      grouped,
       { entityKind: "text", entityId: "uuid" },
       "refs",
     );
-    const productId = searchGroupingProductIdSql(
-      groupedSources.map((source) => source.entityKind),
-      (entity) => kernelScaffold(entity)?.search?.productGrouping,
+    const arms = [...new Set(grouped.map(({ entityKind }) => entityKind))].map(
+      (entity) => {
+        const groupProductId = kernelScaffold(entity)?.search?.groupProductId;
+        if (!groupProductId)
+          throw new Error(`${entity} declares a Product role without its SQL`);
+        return sql`WHEN ${searchEntitySql(entity)} THEN ${groupProductId(sql`refs."entityId"`)}`;
+      },
     );
     const rows = await executeSearchDocumentSql(
       db,
@@ -279,7 +252,7 @@ async function loadSearchDocumentProjections(
       sql`
         WITH refs AS (SELECT * FROM ${requested.from})
         SELECT refs."entityKind", refs."entityId"::text AS "entityId",
-          (${productId})::text AS "productId"
+          (CASE refs."entityKind" ${sql.join(arms, sql` `)} END)::text AS "productId"
         FROM refs
       `,
     );
@@ -404,7 +377,6 @@ async function loadSearchDocumentProjections(
   const result = new Map<string, SearchDocumentProjection>();
   for (const source of sources) {
     const key = entityRefKey(source.entityKind, source.entityId);
-    const rule = kernelScaffold(source.entityKind)?.search?.productGrouping;
     const groupProductId =
       source.entityKind === "product"
         ? source.entityId
@@ -429,7 +401,7 @@ async function loadSearchDocumentProjections(
       );
     result.set(key, {
       groupProductId,
-      groupRole: rule?.role ?? null,
+      groupRole: productRole(source.entityKind),
       emoji: emojis.get(key) ?? null,
       coverImageKey,
       facts: (facts.get(source.entityId) ?? []).slice(0, 3),
@@ -533,16 +505,6 @@ export async function countSearchCoverage(db: Database) {
       { documents: row.documents, embeddings: row.embeddings },
     ]),
   );
-}
-
-/** Internal query boundary for the search service's indexed retrieval SQL. */
-export async function executeSearchDocumentSql<Schema extends z.ZodType>(
-  db: Database | DrizzleTransaction,
-  rowSchema: Schema,
-  query: SQL,
-): Promise<Array<z.output<Schema>>> {
-  const result = await unwrapDb(db).execute(query, "objects");
-  return z.array(rowSchema).parse(result);
 }
 
 /** Fingerprint of source metadata, semantic body and direct image text. */
@@ -1397,52 +1359,3 @@ export type SearchDocumentCursor = {
   entityKind: SearchableEntity;
   entityId: string;
 };
-
-/** SQL expression returning the count of live entities missing a `SearchDocument` row. */
-export function unindexedSearchDocumentsSql(
-  entityKinds: readonly SearchableEntity[],
-): SQL {
-  const terms = [...new Set(entityKinds)].flatMap((kind) => {
-    const table = entityManifest[kind].dbTable;
-    if (!table) return [];
-    return [
-      sql`(SELECT count(*)::int FROM ${sql.identifier(table)} t
-        WHERE ${notDeleted("t")} AND NOT EXISTS (
-          SELECT FROM "SearchDocument" sd
-          WHERE sd."entityKind" = ${searchEntitySql(kind)}
-            AND sd."entityId" = t.id AND ${notDeleted("sd")}
-        ))`,
-    ];
-  });
-  if (terms.length === 0) return sql`0::integer`;
-  return sql`(${sql.join(terms, sql` + `)})::integer`;
-}
-
-const searchProductGroupMembershipRowSchema = z.object({
-  shortcode: z.string(),
-  brandId: z.string(),
-  groupKey: z.string(),
-  facts: productGroupFacts,
-});
-
-export async function loadProductGroupMembershipsByShortcode(
-  db: Database,
-  shortcodes: readonly string[],
-) {
-  if (shortcodes.length === 0) return [];
-  return executeSearchDocumentSql(
-    db,
-    searchProductGroupMembershipRowSchema,
-    sql`
-      SELECT p.shortcode, p."brandId"::text AS "brandId",
-        entry."groupKey"::text AS "groupKey",
-        coalesce(entry.facts, '{}'::jsonb) AS facts
-      FROM "Product" p
-      JOIN "Vendor" brand ON brand.id = p."brandId" AND ${namesMakerSql("brand")}
-      JOIN "ProductCatalogEntry" entry ON entry."productId" = p.id
-      WHERE p.shortcode = ANY(${textArrayParam(shortcodes)})
-        AND ${notDeleted("p")}
-        AND entry."groupKey" IS NOT NULL
-    `,
-  );
-}

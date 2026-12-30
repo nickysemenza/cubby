@@ -300,7 +300,7 @@ describe("task repository — subtasks (parentTaskId)", () => {
     const { rows } = await repositoryQueries(ctx.db).execute<{
       productId: string | null;
     }>(sql`
-      SELECT ${taskSearch.productGrouping.productId(sql`candidate."id"`)} AS "productId"
+      SELECT ${taskSearch.groupProductId(sql`candidate."id"`)} AS "productId"
       FROM "Task" candidate
       WHERE candidate."shortcode" = ${child.id}
     `);

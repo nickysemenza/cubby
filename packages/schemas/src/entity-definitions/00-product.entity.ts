@@ -3050,6 +3050,7 @@ Rules:
     filters: productFilters,
     search: {
       mode: "semantic",
+      resultRole: "anchor",
       inputs: [
         ...imageDescriptionInputs("product"),
         {
