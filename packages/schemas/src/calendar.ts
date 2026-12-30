@@ -1216,11 +1216,17 @@ export const googleCalendarConnectionOut = z
     /** Better Auth `account.id`. */
     accountId: z.string(),
     email: z.string().nullable(),
+    /** Linked household member owning this Google account, when linked. */
+    ledgerPartyShortcode: ledgerPartyShortcode.nullable().optional(),
     /**
-     * The viewer owns this connection and may edit its calendars. Another
-     * member's connection lists only its enabled calendars, read-only.
+     * The viewer owns this connection and may sync or manage its calendars.
      */
     canManage: z.boolean(),
+    /**
+     * True when a direct household member session may edit/enable calendars on
+     * this connection (including another household member's account).
+     */
+    canEdit: z.boolean().optional(),
     /** The account granted `calendar.readonly`; false means reconnect. */
     calendarScopeGranted: z.boolean(),
     sources: z.array(googleCalendarSourceOut),

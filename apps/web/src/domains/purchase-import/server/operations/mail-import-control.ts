@@ -1,4 +1,7 @@
-import type { runShortcode } from "@cubby/schemas/identifiers";
+import type {
+  LedgerPartyShortcode,
+  runShortcode,
+} from "@cubby/schemas/identifiers";
 import type {
   MailImportStatus,
   SetMailImportInput,
@@ -6,6 +9,7 @@ import type {
 import { runStatus } from "@cubby/schemas/run-fields";
 import type { z } from "zod";
 
+import { resolveTargetMemberLogin } from "~/domains/ledger-party/server/repo/target-member";
 import {
   advanceMailBackfill,
   startMailDiscovery,
@@ -36,22 +40,23 @@ export async function memberParty(context: AuthenticatedRequestContext) {
 /** The member's connected Google mailboxes with their switches and search progress. */
 export async function mailImportStatusFor(
   context: AuthenticatedRequestContext,
+  targetMember?: LedgerPartyShortcode,
 ): Promise<MailImportStatus> {
-  const party = await memberParty(context);
+  const target = await resolveTargetMemberLogin(context, targetMember);
   const [members, settings] = await Promise.all([
     receiptLookupConnections(context.db),
     readMailImportSettings(context.db),
   ]);
   const connected = members.filter(
     (member) =>
-      member.userId === context.auth.userId &&
-      member.ledgerPartyId === party.id,
+      member.userId === target.userId &&
+      member.ledgerPartyId === target.party.id,
   );
   return {
     historicalEnabled: settings.historyEnabledAt !== null,
     mailboxes: await withMailSearchProgress(
       context.db,
-      party.id,
+      target.party.id,
       connected.map(({ mailboxId, name, connectionId }, index) => ({
         mailboxId,
         label: `${name} · Gmail${connected.length > 1 ? ` ${index + 1}` : ""}`,
@@ -67,9 +72,9 @@ export async function changeMailImport(
   context: AuthenticatedRequestContext,
   change:
     | ({ kind: "switch" } & SetMailImportInput)
-    | ({ kind: "resume" } & Pick<SetMailImportInput, "mailboxId">),
+    | ({ kind: "resume" } & Pick<SetMailImportInput, "mailboxId" | "member">),
 ): Promise<MailImportStatus> {
-  const { mailboxes } = await mailImportStatusFor(context);
+  const { mailboxes } = await mailImportStatusFor(context, change.member);
   if (!mailboxes.some((mailbox) => mailbox.mailboxId === change.mailboxId))
     throw new Error(
       `Mailbox ${change.mailboxId} is not connected to this member.`,
@@ -90,7 +95,7 @@ export async function changeMailImport(
       },
     ]);
   });
-  return mailImportStatusFor(context);
+  return mailImportStatusFor(context, change.member);
 }
 
 export async function changeHouseholdReceiptLookup(
@@ -98,12 +103,12 @@ export async function changeHouseholdReceiptLookup(
   input: SetMailImportInput,
 ): Promise<MailImportStatus> {
   requireMemberControl(context.actorContext);
-  const party = await memberParty(context);
+  const target = await resolveTargetMemberLogin(context, input.member);
   await setHouseholdReceiptLookup(context.db, input, {
-    userId: context.auth.userId,
-    ledgerPartyId: party.id,
+    userId: target.userId,
+    ledgerPartyId: target.party.id,
   });
-  return mailImportStatusFor(context);
+  return mailImportStatusFor(context, input.member);
 }
 
 /** Parks or enables mailbox-history acquisition and wakes the discovery Pass. */
@@ -119,16 +124,20 @@ export async function setMailHistory(
   return mailImportStatusFor(context);
 }
 
-/** Starts Mail discovery for one of the member's own mailboxes; `broad` crawls its history. */
+/** Starts Mail discovery for one of the member's mailboxes; `broad` crawls its history. */
 export async function startMemberMailDiscovery(
   context: AuthenticatedRequestContext,
   mailboxId: string,
-  { broad }: { broad: boolean },
+  { broad, member }: { broad: boolean; member?: LedgerPartyShortcode },
 ) {
   if (!broad) requireMemberControl(context.actorContext);
-  const party = await memberParty(context);
+  const target = await resolveTargetMemberLogin(context, member);
   return startMailDiscovery(context.db, {
-    target: { ledgerPartyId: party.id, userId: context.auth.userId, mailboxId },
+    target: {
+      ledgerPartyId: target.party.id,
+      userId: target.userId,
+      mailboxId,
+    },
     requestedBy: context.actorContext,
     ...(broad ? { broad } : {}),
   });
@@ -139,11 +148,16 @@ export async function advanceMemberMailBackfill(
   context: AuthenticatedRequestContext,
   mailboxId: string,
   maxQueries: number,
+  member?: LedgerPartyShortcode,
 ) {
   requireMemberControl(context.actorContext);
-  const party = await memberParty(context);
+  const target = await resolveTargetMemberLogin(context, member);
   return advanceMailBackfill(context.db, {
-    target: { ledgerPartyId: party.id, userId: context.auth.userId, mailboxId },
+    target: {
+      ledgerPartyId: target.party.id,
+      userId: target.userId,
+      mailboxId,
+    },
     requestedBy: context.actorContext,
     maxQueries,
   });

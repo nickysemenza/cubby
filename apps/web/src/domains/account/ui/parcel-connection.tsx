@@ -1,3 +1,4 @@
+import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import {
   PARCEL_STORED_DELIVERY_CAP,
   type ParcelStatusOut,
@@ -5,6 +6,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useState } from "react";
 
+import type { SettingsMemberTarget } from "~/domains/account/ui/settings-member-scope";
 import {
   SourceSyncStrip,
   type SourceSyncState,
@@ -44,11 +46,13 @@ function ParcelWebLink({ children }: { children: string }) {
 function ParcelKeyForm({
   connected,
   householdDefault,
+  ledgerPartyId,
   onDone,
   onCancel,
 }: {
   connected: boolean;
   householdDefault: boolean;
+  ledgerPartyId?: LedgerPartyShortcode;
   onDone: (status: ParcelStatusOut) => void;
   onCancel?: () => void;
 }) {
@@ -67,6 +71,7 @@ function ParcelKeyForm({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     connect.mutate({
+      ...(ledgerPartyId ? { ledgerPartyId } : {}),
       apiKey: apiKey.trim(),
       ...(!connected && { isHouseholdDefault: isDefault }),
     });
@@ -146,22 +151,44 @@ function capFact(status: ParcelStatusOut): Fact {
   };
 }
 
-export function ParcelConnection() {
+export function ParcelConnection({
+  target,
+}: {
+  target?: SettingsMemberTarget;
+} = {}) {
   const client = useQueryClient();
   const defaultId = useId();
-  const options = parcel.status.queryOptions();
+  const isOther = Boolean(target && !target.isSelf);
+  const ledgerPartyId = isOther && target ? target.shortcode : undefined;
+  const memberInput = ledgerPartyId ? { ledgerPartyId } : undefined;
+  const options = parcel.status.queryOptions(memberInput);
   const status = useQuery(options);
   const displayNow = useDisplayNow();
   const [updatingKey, setUpdatingKey] = useState(false);
-  const onSuccess = (data: ParcelStatusOut) =>
+  const onSuccess = (data: ParcelStatusOut) => {
     client.setQueryData(options.queryKey, data);
+  };
+  const onHouseholdDefaultChanged = (data: ParcelStatusOut) => {
+    onSuccess(data);
+    // Household default is mutually exclusive across members; refresh only sibling columns.
+    const [prefix, operation] = options.queryKey;
+    const ownKey = JSON.stringify(options.queryKey);
+    void client.refetchQueries({
+      predicate: (query) =>
+        query.queryKey[0] === prefix &&
+        query.queryKey[1] === operation &&
+        JSON.stringify(query.queryKey) !== ownKey,
+    });
+  };
   const sync = useMutation(
     parcel.syncNow.mutationOptions({
       onSuccess: (data) => onSuccess(data.status),
     }),
   );
   const setDefault = useMutation(
-    parcel.setHouseholdDefault.mutationOptions({ onSuccess }),
+    parcel.setHouseholdDefault.mutationOptions({
+      onSuccess: onHouseholdDefaultChanged,
+    }),
   );
   const clearLimit = useMutation(
     parcel.clearRateLimit.mutationOptions({ onSuccess }),
@@ -173,7 +200,7 @@ export function ParcelConnection() {
         clearLimit.reset();
         setDefault.reset();
         setUpdatingKey(false);
-        onSuccess(data);
+        onHouseholdDefaultChanged(data);
       },
     }),
   );
@@ -212,7 +239,8 @@ export function ParcelConnection() {
         <ParcelKeyForm
           connected={false}
           householdDefault={data.isHouseholdDefault}
-          onDone={onSuccess}
+          ledgerPartyId={ledgerPartyId}
+          onDone={onHouseholdDefaultChanged}
         />
       </Stack>
     );
@@ -288,7 +316,7 @@ export function ParcelConnection() {
           size="sm"
           variant="outline"
           disabled={disconnect.isPending}
-          onClick={() => disconnect.mutate()}
+          onClick={() => disconnect.mutate(memberInput)}
         >
           Disconnect Parcel
         </Button>
@@ -322,7 +350,9 @@ export function ParcelConnection() {
             <Button
               size="sm"
               disabled={sync.isPending || delay > 0}
-              onClick={() => sync.mutate({})}
+              onClick={() =>
+                sync.mutate(ledgerPartyId ? { ledgerPartyId } : {})
+              }
             >
               Sync now
             </Button>
@@ -340,7 +370,7 @@ export function ParcelConnection() {
                 size="sm"
                 variant="outline"
                 disabled={clearLimit.isPending}
-                onClick={() => clearLimit.mutate()}
+                onClick={() => clearLimit.mutate(memberInput)}
               >
                 Clear rate limit
               </Button>
@@ -364,7 +394,10 @@ export function ParcelConnection() {
           checked={data.isHouseholdDefault}
           disabled={setDefault.isPending}
           onCheckedChange={(checked) =>
-            setDefault.mutate({ isHouseholdDefault: checked })
+            setDefault.mutate({
+              isHouseholdDefault: checked,
+              ...(ledgerPartyId ? { ledgerPartyId } : {}),
+            })
           }
         />
         Household default: register everyone's packages here
@@ -374,8 +407,9 @@ export function ParcelConnection() {
         <ParcelKeyForm
           connected
           householdDefault={data.isHouseholdDefault}
+          ledgerPartyId={ledgerPartyId}
           onDone={(next) => {
-            onSuccess(next);
+            onHouseholdDefaultChanged(next);
             setUpdatingKey(false);
           }}
           onCancel={() => setUpdatingKey(false)}
@@ -393,7 +427,7 @@ export function ParcelConnection() {
         <ActionFailureNotice
           title="Couldn't sync Parcel"
           error={sync.error}
-          onRetry={() => sync.mutate({})}
+          onRetry={() => sync.mutate(ledgerPartyId ? { ledgerPartyId } : {})}
         />
       )}
       {setDefault.isError && (

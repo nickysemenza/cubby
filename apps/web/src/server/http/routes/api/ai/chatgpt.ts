@@ -1,7 +1,9 @@
 import { chatGptStatus, chatGptModel } from "@cubby/schemas/chatgpt";
+import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import type { z } from "zod";
 
+import { resolveTargetMemberParty } from "~/domains/ledger-party/server/repo/target-member";
 import { requireChatGptPlan } from "~/server/ai/chatgpt/client";
 import type { ChatGptPlanRpc } from "~/server/ai/chatgpt/rpc";
 import {
@@ -31,13 +33,17 @@ async function handle(
       );
     const headers = new Headers(authenticated.responseHeaders);
     headers.set("Cache-Control", "private, no-store");
+    const rawMember = new URL(request.url).searchParams.get("member");
+    const ledgerPartyId = rawMember
+      ? (
+          await resolveTargetMemberParty(
+            authenticated.context,
+            ledgerPartyShortcode.parse(rawMember),
+          )
+        ).party.id
+      : (await authenticated.context.currentParty())?.id;
     return Response.json(
-      await action(
-        await requireChatGptPlan(
-          (await authenticated.context.currentParty())?.id,
-          authorize,
-        ),
-      ),
+      await action(await requireChatGptPlan(ledgerPartyId, authorize)),
       { headers },
     );
   } catch (error) {

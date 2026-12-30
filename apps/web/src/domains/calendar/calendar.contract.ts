@@ -20,6 +20,7 @@ import {
 import { calendarFeedInspectionOut } from "@cubby/schemas/calendar-feed-inspection";
 import { plantingFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/planting";
 import { taskFieldEnvelopeSchemas } from "@cubby/schemas/compiler/generated/entity-field-envelopes/task";
+import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -99,7 +100,9 @@ export const calendarContract = defineContract(
     }),
     // Credentials and live operational state.
     getCredential: query({
-      input: z.undefined(),
+      input: z
+        .strictObject({ member: ledgerPartyShortcode.optional() })
+        .optional(),
       output: calendarCredentialOut,
       cache: { tags: [["calendar", "credential"]], profile: "live-status" },
     }),
@@ -132,9 +135,17 @@ export const calendarContract = defineContract(
       output: listGoogleCalendarsOut,
       cache: { tags: [["calendar", "google"]] },
     }),
-    discoverGoogleCalendars: mutation({
-      note: "Refresh the calendar list of every connected Google account",
+    listEditableGoogleCalendars: query({
+      note: "Connected household Google accounts including disabled calendars editable in Settings",
       input: z.undefined(),
+      output: listGoogleCalendarsOut,
+      cache: { tags: [["calendar", "google"]] },
+    }),
+    discoverGoogleCalendars: mutation({
+      note: "Refresh the calendar list of a member's connected Google accounts",
+      input: z
+        .strictObject({ member: ledgerPartyShortcode.optional() })
+        .optional(),
       output: listGoogleCalendarsOut,
       invalidates: ["calendarGoogle", "calendarEvents"],
     }),
@@ -165,12 +176,16 @@ export const calendarContract = defineContract(
       invalidates: ["calendarFeed"],
     }),
     rotateCredential: mutation({
-      input: z.undefined(),
+      input: z
+        .strictObject({ member: ledgerPartyShortcode.optional() })
+        .optional(),
       output: calendarRotateCredentialOut,
       invalidates: ["calendarCredential"],
     }),
     revokeCredential: mutation({
-      input: z.undefined(),
+      input: z
+        .strictObject({ member: ledgerPartyShortcode.optional() })
+        .optional(),
       output: calendarRevokeCredentialOut,
       invalidates: ["calendarCredential"],
     }),

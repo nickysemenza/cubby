@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { ledgerPartyShortcode } from "./identifier-fields";
 import { mailSearchProgress } from "./mailbox-research";
 import { CREDIT_SOURCE_IDS, FUNDING_SOURCE_IDS } from "./values/ai/funding";
 import { mapRecord } from "./values/record";
@@ -137,5 +138,6 @@ export type MailImportStatus = z.infer<typeof mailImportStatus>;
 export const setMailImportInput = z.strictObject({
   mailboxId,
   enabled: z.boolean(),
+  member: ledgerPartyShortcode.optional(),
 });
 export type SetMailImportInput = z.infer<typeof setMailImportInput>;
