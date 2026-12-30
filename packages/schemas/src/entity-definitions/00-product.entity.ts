@@ -1328,15 +1328,6 @@ Rules:
           validation: readOnly(productSwatchHex.nullable()),
         },
         {
-          key: "secondaryColorSwatchHex",
-          column: true,
-          label: "Own second shade",
-          kind: "text",
-          nullable: true,
-          display: { list: false },
-          validation: readOnly(productSwatchHex.nullable()),
-        },
-        {
           key: "fit",
           column: true,
           explanation: {
