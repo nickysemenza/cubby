@@ -5,17 +5,22 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
-import { derivedDirtyTarget } from "~/server/db/derived-write-schema";
+import {
+  DERIVED_BROAD_ENTITY_ID,
+  derivedDirtyTarget,
+} from "~/server/db/derived-write-schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   externalSource,
   ledgerSourceClaim,
+  purchase,
   sourceOrderObservation,
 } from "~/server/db/schema";
 
 import {
   dirtyPurchaseSnapshotIdsSql,
   purchaseReadSnapshotSink,
+  purchaseSnapshotOrLiveSql,
   refreshPurchaseReadSnapshots,
 } from "./purchase-read-snapshot";
 
@@ -167,5 +172,83 @@ describe("Purchase snapshot invalidation", () => {
         20,
       ),
     ).toEqual([order.id]);
+  });
+
+  it("serves stored Purchase snapshots during broad/sweep markers while still falling back live for directly dirty rows", async () => {
+    const db = getDb(ctx.db);
+    const vendor = await insert(ctx.db, "vendor", {
+      name: "Synthetic broad vendor",
+    });
+    const order = await insert(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: "2026-06-01",
+      statedTotal: 5_000n,
+    });
+    await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      name: "Synthetic broad line",
+      date: "2026-06-01",
+      cost: 5_000n,
+      costType: "materials",
+    });
+    await refreshPurchaseReadSnapshots(ctx.db, [order.id]);
+    await db.delete(derivedDirtyTarget);
+
+    // Broad/sweep markers and LedgerParty updates must NOT force full-table live recomputation.
+    await db.insert(derivedDirtyTarget).values([
+      {
+        compute: "sweep:purchase.readSnapshot",
+        entityId: DERIVED_BROAD_ENTITY_ID,
+        op: "sweep",
+      },
+      {
+        compute: "table:Purchase",
+        entityId: DERIVED_BROAD_ENTITY_ID,
+        op: "update",
+      },
+      {
+        compute: "table:Email",
+        entityId: DERIVED_BROAD_ENTITY_ID,
+        op: "update",
+      },
+      {
+        compute: "table:LedgerParty",
+        entityId: vendor.id,
+        op: "update",
+      },
+    ]);
+
+    const dirtyUnderBroad = await db.execute<{ id: string }>(
+      dirtyPurchaseSnapshotIdsSql(),
+    );
+    expect(dirtyUnderBroad.rows).toEqual([]);
+
+    const readSource = async () => {
+      const [row] = await db
+        .select({
+          source: purchaseSnapshotOrLiveSql(
+            sql`${purchase.id}`,
+            sql`'snapshot'::text`,
+            sql`'live'::text`,
+          ),
+        })
+        .from(purchase)
+        .where(sql`${purchase.id} = ${order.id}`);
+      return row?.source;
+    };
+    expect(await readSource()).toBe("snapshot");
+
+    // A direct narrow dirty row for this specific Purchase still falls back to live.
+    await db.insert(derivedDirtyTarget).values({
+      compute: "table:Purchase",
+      entityId: order.id,
+      op: "update",
+      columns: ["statedTotalMinor"],
+    });
+    expect(await readSource()).toBe("live");
+    const dirtyUnderNarrow = await db.execute<{ id: string }>(
+      dirtyPurchaseSnapshotIdsSql(),
+    );
+    expect(dirtyUnderNarrow.rows).toEqual([{ id: order.id }]);
   });
 });

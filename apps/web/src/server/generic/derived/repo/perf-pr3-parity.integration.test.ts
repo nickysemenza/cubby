@@ -25,6 +25,10 @@ import { refreshVendorReadSnapshots } from "~/domains/vendor/server/repo/read-sn
 import { vendorScaffold } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { storedDerived } from "~/server/db/derived-declarations";
+import {
+  DERIVED_BROAD_ENTITY_ID,
+  derivedDirtyTarget,
+} from "~/server/db/derived-write-schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   decision,
@@ -243,6 +247,69 @@ describe("PR 3 non-money projections parity", () => {
     expect(ingSnap.data).toEqual(ingLive.data);
     expect(vendorSnap.data).toEqual(vendorLive.data);
     expect(prodSnap.data).toEqual(prodLive.data);
+
+    // Broad/sweep dirty markers must serve stored snapshots cleanly without falling back to full-table live queries.
+    await q.insert(derivedDirtyTarget).values([
+      {
+        compute: "sweep:ingredient.readSnapshot",
+        entityId: DERIVED_BROAD_ENTITY_ID,
+        op: "sweep",
+      },
+      {
+        compute: "sweep:vendor.readSnapshot",
+        entityId: DERIVED_BROAD_ENTITY_ID,
+        op: "sweep",
+      },
+      {
+        compute: "sweep:product.listFacts",
+        entityId: DERIVED_BROAD_ENTITY_ID,
+        op: "sweep",
+      },
+      {
+        compute: "table:ProductCategory",
+        entityId: category.id,
+        op: "update",
+      },
+      {
+        compute: "table:Expense",
+        entityId: DERIVED_BROAD_ENTITY_ID,
+        op: "delete",
+      },
+    ]);
+    await q.execute(
+      sql`UPDATE "IngredientReadSnapshot" SET "ownRecipeCount" = 77 WHERE "ingredientId" = ${ing.id}`,
+    );
+    await q.execute(
+      sql`UPDATE "VendorReadSnapshot" SET "documentedPurchaseCount" = 88 WHERE "vendorId" = ${seller.id}`,
+    );
+    await q.execute(
+      sql`UPDATE "ProductReadSnapshot" SET "expenseCount" = 99 WHERE "entityId" = ${prod.id}`,
+    );
+
+    const ingBroad = await ingredientScaffold.get(
+      db,
+      [parseShortcodeFor("ingredient", ing.shortcode)],
+      ["ownRecipeCount"],
+    );
+    const vendorBroad = await vendorScaffold.get(
+      db,
+      [parseShortcodeFor("vendor", seller.shortcode)],
+      ["documentedPurchaseCount"],
+    );
+    const prodBroad = await productScaffold.get(
+      db,
+      [parseShortcodeFor("product", prod.shortcode)],
+      ["expenseCount"],
+    );
+    expect(ingBroad.data[0]?.ownRecipeCount).toBe(77);
+    expect(vendorBroad.data[0]?.documentedPurchaseCount).toBe(88);
+    expect(prodBroad.data[0]?.expenseCount).toBe(99);
+
+    // Restoring clean snapshots brings them back in parity.
+    await refreshIngredientReadSnapshots(db, [ing.id]);
+    await refreshVendorReadSnapshots(db, [brand.id, seller.id]);
+    await refreshProductListFacts(db, [prod.id, componentProd.id]);
+    await q.execute(sql`DELETE FROM "DerivedDirtyTarget"`);
 
     // Verify Shipment resolvedSellerVendorId + app-owned ShipmentTrackingKey sync.
     const shipRes = await q.execute<{ resolvedSellerVendorId: string | null }>(

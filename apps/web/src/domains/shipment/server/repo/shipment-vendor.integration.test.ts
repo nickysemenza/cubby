@@ -247,11 +247,12 @@ describe("batch-scoped Shipment sellers", () => {
 
   /**
    * Asserts exact equivalence between:
-   * - live reference SQL (`liveShipmentSellerIdSql` via dirty `shipmentSellerIdSql`)
    * - unscoped `shipmentSellerComputedSql()`
    * - multi-row batch `shipmentSellerComputedSql(ids)`
    * - single-row batch `shipmentSellerComputedSql([id])`
    * - materialized `refreshShipmentSellers(db, [id])`
+   * - hot-read `shipmentSellerIdSql` after materialization even when a broad
+   *   `sweep:shipment.seller` dirty marker is present
    */
   async function collectEquivalence(
     expected: ReadonlyMap<ShipmentId, VendorId | null>,
@@ -266,13 +267,6 @@ describe("batch-scoped Shipment sellers", () => {
       })
       .onConflictDoNothing();
     const ids = [...expected.keys()];
-    const liveRows = await q
-      .select({ id: shipment.id, seller: shipmentSellerIdSql })
-      .from(shipment)
-      .where(sql`${shipment.deletedAt} IS NULL`);
-    const liveById = new Map(
-      liveRows.map((r) => [r.id, (r.seller as VendorId | null) ?? null]),
-    );
 
     const unscopedRows = (
       await q.execute<{ id: ShipmentId; seller_id: VendorId | null }>(
@@ -295,7 +289,7 @@ describe("batch-scoped Shipment sellers", () => {
     const actual: Record<
       string,
       {
-        live: VendorId | null;
+        hotRead: VendorId | null;
         unscoped: VendorId | null;
         batch: VendorId | null;
         single: VendorId | null;
@@ -306,18 +300,21 @@ describe("batch-scoped Shipment sellers", () => {
     for (const [id, want] of expected) {
       await refreshShipmentSellers(ctx.db, [id]);
       const [stored] = await q
-        .select({ seller: shipment.resolvedSellerVendorId })
+        .select({
+          seller: shipment.resolvedSellerVendorId,
+          hotRead: sql<VendorId | null>`(${shipmentSellerIdSql})`,
+        })
         .from(shipment)
         .where(eq(shipment.id, id));
       actual[id] = {
-        live: liveById.get(id) ?? null,
+        hotRead: stored?.hotRead ?? null,
         unscoped: unscopedById.get(id) ?? null,
         batch: batchById.get(id) ?? null,
         single: ((await sellerOf(id, [id])) as VendorId | null) ?? null,
         stored: stored?.seller ?? null,
       };
       wantMap[id] = {
-        live: want,
+        hotRead: want,
         unscoped: want,
         batch: want,
         single: want,

@@ -3,24 +3,11 @@ import { eq, sql, type SQL } from "drizzle-orm";
 
 import { currentProductConversionCoverageCondition } from "~/domains/product/server/repo/conversion-coverage";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  DERIVED_BROAD_ENTITY_ID,
-  derivedWriteOpSchema,
-} from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { productConversionCoverage } from "~/server/db/schema";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { derivedSink } from "~/server/generic/derived/repo/compute";
-
-const INGREDIENT_SNAPSHOT_DIRTY_COMPUTES = sql`
-  'sweep:ingredient.readSnapshot', 'ingredient.readSnapshot',
-  'product.conversionCoverage',
-  'table:Ingredient', 'table:Product',
-  'table:RecipeSectionIngredient', 'table:RecipeSectionIngredientOption',
-  'table:RecipeSection', 'table:Recipe'
-`;
 
 /**
  * Set-based computation of `"IngredientReadSnapshot"` rows for a scoped set of
@@ -147,68 +134,47 @@ export const ingredientReadSnapshotSink = derivedSink({
   publish: refreshIngredientReadSnapshots,
 });
 
-const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
-  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
-);
-const DERIVED_DELETE_OP_SQL = sqlEnumConstant(derivedWriteOpSchema, "delete");
-
-// includes-deleted: newly soft-deleted child rows must still mark parent ingredient snapshots dirty
+/**
+ * Bounded per-row dirty predicate scoped strictly to `ingredientIdSql`,
+ * driving from this Ingredient's own products and recipe usages into
+ * `"DerivedDirtyTarget"` by its `(compute, entityId)` primary key. Broad/sweep
+ * markers and unrelated delete ops intentionally serve the last good stored
+ * snapshot while background drain/sweeps catch up.
+ */
+// includes-deleted: soft-deleted child rows must still invalidate parent ingredient snapshot
 const ingredientSnapshotDirtySql = (ingredientIdSql: SQL): SQL => sql`(
   EXISTS (
     SELECT 1 FROM "DerivedDirtyTarget" d
-    WHERE d.compute = 'sweep:ingredient.readSnapshot'
-      OR (
-        d."entityId" = ${DERIVED_BROAD_ENTITY_ID_SQL}
-        AND d.compute IN (${INGREDIENT_SNAPSHOT_DIRTY_COMPUTES})
-      )
-      OR (
-        d.compute IN ('table:Ingredient', 'ingredient.readSnapshot')
-        AND d."entityId" = ${ingredientIdSql}
-      )
-      OR (
-        d.compute IN ('table:Product', 'product.conversionCoverage')
-        AND (
-          -- includes-deleted: soft-deleted product still dirties its ingredient snapshot
-          EXISTS (
-            SELECT 1 FROM "Product" p
-            WHERE p.id = d."entityId" AND p."ingredientId" = ${ingredientIdSql}
-          )
-          OR coalesce(d.previous->'ingredientId', '[]'::jsonb) ? (${ingredientIdSql})::text
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:RecipeSectionIngredient'
-        AND (
-          EXISTS (
-            SELECT 1 FROM "RecipeSectionIngredient" rsi
-            WHERE rsi.id = d."entityId" AND rsi."ingredientId" = ${ingredientIdSql}
-          )
-          OR coalesce(d.previous->'ingredientId', '[]'::jsonb) ? (${ingredientIdSql})::text
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:RecipeSection'
-        AND (
-          EXISTS (
-            SELECT 1 FROM "RecipeSectionIngredient" rsi
-            WHERE rsi."recipeSectionId" = d."entityId" AND rsi."ingredientId" = ${ingredientIdSql}
-          )
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:Recipe'
-        AND (
-          EXISTS (
-            SELECT 1 FROM "RecipeSection" rs
-            JOIN "RecipeSectionIngredient" rsi ON rsi."recipeSectionId" = rs.id
-            WHERE rs."recipeId" = d."entityId" AND rsi."ingredientId" = ${ingredientIdSql}
-          )
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
+    WHERE d.compute IN ('table:Ingredient', 'ingredient.readSnapshot')
+      AND d."entityId" = ${ingredientIdSql}
+  )
+  -- includes-deleted: soft-deleted product still dirties its ingredient snapshot
+  OR EXISTS (
+    SELECT 1 FROM "Product" p
+    JOIN "DerivedDirtyTarget" d
+      ON d.compute IN ('table:Product', 'product.conversionCoverage')
+      AND d."entityId" = p.id
+    WHERE p."ingredientId" = ${ingredientIdSql}
+  )
+  -- includes-deleted: soft-deleted recipe ingredient still dirties its ingredient snapshot
+  OR EXISTS (
+    SELECT 1 FROM "RecipeSectionIngredient" rsi
+    JOIN "DerivedDirtyTarget" d
+      ON d.compute = 'table:RecipeSectionIngredient' AND d."entityId" = rsi.id
+    WHERE rsi."ingredientId" = ${ingredientIdSql}
+  )
+  OR EXISTS (
+    SELECT 1 FROM "RecipeSectionIngredient" rsi
+    JOIN "DerivedDirtyTarget" d
+      ON d.compute = 'table:RecipeSection' AND d."entityId" = rsi."recipeSectionId"
+    WHERE rsi."ingredientId" = ${ingredientIdSql}
+  )
+  OR EXISTS (
+    SELECT 1 FROM "RecipeSectionIngredient" rsi
+    JOIN "RecipeSection" rs ON rs.id = rsi."recipeSectionId"
+    JOIN "DerivedDirtyTarget" d
+      ON d.compute = 'table:Recipe' AND d."entityId" = rs."recipeId"
+    WHERE rsi."ingredientId" = ${ingredientIdSql}
   )
 )`;
 

@@ -48,6 +48,19 @@ const DRAIN_ROWS = 1000;
  */
 const BURST_PAUSE_MS = 2_000;
 const BURST_MAX_WAIT_MS = 45_000;
+/**
+ * Once a fenced declaration's oldest contributing write has waited at least
+ * this long, hand its unpublished IDs off to a target sweep (`drain_xmin` /
+ * `lease_only`) instead of retaining all of its contributing tables in
+ * `DerivedDirtyTarget` and livelocking behind sustained write traffic.
+ */
+export const FENCE_SWEEP_HANDOFF_MS = 30_000;
+/**
+ * Active drain lease duration (renewed on every publish, stale capture, and
+ * reconciler step). Short enough that a hard-killed worker does not stall the
+ * pipeline for 5 minutes while staying well above the 30s statement timeout.
+ */
+const DRAIN_ACTIVE_LEASE_MS = Math.min(DRAIN_LEASE_MS, 2 * 60_000);
 /** How soon to look again behind another holder, which may have died with the lease. */
 const HELD_LEASE_RECHECK_MS = 60_000;
 
@@ -146,12 +159,22 @@ export async function drainDerivedWrites(
     return {
       ...IDLE,
       skipped: true,
-      recheck: { reason: "burst", ms: BURST_PAUSE_MS - ages.newestMs },
+      recheck: {
+        reason: "burst",
+        ms: Math.max(
+          0,
+          Math.min(
+            BURST_PAUSE_MS - ages.newestMs,
+            BURST_MAX_WAIT_MS - ages.oldestMs,
+          ),
+        ),
+      },
     };
   const holder = crypto.randomUUID();
-  if (!(await acquireDrainLease(db, holder, DRAIN_LEASE_MS)))
+  if (!(await acquireDrainLease(db, holder, DRAIN_ACTIVE_LEASE_MS)))
     return behindHolder(db);
-  const fence = (tx: Database) => renewDrainLease(tx, holder, DRAIN_LEASE_MS);
+  const fence = (tx: Database) =>
+    renewDrainLease(tx, holder, DRAIN_ACTIVE_LEASE_MS);
   let outcome: Omit<DerivedDrainOutcome, "more" | "lagMs">;
   let oldest: number | null = null;
   try {
@@ -174,12 +197,39 @@ export async function drainDerivedWrites(
     let broad: string[] = [];
     const fenced: string[] = [];
     const retainedTables = new Set<string>();
+    const handedOffTargets = new Set<string>();
+    const escalatedFenced: {
+      target: string;
+      ids: readonly string[];
+      dirtyAt: Date | undefined;
+      ageMs: number;
+    }[] = [];
     let refreshFailure: unknown;
 
     try {
       const refresh = await refreshDerivedForWrite(db, computes, writes, {
         fence,
-        onFenced: (target, tables) => {
+        onFenced: (target, tables, remainingIds) => {
+          const targetDirtyAt = oldestDirtyAtForTarget(
+            target,
+            rows,
+            oldestDirtyAt,
+          );
+          const targetAgeMs = targetDirtyAt
+            ? Math.max(0, Date.now() - targetDirtyAt.getTime())
+            : 0;
+          if (
+            targetAgeMs >= FENCE_SWEEP_HANDOFF_MS &&
+            remainingIds.length > 0
+          ) {
+            escalatedFenced.push({
+              target,
+              ids: remainingIds,
+              dirtyAt: targetDirtyAt,
+              ageMs: targetAgeMs,
+            });
+            return;
+          }
           fenced.push(target);
           for (const table of tables) retainedTables.add(table);
         },
@@ -187,10 +237,29 @@ export async function drainDerivedWrites(
         capturedRows: rows,
         broadBaseline,
       });
-      for (const { target, ids } of refresh.handoffs)
+      for (const { target, ids } of refresh.handoffs) {
         await handOff(target, ids);
+        handedOffTargets.add(target);
+      }
+      for (const { target, ids, dirtyAt, ageMs } of escalatedFenced) {
+        await requestTargetSweep(db, target, dirtyAt, ids);
+        handedOffTargets.add(target);
+        log.info(
+          "escalated persistently fenced derived target to sweep by ID",
+          {
+            target,
+            ageMs,
+            ids: ids.length,
+          },
+        );
+      }
       refreshed = refresh.refreshed;
-      broad = refresh.broad;
+      broad = [
+        ...new Set([
+          ...refresh.broad,
+          ...escalatedFenced.map(({ target }) => target),
+        ]),
+      ];
     } catch (error) {
       // A successor holds the work now; leave its rows to it.
       if (error instanceof DrainLeaseLost) throw error;
@@ -207,8 +276,9 @@ export async function drainDerivedWrites(
             retainedTables.add(write.table);
         }
       }
-      const targets: string[] = [];
+      const targets = new Set<string>(handedOffTargets);
       for (const declaration of rebuildDeclarations()) {
+        if (handedOffTargets.has(declaration.target)) continue;
         if (!writes.some((write) => writtenInputs(declaration, write).length))
           continue;
         const { ids } = await resolveReach(
@@ -221,14 +291,15 @@ export async function drainDerivedWrites(
         ).catch(() => ({ ids: null }));
         if (ids && !ids.length) continue;
         await handOff(declaration.target, ids);
-        targets.push(declaration.target);
+        handedOffTargets.add(declaration.target);
+        targets.add(declaration.target);
       }
       log.error("derived drain refresh failed; sweeping its targets", {
         tables: [...new Set(writes.map((write) => write.table))],
-        targets,
+        targets: [...targets],
         error,
       });
-      broad = targets;
+      broad = [...targets];
       refreshFailure = error;
     }
 

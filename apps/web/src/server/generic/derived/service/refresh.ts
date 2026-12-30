@@ -353,8 +353,12 @@ export async function refreshDerivedForWrite(
   writes: readonly DerivedWrite[],
   options: {
     fence?: PublishFence;
-    /** Report each fenced declaration before later refresh work can fail. */
-    onFenced?: (target: string, tables: readonly string[]) => void;
+    /** Report each fenced declaration (and its unpublished IDs) before later refresh work can fail. */
+    onFenced?: (
+      target: string,
+      tables: readonly string[],
+      remainingIds: readonly string[],
+    ) => void;
     reconcilers?: DerivedReconcilers;
     capturedRows?: readonly CapturedSourceRow[];
     broadBaseline?: ReadonlyMap<string, string>;
@@ -400,9 +404,15 @@ export async function refreshDerivedForWrite(
       sourceRevision,
     );
     if (result.fenced) {
+      const published = new Set(result.publishedIds);
+      const remainingIds = selected.filter((id) => !published.has(id));
       outcome.fenced.push(declaration.target);
       for (const table of result.contributingTables) fencedTablesSet.add(table);
-      options.onFenced?.(declaration.target, result.contributingTables);
+      options.onFenced?.(
+        declaration.target,
+        result.contributingTables,
+        remainingIds,
+      );
       log.info(
         "skipped stale derived publication after source revision advanced",
         {
@@ -443,6 +453,7 @@ export async function refreshDerivedForWrite(
       continue;
     }
     if (!reach.ids.length) continue;
+    await options.fence?.(db);
     await reconcile(db, reach.ids);
     outcome.refreshed += reach.ids.length;
   }

@@ -6,22 +6,10 @@ import {
   purchaseMissingItemizationSql,
 } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  DERIVED_BROAD_ENTITY_ID,
-  derivedWriteOpSchema,
-} from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
-import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { derivedSink } from "~/server/generic/derived/repo/compute";
-
-const VENDOR_SNAPSHOT_DIRTY_COMPUTES = sql`
-  'sweep:vendor.readSnapshot', 'vendor.readSnapshot',
-  'table:Vendor', 'table:Purchase', 'table:Product', 'table:Expense',
-  'table:EntityAttachment', 'table:EntityLink', 'table:SourceOrderObservation',
-  'table:EmailPurchaseLink', 'table:ProductCategory'
-`;
 
 /**
  * Set-based computation of `"VendorReadSnapshot"` rows for a scoped set of
@@ -158,125 +146,33 @@ export const vendorReadSnapshotSink = derivedSink({
   },
 });
 
-const DERIVED_BROAD_ENTITY_ID_SQL = sql.raw(
-  `'${DERIVED_BROAD_ENTITY_ID}'::uuid`,
-);
-const DERIVED_DELETE_OP_SQL = sqlEnumConstant(derivedWriteOpSchema, "delete");
-
+/**
+ * Bounded per-row dirty predicate scoped strictly to `vendorIdSql`, probing
+ * `"DerivedDirtyTarget"` by its `(compute, entityId)` primary key for direct
+ * Vendor, Purchase, and brand Product writes. Broad/sweep markers, unrelated
+ * delete ops, and 2-hop child mutations intentionally serve the last good
+ * stored snapshot while background drain/sweeps catch up.
+ */
+// includes-deleted: soft-deleted child rows must still invalidate parent vendor snapshot
 const vendorSnapshotDirtySql = (vendorIdSql: SQL): SQL => sql`(
-  -- includes-deleted: soft-deleted child rows must still invalidate parent vendor snapshot
   EXISTS (
     SELECT 1 FROM "DerivedDirtyTarget" d
-    WHERE d.compute = 'sweep:vendor.readSnapshot'
-      OR (
-        d."entityId" = ${DERIVED_BROAD_ENTITY_ID_SQL}
-        AND d.compute IN (${VENDOR_SNAPSHOT_DIRTY_COMPUTES})
-      )
-      OR (
-        d.compute IN ('table:Vendor', 'vendor.readSnapshot')
-        AND d."entityId" = ${vendorIdSql}
-      )
-      OR (
-        d.compute = 'table:Purchase'
-        AND (
-          -- includes-deleted: soft-deleted purchase still dirties its vendor snapshot
-          EXISTS (
-            SELECT 1 FROM "Purchase" p
-            WHERE p.id = d."entityId" AND p."vendorId" = ${vendorIdSql}
-          )
-          OR coalesce(d.previous->'vendorId', '[]'::jsonb) ? (${vendorIdSql})::text
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:Product'
-        AND (
-          -- includes-deleted: soft-deleted product still dirties its brand snapshot
-          EXISTS (
-            SELECT 1 FROM "Product" p
-            WHERE p.id = d."entityId" AND p."brandId" = ${vendorIdSql}
-          )
-          OR coalesce(d.previous->'brandId', '[]'::jsonb) ? (${vendorIdSql})::text
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:Expense'
-        AND (
-          -- includes-deleted: soft-deleted expense still dirties its brand snapshot
-          EXISTS (
-            SELECT 1 FROM "Expense" e
-            JOIN "Product" p ON p.id = e."productId"
-            WHERE e.id = d."entityId" AND p."brandId" = ${vendorIdSql}
-          )
-          OR (
-            d.previous ? 'productId'
-            -- includes-deleted: prior product may also be soft-deleted
-            AND EXISTS (
-              SELECT 1 FROM "Product" p
-              WHERE p."brandId" = ${vendorIdSql}
-                AND coalesce(d.previous->'productId', '[]'::jsonb) ? p.id::text
-            )
-          )
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:EmailPurchaseLink'
-        AND (
-          -- includes-deleted: soft-deleted purchase link still dirties its vendor snapshot
-          EXISTS (
-            SELECT 1 FROM "EmailPurchaseLink" epl
-            JOIN "Purchase" p ON p.id = epl."purchaseId"
-            WHERE epl.id = d."entityId" AND p."vendorId" = ${vendorIdSql}
-          )
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:SourceOrderObservation'
-        AND (
-          -- includes-deleted: soft-deleted purchase observation still dirties its vendor snapshot
-          EXISTS (
-            SELECT 1 FROM "SourceOrderObservation" soo
-            JOIN "Purchase" p ON p.id = soo."purchaseId"
-            WHERE soo.id = d."entityId" AND p."vendorId" = ${vendorIdSql}
-          )
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:EntityAttachment'
-        AND (
-          -- includes-deleted: soft-deleted attachment still dirties its vendor snapshot
-          EXISTS (
-            SELECT 1 FROM "EntityAttachment" ea
-            JOIN "Purchase" p ON p.id = ea."entityId"
-            WHERE ea.id = d."entityId" AND p."vendorId" = ${vendorIdSql}
-          )
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:EntityLink'
-        AND (
-          -- includes-deleted: soft-deleted link still dirties its vendor snapshot
-          EXISTS (
-            SELECT 1 FROM "EntityLink" el
-            JOIN "Purchase" p ON (p.id = el."fromEntityId" OR p.id = el."toEntityId")
-            WHERE el.id = d."entityId" AND p."vendorId" = ${vendorIdSql}
-          )
-          OR d.op = ${DERIVED_DELETE_OP_SQL}
-        )
-      )
-      OR (
-        d.compute = 'table:ProductCategory'
-        -- includes-deleted: category changes dirty any linked brand product
-        AND EXISTS (
-          SELECT 1 FROM "Product" p
-          WHERE p."brandId" = ${vendorIdSql} AND p."categoryId" = d."entityId"
-        )
-      )
+    WHERE d.compute IN ('table:Vendor', 'vendor.readSnapshot')
+      AND d."entityId" = ${vendorIdSql}
+  )
+  -- includes-deleted: soft-deleted purchase still dirties its vendor snapshot
+  OR EXISTS (
+    SELECT 1 FROM "Purchase" p
+    JOIN "DerivedDirtyTarget" d
+      ON d.compute = 'table:Purchase' AND d."entityId" = p.id
+    WHERE p."vendorId" = ${vendorIdSql}
+  )
+  -- includes-deleted: soft-deleted product still dirties its brand snapshot
+  OR EXISTS (
+    SELECT 1 FROM "Product" p
+    JOIN "DerivedDirtyTarget" d
+      ON d.compute = 'table:Product' AND d."entityId" = p.id
+    WHERE p."brandId" = ${vendorIdSql}
   )
 )`;
 

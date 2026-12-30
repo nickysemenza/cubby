@@ -5,7 +5,10 @@ import { fileURLToPath } from "node:url";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vite-plus/test";
 
-import { shipmentSellerComputedSql } from "~/domains/shipment/server/repo/shipment-vendor";
+import {
+  shipmentSellerComputedSql,
+  shipmentSellerIdSql,
+} from "~/domains/shipment/server/repo/shipment-vendor";
 
 const SOURCE_PATH = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -35,5 +38,15 @@ describe("shipment-vendor data-driven attribution rules", () => {
 
     const empty = dialect.sqlToQuery(shipmentSellerComputedSql([]));
     expect(empty.params).toHaveLength(0);
+  });
+
+  it("keeps shipmentSellerIdSql bounded with no household-wide jsonb_object_agg or DerivedDirtyTarget fallback", () => {
+    const dialect = new PgDialect();
+    const hotRead = dialect.sqlToQuery(shipmentSellerIdSql);
+    expect(hotRead.params).toHaveLength(0);
+    expect(hotRead.sql).not.toContain("jsonb_object_agg");
+    expect(hotRead.sql).not.toContain("DerivedDirtyTarget");
+    expect(hotRead.sql).toContain('"resolvedSellerVendorId"');
+    expect(hotRead.sql).toContain('"Purchase"');
   });
 });
