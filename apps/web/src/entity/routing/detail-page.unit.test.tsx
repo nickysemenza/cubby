@@ -586,4 +586,138 @@ describe("detailPage", () => {
       client.clear();
     }
   });
+
+  it("cancels still-pending unobserved sidecars when navigation aborts after entity.detail settles", async () => {
+    const client = createEditorTestQueryClient(["purchase"]);
+    const purchaseId = testShortcode("purchase", "abort-after-detail");
+    let startedSidecars = 0;
+    let abortedSidecars = 0;
+    const restore = overrideOperationDispatch(
+      async (_operation, _input, options) => {
+        startedSidecars += 1;
+        return await new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener(
+            "abort",
+            () => {
+              abortedSidecars += 1;
+              reject(new Error("aborted"));
+            },
+            { once: true },
+          );
+        });
+      },
+    );
+    try {
+      const controller = new AbortController();
+      await ensureDetailRecord(
+        client,
+        {
+          queryKey: ["synthetic-purchase-detail", purchaseId],
+          queryFn: async () => ({ id: purchaseId }),
+        },
+        {
+          entity: "purchase",
+          shortcode: purchaseId,
+          href: `/purchases/${purchaseId}`,
+          signal: controller.signal,
+        },
+      );
+      expect(startedSidecars).toBeGreaterThan(0);
+      expect(abortedSidecars).toBe(0);
+
+      controller.abort();
+      await waitFor(() => {
+        expect(abortedSidecars).toBe(startedSidecars);
+      });
+    } finally {
+      restore();
+      client.clear();
+    }
+  });
+
+  it("cancels unobserved detail and sidecar prefetches when non-provisional navigation aborts", async () => {
+    const client = createEditorTestQueryClient(["purchase"]);
+    const purchaseId = testShortcode("purchase", "abort-non-provisional");
+    expect(findCachedListRow(client, "purchase", purchaseId)).toBeUndefined();
+
+    const detailStarted = Promise.withResolvers<void>();
+    let detailAborted = false;
+    let startedSidecars = 0;
+    let abortedSidecars = 0;
+    const restore = overrideOperationDispatch(
+      async (_operation, _input, options) => {
+        startedSidecars += 1;
+        return await new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener(
+            "abort",
+            () => {
+              abortedSidecars += 1;
+              reject(new Error("aborted"));
+            },
+            { once: true },
+          );
+        });
+      },
+    );
+    try {
+      const controller = new AbortController();
+      const load = ensureDetailRecord(
+        client,
+        {
+          queryKey: ["synthetic-purchase-detail", purchaseId],
+          queryFn: ({ signal }) =>
+            new Promise((_resolve, reject) => {
+              detailStarted.resolve();
+              signal.addEventListener(
+                "abort",
+                () => {
+                  detailAborted = true;
+                  reject(new Error("aborted"));
+                },
+                { once: true },
+              );
+            }),
+        },
+        {
+          entity: "purchase",
+          shortcode: purchaseId,
+          href: `/purchases/${purchaseId}`,
+          signal: controller.signal,
+        },
+      );
+      await detailStarted.promise;
+      await waitFor(() => expect(startedSidecars).toBeGreaterThan(0));
+      expect(detailAborted).toBe(false);
+      expect(abortedSidecars).toBe(0);
+
+      controller.abort();
+      await expect(load).resolves.toBeUndefined();
+      await waitFor(() => {
+        expect(detailAborted).toBe(true);
+        expect(abortedSidecars).toBe(startedSidecars);
+      });
+
+      const failedId = testShortcode("purchase", "non-aborted-error");
+      await expect(
+        ensureDetailRecord(
+          client,
+          {
+            queryKey: ["synthetic-purchase-detail", failedId],
+            queryFn: async () => {
+              throw new Error("Synthetic detail failure");
+            },
+          },
+          {
+            entity: "purchase",
+            shortcode: failedId,
+            href: `/purchases/${failedId}`,
+            signal: new AbortController().signal,
+          },
+        ),
+      ).rejects.toThrow("Synthetic detail failure");
+    } finally {
+      restore();
+      client.clear();
+    }
+  });
 });

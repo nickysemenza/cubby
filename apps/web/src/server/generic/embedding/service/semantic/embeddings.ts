@@ -167,7 +167,10 @@ const queryEmbeddingCache = new LRUCache<string, number[]>({
   max: 500,
   ttl: 1000 * 60 * 60,
 });
-/** Concurrent callers of one query share its provider call, as cached ones do. */
+/**
+ * Concurrent callers of one query share its provider call, as cached ones do.
+ * Keyed with priority so interactive searches never wait behind queued background work.
+ */
 const pendingQueryEmbeddings = new Map<
   string,
   Promise<QueryEmbeddingResult | null>
@@ -360,8 +363,8 @@ export async function embedQueryWithMeta(
         span.setAttribute("ai.cache_status", "unconfigured");
         return null;
       }
-      const key = JSON.stringify([model, dimensions, normalized]);
-      const cached = queryEmbeddingCache.get(key);
+      const cacheKey = JSON.stringify([model, dimensions, normalized]);
+      const cached = queryEmbeddingCache.get(cacheKey);
       if (cached) {
         span.setAttributes({
           "ai.cache_status": "memory",
@@ -370,7 +373,21 @@ export async function embedQueryWithMeta(
         });
         return { vector: cached, cacheStatus: "memory" };
       }
-      const pending = pendingQueryEmbeddings.get(key);
+      const interactivePendingKey = JSON.stringify([
+        model,
+        dimensions,
+        normalized,
+        "interactive",
+      ]);
+      const pendingKey =
+        priority === "interactive"
+          ? interactivePendingKey
+          : JSON.stringify([model, dimensions, normalized, priority]);
+      const pending =
+        priority === "interactive"
+          ? pendingQueryEmbeddings.get(interactivePendingKey)
+          : (pendingQueryEmbeddings.get(interactivePendingKey) ??
+            pendingQueryEmbeddings.get(pendingKey));
       if (pending) {
         const result = await pending;
         span.setAttributes({
@@ -397,7 +414,7 @@ export async function embedQueryWithMeta(
               const vector = queryEmbeddingSpec.output.parse(
                 await response.json(),
               );
-              queryEmbeddingCache.set(key, vector);
+              queryEmbeddingCache.set(cacheKey, vector);
               span.setAttributes({
                 "ai.cache_status": "edge",
                 "ai.edge_lookup_ms": Math.round(
@@ -459,7 +476,7 @@ export async function embedQueryWithMeta(
           "ai.provider_ms": providerMs,
           "ai.answer_persist_ms": answerPersistMs,
         });
-        queryEmbeddingCache.set(key, vector);
+        queryEmbeddingCache.set(cacheKey, vector);
         if (edge && url) {
           await afterResponse(async () => {
             try {
@@ -479,8 +496,12 @@ export async function embedQueryWithMeta(
         return { vector, cacheStatus };
       }
       if (!opts?.db) return load();
-      const request = load().finally(() => pendingQueryEmbeddings.delete(key));
-      pendingQueryEmbeddings.set(key, request);
+      const request = load().finally(() => {
+        if (pendingQueryEmbeddings.get(pendingKey) === request) {
+          pendingQueryEmbeddings.delete(pendingKey);
+        }
+      });
+      pendingQueryEmbeddings.set(pendingKey, request);
       return request;
     },
   );

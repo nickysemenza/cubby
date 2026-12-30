@@ -343,4 +343,94 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
 
     expect(priorities).toEqual(["interactive", "background"]);
   });
+
+  it("launches an interactive query embedding instead of waiting behind an in-flight background request", async () => {
+    vi.spyOn(cfEnv, "getVectorIndex").mockReturnValue(
+      fromPartial<NonNullable<ReturnType<typeof cfEnv.getVectorIndex>>>({}),
+    );
+    const priorities: Array<string | undefined> = [];
+    const backgroundStarted = Promise.withResolvers<void>();
+    const backgroundGate = Promise.withResolvers<void>();
+    const interactiveStarted = Promise.withResolvers<void>();
+    const interactiveGate = Promise.withResolvers<void>();
+    const baseEgress = gatewayEgressEnv("test-gateway-key");
+    cfEnv.setCfEnv(
+      fromPartial<Env>({
+        AI_GATEWAY_EGRESS: {
+          getByName: () => {
+            const inner = baseEgress.AI_GATEWAY_EGRESS.getByName();
+            return fromPartial<
+              ReturnType<Env["AI_GATEWAY_EGRESS"]["getByName"]>
+            >({
+              ...inner,
+              fetch: async (request: Request) => {
+                const clone = request.clone();
+                const parsed = z
+                  .object({
+                    controls: z.object({
+                      priority: z.string().optional(),
+                    }),
+                  })
+                  .parse(await clone.json());
+                priorities.push(parsed.controls.priority);
+                if (parsed.controls.priority === "background") {
+                  backgroundStarted.resolve();
+                  await backgroundGate.promise;
+                } else if (parsed.controls.priority === "interactive") {
+                  interactiveStarted.resolve();
+                  await interactiveGate.promise;
+                }
+                return inner.fetch(request);
+              },
+            });
+          },
+        },
+      }),
+    );
+    stubEmbeddingGateway(workersAiEmbeddingsResponse(1));
+    const db = createDatabase(() => {
+      throw new Error("Stubbed direct answer should not hit Postgres");
+    });
+    vi.spyOn(directAnswer, "withDirectAnswer").mockImplementation(
+      async (_db, spec, input) =>
+        (await spec.produce(spec.input.parse(input), { runId: null })).output,
+    );
+
+    const query = `priority-inversion-${crypto.randomUUID()}`;
+    const backgroundCall = embedQueryWithMeta(query, {
+      db,
+      interactive: false,
+    });
+    await backgroundStarted.promise;
+
+    const interactiveFirst = embedQueryWithMeta(query, {
+      db,
+      interactive: true,
+    });
+    const interactiveSecond = embedQueryWithMeta(query, {
+      db,
+      interactive: true,
+    });
+    await interactiveStarted.promise;
+    interactiveGate.resolve();
+
+    const [firstResult, secondResult] = await Promise.all([
+      interactiveFirst,
+      interactiveSecond,
+    ]);
+    expect(firstResult?.cacheStatus).toBe("provider");
+    expect(secondResult?.cacheStatus).toBe("provider");
+    expect(priorities).toEqual(["background", "interactive"]);
+
+    const memoryHit = await embedQueryWithMeta(query, {
+      db,
+      interactive: false,
+    });
+    expect(memoryHit?.cacheStatus).toBe("memory");
+    expect(priorities).toEqual(["background", "interactive"]);
+
+    backgroundGate.resolve();
+    const backgroundResult = await backgroundCall;
+    expect(backgroundResult?.cacheStatus).toBe("provider");
+  });
 });

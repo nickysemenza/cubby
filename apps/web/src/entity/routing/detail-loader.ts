@@ -344,20 +344,27 @@ function cancelUnobservedQuery(queryClient: QueryClient, queryKey: QueryKey) {
   }
 }
 
-function trackSidecarPrefetch(
-  startedKeys: QueryKey[],
+function prefetchCancelableSidecar(
+  queryClient: QueryClient,
   options: { queryKey: QueryKey },
   prefetch: () => Promise<unknown>,
+  signal?: AbortSignal,
 ): Promise<unknown> {
-  startedKeys.push(options.queryKey);
-  return prefetch();
+  if (signal?.aborted) return Promise.resolve();
+  const onAbort = () => {
+    cancelUnobservedQuery(queryClient, options.queryKey);
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  return prefetch().finally(() => {
+    signal?.removeEventListener("abort", onAbort);
+  });
 }
 
 function prefetchMetadataSidecars(
   queryClient: QueryClient,
   entity: Entity,
   shortcode: string,
-  startedKeys: QueryKey[],
+  signal?: AbortSignal,
 ): Promise<unknown>[] {
   const metadata = peekEntityMetadata(queryClient, entity);
   if (!metadata) return [];
@@ -370,8 +377,11 @@ function prefetchMetadataSidecars(
     if (relations.length > 0) {
       const options = relationCountsQueryOptions(entity, shortcode, relations);
       prefetches.push(
-        trackSidecarPrefetch(startedKeys, options, () =>
-          queryClient.prefetchQuery(options),
+        prefetchCancelableSidecar(
+          queryClient,
+          options,
+          () => queryClient.prefetchQuery(options),
+          signal,
         ),
       );
     }
@@ -383,8 +393,11 @@ function prefetchMetadataSidecars(
         connectedViews(page, "page"),
       );
       prefetches.push(
-        trackSidecarPrefetch(startedKeys, options, () =>
-          queryClient.prefetchQuery(options),
+        prefetchCancelableSidecar(
+          queryClient,
+          options,
+          () => queryClient.prefetchQuery(options),
+          signal,
         ),
       );
     }
@@ -397,8 +410,11 @@ function prefetchMetadataSidecars(
       viewKey,
     );
     prefetches.push(
-      trackSidecarPrefetch(startedKeys, options, () =>
-        queryClient.prefetchQuery(options),
+      prefetchCancelableSidecar(
+        queryClient,
+        options,
+        () => queryClient.prefetchQuery(options),
+        signal,
       ),
     );
   }
@@ -410,8 +426,11 @@ function prefetchMetadataSidecars(
       viewKey,
     );
     prefetches.push(
-      trackSidecarPrefetch(startedKeys, options, () =>
-        queryClient.prefetchQuery(options),
+      prefetchCancelableSidecar(
+        queryClient,
+        options,
+        () => queryClient.prefetchQuery(options),
+        signal,
       ),
     );
   }
@@ -429,8 +448,11 @@ function prefetchMetadataSidecars(
         undefined,
       );
       prefetches.push(
-        trackSidecarPrefetch(startedKeys, options, () =>
-          queryClient.prefetchQuery(options),
+        prefetchCancelableSidecar(
+          queryClient,
+          options,
+          () => queryClient.prefetchQuery(options),
+          signal,
         ),
       );
     }
@@ -443,7 +465,6 @@ function startDetailSidecars(
   queryClient: QueryClient,
   entity: Entity,
   shortcode: string,
-  startedKeys: QueryKey[],
   signal?: AbortSignal,
 ): Promise<unknown>[] {
   if (signal?.aborted) return [];
@@ -458,18 +479,24 @@ function startDetailSidecars(
         mealId: parsedMealId.data,
       });
       prefetches.push(
-        trackSidecarPrefetch(startedKeys, preparations, () =>
-          queryClient.prefetchQuery(preparations),
+        prefetchCancelableSidecar(
+          queryClient,
+          preparations,
+          () => queryClient.prefetchQuery(preparations),
+          signal,
         ),
-        trackSidecarPrefetch(startedKeys, nutrition, () =>
-          queryClient.prefetchQuery(nutrition),
+        prefetchCancelableSidecar(
+          queryClient,
+          nutrition,
+          () => queryClient.prefetchQuery(nutrition),
+          signal,
         ),
       );
     }
   }
   if (peekEntityMetadata(queryClient, entity)) {
     prefetches.push(
-      ...prefetchMetadataSidecars(queryClient, entity, shortcode, startedKeys),
+      ...prefetchMetadataSidecars(queryClient, entity, shortcode, signal),
     );
   } else {
     // Metadata loads alongside this call in `Promise.all([ensureDetailRecord, ensureEntityMetadata])`.
@@ -492,7 +519,7 @@ function startDetailSidecars(
         }
         if (signal?.aborted) return;
         await Promise.allSettled(
-          prefetchMetadataSidecars(queryClient, entity, shortcode, startedKeys),
+          prefetchMetadataSidecars(queryClient, entity, shortcode, signal),
         );
       })(),
     );
@@ -552,14 +579,12 @@ export async function ensureDetailRecord<
   const signal = requested?.signal;
   if (signal?.aborted) return;
 
-  const startedSidecarKeys: QueryKey[] = [];
   const sidecarPrefetches =
     requestedEntity !== undefined && canonicalShortcode !== undefined
       ? startDetailSidecars(
           queryClient,
           requestedEntity,
           canonicalShortcode,
-          startedSidecarKeys,
           signal,
         )
       : [];
@@ -588,16 +613,19 @@ export async function ensureDetailRecord<
     enabled: false,
   });
   const unsubscribe = observer.subscribe(() => undefined);
+  let observerReleased = false;
+  const releaseObserver = () => {
+    if (observerReleased) return;
+    observerReleased = true;
+    unsubscribe();
+  };
+  const cancelDetailOnAbort = () => {
+    releaseObserver();
+    cancelUnobservedQuery(queryClient, options.queryKey);
+  };
 
   if (canRenderProvisional) {
-    const cancelAllUnobserved = () => {
-      unsubscribe();
-      cancelUnobservedQuery(queryClient, options.queryKey);
-      for (const sidecarKey of startedSidecarKeys) {
-        cancelUnobservedQuery(queryClient, sidecarKey);
-      }
-    };
-    signal?.addEventListener("abort", cancelAllUnobserved, { once: true });
+    signal?.addEventListener("abort", cancelDetailOnAbort, { once: true });
     // SILENT: TanStack Query retains any rejection under `options.queryKey`;
     // the mounted detail page subscribes to the same key and throws to the
     // route error boundary or notFoundComponent once settled.
@@ -605,32 +633,30 @@ export async function ensureDetailRecord<
       .ensureQueryData(options)
       .catch(() => {})
       .finally(() => {
-        signal?.removeEventListener("abort", cancelAllUnobserved);
-        unsubscribe();
+        signal?.removeEventListener("abort", cancelDetailOnAbort);
+        releaseObserver();
       });
     return;
   }
 
-  const cancelSidecarsOnAbort = () => {
-    for (const sidecarKey of startedSidecarKeys) {
-      cancelUnobservedQuery(queryClient, sidecarKey);
+  signal?.addEventListener("abort", cancelDetailOnAbort, { once: true });
+  let record: TData;
+  try {
+    record = invalidated
+      ? await queryClient.fetchQuery({ ...options, staleTime: 0 })
+      : await queryClient.ensureQueryData(options);
+  } catch (error) {
+    if (signal?.aborted) return;
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", cancelDetailOnAbort);
+    releaseObserver();
+    // Keep server reads inside the request database scope; client navigation streams them.
+    if (import.meta.env.SSR && sidecarPrefetches.length > 0) {
+      await Promise.allSettled(sidecarPrefetches);
     }
-  };
-  signal?.addEventListener("abort", cancelSidecarsOnAbort, { once: true });
-  const record = await (async () => {
-    try {
-      return invalidated
-        ? await queryClient.fetchQuery({ ...options, staleTime: 0 })
-        : await queryClient.ensureQueryData(options);
-    } finally {
-      signal?.removeEventListener("abort", cancelSidecarsOnAbort);
-      unsubscribe();
-      // Keep server reads inside the request database scope; client navigation streams them.
-      if (import.meta.env.SSR && sidecarPrefetches.length > 0) {
-        await Promise.allSettled(sidecarPrefetches);
-      }
-    }
-  })();
+  }
+  if (signal?.aborted) return;
   // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
   if (!record) throw notFound();
   if (!requested) return;

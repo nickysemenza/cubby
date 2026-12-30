@@ -159,7 +159,9 @@ export async function searchProducts(
       ),
     });
   const semantic = useSemantic
-    ? await semanticProductCandidates(context.db, nameQuery, 5)
+    ? await semanticProductCandidates(context.db, nameQuery, 5, {
+        interactive: true,
+      })
     : [];
   const semanticIds = (Array.isArray(semantic) ? semantic : [])
     .filter((candidate) =>
