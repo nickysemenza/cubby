@@ -7,7 +7,10 @@ import {
   EVENING_SLOT_HOUR,
   householdWeekStart,
 } from "~/lib/household-schedule";
-import { LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE } from "~/lib/schedule-descriptors";
+import {
+  EVERY_FIFTEEN_MINUTES_JOB_KEYS,
+  LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE,
+} from "~/lib/schedule-descriptors";
 
 import {
   admission,
@@ -46,6 +49,8 @@ const PURCHASE_DISCOVERY_POOL = "purchase_discovery";
 const LEGACY_SLOT_KEY_PREFIX = "slot:";
 const LEGACY_SLOT_KEY_PREFIX_END = "slot;";
 
+const EVERY_FIFTEEN_MINUTES_JOBS: readonly CronGateJobKey[] =
+  EVERY_FIFTEEN_MINUTES_JOB_KEYS;
 const EVERY_TWO_HOURS_JOBS: readonly CronGateJobKey[] =
   LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.every_two_hours;
 const TWICE_DAILY_JOBS: readonly CronGateJobKey[] =
@@ -55,22 +60,35 @@ const DAILY_JOBS: readonly CronGateJobKey[] =
 const WEEKLY_JOBS: readonly CronGateJobKey[] =
   LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE.weekly_upkeep;
 const ALL_JOBS: readonly CronGateJobKey[] = [
+  ...EVERY_FIFTEEN_MINUTES_JOBS,
   ...EVERY_TWO_HOURS_JOBS,
   ...TWICE_DAILY_JOBS,
   ...DAILY_JOBS,
   ...WEEKLY_JOBS,
 ];
 
-let householdHourFormat: Intl.DateTimeFormat | undefined;
+const HOURLY_TICK_STATE_KEY = "hourly:tick";
 
-function householdLocalHour(instant: Date): number {
-  // oxlint-disable-next-line cubby/no-inline-display-format -- extracts the household hour
-  householdHourFormat ??= new Intl.DateTimeFormat("en-US", {
+let householdTimeFormat: Intl.DateTimeFormat | undefined;
+
+function householdLocalHourMinute(instant: Date): {
+  hour: number;
+  minute: number;
+} {
+  // oxlint-disable-next-line cubby/no-inline-display-format -- extracts household hour and minute
+  householdTimeFormat ??= new Intl.DateTimeFormat("en-US", {
     timeZone: HOUSEHOLD_TIMEZONE,
     hour: "2-digit",
+    minute: "2-digit",
     hourCycle: "h23",
   });
-  return Number(householdHourFormat.format(instant));
+  let hour = 0;
+  let minute = 0;
+  for (const part of householdTimeFormat.formatToParts(instant)) {
+    if (part.type === "hour") hour = Number(part.value);
+    else if (part.type === "minute") minute = Number(part.value);
+  }
+  return { hour, minute };
 }
 
 type GateRow = {
@@ -292,13 +310,42 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
 
     const instant = new Date(scheduledTimeMs);
     const day = householdLocalDate(instant);
-    const hour = householdLocalHour(instant);
+    const { hour, minute } = householdLocalHourMinute(instant);
     const hourSlot = `${day}T${String(hour).padStart(2, "0")}`;
+    const quarterMinute = Math.floor(minute / 15) * 15;
+    const quarterSlot = `${hourSlot}:${String(quarterMinute).padStart(2, "0")}`;
     const twoHourSlot = `${day}T${String(daytimeSyncSlotHour(hour)).padStart(2, "0")}`;
     const halfDaySlot = `${day}:${hour >= EVENING_SLOT_HOUR ? "pm" : "am"}`;
     const weekSlot = householdWeekStart(day);
 
+    const existingHourly = this.getCronRow(HOURLY_TICK_STATE_KEY);
+    const hourlyDue =
+      !existingHourly?.last_slot || existingHourly.last_slot < hourSlot;
+    if (hourlyDue) {
+      this.sql.exec(
+        `INSERT INTO cron_state (key, last_slot, last_started_at_ms, last_status, updated_at_ms)
+         VALUES (?, ?, ?, 'ok', ?)
+         ON CONFLICT(key) DO UPDATE SET
+           last_slot = excluded.last_slot,
+           last_started_at_ms = excluded.last_started_at_ms,
+           last_status = 'ok',
+           updated_at_ms = excluded.updated_at_ms`,
+        HOURLY_TICK_STATE_KEY,
+        hourSlot,
+        scheduledTimeMs,
+        scheduledTimeMs,
+      );
+    }
+
     const dueJobs: CronGateJobKey[] = [];
+
+    for (const jobKey of EVERY_FIFTEEN_MINUTES_JOBS) {
+      const existing = this.getCronRow(`job:${jobKey}`);
+      if (!existing?.last_slot || existing.last_slot < quarterSlot) {
+        dueJobs.push(jobKey);
+        this.upsertJobSlot(jobKey, quarterSlot, scheduledTimeMs);
+      }
+    }
 
     for (const jobKey of EVERY_TWO_HOURS_JOBS) {
       const existing = this.getCronRow(`job:${jobKey}`);
@@ -339,6 +386,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       day,
       hourSlot,
       dueJobs,
+      hourlyDue,
       // The daily walk takes over whatever a lost one owed.
       lostDiscovery:
         !dueJobs.includes(PURCHASE_DISCOVERY_JOB) &&

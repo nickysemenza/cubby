@@ -76,6 +76,7 @@ import { scrubText } from "~/domains/shop/server/policy/scrub";
 import { sumShopSyncReceiptTotals } from "~/domains/shop/server/repo/sync-health";
 import { findErrorCause } from "~/lib/error-diagnostics";
 import { householdDateTime, shiftPlainDate } from "~/lib/household-date";
+import { nextMailCheck } from "~/lib/household-schedule";
 import { findFundingWait } from "~/server/ai/budget";
 import { resumeFundingPausedRuns } from "~/server/ai/funding-wait";
 import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
@@ -85,6 +86,7 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withInvocationDbReleased } from "~/server/db/request-scope";
 import { run as runTable, shopSyncWindowReceipt } from "~/server/db/schema";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import { isMaintenanceMode } from "~/server/http/maintenance";
@@ -97,7 +99,10 @@ import {
   recordCronProviderOutcome,
   releaseCronGateSlot,
 } from "~/server/machinery/cron-gate/client";
-import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
+import {
+  deferredWorkDelaySeconds,
+  quietHoursEndAt,
+} from "~/server/machinery/cron-gate/policy";
 import {
   memoryCheckpoint,
   memorySnapshot,
@@ -108,6 +113,7 @@ import {
   DIRECT_RUN_STEP_REASON,
   enqueueBackgroundJob,
   hostedRunStepPurposeSchema,
+  MAX_QUEUE_DELAY_SECONDS,
   type HostedRunStepPurpose,
   wakePurchaseDiscovery,
 } from "~/server/worker/background-jobs";
@@ -125,10 +131,12 @@ import {
   hasMemberRequestProgress,
   mailDiscoveryBackpressure,
   MailDiscoveryBackpressureError,
+  mailDiscoveryCheckpointSnapshot,
   parkHistoricalMailDiscovery,
   recheckRunningMailDiscoveryAdmission,
   releaseRoutineMailDiscovery,
   resumeClaimedWorkflowRun,
+  saveMonotonicMailDiscoveryCursor,
 } from "~/server/workflows/runs/lifecycle";
 import {
   buildNextShopSummary,
@@ -300,16 +308,24 @@ async function requeueRunStep(
     reason?: string;
     routine?: boolean;
     requireDelivery?: boolean;
+    deferQuietHours?: boolean;
   },
 ): Promise<void> {
   const routine = options?.routine ?? routineStepStorage.getStore() ?? false;
   let delaySeconds = options?.delaySeconds;
-  if (routine) {
-    const targetMs = Date.now() + (delaySeconds ?? 0) * 1_000;
-    const quietEnd = quietHoursEndAt(targetMs);
+  if (routine || options?.deferQuietHours) {
+    const nowMs = Date.now();
+    const targetMs = nowMs + (delaySeconds ?? 0) * 1_000;
+    const quietEnd = quietHoursEndAt(nowMs) ?? quietHoursEndAt(targetMs);
     if (quietEnd !== null) {
       delaySeconds = Math.max(delaySeconds ?? 0, secondsUntil(quietEnd, 60));
     }
+  }
+  if (delaySeconds !== undefined) {
+    delaySeconds = Math.min(
+      MAX_QUEUE_DELAY_SECONDS,
+      Math.max(0, Math.ceil(delaySeconds)),
+    );
   }
   const sent = await enqueueBackgroundJob(
     {
@@ -322,8 +338,7 @@ async function requeueRunStep(
     },
     delaySeconds !== undefined ? { delaySeconds } : undefined,
   );
-  if (!sent && (purpose === "mail_discovery" || options?.requireDelivery))
-    throw new Error(`Could not enqueue the ${purpose} Run step.`);
+  if (!sent) throw new Error(`Could not enqueue the ${purpose} Run step.`);
 }
 
 /**
@@ -389,31 +404,66 @@ async function handleProviderDelayError(
     (cause): cause is GatewayProviderStopError =>
       cause instanceof GatewayProviderStopError,
   );
-  if (!funding && !providerStop) return null;
+  const backpressure = findErrorCause(
+    error,
+    (cause): cause is MailDiscoveryBackpressureError =>
+      cause instanceof MailDiscoveryBackpressureError,
+  );
+  if (!funding && !providerStop && backpressure) {
+    // Preserve specialized MailDiscoveryBackpressureError handling (e.g.
+    // completed-discovery continuation retry).
+    return null;
+  }
+  const deferred =
+    funding ??
+    providerStop ??
+    findErrorCause(
+      error,
+      (cause): cause is WorkDeferredError => cause instanceof WorkDeferredError,
+    );
+  if (!deferred) return null;
 
-  const waitUntil = funding?.until ?? providerStop!.until;
-  const retryAfterMs = Math.max(5_000, waitUntil.getTime() - Date.now());
-  const cronGate = getCronGateStub();
-  await recordCronProviderOutcome(cronGate, AI_GATEWAY_PROVIDER, {
-    kind:
-      funding || providerStop?.kind === "funding" ? "funding" : "rate_limited",
-    retryAfterMs,
-    upstream: true,
+  const nowMs = Date.now();
+  const delaySeconds = deferredWorkDelaySeconds(deferred, {
+    nowMs,
+    probeFallbackAtMs: nextMailCheck(new Date(nowMs)).getTime(),
   });
+  if (funding || providerStop?.kind === "funding") {
+    const retryAfterMs = Math.max(5_000, deferred.until.getTime() - nowMs);
+    const cronGate = getCronGateStub();
+    await recordCronProviderOutcome(cronGate, AI_GATEWAY_PROVIDER, {
+      kind: "funding",
+      retryAfterMs,
+      upstream: true,
+    });
+  }
 
-  const delaySeconds = secondsUntil(waitUntil.getTime(), 5);
-  const reason = funding ? "funding_wait" : "provider_backoff";
-  log.info("run step waits for its provider", {
+  const reason = funding
+    ? "funding_wait"
+    : providerStop
+      ? providerStop.kind === "configuration"
+        ? "deferred_configuration"
+        : "provider_backoff"
+      : deferred.probe
+        ? `deferred_${deferred.probe}`
+        : deferred.reason;
+  log.info("run step deferred", {
     runId,
     purpose,
     reason,
     delaySeconds,
+    ...(deferred.probe ? { probe: deferred.probe } : {}),
   });
-  await requeueRunStep(runId, purpose, { delaySeconds, reason });
+  await requeueRunStep(runId, purpose, {
+    delaySeconds,
+    reason,
+    deferQuietHours: true,
+    requireDelivery: true,
+  });
   return {
     status: "waiting",
     delaySeconds,
-    detail: funding?.message ?? providerStop?.message ?? "provider_wait",
+    detail: deferred.message || reason,
   };
 }
 
@@ -590,10 +640,13 @@ async function executeCoordinatorStep(
       respectQuietHours: !memberRequested,
     });
     if (!gate.admitted) {
-      const delaySeconds = secondsUntil(gate.retryAtMs, 5);
+      const delaySeconds = deferredWorkDelaySeconds({
+        until: new Date(gate.retryAtMs),
+      });
       await requeueRunStep(row.id, parsedPurpose, {
         delaySeconds,
         reason: gate.cause,
+        deferQuietHours: true,
       });
       return {
         status: "waiting",
@@ -701,9 +754,27 @@ async function executeCoordinatorStep(
       return await recordCoordinatorFailure(db, row, parsedPurpose, error);
     }
     if (outcome.state === "busy") {
-      if (stepReason === COORDINATOR_LEASE_RECOVERY_REASON)
+      const heartbeatAgeMs = Math.max(
+        0,
+        Date.now() - (row.heartbeatAt ?? row.updatedAt).getTime(),
+      );
+      if (stepReason === COORDINATOR_LEASE_RECOVERY_REASON) {
+        log.info("coordinator busy probe skipped", {
+          runId: row.id,
+          purpose: parsedPurpose,
+          reason: stepReason,
+          heartbeatAgeMs,
+        });
         return { status: "skipped", detail: "coordinator_already_active" };
+      }
       const delaySeconds = Math.ceil(COORDINATOR_SLOT_LEASE_MS / 1000);
+      log.info("coordinator busy probe deferred", {
+        runId: row.id,
+        purpose: parsedPurpose,
+        reason: stepReason ?? "unknown",
+        heartbeatAgeMs,
+        delaySeconds,
+      });
       await requeueRunStep(row.id, parsedPurpose, {
         delaySeconds,
         reason: COORDINATOR_LEASE_RECOVERY_REASON,
@@ -891,7 +962,7 @@ async function finishHostedMailDiscovery(
     const [completed] = await getDb(tx)
       .update(runTable)
       .set({
-        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'discoveryStepCursor') || jsonb_build_object('hostedDiscoveryFinalizedAttempt', ${generation}::int)`,
+        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'discoveryStepCursor' - 'discoveryStepSeq') || jsonb_build_object('hostedDiscoveryFinalizedAttempt', ${generation}::int)`,
       })
       .where(
         and(
@@ -944,10 +1015,13 @@ async function executeMailDiscoveryStep(
       { respectQuietHours: !memberRequested },
     );
     if (!gate.admitted) {
-      const delaySeconds = secondsUntil(gate.retryAtMs, 5);
+      const delaySeconds = deferredWorkDelaySeconds({
+        until: new Date(gate.retryAtMs),
+      });
       await requeueRunStep(row.id, "mail_discovery", {
         delaySeconds,
         reason: fundingReleased ? "funding_ready" : gate.cause,
+        deferQuietHours: true,
       });
       return { status: "waiting", delaySeconds, detail: gate.cause };
     }
@@ -1009,9 +1083,7 @@ async function executeMailDiscoveryStep(
         };
       }
 
-      const savedCursor: z.JSONType | null =
-        discoveryStepProgressSchema.safeParse(row.progress).data
-          ?.discoveryStepCursor ?? null;
+      const observed = mailDiscoveryCheckpointSnapshot(row.progress);
 
       const { advanceHostedMailDiscoveryPage } =
         // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only discovery needs mailbox paging in the queue isolate (#5075).
@@ -1019,7 +1091,7 @@ async function executeMailDiscoveryStep(
       const page = await advanceHostedMailDiscoveryPage(
         db,
         params,
-        savedCursor,
+        observed.cursor,
       );
       if (page.done) {
         const completed = await finishHostedMailDiscovery(
@@ -1032,15 +1104,16 @@ async function executeMailDiscoveryStep(
           : { status: "skipped", detail: "interrupted" };
       }
 
-      const [saved] = await getDb(db)
-        .update(runTable)
-        .set({
-          progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('discoveryStepCursor', ${JSON.stringify(page.cursor ?? null)}::jsonb)`,
-          heartbeatAt: new Date(),
-        })
-        .where(mailDiscoveryAttemptWhere(row.id, generation, "running"))
-        .returning({ id: runTable.id });
-      if (!saved) return { status: "skipped", detail: "interrupted" };
+      const checkpoint = await saveMonotonicMailDiscoveryCursor(db, {
+        runId: row.id,
+        generation,
+        observedCursor: observed.cursor,
+        observedPagesDone: observed.pagesDone,
+        observedStepSeq: observed.stepSeq,
+        nextCursor: page.cursor ?? null,
+      });
+      if (!checkpoint.saved)
+        return { status: "skipped", detail: checkpoint.reason };
       await requeueRunStep(row.id, "mail_discovery", { reason: "next_page" });
       return { status: "continued", detail: "next_page" };
     };
@@ -1071,13 +1144,13 @@ async function executeMailDiscoveryStep(
             throw error;
           await assertWorkflowCurrent();
         }
-        const delaySeconds = secondsUntil(
-          (yielded ?? backpressure.until).getTime(),
-          15,
-        );
+        const delaySeconds = deferredWorkDelaySeconds({
+          until: yielded ?? backpressure.until,
+        });
         await requeueRunStep(row.id, "mail_discovery", {
           delaySeconds,
           reason: "backpressure",
+          deferQuietHours: true,
         });
         return {
           status: "waiting",
@@ -1119,10 +1192,13 @@ async function executeMailReclassifyStep(
       respectQuietHours: !memberRequested,
     });
     if (!gate.admitted) {
-      const delaySeconds = secondsUntil(gate.retryAtMs, 5);
+      const delaySeconds = deferredWorkDelaySeconds({
+        until: new Date(gate.retryAtMs),
+      });
       await requeueRunStep(row.id, "mail_reclassify", {
         delaySeconds,
         reason: gate.cause,
+        deferQuietHours: true,
       });
       return { status: "waiting", delaySeconds, detail: gate.cause };
     }
@@ -2330,6 +2406,12 @@ async function executeShopSyncStep(
     if (isWorkflowInterrupted(error)) {
       return { status: "skipped", detail: "interrupted" };
     }
+    const providerDelay = await handleProviderDelayError(
+      error,
+      row.id,
+      "shop_sync",
+    );
+    if (providerDelay) return providerDelay;
     if (isTransientShopInfraError(error)) {
       const outcome = await retryOrPauseShopFailure(ctx, {
         failureCode: "shop_sync_error",

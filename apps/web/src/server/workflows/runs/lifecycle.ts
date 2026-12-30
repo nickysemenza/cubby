@@ -56,6 +56,7 @@ import {
   WorkPausedError,
   WorkSupersededError,
 } from "~/server/errors/work-errors";
+import { canonicalJson } from "~/server/lib/canonical-json";
 import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
@@ -1121,4 +1122,148 @@ export async function claimWorkflowRun(
     )
     .limit(1);
   return row ?? null;
+}
+
+const discoveryStepSnapshotSchema = z.object({
+  attempt: z.number().int().nonnegative().optional(),
+  pagesDone: z.number().int().nonnegative().optional(),
+  discoveryStepCursor: z.json().nullable().optional(),
+  discoveryStepSeq: z.number().int().nonnegative().optional(),
+});
+
+const discoveryCursorPositionSchema = z.object({
+  phase: z.enum(["retained", "deferred", "list", "save"]),
+  after: z.string().optional(),
+  index: z.number().int().nonnegative(),
+});
+
+const DISCOVERY_PHASE_ORDER = {
+  retained: 0,
+  deferred: 1,
+  list: 2,
+  save: 3,
+} as const;
+
+export function mailDiscoveryCheckpointSnapshot(progress: unknown): {
+  cursor: z.JSONType | null;
+  pagesDone: number;
+  stepSeq: number;
+} {
+  const parsed = discoveryStepSnapshotSchema.safeParse(progress).data;
+  return {
+    cursor: parsed?.discoveryStepCursor ?? null,
+    pagesDone: parsed?.pagesDone ?? 0,
+    stepSeq: parsed?.discoveryStepSeq ?? 0,
+  };
+}
+
+/**
+ * Compares two mail discovery step cursors in forward progress order:
+ * negative if `next` is behind `current`, 0 if equivalent, positive if ahead.
+ */
+export function compareMailDiscoveryCursor(
+  next: z.JSONType | null,
+  current: z.JSONType | null,
+): number {
+  if (current === null) return next === null ? 0 : 1;
+  if (next === null) return -1;
+  const parsedNext = discoveryCursorPositionSchema.safeParse(next).data;
+  const parsedCurrent = discoveryCursorPositionSchema.safeParse(current).data;
+  if (!parsedNext || !parsedCurrent) return 0;
+  if (parsedNext.index !== parsedCurrent.index) {
+    return parsedNext.index - parsedCurrent.index;
+  }
+  const phaseDiff =
+    DISCOVERY_PHASE_ORDER[parsedNext.phase] -
+    DISCOVERY_PHASE_ORDER[parsedCurrent.phase];
+  if (phaseDiff !== 0) return phaseDiff;
+  const nextAfter = parsedNext.after ?? "";
+  const currentAfter = parsedCurrent.after ?? "";
+  return nextAfter.localeCompare(currentAfter);
+}
+
+/**
+ * Atomically saves the next `mail_discovery` step cursor only if the Run is
+ * still live on `generation`, no simultaneous delivery of the same attempt has
+ * already advanced `discoveryStepSeq` or `discoveryStepCursor`, and the new
+ * cursor does not regress behind live `pagesDone`.
+ */
+export async function saveMonotonicMailDiscoveryCursor(
+  db: Database,
+  input: {
+    runId: RunId;
+    generation: number;
+    observedCursor: z.JSONType | null;
+    observedPagesDone: number;
+    observedStepSeq: number;
+    nextCursor: z.JSONType | null;
+  },
+): Promise<{ saved: true } | { saved: false; reason: string }> {
+  return withTransactionDatabase(db, async (tx) => {
+    const [locked] = await getDb(tx)
+      .select({
+        id: runTable.id,
+        status: runTable.status,
+        purpose: runTable.purpose,
+        deletedAt: runTable.deletedAt,
+        retiredAt: runTable.retiredAt,
+        progress: runTable.progress,
+      })
+      .from(runTable)
+      .where(eq(runTable.id, input.runId))
+      .for("update");
+    if (
+      !locked ||
+      locked.deletedAt ||
+      locked.retiredAt ||
+      locked.purpose !== "mail_discovery" ||
+      locked.status !== "running"
+    ) {
+      return { saved: false, reason: "interrupted" };
+    }
+    const liveAttempt =
+      progressAttempt.safeParse(locked.progress).data?.attempt || 1;
+    if (liveAttempt !== input.generation) {
+      return { saved: false, reason: "interrupted" };
+    }
+    const live = mailDiscoveryCheckpointSnapshot(locked.progress);
+    if (
+      live.stepSeq !== input.observedStepSeq ||
+      canonicalJson(live.cursor) !== canonicalJson(input.observedCursor)
+    ) {
+      return { saved: false, reason: "checkpoint_advanced" };
+    }
+    const nextPos = discoveryCursorPositionSchema.safeParse(
+      input.nextCursor,
+    ).data;
+    if (
+      nextPos &&
+      live.pagesDone > input.observedPagesDone &&
+      nextPos.index < live.pagesDone
+    ) {
+      return { saved: false, reason: "pages_advanced" };
+    }
+    if (
+      input.observedCursor !== null &&
+      compareMailDiscoveryCursor(input.nextCursor, live.cursor) < 0
+    ) {
+      const livePos = discoveryCursorPositionSchema.safeParse(live.cursor).data;
+      const sameIndexRelist =
+        nextPos?.phase === "list" &&
+        livePos?.phase === "save" &&
+        nextPos.index === livePos.index;
+      if (!sameIndexRelist) {
+        return { saved: false, reason: "cursor_regressed" };
+      }
+    }
+    const nextSeq = input.observedStepSeq + 1;
+    await getDb(tx)
+      .update(runTable)
+      .set({
+        progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('discoveryStepCursor', ${JSON.stringify(input.nextCursor)}::jsonb, 'discoveryStepSeq', ${nextSeq}::int)`,
+        heartbeatAt: new Date(),
+      })
+      .where(eq(runTable.id, input.runId));
+    return { saved: true };
+  });
 }

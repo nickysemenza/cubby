@@ -21,6 +21,7 @@ import {
 } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { fieldWorkStopped } from "~/domains/run/server/repo/execution-read";
 import { findErrorCause } from "~/lib/error-diagnostics";
+import { nextMailCheck } from "~/lib/household-schedule";
 /**
  * The async `fields` job (ADR 0036): one record's AI fill-in and analysis,
  * run from a queue message instead of a kernel `fields` scope.
@@ -78,12 +79,16 @@ import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { answer } from "~/server/db/tables/field-provenance";
 import { loadShipmentIdentityGuard } from "~/server/entity-kernel/plugins";
 import { writeRowsWithIdentityGuard } from "~/server/entity-kernel/repo/guarded-row-write";
-import { WorkSupersededError } from "~/server/errors/work-errors";
+import {
+  WorkDeferredError,
+  WorkSupersededError,
+} from "~/server/errors/work-errors";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { fieldWriteRevision } from "~/server/generic/audit-log/repo/field-write";
 import { publishBrandResearchCollision } from "~/server/generic/data-quality/repo/exceptions";
 import { requestDerivedRefresh } from "~/server/generic/derived/repo/write-capture";
 import { canonicalJson, jsonSnapshot } from "~/server/lib/canonical-json";
+import { deferredWorkDelaySeconds } from "~/server/machinery/cron-gate/policy";
 import { createLogger } from "~/server/observability/log";
 import {
   enqueueBackgroundJob,
@@ -263,22 +268,28 @@ async function storedAnswer(db: Database, inputHash: string) {
 
 const log = createLogger("field-fill");
 
-/** A funding window may outlast ordinary queue retries. Preserve the
- * question and let the delivery retry if scheduling itself fails. */
+const findWorkDeferred = (error: unknown): WorkDeferredError | undefined =>
+  findErrorCause(
+    error,
+    (cause): cause is WorkDeferredError => cause instanceof WorkDeferredError,
+  );
+
+/** A funding window or provider deferral may outlast ordinary queue retries.
+ * Preserve the question and let the delivery retry if scheduling itself fails. */
 async function deferPrediction(
-  wait: NonNullable<ReturnType<typeof findFundingWait>>,
+  wait: WorkDeferredError,
   job: Extract<
     BackgroundJobMessage,
     { kind: "field_fill" | "record_analysis" }
   >,
   enqueue = enqueueBackgroundJob,
 ) {
-  const queued = await enqueue(job, {
-    delaySeconds: Math.max(
-      1,
-      Math.ceil((wait.until.getTime() - Date.now()) / 1000),
-    ),
+  const nowMs = Date.now();
+  const delaySeconds = deferredWorkDelaySeconds(wait, {
+    nowMs,
+    probeFallbackAtMs: nextMailCheck(new Date(nowMs)).getTime(),
   });
+  const queued = await enqueue(job, { delaySeconds });
   if (!queued) throw wait;
 }
 
@@ -396,6 +407,39 @@ async function fieldQuestionAnswer(
         model: input.includedModel ?? fieldPredictionModels[0] ?? null,
       });
       return { kind: "skipped", reason: configuration.message };
+    }
+    const deferred = findWorkDeferred(produced.error);
+    if (deferred) {
+      if (
+        deferred.probe === "configuration" ||
+        deferred.probe === "rendition"
+      ) {
+        log.warn("prediction_provider_parked_probe", {
+          entity: input.entity,
+          field: input.field,
+          probe: deferred.probe,
+          model: input.includedModel ?? fieldPredictionModels[0] ?? null,
+          message: deferred.message,
+        });
+        return { kind: "skipped", reason: deferred.message };
+      }
+      await deferPrediction(
+        deferred,
+        {
+          version: 4,
+          kind: "field_fill",
+          entity: input.entity,
+          recordId: input.recordId,
+          fields: [input.field],
+          ...(runId ? { runId } : {}),
+        },
+        ports.enqueue,
+      );
+      return {
+        kind: "skipped",
+        reason:
+          deferred.message || "Queued until prediction capacity returns",
+      };
     }
     throw produced.error;
   }
@@ -655,9 +699,23 @@ async function settleColorName(
   } catch (error) {
     if (owner && (await fieldWorkStopped(db, owner))) return null;
     const wait = findFundingWait(error);
-    if (wait)
+    const deferred = wait ?? findWorkDeferred(error);
+    if (
+      findErrorCause(
+        error,
+        (cause): cause is GatewayProviderStopError =>
+          cause instanceof GatewayProviderStopError &&
+          cause.kind === "configuration",
+      ) ||
+      deferred?.probe === "configuration" ||
+      deferred?.probe === "rendition"
+    )
+      log.error("color_provider_configuration", {
+        error: getErrorMessage(error),
+      });
+    else if (deferred)
       await deferPrediction(
-        wait,
+        deferred,
         {
           version: 4,
           kind: "field_fill",
@@ -668,17 +726,6 @@ async function settleColorName(
         },
         ports.enqueue,
       );
-    else if (
-      findErrorCause(
-        error,
-        (cause): cause is GatewayProviderStopError =>
-          cause instanceof GatewayProviderStopError &&
-          cause.kind === "configuration",
-      )
-    )
-      log.error("color_provider_configuration", {
-        error: getErrorMessage(error),
-      });
     // The other fields do not wait for a color; the queue retries this one.
     else return error instanceof Error ? error : new Error(String(error));
   }
@@ -964,6 +1011,7 @@ async function runAnalysisQuestion(db: Database, recordId: string) {
 export async function runRecordAnalysisJob(
   db: Database,
   input: RecordAnalysisJobInput,
+  ports: Pick<FieldFillPorts, "enqueue"> = {},
 ): Promise<{ inputHash: string | null; produced: boolean }> {
   const recordId = z.uuid().parse(input.recordId);
   if (input.entity === "location") {
@@ -973,14 +1021,27 @@ export async function runRecordAnalysisJob(
         parseEntityId("location", recordId),
       );
     } catch (error) {
-      const wait = findFundingWait(error);
+      const wait = findFundingWait(error) ?? findWorkDeferred(error);
       if (!wait) throw error;
-      await deferPrediction(wait, {
-        version: 4,
-        kind: "record_analysis",
-        entity: "location",
-        recordId,
-      });
+      if (wait.probe === "configuration" || wait.probe === "rendition") {
+        log.warn("record_analysis_parked_probe", {
+          entity: input.entity,
+          recordId,
+          probe: wait.probe,
+          message: wait.message,
+        });
+        return { inputHash: null, produced: false };
+      }
+      await deferPrediction(
+        wait,
+        {
+          version: 4,
+          kind: "record_analysis",
+          entity: "location",
+          recordId,
+        },
+        ports.enqueue,
+      );
       return { inputHash: null, produced: false };
     }
   }
@@ -1013,14 +1074,28 @@ export async function runRecordAnalysisJob(
     }),
   );
   if (produced.status === "failed") {
-    const wait = findFundingWait(produced.error);
+    const wait =
+      findFundingWait(produced.error) ?? findWorkDeferred(produced.error);
     if (!wait) throw produced.error;
-    await deferPrediction(wait, {
-      version: 4,
-      kind: "record_analysis",
-      entity: input.entity,
-      recordId,
-    });
+    if (wait.probe === "configuration" || wait.probe === "rendition") {
+      log.warn("record_analysis_parked_probe", {
+        entity: input.entity,
+        recordId,
+        probe: wait.probe,
+        message: wait.message,
+      });
+      return { inputHash, produced: false };
+    }
+    await deferPrediction(
+      wait,
+      {
+        version: 4,
+        kind: "record_analysis",
+        entity: input.entity,
+        recordId,
+      },
+      ports.enqueue,
+    );
     return { inputHash, produced: false };
   }
   await insertAnswer(db, {

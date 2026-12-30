@@ -1,11 +1,24 @@
 import type { RunId } from "@cubby/schemas/identifiers";
+import {
+  mailboxDiscoveryInput,
+  mailboxDiscoveryProgress,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+} from "@cubby/schemas/mailbox-research";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { run } from "~/server/db/schema";
+import { parseBackgroundJobMessage } from "~/server/worker/background-jobs";
+import {
+  ORPHAN_RECOVERY_GRACE_MS,
+  reconcileOrphanedHostedRuns,
+} from "~/server/workflows/catch-up";
 
 import { admitMaintenancePass } from "./maintenance-run";
 
@@ -86,5 +99,234 @@ describe("maintenance stale Run reaper", () => {
       status: "failed",
       failureCode: "stale_run_reaped",
     });
+  });
+
+  it("gives a legacy stranded >6h running hosted Run a bounded recovery window before reaping and never fakes heartbeats", async () => {
+    const legacy = await hostedRun(8 * HOUR_MS);
+    const before = (
+      await getDb(ctx.db)
+        .select({
+          updatedAt: run.updatedAt,
+          heartbeatAt: run.heartbeatAt,
+        })
+        .from(run)
+        .where(eq(run.id, legacy))
+    )[0]!;
+
+    const sent: unknown[] = [];
+    const env = fromPartial<Env>({
+      BACKGROUND_QUEUE: {
+        send: vi.fn(async (body: unknown) => {
+          sent.push(body);
+        }),
+      },
+    });
+
+    // First maintenance pass reconciles before reaping: enqueues run_step and grants grace.
+    await withCfEnv(env, () =>
+      admitMaintenancePass(ctx.db, ctx.actor, "manual"),
+    );
+
+    const afterFirst = (
+      await getDb(ctx.db)
+        .select({
+          status: run.status,
+          failureCode: run.failureCode,
+          updatedAt: run.updatedAt,
+          heartbeatAt: run.heartbeatAt,
+          progress: run.progress,
+        })
+        .from(run)
+        .where(eq(run.id, legacy))
+    )[0]!;
+    expect(afterFirst.status).toBe("running");
+    expect(afterFirst.failureCode).toBeNull();
+    // Must NEVER fake a successful heartbeat or bump updatedAt.
+    expect(afterFirst.heartbeatAt).toBeNull();
+    expect(afterFirst.updatedAt.getTime()).toBe(before.updatedAt.getTime());
+    expect(afterFirst.progress).toMatchObject({
+      orphanRecoveryGraceUntil: expect.any(String),
+      orphanRecoveryForUpdatedAt: expect.any(String),
+    });
+    expect(
+      sent
+        .map((body) => parseBackgroundJobMessage(body))
+        .filter((job) => job?.kind === "run_step" && job.runId === legacy),
+    ).toHaveLength(1);
+
+    // Once the bounded recovery window expires without progress, the reaper kills it.
+    const expiredGrace = new Date(
+      Date.now() - ORPHAN_RECOVERY_GRACE_MS - 60_000,
+    ).toISOString();
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Run"
+      SET progress = coalesce(progress, '{}'::jsonb) || jsonb_build_object('orphanRecoveryGraceUntil', ${expiredGrace}::text)
+      WHERE id = ${legacy}::uuid
+    `);
+    await withCfEnv(env, () =>
+      admitMaintenancePass(ctx.db, ctx.actor, "manual"),
+    );
+    expect(await readRun(legacy)).toEqual({
+      status: "failed",
+      failureCode: "stale_run_reaped",
+    });
+    // Must not re-enqueue again for the exact same stale updatedAt after grace expired.
+    expect(
+      sent
+        .map((body) => parseBackgroundJobMessage(body))
+        .filter((job) => job?.kind === "run_step" && job.runId === legacy),
+    ).toHaveLength(1);
+  });
+
+  it("reconciles stranded running, lost mail_discovery_queued, and unfinished terminal discovery handoffs while excluding active/waiting/paused/superseded Runs", async () => {
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic reconcile member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const now = new Date();
+    const staleAt = new Date(now.getTime() - 10 * 60_000);
+    const freshAt = new Date(now.getTime() - 15_000);
+    const futureIso = new Date(now.getTime() + 60 * 60_000).toISOString();
+
+    const makeMailDiscovery = async (
+      patch: Record<string, unknown>,
+    ): Promise<RunId> => {
+      const id = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "mail_discovery",
+        trigger: "scheduled",
+        execution: false,
+        status: "completed",
+        input: mailboxDiscoveryInput.parse({
+          mailboxId: `synth-${crypto.randomUUID()}@example.test`,
+          scopedQueries: [],
+        }),
+      });
+      await getDb(ctx.db).update(run).set(patch).where(eq(run.id, id));
+      return id;
+    };
+
+    const strandedRunning = await hostedRun(10 * 60_000);
+    const lostQueuedDiscovery = await makeMailDiscovery({
+      status: "paused",
+      failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+      endedAt: null,
+      updatedAt: staleAt,
+      heartbeatAt: null,
+    });
+    const unfinishedHandoff = await makeMailDiscovery({
+      status: "completed",
+      endedAt: staleAt,
+      updatedAt: staleAt,
+      progress: mailboxDiscoveryProgress.parse({
+        attempt: 1,
+        phase: "completed",
+        discoveryScope: { kind: "mailbox", mode: "new_mail" },
+      }),
+    });
+
+    // Exclusions:
+    const recentlyActive = await hostedRun(10 * 60_000);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ heartbeatAt: freshAt })
+      .where(eq(run.id, recentlyActive));
+
+    const waitingUntil = await hostedRun(10 * 60_000);
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Run"
+      SET progress = jsonb_build_object('waitingUntil', ${futureIso}::text)
+      WHERE id = ${waitingUntil}::uuid
+    `);
+
+    const dbRetryWaiting = await makeMailDiscovery({
+      status: "paused",
+      failureCode: MAIL_DISCOVERY_ADMISSION_WAIT,
+      endedAt: null,
+      updatedAt: staleAt,
+      progress: { databaseRetry: { failures: 1, until: futureIso } },
+    });
+
+    const fundingWaiting = await hostedRun(10 * 60_000);
+    await getDb(ctx.db).execute(sql`
+      UPDATE "Run"
+      SET progress = jsonb_build_object('fundingWaitUntil', ${futureIso}::text)
+      WHERE id = ${fundingWaiting}::uuid
+    `);
+
+    const deliberatelyPaused = await makeMailDiscovery({
+      status: "paused",
+      failureCode: "historical_mail_import_off",
+      endedAt: null,
+      updatedAt: staleAt,
+    });
+
+    const retired = await hostedRun(10 * 60_000);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ retiredAt: now })
+      .where(eq(run.id, retired));
+
+    const deleted = await hostedRun(10 * 60_000);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ deletedAt: now })
+      .where(eq(run.id, deleted));
+
+    const superseded = await hostedRun(10 * 60_000);
+    const successor = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "sweep",
+      trigger: "manual",
+      status: "completed",
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ predecessorRunId: superseded })
+      .where(eq(run.id, successor));
+
+    const finalizedHandoff = await makeMailDiscovery({
+      status: "completed",
+      endedAt: staleAt,
+      updatedAt: staleAt,
+      progress: {
+        ...mailboxDiscoveryProgress.parse({
+          attempt: 1,
+          phase: "completed",
+          discoveryScope: { kind: "mailbox", mode: "new_mail" },
+        }),
+        hostedDiscoveryFinalizedAttempt: 1,
+      },
+    });
+
+    const sentRunIds: string[] = [];
+    const env = fromPartial<Env>({
+      BACKGROUND_QUEUE: {
+        send: async (body: unknown) => {
+          const parsed = parseBackgroundJobMessage(body);
+          if (parsed?.kind === "run_step") sentRunIds.push(parsed.runId);
+        },
+      },
+    });
+
+    const revived = await withCfEnv(env, () =>
+      reconcileOrphanedHostedRuns(ctx.db, now),
+    );
+    expect(revived).toBe(3);
+    expect(new Set(sentRunIds)).toEqual(
+      new Set([strandedRunning, lostQueuedDiscovery, unfinishedHandoff]),
+    );
+    for (const excluded of [
+      recentlyActive,
+      waitingUntil,
+      dbRetryWaiting,
+      fundingWaiting,
+      deliberatelyPaused,
+      retired,
+      deleted,
+      superseded,
+      finalizedHandoff,
+    ]) {
+      expect(sentRunIds).not.toContain(excluded);
+    }
   });
 });

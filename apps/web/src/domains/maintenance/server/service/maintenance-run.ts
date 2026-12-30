@@ -480,77 +480,74 @@ async function maintainRunHistory(
   nextState: RunsStepState;
   waitSeconds?: number;
 }> {
-  if (state.phase === "expire") {
+  if (state.phase === "reconcile") {
     try {
-      const expirePage = await expireStaleRunsPageForMaintenance(
-        db,
-        new Date(),
-        { after: state.expireAfter },
-      );
-      const errors = expirePage.failures.map((entry) =>
-        failure(
-          `Stale Run could not be moved to review: ${entry.error}`,
-          `run:${entry.runId}`,
-        ),
-      );
+      const count = await reconcileOrphanedHostedRuns(db);
       return {
-        done: expirePage.expired,
-        errors,
+        done: count,
+        errors: [],
         nextState: {
           ...state,
-          phase: expirePage.more ? "expire" : "reconcile",
-          expireAfter: expirePage.more ? expirePage.nextAfter : null,
-          expired: state.expired + expirePage.expired,
-          gateRetries: 0,
+          phase: "expire",
+          expireAfter: null,
+          reconciled: state.reconciled + count,
         },
       };
     } catch (error) {
-      if (isHouseholdGateRefusal(error)) {
-        if (state.gateRetries < MAX_GATE_BUSY_RETRIES) {
-          return {
-            done: 0,
-            errors: [],
-            waitSeconds: GATE_BUSY_WAIT_SECONDS,
-            nextState: { ...state, gateRetries: state.gateRetries + 1 },
-          };
-        }
-        return {
-          done: 0,
-          skipped: 1,
-          errors: [],
-          nextState: {
-            ...state,
-            phase: "reconcile",
-            expireAfter: null,
-            gateRetries: 0,
-          },
-        };
-      }
       return {
         done: 0,
         errors: failuresOf(error),
         nextState: {
           ...state,
-          phase: "reconcile",
+          phase: "expire",
           expireAfter: null,
-          gateRetries: 0,
         },
       };
     }
   }
   try {
-    const count = await reconcileOrphanedHostedRuns(db);
+    const expirePage = await expireStaleRunsPageForMaintenance(db, new Date(), {
+      after: state.expireAfter,
+    });
+    const errors = expirePage.failures.map((entry) =>
+      failure(
+        `Stale Run could not be moved to review: ${entry.error}`,
+        `run:${entry.runId}`,
+      ),
+    );
     return {
-      done: count,
-      errors: [],
+      done: expirePage.expired,
+      errors,
       nextState: {
         ...state,
-        phase: "retention",
-        expireAfter: null,
-        reconciled: state.reconciled + count,
+        phase: expirePage.more ? "expire" : "retention",
+        expireAfter: expirePage.more ? expirePage.nextAfter : null,
+        expired: state.expired + expirePage.expired,
+        gateRetries: 0,
       },
     };
   } catch (error) {
+    if (isHouseholdGateRefusal(error)) {
+      if (state.gateRetries < MAX_GATE_BUSY_RETRIES) {
+        return {
+          done: 0,
+          errors: [],
+          waitSeconds: GATE_BUSY_WAIT_SECONDS,
+          nextState: { ...state, gateRetries: state.gateRetries + 1 },
+        };
+      }
+      return {
+        done: 0,
+        skipped: 1,
+        errors: [],
+        nextState: {
+          ...state,
+          phase: "retention",
+          expireAfter: null,
+          gateRetries: 0,
+        },
+      };
+    }
     return {
       done: 0,
       errors: failuresOf(error),
@@ -558,6 +555,7 @@ async function maintainRunHistory(
         ...state,
         phase: "retention",
         expireAfter: null,
+        gateRetries: 0,
       },
     };
   }
@@ -567,7 +565,7 @@ function runsStep(): StepDriver {
   return {
     page: async ({ db, step }) => {
       const state: RunsStepState = runsStepCursor.parse(
-        step.cursor ?? { phase: "expire" },
+        step.cursor ?? { phase: "reconcile" },
       );
       if (state.phase === "expire" || state.phase === "reconcile") {
         const history = await maintainRunHistory(db, state);

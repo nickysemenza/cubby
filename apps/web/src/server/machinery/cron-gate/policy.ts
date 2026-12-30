@@ -18,12 +18,58 @@ const GATE_MAX_BACKOFF_MS = 4 * 60 * 60_000;
 export const GATE_BASE_BACKOFF_MS = 60_000;
 /** Doubling stops after this many consecutive limits; `maxBackoffMs` caps first. */
 const MAX_BACKOFF_DOUBLINGS = 12;
+/** Minimum requeue delay for a deferred job (prevents hot loops on epoch-0/past dates). */
+export const DEFERRED_MIN_DELAY_SECONDS = 15;
+/** Cloudflare Queue maximum per-message delay (12 hours). */
+export const DEFERRED_MAX_DELAY_SECONDS = 43_200;
 
 /** The household quiet-hours end after `ms`, or null outside quiet hours. */
 export function quietHoursEndAt(ms: number): number | null {
   const offset = admissionClockOffset();
   const end = quietHoursEnd(new Date(ms + offset));
   return end ? end.getTime() - offset : null;
+}
+
+/**
+ * Bounded requeue delay in seconds for a `WorkDeferredError`, clamping past or
+ * epoch-0 deadlines (e.g. `WorkRetainedOriginalPendingError`) to at least 15s,
+ * capping at Cloudflare Queue's 43,200s limit, honoring daytime fallbacks for
+ * parked probes (`configuration`/`rendition`), and deferring provider/capacity
+ * waits that hit or land in quiet hours until 07:00 PT (ADR 0030).
+ */
+export function deferredWorkDelaySeconds(
+  deferred: { until: Date; probe?: "configuration" | "rendition" },
+  options?: {
+    nowMs?: number;
+    minSeconds?: number;
+    maxSeconds?: number;
+    probeFallbackAtMs?: number;
+  },
+): number {
+  const nowMs = options?.nowMs ?? Date.now();
+  const minSeconds = options?.minSeconds ?? DEFERRED_MIN_DELAY_SECONDS;
+  const maxSeconds = options?.maxSeconds ?? DEFERRED_MAX_DELAY_SECONDS;
+  const untilMs = deferred.until.getTime();
+  const floorMs = nowMs + minSeconds * 1_000;
+  let targetMs: number;
+  if (
+    deferred.probe !== undefined &&
+    (!Number.isFinite(untilMs) || untilMs <= nowMs) &&
+    options?.probeFallbackAtMs !== undefined &&
+    Number.isFinite(options.probeFallbackAtMs)
+  ) {
+    targetMs = Math.max(floorMs, options.probeFallbackAtMs);
+  } else if (Number.isFinite(untilMs)) {
+    targetMs = Math.max(floorMs, untilMs);
+  } else {
+    targetMs = floorMs;
+  }
+  const quietEnd = quietHoursEndAt(nowMs) ?? quietHoursEndAt(targetMs);
+  if (quietEnd !== null) {
+    targetMs = Math.max(targetMs, quietEnd);
+  }
+  const rawSeconds = Math.ceil((targetMs - nowMs) / 1_000);
+  return Math.min(maxSeconds, Math.max(minSeconds, rawSeconds));
 }
 
 /** A stored block deadline that is still in force at `now`. */

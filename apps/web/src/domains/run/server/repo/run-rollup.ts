@@ -12,7 +12,17 @@ import {
   QUIET_HOURS_END,
   STALE_RUN_GRACE_MINUTES,
 } from "@cubby/schemas/values/client-constants";
-import { and, eq, gt, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  type AnyColumn,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 
 import {
   preparedImportWaitingSql,
@@ -59,9 +69,12 @@ const STALE_RUN_GRACE_MS = STALE_RUN_GRACE_MINUTES * 60_000;
  * and failed jobs are not. Uses `PhotoRunImage_run_image_work_key` and
  * `ImageProcessingJob_imageId_createdAt_idx`.
  */
-const recentDescriptionWork = (cutoff: Date) => {
+const recentDescriptionWork = (
+  cutoff: Date,
+  runIdExpr: SQL = outer(run.id),
+) => {
   const since = sql`${cutoff.toISOString()}::timestamp`;
-  return related(photoRunImage, (target) => eq(target.runId, outer(run.id)))
+  return related(photoRunImage, (target) => eq(target.runId, runIdExpr))
     .where((target) => eq(target.state, "pending"))
     .join(
       image,
@@ -93,12 +106,26 @@ const recentDescriptionWork = (cutoff: Date) => {
     .exists();
 };
 
+const futureWaitTimestampSql = (expr: SQL, nowIso: string): SQL => sql`(
+  ${expr} IS NOT NULL
+  AND pg_input_is_valid(${expr}, 'timestamp with time zone')
+  AND (${expr})::timestamptz > ${nowIso}::timestamptz
+)`;
+
 /** A Run whose heartbeat went quiet while running. */
 export function runStalledSql({
   now = new Date(Math.floor(Date.now() / 60_000) * 60_000),
+  alias,
 }: {
   now?: Date;
+  /** Optional SQL table alias (e.g. `"r"`) when embedded inside an aliased `"Run" r` query. */
+  alias?: string;
 } = {}): SQL<boolean> {
+  const col = <C extends AnyColumn>(column: C): SQL =>
+    alias
+      ? sql`${sql.identifier(alias)}.${sql.identifier(column.name)}`
+      : outer(column);
+  const nowIso = now.toISOString();
   const cutoff = new Date(now.getTime() - STALE_RUN_GRACE_MS);
   const morning = householdDateTime(
     householdLocalDate(now),
@@ -106,17 +133,23 @@ export function runStalledSql({
   );
   const automaticHadTime = !quietHoursEnd(now) && cutoff >= morning;
   const shopRetryPending = sql`CASE
-    WHEN ${outer(run.purpose)} = ${runPurpose.enum.shop_sync}
-      AND ${outer(run.failureCode)} = ${"rate_limited"}
-    THEN EXISTS (${shopRateLimitWaitSql(outer(run.id))})
+    WHEN ${col(run.purpose)} = ${runPurpose.enum.shop_sync}
+      AND ${col(run.failureCode)} = ${"rate_limited"}
+    THEN EXISTS (${shopRateLimitWaitSql(col(run.id))})
     ELSE false END`;
-  const staleRunning = sql`(${outer(run.status)} = ${runStatus.enum.running}
-    AND (${automaticHadTime} OR NOT ${outer(run.routine)})
-    AND coalesce(${outer(run.heartbeatAt)}, ${outer(run.updatedAt)}) <= ${cutoff.toISOString()}::timestamp
+  const scheduledWaitPending = sql`(
+    ${futureWaitTimestampSql(sql`${col(run.progress)}->>'waitingUntil'`, nowIso)}
+    OR ${futureWaitTimestampSql(sql`${col(run.progress)}->'databaseRetry'->>'until'`, nowIso)}
+    OR ${futureWaitTimestampSql(sql`${col(run.progress)}->>'fundingWaitUntil'`, nowIso)}
+  )`;
+  const staleRunning = sql`(${col(run.status)} = ${runStatus.enum.running}
+    AND (${automaticHadTime} OR NOT ${col(run.routine)})
+    AND coalesce(${col(run.heartbeatAt)}, ${col(run.updatedAt)}) <= ${cutoff.toISOString()}::timestamp
     AND NOT (${shopRetryPending})
-    AND NOT (${outer(run.purpose)} = ${runPurpose.enum.photo_inventory} AND ${recentDescriptionWork(cutoff)}))`;
+    AND NOT (${scheduledWaitPending})
+    AND NOT (${col(run.purpose)} = ${runPurpose.enum.photo_inventory} AND ${recentDescriptionWork(cutoff, col(run.id))}))`;
 
-  return sql<boolean>`(${run.purpose} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: outer(run.purpose), status: outer(run.status), failureCode: outer(run.failureCode) })} AND ${staleRunning})`;
+  return sql<boolean>`(${col(run.purpose)} <> ${runPurpose.enum.agent_work} AND NOT ${parkedMailDiscoveryPredicate({ purpose: col(run.purpose), status: col(run.status), failureCode: col(run.failureCode) })} AND ${staleRunning})`;
 }
 
 export type RunRollup = {

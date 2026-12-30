@@ -1,13 +1,27 @@
-import { expect, it, vi } from "vite-plus/test";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 
+import { householdDateTime } from "~/lib/household-date";
 import * as directAnswer from "~/server/ai/direct-answer";
 import { refusedBeforeSending } from "~/server/ai/produce-ledger";
 import type { Database } from "~/server/db/database";
 import { createDatabase } from "~/server/db/database-runtime";
-import { WorkDeferredError } from "~/server/errors/work-errors";
+import {
+  WorkDeferredError,
+  WorkRetainedOriginalPendingError,
+} from "~/server/errors/work-errors";
 import { withIsolateActivity } from "~/server/observability/isolate-activity";
 
-import { runAgentTurn } from "./agent-turn-ask";
+import {
+  AGENT_TURN_CHUNK_IDLE_TIMEOUT_MS,
+  AGENT_TURN_FIRST_BYTE_TIMEOUT_MS,
+  AgentTurnStreamTimeoutError,
+  coordinatorModelTurnDeferralUntil,
+  runAgentTurn,
+} from "./agent-turn-ask";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 it("hashes the model request into requestHash under promptVersion 2 without passing raw request", async () => {
   const runId = crypto.randomUUID();
@@ -252,4 +266,265 @@ it.each([
   } finally {
     directAnswerSpy.mockRestore();
   }
+});
+
+it("aborts upstream, cancels reader, and never persists an Answer when no first byte arrives within 90s", async () => {
+  vi.useFakeTimers();
+  const stored: unknown[] = [];
+  const directAnswerSpy = vi
+    .spyOn(directAnswer, "withDirectAnswer")
+    .mockImplementation(async (_db, spec, input) => {
+      const { output } = await spec.produce(spec.input.parse(input), {
+        runId: null,
+      });
+      stored.push(output);
+      return spec.output.parse(output);
+    });
+  let capturedSignal: AbortSignal | undefined;
+  let streamCancelled = false;
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const runId = crypto.randomUUID();
+
+  try {
+    const promise = runAgentTurn(
+      {} as Database,
+      { runId, generation: "gen-fb", request: { body: "{}" } },
+      async (signal) => {
+        capturedSignal = signal;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return new Response(body, { status: 200 });
+      },
+      async () => {},
+    );
+    const capturedError = promise.then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    // Headers arrive immediately; an empty chunk at 50s must NOT clear the 90s first-byte deadline.
+    await vi.advanceTimersByTimeAsync(50_000);
+    streamController?.enqueue(new Uint8Array(0));
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(40_000);
+    const error = await capturedError;
+    expect(error).toBeInstanceOf(AgentTurnStreamTimeoutError);
+    expect(error).toMatchObject({
+      phase: "first_byte",
+      timeoutMs: AGENT_TURN_FIRST_BYTE_TIMEOUT_MS,
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(streamCancelled).toBe(true);
+    expect(stored).toHaveLength(0);
+  } finally {
+    directAnswerSpy.mockRestore();
+  }
+});
+
+it("resets the 60s inter-chunk idle timer on non-empty chunks, times out mid-stream without persisting a truncated 200, and replays once healthy", async () => {
+  vi.useFakeTimers();
+  const stored: unknown[] = [];
+  const directAnswerSpy = vi
+    .spyOn(directAnswer, "withDirectAnswer")
+    .mockImplementation(async (_db, spec, input) => {
+      if (stored.length) return spec.output.parse(stored[0]);
+      const { output } = await spec.produce(spec.input.parse(input), {
+        runId: null,
+      });
+      stored.push(output);
+      return spec.output.parse(output);
+    });
+  let capturedSignal: AbortSignal | undefined;
+  let streamCancelled = false;
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const encoder = new TextEncoder();
+  const runId = crypto.randomUUID();
+
+  try {
+    const stalledPromise = runAgentTurn(
+      {} as Database,
+      { runId, generation: "gen-idle", request: { body: "{}" } },
+      async (signal) => {
+        capturedSignal = signal;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        return new Response(body, { status: 200 });
+      },
+      async () => {},
+    );
+    const capturedError = stalledPromise.then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    // First byte arrives at 30s (clears 90s first-byte timer, starts 60s idle timer).
+    await vi.advanceTimersByTimeAsync(30_000);
+    streamController?.enqueue(encoder.encode("data: part-1\n\n"));
+
+    // Second chunk arrives 45s later (resets 60s idle timer -> total elapsed 75s).
+    await vi.advanceTimersByTimeAsync(45_000);
+    streamController?.enqueue(encoder.encode("data: part-2\n\n"));
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // An empty chunk at +30s must NOT reset the 60s idle timer.
+    await vi.advanceTimersByTimeAsync(30_000);
+    streamController?.enqueue(new Uint8Array(0));
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // 30s later (60s after last non-empty chunk) -> chunk_idle timeout fires.
+    await vi.advanceTimersByTimeAsync(30_000);
+    const error = await capturedError;
+    expect(error).toBeInstanceOf(AgentTurnStreamTimeoutError);
+    expect(error).toMatchObject({
+      phase: "chunk_idle",
+      timeoutMs: AGENT_TURN_CHUNK_IDLE_TIMEOUT_MS,
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(streamCancelled).toBe(true);
+    expect(stored).toHaveLength(0);
+
+    // Follow-up attempt with split multi-byte UTF-8 succeeds and is durably replayed.
+    const emojiBytes = encoder.encode("data: ok 🍎\n\n");
+    const splitAt = emojiBytes.indexOf(0xf0) + 2; // split 4-byte UTF-8 emoji in half
+    const sendHealthy = vi.fn(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(emojiBytes.subarray(0, splitAt));
+          controller.enqueue(emojiBytes.subarray(splitAt));
+          controller.close();
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
+
+    const firstHealthy = await runAgentTurn(
+      {} as Database,
+      { runId, generation: "gen-idle", request: { body: "{}" } },
+      sendHealthy,
+      async () => {},
+    );
+    expect(await firstHealthy.text()).toBe("data: ok 🍎\n\n");
+    expect(stored).toHaveLength(1);
+
+    const replayed = await runAgentTurn(
+      {} as Database,
+      { runId, generation: "gen-idle", request: { body: "{}" } },
+      sendHealthy,
+      async () => {},
+    );
+    expect(await replayed.text()).toBe("data: ok 🍎\n\n");
+    expect(sendHealthy).toHaveBeenCalledTimes(1);
+  } finally {
+    directAnswerSpy.mockRestore();
+  }
+});
+
+it("propagates external abort to upstream signal and cancels reader without persisting", async () => {
+  const stored: unknown[] = [];
+  const directAnswerSpy = vi
+    .spyOn(directAnswer, "withDirectAnswer")
+    .mockImplementation(async (_db, spec, input) => {
+      const { output } = await spec.produce(spec.input.parse(input), {
+        runId: null,
+      });
+      stored.push(output);
+      return spec.output.parse(output);
+    });
+  const external = new AbortController();
+  const streamStarted = Promise.withResolvers<void>();
+  let upstreamSignal: AbortSignal | undefined;
+  let cancelled = false;
+  try {
+    const promise = runAgentTurn(
+      {} as Database,
+      {
+        runId: crypto.randomUUID(),
+        generation: "gen-abort",
+        request: { body: "{}" },
+      },
+      async (signal) => {
+        upstreamSignal = signal;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start() {
+              streamStarted.resolve();
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { status: 200 },
+        );
+      },
+      async () => {},
+      { signal: external.signal },
+    );
+    await streamStarted.promise;
+    await Promise.resolve();
+    const reason = new Error("caller cancelled");
+    external.abort(reason);
+    await expect(promise).rejects.toBe(reason);
+    expect(upstreamSignal?.aborted).toBe(true);
+    expect(cancelled).toBe(true);
+    expect(stored).toHaveLength(0);
+  } finally {
+    directAnswerSpy.mockRestore();
+  }
+});
+
+it("defers coordinator model turns on both rate_limit and provider_capacity (clamped >= 15s and across quiet hours)", () => {
+  const noonPt = householdDateTime("2026-12-08", 12 * 60).getTime();
+  expect(
+    coordinatorModelTurnDeferralUntil(
+      new WorkDeferredError("429", new Date(noonPt + 45_000), "rate_limit"),
+      WorkDeferredError,
+      noonPt,
+    )?.getTime(),
+  ).toBe(noonPt + 45_000);
+
+  // Epoch-0 capacity wait clamps to at least 15s.
+  expect(
+    coordinatorModelTurnDeferralUntil(
+      new WorkRetainedOriginalPendingError(),
+      WorkDeferredError,
+      noonPt,
+    )?.getTime(),
+  ).toBe(noonPt + 15_000);
+
+  // ADR 0030: rate_limit during quiet hours (01:00 PT) parks until 07:00 PT.
+  const oneAmPt = householdDateTime("2026-12-08", 1 * 60).getTime();
+  const sevenAmPt = householdDateTime("2026-12-08", 7 * 60).getTime();
+  expect(
+    coordinatorModelTurnDeferralUntil(
+      new WorkDeferredError("429", new Date(oneAmPt + 30_000), "rate_limit"),
+      WorkDeferredError,
+      oneAmPt,
+    )?.getTime(),
+  ).toBe(sevenAmPt);
+
+  // Funding windows stay on their specialized path (returns null).
+  expect(
+    coordinatorModelTurnDeferralUntil(
+      new WorkDeferredError(
+        "funding",
+        new Date(noonPt + 60_000),
+        "ai_funding_window",
+      ),
+      WorkDeferredError,
+      noonPt,
+    ),
+  ).toBeNull();
 });

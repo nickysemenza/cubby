@@ -1,6 +1,7 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { runEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import {
   and,
   desc,
@@ -20,7 +21,11 @@ import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { createLogger } from "~/server/observability/log";
+import { reconcileOrphanedHostedRuns } from "~/server/workflows/catch-up";
 import { stopHostedRunWork } from "~/server/workflows/runs/control";
+
+const log = createLogger("maintenance-run");
 
 /** The statuses `Run_one_active_maintenance` allows only one pass to hold. */
 export const ACTIVE_MAINTENANCE_STATUSES = ["running", "paused_auth"] as const;
@@ -58,7 +63,10 @@ async function reapStaleRunsAndOrphanedEmails(db: Database): Promise<void> {
         lt(run.updatedAt, staleRunCutoff),
         or(isNull(run.heartbeatAt), lt(run.heartbeatAt, staleRunCutoff)),
         // Respect scheduled provider rate-limit / quiet-hours waits recorded on the Run.
-        sql`(${run.progress}->>'waitingUntil' IS NULL OR (${run.progress}->>'waitingUntil')::timestamptz < ${staleRunCutoff.toISOString()}::timestamptz)`,
+        sql`(${run.progress}->>'waitingUntil' IS NULL OR NOT pg_input_is_valid(${run.progress}->>'waitingUntil', 'timestamp with time zone') OR (${run.progress}->>'waitingUntil')::timestamptz < ${staleRunCutoff.toISOString()}::timestamptz)`,
+        // Give newly reconciled stranded hosted Runs their bounded recovery
+        // window before the 6-hour reaper kills them.
+        sql`(${run.progress}->>'orphanRecoveryGraceUntil' IS NULL OR NOT pg_input_is_valid(${run.progress}->>'orphanRecoveryGraceUntil', 'timestamp with time zone') OR (${run.progress}->>'orphanRecoveryGraceUntil')::timestamptz <= ${now.toISOString()}::timestamptz)`,
       ),
     )
     .returning({
@@ -259,6 +267,14 @@ export async function admitMaintenancePass(
   const clientKey = manual
     ? undefined
     : `maintenance:nightly:${admission.householdDate}`;
+  // Reconcile stranded hosted Runs BEFORE reaping so legacy >6h running Runs
+  // receive an enqueued recovery wake and bounded grace window instead of
+  // being immediately killed by the 6-hour reaper.
+  await reconcileOrphanedHostedRuns(db).catch((error) => {
+    log.warn("orphan_reconcile_before_maintenance_failed", {
+      error: getErrorMessage(error),
+    });
+  });
   return withTransactionDatabase(db, async (tx) => {
     if (clientKey) {
       await getDb(tx).execute(

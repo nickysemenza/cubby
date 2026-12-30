@@ -2,6 +2,7 @@ import { runEntityId } from "@cubby/schemas/identifiers";
 import { z } from "zod";
 
 import { PURCHASE_AGENT_TURN_FEATURE } from "~/domains/run/server/repo/run-work-retirement";
+import { nextMailCheck } from "~/lib/household-schedule";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
 import { streamFailed } from "~/server/ai/gateway-request";
 import {
@@ -12,6 +13,7 @@ import type { Database } from "~/server/db/database";
 import { withInvocationDbReleased } from "~/server/db/request-scope";
 import { WorkDeferredError } from "~/server/errors/work-errors";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
+import { deferredWorkDelaySeconds } from "~/server/machinery/cron-gate/policy";
 import {
   memoryCheckpoint,
   withModelActivity,
@@ -64,6 +66,245 @@ export const turnRefused = (message: string) =>
     }),
   });
 
+export const AGENT_TURN_FIRST_BYTE_TIMEOUT_MS = 90_000;
+export const AGENT_TURN_CHUNK_IDLE_TIMEOUT_MS = 60_000;
+export const AGENT_TURN_ABSOLUTE_TIMEOUT_MS = 600_000;
+
+/**
+ * Returns the bounded deferral deadline when a coordinator model turn hits a
+ * `provider_capacity` or `rate_limit` `WorkDeferredError` (clamped to >=15s
+ * and deferred across ADR 0030 quiet hours), or `null` for all other errors.
+ */
+export function coordinatorModelTurnDeferralUntil(
+  error: unknown,
+  WorkDeferredErrorClass: typeof WorkDeferredError = WorkDeferredError,
+  nowMs = Date.now(),
+): Date | null {
+  if (
+    !(error instanceof WorkDeferredErrorClass) ||
+    (error.reason !== "provider_capacity" && error.reason !== "rate_limit")
+  ) {
+    return null;
+  }
+  const delaySeconds = deferredWorkDelaySeconds(error, {
+    nowMs,
+    probeFallbackAtMs: nextMailCheck(new Date(nowMs)).getTime(),
+  });
+  return new Date(nowMs + delaySeconds * 1_000);
+}
+
+export type AgentTurnTimeoutOptions = {
+  signal?: AbortSignal;
+  firstByteTimeoutMs?: number;
+  chunkIdleTimeoutMs?: number;
+  absoluteTimeoutMs?: number;
+};
+
+export class AgentTurnStreamTimeoutError extends Error {
+  override name = "AgentTurnStreamTimeoutError";
+  constructor(
+    readonly phase: "first_byte" | "chunk_idle" | "absolute",
+    readonly timeoutMs: number,
+  ) {
+    super(
+      phase === "first_byte"
+        ? `Model stream produced no first byte within ${timeoutMs}ms`
+        : phase === "chunk_idle"
+          ? `Model stream stalled without bytes for ${timeoutMs}ms`
+          : `Model stream exceeded absolute timeout of ${timeoutMs}ms`,
+    );
+  }
+}
+
+function abortReasonError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new Error(String(signal.reason ?? "Aborted"));
+}
+
+async function ignoreLateSettlement(promise: Promise<unknown>): Promise<void> {
+  try {
+    await promise;
+  } catch {
+    // SILENT: Late failure after abort/timeout is already superseded by the abort reason.
+  }
+}
+
+async function cancelLateResponse(
+  sendPromise: Promise<Response>,
+  reason: unknown,
+): Promise<void> {
+  try {
+    const late = await sendPromise;
+    await late.body?.cancel(reason);
+  } catch {
+    // SILENT: Best-effort cleanup of an unread body if upstream settled after abort/timeout.
+  }
+}
+
+async function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    void ignoreLateSettlement(promise);
+    throw abortReasonError(signal);
+  }
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(abortReasonError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } catch (error) {
+    void ignoreLateSettlement(promise);
+    throw error;
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+async function sendAndStreamResponse(
+  send: (signal: AbortSignal) => Promise<Response>,
+  options?: AgentTurnTimeoutOptions,
+): Promise<{
+  ok: boolean;
+  output: z.infer<typeof agentTurnResponse>;
+}> {
+  const firstByteTimeoutMs =
+    options?.firstByteTimeoutMs ?? AGENT_TURN_FIRST_BYTE_TIMEOUT_MS;
+  const chunkIdleTimeoutMs =
+    options?.chunkIdleTimeoutMs ?? AGENT_TURN_CHUNK_IDLE_TIMEOUT_MS;
+  const absoluteTimeoutMs =
+    options?.absoluteTimeoutMs ?? AGENT_TURN_ABSOLUTE_TIMEOUT_MS;
+
+  const controller = new AbortController();
+  const externalSignal = options?.signal;
+  const onExternalAbort = () => {
+    if (!controller.signal.aborted) {
+      controller.abort(externalSignal?.reason);
+    }
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  let firstByteTimer: ReturnType<typeof setTimeout> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let absoluteTimer: ReturnType<typeof setTimeout> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+
+  const abortWithTimeout = (
+    phase: "first_byte" | "chunk_idle" | "absolute",
+    ms: number,
+  ) => {
+    if (!controller.signal.aborted) {
+      controller.abort(new AgentTurnStreamTimeoutError(phase, ms));
+    }
+  };
+
+  try {
+    absoluteTimer = setTimeout(
+      () => abortWithTimeout("absolute", absoluteTimeoutMs),
+      absoluteTimeoutMs,
+    );
+    firstByteTimer = setTimeout(
+      () => abortWithTimeout("first_byte", firstByteTimeoutMs),
+      firstByteTimeoutMs,
+    );
+
+    memoryCheckpoint("model.send");
+    const sendPromise = send(controller.signal);
+    let response: Response;
+    try {
+      response = await raceWithAbort(sendPromise, controller.signal);
+    } catch (error) {
+      void cancelLateResponse(sendPromise, error);
+      throw error;
+    }
+    memoryCheckpoint("model.headers", { status: response.status });
+
+    let body: string;
+    if (response.body === null) {
+      body = "";
+    } else {
+      reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      const parts: string[] = [];
+      let gotFirstByte = false;
+      for (;;) {
+        const { done, value } = await raceWithAbort(
+          reader.read(),
+          controller.signal,
+        );
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        if (!gotFirstByte) {
+          gotFirstByte = true;
+          if (firstByteTimer !== undefined) {
+            clearTimeout(firstByteTimer);
+            firstByteTimer = undefined;
+          }
+        }
+        if (idleTimer !== undefined) clearTimeout(idleTimer);
+        idleTimer = setTimeout(
+          () => abortWithTimeout("chunk_idle", chunkIdleTimeoutMs),
+          chunkIdleTimeoutMs,
+        );
+        parts.push(decoder.decode(value, { stream: true }));
+      }
+      const tail = decoder.decode();
+      if (tail) parts.push(tail);
+      body = parts.join("");
+    }
+
+    memoryCheckpoint("model.buffered", {
+      responseBytes: Buffer.byteLength(body),
+    });
+    return {
+      ok: response.ok && !streamFailed(body),
+      output: {
+        status: response.status,
+        headers: Object.fromEntries(
+          [...response.headers].filter(([key]) => key !== "set-cookie"),
+        ),
+        body,
+      },
+    };
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      controller.abort(error);
+    }
+    if (reader) {
+      try {
+        await reader.cancel(error);
+      } catch {
+        // SILENT: Stream cancel error must not mask the triggering timeout or abort error.
+      }
+    }
+    throw error;
+  } finally {
+    if (firstByteTimer !== undefined) clearTimeout(firstByteTimer);
+    if (idleTimer !== undefined) clearTimeout(idleTimer);
+    if (absoluteTimer !== undefined) clearTimeout(absoluteTimer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+    if (reader) {
+      try {
+        reader.releaseLock();
+      } catch {
+        // SILENT: Reader lock is already released when the stream closed or errored.
+      }
+    }
+  }
+}
+
 /** One model turn through its Ask: the committed Answer, or the failed response unstored. */
 export async function runAgentTurn(
   db: Database,
@@ -73,8 +314,9 @@ export async function runAgentTurn(
     request: z.JSONType;
     recovery?: "unknown";
   },
-  send: () => Promise<Response>,
+  send: (signal: AbortSignal) => Promise<Response>,
   fence: () => Promise<void>,
+  options?: AgentTurnTimeoutOptions,
 ): Promise<Response> {
   const { runId, generation } = input;
   const kind = {
@@ -89,25 +331,9 @@ export async function runAgentTurn(
       let ok: boolean;
       let output: z.infer<typeof agentTurnResponse>;
       try {
-        ({ ok, output } = await withInvocationDbReleased(async () => {
-          memoryCheckpoint("model.send");
-          const response = await send();
-          memoryCheckpoint("model.headers", { status: response.status });
-          const body = await response.text();
-          memoryCheckpoint("model.buffered", {
-            responseBytes: Buffer.byteLength(body),
-          });
-          return {
-            ok: response.ok && !streamFailed(body),
-            output: {
-              status: response.status,
-              headers: Object.fromEntries(
-                [...response.headers].filter(([key]) => key !== "set-cookie"),
-              ),
-              body,
-            },
-          };
-        }));
+        ({ ok, output } = await withInvocationDbReleased(() =>
+          sendAndStreamResponse(send, options),
+        ));
       } catch (error) {
         const recorded = declaredRefusal();
         if (recorded instanceof WorkDeferredError) throw recorded;

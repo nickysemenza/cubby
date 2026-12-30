@@ -1,6 +1,21 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import {
+  mailboxDiscoveryProgress,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+} from "@cubby/schemas/mailbox-research";
 import { runStatus } from "@cubby/schemas/run-fields";
-import { and, asc, eq, inArray, isNull, lt } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { reconcileEmails } from "~/domains/email/server/repo/reconcile-email";
@@ -37,6 +52,7 @@ import {
 } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import type { DatabasePhase } from "~/server/db/db-observability";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
@@ -57,6 +73,10 @@ import type {
 const log = createLogger("catch-up");
 const ORPHAN_HOSTED_RUN_AGE_MS = 2 * 60_000;
 const ORPHAN_HOSTED_RUN_LIMIT = 50;
+/** Bounded grace window protecting a newly reconciled stranded Run from the 6h reaper. */
+export const ORPHAN_RECOVERY_GRACE_MS = 30 * 60_000;
+/** Lookback window for unfinished terminal mail_discovery handoffs. */
+const UNFINISHED_DISCOVERY_LOOKBACK_MS = 7 * 24 * 60 * 60_000;
 /** Same ten-minute cap as before, with half the idle gap between waves. */
 const MAIL_CAPACITY_BACKOFF_MS = 15_000;
 const MAX_MAIL_CAPACITY_WAITS = 40;
@@ -69,28 +89,92 @@ const MAX_SHIPMENT_LINK_WALKS = 10;
 /** Covers an Email whose transaction began before a pass and committed after. */
 const STORED_MAIL_OVERLAP_MS = 2 * 60_000;
 
+const futureProgressTimestampSql = (expr: SQL, nowIso: string): SQL => sql`(
+  ${expr} IS NOT NULL
+  AND pg_input_is_valid(${expr}, 'timestamp with time zone')
+  AND (${expr})::timestamptz > ${nowIso}::timestamptz
+)`;
+
+const intentionallyWaitingRunSql = (nowIso: string): SQL => sql`(
+  ${futureProgressTimestampSql(sql`${runTable.progress}->>'waitingUntil'`, nowIso)}
+  OR ${futureProgressTimestampSql(sql`${runTable.progress}->'databaseRetry'->>'until'`, nowIso)}
+  OR ${futureProgressTimestampSql(sql`${runTable.progress}->>'fundingWaitUntil'`, nowIso)}
+)`;
+
 /**
- * Revive hosted `running` Runs whose post-commit `run_step` queue message was
- * lost (leaving Neon `running` with no recent heartbeat). Bounded and best-effort.
+ * Revive stranded hosted `running` Runs, eligible lost `mail_discovery_queued`
+ * wakes, and unfinished terminal `mail_discovery` handoffs whose post-commit
+ * `run_step` queue message was lost. Strictly excludes retired, deleted,
+ * superseded, deliberately paused, recently active, and intentionally waiting
+ * Runs. Grants each newly reconciled `running` Run a bounded recovery grace
+ * window (rechecked under lock, never faking `heartbeatAt` or `updatedAt`) so
+ * legacy stranded Runs older than 6 hours get a real recovery attempt before
+ * maintenance reaping.
  */
 export async function reconcileOrphanedHostedRuns(
   db: Database,
   now = new Date(),
 ): Promise<number> {
+  const nowIso = now.toISOString();
   const cutoff = new Date(now.getTime() - ORPHAN_HOSTED_RUN_AGE_MS);
+  const lookbackCutoff = new Date(
+    now.getTime() - UNFINISHED_DISCOVERY_LOOKBACK_MS,
+  );
+  const inactive = and(
+    lt(runTable.updatedAt, cutoff),
+    or(isNull(runTable.heartbeatAt), lt(runTable.heartbeatAt, cutoff)),
+  );
+  const notSuperseded = sql`NOT EXISTS (
+    SELECT 1 FROM "Run" later
+    WHERE later."predecessorRunId" = ${runTable.id}
+      AND ${notDeleted("later")}
+  )`;
+
+  const strandedRunning = and(
+    eq(runTable.status, runStatus.enum.running),
+    inArray(runTable.purpose, hostedRunStepPurposeSchema.options),
+    inactive,
+  );
+  const lostQueuedDiscovery = and(
+    eq(runTable.purpose, "mail_discovery"),
+    eq(runTable.status, runStatus.enum.paused),
+    eq(runTable.failureCode, MAIL_DISCOVERY_ADMISSION_WAIT),
+    inactive,
+  );
+  const unfinishedDiscoveryHandoff = and(
+    eq(runTable.purpose, "mail_discovery"),
+    eq(runTable.status, runStatus.enum.completed),
+    sql`${runTable.progress}->>'phase' = ${mailboxDiscoveryProgress.shape.phase.enum.completed}`,
+    sql`coalesce((${runTable.progress}->>'hostedDiscoveryFinalizedAttempt')::int, 0) <> coalesce((${runTable.progress}->>'attempt')::int, 1)`,
+    lt(runTable.updatedAt, cutoff),
+    or(isNull(runTable.endedAt), lt(runTable.endedAt, cutoff)),
+    gte(
+      sql`coalesce(${runTable.endedAt}, ${runTable.updatedAt})`,
+      lookbackCutoff,
+    ),
+  );
+
   const candidates = await repositoryQueries(db)
     .select({
       id: runTable.id,
       purpose: runTable.purpose,
+      status: runTable.status,
+      updatedAtKey: sql<string>`to_char(${runTable.updatedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      recoveryForUpdatedAt: sql<
+        string | null
+      >`${runTable.progress}->>'orphanRecoveryForUpdatedAt'`,
+      recoveryGraceUntil: sql<
+        string | null
+      >`${runTable.progress}->>'orphanRecoveryGraceUntil'`,
     })
     .from(runTable)
     .where(
       and(
-        eq(runTable.status, runStatus.enum.running),
-        inArray(runTable.purpose, hostedRunStepPurposeSchema.options),
-        lt(runTable.updatedAt, cutoff),
         notDeleted(runTable),
         isNull(runTable.retiredAt),
+        notSuperseded,
+        sql`NOT ${intentionallyWaitingRunSql(nowIso)}`,
+        or(strandedRunning, lostQueuedDiscovery, unfinishedDiscoveryHandoff),
       ),
     )
     .orderBy(asc(runTable.updatedAt))
@@ -102,6 +186,16 @@ export async function reconcileOrphanedHostedRuns(
   for (const row of candidates) {
     const purpose = hostedRunStepPurposeSchema.safeParse(row.purpose);
     if (!purpose.success) continue;
+    // A `running` Run already granted a bounded recovery window for this exact
+    // stale `updatedAt` either is still inside that window or already failed
+    // to recover within it (leaving it eligible for the reaper).
+    if (
+      row.status === runStatus.enum.running &&
+      row.recoveryForUpdatedAt === row.updatedAtKey &&
+      row.recoveryGraceUntil !== null
+    ) {
+      continue;
+    }
     try {
       const enqueued = await enqueueBackgroundJob({
         version: BACKGROUND_JOB_MESSAGE_VERSION,
@@ -111,7 +205,56 @@ export async function reconcileOrphanedHostedRuns(
         reason: "orphan_reconcile",
         routine: true,
       });
-      if (enqueued) revived += 1;
+      if (!enqueued) continue;
+      revived += 1;
+
+      if (
+        row.status === runStatus.enum.running &&
+        purpose.data !== "mail_reclassify"
+      ) {
+        const graceUntilIso = new Date(
+          now.getTime() + ORPHAN_RECOVERY_GRACE_MS,
+        ).toISOString();
+        await withTransactionDatabase(db, async (tx) => {
+          const [locked] = await getDb(tx)
+            .select({
+              id: runTable.id,
+              status: runTable.status,
+              deletedAt: runTable.deletedAt,
+              retiredAt: runTable.retiredAt,
+              heartbeatAt: runTable.heartbeatAt,
+              updatedAtKey: sql<string>`to_char(${runTable.updatedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+              recoveryForUpdatedAt: sql<
+                string | null
+              >`${runTable.progress}->>'orphanRecoveryForUpdatedAt'`,
+            })
+            .from(runTable)
+            .where(eq(runTable.id, row.id))
+            .for("update");
+          if (
+            !locked ||
+            locked.deletedAt ||
+            locked.retiredAt ||
+            locked.status !== runStatus.enum.running ||
+            locked.updatedAtKey !== row.updatedAtKey ||
+            (locked.heartbeatAt !== null && locked.heartbeatAt >= cutoff) ||
+            locked.recoveryForUpdatedAt === row.updatedAtKey
+          ) {
+            return;
+          }
+          // Raw SQL update preserves `updatedAt` and `heartbeatAt` verbatim so
+          // orphan recovery never fakes a successful heartbeat.
+          await getDb(tx).execute(sql`
+            UPDATE "Run"
+            SET progress = coalesce(progress, '{}'::jsonb) || ${JSON.stringify({
+              orphanRecoveryAttemptedAt: nowIso,
+              orphanRecoveryForUpdatedAt: row.updatedAtKey,
+              orphanRecoveryGraceUntil: graceUntilIso,
+            })}::jsonb
+            WHERE id = ${row.id}::uuid
+          `);
+        });
+      }
     } catch (error) {
       log.warn("orphan_hosted_run_reconcile_failed", {
         runId: row.id,
@@ -761,15 +904,30 @@ export async function discoverPurchases(
 
 /**
  * Bounded stale-Run expiry page for maintenance's `runs` step.
- * Maintenance reconciles the hosted coordinators separately.
+ * Exempts Runs currently inside an active orphan recovery grace window.
  */
 export async function expireStaleRunsPageForMaintenance(
   db: Database,
   now = new Date(),
   options: { after?: { updatedAt: string; id: string } | null } = {},
 ) {
+  const nowIso = now.toISOString();
+  const graced = await repositoryQueries(db)
+    .select({ id: runTable.id })
+    .from(runTable)
+    .where(
+      and(
+        eq(runTable.status, runStatus.enum.running),
+        notDeleted(runTable),
+        isNull(runTable.retiredAt),
+        futureProgressTimestampSql(
+          sql`${runTable.progress}->>'orphanRecoveryGraceUntil'`,
+          nowIso,
+        ),
+      ),
+    );
   return expireStaleRunsPage(db, now, {
-    exempt: [],
+    exempt: graced.map((row) => row.id),
     after: options.after,
   });
 }

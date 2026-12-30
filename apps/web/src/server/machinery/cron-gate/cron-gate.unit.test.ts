@@ -1,15 +1,22 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { householdDateTime } from "~/lib/household-date";
+import { nextMailCheck } from "~/lib/household-schedule";
 import {
+  EVERY_FIFTEEN_MINUTES_JOB_KEYS,
   LIVE_SCHEDULED_JOB_DESCRIPTORS,
   LIVE_SCHEDULED_JOB_KEYS,
   LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE,
   STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
 } from "~/lib/schedule-descriptors";
+import {
+  WorkDeferredError,
+  WorkRetainedOriginalPendingError,
+} from "~/server/errors/work-errors";
 
 import { createTestSqlStorage } from "./cron-gate.fixtures";
 import { CronGateDurableObjectImpl } from "./durable-object-impl";
+import { deferredWorkDelaySeconds } from "./policy";
 
 describe("CronGateDurableObjectImpl", () => {
   it("holds one authoritative Parcel household default with compare-and-clear", async () => {
@@ -29,11 +36,12 @@ describe("CronGateDurableObjectImpl", () => {
     expect(await gate.getSetting(key)).toBeNull();
   });
 
-  it("derives the 13 scheduled job keys and cadence groups from live descriptors without event-only jobs", async () => {
-    expect(LIVE_SCHEDULED_JOB_KEYS).toHaveLength(13);
+  it("derives the 14 scheduled job keys and cadence groups from live descriptors without event-only jobs", async () => {
+    expect(LIVE_SCHEDULED_JOB_KEYS).toHaveLength(14);
     expect(LIVE_SCHEDULED_JOB_KEYS).toEqual(
       LIVE_SCHEDULED_JOB_DESCRIPTORS.map((job) => job.key),
     );
+    expect(EVERY_FIFTEEN_MINUTES_JOB_KEYS).toEqual(["orphan-run-reconcile"]);
     expect(LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE).toEqual({
       every_two_hours: [
         "mailbox-discovery",
@@ -115,21 +123,33 @@ describe("CronGateDurableObjectImpl", () => {
 
     const duplicate = await gate.tick(sevenTen);
     expect(duplicate.dueJobs).toEqual([]);
+    expect(duplicate.skipped === null && duplicate.hourlyDue).toBe(false);
 
-    // Same 2-hour bucket (07:00-08:59 PT) does not re-dispatch.
+    // 15-minute daytime ticks run only orphan-run-reconcile and do NOT re-fire hourly/2h/daily jobs.
+    const sevenFifteen = householdDateTime("2026-12-08", 7 * 60 + 15).getTime();
+    const quarter = await gate.tick(sevenFifteen);
+    expect(quarter.dueJobs).toEqual(["orphan-run-reconcile"]);
+    expect(quarter.skipped === null && quarter.hourlyDue).toBe(false);
+
+    // Same 2-hour bucket (07:00-08:59 PT) opens a new hourSlot (`hourlyDue: true`)
+    // and runs orphan-run-reconcile, but does not re-dispatch 2-hour jobs.
     const sameBucket = await gate.tick(eightAm);
-    expect(sameBucket.dueJobs).toEqual([]);
+    expect(sameBucket.dueJobs).toEqual(["orphan-run-reconcile"]);
+    expect(sameBucket.skipped === null && sameBucket.hourlyDue).toBe(true);
 
     const nextBucket = await gate.tick(nineAm);
     expect(nextBucket.dueJobs).toEqual([
+      "orphan-run-reconcile",
       "mailbox-discovery",
       "tracking-link-poll",
       "parcel-sync",
       "calendar-sync",
     ]);
+    expect(nextBucket.skipped === null && nextBucket.hourlyDue).toBe(true);
 
     const evening = await gate.tick(sevenPm);
     expect(evening.dueJobs).toEqual([
+      "orphan-run-reconcile",
       "mailbox-discovery",
       "tracking-link-poll",
       "parcel-sync",
@@ -567,5 +587,72 @@ describe("CronGateDurableObjectImpl", () => {
       value: payload,
     });
     expect(await gate.getSetting("aiModelPricingSnapshot")).toBe(payload);
+  });
+
+  it("clamps deferredWorkDelaySeconds for epoch-0, 43,200s cap, parked probes, and ADR 0030 quiet hours", () => {
+    const noonPt = householdDateTime("2026-12-08", 12 * 60).getTime();
+    // WorkRetainedOriginalPendingError uses new Date(0) -> clamped to 15s floor.
+    expect(
+      deferredWorkDelaySeconds(new WorkRetainedOriginalPendingError(), {
+        nowMs: noonPt,
+      }),
+    ).toBe(15);
+
+    // Deadlines beyond 12 hours cap at 43,200s (Cloudflare Queue max).
+    expect(
+      deferredWorkDelaySeconds(
+        new WorkDeferredError(
+          "far wait",
+          new Date(noonPt + 24 * 60 * 60_000),
+          "rate_limit",
+        ),
+        { nowMs: noonPt },
+      ),
+    ).toBe(43_200);
+
+    // Parked configuration/rendition probe with past deadline falls back to next daytime check.
+    const probeFallback = nextMailCheck(new Date(noonPt)).getTime();
+    expect(
+      deferredWorkDelaySeconds(
+        new WorkDeferredError(
+          "rendition missing",
+          new Date(0),
+          "provider_capacity",
+          "rendition",
+        ),
+        { nowMs: noonPt, probeFallbackAtMs: probeFallback },
+      ),
+    ).toBe(Math.ceil((probeFallback - noonPt) / 1_000));
+
+    // ADR 0030: provider refusal during quiet hours (01:00 PT) defers to 07:00 PT.
+    const oneAmPt = householdDateTime("2026-12-08", 1 * 60).getTime();
+    const sevenAmPt = householdDateTime("2026-12-08", 7 * 60).getTime();
+    expect(
+      deferredWorkDelaySeconds(
+        new WorkDeferredError(
+          "rate limited",
+          new Date(oneAmPt + 30_000),
+          "rate_limit",
+        ),
+        { nowMs: oneAmPt },
+      ),
+    ).toBe((sevenAmPt - oneAmPt) / 1_000);
+
+    // ADR 0030: deferral crossing from late evening (22:50 PT) into quiet hours defers to 07:00 PT.
+    const lateEveningPt = householdDateTime(
+      "2026-12-08",
+      22 * 60 + 50,
+    ).getTime();
+    const nextMorningPt = householdDateTime("2026-12-09", 7 * 60).getTime();
+    expect(
+      deferredWorkDelaySeconds(
+        new WorkDeferredError(
+          "capacity wait",
+          new Date(lateEveningPt + 20 * 60_000),
+          "provider_capacity",
+        ),
+        { nowMs: lateEveningPt },
+      ),
+    ).toBe((nextMorningPt - lateEveningPt) / 1_000);
   });
 });

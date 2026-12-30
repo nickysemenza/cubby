@@ -106,9 +106,12 @@ export async function runScheduledInvocation(
               { maxAttempts: 2 },
             );
             if (tickResult.skipped === "quiet_hours") return;
+            // Gate hourly funding-discovery retries and pricing refreshes to
+            // once per daytime hour even though the cron fires every 15 minutes.
+            const hourlyDue = tickResult.hourlyDue ?? tick.getUTCMinutes() < 15;
             const connectionString =
               env.HYPERDRIVE_BACKGROUND?.connectionString;
-            if (connectionString) {
+            if (hourlyDue && connectionString) {
               try {
                 const { db, withInvocationDb, retryReleasedFundingDiscovery } =
                   await services.loadFundingDiscovery();
@@ -153,13 +156,15 @@ export async function runScheduledInvocation(
             if (tickResult.lostDiscovery)
               await enqueuePurchaseDiscovery("mail");
             // Refresh the projected <5 KB models.dev pricing snapshot out of
-            // band on the hourly daytime cron so cold isolates read from
+            // band on the hourly daytime cadence so cold isolates read from
             // caches.default / CronGateDO instead of downloading 7 MB.
-            await services.refreshPricing().catch((error) => {
-              cronLog.warn("ai model pricing refresh failed", {
-                error: getErrorMessage(error),
+            if (hourlyDue) {
+              await services.refreshPricing().catch((error) => {
+                cronLog.warn("ai model pricing refresh failed", {
+                  error: getErrorMessage(error),
+                });
               });
-            });
+            }
           },
           {
             "cubby.worker": workerName,

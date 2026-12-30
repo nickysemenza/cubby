@@ -4,7 +4,9 @@ import { shortcodeEntitySchema } from "@cubby/schemas/needs-you";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import * as Sentry from "@sentry/cloudflare";
 
+import { findErrorCause } from "~/lib/error-diagnostics";
 import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
+import { nextMailCheck } from "~/lib/household-schedule";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import type { Database } from "~/server/db/database";
 import {
@@ -15,7 +17,10 @@ import {
   databaseForTransaction,
   withTransaction,
 } from "~/server/db/helpers/core";
-import { withWorkContext } from "~/server/errors/work-errors";
+import {
+  WorkDeferredError,
+  withWorkContext,
+} from "~/server/errors/work-errors";
 import type { DerivedWrite } from "~/server/generic/derived/repo/write-targets";
 import {
   acquireCronGateSlot,
@@ -29,6 +34,7 @@ import {
   renewCronGateSweep,
   settleCronGateSweep,
 } from "~/server/machinery/cron-gate/client";
+import { deferredWorkDelaySeconds } from "~/server/machinery/cron-gate/policy";
 import type {
   CronGateJobKey,
   SweepClaimInput,
@@ -362,6 +368,10 @@ const discoverPurchases = lazyJob(
   () => import("~/server/workflows/catch-up"),
   "discoverPurchases",
 );
+const reconcileOrphanedHostedRuns = lazyJob(
+  () => import("~/server/workflows/catch-up"),
+  "reconcileOrphanedHostedRuns",
+);
 const executeRunStepJob = lazyJob(
   () => import("~/server/workflows/runs/run-step-executor"),
   "executeRunStepJob",
@@ -626,6 +636,21 @@ function cursorsEqual(left: PageJson | null, right: PageJson | null): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function findWorkDeferred(error: unknown): WorkDeferredError | undefined {
+  return findErrorCause(
+    error,
+    (cause): cause is WorkDeferredError => cause instanceof WorkDeferredError,
+  );
+}
+
+function deferredJobDelaySeconds(deferred: WorkDeferredError): number {
+  const nowMs = Date.now();
+  return deferredWorkDelaySeconds(deferred, {
+    nowMs,
+    probeFallbackAtMs: nextMailCheck(new Date(nowMs)).getTime(),
+  });
+}
+
 /** Loop pages until the walk ends, a page waits, or this message's budget is spent. */
 async function runSweepPages(
   cursor: PageJson | null,
@@ -654,7 +679,28 @@ async function runSweepPages(
     const pageCursor = currentCursor;
     const res = await timedPage(
       options.passName,
-      () => runPage(pageCursor, claim),
+      async (): Promise<DirectPageResult> => {
+        try {
+          return await runPage(pageCursor, claim);
+        } catch (error) {
+          if (error instanceof SweepOwnershipLostError) throw error;
+          const deferred = findWorkDeferred(error);
+          if (!deferred) throw error;
+          const delaySeconds = deferredJobDelaySeconds(deferred);
+          log.info("sweep page deferred", {
+            pass: options.passName,
+            reason: deferred.probe
+              ? `deferred_${deferred.probe}`
+              : deferred.reason,
+            delaySeconds,
+          });
+          return {
+            cursor: pageCursor,
+            done: false,
+            availableAt: new Date(Date.now() + delaySeconds * 1_000),
+          };
+        }
+      },
       (page) => (page.availableAt ? "waiting" : "ok"),
     );
     if (res.itemError)
@@ -1153,6 +1199,9 @@ async function runScheduledJob(
   const stub = getCronGateStub();
   try {
     switch (jobKey) {
+      case "orphan-run-reconcile":
+        await reconcileOrphanedHostedRuns(db);
+        break;
       case "mailbox-discovery": {
         // The Gmail provider module reaches the email repository; load it
         // with the job that uses it.
@@ -1373,6 +1422,28 @@ async function runScheduledJob(
     });
     return undefined;
   } catch (error) {
+    const deferred =
+      jobKey === "purchase-discovery" ? undefined : findWorkDeferred(error);
+    if (deferred) {
+      const delaySeconds = deferredJobDelaySeconds(deferred);
+      const sent = await enqueueBackgroundJob(
+        {
+          version: 4,
+          kind: "scheduled_job",
+          jobKey,
+          ...(cursor !== null ? { cursor } : {}),
+          ...(manual ? { manual: true } : {}),
+        },
+        { delaySeconds },
+      );
+      if (!sent) throw error;
+      log.info("scheduled job deferred", {
+        jobKey,
+        reason: deferred.probe ? `deferred_${deferred.probe}` : deferred.reason,
+        delaySeconds,
+      });
+      return undefined;
+    }
     await recordCronJobOutcome(stub, jobKey, {
       startedAtMs,
       finishedAtMs: Date.now(),
@@ -1396,7 +1467,23 @@ export async function executeBackgroundJobV4(
 ): Promise<BackgroundJobDeferral | undefined> {
   return withWorkContext(async () => {
     if (message.kind !== "scheduled_job") {
-      await runBackgroundJobV4(db, message, attempts);
+      try {
+        await runBackgroundJobV4(db, message, attempts);
+      } catch (error) {
+        const deferred =
+          message.kind === "run_step" ? undefined : findWorkDeferred(error);
+        if (!deferred) throw error;
+        const delaySeconds = deferredJobDelaySeconds(deferred);
+        const sent = await enqueueBackgroundJob(message, { delaySeconds });
+        if (!sent) throw error;
+        log.info("background job deferred", {
+          kind: message.kind,
+          reason: deferred.probe
+            ? `deferred_${deferred.probe}`
+            : deferred.reason,
+          delaySeconds,
+        });
+      }
       return undefined;
     }
     return timedPage(`scheduled.${message.jobKey}`, () =>
@@ -1777,13 +1864,14 @@ async function runBackgroundJobV4(
           aiRunOwner(null),
         );
       } catch (error) {
-        if (!(error instanceof vision.LocationHasNoImagesToAnalyzeError)) {
+        if (error instanceof vision.LocationHasNoImagesToAnalyzeError) return;
+        if (!findWorkDeferred(error)) {
           log.warn("location_inventory failed", {
             locationId: message.locationId,
             error: getErrorMessage(error),
           });
-          throw error;
         }
+        throw error;
       }
       return;
     }

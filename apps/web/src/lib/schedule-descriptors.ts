@@ -23,6 +23,8 @@ export type ScheduledJobDescriptor = Pick<
   passKey?: string;
   /** Whether scheduled admission revives exhausted pass rows. */
   revive?: boolean;
+  /** Sub-hourly admission interval in minutes when CronGate admits faster than `cadence`. */
+  intervalMinutes?: 15;
 };
 
 /**
@@ -33,6 +35,18 @@ export type ScheduledJobDescriptor = Pick<
  * between admission and `/system/pipelines`.
  */
 export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
+  {
+    key: "orphan-run-reconcile",
+    label: "Orphan Run recovery",
+    description:
+      "Re-enqueues stranded running hosted Runs, lost mail discovery wakes, and unfinished discovery handoffs every 15 daytime minutes.",
+    cadence: "every_two_hours",
+    carrier: "pass",
+    quietHoursGated: true,
+    passName: "runs.orphan-reconcile",
+    staggerMinutes: 0,
+    intervalMinutes: 15,
+  },
   {
     key: "mailbox-discovery",
     label: "Gmail discovery",
@@ -200,6 +214,15 @@ export const LIVE_SCHEDULED_JOB_KEYS: readonly [
   ...LiveScheduledJobKey[],
 ] = [firstLiveScheduledJob.key, ...restLiveScheduledJobs.map((job) => job.key)];
 
+/** Live scheduled job keys admitted every 15 daytime minutes. */
+export const EVERY_FIFTEEN_MINUTES_JOB_KEYS: readonly Extract<
+  LiveScheduledJobDescriptor,
+  { intervalMinutes: 15 }
+>["key"][] = LIVE_SCHEDULED_JOB_DESCRIPTORS.filter(
+  (job): job is Extract<LiveScheduledJobDescriptor, { intervalMinutes: 15 }> =>
+    "intervalMinutes" in job && job.intervalMinutes === 15,
+).map((job) => job.key);
+
 /** Live scheduled job keys grouped by cadence, preserving descriptor order. */
 export const LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE: {
   readonly [Cadence in LiveScheduledJobCadence]: readonly Extract<
@@ -208,7 +231,14 @@ export const LIVE_SCHEDULED_JOB_KEYS_BY_CADENCE: {
   >["key"][];
 } = {
   every_two_hours: LIVE_SCHEDULED_JOB_DESCRIPTORS.filter(
-    (job) => job.cadence === "every_two_hours",
+    (
+      job,
+    ): job is Extract<
+      LiveScheduledJobDescriptor,
+      { cadence: "every_two_hours" }
+    > =>
+      job.cadence === "every_two_hours" &&
+      !("intervalMinutes" in job && job.intervalMinutes === 15),
   ).map((job) => job.key),
   twice_daily: LIVE_SCHEDULED_JOB_DESCRIPTORS.filter(
     (job) => job.cadence === "twice_daily",

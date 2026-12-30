@@ -16,6 +16,7 @@ import { sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import { workflowRunControlledBy } from "~/domains/run/server/repo/control-scope";
+import { runStalledSql } from "~/domains/run/server/repo/run-rollup";
 import { workRunVisibleTo } from "~/domains/run/server/repo/work-owners";
 import {
   LIVE_DIAGNOSTIC_ROW_CAP,
@@ -72,22 +73,28 @@ const errorText = (raw: string | null | undefined) =>
   raw ? raw.slice(0, ERROR_TEXT_MAX_CHARS) : null;
 
 /**
- * A failed or auth-paused Run is Stuck until a retry successor carries it or a
- * later Run of the same purpose for the same owner completes. Funding stops
- * (`execution_limit`) resume on their own and member cancellations are done.
+ * A failed, auth-paused, or genuinely stalled `running` Run is Stuck until a
+ * retry successor carries it (or, for ended/paused Runs, a later Run of the
+ * same purpose for the same owner completes). Funding stops (`execution_limit`)
+ * resume on their own and member cancellations are done.
  */
 const stuckRunWhere = (
   now: Date,
 ) => sql`${notDeleted("r")} AND r."retiredAt" IS NULL
-  AND r.status IN (${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed}, ${runStatus.enum.paused_auth})
-  AND r."failureCode" IS DISTINCT FROM 'user_cancelled'
-  AND r."failureCode" IS DISTINCT FROM 'execution_limit'
-  AND r."updatedAt" >= ${now.toISOString()}::timestamp - ${STUCK_RUN_WINDOW}::interval
+  AND (
+    (
+      r.status IN (${runStatus.enum.failed}, ${runStatus.enum.dispatch_failed}, ${runStatus.enum.paused_auth})
+      AND r."failureCode" IS DISTINCT FROM 'user_cancelled'
+      AND r."failureCode" IS DISTINCT FROM 'execution_limit'
+      AND r."updatedAt" >= ${now.toISOString()}::timestamp - ${STUCK_RUN_WINDOW}::interval
+    )
+    OR ${runStalledSql({ now, alias: "r" })}
+  )
   AND NOT EXISTS (
     SELECT 1 FROM "Run" later
     WHERE ${notDeleted("later")} AND later."predecessorRunId" = r.id
   )
-  AND NOT (r."ledgerPartyId" IS NOT NULL AND EXISTS (
+  AND NOT (r.status <> ${runStatus.enum.running} AND r."ledgerPartyId" IS NOT NULL AND EXISTS (
     SELECT 1 FROM "Run" later
     WHERE ${notDeleted("later")}
       AND later.purpose = r.purpose
@@ -95,7 +102,7 @@ const stuckRunWhere = (
       AND later.status = ${runStatus.enum.completed}
       AND later."createdAt" > r."createdAt"
   ))
-  AND NOT (r."ledgerPartyId" IS NULL AND EXISTS (
+  AND NOT (r.status <> ${runStatus.enum.running} AND r."ledgerPartyId" IS NULL AND EXISTS (
     SELECT 1 FROM "Run" later
     WHERE ${notDeleted("later")}
       AND later.purpose = r.purpose
@@ -219,6 +226,7 @@ async function tryRunRead<T>(
 const runReasonSql = (alias: SQL) => sql`
   CASE
     WHEN ${alias}.status = ${runStatus.enum.paused_auth} THEN ${workFailureReason.enum.auth_required}
+    WHEN ${alias}.status = ${runStatus.enum.running} THEN ${workFailureReason.enum.unknown_outcome}
     WHEN ${alias}."failureCode" IN ('uncertain_publication', ${workFailureReason.enum.unknown_outcome}) THEN ${workFailureReason.enum.unknown_outcome}
     WHEN ${alias}."failureCode" = ${agentFailureCode.enum.coordinator_retry_exhausted} THEN ${workFailureReason.enum.attempt_limit}
     ELSE ${workFailureReason.enum.run_failed}
@@ -465,12 +473,12 @@ export async function readKernelHealth(db: Database, now: Date) {
   };
 }
 
-/** Stuck work diagnostics: failed Runs, blocked provider gates, integrity, and derived projection lag. */
+/** Stuck work diagnostics: failed Runs, stalled running Runs, blocked provider gates, integrity, and derived projection lag. */
 export async function readKernelDiagnostics(
   db: Database,
   viewer: ActorContext,
+  now = new Date(),
 ) {
-  const now = new Date();
   const nowMs = now.getTime();
   const quietUntil = quietHoursEnd(now);
   const gateRead = readCronGate();
@@ -561,9 +569,11 @@ export async function readKernelDiagnostics(
       row.failureCode ??
       (row.status === runStatus.enum.paused_auth
         ? "auth_required"
-        : row.status === runStatus.enum.dispatch_failed
-          ? "dispatch_failed"
-          : null);
+        : row.status === runStatus.enum.running
+          ? "stalled_running"
+          : row.status === runStatus.enum.dispatch_failed
+            ? "dispatch_failed"
+            : null);
     return {
       target: { type: "pass", kind: row.purpose, key: row.shortcode },
       kind: row.purpose,
@@ -577,9 +587,11 @@ export async function readKernelDiagnostics(
         errorText(row.error) ??
         (row.status === runStatus.enum.paused_auth
           ? "Authorization required"
-          : row.failureCode
-            ? `Run failed (${row.failureCode.replaceAll("_", " ")})`
-            : "Run failed (no diagnostic recorded)"),
+          : row.status === runStatus.enum.running
+            ? "Run stalled while running (no recent heartbeat)"
+            : row.failureCode
+              ? `Run failed (${row.failureCode.replaceAll("_", " ")})`
+              : "Run failed (no diagnostic recorded)"),
       at: row.at,
     };
   });

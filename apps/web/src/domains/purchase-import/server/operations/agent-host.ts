@@ -75,6 +75,7 @@ type HostRuntimeDeps = {
   refusedBeforeSending: typeof import("~/server/ai/produce-ledger").refusedBeforeSending;
   HostedAnswerPublicationWait: typeof import("~/server/errors/work-errors").HostedAnswerPublicationWait;
   WorkDeferredError: typeof import("~/server/errors/work-errors").WorkDeferredError;
+  coordinatorModelTurnDeferralUntil: typeof import("./agent-turn-ask").coordinatorModelTurnDeferralUntil;
   unreportedReason: typeof import("~/server/errors/unreported-error").unreportedReason;
 };
 type HostContext = { waitUntil(promise: Promise<unknown>): void };
@@ -151,6 +152,7 @@ function purchaseAgentEnvironment(
     refusedBeforeSending,
     HostedAnswerPublicationWait,
     WorkDeferredError,
+    coordinatorModelTurnDeferralUntil,
     unreportedReason,
   } = deps;
   // SAFETY: the workerd harness adds this service binding to the Worker; it
@@ -193,11 +195,12 @@ function purchaseAgentEnvironment(
             await beforeTurn(signal, error.until);
             continue;
           }
-          if (
-            error instanceof WorkDeferredError &&
-            error.reason === "provider_capacity"
-          ) {
-            await beforeTurn(signal, error.until);
+          const deferUntil = coordinatorModelTurnDeferralUntil(
+            error,
+            WorkDeferredError,
+          );
+          if (deferUntil) {
+            await beforeTurn(signal, deferUntil);
           } else {
             throw error;
           }
@@ -556,6 +559,7 @@ class PurchaseImportRunAgentHost
       import("~/server/lib/external-oauth-member"),
       import("~/server/ai/produce-ledger"),
       import("~/server/errors/work-errors"),
+      import("./agent-turn-ask"),
       import("~/server/errors/unreported-error"),
     ]);
   }
@@ -610,6 +614,7 @@ class PurchaseImportRunAgentHost
           { externalOAuthMember },
           { refusedBeforeSending },
           { HostedAnswerPublicationWait, WorkDeferredError },
+          { coordinatorModelTurnDeferralUntil },
           { unreportedReason },
         ]) => {
           return new PurchaseImportRunAgent(
@@ -632,6 +637,7 @@ class PurchaseImportRunAgentHost
                 refusedBeforeSending,
                 HostedAnswerPublicationWait,
                 WorkDeferredError,
+                coordinatorModelTurnDeferralUntil,
                 unreportedReason,
               },
               (db) => this.executionFenceOnDb(db),

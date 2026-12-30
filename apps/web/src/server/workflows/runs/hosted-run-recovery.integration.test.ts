@@ -11,11 +11,15 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import type { ShopRead, ShopOrders } from "~/domains/shop/server/policy/read";
-import { admissionClockOffset } from "~/lib/household-date";
+import { admissionClockOffset, householdDateTime } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import { run, shopSyncWindowReceipt } from "~/server/db/schema";
+import {
+  WorkDeferredError,
+  WorkRetainedOriginalPendingError,
+} from "~/server/errors/work-errors";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
 import { insertManyWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { parseBackgroundJobMessage } from "~/server/worker/background-jobs";
@@ -555,3 +559,164 @@ it.each(["missing binding", "rejected send"])(
     expect(searchOrders).toHaveBeenCalledOnce();
   },
 );
+
+it("prevents simultaneous deliveries of the same mail_discovery attempt from overwriting or regressing progress", async () => {
+  await createMember();
+  const id = await mailRun();
+  const firstEntered = Promise.withResolvers<void>();
+  const secondEntered = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  const releaseSecond = Promise.withResolvers<void>();
+  let callCount = 0;
+  advanceHostedMailDiscoveryPage.mockImplementation(async () => {
+    const mine = ++callCount;
+    if (mine === 1) {
+      firstEntered.resolve();
+      await releaseFirst.promise;
+      // Slower delivery returns an older cursor (regressed relative to delivery 2).
+      return { done: false, cursor: { phase: "save", index: 1 } };
+    }
+    secondEntered.resolve();
+    await releaseSecond.promise;
+    // Faster delivery advances to page 2.
+    return { done: false, cursor: { phase: "list", index: 2 } };
+  });
+
+  const { env, runJobs } = makeQueue();
+  const delivery1 = withCfEnv(env, () =>
+    executeRunStepJob(ctx.db, { runId: id, purpose: "mail_discovery" }),
+  );
+  await firstEntered.promise;
+  const delivery2 = withCfEnv(env, () =>
+    executeRunStepJob(ctx.db, { runId: id, purpose: "mail_discovery" }),
+  );
+  await secondEntered.promise;
+
+  // Let delivery 2 commit first, then delivery 1 finish late.
+  releaseSecond.resolve();
+  const outcome2 = await delivery2;
+  releaseFirst.resolve();
+  const outcome1 = await delivery1;
+
+  expect(outcome2).toMatchObject({ status: "continued", detail: "next_page" });
+  expect(outcome1).toMatchObject({
+    status: "skipped",
+    detail: "checkpoint_advanced",
+  });
+  expect((await read(id)).progress).toMatchObject({
+    discoveryStepCursor: { phase: "list", index: 2 },
+    discoveryStepSeq: 1,
+  });
+  // Only the winning delivery enqueued the next_page continuation.
+  expect(runJobs()).toHaveLength(1);
+});
+
+it("handles universal WorkDeferredError in executeRunStepJob (wrapped epoch-0, ADR 0030 overnight deferral for member runs, and enqueue failure)", async () => {
+  await createMember();
+  const memberRunId = await ensureRun(ctx.db, ctx.actor, {
+    purpose: "mail_discovery",
+    trigger: "manual",
+    cause: "member_request",
+    execution: false,
+    status: "completed",
+    input: mailboxDiscoveryInput.parse({ mailboxId, scopedQueries: [] }),
+  });
+  const noonPt = householdDateTime("2026-12-08", 12 * 60);
+  await getDb(ctx.db)
+    .update(run)
+    .set({
+      status: "running",
+      endedAt: null,
+      progress: sql`${JSON.stringify({
+        ...mailboxDiscoveryProgress.parse({
+          attempt: 1,
+          phase: "listing",
+          discoveryScope: { kind: "mailbox", mode: "new_mail" },
+        }),
+        discoveryStepCursor: cursor,
+      })}::jsonb`,
+    })
+    .where(eq(run.id, memberRunId));
+
+  vi.stubGlobal(Symbol.for("cubby.test.admission-clock-offset"), 0);
+  vi.useFakeTimers({ toFake: ["Date"], now: noonPt });
+  try {
+    // Wrapped WorkRetainedOriginalPendingError (new Date(0)) clamps to >= 15s.
+    advanceHostedMailDiscoveryPage.mockRejectedValueOnce(
+      new Error("wrapped", { cause: new WorkRetainedOriginalPendingError() }),
+    );
+    const daytimeQueue = makeQueue();
+    const daytimeOutcome = await withCfEnv(daytimeQueue.env, () =>
+      executeRunStepJob(ctx.db, {
+        runId: memberRunId,
+        purpose: "mail_discovery",
+      }),
+    );
+    expect(daytimeOutcome).toMatchObject({
+      status: "waiting",
+      delaySeconds: 15,
+    });
+    expect(daytimeQueue.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        kind: "run_step",
+        runId: memberRunId,
+        purpose: "mail_discovery",
+      }),
+      { delaySeconds: 15 },
+    );
+
+    // Enqueue returning false (no BACKGROUND_QUEUE) MUST throw so CF Queue retries.
+    advanceHostedMailDiscoveryPage.mockRejectedValueOnce(
+      new WorkDeferredError(
+        "rate limited",
+        new Date(noonPt.getTime() + 45_000),
+        "rate_limit",
+      ),
+    );
+    await expect(
+      withCfEnv(fromPartial<Env>({}), () =>
+        executeRunStepJob(ctx.db, {
+          runId: memberRunId,
+          purpose: "mail_discovery",
+        }),
+      ),
+    ).rejects.toThrow("Could not enqueue the mail_discovery Run step.");
+
+    // ADR 0030: member-requested Run hitting rate_limit during quiet hours (01:00 PT) defers until 07:00 PT.
+    const oneAmPt = householdDateTime("2026-12-08", 1 * 60);
+    const sevenAmPt = householdDateTime("2026-12-08", 7 * 60);
+    vi.setSystemTime(oneAmPt);
+    advanceHostedMailDiscoveryPage.mockRejectedValueOnce(
+      new WorkDeferredError(
+        "gmail 429",
+        new Date(oneAmPt.getTime() + 30_000),
+        "rate_limit",
+      ),
+    );
+    const nightQueue = makeQueue();
+    const nightOutcome = await withCfEnv(nightQueue.env, () =>
+      executeRunStepJob(ctx.db, {
+        runId: memberRunId,
+        purpose: "mail_discovery",
+      }),
+    );
+    const expectedMorningSeconds = Math.ceil(
+      (sevenAmPt.getTime() - oneAmPt.getTime()) / 1_000,
+    );
+    expect(nightOutcome).toMatchObject({
+      status: "waiting",
+      delaySeconds: expectedMorningSeconds,
+    });
+    expect(nightQueue.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        kind: "run_step",
+        runId: memberRunId,
+        purpose: "mail_discovery",
+      }),
+      { delaySeconds: expectedMorningSeconds },
+    );
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
