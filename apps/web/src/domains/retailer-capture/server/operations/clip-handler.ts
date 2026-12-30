@@ -1461,7 +1461,7 @@ const clipStoreNote = (input: {
   !input.coverFailed &&
   !input.wishlistNote &&
   !input.review
-    ? "Cubby couldn’t tell which store this is"
+    ? "No store added: Cubby couldn’t tell which store this is"
     : null);
 
 async function clipProduct(
