@@ -28,11 +28,16 @@ import {
   createImageColumn,
 } from "~/entity/table/column-helpers";
 import RTable from "~/entity/table/table";
+import {
+  gradedKinds,
+  ingredientConversionCoverage,
+} from "~/lib/conversion-coverage";
 import { formatNumberRange } from "~/lib/format-range";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCurrencyRange } from "~/lib/number-format";
 import { scaleNutrition } from "~/lib/nutrition-estimates";
 import { type EstimateMeasure, formatEstimate } from "~/lib/nutrition-format";
+import { ingredientUnitPrices } from "~/lib/price-mapping-utils";
 import {
   buildWeightPresentation,
   resolveQuantityDisplay,
@@ -496,11 +501,19 @@ export const RecipeIngredientList: React.FC<{
     [totals, nutritionFactor, nutritionUpperFactor],
   );
 
-  const mappingsMap = useMemo(() => {
+  const mappingInfoMap = useMemo(() => {
     if (!ingMap) return {};
-    return mapValues(ingMap, (entry) =>
-      (entry.product ?? []).flatMap((p) => getAllUnitMappingsFromProduct(p)),
-    );
+    return mapValues(ingMap, (entry) => {
+      const products = entry.product ?? [];
+      return {
+        mappings: products.flatMap((p) => getAllUnitMappingsFromProduct(p)),
+        coverage: ingredientConversionCoverage(
+          products,
+          gradedKinds(entry.naKinds),
+        ),
+        prices: ingredientUnitPrices(products),
+      };
+    });
   }, [ingMap]);
 
   const renderChoice = (row: ScalingRow) => {
@@ -905,10 +918,12 @@ export const RecipeIngredientList: React.FC<{
               ? props.row.original.resolved.targetId
               : undefined;
 
-          const mappings = id ? (mappingsMap[id] ?? []) : [];
+          const info = id ? mappingInfoMap[id] : undefined;
           return (
             <UnitMappingDisplay
-              mappings={mappings}
+              mappings={info?.mappings ?? []}
+              coverage={info?.coverage}
+              prices={info?.prices ?? null}
               title=""
               compact
               showCoverage

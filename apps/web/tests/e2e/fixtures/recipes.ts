@@ -30,8 +30,8 @@ export async function seedCostedIngredientPrerequisite(
           source: "E2E fixture",
         },
         {
-          a: { value: 100, unit: "grams" },
-          b: { value: 1.5, unit: "dollar" },
+          a: { value: 1, unit: "cup" },
+          b: { value: 166.5, unit: "grams" },
           source: "E2E fixture",
         },
       ],

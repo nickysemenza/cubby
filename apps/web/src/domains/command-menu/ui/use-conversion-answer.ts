@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { ingredient as ingredientOperations } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
+import { measuredPricesOf } from "~/lib/unit-price-format";
 
 // "250 g flour in cups" / "1.5 cups sugar to g" / "2 tbsp butter as oz"
 const CONVERSION_RE =
@@ -59,19 +60,23 @@ export function useConversionAnswer(search: string): ConversionAnswer | null {
     staleTime: Number.POSITIVE_INFINITY,
     queryFn: async ({ signal }): Promise<ConversionAnswer | null> => {
       if (!parsed || !ingredient) return null;
-      const [{ getIngredientMappings }, { wasm }] = await Promise.all([
-        import("~/lib/unit-mapping-utils"),
-        import("~/lib/wasm"),
-      ]);
+      const [{ getIngredientMappings, priceProductAmounts }, { wasm }] =
+        await Promise.all([
+          import("~/lib/unit-mapping-utils"),
+          import("~/lib/wasm"),
+        ]);
       if (signal.aborted) return null;
-      const mappings = getIngredientMappings({
-        product: ingredient.product.map((product) => ({
-          ...product,
-          food: fieldValueOf(product.fields.food) ?? null,
-          price: fieldValueOf(product.fields.price) ?? null,
-        })),
-      });
-      if (mappings.length === 0) return null;
+      const products = ingredient.product.map((product) => ({
+        ...product,
+        food: fieldValueOf(product.fields.food) ?? null,
+        price: fieldValueOf(product.fields.price) ?? null,
+        measuredPrices: measuredPricesOf(product.fields),
+      }));
+      const mappings = getIngredientMappings({ product: products });
+      const hasMeasuredPrices = products.some(
+        (product) => product.measuredPrices.length > 0,
+      );
+      if (mappings.length === 0 && !hasMeasuredPrices) return null;
 
       const amount = { value: parsed.value, unit: parsed.unit };
       try {
@@ -90,14 +95,26 @@ export function useConversionAnswer(search: string): ConversionAnswer | null {
           unit: parsed.target,
         };
 
-        let cost: string | null = null;
-        try {
-          const money = wasm.conv_amount_to_kind(mappings, "money", amount);
-          if (money) cost = wasm.format_amount(money);
-        } catch {
-          // SILENT: WASM probe — pricing is optional on this inline answer;
-          // no money-unit path just means the result renders without a cost.
+        // Price each product in isolation via `price_product_amounts` so
+        // measured prices apply and two products' prices are never pooled.
+        let bestDollars: number | null = null;
+        for (const product of products) {
+          try {
+            const [dollars] = priceProductAmounts(product, [amount]);
+            if (
+              dollars != null &&
+              (bestDollars === null || dollars < bestDollars)
+            ) {
+              bestDollars = dollars;
+            }
+          } catch {
+            // SILENT: WASM probe — pricing is optional on this inline answer.
+          }
         }
+        const cost =
+          bestDollars != null
+            ? wasm.format_amount({ value: bestDollars, unit: "dollar" })
+            : null;
 
         return {
           input: wasm.format_amount(amount),

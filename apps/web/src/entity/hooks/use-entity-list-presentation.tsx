@@ -1,10 +1,10 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
-import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ColumnVisibilityState } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import type { UnitMappingsCellValue } from "~/domains/units/ui/unit-mappings-column";
 import { DEFAULT_LIST_COLUMN_VISIBILITY } from "~/entity/entity-list/list-read-demand";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { useEntityMetadata } from "~/entity/metadata";
@@ -220,7 +220,7 @@ export function useEntityListPresentation<TData extends BaseListRow>({
   visibility: ReturnType<typeof useEntityListColumnVisibility>;
   state: ReturnType<typeof useEntityListPresentationState<TData>>;
   supportsServerSorting: boolean;
-  mappingsMap?: Record<string, UnitMapping[]> | null;
+  mappingsMap?: Record<string, UnitMappingsCellValue> | null;
   hasUnitMappings?: boolean;
   nameClassName?: string;
   nameEditable?: {

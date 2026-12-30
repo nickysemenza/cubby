@@ -7,6 +7,7 @@ import {
   computeInventoryValuation,
   computeInventoryValuations,
   computePerUnitPrices,
+  ingredientUnitPrices,
   isCanonicalPriceMapping,
 } from "./price-mapping-utils";
 import { getAllUnitMappingsFromProduct } from "./unit-mapping-utils";
@@ -81,6 +82,7 @@ const graphFor = (
     food: null,
     labelNutrition: null,
     price,
+    measuredPrices: [],
   });
 
 const PACK_OF_FOUR = {
@@ -256,5 +258,57 @@ describe("computePerUnitPrices", () => {
     expect(prices.perGram === null || Number.isFinite(prices.perGram)).toBe(
       true,
     );
+  });
+});
+
+describe("ingredientUnitPrices", () => {
+  it("quotes by-weight measured prices and never pools two products' prices", () => {
+    const weightedUnpriced = {
+      id: testShortcode("product", "PRD-NOPRICE"),
+      unitMappings: [
+        { a: { value: 1, unit: "each" }, b: { value: 500, unit: "g" } },
+      ],
+      food: null,
+      labelNutrition: null,
+      price: null,
+      measuredPrices: [],
+    };
+    const pricedUnweighted = {
+      id: testShortcode("product", "PRD-NOWEIGHT"),
+      unitMappings: [],
+      food: null,
+      labelNutrition: null,
+      price: 5,
+      measuredPrices: [],
+    };
+    // Product A's 500 g/each must never combine with Product B's $5/each.
+    expect(ingredientUnitPrices([weightedUnpriced, pricedUnweighted])).toEqual({
+      natural: { unit: "each", price: 5 },
+      perGram: null,
+    });
+
+    const byWeight = {
+      id: testShortcode("product", "PRD-LB"),
+      unitMappings: [],
+      food: null,
+      labelNutrition: null,
+      price: null,
+      measuredPrices: [
+        {
+          price: 6.4,
+          amount: { value: 1, unit: "lb" },
+          basis: "paid" as const,
+          id: null,
+          seller: null,
+          seenOn: null,
+          estimated: false,
+          receiptCount: 3,
+        },
+      ],
+    };
+    const quoted = ingredientUnitPrices([weightedUnpriced, byWeight]);
+    expect(quoted.natural?.unit).toBe("oz");
+    expect(quoted.natural?.price).toBeCloseTo(0.4, 5);
+    expect(quoted.perGram).toBeCloseTo(6.4 / 453.592, 6);
   });
 });

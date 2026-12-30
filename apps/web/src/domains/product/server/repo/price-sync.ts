@@ -11,10 +11,15 @@
  * Discard) needed the same pair; a duplicated copy is how the two would drift.
  */
 import type { ProductId } from "@cubby/schemas/identifiers";
-import { uniq } from "es-toolkit";
+import { isEqual, uniq } from "es-toolkit";
 
-import { loadEffectiveProductPricesById } from "~/domains/product/server/repo/pricing";
-import type { DrizzleTransaction } from "~/server/db";
+import {
+  loadEffectiveProductPriceSnapshotsById,
+  type EffectivePriceSnapshot,
+} from "~/domains/product/server/repo/pricing";
+import type { Database, DrizzleTransaction } from "~/server/db";
+
+export type { EffectivePriceSnapshot };
 
 export const pricingProductIds = (
   values: ReadonlyArray<ProductId | null | undefined>,
@@ -25,16 +30,24 @@ export const pricingProductIds = (
     ),
   );
 
+/** Capture both per-each and measured prices before a write so weighed changes count as moved. */
+export const snapshotEffectivePrices = (
+  tx: Database | DrizzleTransaction,
+  ids: readonly ProductId[],
+): Promise<Map<ProductId, EffectivePriceSnapshot>> =>
+  loadEffectiveProductPriceSnapshotsById(tx, ids);
+
 /**
- * Re-derive effective prices after a write. Returns the products that moved,
- * so the caller can recompute the recipes that cost off them.
+ * Re-derive effective prices after a write. Returns the products that moved
+ * (either per-each value or measured prices), so the caller can recompute the
+ * recipes that cost off them.
  */
 export const syncChangedEffectivePrices = async (
   tx: DrizzleTransaction,
-  before: Map<ProductId, number | null>,
+  before: Map<ProductId, EffectivePriceSnapshot>,
 ): Promise<ProductId[]> => {
   const ids = [...before.keys()];
   if (ids.length === 0) return [];
-  const after = await loadEffectiveProductPricesById(tx, ids);
-  return ids.filter((id) => before.get(id) !== after.get(id));
+  const after = await loadEffectiveProductPriceSnapshotsById(tx, ids);
+  return ids.filter((id) => !isEqual(before.get(id), after.get(id)));
 };

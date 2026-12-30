@@ -27,9 +27,9 @@ import {
 } from "~/domains/fx/server/repo/exchange-rate";
 import {
   pricingProductIds,
+  snapshotEffectivePrices,
   syncChangedEffectivePrices,
 } from "~/domains/product/server/repo/price-sync";
-import { loadEffectiveProductPricesById } from "~/domains/product/server/repo/pricing";
 import type { FetchFrankfurterOptions } from "~/server/clients/frankfurter";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -228,7 +228,7 @@ async function executeForeignPurchaseFxSnap(
   const repriced = new Set(
     plans.flatMap(({ plan }) => plan.expenseUpdates.map((update) => update.id)),
   );
-  const pricesBefore = await loadEffectiveProductPricesById(
+  const pricesBefore = await snapshotEffectivePrices(
     tx,
     pricingProductIds(
       expenses

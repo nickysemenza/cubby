@@ -194,6 +194,7 @@ describe("stored price projection alignment", () => {
     expect(fieldValueOf(detail.fields.cost)).toEqual({
       kind: "item",
       amount: 13,
+      label: "$13",
     });
     expect(fieldValueOf(detail.fields.unitPriceDetailLabel)).toBe("$13/ea");
     expect(detail.fields.unitPriceDetailLabel.result).toMatchObject({

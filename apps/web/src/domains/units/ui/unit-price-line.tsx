@@ -1,28 +1,39 @@
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { type FC, useMemo } from "react";
 
-import { computePerUnitPrices } from "~/lib/price-mapping-utils";
+import {
+  computePerUnitPrices,
+  type PerUnitPrices,
+} from "~/lib/price-mapping-utils";
+import {
+  getProductDisplays,
+  type ProductMappingInput,
+} from "~/lib/unit-mapping-utils";
 import { formatPerUnitPrice, formatUnitPrice } from "~/lib/unit-price-format";
 
 /**
  * The derived per-unit price for one product's conversion graph.
  *
- * Renders nothing when the graph has no path to money — a product with no price,
- * or a measure the graph can't reach. Blank is the honest output there; the
- * alternative is a confident-looking wrong number.
+ * Renders nothing when the product has no path to money — a product with no
+ * price, or a measure the graph can't reach. Blank is the honest output there;
+ * the alternative is a confident-looking wrong number.
  */
 export const UnitPriceLine: FC<{
   mappings?: UnitMapping[];
-  prices?: ReturnType<typeof computePerUnitPrices> | null;
+  /** Product input for `product_display_batch` (honors measured prices). */
+  product?: ProductMappingInput;
+  /** Pre-computed unit prices from `product_display_batch`. Pass `null` when explicitly unpriced. */
+  prices?: PerUnitPrices | null;
   /** Compact hides the label and the per-gram figure (list/table cells). */
   compact?: boolean;
-}> = ({ mappings = [], prices: suppliedPrices, compact = false }) => {
-  const computedPrices = useMemo(
-    () => computePerUnitPrices(mappings),
-    [mappings],
-  );
-  const prices = suppliedPrices ?? computedPrices;
-  if (!prices.natural) return null;
+}> = ({ mappings = [], product, prices: suppliedPrices, compact = false }) => {
+  const computedPrices = useMemo(() => {
+    if (suppliedPrices !== undefined) return suppliedPrices;
+    if (product) return getProductDisplays([product])[0]?.unitPrice ?? null;
+    return computePerUnitPrices(mappings);
+  }, [suppliedPrices, product, mappings]);
+  const prices = computedPrices;
+  if (!prices?.natural) return null;
 
   const natural = formatPerUnitPrice(prices.natural);
   // Per-gram is the cross-product comparator, so it is worth its own figure —

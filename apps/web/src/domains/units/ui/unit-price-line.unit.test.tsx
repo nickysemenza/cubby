@@ -23,6 +23,7 @@ const mappingsFor = (
     food: null,
     labelNutrition: null,
     price,
+    measuredPrices: [],
   });
 
 const BAGGED_ONIONS = () =>
@@ -67,5 +68,33 @@ describe("UnitPriceLine", () => {
   it("falls back to per-each when nothing measurable is known", () => {
     render(<UnitPriceLine mappings={mappingsFor(178.29)} />);
     expect(screen.getByText("$178.29/ea")).toBeInTheDocument();
+  });
+
+  it("renders unit prices for a product priced only by weight via product_display_batch", () => {
+    render(
+      <UnitPriceLine
+        product={{
+          id: testShortcode("product", "PRD-WEIGH"),
+          unitMappings: [],
+          food: null,
+          labelNutrition: null,
+          price: null,
+          measuredPrices: [
+            {
+              price: 6.4,
+              amount: { value: 1, unit: "lb" },
+              basis: "paid",
+              id: null,
+              seller: null,
+              seenOn: null,
+              estimated: false,
+              receiptCount: 2,
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByText("$0.40/oz")).toBeInTheDocument();
+    expect(screen.getByText("$0.014/g")).toBeInTheDocument();
   });
 });

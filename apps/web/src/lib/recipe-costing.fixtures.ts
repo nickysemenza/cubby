@@ -1,6 +1,7 @@
 import type { Amount } from "@cubby/schemas/codec";
 import type { RawIngredientDetail as IngredientWithFoodOut } from "@cubby/schemas/ingredient-raw-read";
 import { type ProductLabelNutrition } from "@cubby/schemas/nutrition";
+import type { ProductMeasuredPrice } from "@cubby/schemas/product-fields";
 import type { RecipeSectionLineRead as SectionIngredientOut } from "@cubby/schemas/recipe";
 import type { RawRecipeOutput } from "@cubby/schemas/recipe-raw-read";
 import { testCompleteDataQuality, testShortcode } from "@cubby/schemas/testing";
@@ -26,7 +27,12 @@ type FixtureRecipe = RecipeCostingInput & Pick<RawRecipeOutput, "name">;
 const TS = new Date();
 const dates = { createdAt: TS, updatedAt: TS };
 
-export type Product = IngredientWithFoodOut["product"][number];
+export type Product = IngredientWithFoodOut["product"][number] & {
+  measuredPrices: ProductMeasuredPrice[];
+};
+type FixtureIngredient = Omit<IngredientWithFoodOut, "product"> & {
+  product: Product[];
+};
 
 export const getName = (i: SectionIngredientOut): string =>
   i.type === "ingredient" ? i.ingredient.name : "sub-recipe";
@@ -42,6 +48,7 @@ export const makeProduct = (
   idStr: string,
   opts: {
     price?: number | null;
+    measuredPrices?: ProductMeasuredPrice[];
     fdc?: number | null;
     upc?: string | null;
     food?: Product["food"];
@@ -85,6 +92,7 @@ export const makeProduct = (
   notes: null,
   expectedQuantity: null,
   price: opts.price ?? null,
+  measuredPrices: opts.measuredPrices ?? [],
   pricing: {
     derivedPrice: opts.price ?? null,
     effectivePrice: opts.price ?? null,
@@ -135,8 +143,8 @@ export const makeProduct = (
 export const ingredientWith = (
   idStr: string,
   name: string,
-  product: IngredientWithFoodOut["product"],
-): IngredientWithFoodOut => ({
+  product: Product[],
+): FixtureIngredient => ({
   id: testShortcode("ingredient", idStr),
   name,
   recipeUsages: [],
@@ -161,7 +169,7 @@ export const ingredientFromMappings = (
   name: string,
   mappings: { a: Amount; b: Amount }[],
   nutrientsPer100?: Record<string, number>,
-): IngredientWithFoodOut =>
+): FixtureIngredient =>
   ingredientWith(idStr, name, [
     makeProduct(idStr, { mappings, nutrientsPer100 }),
   ]);
@@ -170,7 +178,7 @@ export const ingredientFromMappings = (
 export const emptyIngredient = (
   idStr: string,
   name: string,
-): IngredientWithFoodOut => ingredientWith(idStr, name, []);
+): FixtureIngredient => ingredientWith(idStr, name, []);
 
 // ─── Section rows ────────────────────────────────────────────────────────────
 // A section row referencing a plain ingredient (optionally with a modifier
@@ -237,7 +245,7 @@ export const makeRootRecipe = (rows: CostingRow[]): FixtureRecipe => ({
 
 export const costRecipe = (
   rows: CostingRow[],
-  ingMap: Record<string, IngredientWithFoodOut>,
+  ingMap: Record<string, FixtureIngredient>,
   recipeMap: Record<string, FixtureRecipe> = {},
 ): RecipeCosting => {
   const root = makeRootRecipe(rows);
@@ -261,14 +269,14 @@ export const costRecipe = (
 
 /** Index fixture ingredients by their schema-valid ids for downstream passes. */
 export const normalizeIngredientMap = (
-  ingMap: Record<string, IngredientWithFoodOut>,
-): Record<string, IngredientWithFoodOut> =>
+  ingMap: Record<string, FixtureIngredient>,
+): Record<string, FixtureIngredient> =>
   Object.fromEntries(
     Object.values(ingMap).map((ingredient) => [ingredient.id, ingredient]),
   );
 
 export const calculateTotals = (
   rows: CostingRow[],
-  ingMap: Record<string, IngredientWithFoodOut>,
+  ingMap: Record<string, FixtureIngredient>,
   recipeMap: Record<string, FixtureRecipe> = {},
 ) => costRecipe(rows, ingMap, recipeMap).totals;

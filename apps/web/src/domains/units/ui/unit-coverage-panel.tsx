@@ -2,7 +2,9 @@ import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import type { UnitMapping, UnitMappingInput } from "@cubby/schemas/unitmapping";
 import { lazy, Suspense, useId, useMemo, useState } from "react";
 
-import type { BaseKind } from "~/lib/conversion-coverage";
+import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
+import type { PerUnitPrices } from "~/lib/price-mapping-utils";
+import type { ProductMappingInput } from "~/lib/unit-mapping-utils";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Label } from "~/ui/primitives/label";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -32,6 +34,9 @@ const UnitMappingGraph = lazy(() =>
  */
 export function UnitCoveragePanel({
   mappings,
+  prices,
+  coverage,
+  product,
   kinds,
   hideConvertButton = false,
   defaultGraphOpen = false,
@@ -39,6 +44,12 @@ export function UnitCoveragePanel({
   servingAlias,
 }: {
   mappings: UnitMapping[];
+  /** Pre-computed unit prices from `product_display_batch`. */
+  prices?: PerUnitPrices | null;
+  /** Pre-computed product coverage (honors measured prices). */
+  coverage?: ConversionCoverage;
+  /** Single-product input for Convert dialog money resolution. */
+  product?: ProductMappingInput;
   /** Measurement-kind universe to grade against (USDA passes USDA_KINDS). */
   kinds?: readonly BaseKind[];
   hideConvertButton?: boolean;
@@ -75,11 +86,13 @@ export function UnitCoveragePanel({
 
   return (
     <Stack gap="sm">
-      <UnitPriceLine mappings={mappings} />
+      <UnitPriceLine mappings={mappings} product={product} prices={prices} />
 
       {showCoverage && (
         <ConversionCapabilities
           mappings={mappings}
+          coverage={coverage}
+          product={product}
           kinds={kinds}
           hideConvertButton={hideConvertButton}
         />

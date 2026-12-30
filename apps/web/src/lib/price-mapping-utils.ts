@@ -3,6 +3,10 @@ import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { round2 } from "@cubby/schemas/values/money";
 
 import { convertAmountsToPrice } from "~/lib/recipe-costing";
+import {
+  getProductDisplays,
+  type ProductMappingInput,
+} from "~/lib/unit-mapping-utils";
 import { unitKindOrNull } from "~/lib/wasm";
 
 export const isMoneyUnit = (unit: string): boolean =>
@@ -138,4 +142,45 @@ export const computePerUnitPrices = (
     }
   }
   return { natural, perGram: priceAt(PER_UNIT_BASES.length) };
+};
+
+const NATURAL_UNIT_RANK: Record<string, number> = {
+  oz: 0,
+  "fl oz": 1,
+  each: 2,
+};
+
+/**
+ * Comparable unit price for a multi-product ingredient, quoting each product
+ * in isolation via `product_display_batch` so two products' prices and
+ * conversions are never pooled.
+ */
+export const ingredientUnitPrices = (
+  products: readonly ProductMappingInput[],
+): PerUnitPrices => {
+  if (products.length === 0) return { natural: null, perGram: null };
+  const displays = getProductDisplays(products);
+  const priced = displays
+    .map((d) => d.unitPrice)
+    .filter((u) => u.natural !== null || u.perGram !== null);
+  if (priced.length === 0) return { natural: null, perGram: null };
+  const withPerGram = priced.filter(
+    (u): u is PerUnitPrices & { perGram: number } => u.perGram !== null,
+  );
+  if (withPerGram.length > 0) {
+    return withPerGram.reduce((best, cur) =>
+      cur.perGram < best.perGram ? cur : best,
+    );
+  }
+  const withNatural = priced.filter(
+    (u): u is PerUnitPrices & { natural: { unit: string; price: number } } =>
+      u.natural !== null,
+  );
+  if (withNatural.length === 0) return { natural: null, perGram: null };
+  return withNatural.reduce((best, cur) => {
+    const rankBest = NATURAL_UNIT_RANK[best.natural.unit] ?? 99;
+    const rankCur = NATURAL_UNIT_RANK[cur.natural.unit] ?? 99;
+    if (rankCur !== rankBest) return rankCur < rankBest ? cur : best;
+    return cur.natural.price < best.natural.price ? cur : best;
+  });
 };

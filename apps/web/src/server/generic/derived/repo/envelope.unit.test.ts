@@ -317,6 +317,147 @@ describe("canonical field reads", () => {
     });
   });
 
+  it("projects measured Cost when per-each price is empty while keeping price unset", () => {
+    const schema = withFieldEnvelopes(
+      z.object({
+        id: z.string(),
+        price: z.number().nullable(),
+        cost: z.unknown().nullable(),
+      }),
+      { price: null, cost: null },
+    );
+    const emptyPrice: StoredDerivedRead = {
+      value: null,
+      decision: {
+        outcome: { kind: "empty", reason: "unset" },
+        provenance: { kind: "computed" },
+      },
+      evidence: {
+        measuredPrices: [
+          {
+            price: 5,
+            amount: { value: 2, unit: "lb" },
+            basis: "saved",
+            id: "PRC-2345",
+            seller: "Synthetic Store",
+            seenOn: "2026-12-30",
+            estimated: false,
+            receiptCount: null,
+          },
+        ],
+      },
+      resultExists: true,
+      stale: false,
+      computedAt: "2026-04-12T00:00:00.000Z",
+    };
+    const projected = publicFieldEnvelopeRow(
+      schema,
+      "product",
+      { id: "PRD-EXAMPLE", price: null, cost: null },
+      {
+        raw: { price: null },
+        stored: new Map([["price", emptyPrice]]),
+      },
+    );
+    expect(projected.fields.price.result).toMatchObject({
+      kind: "cached",
+      decision: { outcome: { kind: "empty", reason: "unset" } },
+    });
+    expect(projected.fields.cost.result).toMatchObject({
+      kind: "cached",
+      decision: {
+        outcome: {
+          kind: "value",
+          value: {
+            kind: "measured",
+            rate: 2.5,
+            unit: "lb",
+            basis: "saved",
+            id: "PRC-2345",
+            seller: "Synthetic Store",
+            seenOn: "2026-12-30",
+            estimated: false,
+            receiptCount: null,
+            label: "$2.50 / lb",
+          },
+        },
+        provenance: {
+          kind: "inherited",
+          source: {
+            entityKind: "price",
+            entityId: "PRC-2345",
+            name: "Synthetic Store",
+          },
+        },
+      },
+    });
+
+    // Item cost and old service rows without stored `label` also receive server-composed labels.
+    const itemProjected = publicFieldEnvelopeRow(
+      schema,
+      "product",
+      { id: "PRD-ITEM", price: 12.5, cost: null },
+      {
+        raw: { price: 12.5 },
+        stored: new Map([["price", cached({ value: 12.5 })]]),
+      },
+    );
+    expect(itemProjected.fields.cost.result).toMatchObject({
+      decision: {
+        outcome: {
+          kind: "value",
+          value: { kind: "item", amount: 12.5, label: "$12.50" },
+        },
+      },
+    });
+
+    const serviceProjected = publicFieldEnvelopeRow(
+      schema,
+      "product",
+      { id: "PRD-SVC", price: null, cost: null },
+      {
+        raw: { price: null },
+        stored: new Map([
+          [
+            "price",
+            cached({
+              value: null,
+              decision: {
+                outcome: { kind: "empty", reason: "not_applicable" },
+                provenance: { kind: "computed" },
+              },
+            }),
+          ],
+          [
+            "cost",
+            cached({
+              value: {
+                kind: "service_charge",
+                amount: 65,
+                chargeCount: 2,
+                latestCharge: 90,
+              },
+            }),
+          ],
+        ]),
+      },
+    );
+    expect(serviceProjected.fields.cost.result).toMatchObject({
+      decision: {
+        outcome: {
+          kind: "value",
+          value: {
+            kind: "service_charge",
+            amount: 65,
+            chargeCount: 2,
+            latestCharge: 90,
+            label: "$65 / charge",
+          },
+        },
+      },
+    });
+  });
+
   it("withholds unknown historical provenance after reset without inventing work", () => {
     const read = {
       ...cached({

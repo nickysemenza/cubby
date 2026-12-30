@@ -556,7 +556,11 @@ const productInput = (
   const entry: WAvailabilityProduct = {
     product:
       role === "primary"
-        ? toWProductInput({ ...p, price: p.pricing?.effectivePrice ?? null })
+        ? toWProductInput({
+            ...p,
+            price: p.pricing?.effectivePrice ?? null,
+            measuredPrices: p.measuredPrices,
+          })
         : toWProductInput(p),
     on_hand: (inventoryByProduct.get(p.id) ?? []).map(toWAmount),
   };
@@ -724,7 +728,9 @@ export const rewriteDerivedNeedsOntoSources = (
             ? undefined
             : {
                 amount: toWAmount(c.amount),
-                products: derived.product.map(toWProductInput),
+                products: derived.product.map((product) =>
+                  toWProductInput({ ...product, measuredPrices: [] }),
+                ),
                 ...(c.densityQualifier
                   ? { density_qualifier: c.densityQualifier }
                   : {}),
@@ -750,7 +756,9 @@ export const rewriteDerivedNeedsOntoSources = (
             ? undefined
             : {
                 amount: toWAmount(effAmount),
-                products: derived.product.map(toWProductInput),
+                products: derived.product.map((product) =>
+                  toWProductInput({ ...product, measuredPrices: [] }),
+                ),
                 ...(c.densityQualifier
                   ? { density_qualifier: c.densityQualifier }
                   : {}),

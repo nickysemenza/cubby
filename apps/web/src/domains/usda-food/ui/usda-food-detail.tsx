@@ -17,10 +17,12 @@ import { USDA_KINDS } from "~/lib/conversion-coverage";
 import { sourceNutritionEstimate } from "~/lib/nutrition-format";
 import {
   getAllUnitMappingsFromProduct,
+  priceProductAmounts,
   servingBasisUnit,
   unitMappingsFromFood,
   usdaServing,
 } from "~/lib/unit-mapping-utils";
+import { measuredPricesOf } from "~/lib/unit-price-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   AttributeIcon,
@@ -62,6 +64,7 @@ function FoodNutrientDensity({
   linkedProducts,
   pricedProduct,
   mappings,
+  costPer100Basis,
 }: {
   food: FoodSummaryWithLinkedProducts;
   linkedProducts: FoodSummaryWithLinkedProducts["linkedProducts"];
@@ -69,6 +72,7 @@ function FoodNutrientDensity({
     | FoodSummaryWithLinkedProducts["linkedProducts"][number]
     | undefined;
   mappings: ReturnType<typeof getAllUnitMappingsFromProduct>;
+  costPer100Basis: number | null;
 }) {
   if (linkedProducts.length === 0) return null;
   const mappingProduct = pricedProduct ?? linkedProducts[0];
@@ -79,6 +83,7 @@ function FoodNutrientDensity({
       nutrients={food.nutritionInfo.nutrientsPer100}
       mappings={mappings}
       price={pricedProduct ? fieldValueOf(pricedProduct.fields.price) : null}
+      costPer100Basis={costPer100Basis}
       mappingProduct={{
         id: mappingProduct.id,
         name: mappingProduct.name,
@@ -186,30 +191,43 @@ export const USDAFoodDetail: React.FC<{
   // only to give the "needs a weight mapping" nudge somewhere to link when
   // nothing is priced yet — that branch never renders a $ figure regardless.
   const pricedProduct = useMemo(
-    () => linkedProducts.find((p) => fieldValueOf(p.fields.price) != null),
+    () =>
+      linkedProducts.find(
+        (p) =>
+          fieldValueOf(p.fields.price) != null ||
+          measuredPricesOf(p.fields).length > 0,
+      ),
     [linkedProducts],
   );
-  const nutrientDensityMappings = useMemo(
-    () =>
-      pricedProduct
-        ? getAllUnitMappingsFromProduct({
-            id: pricedProduct.id,
-            // This product's own stored conversions aren't available on the
-            // food-detail page's `linkedProducts` projection (no unitMappings
-            // field) — only its food-derived + price edges resolve here. A
-            // product with a stored "1 each = X g" mapping still resolves
-            // correctly on its own detail page.
-            unitMappings: [],
-            food,
-            // This USDA-food-centric view has no reach into a linked
-            // product's own label override; the food's own nutrients are
-            // what's being inspected here regardless.
-            labelNutrition: null,
-            price: fieldValueOf(pricedProduct.fields.price),
-          })
-        : [],
-    [pricedProduct, food],
-  );
+  const nutrientBasis = servingBasisUnit(food);
+  const { nutrientDensityMappings, costPer100Basis } = useMemo(() => {
+    if (!pricedProduct) {
+      return { nutrientDensityMappings: [], costPer100Basis: null };
+    }
+    const productInput = {
+      id: pricedProduct.id,
+      // This product's own stored conversions aren't available on the
+      // food-detail page's `linkedProducts` projection (no unitMappings
+      // field) — only its food-derived + price edges resolve here. A
+      // product with a stored "1 each = X g" mapping still resolves
+      // correctly on its own detail page.
+      unitMappings: [],
+      food,
+      // This USDA-food-centric view has no reach into a linked
+      // product's own label override; the food's own nutrients are
+      // what's being inspected here regardless.
+      labelNutrition: null,
+      price: fieldValueOf(pricedProduct.fields.price),
+      measuredPrices: measuredPricesOf(pricedProduct.fields),
+    };
+    return {
+      nutrientDensityMappings: getAllUnitMappingsFromProduct(productInput),
+      costPer100Basis:
+        priceProductAmounts(productInput, [
+          { value: 100, unit: nutrientBasis },
+        ])[0] ?? null,
+    };
+  }, [pricedProduct, food, nutrientBasis]);
 
   const identityFacts: Fact[] = [
     {
@@ -278,8 +296,6 @@ export const USDAFoodDetail: React.FC<{
       />
     ) : null;
 
-  const nutrientBasis = servingBasisUnit(food);
-
   const source: Fact[] = [
     {
       id: "source",
@@ -335,6 +351,7 @@ export const USDAFoodDetail: React.FC<{
           linkedProducts={linkedProducts}
           pricedProduct={pricedProduct}
           mappings={nutrientDensityMappings}
+          costPer100Basis={costPer100Basis}
         />
         <FullNutrientBreakdown nutritionInfo={nutritionInfo} />
       </div>

@@ -71,11 +71,25 @@ export function computeNutrientDensityFigures(
   mappings: UnitMapping[],
   price: number | null,
   basis = usdaNutrientBasis(mappings),
+  costPer100Basis?: number | null,
 ): NutrientDensityFigures {
   const kcal = getNutrientValueByKey(nutrients, "kcal");
   const protein = getNutrientValueByKey(nutrients, "protein");
   const proteinDensity =
     protein != null && kcal != null ? proteinPer100Kcal(protein, kcal) : null;
+
+  if (costPer100Basis != null && Number.isFinite(costPer100Basis)) {
+    const costPerGramProtein =
+      protein != null && protein > 0
+        ? costPerNutrient(costPer100Basis, protein)
+        : null;
+    return {
+      proteinDensity,
+      costPerGramProtein,
+      needsWeightMapping: false,
+      missingMappingKind: basis === "ml" ? "volume" : "weight",
+    };
+  }
 
   const needsBasis = price != null && protein != null && protein > 0;
   const basisAmountPerEach = needsBasis
@@ -113,6 +127,7 @@ export function NutrientDensityStats({
   nutrients,
   mappings,
   price,
+  costPer100Basis,
   mappingProduct,
   basis,
   canSeeStoredMappings = true,
@@ -122,6 +137,8 @@ export function NutrientDensityStats({
   mappings: UnitMapping[];
   /** Per-each price to convert, or null when nothing is priced (nothing to show). */
   price: number | null;
+  /** Pre-resolved dollars per 100 g / 100 mL from `price_product_amounts` (includes measured prices). */
+  costPer100Basis?: number | null;
   /** The product whose weight mapping would resolve the basis — links the
    * "needs a weight mapping" nudge to where a human fixes it. */
   mappingProduct: { id: string; name: string; brandName?: string | null };
@@ -140,11 +157,18 @@ export function NutrientDensityStats({
     costPerGramProtein,
     needsWeightMapping,
     missingMappingKind,
-  } = computeNutrientDensityFigures(nutrients, mappings, price, basis);
+  } = computeNutrientDensityFigures(
+    nutrients,
+    mappings,
+    price,
+    basis,
+    costPer100Basis,
+  );
 
   const showMappingNudge = needsWeightMapping && canSeeStoredMappings;
   const showZeroProtein =
-    price != null && getNutrientValueByKey(nutrients, "protein") === 0;
+    (price != null || costPer100Basis != null) &&
+    getNutrientValueByKey(nutrients, "protein") === 0;
   const productRef = {
     entityKind: "product",
     entityId: mappingProduct.id,

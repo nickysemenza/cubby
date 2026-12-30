@@ -26,6 +26,10 @@ import {
   loadSettlementsForPurchases,
 } from "~/domains/purchase/server/repo/provenance-evidence";
 import {
+  formatMeasuredPriceExplanation,
+  formatMeasuredPriceLabel,
+} from "~/lib/unit-price-format";
+import {
   actualExpense,
   expensePackCount,
 } from "~/server/db/computed/expense-aggregate-sql";
@@ -656,6 +660,30 @@ function buildProductPriceFact(
         entityRef: { entityKind: "price", entityId: savedPrice.id },
       }),
     );
+  }
+  if (!candidates.some((c) => c.status === "won")) {
+    const firstMeasured = pricing?.measuredPrices?.[0];
+    if (firstMeasured) {
+      candidates.push(
+        makeCandidate({
+          idSeed: `${code}:price:measured:${firstMeasured.basis}:${firstMeasured.id ?? firstMeasured.amount.unit}`,
+          layerKey: firstMeasured.basis === "paid" ? "order" : "policy",
+          sourceLabel:
+            firstMeasured.basis === "paid"
+              ? formatMeasuredPriceExplanation(firstMeasured)
+              : firstMeasured.seller
+                ? `Price at ${firstMeasured.seller}`
+                : "Saved price",
+          value: formatMeasuredPriceLabel(firstMeasured),
+          status: "won",
+          ...(firstMeasured.estimated && { reason: "Estimate" }),
+          ...(firstMeasured.id && {
+            entityRef: { entityKind: "price", entityId: firstMeasured.id },
+          }),
+          observedAt: firstMeasured.seenOn,
+        }),
+      );
+    }
   }
   if (!pricedExpense && netSpend) {
     candidates.push(

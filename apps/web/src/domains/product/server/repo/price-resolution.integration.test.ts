@@ -1,15 +1,27 @@
+import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { fieldResolutionSchema } from "@cubby/schemas/field-resolution";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { ingredientWithFoodLeanOut } from "@cubby/schemas/ingredient";
+import { eq } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
+import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import {
+  getCostingIngredientsByIDsLean,
+  getIngredientsByIDs,
+} from "~/domains/ingredient/server/repo/ingredient-with-food";
 import { recordPrice } from "~/domains/price/server/repo/price";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { expense, product as productTable, purchase } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { loadEntityProvenanceGraph } from "~/server/generic/field-explanation/operations/entity-provenance-graph";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import { bindShortcodeResolver } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -24,7 +36,15 @@ import {
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { productScaffold, readProduct } from "./crud";
-import { loadProductPaidPrices } from "./pricing";
+import {
+  snapshotEffectivePrices,
+  syncChangedEffectivePrices,
+} from "./price-sync";
+import {
+  loadMeasuredPrices,
+  loadProductPaidPrices,
+  loadProductPriceSum,
+} from "./pricing";
 import { attachProductComponents } from "./product-components";
 
 const priceRead = z.object({
@@ -645,5 +665,446 @@ describe("Product valuation price resolution on canonical reads", () => {
         status: "overridden",
       }),
     ]);
+  });
+
+  it("derives paid and saved measured prices, excludes invalid lines, keeps per-each untouched, syncs weighed changes, and hydrates ingredient readers", async () => {
+    const context = entityKernelContextSchema.parse(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const kernel = (command: unknown) =>
+      executeEntity(context, entityCommandSchema.parse(command));
+
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Bulk Grocer",
+    });
+    const createdIngredient = z
+      .object({ item: z.object({ id: z.string() }) })
+      .parse(
+        await kernel({
+          action: "create",
+          entity: "ingredient",
+          data: { name: "Synthetic measured oats" },
+        }),
+      );
+    const ingredientCode = parseShortcodeFor(
+      "ingredient",
+      createdIngredient.item.id,
+    );
+    const [ingredientEntityId] = await bindShortcodeResolver("ingredient").all(
+      ctx.db,
+      [ingredientCode],
+    );
+    if (!ingredientEntityId)
+      throw new Error("Expected created ingredient internal id");
+    const measuredOnly = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic weighed bulk oats",
+        ingredientId: ingredientCode,
+      }),
+      ctx.actor,
+    );
+
+    // Mixed weighed units (oz, lb, kg, g) combine into one unrounded paid $/lb rate.
+    // 8 oz = 0.5 lb ($3.50)
+    // 1.5 lb = 1.5 lb ($10.50)
+    // 1 kg = 2.2046226218487757 lb ($15.40)
+    // 453.59237 g = 1.0 lb ($7.00)
+    // Total cost = $36.40, total mass = 5.2046226218487757 lb, receiptCount = 4.
+    const weighedLines: Array<{
+      name: string;
+      cost: number;
+      qty: number;
+      unit: "oz" | "lb" | "kg" | "g";
+    }> = [
+      { name: "Synthetic oz line", cost: 3.5, qty: 8, unit: "oz" },
+      { name: "Synthetic lb line", cost: 10.5, qty: 1.5, unit: "lb" },
+      { name: "Synthetic kg line", cost: 15.4, qty: 1, unit: "kg" },
+      { name: "Synthetic g line", cost: 7.0, qty: 500, unit: "g" },
+    ];
+    const createdExpenseIds: string[] = [];
+    for (const line of weighedLines) {
+      const created = await createRepoEntity(
+        ctx,
+        "expense",
+        makeExpenseInput({
+          name: line.name,
+          date: "2026-04-01",
+          cost: line.cost,
+          productId: measuredOnly.id,
+          productQuantity: line.qty,
+          productQuantityUnit: line.unit,
+        }),
+      );
+      createdExpenseIds.push(created.entityId);
+    }
+
+    // Excluded weighed lines: cancelled purchase, deleted expense, future expense, credit, uncosted.
+    const cancelledPurchase = await createRepoEntity(ctx, "purchase", {
+      vendorId: seller.output.id,
+      date: "2026-04-02",
+    });
+    await getDb(ctx.db)
+      .update(purchase)
+      .set({ lifecycleDisposition: "cancelled" })
+      .where(eq(purchase.id, cancelledPurchase.entityId));
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic cancelled weighed line",
+        date: "2026-04-02",
+        cost: 99,
+        purchaseId: cancelledPurchase.output.id,
+        productId: measuredOnly.id,
+        productQuantity: 1,
+        productQuantityUnit: "lb",
+      }),
+    );
+    const deletedExpense = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic deleted weighed line",
+        date: "2026-04-02",
+        cost: 88,
+        productId: measuredOnly.id,
+        productQuantity: 1,
+        productQuantityUnit: "lb",
+      }),
+    );
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ deletedAt: new Date() })
+      .where(eq(expense.id, deletedExpense.entityId));
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic future weighed line",
+        date: "2026-04-02",
+        cost: 77,
+        future: true,
+        productId: measuredOnly.id,
+        productQuantity: 1,
+        productQuantityUnit: "lb",
+      }),
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic credit weighed line",
+        date: "2026-04-02",
+        cost: -12,
+        productId: measuredOnly.id,
+        productQuantity: -2,
+        productQuantityUnit: "lb",
+      }),
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic uncosted weighed line",
+        date: null,
+        cost: null,
+        productId: measuredOnly.id,
+        productQuantity: 3,
+        productQuantityUnit: "lb",
+      }),
+    );
+
+    // Saved non-each Prices: best row per unit (real beats newer estimate; newest real wins),
+    // keeping original amount and price.
+    await recordPrice(
+      ctx.db,
+      {
+        productId: measuredOnly.id,
+        vendorId: seller.output.id,
+        seenOn: "2026-05-01",
+        price: 12,
+        amount: { value: 2, unit: "lb" },
+        estimated: true,
+        sourceUrl: null,
+        note: "Newer estimate",
+      },
+      ctx.actor,
+    );
+    const winningLbPrice = await recordPrice(
+      ctx.db,
+      {
+        productId: measuredOnly.id,
+        vendorId: seller.output.id,
+        seenOn: "2026-04-15",
+        price: 5,
+        amount: { value: 2, unit: "lb" },
+        estimated: false,
+        sourceUrl: null,
+        note: "Real lb price",
+      },
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: measuredOnly.id,
+        vendorId: seller.output.id,
+        seenOn: "2026-03-01",
+        price: 9,
+        amount: { value: 2, unit: "lb" },
+        estimated: false,
+        sourceUrl: null,
+        note: "Older real lb price",
+      },
+      ctx.actor,
+    );
+    const winningGramPrice = await recordPrice(
+      ctx.db,
+      {
+        productId: measuredOnly.id,
+        vendorId: null,
+        seenOn: "2026-04-20",
+        price: 0.3,
+        amount: { value: 100, unit: "g" },
+        estimated: false,
+        sourceUrl: null,
+        note: "Sub-cent per gram",
+      },
+      ctx.actor,
+    );
+
+    // Service product with weighed line & saved non-each price still yields [].
+    const serviceCategory = await createRepoEntity(ctx, "productCategory", {
+      name: "Synthetic measured service category",
+      feature: null,
+      parentId: taxonomyShortcode("services"),
+    });
+    const serviceProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({
+        name: "Synthetic weighed service",
+        categoryId: serviceCategory.output.id,
+      }),
+      ctx.actor,
+    );
+    await recordPrice(
+      ctx.db,
+      {
+        productId: serviceProduct.id,
+        vendorId: seller.output.id,
+        seenOn: "2026-04-10",
+        price: 10,
+        amount: { value: 1, unit: "lb" },
+        estimated: false,
+        sourceUrl: null,
+        note: null,
+      },
+      ctx.actor,
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic service weighed line",
+        date: "2026-04-01",
+        cost: 20,
+        productId: serviceProduct.id,
+        productQuantity: 2,
+        productQuantityUnit: "lb",
+      }),
+    );
+
+    // Count-line product: count lines stay untouched and per-each value is unchanged
+    // even when a weighed line also exists on the same product.
+    const mixedProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic count and weighed oats" }),
+      ctx.actor,
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic count bag",
+        date: "2026-04-01",
+        cost: 12,
+        productId: mixedProduct.id,
+        productQuantity: 2,
+      }),
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic weighed bag",
+        date: "2026-04-02",
+        cost: 9,
+        productId: mixedProduct.id,
+        productQuantity: 3,
+        productQuantityUnit: "lb",
+      }),
+    );
+
+    await drainStoredDerived(ctx.db);
+
+    const expectedMassLb = 0.5 + 1.5 + 1 / 0.45359237 + 500 / 453.59237;
+    const expectedRate = 36.4 / expectedMassLb;
+
+    const measuredMap = await loadMeasuredPrices(ctx.db, [
+      measuredOnly.entityId,
+      serviceProduct.entityId,
+      mixedProduct.entityId,
+    ]);
+    const measuredEntries = measuredMap.get(measuredOnly.entityId) ?? [];
+    expect(measuredEntries).toHaveLength(3);
+    expect(measuredEntries[0]).toMatchObject({
+      amount: { value: 1, unit: "lb" },
+      basis: "paid",
+      id: null,
+      seller: null,
+      seenOn: null,
+      estimated: false,
+      receiptCount: 4,
+    });
+    expect(measuredEntries[0]?.price).toBeCloseTo(expectedRate, 4);
+    // Paid rate stays unrounded (not rounded to whole cents).
+    expect(measuredEntries[0]?.price).not.toBe(
+      Math.round((measuredEntries[0]?.price ?? 0) * 100) / 100,
+    );
+    // Saved rows ordered best-first (newest real g price 2026-04-20 before real lb price 2026-04-15).
+    expect(measuredEntries[1]).toEqual({
+      price: 0.3,
+      amount: { value: 100, unit: "g" },
+      basis: "saved",
+      id: winningGramPrice.output.id,
+      seller: null,
+      seenOn: "2026-04-20",
+      estimated: false,
+      receiptCount: null,
+    });
+    expect(measuredEntries[2]).toEqual({
+      price: 5,
+      amount: { value: 2, unit: "lb" },
+      basis: "saved",
+      id: winningLbPrice.output.id,
+      seller: "Synthetic Bulk Grocer",
+      seenOn: "2026-04-15",
+      estimated: false,
+      receiptCount: null,
+    });
+
+    // Service product gives [].
+    expect(measuredMap.get(serviceProduct.entityId)).toEqual([]);
+
+    // Mixed product keeps count-only per-each valuation untouched ($12 / 2 = $6) while exposing weighed $3/lb.
+    const mixedDetail = await readProduct(ctx.db, mixedProduct.id);
+    expect(mixedDetail?.pricing).toMatchObject({
+      effectivePrice: 6,
+      derivedPrice: 6,
+      knownUnitCount: 2,
+      knownExpenseCount: 1,
+    });
+    expect(mixedDetail?.pricing.measuredPrices).toEqual([
+      expect.objectContaining({
+        price: 3,
+        amount: { value: 1, unit: "lb" },
+        basis: "paid",
+        receiptCount: 1,
+      }),
+    ]);
+
+    // Measured-only product: per-each price stays null and excluded from totals/filters,
+    // while public Cost envelope shows the paid measured rate.
+    const measuredDetail = entityFieldEnvelopeSchemas.product.detail.parse(
+      (
+        await executeEntity(context, {
+          action: "get",
+          entity: "product",
+          id: measuredOnly.id,
+          missing: "error",
+        })
+      ).item,
+    );
+    expect(fieldValueOf(measuredDetail.fields.price)).toBeNull();
+    expect(fieldValueOf(measuredDetail.fields.cost)).toMatchObject({
+      kind: "measured",
+      unit: "lb",
+      basis: "paid",
+      receiptCount: 4,
+      label: expect.stringMatching(/^\$\d+\.\d+ \/ lb$/),
+    });
+    expect(
+      await loadProductPriceSum(
+        ctx.db,
+        eq(productTable.id, measuredOnly.entityId),
+      ),
+    ).toBe(0);
+    const hasPriceFilter = await listProductsFixture(
+      ctx.db,
+      { ids: [measuredOnly.id], pricePresenceFilter: "has" },
+      [],
+      { pageIndex: 0, pageSize: 10 },
+    );
+    expect(hasPriceFilter.data).toEqual([]);
+
+    // Main costing ingredient reader opts into evidence and returns measuredPrices even when value is null.
+    const [costingIng] = await getCostingIngredientsByIDsLean(ctx.db, [
+      ingredientEntityId,
+    ]);
+    expect(costingIng?.product).toHaveLength(1);
+    expect(costingIng?.product[0]?.price).toBeNull();
+    expect(costingIng?.product[0]?.pricing.effectivePrice).toBeNull();
+    expect(costingIng?.product[0]?.measuredPrices).toHaveLength(3);
+
+    // Public ingredient.getManyByIDs envelope exposes measuredPrices on nested product.fields.pricing.
+    const publicIngredients = await publicFieldEnvelopeRows({
+      db: ctx.db,
+      entity: "ingredient",
+      schema: ingredientWithFoodLeanOut,
+      rows: await getIngredientsByIDs(ctx.db, context.usdaClient, [
+        ingredientEntityId,
+      ]),
+    });
+    const nestedProduct = publicIngredients[0]?.product[0];
+    expect(nestedProduct).toBeDefined();
+    expect(fieldValueOf(nestedProduct!.fields.price)).toBeNull();
+    expect(
+      fieldValueOf(nestedProduct!.fields.pricing)?.measuredPrices,
+    ).toHaveLength(3);
+
+    // price-sync detects a by-weight-only rate change ($3/lb -> $4/lb) even when per-each stays null.
+    const syncProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic price sync weighed item" }),
+      ctx.actor,
+    );
+    const syncExpense = await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic weighed sync line",
+        date: "2026-04-05",
+        cost: 3,
+        productId: syncProduct.id,
+        productQuantity: 1,
+        productQuantityUnit: "lb",
+      }),
+    );
+    const moved = await withTransaction(ctx.db, async (tx) => {
+      const before = await snapshotEffectivePrices(tx, [syncProduct.entityId]);
+      await tx
+        .update(expense)
+        .set({ cost: 400n })
+        .where(eq(expense.id, syncExpense.entityId));
+      return syncChangedEffectivePrices(tx, before);
+    });
+    expect(moved).toEqual([syncProduct.entityId]);
+
+    const unchanged = await withTransaction(ctx.db, async (tx) => {
+      const before = await snapshotEffectivePrices(tx, [syncProduct.entityId]);
+      return syncChangedEffectivePrices(tx, before);
+    });
+    expect(unchanged).toEqual([]);
   });
 });

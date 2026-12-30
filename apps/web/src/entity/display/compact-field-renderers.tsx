@@ -4,6 +4,7 @@ import type { Entity } from "@cubby/schemas/entity";
 import { computedFieldEnvelope } from "@cubby/schemas/field-envelope";
 import { productCategoryShortcode } from "@cubby/schemas/identifiers";
 import { productCategorySummary } from "@cubby/schemas/product-category-fields";
+import { productCost } from "@cubby/schemas/product-fields";
 import type { ReactNode } from "react";
 import { z } from "zod";
 
@@ -14,6 +15,7 @@ import {
 import { NoneValue } from "~/ui/primitives/none-value";
 
 import { EntityQualityFact } from "./data-quality-value";
+import { ProductCostValue } from "./product-cost-value";
 
 /** `label`: a value's known display name, shown while its record resolves. */
 type CompactFieldContext = { label?: string };
@@ -43,10 +45,17 @@ const qualityRow = z.object({
   fields: z.object({ dataQuality: computedFieldEnvelope(dataQuality) }),
 });
 
+const costRow = z.object({
+  fields: z.object({ cost: computedFieldEnvelope(productCost) }),
+});
 const categoryRow = z.object({ category: productCategorySummary.nullable() });
 const externalIdsRow = z.object({
   externalIds: z.array(z.object({ source: z.string() })),
 });
+
+const productCostValue = checkedRenderer(costRow, (record) => (
+  <ProductCostValue envelope={record.fields.cost} />
+));
 
 const resolvedCategory = checkedRenderer(categoryRow, (record) => (
   <CategoryLabel category={record.category} />
@@ -79,6 +88,7 @@ const productExternalIds = checkedRenderer(externalIdsRow, (record) => {
 const productRenderers = {
   categoryId: productCategory,
   category: productCategory,
+  cost: productCostValue,
   externalIds: productExternalIds,
 } satisfies Partial<
   Record<

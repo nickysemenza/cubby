@@ -340,10 +340,12 @@ export const findProductsWithUpcGaps = async (
   const candidates = rows
     .map((r) => {
       const stored = gtins.get(r.id) ?? null;
+      const productPricing = pricing.get(r.id);
       return {
         ...r,
         upc: stored === null || !isGtin(stored) ? null : displayGtin(stored),
-        effectivePrice: pricing.get(r.id)?.effectivePrice ?? null,
+        effectivePrice: productPricing?.effectivePrice ?? null,
+        hasMeasuredPrice: (productPricing?.measuredPrices?.length ?? 0) > 0,
       };
     })
     .filter(
@@ -351,7 +353,7 @@ export const findProductsWithUpcGaps = async (
         r.upc != null &&
         !isMiscProduct(r.name) &&
         (isUnknownBrandName(r.brandName) ||
-          r.effectivePrice == null ||
+          (r.effectivePrice == null && !r.hasMeasuredPrice) ||
           !r.hasImage),
     );
 
@@ -434,6 +436,7 @@ export const loadProductsForCoverage = async (
       source: mapping.source,
     })),
     price: pricing.get(row.id)?.effectivePrice ?? null,
+    measuredPrices: pricing.get(row.id)?.measuredPrices ?? [],
     primaryGtin: gtins.get(row.id) ?? null,
   }));
 };

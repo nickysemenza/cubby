@@ -1,6 +1,10 @@
 import { lazy, Suspense } from "react";
 
-import { type BaseKind, gradedKinds } from "~/lib/conversion-coverage";
+import {
+  type BaseKind,
+  type ConversionCoverage,
+  gradedKinds,
+} from "~/lib/conversion-coverage";
 import type { CubbyColumnHelper as ColumnHelper } from "~/ui/data-ink/table/table-features";
 const UnitMappingDisplay = lazy(() =>
   import("./unit-mapping-display").then((m) => ({
@@ -12,6 +16,10 @@ type UnitMapping = Parameters<
   typeof import("./unit-mapping-display").UnitMappingDisplay
 >[0]["mappings"][number];
 
+export type UnitMappingsCellValue =
+  | UnitMapping[]
+  | { mappings: UnitMapping[]; coverage?: ConversionCoverage };
+
 export function createUnitMappingsColumn<
   // `ingredient.naKinds` is the coverage opt-out; optional so the ingredient
   // list (whose rows ARE the ingredient) and any future caller still fit.
@@ -19,7 +27,7 @@ export function createUnitMappingsColumn<
 >(
   columnHelper: ColumnHelper<T>,
   /** A lookup, so callers keep the column stable while their map grows. */
-  mappingsFor: (id: string) => UnitMapping[] | undefined,
+  mappingsFor: (id: string) => UnitMappingsCellValue | undefined,
   options?: {
     id?: string;
     header?: string;
@@ -39,12 +47,15 @@ export function createUnitMappingsColumn<
     },
     cell: (info) => {
       const entity = info.row.original;
-      const mappings = mappingsFor(entity.id) ?? [];
+      const entry = mappingsFor(entity.id);
+      const mappings = Array.isArray(entry) ? entry : (entry?.mappings ?? []);
+      const coverage = Array.isArray(entry) ? undefined : entry?.coverage;
       return (
         <div className="w-full">
           <Suspense fallback={null}>
             <UnitMappingDisplay
               mappings={mappings}
+              coverage={coverage}
               title=""
               compact={compact}
               showTier={compact}

@@ -131,6 +131,7 @@ describe("productWasmInputs precedence (label > fdc_id/USDA > none)", () => {
       unitMappings: [],
       food: null,
       labelNutrition: heroLabel,
+      measuredPrices: [],
     });
 
     expect(food).toBeNull();
@@ -150,6 +151,7 @@ describe("productWasmInputs precedence (label > fdc_id/USDA > none)", () => {
       unitMappings: stored,
       food: brandedFood(),
       labelNutrition: null,
+      measuredPrices: [],
     });
 
     expect(unit_mappings).toBe(stored);
@@ -163,6 +165,7 @@ describe("productWasmInputs precedence (label > fdc_id/USDA > none)", () => {
       unitMappings: [],
       food: brandedFood(),
       labelNutrition: heroLabel,
+      measuredPrices: [],
     });
 
     expect(unit_mappings.map((m) => m.source)).toEqual([
@@ -182,6 +185,7 @@ describe("productWasmInputs precedence (label > fdc_id/USDA > none)", () => {
       unitMappings: [],
       food: null,
       labelNutrition: null,
+      measuredPrices: [],
     });
 
     expect(unit_mappings).toEqual([]);
@@ -217,6 +221,7 @@ describe("alternative evidence", () => {
         unitMappings: [],
         food,
         labelNutrition: label,
+        measuredPrices: [],
       }).food?.nutrients_per_100,
     ).toEqual([{ unit: "g protein", amount: 20 }]);
   });

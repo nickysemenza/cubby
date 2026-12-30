@@ -10,8 +10,7 @@
 //! `cargo test` runs natively.
 
 use ingredient::unit::{
-    MeasureKind, convert_measure_with_graph, make_graph, parse_portion_label, usda_portion_unit,
-    usda_serving_size_unit,
+    MeasureKind, parse_portion_label, usda_portion_unit, usda_serving_size_unit,
 };
 use ingredient::{
     DensityQualifier, from_str as parse_ingredient_str,
@@ -23,7 +22,8 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::{WAmount, WUnitMapping, WUnitMappings};
+use crate::costing::ProductGraphs;
+use crate::{WAmount, WAmounts, WUnitMapping, WUnitMappings};
 
 /// One USDA food portion row (the mapping-relevant subset of `FoodPortion`).
 #[derive(Serialize, Deserialize)]
@@ -110,6 +110,15 @@ pub struct WFoodInput {
     pub data_type: Option<String>,
 }
 
+/// One measured price on a product: `price` dollars for `amount` (e.g. `$6.99`
+/// for `1 lb`, or `$2.50` for `1 bunch`). Ordered best-first (paid before saved).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi, from_wasm_abi))]
+pub struct WMeasuredPrice {
+    pub amount: WAmount,
+    pub price: f64,
+}
+
 /// A product as mapping synthesis sees it: stored mapping rows plus the data
 /// synthesized edges derive from. Those fields are required on purpose (mirrors
 /// the TS `getAllUnitMappingsFromProduct` contract): omitting one would silently
@@ -122,6 +131,9 @@ pub struct WProductInput {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(type = "number | null"))]
     pub price: Option<f64>,
+    /// Measured prices in dollars for a stated amount, ordered best-first
+    /// (paid before saved). Never enters a conversion graph or `unit_mappings`.
+    pub measured_prices: Vec<WMeasuredPrice>,
     /// Stored DB rows — pass through verbatim, keeping their own metadata.
     pub unit_mappings: Vec<WUnitMapping>,
     #[serde(default)]
@@ -406,10 +418,17 @@ fn default_whole_from_medium_portion(food: &WFoodInput) -> Option<WUnitMapping> 
     })
 }
 
+/// Stored rows that describe the product itself. A price per whole or per
+/// serving does not say how big either one is.
+fn physical_rows(product: &WProductInput) -> impl Iterator<Item = &WUnitMapping> {
+    product.unit_mappings.iter().filter(|mapping| {
+        let (a, b) = mapping.to_pair();
+        a.kind() != MeasureKind::Money && b.kind() != MeasureKind::Money
+    })
+}
+
 fn has_explicit_whole_mapping(product: &WProductInput) -> bool {
-    product
-        .unit_mappings
-        .iter()
+    physical_rows(product)
         .any(|m| m.a.unit.eq_ignore_ascii_case("whole") || m.b.unit.eq_ignore_ascii_case("whole"))
 }
 
@@ -606,7 +625,7 @@ fn product_food_measures<'a>(
     food_measures(
         food,
         !has_explicit_whole_mapping(product),
-        product.unit_mappings.iter().any(mentions_serving),
+        physical_rows(product).any(mentions_serving),
     )
     .filter(move |mapping| {
         physical_edge(mapping).is_none_or(|(a, b)| {
@@ -681,14 +700,22 @@ pub(crate) fn usda_food_rank(food: &WFoodInput) -> u8 {
 /// one need across products and merges `shared` (`ProductGraphs::new`), where
 /// the `package` split matters: every product's `1 each = <size>` normalizes
 /// onto the one `whole ↔ g` edge, and a graph keeps only the last one written.
+///
+/// Neither `package` nor `shared` ever carries money edges; stored money rows
+/// live in `money` so each resolves on its own single-edge graph without
+/// bridging physical units.
 pub(crate) struct ProductPairs {
-    /// Stored rows that mention a bare count (`each`/`whole`): the product's
-    /// own package. Never food-derived — a USDA `1 whole = 50 g` portion
-    /// describes the ingredient, and `serving_mapping` relabels bare counts.
+    /// Physical stored rows that mention a bare count (`each`/`whole`): the
+    /// product's own package. Never food-derived — a USDA `1 whole = 50 g`
+    /// portion describes the ingredient, and `serving_mapping` relabels bare
+    /// counts.
     pub package: Vec<(Measure, Measure)>,
-    /// Physical unit/density/portion/serving/money edges, plus any manual
-    /// non-label, non-USDA nutrient rows.
+    /// Physical unit/density/portion/serving edges, plus any manual non-label,
+    /// non-USDA nutrient rows. Never contains money rows.
     pub shared: Vec<(Measure, Measure)>,
+    /// Valid stored money rows oriented as `(amount, money)` (either side may
+    /// have been money; dollars or cents).
+    pub money: Vec<(Measure, Measure)>,
     /// Nutrition printed on this product's package label.
     pub label: Vec<(Measure, Measure)>,
     /// Zeros inferred from what the label omits.
@@ -705,6 +732,37 @@ fn mentions_package_unit(pair: &(Measure, Measure)) -> bool {
     pair.0.unit().normalize() == Unit::Each || pair.1.unit().normalize() == Unit::Each
 }
 
+/// Extract a valid stored money row oriented as `(amount, money)` when exactly
+/// one side is `MeasureKind::Money`. Returns `None` for non-money pairs,
+/// money-to-money pairs, or non-finite / out-of-range bounds.
+pub(crate) fn stored_money_edge(pair: (Measure, Measure)) -> Option<(Measure, Measure)> {
+    let a_money = pair.0.kind() == MeasureKind::Money;
+    let b_money = pair.1.kind() == MeasureKind::Money;
+    if a_money == b_money {
+        return None;
+    }
+    let (amount, money) = if b_money {
+        (pair.0, pair.1)
+    } else {
+        (pair.1, pair.0)
+    };
+    if amount.unit().to_str().trim().is_empty()
+        || !amount.value().is_finite()
+        || amount.value() <= 0.0
+        || amount
+            .upper_value()
+            .is_some_and(|upper| !upper.is_finite() || upper <= 0.0)
+        || !money.value().is_finite()
+        || money.value() < 0.0
+        || money
+            .upper_value()
+            .is_some_and(|upper| !upper.is_finite() || upper < 0.0)
+    {
+        return None;
+    }
+    Some((amount, money))
+}
+
 fn is_label_nutrition_mapping(mapping: &WUnitMapping) -> bool {
     mapping.source.as_deref() == Some("label nutrition")
 }
@@ -714,6 +772,7 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
     let mut label = Vec::new();
     let mut package = Vec::new();
     let mut shared = Vec::new();
+    let mut money = Vec::new();
 
     for mapping in &product.unit_mappings {
         if matches!(
@@ -731,6 +790,12 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
             continue;
         }
         let pair = mapping.to_pair();
+        if pair.0.kind() == MeasureKind::Money || pair.1.kind() == MeasureKind::Money {
+            if let Some(edge) = stored_money_edge(pair) {
+                money.push(edge);
+            }
+            continue;
+        }
         if mentions_package_unit(&pair) {
             package.push(pair);
         } else {
@@ -762,6 +827,7 @@ pub(crate) fn product_non_price_mapping_pairs(product: &WProductInput) -> Produc
     ProductPairs {
         package,
         shared,
+        money,
         label,
         inferred,
         usda,
@@ -944,6 +1010,43 @@ pub struct WProductDisplay {
 #[serde(transparent)]
 pub struct WProductDisplays(pub Vec<WProductDisplay>);
 
+/// `(number | undefined)[]` (`transparent` → `type WOptionalPrices = (number | undefined)[]`),
+/// the batched output of [`price_product_amounts`].
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+#[serde(transparent)]
+pub struct WOptionalPrices(pub Vec<Option<f64>>);
+
+/// Price each amount for one product using the shared costing money resolver
+/// (first convertible measured price, else stored money conversion, compared
+/// against the per-each route).
+#[cfg_attr(feature = "wasm", wasm_bindgen)]
+pub fn price_product_amounts(product: WProductInput, amounts: WAmounts) -> WOptionalPrices {
+    let graphs = ProductGraphs::new([&product]);
+    let prices = [product.price];
+    WOptionalPrices(
+        amounts
+            .0
+            .iter()
+            .map(|amount| {
+                if !amount.value.is_finite()
+                    || amount.value < 0.0
+                    || amount
+                        .upper_value
+                        .is_some_and(|upper| !upper.is_finite() || upper < 0.0)
+                {
+                    return None;
+                }
+                let measure = amount.to_measure();
+                graphs
+                    .cheapest_money(&prices, std::slice::from_ref(&measure), None)
+                    .map(|resolved| resolved.measure.value())
+                    .filter(|value| value.is_finite())
+            })
+            .collect(),
+    )
+}
+
 /// Synthesize mappings and comparable prices with one graph per Product.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn product_display_batch(products: WProductDisplayInputs) -> WProductDisplays {
@@ -953,16 +1056,14 @@ pub fn product_display_batch(products: WProductDisplayInputs) -> WProductDisplay
             .into_iter()
             .map(|product| {
                 let mappings = product_mappings(&product);
-                let pairs: Vec<_> = mappings.iter().map(WUnitMapping::to_pair).collect();
-                let graph = make_graph(&pairs);
+                let graphs = ProductGraphs::new([&product]);
+                let prices = [product.price];
                 let price = |unit| {
-                    convert_measure_with_graph(
-                        &ingredient::unit::Measure::new(unit, 1.0),
-                        MeasureKind::Money,
-                        &graph,
-                    )
-                    .map(|measure| measure.value())
-                    .filter(|value| value.is_finite())
+                    let measure = Measure::new(unit, 1.0);
+                    graphs
+                        .cheapest_money(&prices, std::slice::from_ref(&measure), None)
+                        .map(|resolved| resolved.measure.value())
+                        .filter(|value| value.is_finite())
                 };
                 let natural = ["oz", "fl oz", "each"].into_iter().find_map(|unit| {
                     price(unit).map(|price| WNaturalUnitPrice {
@@ -1673,6 +1774,7 @@ mod tests {
             package_form: Some("carton".to_string()),
             formulation_id: None,
             price: Some(4.99),
+            measured_prices: Vec::new(),
             unit_mappings: vec![WUnitMapping {
                 a: amount(1.0, "whole"),
                 b: amount(1.0, "large"),
@@ -1715,5 +1817,134 @@ mod tests {
             expected,
             "name={name:?}, package_form={package_form:?}"
         );
+    }
+
+    #[test]
+    fn product_display_batch_uses_measured_prices_without_adding_them_to_mappings() {
+        let by_weight = WProductInput {
+            id: "prod-weight".to_string(),
+            measured_prices: vec![WMeasuredPrice {
+                amount: amount(1.0, "lb"),
+                price: 6.40,
+            }],
+            ..Default::default()
+        };
+        let by_volume = WProductInput {
+            id: "prod-volume".to_string(),
+            measured_prices: vec![WMeasuredPrice {
+                amount: amount(1.0, "cup"),
+                price: 2.40,
+            }],
+            ..Default::default()
+        };
+        let both = WProductInput {
+            id: "prod-both".to_string(),
+            price: Some(10.0),
+            measured_prices: vec![WMeasuredPrice {
+                amount: amount(1.0, "lb"),
+                price: 4.0,
+            }],
+            unit_mappings: vec![WUnitMapping {
+                a: amount(1.0, "each"),
+                b: amount(2.0, "lb"),
+                source: None,
+                source_metadata: None,
+            }],
+            ..Default::default()
+        };
+
+        let displays =
+            product_display_batch(WProductDisplayInputs(vec![by_weight, by_volume, both])).0;
+        assert_eq!(displays.len(), 3);
+
+        // By-weight: natural is oz ($0.40), per_gram is $6.40/lb, mappings stay empty.
+        assert!(displays[0].mappings.is_empty());
+        let nat0 = displays[0].natural.as_ref().expect("weight natural");
+        assert_eq!(nat0.unit, "oz");
+        assert!((nat0.price - 0.40).abs() < 1e-5);
+        let pg0 = displays[0].per_gram.expect("weight per_gram");
+        assert!((pg0 - 6.40 / 453.592).abs() < 1e-7);
+
+        // By-volume: natural is fl oz ($0.30), per_gram is None, mappings stay empty.
+        assert!(displays[1].mappings.is_empty());
+        let nat1 = displays[1].natural.as_ref().expect("volume natural");
+        assert_eq!(nat1.unit, "fl oz");
+        assert!((nat1.price - 0.30).abs() < 1e-5);
+        assert!(displays[1].per_gram.is_none());
+
+        // Both: cheaper measured ($4/lb = $0.25/oz) beats per-each ($5/lb),
+        // while `mappings` still contains only the conversion + per-each edge.
+        assert_eq!(displays[2].mappings.len(), 2);
+        let nat2 = displays[2].natural.as_ref().expect("both natural");
+        assert_eq!(nat2.unit, "oz");
+        assert!((nat2.price - 0.25).abs() < 1e-5);
+        let pg2 = displays[2].per_gram.expect("both per_gram");
+        assert!((pg2 - 4.0 / 453.592).abs() < 1e-7);
+    }
+
+    #[test]
+    fn price_product_amounts_resolves_measured_stored_and_each_routes() {
+        let product = WProductInput {
+            id: "prod-mix".to_string(),
+            price: Some(12.0),
+            measured_prices: vec![
+                WMeasuredPrice {
+                    amount: amount(1.0, "lb"),
+                    price: 5.0,
+                },
+                WMeasuredPrice {
+                    amount: amount(1.0, "bunch"),
+                    price: 2.25,
+                },
+            ],
+            unit_mappings: vec![
+                WUnitMapping {
+                    a: amount(1.0, "each"),
+                    b: amount(2.0, "lb"),
+                    source: None,
+                    source_metadata: None,
+                },
+                // Legacy stored edge on lb must not beat the measured lb price.
+                WUnitMapping {
+                    a: amount(1.0, "lb"),
+                    b: amount(1.0, "dollar"),
+                    source: None,
+                    source_metadata: None,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let out = price_product_amounts(
+            product,
+            WAmounts(vec![
+                amount(8.0, "oz"),
+                amount(1.0, "bunch"),
+                amount(1.0, "each"),
+                amount(1.0, "bag"),
+                amount(1.0, "cup"),
+                amount(0.0, "g"),
+                amount(-1.0, "g"),
+                amount(f64::NAN, "g"),
+            ]),
+        )
+        .0;
+
+        assert_eq!(out.len(), 8);
+        // 8 oz -> $2.50 via measured $5/lb (beats stored $1/lb and cheaper than $6/lb per-each)
+        assert!((out[0].expect("8 oz") - 2.5).abs() < 1e-5);
+        // 1 bunch -> falls to second measured price $2.25
+        assert!((out[1].expect("1 bunch") - 2.25).abs() < 1e-5);
+        // 1 each -> 2 lb via measured ($10) beats per-each ($12)
+        assert!((out[2].expect("1 each") - 10.0).abs() < 1e-5);
+        // 1 bag -> bridges to 1 each -> 2 lb ($10)
+        assert!((out[3].expect("1 bag") - 10.0).abs() < 1e-5);
+        // 1 cup -> unconvertible
+        assert_eq!(out[4], None);
+        // 0 g -> $0.00
+        assert_eq!(out[5], Some(0.0));
+        // negative / NaN -> None
+        assert_eq!(out[6], None);
+        assert_eq!(out[7], None);
     }
 }

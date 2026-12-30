@@ -421,6 +421,7 @@ describe("WASM boundary round-trip for RecipeDecisions", () => {
           {
             id: seedProdId,
             price: null,
+            measuredPrices: [],
             unitMappings: [
               {
                 id: "um-seed",
@@ -447,6 +448,7 @@ describe("WASM boundary round-trip for RecipeDecisions", () => {
           {
             id: jarProdId,
             price: null,
+            measuredPrices: [],
             unitMappings: [
               {
                 id: "um-jar",

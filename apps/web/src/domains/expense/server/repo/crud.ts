@@ -66,9 +66,9 @@ import {
 } from "~/domains/product/server/repo/kit-projection";
 import {
   pricingProductIds,
+  snapshotEffectivePrices,
   syncChangedEffectivePrices,
 } from "~/domains/product/server/repo/price-sync";
-import { loadEffectiveProductPricesById } from "~/domains/product/server/repo/pricing";
 import { requestOrderLineEnrichment } from "~/domains/purchase-import/server/repo/order-line-enrichment";
 import {
   canonicalOrderId,
@@ -991,10 +991,7 @@ export const updateExpense = defineMutationWriter({
       const priceCandidates = priceCanChange
         ? pricingProductIds([state.qualityBefore.productId, resultingProductId])
         : [];
-      const pricesBefore = await loadEffectiveProductPricesById(
-        tx,
-        priceCandidates,
-      );
+      const pricesBefore = await snapshotEffectivePrices(tx, priceCandidates);
 
       // Count and charge metadata are read on `tx`; using the outer handle would
       // miss this transaction's writes and race the reassignment decision.
@@ -1444,7 +1441,7 @@ async function writeExpenseSet(
     )
     .map(({ id }) => id);
   const nestedBefore = await readNestedExpenseAudits(tx, nestedIds);
-  const pricesBefore = await loadEffectiveProductPricesById(tx, prices);
+  const pricesBefore = await snapshotEffectivePrices(tx, prices);
 
   await replaceExpenseAttributionRoles(
     tx,
@@ -1836,7 +1833,7 @@ async function createExpenses(
       });
     });
     await validateExpenseInheritances(tx, tuples);
-    const pricesBefore = await loadEffectiveProductPricesById(
+    const pricesBefore = await snapshotEffectivePrices(
       tx,
       pricingProductIds(productIds),
     );
@@ -1958,7 +1955,7 @@ const removeExpensesWithPurchaseEffects = async (
         .map((row) => row.purchaseId)
         .filter((value): value is PurchaseId => value !== null),
     );
-    const pricesBefore = await loadEffectiveProductPricesById(
+    const pricesBefore = await snapshotEffectivePrices(
       tx,
       pricingProductIds(qualityTargets.map((row) => row.productId)),
     );

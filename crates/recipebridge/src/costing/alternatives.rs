@@ -15,7 +15,9 @@ use std::collections::{HashMap, HashSet};
 use ingredient::DensityQualifier;
 use ingredient::unit::{Measure, MeasureKind};
 
-use super::graphs::{ProductGraphs, ResolvedConversion, uniform_container_package_size};
+use super::graphs::{
+    ProductGraphs, ResolvedConversion, product_price_edges, uniform_container_package_size,
+};
 use crate::food_mappings::{ProductPairs, WProductInput, product_non_price_mapping_pairs};
 
 type Pair = (Measure, Measure);
@@ -254,10 +256,12 @@ impl ProductAlternatives {
                     .chain(measured.iter().map(|e| e.pair.clone()))
                     .chain(pairs.label.iter().cloned())
                     .collect();
+                let price_edges =
+                    product_price_edges(&product.measured_prices, pairs.money.clone());
                 Alternative {
                     id: product.id.clone(),
                     formulation,
-                    graphs: ProductGraphs::single(edges, pairs.package.clone()),
+                    graphs: ProductGraphs::single(edges, pairs.package.clone(), price_edges),
                     price: product.price,
                     inferred_units: inferred.iter().map(|e| e.unit.clone()).collect(),
                     supplements: measured
@@ -309,7 +313,9 @@ impl ProductAlternatives {
     }
 
     pub fn has_price(&self) -> bool {
-        self.products.iter().any(|p| p.price.is_some())
+        self.products
+            .iter()
+            .any(|p| p.price.is_some() || p.graphs.has_price_edges())
     }
 
     /// True when reading an unmapped container (`1 can`) as one package cannot

@@ -480,7 +480,7 @@ mod tests {
                 "source": {
                     "kind": "mapped", "nutrient_opt_out_codes": ["208"],
                     "products": [{
-                        "id": "synthetic-food", "price": null, "unit_mappings": [],
+                        "id": "synthetic-food", "price": null, "measured_prices": [], "unit_mappings": [],
                         "food": {"fdc_id": 1, "portions": [], "serving": null,
                             "nutrients_per_100": [{"unit": "kcal", "amount": 300}]}
                     }]
@@ -871,6 +871,7 @@ mod tests {
         let source_products: Vec<WProductInput> = serde_json::from_value(serde_json::json!([{
             "id": "p-dry-rice",
             "price": 5.0,
+            "measured_prices": [],
             "unit_mappings": [
                 {"a": {"value": 1, "unit": "each"}, "b": {"value": 1000, "unit": "g"}}
             ],

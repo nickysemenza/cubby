@@ -323,7 +323,7 @@ describe("recursive field projections", () => {
         .join(",")}} as const;`,
     );
     expect(assignments?.source).toContain(
-      '"product":{"cost":["price"],"unitPrice":["price"],"unitPriceLabel":["price"],"unitPriceDetailLabel":["price"]}',
+      '"product":{"cost":["price","pricing"],"unitPrice":["price","pricing"],"unitPriceLabel":["price","pricing"],"unitPriceDetailLabel":["price","pricing"]}',
     );
     expect(assignments?.source).toContain('"email":{}');
     expect(assignments?.source).not.toContain("import ");

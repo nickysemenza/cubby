@@ -2,6 +2,11 @@ import { productPriceFacts } from "@cubby/schemas/product-fields";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  formatMeasuredPriceExplanation,
+  formatMeasuredPriceLabel,
+} from "~/lib/unit-price-format";
+
 import { MAX_KIT_PROJECTION_DEPTH } from "./kit-projection";
 import { resolveProductPriceField, resolveProductPricing } from "./pricing";
 import { expectedQuantitySql } from "./quantity-ledger";
@@ -266,6 +271,124 @@ describe("productPriceFacts stored snapshot compatibility", () => {
     });
     expect(legacyPriced.value).toBe(12.5);
     expect("manualPrice" in legacyPriced.evidence).toBe(false);
+  });
+});
+
+describe("measured price labels and explanations", () => {
+  it("formats paid and saved measured rates, dividing saved amounts to per-unit", () => {
+    expect(
+      formatMeasuredPriceLabel({
+        price: 6.99,
+        amount: { value: 1, unit: "lb" },
+      }),
+    ).toBe("$6.99 / lb");
+    expect(
+      formatMeasuredPriceLabel({
+        price: 5,
+        amount: { value: 2, unit: "lb" },
+      }),
+    ).toBe("$2.50 / lb");
+    expect(
+      formatMeasuredPriceLabel({
+        price: 0.3,
+        amount: { value: 100, unit: "g" },
+      }),
+    ).toBe("$0.003 / g");
+  });
+
+  it("formats paid and saved measured explanations in the saved-price style", () => {
+    expect(
+      formatMeasuredPriceExplanation({
+        basis: "paid",
+        receiptCount: 9,
+        seller: null,
+        seenOn: null,
+        estimated: false,
+      }),
+    ).toBe("Paid, 9 receipts");
+    expect(
+      formatMeasuredPriceExplanation({
+        basis: "paid",
+        receiptCount: 1,
+        seller: null,
+        seenOn: null,
+        estimated: false,
+      }),
+    ).toBe("Paid, 1 receipt");
+    expect(
+      formatMeasuredPriceExplanation({
+        basis: "saved",
+        receiptCount: null,
+        seller: "Synthetic Market",
+        seenOn: "2026-12-30",
+        estimated: false,
+      }),
+    ).toBe("Synthetic Market, Dec 30");
+    expect(
+      formatMeasuredPriceExplanation({
+        basis: "saved",
+        receiptCount: null,
+        seller: "Synthetic Market",
+        seenOn: "2026-12-30",
+        estimated: true,
+      }),
+    ).toBe("Synthetic Market, Dec 30, estimate");
+    expect(
+      formatMeasuredPriceExplanation({
+        basis: "saved",
+        receiptCount: null,
+        seller: null,
+        seenOn: "2026-12-30",
+        estimated: false,
+      }),
+    ).toBe("Saved price, Dec 30");
+    expect(
+      formatMeasuredPriceExplanation({
+        basis: "saved",
+        receiptCount: null,
+        seller: null,
+        seenOn: null,
+        estimated: true,
+      }),
+    ).toBe("Saved price estimate");
+  });
+
+  it("uses the first measured price for descriptive cost label without altering effectivePrice", () => {
+    const measured = [
+      {
+        price: 6.99,
+        amount: { value: 1, unit: "lb" },
+        basis: "paid" as const,
+        id: null,
+        seller: null,
+        seenOn: null,
+        estimated: false,
+        receiptCount: 3,
+      },
+    ];
+    const resolved = resolveProductPricing(undefined, null, measured);
+    expect(resolved.effectivePrice).toBeNull();
+    expect(resolved.source).toBe("none");
+    expect(resolved.measuredPrices).toEqual(measured);
+    expect(resolved.cost).toMatchObject({
+      amount: null,
+      label: "$6.99 / lb",
+      explanation: "Paid, 3 receipts",
+    });
+
+    const service = resolveProductPricing(
+      {
+        service: true,
+        knownCost: 0,
+        knownExpenseCount: 0,
+        unknownExpenseCount: 0,
+        knownUnitCount: 0,
+      },
+      null,
+      measured,
+    );
+    expect(service.measuredPrices).toEqual([]);
+    expect(service.cost?.label).toBeNull();
   });
 });
 

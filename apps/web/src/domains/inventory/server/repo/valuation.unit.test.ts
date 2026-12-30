@@ -9,6 +9,7 @@ const good = {
   unitMappings: [],
   food: null,
   labelNutrition: null,
+  measuredPrices: [],
 };
 const receipt = {
   id: testEntityId("expense", "receipt"),
@@ -174,6 +175,53 @@ describe("inventory acquisition valuation", () => {
     expect(priced).toMatchObject({
       value: 2.5,
       evidence: { basis: "receipt" },
+    });
+  });
+
+  it("keeps acquisition value unchanged while pricing replacement via measured prices when per-each replacement is absent", () => {
+    const weighedGood = {
+      ...good,
+      measuredPrices: [
+        {
+          price: 6,
+          amount: { value: 1, unit: "lb" },
+          basis: "paid" as const,
+          id: null,
+          seller: null,
+          seenOn: null,
+          estimated: false,
+          receiptCount: 2,
+        },
+      ],
+    };
+    const [weighed, unconvertible] = priceInventoryGroup(
+      [
+        { ...item, amountValue: 8, amountUnit: "oz" },
+        { ...item, amountValue: 2, amountUnit: "cup" },
+      ],
+      weighedGood,
+      [],
+      null,
+    );
+    expect(weighed).toMatchObject({
+      value: null,
+      evidence: { basis: null, gap: "price", replacementValue: 3 },
+    });
+    expect(unconvertible).toMatchObject({
+      value: null,
+      evidence: { basis: null, gap: "price", replacementValue: null },
+    });
+
+    // When a per-each replacement price exists, it stays unchanged and wins.
+    const [withPerEach] = priceInventoryGroup(
+      [{ ...item, amountValue: 2, amountUnit: "each" }],
+      weighedGood,
+      [],
+      10,
+    );
+    expect(withPerEach).toMatchObject({
+      value: null,
+      evidence: { replacementValue: 20 },
     });
   });
 });

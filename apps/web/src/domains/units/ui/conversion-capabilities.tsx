@@ -1,13 +1,16 @@
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { memo } from "react";
 
-import type { BaseKind } from "~/lib/conversion-coverage";
+import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
+import type { ProductMappingInput } from "~/lib/unit-mapping-utils";
 
 import { ConversionCapabilitiesSummary } from "./conversion-capabilities-summary";
 import { ConversionDialog } from "./conversion-dialog";
 
 interface ConversionCapabilitiesProps {
   mappings: UnitMapping[];
+  coverage?: ConversionCoverage;
+  product?: ProductMappingInput;
   hideConvertButton?: boolean;
   compact?: boolean;
   showCoverage?: boolean;
@@ -17,6 +20,8 @@ interface ConversionCapabilitiesProps {
 
 export const ConversionCapabilities = memo(function ConversionCapabilities({
   mappings,
+  coverage,
+  product,
   hideConvertButton = false,
   compact = false,
   showCoverage = false,
@@ -26,6 +31,7 @@ export const ConversionCapabilities = memo(function ConversionCapabilities({
   return (
     <ConversionCapabilitiesSummary
       mappings={mappings}
+      coverage={coverage}
       compact={compact}
       showCoverage={showCoverage}
       showTier={showTier}
@@ -34,6 +40,8 @@ export const ConversionCapabilities = memo(function ConversionCapabilities({
         hideConvertButton ? undefined : (
           <ConversionDialog
             mappings={mappings}
+            coverage={coverage}
+            product={product}
             compact={compact}
             kinds={kinds}
           />
