@@ -446,7 +446,7 @@ describe("Colors", () => {
       await deleteColor(ctx.db, made.id, ctx.actor);
       const learn = async (color: string, times = 1) => {
         const item = await insertFieldsFixture(ctx.db, "product", {
-          name: "Synthetic Bin",
+          name: `Synthetic Bin in ${color}`,
           brandId: brand.id,
           color,
         });
