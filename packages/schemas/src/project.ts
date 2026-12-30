@@ -289,11 +289,6 @@ export const taskSummaryOut = z.object({
 });
 export type TaskSummaryOut = z.infer<typeof taskSummaryOut>;
 
-export const taskTimelineOut = z.object({
-  tasks: z.array(taskOut),
-  undatedCount: z.number().int(),
-});
-
 export { PRODUCT_QUANTITY_DESCRIPTION } from "./expense-fields";
 
 export const expenseCreateInput = z
@@ -1435,5 +1430,3 @@ export type ActionableTasksOut = z.infer<typeof actionableTasksOut>;
 export type ProjectDashboardSummaryOut = z.infer<
   typeof projectDashboardSummaryOut
 >;
-
-export type TaskTimelineOut = z.infer<typeof taskTimelineOut>;

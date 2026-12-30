@@ -84,8 +84,8 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "A deleted task's live subtasks are soft-deleted alongside it — they're checklist items with no independent existence.",
         expand: {
-          module: "~/domains/task/server/repo/crud",
-          export: "expandTaskRemoval",
+          module: "~/domains/task/server/rules",
+          export: "withSubtasks",
         },
       },
     }),
@@ -1141,7 +1141,7 @@ const { definition, readSchemas } = defineEntityModel({
   extensions: {
     ports: {
       reports: true,
-      repository: "~/domains/task/server/repo/repository",
+      repository: "~/domains/task/server/repo/crud",
     },
   },
   analytics: {

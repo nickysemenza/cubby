@@ -469,17 +469,27 @@ private struct PeriodSeriesChartSpecimen: View {
         let spend = points([20, 45, 0, config.worstCase ? -18 : 12, 60, 33])
         let observed = points([4, 6, nil, 5, 9, 7])
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            PeriodSeriesChart(
-                points: spend, mark: .bar, label: "Example spend", selection: $selection,
+            PeriodSeriesStrip(
+                points: spend,
+                mark: .bar,
+                label: "Example spend",
+                resting: "Dashed line is the average",
+                meta: PeriodSeries.peak(spend).map { "peak \($0.valueText)" },
+                selection: $selection,
                 reference: PeriodSeries.average(spend).map {
                     PeriodReference(label: "Average", value: $0)
                 },
-                height: 72)
-            PeriodReadout(points: spend, selection: selection, resting: "Dashed line is the average")
-            PeriodSeriesChart(
-                points: observed, mark: .line, label: "Example price", selection: $selection, height: 40)
-            PeriodReadout(
-                points: observed, selection: selection, resting: "The line breaks where data is missing")
+                height: 72,
+                isPartialLastBucket: true
+            )
+            PeriodSeriesStrip(
+                points: observed,
+                mark: .line,
+                label: "Example price",
+                resting: "The line breaks where data is missing",
+                selection: $selection,
+                height: 40
+            )
             PeriodSeriesChart(
                 points: spend, mark: .bar, label: "Example month so far", selection: $selection, height: 40,
                 tint: CubbyTokens.categoryRamp[1], isPartialLastBucket: true)
@@ -488,7 +498,7 @@ private struct PeriodSeriesChartSpecimen: View {
                 height: 40,
                 tint: CubbyTokens.categoryRamp[5], isPartialLastBucket: true)
             PeriodReadout(
-                points: observed, selection: selection,
+                points: observed, selection: $selection,
                 resting: "Tinted; the newest bucket is still filling, so it fades or dashes")
         }
     }

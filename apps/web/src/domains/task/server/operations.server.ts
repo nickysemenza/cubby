@@ -1,16 +1,13 @@
 import { EMPTY_MUTATION_SIDE_EFFECTS } from "@cubby/schemas/mutation-side-effects";
 
 import { listActionableTasks } from "~/domains/task/server/repo/actionable";
-import { reorderTasks } from "~/domains/task/server/repo/crud";
-import { taskScaffold } from "~/domains/task/server/repo/lookup";
+import { reorderTasks } from "~/domains/task/server/repo/reorder";
 import { getTaskSummary } from "~/domains/task/server/repo/summary";
-import { getTaskTimeline } from "~/domains/task/server/repo/timeline";
 import { getMaintenanceHistory } from "~/domains/task/server/service/maintenance";
 import { taskContract } from "~/domains/task/task.contract";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { readPublicEntityRows } from "~/server/generic/derived/service/public-read";
-import { listAll } from "~/server/generic/list/repo/list-all";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 export const taskHandlers = implementOperationDomain(taskContract, {
@@ -40,36 +37,7 @@ export const taskHandlers = implementOperationDomain(taskContract, {
       })),
     };
   },
-  chartData: async (context, input) => {
-    const result = (
-      await listAll((pagination) =>
-        taskScaffold.read(context.db, {
-          filters: input,
-          sorts: [{ orderBy: "createdAt", direction: "desc" }],
-          pagination,
-        }),
-      )
-    ).data;
-    return readPublicEntityRows({
-      db: context.db,
-      entity: "task",
-      projection: "detail",
-      rows: result,
-    });
-  },
   summary: (context) => getTaskSummary(context.db),
-  timeline: async (context, input) => {
-    const result = await getTaskTimeline(context.db, input);
-    return {
-      ...result,
-      tasks: await readPublicEntityRows({
-        db: context.db,
-        entity: "task",
-        projection: "detail",
-        rows: result.tasks,
-      }),
-    };
-  },
   /**
    * `task.bulkReorder` stays bespoke — it is positional, not a field patch, so
    * it is in no `capabilities.bulkUpdate` field mask. It enrolls source intent

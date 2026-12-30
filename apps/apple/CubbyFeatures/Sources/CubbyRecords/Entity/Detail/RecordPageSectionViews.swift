@@ -453,16 +453,20 @@ struct RecordPageFiguresView: View {
                     }
                 }
                 if let points = chart?.value, !points.isEmpty {
-                    HStack(alignment: .bottom, spacing: CubbyTokens.Space.md) {
-                        SpendMiniSparkline(points: points)
-                            .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24)
-                        if let avg = PeriodSeries.average(points) {
-                            Text("\(ValueFormat.currency(avg)) a month")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(CubbyTokens.interaction)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
+                    let avg = PeriodSeries.settledAverage(points, excludeLast: true)
+                    let peak = PeriodSeries.peak(points)
+                    let resting =
+                        avg.map { "\(ValueFormat.currency($0)) a month" } ?? "\(points.count) months"
+                    PeriodSeriesStrip(
+                        points: points,
+                        mark: .bar,
+                        label: figure.title,
+                        resting: resting,
+                        meta: peak.map { "peak \($0.valueText)" },
+                        height: 24,
+                        tint: CubbyTokens.info,
+                        isPartialLastBucket: true
+                    )
                 }
             }
 
@@ -503,29 +507,6 @@ struct RecordPageFiguresView: View {
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
         }
-    }
-}
-
-/// Compact 12-month spend bar sparkline for the Spend figure row.
-private struct SpendMiniSparkline: View {
-    let points: [PeriodPoint]
-
-    private var maxValue: Double {
-        max(points.compactMap(\.value).max() ?? 0, 1)
-    }
-
-    var body: some View {
-        HStack(alignment: .bottom, spacing: CubbyTokens.Space.xs) {
-            ForEach(points) { point in
-                let fraction = max(0, (point.value ?? 0) / maxValue)
-                // token-ok: micro-geometry corner radius smaller than chip token
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(fraction > 0 ? CubbyTokens.info : CubbyTokens.well)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: max(2, CGFloat(fraction) * 22))
-            }
-        }
-        .accessibilityHidden(true)
     }
 }
 

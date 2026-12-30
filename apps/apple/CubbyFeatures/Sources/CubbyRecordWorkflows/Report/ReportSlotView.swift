@@ -382,15 +382,8 @@ private struct ReportChartView: View {
         let points = items.map {
             PeriodPoint(id: $0.id, label: $0.bar.label, value: $0.bar.value, valueText: $0.bar.text)
         }
-        PeriodSeriesChart(points: points, mark: .line, label: label, selection: $selection, height: 120)
-        HStack {
-            Text(points.first?.label ?? "")
-            Spacer(minLength: CubbyTokens.Space.sm)
-            Text(points.count > 1 ? points.last?.label ?? "" : "")
-        }
-        .font(.caption2).foregroundStyle(.secondary)
-        .accessibilityHidden(true)
-        PeriodReadout(points: points, selection: selection, resting: extent)
+        PeriodSeriesStrip(
+            points: points, mark: .line, label: label, resting: extent, selection: $selection, height: 120)
         DisclosureGroup("Values", isExpanded: $expanded) {
             ForEach(items) { item in
                 linked(item) {

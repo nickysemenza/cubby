@@ -2,11 +2,11 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import { resolveMaintenanceScope } from "~/domains/task/maintenance-scope";
+import { maintenanceHistory } from "~/domains/task/server/repo/maintenance";
 import {
   resolveCreatedCompletedOn,
   resolveUpdatedCompletedOn,
-} from "~/domains/task/server/repo/crud";
-import { maintenanceHistory } from "~/domains/task/server/repo/maintenance";
+} from "~/domains/task/server/rules";
 
 describe("maintenance scope and membership", () => {
   it("preserves legacy name-based default until live membership coverage is confirmed", () => {

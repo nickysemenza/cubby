@@ -31,22 +31,12 @@ export const taskContract = defineContract(
         ),
       }),
     }),
-    chartData: query({
-      input: schemas.taskFiltersSchema,
-      output: z.array(taskFieldEnvelopeSchemas.detail),
-    }),
     summary: query({
       exposure: "capability",
       description:
         "Task counts in one cheap call: totalOpen, next (unblocked and actionable now), later, inbox (no project), overdue, dueThisWeek (rolling 7 days), blocked. Size the backlog before paging entity_read.list(task).",
       input: z.undefined(),
       output: schemas.taskSummaryOut,
-    }),
-    timeline: query({
-      input: schemas.taskFiltersSchema,
-      output: schemas.taskTimelineOut.extend({
-        tasks: z.array(taskFieldEnvelopeSchemas.detail),
-      }),
     }),
     bulkReorder: mutation({
       native: true,
