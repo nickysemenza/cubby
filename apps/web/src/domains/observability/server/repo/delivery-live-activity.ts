@@ -874,11 +874,22 @@ async function reconcileInstallActivity(
   if (!reg.pushToStartToken || !plan.hasOutForDelivery) {
     return { sent: false, nextWakeAt: null };
   }
-  if (
-    reg.activityState === "dismissed" &&
-    reg.dismissedStateKey === plan.semanticKey
-  ) {
-    return { sent: false, nextWakeAt: null };
+  if (reg.activityState === "dismissed") {
+    if (reg.dismissedStateKey === "__pending_dismiss__") {
+      await getDb(db)
+        .update(deliveryLiveActivityRegistration)
+        .set({ dismissedStateKey: plan.semanticKey, updatedAt: now })
+        .where(
+          and(
+            eq(deliveryLiveActivityRegistration.id, reg.id),
+            eq(deliveryLiveActivityRegistration.generation, reg.generation),
+          ),
+        );
+      return { sent: false, nextWakeAt: null };
+    }
+    if (reg.dismissedStateKey === plan.semanticKey) {
+      return { sent: false, nextWakeAt: null };
+    }
   }
   // If APNs already accepted a push-to-start for this exact state, wait for the
   // device's update token (or a new semantic state) instead of re-alerting.

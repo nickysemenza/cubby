@@ -244,13 +244,20 @@ export async function registerDeliveryLiveActivity(
       let nextLastStateKey = sameOwner ? existing.lastStateKey : null;
       let shouldReconcile = false;
 
-      if (input.dismissedSessionId) {
+      if (input.dismissedSessionId && typeof input.activityToken !== "string") {
         if (sameOwner && nextSessionId === input.dismissedSessionId) {
           nextActivityToken = null;
           nextSessionId = null;
           nextState = "dismissed";
           nextStartRequestedAt = null;
-          nextDismissedStateKey = nextLastStateKey ?? input.dismissedSessionId;
+          if (nextLastStateKey) {
+            nextDismissedStateKey = nextLastStateKey;
+          } else {
+            // Locally started Activity dismissed before server reconciliation: snap the
+            // current semantic key on the next sync pass so unchanged deliveries stay suppressed.
+            nextDismissedStateKey = "__pending_dismiss__";
+            shouldReconcile = true;
+          }
         }
       } else if (input.activityToken === null) {
         if (
@@ -266,30 +273,22 @@ export async function registerDeliveryLiveActivity(
       } else if (typeof input.activityToken === "string") {
         const incomingSession =
           input.activitySessionId ?? nextSessionId ?? crypto.randomUUID();
-        const isStaleActiveToken =
-          sameOwner &&
-          nextState === "active" &&
-          Boolean(nextSessionId) &&
-          Boolean(input.activitySessionId) &&
-          input.activitySessionId !== nextSessionId;
-        if (!isStaleActiveToken) {
-          const sameSession =
-            sameOwner && existing.activitySessionId === incomingSession;
-          const tokenChanged =
-            nextActivityToken !== input.activityToken ||
-            nextSessionId !== incomingSession ||
-            nextState !== "active";
-          nextActivityToken = input.activityToken;
-          nextSessionId = incomingSession;
-          nextState = "active";
-          nextStartRequestedAt = null;
-          nextDismissedStateKey = null;
-          if (tokenChanged) {
-            // Preserve lastStateKey when the push-started session reports its token so
-            // immediate dismissal suppresses re-starts; clear only for a new local session.
-            if (!sameSession) nextLastStateKey = null;
-            shouldReconcile = true;
-          }
+        const sameSession =
+          sameOwner && existing.activitySessionId === incomingSession;
+        const tokenChanged =
+          nextActivityToken !== input.activityToken ||
+          nextSessionId !== incomingSession ||
+          nextState !== "active";
+        nextActivityToken = input.activityToken;
+        nextSessionId = incomingSession;
+        nextState = "active";
+        nextStartRequestedAt = null;
+        nextDismissedStateKey = null;
+        if (tokenChanged) {
+          // Preserve lastStateKey when the push-started session reports its token so
+          // immediate dismissal suppresses re-starts; clear only for a new local session.
+          if (!sameSession) nextLastStateKey = null;
+          shouldReconcile = true;
         }
       } else if (
         input.pushToStartToken &&

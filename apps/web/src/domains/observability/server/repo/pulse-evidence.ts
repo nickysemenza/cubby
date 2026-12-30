@@ -344,7 +344,10 @@ export async function readArrivals(
           o.event->'time'->>'kind' AS "timeKind",
           o.event->'time'->>'value' AS "timeValue",
           o.event->>'timeBasis'=${shipmentTimeBasis.enum.estimate} AS forecast,
-          ${shipmentObservationDaySql} AS day,
+          CASE
+            WHEN o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN (((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
+            ELSE ${shipmentObservationDaySql}
+          END AS day,
           CASE
             WHEN o.event->'time'->>'kind' = ${"instant"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamptz"}) THEN (o.event->'time'->>'value')::timestamptz
             WHEN o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN ((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz

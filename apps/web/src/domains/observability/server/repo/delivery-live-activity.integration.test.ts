@@ -519,7 +519,7 @@ it("prefers same-day date-only delivered over timed out_for_delivery without bor
       },
     ]);
 
-  // Second shipment delivered with explicit Eastern local IANA timezone.
+  // Second shipment delivered at 1:00 AM Eastern on Dec 31 -> 10:00 PM Pacific on Dec 30.
   const eastShip = await addShopShipment({
     owner: alex,
     vendorName: "Synthetic Press",
@@ -542,7 +542,7 @@ it("prefers same-day date-only delivered over timed out_for_delivery without bor
         kind: "delivered",
         time: {
           kind: "local",
-          value: `${DAY}T15:00:00`,
+          value: "2026-12-31T01:00:00",
           timezone: "America/New_York",
         },
         timeBasis: "stated_event",
@@ -575,6 +575,74 @@ it("prefers same-day date-only delivered over timed out_for_delivery without bor
     (row) => row.shipmentShortcode === eastShip.shipment.shortcode,
   );
   expect(eastern?.status).toBe("delivered");
-  // 15:00 EST (UTC-5 in December) == 20:00:00Z
-  expect(eastern?.deliveredAt).toBe(`${DAY}T20:00:00.000Z`);
+  // 01:00 EST on Dec 31 == 22:00 PST on Dec 30 == 2026-12-31T06:00:00.000Z
+  expect(eastern?.statusDay).toBe(DAY);
+  expect(eastern?.deliveredAt).toBe("2026-12-31T06:00:00.000Z");
+});
+
+it("handles immediate dismissal of a locally started Activity and replacement Activity tokens cleanly", async () => {
+  const alex = await createMemberInstall("Alex Lifecycle");
+  const credentials = await syntheticApnsCredentials();
+  const startToken = "e".repeat(64);
+  const localTokenA = "1".repeat(64);
+  const localTokenB = "2".repeat(64);
+  const sessionA = randomUUID();
+  const sessionB = randomUUID();
+
+  await addShopShipment({
+    owner: alex,
+    vendorName: "Synthetic Roasters",
+    trackingNumber: "SYNTRACKLIFE1",
+    carrierName: "UPS",
+    status: "out_for_delivery",
+    eventTime: householdDateTime(DAY, 9 * 60),
+  });
+
+  // Register push-to-start + locally started Activity A, then immediately dismiss A before any server sync.
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    pushToStartToken: startToken,
+    activityToken: localTokenA,
+    activitySessionId: sessionA,
+    environment: "development",
+    appIdentity: "production",
+  });
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    dismissedSessionId: sessionA,
+    environment: "development",
+    appIdentity: "production",
+  });
+
+  const { sent, transport } = captureTransport();
+  // First sync snaps __pending_dismiss__ to current semanticKey without restarting.
+  const firstSync = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: MIDDAY,
+  });
+  expect(firstSync.sent).toBe(0);
+  expect(sent).toHaveLength(0);
+
+  // Subsequent sync with unchanged state also stays suppressed.
+  const secondSync = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: new Date(MIDDAY.getTime() + 60_000),
+  });
+  expect(secondSync.sent).toBe(0);
+  expect(sent).toHaveLength(0);
+
+  // A new local Activity B cleanly replaces the old state and receives updates.
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    activityToken: localTokenB,
+    activitySessionId: sessionB,
+    environment: "development",
+    appIdentity: "production",
+  });
+  const thirdSync = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: new Date(MIDDAY.getTime() + 120_000),
+  });
+  expect(thirdSync.sent).toBe(1);
+  expect(sent[0]?.token).toBe(localTokenB);
 });

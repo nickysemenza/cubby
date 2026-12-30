@@ -140,14 +140,15 @@ final class HouseholdPulseCoordinator {
     }
 
     /// Called by `AppModel.signOut()` while credentials are still valid so the server removes
-    /// this install's ActivityKit tokens before session revocation.
+    /// this install's ActivityKit tokens before session revocation. Retains `pendingPushToStartToken`
+    /// because ActivityKit does not re-emit the install's push-to-start token on re-login in the
+    /// same process.
     func stop(client: CubbyClient) async {
         registrationFlushTask?.cancel()
         registrationFlushTask = nil
         registrationRetryTask?.cancel()
         registrationRetryTask = nil
         registrationRetryAttempt = 0
-        pendingPushToStartToken = nil
         lastRegisteredPushToStartToken = nil
         pendingActivityToken = nil
         lastRegisteredActivityToken = nil
@@ -211,9 +212,8 @@ final class HouseholdPulseCoordinator {
 
     private func handleActivityToken(_ tokenHex: String, sessionID: String) {
         pendingActivityToken = (sessionID: sessionID, token: tokenHex)
-        if pendingDismissedSessionID == sessionID {
-            pendingDismissedSessionID = nil
-        }
+        // A live Activity supersedes any older unsent dismissal so the two never mix in one request.
+        pendingDismissedSessionID = nil
         registrationRetryAttempt = 0
         registrationRetryTask?.cancel()
         registrationRetryTask = nil
@@ -304,7 +304,8 @@ final class HouseholdPulseCoordinator {
                 && (pendingActivityToken?.token != lastRegisteredActivityToken?.token
                     || pendingActivityToken?.sessionID != lastRegisteredActivityToken?.sessionID)
             ? pendingActivityToken : nil
-        let attemptedDismissed = pendingDismissedSessionID
+        // Never send a dismissal in the same request as a replacement Activity token.
+        let attemptedDismissed = attemptedActivity == nil ? pendingDismissedSessionID : nil
 
         registrationFlushTask = Task {
             var succeeded = false
@@ -754,6 +755,9 @@ final class HouseholdPulseCoordinator {
     @concurrent private static func observePushToStartTokens(
         onToken: @Sendable @escaping (String) -> Void
     ) async {
+        if let existing = Activity<DeliveryActivityAttributes>.pushToStartToken {
+            onToken(existing.map { String(format: "%02x", $0) }.joined())
+        }
         for await token in Activity<DeliveryActivityAttributes>.pushToStartTokenUpdates {
             guard !Task.isCancelled else { break }
             onToken(token.map { String(format: "%02x", $0) }.joined())
@@ -797,11 +801,16 @@ final class HouseholdPulseCoordinator {
                 $0.id == activityID
             })
         else { return }
-        if let existingToken = activity.pushToken {
+        if (activity.activityState == .active || activity.activityState == .stale),
+            let existingToken = activity.pushToken
+        {
             onToken(existingToken.map { String(format: "%02x", $0) }.joined())
         }
         for await token in activity.pushTokenUpdates {
             guard !Task.isCancelled else { break }
+            guard activity.activityState == .active || activity.activityState == .stale else {
+                break
+            }
             onToken(token.map { String(format: "%02x", $0) }.joined())
         }
     }
