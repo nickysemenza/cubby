@@ -6,8 +6,8 @@ import { getDb } from "~/server/db/helpers/core";
 import {
   prepareSearchDocuments,
   publishPreparedSearchDocuments,
-  searchEntitySql,
 } from "~/server/generic/search/repo/search-document";
+import { searchEntitySql } from "~/server/generic/search/repo/search-document-read";
 import {
   createProductIdentityFixture,
   makeProductInput,

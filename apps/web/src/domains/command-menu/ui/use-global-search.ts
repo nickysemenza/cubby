@@ -17,6 +17,7 @@ import {
   type SearchLaneMetrics,
 } from "~/domains/search/ui/use-search-lane-timing";
 import type { ActionItem } from "~/entity/actions/action-items";
+import { lexicalSearch } from "~/integrations/tanstack-query/generated/domains/lexicalSearch.gen";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 
 import { quickActions } from "./quick-actions";
@@ -131,7 +132,7 @@ export function useGlobalSearch(
     "lexical",
     shouldSearch ? "active" : "idle",
     {
-      ...search.grouped.queryOptions(
+      ...lexicalSearch.grouped.queryOptions(
         searchRequest(
           searchQuery,
           shouldSearch,

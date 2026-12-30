@@ -1,9 +1,9 @@
 import type {
   MediaSearchInput,
-  RelatedSearchOut,
   SearchDiagnostics,
   SearchHit,
 } from "@cubby/schemas/search";
+import type { RelatedSearchOut } from "@cubby/schemas/search-related";
 
 import type { Database } from "~/server/db";
 import { readMatchedPhotos } from "~/server/generic/embedding/repo/photo-embedding";
@@ -13,8 +13,8 @@ import {
 } from "~/server/generic/embedding/service/semantic/embeddings";
 import { productionVectorStore } from "~/server/generic/embedding/service/semantic/vector-store";
 
+import { raceWithSignal } from "./optional-search-deadline";
 import { SearchTimings } from "./search-diagnostics";
-import { raceWithSignal } from "./search.service";
 
 export async function searchPhotos(
   db: Database,

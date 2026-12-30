@@ -68,10 +68,8 @@ import {
 } from "~/server/ai/policy/prompts/location-suggest";
 import type { Database } from "~/server/db";
 import { semanticEntityCandidates } from "~/server/generic/embedding/service/semantic-search.service";
-import {
-  findLexicalSearchCandidates,
-  type InternalSearchCandidate,
-} from "~/server/generic/search/service/search.service";
+import { type InternalSearchCandidate } from "~/server/generic/search/service/search-candidate";
+import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 function hasCreditCardIdentity(basis: ResolvedBasis): boolean {

@@ -2,6 +2,7 @@ import {
   differingGroupFactKeys,
   formatGroupMemberDiff,
   productGroupFactKey,
+  productGroupFacts,
   productGroupFoldKind,
   type ProductGroupFacts,
 } from "@cubby/schemas/product-group";
@@ -9,17 +10,19 @@ import type {
   SearchFoldedSibling,
   SearchResultGroup,
 } from "@cubby/schemas/search";
+import { z } from "zod";
 
-export interface ProductGroupMembership {
-  brandId: string;
-  groupKey: string;
-  facts: ProductGroupFacts;
-}
+export const productGroupMembershipSchema = z.object({
+  brandId: z.string(),
+  groupKey: z.string(),
+  facts: productGroupFacts,
+});
+export type ProductGroupMembership = z.output<
+  typeof productGroupMembershipSchema
+>;
 
 /** Extract the Product shortcode of a search result group, or null for non-Products. */
-export function searchGroupProductShortcode(
-  group: SearchResultGroup,
-): string | null {
+function searchGroupProductShortcode(group: SearchResultGroup): string | null {
   if (group.kind === "product") return group.primary.id;
   if (group.primary.entityKind === "product") return group.primary.id;
   return null;

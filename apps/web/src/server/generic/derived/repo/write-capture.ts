@@ -4,10 +4,12 @@ import { z } from "zod";
 import type { Database } from "~/server/db/database";
 import { clearDerivedDrainWake } from "~/server/db/db-pg-tracing";
 import {
-  DERIVED_BROAD_ENTITY_ID,
-  derivedWriteOpSchema,
   sweepMarker,
   tableDirtyCompute,
+} from "~/server/db/derived-compute-names";
+import {
+  DERIVED_BROAD_ENTITY_ID,
+  derivedWriteOpSchema,
 } from "~/server/db/derived-write-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";

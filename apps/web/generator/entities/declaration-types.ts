@@ -482,6 +482,7 @@ export type CompiledEntity = Readonly<{
   /** `search.inputs`: related rows a search document reads (ADR 0021). */
   searchKeywords: readonly string[];
   searchInputs: EntityDeclarationMetadata["search"]["inputs"];
+  searchResultRole: EntityDeclarationMetadata["search"]["resultRole"];
   /** `capabilities.classificationPolicies`; validated cross-entity. */
   classificationPolicies: EntityDeclarationMetadata["capabilities"]["classificationPolicies"];
   /** `analytics.measures`: entity-declared time-series measures compiled via `readGroupedQuery`. */

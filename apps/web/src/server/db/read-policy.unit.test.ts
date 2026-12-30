@@ -13,6 +13,7 @@ import { locationContract } from "~/domains/location/location.contract";
 import { mealContract } from "~/domains/meal/meal.contract";
 import { photoImportContract } from "~/domains/photo-import/photo-import.contract";
 import { purchaseContract } from "~/domains/purchase/purchase.contract";
+import { lexicalSearchContract } from "~/domains/search/lexical-search.contract";
 import { searchContract } from "~/domains/search/search.contract";
 
 import { inputReadPolicy } from "./read-policy";
@@ -27,8 +28,8 @@ describe("shared read policy", () => {
       [expenseContract, "monthlySummary"],
       [locationContract, "valuationSummary"],
       [mealContract, "getNutrition"],
-      [searchContract, "find"],
-      [searchContract, "grouped"],
+      [lexicalSearchContract, "find"],
+      [lexicalSearchContract, "grouped"],
       [searchContract, "productFamily"],
       [searchContract, "similar"],
       [searchContract, "documents"],

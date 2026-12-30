@@ -16,7 +16,7 @@ import { location as searchTablelocation } from "~/server/db/schema";
 import { location } from "~/server/db/schema";
 import { withOptionalLimit } from "~/server/generic/embedding/repo/embedding-load-options";
 import { buildLocationEmbeddingText } from "~/server/generic/embedding/repo/semantic/text";
-import { executeSearchDocumentSql } from "~/server/generic/search/repo/search-document";
+import { executeSearchDocumentSql } from "~/server/generic/search/repo/search-document-read";
 import { storedKeywords } from "~/server/generic/search/repo/search-read-port";
 import type {
   EmbeddingLoadOptions,
@@ -108,7 +108,6 @@ export const loadLocationSearchFacts: SearchFactLoader = async (db, refs) => {
 };
 
 export const locationSearch = {
-  placeIntent: true,
   facts: loadLocationSearchFacts,
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.location}, l."id"::text, l."shortcode", l."name",

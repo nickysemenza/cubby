@@ -997,6 +997,7 @@ const { definition, readSchemas } = defineEntityModel({
   // Related rows the search document reads (ADR 0021).
   search: {
     mode: "semantic",
+    resultRole: "activity",
     // Subtasks (one level) inherit their parent's project and subject.
     inputs: [
       ...imageDescriptionInputs("task"),

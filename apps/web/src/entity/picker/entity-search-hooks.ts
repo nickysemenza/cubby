@@ -13,13 +13,13 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { flattenUniquePageItems } from "~/entity/hooks/infinite-page-utils";
 import type { EntityDetailByEntity } from "~/entity/model/detail-contracts";
-import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
+import { lexicalSearch } from "~/integrations/tanstack-query/generated/domains/lexicalSearch.gen";
 import type { ComboboxItem, PickerEntity } from "~/ui/forms/combobox-types";
 
-/** Every lexical picker pages the same ranked search.find population. */
+/** Every lexical picker pages the same ranked lexicalSearch.find population. */
 export function pickerLexicalQueryOptions(
-  input: Parameters<typeof search.find.infiniteQueryOptions>[0],
-  operation = search.find,
+  input: Parameters<typeof lexicalSearch.find.infiniteQueryOptions>[0],
+  operation = lexicalSearch.find,
 ) {
   const limit = input.limit ?? pagination.pageSize;
   return {

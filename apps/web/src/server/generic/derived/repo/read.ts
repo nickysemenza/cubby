@@ -14,15 +14,15 @@ import { type AnyColumn, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  sweepMarker,
+  tableDirtyCompute,
+} from "~/server/db/derived-compute-names";
+import {
   entityStoredDerivedDeclarations,
   type EntityStoredDerivedDeclaration,
   storedDerived,
 } from "~/server/db/derived-declarations";
 import { storedSourceSql } from "~/server/db/derived-source-sql";
-import {
-  sweepMarker,
-  tableDirtyCompute,
-} from "~/server/db/derived-write-schema";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import type { RepositoryQueryInput } from "~/server/db/repository-access.boundary";

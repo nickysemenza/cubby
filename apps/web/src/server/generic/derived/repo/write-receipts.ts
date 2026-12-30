@@ -2,10 +2,12 @@ import { getTableName, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import {
-  DERIVED_BROAD_ENTITY_ID,
-  derivedReceiptOutcomeSchema,
   sweepMarker,
   tableDirtyCompute,
+} from "~/server/db/derived-compute-names";
+import {
+  DERIVED_BROAD_ENTITY_ID,
+  derivedReceiptOutcomeSchema,
 } from "~/server/db/derived-write-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {

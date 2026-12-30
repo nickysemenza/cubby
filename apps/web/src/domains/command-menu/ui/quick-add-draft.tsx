@@ -15,7 +15,7 @@ import {
 } from "~/entity/editing/editor-requests";
 import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
 import { EntityIcon } from "~/entity/entities";
-import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
+import { lexicalSearch } from "~/integrations/tanstack-query/generated/domains/lexicalSearch.gen";
 import { householdLocalDate } from "~/lib/household-date";
 import { CommandGroup, CommandItem } from "~/ui/primitives/command";
 
@@ -49,7 +49,7 @@ function useTopMatch(term: string | null, entityKind: SearchableEntity) {
   });
   const enabled = query.length > 0;
   const result = useQuery({
-    ...search.grouped.queryOptions({
+    ...lexicalSearch.grouped.queryOptions({
       query: enabled ? query : "inactive-quick-add",
       entityKinds: [entityKind],
       limit: 1,

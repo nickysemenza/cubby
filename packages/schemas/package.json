@@ -210,6 +210,7 @@
     "./usda": "./src/usda.ts",
     "./scan": "./src/scan.ts",
     "./search": "./src/search.ts",
+    "./search-related": "./src/search-related.ts",
     "./search-types": "./src/search-types.ts",
     "./suggestions": "./src/suggestions.ts",
     "./audit": "./src/audit.ts",

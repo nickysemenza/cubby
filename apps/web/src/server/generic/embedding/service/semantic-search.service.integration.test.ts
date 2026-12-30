@@ -37,10 +37,7 @@ import {
   seedSearchDocumentEmbedding,
 } from "~/server/generic/search/repo/search-document";
 import { searchDocumentPdfs } from "~/server/generic/search/service/document-search.service";
-import {
-  hydrateSearchHitRefs,
-  readSearchHitRefs,
-} from "~/server/generic/search/service/search.service";
+import { readSearchHitRefs } from "~/server/generic/search/service/search-candidate";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
@@ -135,23 +132,15 @@ describe("semantic search background tasks", () => {
         const result = await read();
         return { result, statements: metrics.queryCount };
       });
-    const visual = await measure(() => hydrateSearchHitRefs(ctx.db, refs));
     const text = await measure(() => readSearchHitRefs(ctx.db, refs));
-    const project = (rows: Awaited<ReturnType<typeof readSearchHitRefs>>) =>
-      rows.map(({ id, title, subtitle }) => ({ id, title, subtitle }));
-    expect(project(text.result)).toEqual(project(visual.result));
     expect(text.result.map(({ id }) => id)).toEqual([second.id, first.id]);
     expect(text.statements).toBe(1);
-    expect(visual.statements).toBe(1);
     await getDb(ctx.db).execute(
       sql`UPDATE "SearchDocument" SET "deletedAt" = now() WHERE "entityId" = ${second.entityId}::uuid`,
     );
     expect((await readSearchHitRefs(ctx.db, refs)).map(({ id }) => id)).toEqual(
       [first.id],
     );
-    expect(
-      (await hydrateSearchHitRefs(ctx.db, refs)).map(({ id }) => id),
-    ).toEqual([first.id]);
   });
 
   it("keeps unavailable similarity results public and skips candidate work", async () => {

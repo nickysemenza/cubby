@@ -1391,6 +1391,7 @@ Rules:
   // Related rows the search document reads (ADR 0021).
   search: {
     mode: "lexical",
+    resultRole: "activity",
     inputs: [
       ...imageDescriptionInputs("expense"),
 

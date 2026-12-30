@@ -22,6 +22,10 @@ import {
 } from "~/server/db/db-observability";
 import { readColumns } from "~/server/db/derived-capture";
 import {
+  sweepMarker,
+  tableDirtyCompute,
+} from "~/server/db/derived-compute-names";
+import {
   entityStoredDerivedDeclarations,
   type EntityStoredDerivedDeclaration,
   storedDerived,
@@ -29,8 +33,6 @@ import {
 import {
   DERIVED_BROAD_ENTITY_ID,
   derivedWriteOpSchema,
-  sweepMarker,
-  tableDirtyCompute,
 } from "~/server/db/derived-write-schema";
 import { invalidateQualityOverview } from "~/server/db/freshness/client";
 import { textArrayParam } from "~/server/db/helpers/array-param";

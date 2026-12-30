@@ -26,6 +26,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { GlobalCommandMenu } from "~/domains/command-menu/ui/command-menu";
+import { lexicalSearch } from "~/integrations/tanstack-query/generated/domains/lexicalSearch.gen";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 
 import { SearchPage } from "./search-page";
@@ -142,7 +143,10 @@ function seededClient() {
     [50, 24, 12],
     [12, 6, 5],
   ] as const) {
-    client.setQueryData(search.grouped.queryKey({ query, limit }), lexical);
+    client.setQueryData(
+      lexicalSearch.grouped.queryKey({ query, limit }),
+      lexical,
+    );
     client.setQueryData(
       search.relatedGrouped.queryKey({ query, limit: related }),
       { status: "ready", groups: [group("PRD-3333", "Sample sibling")] },

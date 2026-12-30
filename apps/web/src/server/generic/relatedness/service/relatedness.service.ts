@@ -9,7 +9,7 @@ import { findSemanticNeighbours } from "~/server/generic/embedding/service/seman
 import { RELATEDNESS_MIN_SCORE } from "~/server/generic/embedding/service/semantic/constants";
 import { rerankContexts } from "~/server/generic/embedding/service/semantic/reranker";
 import { readScalarOverlaps } from "~/server/generic/relatedness/repo/scalar-overlap";
-import { hydrateSearchHitRefs } from "~/server/generic/search/service/search.service";
+import { readSearchHitRefs } from "~/server/generic/search/service/search-candidate";
 import {
   resolveLiveShortcodes,
   resolveOrThrow,
@@ -23,7 +23,7 @@ import {
 const productionDependencies = {
   findSemanticNeighbours,
   readScalarOverlaps,
-  hydrateSearchHitRefs,
+  readSearchHitRefs,
   resolveOrThrow,
   resolveLiveShortcodes,
   readSearchDocumentContexts,
@@ -88,7 +88,7 @@ export async function getEntityRelatedness(
         sourceId,
         signal,
       );
-      const hits = await dependencies.hydrateSearchHitRefs(
+      const hits = await dependencies.readSearchHitRefs(
         db,
         overlaps.map(({ entityId }) => ({
           entityKind: input.entity,

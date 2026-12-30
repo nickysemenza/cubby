@@ -1,39 +1,27 @@
 import { entityRefKey } from "@cubby/schemas/entity";
-import { rawSearchInventoryPlacement } from "@cubby/schemas/inventory-raw-read";
-import type { SearchableEntity } from "@cubby/schemas/search";
 import {
   groupedSearchOutSchema,
-  type SearchComponentPlacement,
   type SearchDestination,
-  type SearchHit,
-  type SearchInventoryPlacement,
-  type SearchPlacementSummary,
-  type SearchProductFamilyOut,
+  searchDestinationSchema,
+  searchEntityScope,
+  searchPlacementSummarySchema,
   type SearchQueryInput,
   type SearchResultGroup,
-  searchableEntitySchema,
-  searchHitSchema,
-  searchInventoryPlacementSchema,
-  searchPlacementSummarySchema,
+  searchScopeNarrowed,
 } from "@cubby/schemas/search";
-import { searchEntityScope, searchScopeNarrowed } from "@cubby/schemas/search";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { Database } from "~/server/db";
-import { loadEntityScaffold } from "~/server/entity-kernel/plugins";
-import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
-import { kernelScaffold } from "~/server/entity-kernel/scaffolds";
-import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import {
   executeSearchDocumentSql,
-  loadProductGroupMembershipsByShortcode,
+  pendingSearchDocumentsSql,
   resolveSearchCoverUrl,
   searchEntitySql,
-  searchGroupingProductIdSql,
-  searchRequestedRows,
-  unindexedSearchDocumentsSql,
-} from "~/server/generic/search/repo/search-document";
+  searchGroupProductsSql,
+  searchResultRole,
+  storedDisplaySql,
+} from "~/server/generic/search/repo/search-document-read";
 import {
   cleanSnippet,
   describeLexicalMatch,
@@ -44,124 +32,43 @@ import {
   searchTerms,
   searchTermsSql,
 } from "~/server/generic/search/repo/search-lexical";
-import { searchLocationPathCtes } from "~/server/generic/search/repo/search-location-path";
-import {
-  findRelatedSearchCandidates,
-  raceWithSignal,
-  hydrateHits,
-  hydrateSearchHitRefs,
-  readSearchHitRefs,
-  type InternalSearchCandidate,
-} from "~/server/generic/search/service/search.service";
-import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { liveAliasSql } from "~/server/lib/live-row";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import {
   foldSearchResultGroups,
-  type ProductGroupMembership,
-  searchGroupProductShortcode,
+  productGroupMembershipSchema,
 } from "./product-group-fold";
+import {
+  type InternalSearchCandidate,
+  publicSearchHit,
+  searchCandidateRowSchema,
+  toSearchCandidate,
+} from "./search-candidate";
 import { SearchTimings } from "./search-diagnostics";
 
 const MAX_GROUP_CANDIDATES = 200;
-const grouping = (entity: InternalSearchCandidate["entityKind"]) =>
-  kernelScaffold(entity)?.search?.productGrouping;
-const isPlace = (candidate: InternalSearchCandidate) =>
-  kernelScaffold(candidate.entityKind)?.search?.placeIntent === true;
 
-const candidateRelationSchema = z.object({
-  entityKind: searchableEntitySchema,
-  entityId: z.uuid(),
-  productId: z.uuid().nullable(),
-});
+const candidateKey = (candidate: InternalSearchCandidate) =>
+  entityRefKey(candidate.entityKind, candidate.entityId);
 
-const placementRowSchema = rawSearchInventoryPlacement.extend({
-  productId: z.uuid(),
-});
-
-const componentEdgeSchema = z.object({
-  parentProductId: z.uuid(),
-  componentProductId: z.uuid(),
-  componentQuantity: z.number().int().positive(),
-});
-
-const candidateKey = (candidate: {
-  entityKind: SearchableEntity;
-  entityId: string;
-}) => entityRefKey(candidate.entityKind, candidate.entityId);
-
-const destinationFromHit = (hit: SearchHit): SearchDestination => ({
-  id: hit.id,
-  entityKind: hit.entityKind,
-  title: hit.title,
-  subtitle: hit.subtitle,
-  emoji: hit.emoji,
-  typeHint: hit.typeHint,
-  imageUrl: hit.imageUrl,
-  facts: hit.facts,
-  ...(hit.fieldFacts !== undefined ? { fieldFacts: hit.fieldFacts } : {}),
-});
-
-const publicHitFromCandidate = (
-  candidate: InternalSearchCandidate,
-): SearchHit => ({
-  id: candidate.id,
-  entityKind: candidate.entityKind,
-  title: candidate.title,
-  subtitle: candidate.subtitle,
-  emoji: candidate.emoji ?? null,
-  typeHint: candidate.typeHint,
-  imageUrl: candidate.imageUrl ?? null,
-  facts: [...candidate.facts],
-  ...(candidate.fieldFacts !== undefined
-    ? { fieldFacts: candidate.fieldFacts }
-    : {}),
-  scores: candidate.scores,
-  matchKind: candidate.matchKind,
-  matchField: candidate.matchField,
-  matchReason: candidate.matchReason,
-  matchTerms: candidate.matchTerms,
-  ...(candidate.matchSnippet !== undefined
-    ? { matchSnippet: candidate.matchSnippet }
-    : {}),
-});
-
-interface PreloadedProductProjection {
-  destination: SearchDestination;
-  placementSummary: SearchPlacementSummary | null;
-}
-
-const groupedLexicalRowSchema = searchHitSchema
-  .omit({
-    imageUrl: true,
-    fieldFacts: true,
-    matchKind: true,
-    matchReason: true,
-  })
+export const searchGroupProductRowSchema = searchDestinationSchema
+  .omit({ imageUrl: true, fieldFacts: true })
   .extend({
-    entityId: z.uuid(),
-    groupProductId: z.uuid().nullable(),
-    groupRole: z.enum(["anchor", "activity"]).nullable(),
+    productId: z.uuid(),
     coverImageKey: z.string().nullable(),
     fieldFacts: z.record(z.string(), z.json()).nullable(),
     placementSummary: searchPlacementSummarySchema.nullable(),
-    tier: z.number(),
-    textRank: z.number(),
-    trigramSimilarity: z.number(),
-    prodShortcode: z.string().nullable(),
-    prodTitle: z.string().nullable(),
-    prodSubtitle: z.string().nullable(),
-    prodTypeHint: z.string().nullable(),
-    prodEmoji: z.string().nullable(),
-    prodCoverImageKey: z.string().nullable(),
-    prodFacts: z.array(z.string()).nullable(),
-    prodFieldFacts: z.record(z.string(), z.json()).nullable(),
-    prodPlacementSummary: searchPlacementSummarySchema.nullable(),
+    membership: productGroupMembershipSchema.nullable(),
   });
+type SearchGroupProduct = z.output<typeof searchGroupProductRowSchema>;
 
 const groupedLexicalBatchSchema = z.object({
-  hits: z.array(groupedLexicalRowSchema),
+  hits: z.array(
+    searchCandidateRowSchema
+      .omit({ matchKind: true, matchReason: true })
+      .extend({ tier: z.number() }),
+  ),
+  products: z.array(searchGroupProductRowSchema),
   countsByKind: groupedSearchOutSchema.shape.countsByKind,
   cappedKinds: groupedSearchOutSchema.shape.cappedKinds,
   directCount: z.number().int().nonnegative(),
@@ -171,7 +78,7 @@ const groupedLexicalBatchSchema = z.object({
 
 /**
  * Single-query grouped lexical retrieval: collapses duplicate product anchors
- * inside SQL and joins linked Product projections in the same round trip.
+ * inside SQL and reads the linked Products in the same round trip.
  */
 async function findGroupedLexicalCandidates(
   db: Database,
@@ -179,7 +86,6 @@ async function findGroupedLexicalCandidates(
 ): Promise<
   Omit<z.output<typeof groupedLexicalBatchSchema>, "hits"> & {
     candidates: InternalSearchCandidate[];
-    preloadedProducts: Map<string, PreloadedProductProjection>;
   }
 > {
   const query = parseLexicalQuery(input.query);
@@ -187,7 +93,7 @@ async function findGroupedLexicalCandidates(
   if (!query || entityKinds.length === 0)
     return {
       candidates: [],
-      preloadedProducts: new Map(),
+      products: [],
       countsByKind: {},
       cappedKinds: [],
       directCount: 0,
@@ -200,7 +106,6 @@ async function findGroupedLexicalCandidates(
     : input.limit;
   const anchorRole = "anchor";
   const activityRole = "activity";
-  const productEntitySql = searchEntitySql("product");
   const financialTxEntitySql = searchEntitySql("financialTransaction");
   const sourceTxEntitySql = searchEntitySql("sourceTransactionRecord");
   const highVolumeKindCap = Math.max(
@@ -284,51 +189,37 @@ async function findGroupedLexicalCandidates(
     classified AS (
       SELECT sd."entityId"::text AS "entityId", e."shortcode" AS id, sd."entityKind",
         sd.title, sd.subtitle, sd."typeHint",
-        sd.emoji, sd."coverImageKey", sd.facts, sd."fieldFacts",
-        sd."groupProductId"::text AS "groupProductId", sd."groupRole", sd."placementSummary",
+        ${storedDisplaySql("sd")},
         sd.body, sd."imageText",
-        prod_e."shortcode" AS "prodShortcode",
-        prod_sd.title AS "prodTitle",
-        prod_sd.subtitle AS "prodSubtitle",
-        prod_sd."typeHint" AS "prodTypeHint",
-        prod_sd.emoji AS "prodEmoji",
-        prod_sd."coverImageKey" AS "prodCoverImageKey",
-        prod_sd.facts AS "prodFacts",
-        prod_sd."fieldFacts" AS "prodFieldFacts",
-        prod_sd."placementSummary" AS "prodPlacementSummary",
         ${matchFieldSql(query)} AS "matchField",
         r.tier, r.kind_priority, r.text_rank, r.sim_rank, r."updatedAt", e."shortcode"
       FROM ranked r
       JOIN "SearchDocument" sd ON sd.id = r.id
       JOIN "Entity" e ON e."id" = sd."entityId"
-      LEFT JOIN "SearchDocument" prod_sd
-        ON prod_sd."entityKind" = ${productEntitySql}
-        AND prod_sd."entityId" = sd."groupProductId"
-        AND ${liveAliasSql("prod_sd")}
-      LEFT JOIN "Entity" prod_e ON prod_e.id = prod_sd."entityId"
       JOIN q ON q.kind = sd."entityKind"
     ),
     hits AS (
       SELECT c."entityId", c.id, c."entityKind", c.title, c.subtitle, c."typeHint",
         c.emoji, c."coverImageKey", c.facts, c."fieldFacts",
-        c."groupProductId", c."groupRole", c."placementSummary",
-        c."prodShortcode", c."prodTitle", c."prodSubtitle", c."prodTypeHint",
-        c."prodEmoji", c."prodCoverImageKey", c."prodFacts", c."prodFieldFacts",
-        c."prodPlacementSummary", c.tier, c.text_rank AS "textRank", c.sim_rank AS "trigramSimilarity",
-        c."matchField",
+        c."groupProductId", c.tier, c."matchField",
+        jsonb_build_object('tier', c.tier, 'textRank', c.text_rank, 'trigramSimilarity', c.sim_rank) AS scores,
         ${searchTermsSql(input.query)} AS "matchTerms",
         ${matchSnippetSql(query)} AS "matchSnippet"
       FROM classified c
       ORDER BY c.tier, c.kind_priority, c.text_rank DESC, c.sim_rank DESC, c."updatedAt" DESC, c."shortcode" ASC
-    )
+    ),
+    products AS (${searchGroupProductsSql(
+      sql`SELECT DISTINCT "groupProductId"::uuid AS id FROM classified`,
+    )})
     SELECT
       facets."countsByKind", facets."directCount",
       (SELECT coalesce(jsonb_agg("entityKind"), '[]'::jsonb) FROM capped) AS "cappedKinds",
       (SELECT count(*)::integer FROM typos) AS "fuzzyCount",
       (SELECT coalesce(jsonb_agg(hits), '[]'::jsonb) FROM hits) AS hits,
+      (SELECT coalesce(jsonb_agg(products), '[]'::jsonb) FROM products) AS products,
       CASE
         WHEN facets."directCount" = 0
-          THEN ${unindexedSearchDocumentsSql(entityKinds)}
+          THEN ${pendingSearchDocumentsSql(entityKinds)}
         ELSE 0
       END AS "unindexedCount"
     FROM facets
@@ -345,238 +236,21 @@ async function findGroupedLexicalCandidates(
     },
   );
 
-  const preloadedProducts = new Map<string, PreloadedProductProjection>();
-  const candidates: InternalSearchCandidate[] = [];
-  const { hits, ...counts } = batch;
-  for (const row of hits) {
-    const { fieldFacts } = row;
-    const projected = fieldFacts !== null;
-    candidates.push({
-      entityId: row.entityId,
-      id: row.id,
-      entityKind: row.entityKind,
-      title: row.title,
-      subtitle: row.subtitle,
-      emoji: row.emoji,
-      typeHint: row.typeHint,
-      imageUrl: resolveSearchCoverUrl(row.coverImageKey),
-      facts: row.facts,
-      ...(projected ? { fieldFacts } : {}),
-      groupProductId: row.groupProductId,
-      groupRole: row.groupRole,
-      placementSummary: row.placementSummary,
-      scores: {
-        tier: row.tier,
-        textRank: row.textRank,
-        trigramSimilarity: row.trigramSimilarity,
-      },
-      matchField: row.matchField,
-      ...describeLexicalMatch(row.tier, row.matchField),
-      matchTerms: row.matchTerms,
+  const { hits, ...rest } = batch;
+  return {
+    ...rest,
+    candidates: hits.map(({ tier, ...row }) => ({
+      ...toSearchCandidate({
+        ...row,
+        ...describeLexicalMatch(tier, row.matchField),
+      }),
       matchSnippet: cleanSnippet(row.matchSnippet),
-      projected,
-    });
-    if (
-      row.groupProductId &&
-      row.prodShortcode &&
-      row.prodTitle &&
-      !preloadedProducts.has(row.groupProductId)
-    ) {
-      const { prodFieldFacts } = row;
-      preloadedProducts.set(row.groupProductId, {
-        destination: {
-          id: row.prodShortcode,
-          entityKind: "product",
-          title: row.prodTitle,
-          subtitle: row.prodSubtitle,
-          emoji: row.prodEmoji,
-          typeHint: row.prodTypeHint,
-          imageUrl: resolveSearchCoverUrl(row.prodCoverImageKey),
-          facts: row.prodFacts ?? [],
-          ...(prodFieldFacts !== null ? { fieldFacts: prodFieldFacts } : {}),
-        },
-        placementSummary: row.prodPlacementSummary,
-      });
-    }
-  }
-  return { ...counts, candidates, preloadedProducts };
-}
-
-async function loadCandidateRelations(
-  db: Database,
-  candidates: InternalSearchCandidate[],
-) {
-  if (candidates.length === 0) return [];
-  const refs = searchRequestedRows(
-    candidates,
-    { entityKind: "text", entityId: "uuid" },
-    "refs",
-  );
-  const productId = searchGroupingProductIdSql(
-    candidates.map((candidate) => candidate.entityKind),
-    grouping,
-  );
-  return executeSearchDocumentSql(
-    db,
-    candidateRelationSchema,
-    sql`
-      WITH refs AS (SELECT * FROM ${refs.from})
-      SELECT refs."entityKind", refs."entityId"::text AS "entityId",
-        (${productId})::text AS "productId"
-      FROM refs
-    `,
-  );
-}
-
-async function loadProductPlacements(db: Database, productIds: string[]) {
-  if (productIds.length === 0)
-    return new Map<string, SearchInventoryPlacement[]>();
-  const requested = searchRequestedRows(
-    productIds.map((productId) => ({ productId })),
-    { productId: "uuid" },
-    "requested_rows",
-  );
-  const rows = await executeSearchDocumentSql(
-    db,
-    placementRowSchema,
-    sql`
-      WITH RECURSIVE requested AS (SELECT * FROM ${requested.from}),
-      live_placements AS (
-        SELECT ie.id, ie.shortcode, ie."productId", ie."locationId",
-          jsonb_build_object('value', ie."amountValue", 'unit', ie."amountUnit") AS amount,
-          ie.placement
-        FROM "InventoryEntry" ie
-        JOIN requested r ON r."productId" = ie."productId"
-        JOIN "Product" p ON p.id = ie."productId" AND ${liveAliasSql("p")}
-        WHERE ${liveAliasSql("ie")}
-      ),
-      ${searchLocationPathCtes(sql`SELECT DISTINCT "locationId" FROM live_placements`)}
-      SELECT lp."productId"::text AS "productId", lp.shortcode AS id,
-        l.shortcode AS "locationId",
-        COALESCE(path.path, l.name) AS "locationPath",
-        lp.amount, lp.placement
-      FROM live_placements lp
-      JOIN "Location" l ON l.id = lp."locationId" AND ${liveAliasSql("l")}
-      LEFT JOIN location_paths path ON path."locationId" = lp."locationId"
-      ORDER BY "locationPath", lp.placement, lp.shortcode
-    `,
-  );
-  // Search can be the isolate's first operation. Load canonical field facts
-  // explicitly rather than depending on another route's scaffold registration.
-  const inventoryScaffold = await loadEntityScaffold("inventory");
-  const { fieldReads } = await inventoryScaffold.get(
-    db,
-    rows.map((row) => row.id),
-    [],
-    undefined,
-    { includeFieldReads: true },
-  );
-  const canonical = await publicFieldEnvelopeRows({
-    db,
-    entity: "inventory",
-    schema: searchInventoryPlacementSchema,
-    rows,
-    contexts: fieldReads,
-  });
-  const byProduct = new Map<string, SearchInventoryPlacement[]>();
-  for (const [index, row] of rows.entries()) {
-    const productId = row.productId;
-    const placement = canonical[index];
-    if (!placement)
-      throw new Error("Search placement batch lost a selected row");
-    const placements = byProduct.get(productId) ?? [];
-    placements.push(placement);
-    byProduct.set(productId, placements);
-  }
-  return byProduct;
-}
-
-async function loadComponentPlacements(
-  db: Database,
-  parentProductIds: string[],
-) {
-  if (parentProductIds.length === 0)
-    return new Map<string, SearchComponentPlacement[]>();
-  const requested = searchRequestedRows(
-    parentProductIds.map((productId) => ({ productId })),
-    { productId: "uuid" },
-    "requested_rows",
-  );
-  const edges = await executeSearchDocumentSql(
-    db,
-    componentEdgeSchema,
-    sql`
-      WITH requested AS (SELECT * FROM ${requested.from})
-      SELECT pc."fromEntityId"::text AS "parentProductId",
-        pc."toEntityId"::text AS "componentProductId",
-        pc.quantity AS "componentQuantity"
-      FROM "EntityLink" pc
-      JOIN requested r ON r."productId" = pc."fromEntityId"
-      JOIN "Product" parent
-        ON parent.id = pc."fromEntityId" AND ${liveAliasSql("parent")}
-      JOIN "Product" component
-        ON component.id = pc."toEntityId" AND ${liveAliasSql("component")}
-      WHERE ${liveAliasSql("pc")} AND pc."kind" = 'productComponent'
-      ORDER BY pc."fromEntityId", component.name, pc."toEntityId"
-    `,
-  );
-  const componentProductIds = [
-    ...new Set(edges.map((edge) => edge.componentProductId)),
-  ];
-  const [componentHits, placementsByProduct] = await Promise.all([
-    hydrateSearchHitRefs(
-      db,
-      componentProductIds.map((entityId) => ({
-        entityKind: "product" as const,
-        entityId,
-      })),
-    ),
-    loadProductPlacements(db, componentProductIds),
-  ]);
-  const componentById = new Map(
-    componentHits.map((hit) => [hit.entityId, destinationFromHit(hit)]),
-  );
-  const byParent = new Map<string, SearchComponentPlacement[]>();
-  for (const edge of edges) {
-    const component = componentById.get(edge.componentProductId);
-    if (!component) continue;
-    const rows = byParent.get(edge.parentProductId) ?? [];
-    for (const placement of placementsByProduct.get(edge.componentProductId) ??
-      []) {
-      rows.push({
-        component,
-        componentQuantity: edge.componentQuantity,
-        placement,
-      });
-    }
-    if (rows.length > 0) byParent.set(edge.parentProductId, rows);
-  }
-  return byParent;
-}
-
-async function addCandidateImages(
-  db: Database,
-  candidates: InternalSearchCandidate[],
-) {
-  const images = await resolveEntityDisplayImages(db, candidates);
-  return new Map(
-    candidates.map((candidate) => {
-      const { entityId, ...hit } = candidate;
-      return [
-        candidateKey(candidate),
-        {
-          ...hit,
-          imageUrl:
-            images.get(entityRefKey(candidate.entityKind, entityId))?.url ??
-            null,
-        } satisfies SearchHit,
-      ];
-    }),
-  );
+    })),
+  };
 }
 
 /** Notes and photo captions rank below every name, whatever kind it names. */
-const matchRank = (hit: Pick<SearchHit, "matchKind" | "matchField">) =>
+const matchRank = (hit: InternalSearchCandidate) =>
   hit.matchKind === "text" &&
   (hit.matchField === "body" || hit.matchField === "imageCaption")
     ? 3
@@ -601,8 +275,10 @@ interface MutableEntityGroup {
 
 type MutableGroup = MutableProductGroup | MutableEntityGroup;
 
+const isPlace = (candidate: InternalSearchCandidate) =>
+  searchResultRole(candidate.entityKind) === "place";
 const isProductCandidate = (candidate: InternalSearchCandidate) =>
-  grouping(candidate.entityKind)?.role === "anchor";
+  searchResultRole(candidate.entityKind) === "anchor";
 
 function mergeProductCandidate(
   group: MutableProductGroup,
@@ -629,7 +305,6 @@ function mergeActivityCandidate(
 
 function collectMutableGroups(
   candidates: InternalSearchCandidate[],
-  relationByCandidate: Map<string, string | null>,
   groupingEnabled: boolean,
 ): MutableGroup[] {
   const groups: MutableGroup[] = [];
@@ -637,7 +312,7 @@ function collectMutableGroups(
   if (groupingEnabled) {
     for (const [ordinal, candidate] of candidates.entries()) {
       if (!isProductCandidate(candidate)) continue;
-      const productId = relationByCandidate.get(candidateKey(candidate));
+      const productId = candidate.groupProductId;
       if (!productId) continue;
       const existing = productGroups.get(productId);
       if (existing) {
@@ -658,10 +333,11 @@ function collectMutableGroups(
   }
 
   for (const [ordinal, candidate] of candidates.entries()) {
-    const productId = relationByCandidate.get(candidateKey(candidate)) ?? null;
+    const productId = candidate.groupProductId;
+    const activity = searchResultRole(candidate.entityKind) === "activity";
     const productGroup = productId ? productGroups.get(productId) : undefined;
     if (productGroup && isProductCandidate(candidate)) continue;
-    if (productGroup && grouping(candidate.entityKind)?.role === "activity") {
+    if (productGroup && activity) {
       mergeActivityCandidate(productGroup, candidate, ordinal);
       continue;
     }
@@ -670,10 +346,7 @@ function collectMutableGroups(
       key: candidateKey(candidate),
       candidate,
       ordinal,
-      linkedProductId:
-        grouping(candidate.entityKind)?.role === "activity" && productId
-          ? productId
-          : null,
+      linkedProductId: activity ? productId : null,
     });
   }
   return groups;
@@ -713,20 +386,14 @@ function sortMutableGroups(
 
 export function groupSearchCandidates(
   candidates: InternalSearchCandidate[],
-  relationByCandidate: Map<string, string | null>,
   groupingEnabled: boolean,
 ) {
-  const groups = collectMutableGroups(
-    candidates,
-    relationByCandidate,
-    groupingEnabled,
-  );
+  const groups = collectMutableGroups(candidates, groupingEnabled);
   sortMutableGroups(groups, candidates);
   return groups;
 }
 
-async function selectSearchGroups(
-  db: Database,
+export function selectSearchGroups(
   candidates: InternalSearchCandidate[],
   input: SearchQueryInput,
 ) {
@@ -734,177 +401,72 @@ async function selectSearchGroups(
     (candidate) =>
       candidate.matchKind === "exact" && candidate.matchField === "shortcode",
   );
-  const sourceCandidates = exactShortcode ? [exactShortcode] : candidates;
-  const groupingEnabled = !searchScopeNarrowed(input) && !exactShortcode;
-  const relationByCandidate = new Map<string, string | null>();
-  const unprojectedForRelations: InternalSearchCandidate[] = [];
-  for (const candidate of sourceCandidates) {
-    const rule = grouping(candidate.entityKind);
-    if (!rule || (!groupingEnabled && rule.role !== "activity")) continue;
-    if (candidate.projected) {
-      relationByCandidate.set(
-        candidateKey(candidate),
-        candidate.groupProductId ?? null,
-      );
-    } else {
-      unprojectedForRelations.push(candidate);
-    }
-  }
-  if (unprojectedForRelations.length > 0) {
-    const relations = await loadCandidateRelations(db, unprojectedForRelations);
-    for (const relation of relations) {
-      relationByCandidate.set(candidateKey(relation), relation.productId);
-    }
-  }
   return groupSearchCandidates(
-    sourceCandidates,
-    relationByCandidate,
-    groupingEnabled,
+    exactShortcode ? [exactShortcode] : candidates,
+    !searchScopeNarrowed(input) && !exactShortcode,
   ).slice(0, input.limit);
 }
 
-async function hydrateSearchGroups(
-  db: Database,
-  selectedGroups: MutableGroup[],
-  preloadedProducts: ReadonlyMap<
-    string,
-    PreloadedProductProjection
-  > = new Map(),
-): Promise<SearchResultGroup[]> {
-  if (!selectedGroups.length) return [];
-  const selectedProductIds = selectedGroups.flatMap((group) =>
-    group.kind === "product" ? [group.productId] : [],
-  );
-  const productRefs = [
-    ...new Set([
-      ...selectedProductIds,
-      ...selectedGroups.flatMap((group) =>
-        group.kind === "entity" && group.linkedProductId
-          ? [group.linkedProductId]
-          : [],
-      ),
-    ]),
-  ];
-  const allCandidates = selectedGroups.flatMap((group) =>
-    group.kind === "entity"
-      ? [group.candidate]
-      : [group.bestCandidate, ...group.activityCandidates],
-  );
-  const missingProductRefs = productRefs.filter(
-    (productId) => !preloadedProducts.has(productId),
-  );
-  const unprojectedCandidates = allCandidates.filter(
-    (candidate) => !candidate.projected,
-  );
-  const [missingProductCandidates, fallbackHitByCandidate] = await Promise.all([
-    missingProductRefs.length > 0
-      ? readSearchHitRefs(
-          db,
-          missingProductRefs.map((entityId) => ({
-            entityKind: "product" as const,
-            entityId,
-          })),
-        )
-      : Promise.resolve([]),
-    unprojectedCandidates.length > 0
-      ? addCandidateImages(db, unprojectedCandidates)
-      : Promise.resolve(new Map<string, SearchHit>()),
-  ]);
+const productDestination = ({
+  productId: _productId,
+  coverImageKey,
+  fieldFacts,
+  placementSummary: _placementSummary,
+  membership: _membership,
+  ...row
+}: SearchGroupProduct): SearchDestination => ({
+  ...row,
+  imageUrl: resolveSearchCoverUrl(coverImageKey),
+  ...(fieldFacts ? { fieldFacts } : {}),
+});
 
-  const productById = new Map<string, SearchDestination>();
-  const summaryByProduct = new Map<string, SearchPlacementSummary | null>();
-  for (const [productId, preloaded] of preloadedProducts) {
-    productById.set(productId, preloaded.destination);
-    summaryByProduct.set(productId, preloaded.placementSummary);
-  }
-  for (const candidate of missingProductCandidates) {
-    summaryByProduct.set(
-      candidate.entityId,
-      candidate.placementSummary ?? null,
-    );
-  }
-  for (const hit of await hydrateHits(db, missingProductCandidates)) {
-    productById.set(hit.entityId, destinationFromHit(hit));
-  }
-  const hitByCandidate = new Map<string, SearchHit>(fallbackHitByCandidate);
-  for (const candidate of allCandidates) {
-    if (candidate.projected) {
-      hitByCandidate.set(
-        candidateKey(candidate),
-        publicHitFromCandidate(candidate),
-      );
-    }
-  }
-
-  const hitFor = (candidate: InternalSearchCandidate) => {
-    const hit = hitByCandidate.get(candidateKey(candidate));
-    if (!hit) throw new Error("Selected search candidate has no hydrated hit");
-    return hit;
-  };
-  const result: SearchResultGroup[] = [];
-  for (const group of selectedGroups) {
+/** Shape selected groups from their stored rows, then fold Product siblings. */
+export function buildSearchGroups(
+  selected: readonly MutableGroup[],
+  products: readonly SearchGroupProduct[],
+): SearchResultGroup[] {
+  const productById = new Map(products.map((row) => [row.productId, row]));
+  const groups = selected.map((group): SearchResultGroup => {
     if (group.kind === "entity") {
-      const primary = hitFor(group.candidate);
-      result.push({
+      const linked = productById.get(group.linkedProductId ?? "");
+      return {
         kind: "entity",
         key: group.key,
-        primary,
-        linkedProduct: group.linkedProductId
-          ? (productById.get(group.linkedProductId) ?? null)
-          : null,
-      });
-      continue;
+        primary: publicSearchHit(group.candidate),
+        linkedProduct: linked ? productDestination(linked) : null,
+      };
     }
-    const primary = productById.get(group.productId);
-    const bestMatch = hitFor(group.bestCandidate);
-    if (!primary) {
-      result.push({
+    const bestMatch = publicSearchHit(group.bestCandidate);
+    const product = productById.get(group.productId);
+    if (!product)
+      return {
         kind: "entity",
         key: candidateKey(group.bestCandidate),
         primary: bestMatch,
         linkedProduct: null,
-      });
-      continue;
-    }
-    const summary = summaryByProduct.get(group.productId);
-    result.push({
+      };
+    const placement = product.placementSummary;
+    return {
       kind: "product",
       key: group.key,
-      primary,
+      primary: productDestination(product),
       bestMatch,
-      placementCount: summary?.placementCount ?? 0,
-      componentPlacementCount: summary?.componentPlacementCount ?? 0,
-      locationPaths: summary?.locationPaths ?? [],
+      placementCount: placement?.placementCount ?? 0,
+      componentPlacementCount: placement?.componentPlacementCount ?? 0,
+      locationPaths: placement?.locationPaths ?? [],
       placements: [],
       componentPlacements: [],
-      matchedActivity: group.activityCandidates.map(hitFor),
-    });
-  }
-  return result;
-}
-
-async function foldSearchProductGroups(
-  db: Database,
-  groups: readonly SearchResultGroup[],
-): Promise<SearchResultGroup[]> {
-  const shortcodes = [
-    ...new Set(
-      groups.flatMap((group) => {
-        const code = searchGroupProductShortcode(group);
-        return code ? [code] : [];
-      }),
+      matchedActivity: group.activityCandidates.map(publicSearchHit),
+    };
+  });
+  return foldSearchResultGroups(
+    groups,
+    new Map(
+      products.flatMap(({ id, membership }) =>
+        membership ? [[id, membership] as const] : [],
+      ),
     ),
-  ];
-  if (shortcodes.length < 2) return [...groups];
-  const rows = await loadProductGroupMembershipsByShortcode(db, shortcodes);
-  if (rows.length < 2) return [...groups];
-  const memberships = new Map<string, ProductGroupMembership>(
-    rows.map((row) => [
-      row.shortcode,
-      { brandId: row.brandId, groupKey: row.groupKey, facts: row.facts },
-    ]),
   );
-  return foldSearchResultGroups(groups, memberships);
 }
 
 export async function findGroupedSearchHits(
@@ -912,25 +474,10 @@ export async function findGroupedSearchHits(
   input: SearchQueryInput,
 ): Promise<z.output<typeof groupedSearchOutSchema>> {
   const timings = new SearchTimings();
-  const {
-    candidates,
-    preloadedProducts,
-    countsByKind,
-    cappedKinds,
-    directCount,
-    fuzzyCount,
-    unindexedCount,
-  } = await timings.measure("sql", () =>
-    findGroupedLexicalCandidates(db, input),
-  );
-  const selected = await timings.measure("grouping", () =>
-    selectSearchGroups(db, candidates, input),
-  );
-  const hydrated = await timings.measure("hydration", () =>
-    hydrateSearchGroups(db, selected, preloadedProducts),
-  );
-  const groups = await timings.measure("productGroupFold", () =>
-    foldSearchProductGroups(db, hydrated),
+  const { candidates, products, countsByKind, cappedKinds, ...counts } =
+    await timings.measure("sql", () => findGroupedLexicalCandidates(db, input));
+  const groups = await timings.measure("grouping", async () =>
+    buildSearchGroups(selectSearchGroups(candidates, input), products),
   );
   return {
     groups,
@@ -939,81 +486,14 @@ export async function findGroupedSearchHits(
     diagnostics: timings.diagnostics({
       readPolicy: "cached",
       parsedTerms: searchTerms(input.query),
-      directCount,
-      fuzzyCount,
-      usedFuzzy: fuzzyCount > 0,
+      directCount: counts.directCount,
+      fuzzyCount: counts.fuzzyCount,
+      usedFuzzy: counts.fuzzyCount > 0,
       candidateCount: candidates.length,
       returnedCount: groups.length,
-      ...(unindexedCount > 0 ? { unindexedCount } : {}),
-    }),
-  };
-}
-
-/** Lazy-load full placement and kit-content rows for one Product family. */
-export async function loadSearchProductFamily(
-  db: Database,
-  productCode: string,
-): Promise<SearchProductFamilyOut> {
-  const productEntityId = await resolveLiveShortcode(
-    db,
-    productCode,
-    "product",
-  );
-  if (!productEntityId) {
-    return { placements: [], componentPlacements: [] };
-  }
-  const [placementsByProduct, componentPlacementsByProduct] = await Promise.all(
-    [
-      loadProductPlacements(db, [productEntityId]),
-      loadComponentPlacements(db, [productEntityId]),
-    ],
-  );
-  return {
-    placements: placementsByProduct.get(productEntityId) ?? [],
-    componentPlacements:
-      componentPlacementsByProduct.get(productEntityId) ?? [],
-  };
-}
-
-export async function findRelatedSearchGroups(
-  db: Database,
-  input: SearchQueryInput,
-  signal?: AbortSignal,
-) {
-  const timings = new SearchTimings();
-  const related = await findRelatedSearchCandidates(
-    db,
-    { ...input, limit: Math.min(Math.max(input.limit * 4, 32), 50) },
-    undefined,
-    50,
-    timings,
-    signal,
-  );
-  const { results, ...coverage } = related;
-  if (related.status === "unavailable") return { ...coverage, groups: [] };
-  signal?.throwIfAborted();
-  const selected = await raceWithSignal(
-    timings.measure("grouping", () => selectSearchGroups(db, results, input)),
-    signal,
-  );
-  signal?.throwIfAborted();
-  const hydrated = await raceWithSignal(
-    timings.measure("hydrate", () => hydrateSearchGroups(db, selected)),
-    signal,
-  );
-  signal?.throwIfAborted();
-  const groups = await raceWithSignal(
-    timings.measure("productGroupFold", () =>
-      foldSearchProductGroups(db, hydrated),
-    ),
-    signal,
-  );
-  return {
-    ...coverage,
-    groups,
-    diagnostics: timings.diagnostics({
-      ...coverage.diagnostics,
-      returnedCount: groups.length,
+      ...(counts.unindexedCount > 0
+        ? { unindexedCount: counts.unindexedCount }
+        : {}),
     }),
   };
 }

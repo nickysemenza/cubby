@@ -137,12 +137,26 @@ export const renderKernelBindingsArtifacts = (
       .filter((entity) => entity.searchKeywords.length)
       .map((entity) => [entity.key, entity.searchKeywords]),
   );
+  const resultRoles = Object.fromEntries(
+    entities.flatMap((entity) =>
+      entity.searchResultRole ? [[entity.key, entity.searchResultRole]] : [],
+    ),
+  );
+  const searchTables = Object.fromEntries(
+    entities.flatMap((entity) =>
+      entity.descriptor.searchable && entity.table
+        ? [[entity.key, entity.table.name]]
+        : [],
+    ),
+  );
   return [
     {
-      relativePath: "apps/web/src/server/generated/search-keywords.gen.ts",
+      relativePath: "apps/web/src/server/generated/search-entities.gen.ts",
       source: rawSource(
         generatedHeader +
-          `export const SEARCH_KEYWORDS = ${JSON.stringify(keywords)} as const;\n`,
+          `export const SEARCH_KEYWORDS = ${JSON.stringify(keywords)} as const;\n` +
+          `export const SEARCH_RESULT_ROLES = ${JSON.stringify(resultRoles)} as const;\n` +
+          `export const SEARCH_TABLES = ${JSON.stringify(searchTables)} as const;\n`,
       ),
     },
     {

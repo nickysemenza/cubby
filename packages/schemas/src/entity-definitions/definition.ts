@@ -89,6 +89,12 @@ const buildMetadataSchemas = () => {
           z.strictObject({
             mode: z.enum(["semantic", "lexical"]),
             inputs: z.array(derivedInputSchema).min(1),
+            /**
+             * How grouped search places a hit. An `anchor` opens its Product's
+             * group, an `activity` folds into it, and a `place` leads when the
+             * query names it. Others stand alone.
+             */
+            resultRole: z.enum(["anchor", "activity", "place"]).optional(),
           }),
         ])
         .transform((search) => {
@@ -97,6 +103,8 @@ const buildMetadataSchemas = () => {
             enabled: mode !== false,
             embedding: mode === "semantic",
             inputs: typeof search === "object" ? search.inputs : [],
+            resultRole:
+              typeof search === "object" ? search.resultRole : undefined,
           };
         }),
       capabilities: entityCapabilitiesMetadataSchema,

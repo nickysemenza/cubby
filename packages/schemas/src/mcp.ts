@@ -16,11 +16,8 @@ import { createPaginatedResponseSchema } from "./pagination";
 
 import { measureEstimate } from "./nutrition";
 import { recipeCostingExplain } from "./recipe";
-import {
-  searchHitsOut,
-  searchQueryInputFields,
-  similarEntitiesOut,
-} from "./search";
+import { searchHitsOut, searchQueryInputFields } from "./search";
+import { similarEntitiesOut } from "./search-related";
 import { importRecipeSchema } from "./import-recipe";
 
 const usdaFoodSharedFields = {

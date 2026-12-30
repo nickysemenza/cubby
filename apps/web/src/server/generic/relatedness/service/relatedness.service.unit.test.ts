@@ -1,5 +1,5 @@
-import type { SimilarEntitiesOut } from "@cubby/schemas/search";
 import { searchHitSchema } from "@cubby/schemas/search";
+import type { SimilarEntitiesOut } from "@cubby/schemas/search-related";
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -44,7 +44,7 @@ function dependenciesFor(
       results: [],
     }),
     readScalarOverlaps: async () => [],
-    hydrateSearchHitRefs: async () => [],
+    readSearchHitRefs: async () => [],
     readSearchDocumentContexts: async () => new Map(),
     rerankContexts: async () => null,
   };
@@ -82,14 +82,16 @@ describe("getEntityRelatedness", () => {
         { entityId: testEntityId("recipe", "score"), values: ["useful"] },
         { entityId: testEntityId("recipe", "hidden"), values: ["old"] },
       ],
-      hydrateSearchHitRefs: async () => [
+      readSearchHitRefs: async () => [
         {
           ...searchHit(scoreId, "Scored recipe"),
           entityId: testEntityId("recipe", "score"),
+          groupProductId: null,
         },
         {
           ...searchHit(hiddenId, "Tag-only recipe"),
           entityId: testEntityId("recipe", "hidden"),
+          groupProductId: null,
         },
       ],
     });
