@@ -63,6 +63,7 @@ function TableFooterBarImpl<TItem extends RowData>({
 }) {
   const totals = table.options.meta?.serverTotals;
   const sums = totals?.sums;
+  const previousRows = table.options.meta?.previousRows;
   const visibleColumns = declaresTotals
     ? undefined
     : table.getVisibleLeafColumns();
@@ -70,7 +71,7 @@ function TableFooterBarImpl<TItem extends RowData>({
     ? undefined
     : table.getFilteredRowModel().rows;
   const money = useMemo(() => {
-    if (!visibleColumns || !filteredRows) return [];
+    if (!visibleColumns || !filteredRows || previousRows) return [];
     return visibleColumns.flatMap((column) => {
       if (column.columnDef.meta?.valueKind !== "money") return [];
       const kind = columnMoneySummary(column);
@@ -91,7 +92,7 @@ function TableFooterBarImpl<TItem extends RowData>({
         partial: hasMore,
       }));
     });
-  }, [visibleColumns, filteredRows, sums, hasMore]);
+  }, [visibleColumns, filteredRows, sums, hasMore, previousRows]);
   const count = recordCount({
     known: totals?.totalCount,
     loaded: loadedRows,

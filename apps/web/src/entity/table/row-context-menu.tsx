@@ -41,6 +41,8 @@ export function useRowContextMenu<TItem extends RowData>(
     x: number;
     y: number;
   } | null>(null);
+  const previousRows = table.options.meta?.previousRows;
+  if (previousRows && target) setTarget(null);
   const items = table
     .getAllLeafColumns()
     .find((column) => column.columnDef.meta?.entityColumnRole === "action")

@@ -1,8 +1,11 @@
+import type { RowSelectionState } from "@tanstack/react-table";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { attachTreeStatus } from "~/entity/hooks/use-server-tree-children";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
+import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
@@ -95,4 +98,54 @@ it("steps to the next record across a synthetic tree status row", () => {
   render(<Fixture onStep={onStep} />, setup());
   fireEvent.click(screen.getByRole("button", { name: "Next record" }));
   expect(onStep).toHaveBeenCalledExactlyOnceWith("last");
+});
+
+const selectColumns = materializeCubbyColumns(
+  createCubbyColumnCollection<Item>((add) => {
+    add(buildSelectColumn<Item>());
+    add(column.accessor("id", { header: "Name" }));
+  }),
+);
+
+function PreviousRows({ previousRows }: { previousRows: boolean }) {
+  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  const table = useCubbyTable({
+    data: rows,
+    columns: selectColumns,
+    getRowId: ({ id }) => id,
+    state: { rowSelection },
+    onRowSelectionChange: setRowSelection,
+    meta: { previousRows },
+  });
+  return (
+    <>
+      <output data-testid="selected">{Object.keys(rowSelection).length}</output>
+      {/* No paging controls, as in an embedded list. */}
+      <RTable<Item>
+        table={table}
+        withoutImages="Synthetic table without images"
+        embedded
+      />
+    </>
+  );
+}
+
+it("makes a replaced query's rows inert at once and unselectable", () => {
+  const { container, rerender } = render(
+    <PreviousRows previousRows={false} />,
+    setup(),
+  );
+  const body = () => container.querySelector("tbody");
+  const selectAll = () => screen.getByRole("checkbox", { name: "Select all" });
+  expect(body()).not.toHaveAttribute("inert");
+
+  rerender(<PreviousRows previousRows />);
+  expect(body()).toHaveAttribute("inert");
+  fireEvent.click(selectAll());
+  expect(screen.getByTestId("selected")).toHaveTextContent("0");
+
+  rerender(<PreviousRows previousRows={false} />);
+  expect(body()).not.toHaveAttribute("inert");
+  fireEvent.click(selectAll());
+  expect(screen.getByTestId("selected")).toHaveTextContent("3");
 });

@@ -118,7 +118,11 @@ export function useDataTableController<TItem extends RowData>({
   const hasNextPage = infiniteScroll?.hasNextPage ?? false;
   const isFetchingNextPage = infiniteScroll?.isFetchingNextPage ?? false;
   const isFetchNextPageError = infiniteScroll?.isFetchNextPageError ?? false;
-  const isTransitioning = infiniteScroll?.isTransitioning ?? false;
+  // An embedded list passes no paging controls, but its rows still change over.
+  const isTransitioning =
+    infiniteScroll?.isTransitioning ??
+    table.options.meta?.previousRows ??
+    false;
   const hasDesktopInfiniteSentinel =
     !isTransitioning &&
     (hasNextPage || isFetchingNextPage || isFetchNextPageError);

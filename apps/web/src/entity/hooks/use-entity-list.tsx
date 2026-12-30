@@ -551,10 +551,6 @@ function buildTreeTableOptions<
   return undefined;
 }
 
-/** Rows that replace another query's rows are not changed values. */
-const valueChangeScopeFor = (isPreviousData: boolean, scope: string) =>
-  isPreviousData ? "previous rows" : scope;
-
 /** A grouped list shows members in their own sections, so it never folds. */
 const foldsGroups = (
   foldGroups: boolean,
@@ -1403,7 +1399,8 @@ export function useEntityList<
     [autoHiddenKey],
   );
   const table = useTableConfig({
-    valueChangeScope: valueChangeScopeFor(isPreviousData, selectionScope),
+    valueChangeScope: selectionScope,
+    previousRows: isPreviousData,
     data: tableData,
     columns: allColumns,
     tableState,

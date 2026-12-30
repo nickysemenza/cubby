@@ -60,6 +60,7 @@ function SelectColumnHeader<T extends RowData>({
       <Checkbox
         checked={checked}
         indeterminate={indeterminate}
+        disabled={table.options.meta?.previousRows}
         onCheckedChange={() =>
           table.toggleAllPageRowsSelected(!allVisibleSelected)
         }
