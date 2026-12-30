@@ -8,14 +8,13 @@ import {
   type MemberScope,
 } from "~/domains/ledger-party/ui/member-scope";
 import RTable from "~/entity/table/table";
-import { useTableColumnLayout } from "~/ui/data-ink/table/column-layout";
 import {
   type CubbyColumnCollection,
   createCubbyColumnCollection,
   createCubbyColumnHelper,
-  useCubbyTable,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
+import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { type Fact, Facts } from "~/ui/domain/facts";
 
 /** A record's owners: one Member, several, or none for the household. */
@@ -114,8 +113,8 @@ type PagedTableProps<T extends RowData> = {
   ownersOf: (row: T) => Owners | undefined;
   getRowId: (row: T, index: number) => string;
   initialSorting: SortingState;
-  /** Names the hidden `_search` column in `columns`. */
-  searchPlaceholder?: string;
+  /** Stable across renders, like `columns`. */
+  search?: { text: (row: T) => string; placeholder: string };
   ariaLabel: string;
   emptyState: string;
   withoutImages: string;
@@ -123,7 +122,6 @@ type PagedTableProps<T extends RowData> = {
 
 /** Two of these lists and their summaries fit on one tall screen. */
 const ROWS_PER_PAGE = 10;
-const HIDDEN_SEARCH = { _search: false };
 
 function PagedTableBody<T extends RowData>({
   rows,
@@ -132,7 +130,7 @@ function PagedTableBody<T extends RowData>({
   ownersOf,
   getRowId,
   initialSorting,
-  searchPlaceholder,
+  search,
   ariaLabel,
   emptyState,
   withoutImages,
@@ -145,30 +143,15 @@ function PagedTableBody<T extends RowData>({
     () => withWhose(columns, scope, ownersOf),
     [columns, scope, ownersOf],
   );
-  const { columns: tableColumns, defaultLayout } = useTableColumnLayout({
+  const table = useLocalTable({
+    rows: shownRows,
     columns: shownColumns,
-    initialColumnVisibility: searchPlaceholder ? HIDDEN_SEARCH : undefined,
-  });
-  const table = useCubbyTable({
-    data: shownRows,
-    columns: tableColumns,
     getRowId,
-    meta: {
-      defaultLayout,
-      completeLocalData: true,
-      // Member names arrive after the rows do.
-      rowContentVersion: scope.members,
-      primarySearch: searchPlaceholder
-        ? { key: "_search", placeholder: searchPlaceholder }
-        : undefined,
-    },
-    initialState: {
-      columnOrder: defaultLayout.columnOrder,
-      columnPinning: defaultLayout.columnPinning,
-      columnVisibility: defaultLayout.columnVisibility,
-      pagination: { pageIndex: 0, pageSize: ROWS_PER_PAGE },
-      sorting: initialSorting,
-    },
+    search,
+    initialSorting,
+    pageSize: ROWS_PER_PAGE,
+    // Member names arrive after the rows do.
+    rowContentVersion: scope.members,
   });
   return (
     <RTable

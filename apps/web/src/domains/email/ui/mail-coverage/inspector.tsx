@@ -8,7 +8,7 @@ import {
   senderAttribution as senderAttributionSchema,
 } from "@cubby/schemas/mail-coverage";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { SenderAttributionDetails } from "~/domains/email/ui/sender-attribution";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -29,7 +29,6 @@ import {
   accountLabel,
   coverageVendors,
   formatChargeCurrency,
-  needsAttribution,
   type ControlledMailDraft,
   type MailCoverageMailbox,
   type MailCoverageMerchantRow,
@@ -146,113 +145,6 @@ function SenderCoverageDetails({
           </ul>
         </section>
       ) : null}
-    </div>
-  );
-}
-
-function SendersInspector({
-  coverage,
-  mailboxId,
-  mailboxName,
-}: {
-  coverage: MailCoverage;
-  mailboxId: string;
-  mailboxName: (id: string) => string;
-}) {
-  const [selected, setSelected] = useState<string | null>(null);
-  const senders = coverage.senderCoverage.filter(
-    (row) => row.mailboxId === mailboxId && needsAttribution(row),
-  );
-  const emails = coverage.unresolvedEmails.filter(
-    (row) => row.mailboxId === mailboxId,
-  );
-  const total =
-    coverage.discovery.find((row) => row.mailboxId === mailboxId)
-      ?.sellerUnresolved ?? 0;
-  const sender = senders.find((row) => row.sender === selected);
-  if (sender) {
-    return (
-      <div className="space-y-3">
-        <Button variant="ghost" size="sm" onClick={() => setSelected(null)}>
-          All senders
-        </Button>
-        <SenderCoverageDetails
-          vendors={coverageVendors(coverage)}
-          key={sender.sender}
-          sender={sender}
-          mailboxName={mailboxName}
-          unresolvedEmails={coverage.unresolvedEmails}
-          onSaved={() => setSelected(null)}
-        />
-      </div>
-    );
-  }
-  return (
-    <div className="space-y-4">
-      <section className="space-y-2" aria-label="Senders needing attribution">
-        <h3 className="text-sm font-semibold">
-          Senders needing attribution{" "}
-          <span className="font-mono text-muted-foreground tabular-nums">
-            {formatCount(senders.length)}
-          </span>
-        </h3>
-        {senders.length ? (
-          <ul className="space-y-1 text-xs">
-            {senders.map((row) => (
-              <li
-                key={row.sender}
-                className="flex flex-wrap items-center gap-2"
-              >
-                <Button
-                  variant="link"
-                  size="sm"
-                  className="px-0"
-                  onClick={() => setSelected(row.sender)}
-                >
-                  {row.sender}
-                </Button>
-                <Badge variant="outline">
-                  {mailCoverageLabel(row.attribution.state)}
-                </Badge>
-                <span className="font-mono text-muted-foreground tabular-nums">
-                  {countLabel(row.sellerUnresolved, "Email", {
-                    formatted: true,
-                  })}{" "}
-                  unresolved
-                </span>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <StatusText>No sender in this mailbox needs attribution.</StatusText>
-        )}
-      </section>
-      <section className="space-y-2" aria-label="Emails with no seller">
-        <h3 className="text-sm font-semibold">
-          Emails with no seller{" "}
-          <span className="font-mono text-muted-foreground tabular-nums">
-            {formatCount(total)}
-          </span>
-        </h3>
-        <Description size="xs">
-          Showing {formatCount(emails.length)} of {formatCount(total)}.
-        </Description>
-        <ul className="space-y-1 text-xs">
-          {emails.map((row) => (
-            <li key={row.id} className="flex flex-wrap items-center gap-2">
-              <EntityRefLink
-                entity="email"
-                id={row.id}
-                name={row.subject?.trim() || row.sender || undefined}
-              />
-              <span className="text-muted-foreground">{row.sender}</span>
-              {row.receivedAt ? (
-                <DateDisplay timestamp={row.receivedAt} />
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      </section>
     </div>
   );
 }
@@ -589,18 +481,15 @@ export function buildMailCoverageInspector({
     : undefined;
 
   const title =
-    selection.kind === "senders"
-      ? "Unknown senders"
-      : selection.kind === "sender"
-        ? (selectedSender?.sender ?? selection.sender)
-        : selection.kind === "merchant"
-          ? (selectedMerchant?.merchant ?? "Merchant without a Vendor")
-          : (selection.address ?? selectedRow?.vendorName ?? "Mail coverage");
+    selection.kind === "sender"
+      ? (selectedSender?.sender ?? selection.sender)
+      : selection.kind === "merchant"
+        ? (selectedMerchant?.merchant ?? "Merchant without a Vendor")
+        : (selection.address ?? selectedRow?.vendorName ?? "Mail coverage");
 
   const hasBody =
     (selection.kind === "row" && selectedRow && selectedMailbox) ||
     (selection.kind === "sender" && selectedSender) ||
-    selection.kind === "senders" ||
     (selection.kind === "merchant" && selectedMerchant);
 
   if (!hasBody) return { title, content: null };
@@ -638,14 +527,7 @@ export function buildMailCoverageInspector({
             </Panel>
           ) : null}
 
-          {selection.kind === "senders" ? (
-            <SendersInspector
-              key={selection.mailboxId}
-              coverage={coverage}
-              mailboxId={selection.mailboxId}
-              mailboxName={mailboxName}
-            />
-          ) : selection.kind === "sender" && selectedSender ? (
+          {selection.kind === "sender" && selectedSender ? (
             <SenderCoverageDetails
               key={`${selectedSender.mailboxId}/${selectedSender.sender}`}
               vendors={coverageVendors(coverage)}

@@ -1,6 +1,8 @@
 import { mailCoverageView } from "@cubby/schemas/mail-coverage";
 import { z } from "zod";
 
+import { normalizeSourceId } from "./source-recovery-model";
+
 const sourcesViewSchema = z.enum([
   "overview",
   "mail",
@@ -50,7 +52,7 @@ export function resolveHistorySource(
 ): HistorySource {
   return (
     search.historySource ??
-    historySourceSchema.safeParse(search.source).data ??
+    historySourceSchema.safeParse(normalizeSourceId(search.source)).data ??
     "shop"
   );
 }

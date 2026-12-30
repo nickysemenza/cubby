@@ -36,9 +36,8 @@ export function SourcesPage() {
         ...previous,
         view: next === "overview" ? undefined : next,
         // The row open in Overview is the source History opens on.
-        ...(next === "history"
-          ? { historySource: resolveHistorySource(previous) }
-          : {}),
+        historySource:
+          next === "history" ? resolveHistorySource(previous) : undefined,
         ...(next !== "overview"
           ? {
               source: undefined,
@@ -49,7 +48,6 @@ export function SourcesPage() {
               mailbox: undefined,
               account: undefined,
               mailView: undefined,
-              historySource: undefined,
             }),
       }),
     });
@@ -113,7 +111,13 @@ export function SourcesPage() {
           onHistorySourceChange={(next) =>
             void navigate({
               replace: true,
-              search: (previous) => ({ ...previous, historySource: next }),
+              search: (previous) => ({
+                ...previous,
+                historySource: next,
+                // An older link's row would otherwise reopen in Overview.
+                source: undefined,
+                focus: undefined,
+              }),
             })
           }
           mailCoverage={

@@ -312,20 +312,13 @@ const recoveryColumns = (scope: MemberScope) =>
         },
       }),
     );
-    add(
-      recoveryHelper.accessor(
-        (row) => `${row.vendorName} ${KIND[row.kind]} ${row.actionLabel}`,
-        {
-          id: "_search",
-          header: "Search",
-          enableSorting: false,
-          enableHiding: false,
-          filterFn: "includesString",
-        },
-      ),
-    );
   });
 
+const recoverySearch = {
+  text: (row: RecoveryItem) =>
+    `${row.vendorName} ${KIND[row.kind]} ${row.actionLabel}`,
+  placeholder: "Filter orders to recover…",
+};
 const recoveryOwners = (row: RecoveryItem) => row.ledgerPartyIds;
 const recoveryId = (row: RecoveryItem, index: number) =>
   `${row.kind}-${row.vendorShortcode ?? ""}-${row.vendorName}-${row.targetLink}-${index}`;
@@ -355,7 +348,7 @@ export function OrderRecoveryInbox({
         ownersOf={recoveryOwners}
         getRowId={recoveryId}
         initialSorting={[{ id: "value", desc: true }]}
-        searchPlaceholder="Filter orders to recover…"
+        search={recoverySearch}
         ariaLabel="Orders to recover"
         emptyState="Nothing to recover: every charge and Shop order has a Purchase."
         withoutImages="Rows are groups of charges and orders; the Vendor pill carries its logo."

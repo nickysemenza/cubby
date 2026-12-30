@@ -8,6 +8,7 @@ import {
   compareMailCoverageRowsByUrgency,
   mailCoverageRowInView,
 } from "@cubby/schemas/mail-coverage";
+import type { SourcesOverview } from "@cubby/schemas/observability";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -135,17 +136,7 @@ function MailCoverageWorkspace({
   onViewChange,
 }: {
   coverage: MailCoverage;
-  mailByMember:
-    | NonNullable<
-        NonNullable<
-          ReturnType<
-            typeof useQuery<
-              Awaited<ReturnType<typeof observability.sourcesOverview.call>>
-            >
-          >["data"]
-        >["data"]
-      >["mailByMember"]
-    | undefined;
+  mailByMember: NonNullable<SourcesOverview["data"]>["mailByMember"];
   memberScope: ReturnType<typeof useMemberScope>;
   isFetching: boolean;
   dataUpdatedAt: number;

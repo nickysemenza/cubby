@@ -93,7 +93,6 @@ export function resolveActiveMailView(
 export type Selection =
   | { kind: "row"; key: string; address?: string }
   | { kind: "sender"; mailboxId: string; sender: string }
-  | { kind: "senders"; mailboxId: string }
   | { kind: "merchant"; mailboxId: string; merchantKey: string };
 
 export type ChargeGapRow =

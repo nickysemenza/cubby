@@ -14,6 +14,7 @@ describe("resolveHistorySource", () => {
     [{}, "shop"],
     [{ historySource: "messages" }, "messages"],
     [{ source: "google_calendar" }, "google_calendar"],
+    [{ source: "google-calendar" }, "google_calendar"],
     [{ historySource: "parcel", source: "messages" }, "parcel"],
     // Neither a stale value nor a source without receipts leaves History blank.
     [{ historySource: "fax" }, "shop"],
