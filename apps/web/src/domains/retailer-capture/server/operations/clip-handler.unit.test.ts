@@ -3343,7 +3343,7 @@ describe("round 2 containment", () => {
       expect(pRevoked.createProduct).not.toHaveBeenCalled();
     });
 
-    it("tells the member when an enrich clip cannot name the store, and passes both page and canonical URLs when they share a store domain", async () => {
+    it("tells the member when an enrich clip cannot name the store, and uses canonical URL for prices only on the page's own host", async () => {
       const targetProductId = parseShortcodeFor("product", "PRD-KTT2");
       const recordProductPrice = vi.fn(async () => "unchanged" as const);
       const pUnknown = ports({
@@ -3380,7 +3380,8 @@ describe("round 2 containment", () => {
       expect(pUnknown.createStore).not.toHaveBeenCalled();
       expect(pUnknown.createProduct).not.toHaveBeenCalled();
 
-      // Same-domain page host + canonical host are both forwarded for healing.
+      // A canonical on another host of the same domain still informs evidence,
+      // but the Price and seller fill stay on the page's own host.
       const createStore = vi.fn(async () => ({ ...acmeStore, created: true }));
       const fillSellers = vi.fn(async () => undefined);
       const recordCanonicalPrice = vi.fn(async () => "unchanged" as const);
@@ -3403,20 +3404,56 @@ describe("round 2 containment", () => {
         name: "Acme Works",
         domain: "acme-works.test",
       });
-      expect(fillSellers).toHaveBeenCalledWith(
-        expect.objectContaining({
-          productShortcode: targetProductId,
-          vendorId: ACME_ID,
-          sourceUrl: "https://acme-works.test/products/kettle",
-          pageUrl: "https://shop.acme-works.test/products/kettle",
-        }),
-      );
+      expect(fillSellers).toHaveBeenCalledWith({
+        productShortcode: targetProductId,
+        vendorId: ACME_ID,
+        sourceUrl: "https://shop.acme-works.test/products/kettle",
+      });
       expect(recordCanonicalPrice).toHaveBeenCalledWith({
         productShortcode: targetProductId,
         price: 49,
         vendorId: ACME_ID,
+        sourceUrl: "https://shop.acme-works.test/products/kettle",
+      });
+      expect(pCanonical.recordProductEvidence).toHaveBeenCalledWith({
+        vendorId: ACME_ID,
+        productShortcode: targetProductId,
+        url: "https://acme-works.test/products/kettle",
+        sku: null,
+      });
+
+      // Same normalized host (www vs non-www) uses the canonical URL for the Price
+      // and keeps pageUrl on recordProductPrice for exact-URL comparison.
+      const fillWwwSellers = vi.fn(async () => undefined);
+      const recordWwwPrice = vi.fn(async () => "unchanged" as const);
+      const pWww = ports({
+        resolveStore: vi.fn(async () => ({
+          kind: "resolved" as const,
+          vendor: acmeStore,
+        })),
+        fillSellers: fillWwwSellers,
+        recordProductPrice: recordWwwPrice,
+      });
+      await run(
+        acmeClip({
+          intent: "enrich",
+          targetProductId,
+          pageUrl: "https://www.acme-works.test/products/kettle?ref=1",
+          canonicalUrl: "https://acme-works.test/products/kettle",
+        }),
+        pWww,
+      );
+      expect(fillWwwSellers).toHaveBeenCalledWith({
+        productShortcode: targetProductId,
+        vendorId: ACME_ID,
         sourceUrl: "https://acme-works.test/products/kettle",
-        pageUrl: "https://shop.acme-works.test/products/kettle",
+      });
+      expect(recordWwwPrice).toHaveBeenCalledWith({
+        productShortcode: targetProductId,
+        price: 49,
+        vendorId: ACME_ID,
+        sourceUrl: "https://acme-works.test/products/kettle",
+        pageUrl: "https://www.acme-works.test/products/kettle?ref=1",
       });
     });
   });

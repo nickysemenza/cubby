@@ -202,7 +202,6 @@ export type ClipPorts = {
     productShortcode: string;
     vendorId: VendorId;
     sourceUrl: string;
-    pageUrl?: string;
   }): Promise<void>;
   saveToWishlist?(input: {
     productShortcode: string;
@@ -1285,7 +1284,11 @@ async function recordPriceAndSellers(
 ): Promise<string | null> {
   try {
     if (offer.vendorId && (picked || newStore))
-      await ports.fillSellers?.({ ...offer, vendorId: offer.vendorId });
+      await ports.fillSellers?.({
+        productShortcode: offer.productShortcode,
+        vendorId: offer.vendorId,
+        sourceUrl: offer.sourceUrl,
+      });
     if (!picked || !ports.recordProductPrice) return null;
     return PRICE_NOTES[await ports.recordProductPrice(offer)];
   } catch (error) {
@@ -1547,10 +1550,14 @@ async function clipProduct(
   const { vendor: storeVendor, created: storeCreated } =
     await resolveOrCreateClipStore(ports, store, input.jsonLd, host);
   const brandId = brandMatchingStore(extracted?.brand, storeVendor);
+  const priceSourceUrl =
+    input.canonicalUrl && normalizeBrowserDomain(input.canonicalUrl) === host
+      ? input.canonicalUrl
+      : input.pageUrl;
   const offer = {
     price: resolvedPrice,
     vendorId: storeVendor ? storeVendor.vendorId : null,
-    sourceUrl: storeListingUrl,
+    sourceUrl: priceSourceUrl,
   };
   const productRef =
     existing ??
@@ -1565,7 +1572,7 @@ async function clipProduct(
     {
       productShortcode: productRef.shortcode,
       ...offer,
-      ...(storeListingUrl !== input.pageUrl ? { pageUrl: input.pageUrl } : {}),
+      ...(priceSourceUrl !== input.pageUrl ? { pageUrl: input.pageUrl } : {}),
     },
     {
       picked: isChosen,

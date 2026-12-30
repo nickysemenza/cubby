@@ -393,19 +393,15 @@ async function productLacksSeller(
   db: Database,
   member: CaptureMember,
   productId: ProductId,
-  page: ProductQuery,
+  pageUrl: string | undefined,
   store?: StoreResolution,
 ): Promise<boolean> {
-  const scope = page.url
-    ? await sellerScope(db, member, page.url, page.canonicalUrl, store)
-    : null;
+  const scope = pageUrl ? await sellerScope(db, member, pageUrl, store) : null;
   if (!scope) return false;
   const rows = await repositoryQueries(db)
     .select({ id: price.id })
     .from(price)
-    .where(
-      and(eq(price.productId, productId), sellerlessPriceFrom(scope.hosts)),
-    )
+    .where(and(eq(price.productId, productId), sellerlessPriceFrom(scope.host)))
     .limit(1);
   return rows.length > 0;
 }
@@ -452,7 +448,7 @@ async function hydrateProductMemory(
         ),
       ),
     productPriceState(db, productId),
-    productLacksSeller(db, member, productId, page, store),
+    productLacksSeller(db, member, productId, page.url, store),
   ]);
   return {
     shortcode: found.shortcode,

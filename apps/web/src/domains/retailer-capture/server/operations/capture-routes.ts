@@ -277,23 +277,18 @@ async function releaseStagedMediaBestEffort(
 const MAX_FILLED_SELLERS = 20;
 
 /**
- * The page's own seller-less Prices: the hosts that belong to `vendorId`, or
- * to no recorded store when it is null.
+ * The page's own seller-less Prices: its host when it belongs to `vendorId`,
+ * or to no recorded store when `vendorId` is null.
  */
-async function clipHosts(
+async function clipHost(
   db: Database,
   member: CaptureMember,
-  page: { vendorId: VendorId | null; sourceUrl: string; pageUrl?: string },
-): Promise<string[]> {
-  const scope = await sellerScope(
-    db,
-    member,
-    page.pageUrl ?? page.sourceUrl,
-    page.sourceUrl,
-  );
+  page: { vendorId: VendorId | null; sourceUrl: string },
+): Promise<string | null> {
+  const scope = await sellerScope(db, member, page.sourceUrl);
   return scope && (scope.vendor?.vendorId ?? null) === page.vendorId
-    ? scope.hosts
-    : [];
+    ? scope.host
+    : null;
 }
 
 type SellerFill = Parameters<NonNullable<ClipPorts["fillSellers"]>>[0];
@@ -315,7 +310,8 @@ export async function fillPriceSeller(
   try {
     await withMoneyLock(db, async (tx) => {
       await fenceGrant(tx, grant);
-      const hosts = await clipHosts(tx, grant.member, input);
+      const host = await clipHost(tx, grant.member, input);
+      if (!host) return;
       const q = repositoryQueries(tx);
       const row = eq(price.shortcode, priceShortcode);
       // Lock first: the check then sees any edit this waited for, such as a
@@ -328,7 +324,7 @@ export async function fillPriceSeller(
       const [unfilled] = await q
         .select({ id: price.id })
         .from(price)
-        .where(and(row, sellerlessPriceFrom(hosts)));
+        .where(and(row, sellerlessPriceFrom(host)));
       const seller = unfilled && (await vendorShortcode(tx, input.vendorId));
       if (!seller) return;
       await executeEntity(
@@ -361,12 +357,13 @@ async function fillSellers(
   input: SellerFill,
 ): Promise<void> {
   // Unlocked, so this only picks which Prices to try, and in what order.
-  const hosts = await clipHosts(db, grant.member, input);
+  const host = await clipHost(db, grant.member, input);
+  if (!host) return;
   const rows = await repositoryQueries(db)
     .select({ shortcode: price.shortcode })
     .from(price)
     .innerJoin(product, eq(product.id, price.productId))
-    .where(sellerlessPriceFrom(hosts))
+    .where(sellerlessPriceFrom(host))
     .orderBy(
       desc(eq(product.shortcode, input.productShortcode)),
       desc(price.seenOn),
@@ -669,7 +666,7 @@ function clipPorts(
           return state === "missing" ? "missing" : "unchanged";
         const latest = await latestStorePrice(tx, productId, {
           vendorId: page.vendorId,
-          hosts: await clipHosts(tx, member, page),
+          host: await clipHost(tx, member, page),
           urls: [page.sourceUrl, page.pageUrl ?? page.sourceUrl],
         });
         if (

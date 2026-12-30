@@ -865,7 +865,7 @@ describe("Store creation and seller healing", () => {
     expect(stillCleared?.vendorId).toBeNull();
   });
 
-  it("enforces healing scope, lacksSeller gating, canonical host healing, and no duplicate prices", async () => {
+  it("enforces healing scope, lacksSeller gating, single-host canonical scope, and no duplicate prices", async () => {
     const { db, actor } = ctx;
     await insert(db, "ledgerParty", {
       kind: "member",
@@ -1053,7 +1053,7 @@ describe("Store creation and seller healing", () => {
       )[0]?.vendorId,
     ).toBeNull();
 
-    // 3. Canonical + page host heal together, and healing an older-date identical Price adds no second Price.
+    // 3. Only the page's own host heals (not a canonical on another host), and healing an older-date identical Price adds no second Price.
     const canonProd = await insert(db, "product", {
       name: "Synthetic Canon Mug",
     });
@@ -1105,14 +1105,14 @@ describe("Store creation and seller healing", () => {
       .select({ id: price.id, vendorId: price.vendorId })
       .from(price)
       .where(eq(price.productId, canonProd.id));
-    // Both page host and canonical host healed, and NO third (duplicate) Price was added despite 2026-06-01 date!
+    // Only the page host healed; the canonical's host stays untouched, and NO third (duplicate) Price was added despite 2026-06-01 date!
     expect(canonPricesAfter).toHaveLength(2);
     expect(
       canonPricesAfter.find((row) => row.id === pageHostPrice.id)?.vendorId,
     ).not.toBeNull();
     expect(
       canonPricesAfter.find((row) => row.id === canonHostPrice.id)?.vendorId,
-    ).not.toBeNull();
+    ).toBeNull();
     expect(
       (
         await postContext({
@@ -1122,6 +1122,14 @@ describe("Store creation and seller healing", () => {
         })
       ).product?.lacksSeller,
     ).toBe(false);
+    expect(
+      (
+        await postContext({
+          url: "https://canon-works.test/products/mug",
+          title: "Synthetic Canon Mug",
+        })
+      ).product?.lacksSeller,
+    ).toBe(true);
 
     // 4. Click that finds no store adds no duplicate seller-less Price and replies in plain words.
     const mysteryProd = await insert(db, "product", {
@@ -1688,6 +1696,34 @@ describe("Seller healing, one Price at a time", () => {
             ...page,
           }),
         )) as BrowserClipOut,
+      clipNew: async (
+        name: string,
+        dollars: string,
+        page: {
+          pageUrl: string;
+          canonicalUrl?: string;
+        },
+        listing: Record<string, unknown> = {},
+      ) =>
+        (await post(
+          "clip",
+          extensionClip({
+            title: name,
+            jsonLd: [
+              {
+                "@type": "Product",
+                name,
+                offers: {
+                  "@type": "Offer",
+                  price: dollars,
+                  priceCurrency: "USD",
+                },
+                ...listing,
+              },
+            ],
+            ...page,
+          }),
+        )) as BrowserClipOut,
       lacksSeller: async (
         target: { name: string },
         page: { url: string; canonicalUrl?: string },
@@ -2174,5 +2210,202 @@ describe("Seller healing, one Price at a time", () => {
     // Comparing is all these URLs are for: no seller is filled or offered.
     for (const row of await pricesOf(mug.id)) expect(row.vendorId).toBeNull();
     expect(await lacksSeller(mug, { url: first })).toBe(false);
+  });
+
+  it("keeps a bare-domain clip off a shop host's canonical URL and seller", async () => {
+    const { db } = ctx;
+    const { clip, clipNew, lacksSeller } = await browser();
+    const shop = await insert(db, "vendor", {
+      name: "Shop Sample Works",
+      website: "https://shop.sample-works.test",
+    });
+    const mug = await insert(db, "product", { name: "Synthetic Sample Mug" });
+    const bareUrl = "https://sample-works.test/p/mug";
+    const shopUrl = "https://shop.sample-works.test/p/mug";
+
+    await clip(mug, "20.00", { pageUrl: bareUrl, canonicalUrl: shopUrl });
+    await clip(mug, "20.00", { pageUrl: bareUrl, canonicalUrl: shopUrl });
+    const afterBare = await repositoryQueries(db)
+      .select({
+        id: price.id,
+        vendorId: price.vendorId,
+        sourceUrl: price.sourceUrl,
+      })
+      .from(price)
+      .where(eq(price.productId, mug.id));
+    expect(afterBare).toEqual([
+      expect.objectContaining({ vendorId: null, sourceUrl: bareUrl }),
+    ]);
+
+    expect(await lacksSeller(mug, { url: shopUrl })).toBe(false);
+    await clip(mug, "20.00", { pageUrl: shopUrl });
+    expect(await sellerOf(afterBare[0]!.id)).toBeNull();
+    const afterShop = await repositoryQueries(db)
+      .select({
+        id: price.id,
+        vendorId: price.vendorId,
+        sourceUrl: price.sourceUrl,
+      })
+      .from(price)
+      .where(eq(price.productId, mug.id));
+    expect(afterShop).toHaveLength(2);
+    expect(afterShop.filter(({ id }) => id !== afterBare[0]!.id)).toEqual([
+      expect.objectContaining({ vendorId: shop.id, sourceUrl: shopUrl }),
+    ]);
+
+    const created = await clipNew("Synthetic Sample Kettle", "35.00", {
+      pageUrl: "https://sample-works.test/p/kettle",
+      canonicalUrl: "https://shop.sample-works.test/p/kettle",
+    });
+    expect(created.stage).toBe("created");
+    const [newProd] = await repositoryQueries(db)
+      .select({ id: product.id })
+      .from(product)
+      .where(eq(product.shortcode, created.entity!.shortcode));
+    const newPrices = await repositoryQueries(db)
+      .select({ vendorId: price.vendorId, sourceUrl: price.sourceUrl })
+      .from(price)
+      .where(eq(price.productId, newProd!.id));
+    expect(newPrices).toEqual([
+      { vendorId: null, sourceUrl: "https://sample-works.test/p/kettle" },
+    ]);
+  });
+
+  it("keeps a shop-host clip off a bare domain's canonical URL and seller", async () => {
+    const { db } = ctx;
+    const { clip, clipNew, lacksSeller } = await browser();
+    const shop = await insert(db, "vendor", {
+      name: "Shop Reverse Works",
+      website: "https://shop.reverse-works.test",
+    });
+    const mug = await insert(db, "product", { name: "Synthetic Reverse Mug" });
+    const shopUrl = "https://shop.reverse-works.test/p/mug";
+    const bareUrl = "https://reverse-works.test/p/mug";
+    const onBare = await insert(db, "price", {
+      ...each,
+      productId: mug.id,
+      seenOn: "2026-06-01",
+      price: 2000n,
+      estimated: false,
+      sourceUrl: bareUrl,
+    });
+
+    expect(
+      await lacksSeller(mug, { url: shopUrl, canonicalUrl: bareUrl }),
+    ).toBe(false);
+    await clip(mug, "20.00", { pageUrl: shopUrl, canonicalUrl: bareUrl });
+    await clip(mug, "20.00", { pageUrl: shopUrl, canonicalUrl: bareUrl });
+    expect(await sellerOf(onBare.id)).toBeNull();
+    const saved = await repositoryQueries(db)
+      .select({
+        id: price.id,
+        vendorId: price.vendorId,
+        sourceUrl: price.sourceUrl,
+      })
+      .from(price)
+      .where(eq(price.productId, mug.id));
+    expect(saved).toHaveLength(2);
+    expect(saved.filter(({ id }) => id !== onBare.id)).toEqual([
+      expect.objectContaining({ vendorId: shop.id, sourceUrl: shopUrl }),
+    ]);
+
+    const created = await clipNew("Synthetic Reverse Kettle", "35.00", {
+      pageUrl: "https://shop.reverse-works.test/p/kettle",
+      canonicalUrl: "https://reverse-works.test/p/kettle",
+    });
+    const [newProd] = await repositoryQueries(db)
+      .select({ id: product.id })
+      .from(product)
+      .where(eq(product.shortcode, created.entity!.shortcode));
+    const newPrices = await repositoryQueries(db)
+      .select({ vendorId: price.vendorId, sourceUrl: price.sourceUrl })
+      .from(price)
+      .where(eq(price.productId, newProd!.id));
+    expect(newPrices).toEqual([
+      {
+        vendorId: shop.id,
+        sourceUrl: "https://shop.reverse-works.test/p/kettle",
+      },
+    ]);
+  });
+
+  it("treats www and non-www as one host for sourceUrl, healing, and dedup", async () => {
+    const { db } = ctx;
+    const { clip, clipNew, lacksSeller } = await browser();
+    const store = await insert(db, "vendor", {
+      name: "Www Works",
+      website: "https://www-works.test",
+    });
+    const mug = await insert(db, "product", { name: "Synthetic Www Mug" });
+    const onWww = await insert(db, "price", {
+      ...each,
+      productId: mug.id,
+      seenOn: "2026-06-01",
+      price: 2000n,
+      estimated: false,
+      sourceUrl: "https://www.www-works.test/p/mug",
+    });
+
+    expect(
+      await lacksSeller(mug, { url: "https://www-works.test/p/mug?ref=1" }),
+    ).toBe(true);
+    await clip(mug, "20.00", {
+      pageUrl: "https://www-works.test/p/mug?ref=1",
+      canonicalUrl: "https://www.www-works.test/p/mug",
+    });
+    expect(await sellerOf(onWww.id)).toBe(store.id);
+    expect(await pricesOf(mug.id)).toHaveLength(1);
+
+    await clip(mug, "18.00", {
+      pageUrl: "https://www-works.test/p/mug?ref=1",
+      canonicalUrl: "https://www.www-works.test/p/mug",
+    });
+    await clip(mug, "16.00", {
+      pageUrl: "https://www.www-works.test/p/mug?ref=2",
+      canonicalUrl: "https://www-works.test/p/mug",
+    });
+    const saved = await repositoryQueries(db)
+      .select({
+        price: price.price,
+        vendorId: price.vendorId,
+        sourceUrl: price.sourceUrl,
+      })
+      .from(price)
+      .where(eq(price.productId, mug.id));
+    expect(saved).toEqual(
+      expect.arrayContaining([
+        {
+          price: 2000n,
+          vendorId: store.id,
+          sourceUrl: "https://www.www-works.test/p/mug",
+        },
+        {
+          price: 1800n,
+          vendorId: store.id,
+          sourceUrl: "https://www.www-works.test/p/mug",
+        },
+        {
+          price: 1600n,
+          vendorId: store.id,
+          sourceUrl: "https://www-works.test/p/mug",
+        },
+      ]),
+    );
+
+    const created = await clipNew("Synthetic Www Kettle", "35.00", {
+      pageUrl: "https://www.www-works.test/p/kettle?ref=1",
+      canonicalUrl: "https://www-works.test/p/kettle",
+    });
+    const [newProd] = await repositoryQueries(db)
+      .select({ id: product.id })
+      .from(product)
+      .where(eq(product.shortcode, created.entity!.shortcode));
+    const newPrices = await repositoryQueries(db)
+      .select({ vendorId: price.vendorId, sourceUrl: price.sourceUrl })
+      .from(price)
+      .where(eq(price.productId, newProd!.id));
+    expect(newPrices).toEqual([
+      { vendorId: store.id, sourceUrl: "https://www-works.test/p/kettle" },
+    ]);
   });
 });
