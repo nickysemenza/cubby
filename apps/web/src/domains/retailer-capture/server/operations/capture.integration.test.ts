@@ -1,10 +1,11 @@
 import type { BrowserClipOut } from "@cubby/schemas/browser-companion";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -199,7 +200,7 @@ describe("Product capture pricing", () => {
     vi.useRealTimers();
   });
 
-  it("saves a Price with seller, page link, rounded cents, and household local date in the same transaction; handles $0, missing, retry, and rollback", async () => {
+  it("saves a Price with seller, page link, rounded cents, and household local date in the same transaction; handles 0, missing, retry, and rollback", async () => {
     const { db, actor } = ctx;
     await insert(db, "ledgerParty", {
       kind: "member",
@@ -320,7 +321,7 @@ describe("Product capture pricing", () => {
     });
     vi.useRealTimers();
 
-    // 2. $0 is allowed and means free.
+    // 2. A page that prints 0 has a placeholder, not a free item.
     const freeUrl = `https://${SHOP_HOST}/products/synthetic-free-guide`;
     extractedByUrl.set(freeUrl, {
       title: "Synthetic Free Guide",
@@ -339,7 +340,7 @@ describe("Product capture pricing", () => {
         .select({ price: price.price, estimated: price.estimated })
         .from(price)
         .where(eq(price.productId, freeRow!.id)),
-    ).toEqual([{ price: 0n, estimated: false }]);
+    ).toEqual([]);
 
     // 3. Missing or invalid negative price saves no Price (never turns into $0).
     for (const [slug, title, badPrice] of [
@@ -382,10 +383,28 @@ describe("Product capture pricing", () => {
         })
         .from(price)
         .innerJoin(product, eq(product.id, price.productId))
-        .where(eq(product.shortcode, body.entity!.shortcode));
+        .where(
+          and(
+            eq(product.shortcode, body.entity!.shortcode),
+            eq(price.amountValue, 1),
+          ),
+        );
     };
     const added = [{ price: 2400n, vendorId: shop.id, sourceUrl: trayUrl }];
     expect(await clipTray(30, "EUR")).toEqual([]);
+    // The same dollars for a three-pack today are a different offer.
+    const [tray] = await repositoryQueries(db)
+      .select({ id: product.id })
+      .from(product)
+      .where(eq(product.name, trayTitle));
+    await insert(db, "price", {
+      productId: tray!.id,
+      vendorId: shop.id,
+      seenOn: householdLocalDate(),
+      price: 2400n,
+      amountValue: 3,
+      amountUnit: "each",
+    });
     expect(await clipTray(24, "USD")).toEqual(added);
     expect(await clipTray(24, "USD")).toEqual(added);
 

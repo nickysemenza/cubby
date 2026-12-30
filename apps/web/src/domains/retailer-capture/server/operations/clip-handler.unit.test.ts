@@ -1781,7 +1781,7 @@ describe("round 2 containment", () => {
       );
     });
 
-    it("passes vendorId when the store resolves, keeps $0 as free, and drops invalid prices to null", async () => {
+    it("passes vendorId when the store resolves, and saves no price for a 0, invalid or foreign one", async () => {
       const pResolved = ports({
         extractProduct: vi.fn(async () => ({
           title: "Synthetic Free Sample",
@@ -1803,7 +1803,7 @@ describe("round 2 containment", () => {
       );
       expect(pResolved.createProduct).toHaveBeenCalledWith({
         name: "Synthetic Free Sample",
-        price: 0,
+        price: null,
         vendorId: VENDOR,
         asin: null,
         sourceUrl: "https://shop.example.test/products/free-sample",
@@ -1836,6 +1836,71 @@ describe("round 2 containment", () => {
         asin: null,
         sourceUrl: "https://unknown.example.test/items/kettle",
       });
+
+      // A Product already in Cubby: sizes that disagree leave the price on
+      // screen to be read, and a price that will not save keeps the photo.
+      const shirt = (currency: string) => ({
+        destination: "product" as const,
+        pageUrl: "https://shop.example.test/products/shirt",
+        title: "Synthetic Shirt",
+        targetProductId: parseShortcodeFor("product", "PRD-SHRT"),
+        jsonLd: [
+          {
+            "@type": "Product",
+            name: "Synthetic Shirt",
+            offers: ["19.00", "39.00"].map((price) => ({
+              "@type": "Offer",
+              price,
+              priceCurrency: currency,
+            })),
+          },
+        ],
+      });
+      const priced = (price: number) =>
+        vi.fn(async () => ({
+          title: "Synthetic Shirt",
+          brand: null,
+          variant: "Large",
+          price,
+          currency: null,
+          identifiers: [],
+          confidence: "high" as const,
+        }));
+      const record = vi.fn(async ({ price }: { price: number | null }) =>
+        price === null ? ("missing" as const) : ("added" as const),
+      );
+      const pShirt = ports({
+        extractProduct: priced(39),
+        recordProductPrice: record,
+      });
+      const saved = await run(input(shirt("USD")), pShirt);
+      expect(record.mock.calls.map(([call]) => call.price)).toEqual([null, 39]);
+      expect(saved.preview?.summary).toContain("Price added");
+
+      record.mockClear();
+      const pForeign = ports({
+        extractProduct: priced(3900),
+        recordProductPrice: record,
+      });
+      await run(input(shirt("JPY")), pForeign);
+      expect(record.mock.calls.map(([call]) => call.price)).toEqual([null]);
+      expect(pForeign.extractProduct).not.toHaveBeenCalled();
+
+      const pFailing = ports({
+        recordProductPrice: vi.fn(async () => {
+          throw new Error("synthetic write failure");
+        }),
+      });
+      const kept = await run(
+        input({
+          ...shirt("USD"),
+          stagedMediaKeys: [parseShortcodeFor("image", "IMG-SHRT")],
+        }),
+        pFailing,
+      );
+      expect(kept.stage).toBe("updated");
+      expect(kept.preview?.summary).toContain("Price could not be saved");
+      expect(pFailing.attachStaged).toHaveBeenCalledOnce();
 
       for (const [badPrice, currency] of [
         [-5, "USD"],

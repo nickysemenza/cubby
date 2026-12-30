@@ -1195,14 +1195,19 @@ async function attachSelectedCover(
   });
 }
 
-/** A Price is stored in dollars, so an offer in another currency has none. */
+const inDollars = (product: BrowserExtractedProduct | null) =>
+  (product?.currency?.trim().toUpperCase() || "USD") === "USD";
+
+/**
+ * A Price is stored in dollars, so an offer in another currency has none. A
+ * page's 0 is a placeholder, not a gift; a member enters a free item by hand.
+ */
 const dollarPrice = (product: BrowserExtractedProduct | null) => {
   const price = product?.price;
-  const currency = product?.currency?.trim().toUpperCase() || "USD";
   return price != null &&
     Number.isFinite(price) &&
-    price >= 0 &&
-    currency === "USD"
+    price > 0 &&
+    inDollars(product)
     ? price
     : null;
 };
@@ -1265,7 +1270,10 @@ const PRICE_NOTES = {
   missing: "No price found on this page",
 } as const;
 
-/** What the member is told of the price, for a Product already in Cubby. */
+/**
+ * What the member is told of the price, for a Product already in Cubby. A price
+ * that cannot be saved never costs them the photo they asked for.
+ */
 async function recordMatchedPrice(
   ports: ClipPorts,
   existing: { shortcode: string } | null,
@@ -1273,13 +1281,29 @@ async function recordMatchedPrice(
     Parameters<NonNullable<ClipPorts["recordProductPrice"]>>[0],
     "productShortcode"
   >,
+  readPagePrice: () => Promise<number | null>,
 ): Promise<string | null> {
   if (!existing || !ports.recordProductPrice) return null;
-  const outcome = await ports.recordProductPrice({
-    productShortcode: existing.shortcode,
-    ...offer,
-  });
-  return PRICE_NOTES[outcome];
+  const record = (price: number | null) =>
+    ports.recordProductPrice!({
+      productShortcode: existing.shortcode,
+      ...offer,
+      price,
+    });
+  try {
+    let outcome = await record(offer.price);
+    if (outcome === "missing") {
+      const price = await readPagePrice();
+      if (price !== null) outcome = await record(price);
+    }
+    return PRICE_NOTES[outcome];
+  } catch (error) {
+    clipLog.warn("Saved Product price failed", {
+      productShortcode: existing.shortcode,
+      error,
+    });
+    return "Price could not be saved";
+  }
 }
 
 async function maybeSaveClipToWishlist(
@@ -1337,12 +1361,17 @@ async function clipProduct(
       : undefined;
   const storeListingUrl = storeCanonicalUrl ?? input.pageUrl;
   const tier1 = input.jsonLd?.length ? productFromJsonLd(input.jsonLd) : null;
-  const extracted =
-    tier1?.title && tier1.confidence === "high"
-      ? tier1
-      : ((await ports.extractProduct(
-          bundleOf({ ...input, canonicalUrl: storeCanonicalUrl }),
-        )) ?? tier1);
+  const readPage = () =>
+    ports.extractProduct(
+      bundleOf({ ...input, canonicalUrl: storeCanonicalUrl }),
+    );
+  const isPublished = Boolean(tier1?.title && tier1.confidence === "high");
+  const extracted = isPublished ? tier1 : ((await readPage()) ?? tier1);
+  // Markup that names no single price leaves the one on screen to be read.
+  const readPagePrice = async () =>
+    isPublished && tier1?.price === null && inDollars(tier1)
+      ? dollarPrice(await readPage())
+      : null;
   const identifiers = extracted?.identifiers ?? [];
   const asin =
     identifiers.find((identifier) => identifier.kind === "asin")?.value ??
@@ -1415,7 +1444,12 @@ async function clipProduct(
       asin: asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null,
       ...offer,
     }));
-  const priceNote = await recordMatchedPrice(ports, existing, offer);
+  const priceNote = await recordMatchedPrice(
+    ports,
+    existing,
+    offer,
+    readPagePrice,
+  );
   if (store.kind === "resolved" && ports.recordProductEvidence) {
     await ports.recordProductEvidence({
       vendorId: store.vendor.vendorId,

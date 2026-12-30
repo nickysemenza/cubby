@@ -533,6 +533,42 @@ describe("JSON-LD outing extraction", () => {
 });
 
 describe("productFromJsonLd", () => {
+  it("gives a price only when every offer agrees, with its own currency", () => {
+    const read = (offers: unknown, others: unknown[] = []) =>
+      productFromJsonLd([
+        { "@type": "Product", name: "Synthetic Shirt", offers },
+        ...others,
+      ]);
+    const offer = (price: string, priceCurrency = "USD") => ({
+      "@type": "Offer",
+      price,
+      priceCurrency,
+    });
+    expect(read([offer("19.00"), offer("19")])).toMatchObject({
+      price: 19,
+      currency: "USD",
+    });
+    expect(read([offer("19.00"), offer("39.00")])?.price).toBeNull();
+    expect(
+      read(offer("19.00"), [
+        {
+          "@type": "Product",
+          name: "Synthetic Shirt - Large",
+          offers: offer("39.00"),
+        },
+      ])?.price,
+    ).toBeNull();
+    expect(
+      read({
+        "@type": "Offer",
+        priceSpecification: { price: 2500, priceCurrency: "JPY" },
+      }),
+    ).toMatchObject({ price: 2500, currency: "JPY" });
+    expect(read([offer("19.00"), offer("19.00", "CAD")])?.currency).toBe(
+      "mixed",
+    );
+  });
+
   it("keeps a $0 offer as free and drops negative or invalid offer prices to null", () => {
     expect(
       productFromJsonLd([

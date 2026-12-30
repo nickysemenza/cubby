@@ -380,13 +380,47 @@ export function pageConflictCues({
   return [...new Set(cues)];
 }
 
+/**
+ * The one price every offer on the page agrees on. Sizes, sellers and related
+ * items each publish their own, and nothing here says which one is on screen,
+ * so offers that differ give none.
+ */
+function publishedOffer(products: readonly Record<string, unknown>[]) {
+  const offers = products
+    .flatMap((node) => asArray(node.offers).filter(isObject))
+    .flatMap((offer) => [offer, ...asArray(offer.offers).filter(isObject)])
+    .flatMap((offer) => {
+      const asked =
+        offer.price == null
+          ? asArray(offer.priceSpecification).filter(isObject)
+          : [offer];
+      return asked.map((entry) => ({
+        price: dollars(entry.price),
+        currency: text(entry.priceCurrency) ?? text(offer.priceCurrency),
+      }));
+    });
+  const only = <T>(values: readonly T[]) => {
+    const [first, ...others] = new Set(values);
+    return first === undefined || others.length ? null : first;
+  };
+  const price = only(offers.flatMap((offer) => offer.price ?? []));
+  const currencies = offers.flatMap((offer) => offer.currency ?? []);
+  return {
+    price: price !== null && price >= 0 ? price : null,
+    // Mixed currencies name none in particular, so none can pass for dollars.
+    currency: currencies.length ? (only(currencies) ?? "mixed") : null,
+  };
+}
+
 /** Tier 1: a schema.org `Product` the page publishes. */
 export function productFromJsonLd(
   documents: readonly unknown[],
 ): BrowserExtractedProduct | null {
-  const node = jsonLdNodes(documents).find((value) => typeIs(value, "Product"));
+  const products = jsonLdNodes(documents).filter((value) =>
+    typeIs(value, "Product"),
+  );
+  const [node] = products;
   if (!node) return null;
-  const offer = asArray(node.offers).find(isObject);
   const identifiers: BrowserExtractedProduct["identifiers"] = [];
   const gtin = text(
     node.gtin14 ?? node.gtin13 ?? node.gtin12 ?? node.gtin8 ?? node.gtin,
@@ -396,15 +430,11 @@ export function productFromJsonLd(
   if (mpn) identifiers.push({ kind: "mpn", value: mpn });
   const sku = text(node.sku);
   if (sku) identifiers.push({ kind: "sku", value: sku });
-  const offerPrice = offer
-    ? dollars(offer.price ?? offer.priceSpecification)
-    : null;
   return {
     title: text(node.name),
     brand: text(node.brand),
     variant: text(node.size ?? node.color),
-    price: offerPrice !== null && offerPrice >= 0 ? offerPrice : null,
-    currency: offer ? text(offer.priceCurrency) : null,
+    ...publishedOffer(products),
     identifiers,
     confidence: text(node.name) ? "high" : "low",
   };

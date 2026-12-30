@@ -298,6 +298,12 @@ function clipPorts(
         const id = await resolveLiveShortcode(tx, productShortcode, "product");
         if (!id) return "unchanged";
         const productId = parseEntityId("product", id);
+        // Two browsers hold different grants, so the Product orders them.
+        await repositoryQueries(tx)
+          .select({ id: product.id })
+          .from(product)
+          .where(eq(product.id, productId))
+          .for("update");
         const state = await productPriceState(tx, productId);
         if (state === "service") return "unchanged";
         if (asked === null)
@@ -310,8 +316,14 @@ function clipPorts(
               eq(price.productId, productId),
               page.vendorId
                 ? eq(price.vendorId, page.vendorId)
-                : isNull(price.vendorId),
+                : and(
+                    isNull(price.vendorId),
+                    eq(price.sourceUrl, page.sourceUrl),
+                  ),
               eq(price.seenOn, householdLocalDate()),
+              eq(price.amountValue, 1),
+              eq(price.amountUnit, "each"),
+              eq(price.estimated, false),
               eq(price.price, wholeCentToMinor(round2(asked))),
               notDeleted(price),
             ),
