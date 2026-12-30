@@ -127,6 +127,7 @@ export function readConvergence(db: Database) {
  ),'[]'::jsonb) AS recent FROM scored`,
   );
 }
+/** One row per Vendor and owner, so no count mixes two members' orders. */
 export async function readRecovery(db: Database) {
   const gaps = await reportRows(
     db,
@@ -149,9 +150,9 @@ export async function readRecovery(db: Database) {
   ${recovery.effort.enum.medium}::text AS effort,
   ${"Review charges"}::text AS "actionLabel",
   ${"/financial-transactions?filters=none"}::text AS "targetLink",
-  coalesce(array_agg(DISTINCT c."ownerShortcode" ORDER BY c."ownerShortcode") FILTER (WHERE c."ownerShortcode" IS NOT NULL), '{}'::text[]) AS "ledgerPartyIds"
+  array_remove(ARRAY[c."ownerShortcode"], NULL) AS "ledgerPartyIds"
  FROM charges c
- LEFT JOIN LATERAL (SELECT min(name) AS name,min(shortcode) AS shortcode FROM "Vendor" WHERE ${notDeleted("Vendor")} AND lower(name)=lower(c.merchant) HAVING count(*)=1) v ON true GROUP BY 2,3
+ LEFT JOIN LATERAL (SELECT min(name) AS name,min(shortcode) AS shortcode FROM "Vendor" WHERE ${notDeleted("Vendor")} AND lower(name)=lower(c.merchant) HAVING count(*)=1) v ON true GROUP BY 2,3,c."ownerShortcode"
  UNION ALL
  SELECT ${recovery.kind.enum.shop_email_lead},
   coalesce(v.name,s."sellerName",${"Unknown seller"}),
@@ -161,11 +162,11 @@ export async function readRecovery(db: Database) {
   ${recovery.effort.enum.low},
   ${"Review Shop orders"},
   ${"/shop-orders?filters=none"},
-  coalesce(array_agg(DISTINCT lp.shortcode ORDER BY lp.shortcode) FILTER (WHERE lp.shortcode IS NOT NULL), '{}'::text[])
+  array_remove(ARRAY[lp.shortcode], NULL)
  FROM "ShopOrder" s
  LEFT JOIN "Vendor" v ON v.id=s."vendorId" AND ${notDeleted("v")}
  LEFT JOIN "LedgerParty" lp ON lp.id=s."ledgerPartyId" AND ${notDeleted("lp")} AND lp.kind = ${ledgerPartyKind.enum.member}
- WHERE ${notDeleted("s")} AND s.source=${shopOrderSource.enum.email} AND s."linkedPurchaseId" IS NULL GROUP BY 2,3`,
+ WHERE ${notDeleted("s")} AND s.source=${shopOrderSource.enum.email} AND s."linkedPurchaseId" IS NULL GROUP BY 2,3,lp.shortcode`,
   );
   const shortlist = await readRetailerShortlist(
     db,

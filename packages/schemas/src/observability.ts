@@ -268,7 +268,7 @@ export const sourcesOverviewData = z.object({
       effort: z.enum(["low", "medium", "high"]),
       actionLabel: z.string(),
       targetLink: z.string(),
-      /** Owning member shortcodes for the grouped records; empty means household. */
+      /** The one owning member of the grouped records; empty means household. */
       ledgerPartyIds: z.array(ledgerPartyShortcode).optional(),
     }),
   ),

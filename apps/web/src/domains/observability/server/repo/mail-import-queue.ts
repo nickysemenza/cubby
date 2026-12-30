@@ -1,7 +1,3 @@
-import {
-  emailStatus,
-  mailboxClassification,
-} from "@cubby/schemas/mailbox-research";
 import { sourcesOverviewData } from "@cubby/schemas/observability";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { and, eq, gte, sql } from "drizzle-orm";
@@ -10,11 +6,11 @@ import { readMailImportQueue } from "~/domains/purchase-import/server/repo/mail-
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { email, ledgerParty, run } from "~/server/db/retained-tables";
+import { run } from "~/server/db/retained-tables";
 
 const HOUR_MS = 60 * 60 * 1000;
 
-export type PrecomputedMailQueueStates = {
+type MailQueueStates = {
   waitingClassification: number;
   researching: number;
   byMember: ReadonlyMap<
@@ -23,7 +19,7 @@ export type PrecomputedMailQueueStates = {
   >;
 };
 
-export type MemberMailQueueCounts = {
+type MemberMailQueueCounts = {
   readyToImport: number;
   waitingClassification: number;
   researching: number;
@@ -38,49 +34,17 @@ export type MemberMailQueueCounts = {
  */
 export async function readMailImportQueueStats(
   db: Database,
-  now = new Date(),
-  precomputedStates?: PrecomputedMailQueueStates,
+  now: Date,
+  states: MailQueueStates,
 ) {
   const q = repositoryQueries(db);
   const queue = await readMailImportQueue(db);
 
-  let waitingClassification: number;
-  let researching: number;
-  let stateByMember: ReadonlyMap<
-    string,
-    { waitingClassification: number; researching: number }
-  >;
-  if (precomputedStates) {
-    waitingClassification = precomputedStates.waitingClassification;
-    researching = precomputedStates.researching;
-    stateByMember = precomputedStates.byMember;
-  } else {
-    const stateRows = await q
-      .select({
-        ledgerPartyId: ledgerParty.shortcode,
-        waitingClassification: sql<number>`count(*) FILTER (WHERE ${email.status} = ${emailStatus.enum.pending} AND (${email.classification} IS NULL OR ${email.classification} = ${mailboxClassification.enum.uncertain}))::int`,
-        researching: sql<number>`count(*) FILTER (WHERE ${email.status} = ${emailStatus.enum.researching})::int`,
-      })
-      .from(email)
-      .innerJoin(ledgerParty, eq(ledgerParty.id, email.ledgerPartyId))
-      .where(notDeleted(email))
-      .groupBy(ledgerParty.shortcode);
-    waitingClassification = 0;
-    researching = 0;
-    const map = new Map<
-      string,
-      { waitingClassification: number; researching: number }
-    >();
-    for (const row of stateRows) {
-      waitingClassification += row.waitingClassification;
-      researching += row.researching;
-      map.set(row.ledgerPartyId, {
-        waitingClassification: row.waitingClassification,
-        researching: row.researching,
-      });
-    }
-    stateByMember = map;
-  }
+  const {
+    waitingClassification,
+    researching,
+    byMember: stateByMember,
+  } = states;
 
   const [throughput] = await q
     .select({
