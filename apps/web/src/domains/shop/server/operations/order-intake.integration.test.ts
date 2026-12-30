@@ -1796,28 +1796,6 @@ it.each(["another order", "another member's order with the same ID"])(
   },
 );
 
-it("stops accepting a link by total once Shop prints another number", async () => {
-  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
-  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
-  const paid = await untotaledPurchase(party, seller, "SYN-8700", "2026-09-01");
-  const lines = await liveLines(paid.id);
-  const sync = async (printed: object) =>
-    intakeShopOrder(
-      ctx.db,
-      ctx.actor,
-      party.id,
-      runId,
-      await mapShopOrder({ ...shopOrderFixture(), ...printed }),
-      seller.id,
-    );
-  expect((await sync({})).purchaseId).toBe(paid.id);
-  expect((await sync({ order_number: "SYN-8700" })).purchaseId).toBe(paid.id);
-  expect((await sync({ order_number: "SYN-9900" })).purchaseId).not.toBe(
-    paid.id,
-  );
-  expect(await liveLines(paid.id)).toEqual(lines);
-});
-
 it("links the Shop order to the paid Purchase once its own copy is deleted", async () => {
   const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
   const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");

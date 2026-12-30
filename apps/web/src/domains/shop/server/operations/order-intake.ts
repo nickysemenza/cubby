@@ -36,7 +36,6 @@ import {
   inArray,
   isNotNull,
   isNull,
-  not,
   notInArray,
   notExists,
   sql,
@@ -61,7 +60,6 @@ import {
   retainOrderAliases,
   retainUnclaimedOrderAliases,
 } from "~/domains/purchase-money/server/repo/order-aliases";
-import { vendorOrderIdsSql } from "~/domains/purchase-money/server/repo/order-identity";
 import { readImportSourceClaimFamily } from "~/domains/purchase-money/server/repo/source-claim-family";
 import { importReviewGap } from "~/domains/run/server/repo/import-review-read";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
@@ -786,30 +784,6 @@ async function prepareShopReplay(
   return { sourceOnly: false, previous } as const;
 }
 
-/**
- * An order linked by its total alone can print its number later. A different
- * number than the Purchase's disproves that link, so the order books again.
- */
-async function printsAnotherNumber(
-  tx: Database,
-  row: MappedShopOrder["row"],
-  purchaseId: PurchaseId | null | undefined,
-): Promise<boolean> {
-  const printed = printedNumber(row);
-  if (!printed || !purchaseId || row.total === null) return false;
-  const [other] = await getDb(tx)
-    .select({ id: purchase.id })
-    .from(purchase)
-    .where(
-      and(
-        eq(purchase.id, purchaseId),
-        linesAccountForTotal(row.total),
-        not(vendorOrderIdsSql(purchase.orderId, [printed])),
-      ),
-    );
-  return Boolean(other);
-}
-
 async function shopOrderReplayValues(
   tx: Database,
   { row, candidate }: MappedShopOrder,
@@ -832,8 +806,7 @@ async function shopOrderReplayValues(
       : null);
   const unchangedPurchaseId =
     linkedPurchaseId === previous?.linkedPurchaseId &&
-    previous?.financialChecksum === row.financialChecksum &&
-    !(await printsAnotherNumber(tx, row, linkedPurchaseId))
+    previous?.financialChecksum === row.financialChecksum
       ? linkedPurchaseId
       : null;
   return {
