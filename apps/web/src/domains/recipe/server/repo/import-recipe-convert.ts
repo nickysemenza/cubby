@@ -1157,8 +1157,8 @@ export const cookbookRecipeToRecipeInput = async (
  * Upsert a scraped/imported recipe, keyed on name (the URL-scrape path).
  * `beforeWrite` runs first inside the write's own transaction, so a caller's
  * authorization fence (a revocable browser key) commits or rolls back with
- * the recipe. The money lock the recipe write needs comes before that fence, as
- * in every other fenced writer.
+ * the recipe. Money comes first either way: the recipe write takes it after
+ * the page's own lock, and two imports of one page must agree on the order.
  */
 export const upsertImportRecipe = async (
   cr: ImportRecipe,
@@ -1170,9 +1170,8 @@ export const upsertImportRecipe = async (
 ) => {
   const recipeInput = await importRecipeToRecipeInput(cr, db, options);
   const { beforeWrite } = options;
-  if (!beforeWrite) return await upsertRecipe(recipeInput, db, actor);
   return await withMoneyLock(db, async (tx) => {
-    await beforeWrite(tx);
+    await beforeWrite?.(tx);
     return upsertRecipe(recipeInput, tx, actor);
   });
 };

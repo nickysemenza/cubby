@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it } from "vite-plus/test";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   recipe,
@@ -28,6 +29,7 @@ import {
   upsertRecipe,
   upsertCookbookRecipe,
 } from "./crud";
+import { upsertImportRecipe } from "./import-recipe-convert";
 import { RecipeCostingService } from "./recipe-costing";
 import { commitRecipeTotals } from "./totals";
 
@@ -222,6 +224,26 @@ describe("upsertRecipe", () => {
     expect(row?.rawLine).toBe("2 cups flour, sifted");
     expect(row?.modifier).toBe("sifted");
     expect(row?.sortOrder).toBe(0);
+  });
+
+  it("never deadlocks a plain import with a fenced one of the same page", async () => {
+    const page = {
+      meta: { title: "Synthetic Contended Soup" },
+      url: "https://recipes.example.test/soup",
+      sections: [{ ingredients: [], instructions: ["Simmer"] }],
+    };
+    const { winner, loser } = await raceUniqueInsert(ctx, {
+      winner: ({ releaseSignal, markWinnerReady }) =>
+        withMoneyLock(ctx.db, async (tx) => {
+          markWinnerReady();
+          await releaseSignal;
+          return upsertImportRecipe(page, tx, ctx.actor, {
+            beforeWrite: async () => undefined,
+          });
+        }),
+      loser: () => upsertImportRecipe(page, ctx.db, ctx.actor),
+    });
+    expect(loser.id).toBe(winner.id);
   });
 
   it("pages dryRunRecomputeTotals across active recipes via keyset cursor and rejects bad cursors", async () => {

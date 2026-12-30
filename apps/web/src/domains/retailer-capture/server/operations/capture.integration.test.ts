@@ -487,7 +487,7 @@ describe("Product capture pricing", () => {
     expect(await clipTray(30, "EUR", tray!.shortcode)).toEqual([]);
     // The same dollars for a three-pack, a different unit, or an estimate today
     // are different offers; dedupe distinguishes amount value, amount unit,
-    // estimated flag and (for an unknown seller) source URL.
+    // estimated flag and (for an unknown seller) host.
     for (const distinct of [
       { amountValue: 3, amountUnit: "each", estimated: false },
       { amountValue: 1, amountUnit: "lb", estimated: false },
@@ -504,7 +504,7 @@ describe("Product capture pricing", () => {
     expect(await clipTray(24, "USD", tray!.shortcode)).toEqual(added);
     expect(await clipTray(24, "USD", tray!.shortcode)).toEqual(added);
 
-    // Unknown seller: dedupe distinguishes sourceUrl.
+    // Unknown seller: the page's host stands in for the store, not its exact URL.
     const unknownA = "https://unknown.example.test/items/tray?ref=a";
     const unknownB = "https://unknown.example.test/items/tray?ref=b";
     extractedByUrl.set(unknownA, {
@@ -544,7 +544,7 @@ describe("Product capture pricing", () => {
         Boolean(url?.startsWith("https://unknown.example.test/")),
       )
       .toSorted((a, b) => a.localeCompare(b));
-    expect(unknownUrls).toEqual([unknownA, unknownB]);
+    expect(unknownUrls).toEqual([unknownA]);
 
     // 4. If the Price write fails inside the transaction (e.g. out-of-range amount),
     //    the Product rolls back too so no Product is left without its Price.
@@ -1296,7 +1296,7 @@ describe("Store creation and seller healing", () => {
       .where(eq(product.id, vetoedProd.id));
     expect(vetoedAfter?.brandId).toBeNull();
 
-    // 10. Large heal is capped at 20 Prices, this one first, and adds no duplicate.
+    // 10. Large heal is capped at 20 Prices and adds no copy of the latest one.
     const bulkProd = await insert(db, "product", {
       name: "Synthetic Bulk Widget",
     });
@@ -1305,7 +1305,7 @@ describe("Store creation and seller healing", () => {
         productId: bulkProd.id,
         vendorId: null,
         seenOn: "2026-06-01",
-        price: BigInt(1000 + i),
+        price: 1000n,
         amountValue: 1,
         amountUnit: "each",
         estimated: false,
@@ -1774,9 +1774,17 @@ describe("Seller healing, one Price at a time", () => {
       await editPrice(tx, cleared.shortcode, { vendorId: null });
     });
     await clipping;
-    expect(await pricesOf(mug.id)).toEqual([
-      { id: cleared.id, vendorId: null, estimated: false },
-    ]);
+    // A cleared Price speaks for no store, so this store's price is new.
+    const rows = await pricesOf(mug.id);
+    expect(rows).toHaveLength(2);
+    expect(rows).toContainEqual({
+      id: cleared.id,
+      vendorId: null,
+      estimated: false,
+    });
+    expect(rows).toContainEqual(
+      expect.objectContaining({ vendorId: store.id, estimated: false }),
+    );
   });
 
   it("records a real price beside an equal estimate, with or without a known store", async () => {
@@ -1909,6 +1917,10 @@ describe("Seller healing, one Price at a time", () => {
       { change: "repriced", data: { price: 25 } },
       { change: "repriced, and its fill fails", data: { price: 25 } },
       { change: "moved", data: { productId: other.shortcode } },
+      {
+        change: "moved to another store",
+        data: { sourceUrl: "https://elsewhere-works.test/p/1" },
+      },
       { change: "deleted" },
     ];
     for (const [index, { change, data }] of cases.entries()) {
@@ -1953,6 +1965,7 @@ describe("Seller healing, one Price at a time", () => {
         .where(
           and(
             eq(price.productId, mug.id),
+            eq(price.vendorId, store.id),
             eq(price.price, 2000n),
             eq(price.estimated, false),
             isNull(price.deletedAt),
@@ -2024,8 +2037,11 @@ describe("Seller healing, one Price at a time", () => {
       });
     });
     await clipping;
-    expect(await pricesOf(mug.id)).toEqual([
-      { id: seen.id, vendorId: null, estimated: false },
+    expect(await sellerOf(seen.id)).toBeNull();
+    // The clip's own price stays with the store it resolved when it began.
+    const added = (await pricesOf(mug.id)).filter(({ id }) => id !== seen.id);
+    expect(added).toEqual([
+      expect.objectContaining({ vendorId: before.id, estimated: false }),
     ]);
   });
 
@@ -2066,5 +2082,65 @@ describe("Seller healing, one Price at a time", () => {
     });
     await clip(jug, "20.00", page);
     expect(await pricesOf(jug.id)).toHaveLength(2);
+  });
+
+  it("records a price that came back after a different one, whoever sold either", async () => {
+    const { db } = ctx;
+    const { clip } = await browser();
+    await insert(db, "vendor", {
+      name: "Returning Works",
+      website: "https://returning-works.test",
+    });
+    // One store Cubby knows, and one it does not.
+    for (const host of ["returning-works.test", "nameless-works.test"]) {
+      const mug = await insert(db, "product", {
+        name: `Synthetic Returning Mug ${host}`,
+      });
+      const page = { pageUrl: `https://${host}/p/1` };
+      for (const [seenOn, cents] of [
+        ["2026-06-01", 2000n],
+        ["2026-06-02", 1800n],
+      ] as const)
+        await insert(db, "price", {
+          ...each,
+          productId: mug.id,
+          seenOn,
+          price: cents,
+          estimated: false,
+          sourceUrl: page.pageUrl,
+        });
+      const back = await clip(mug, "20.00", page);
+      expect(back.preview?.summary).toContain("Price added");
+      const again = await clip(mug, "20.00", page);
+      expect(again.preview?.summary).not.toContain("Price added");
+      expect(await pricesOf(mug.id)).toHaveLength(3);
+    }
+  });
+
+  it("records a new price once a member has changed a clip-filled seller away and back", async () => {
+    const { db } = ctx;
+    const { clip } = await browser();
+    const store = await insert(db, "vendor", {
+      name: "Boomerang Works",
+      website: "https://boomerang-works.test",
+    });
+    const other = await insert(db, "vendor", { name: "Synthetic Detour" });
+    const mug = await insert(db, "product", { name: "Synthetic Boomerang" });
+    const page = { pageUrl: "https://boomerang-works.test/p/1" };
+    const seen = await insert(db, "price", {
+      ...each,
+      productId: mug.id,
+      seenOn: "2026-06-01",
+      price: 2000n,
+      estimated: false,
+      sourceUrl: page.pageUrl,
+    });
+    await clip(mug, "20.00", page);
+    expect(await sellerOf(seen.id)).toBe(store.id);
+    await editPrice(db, seen.shortcode, { vendorId: other.shortcode });
+    await editPrice(db, seen.shortcode, { vendorId: store.shortcode });
+    const out = await clip(mug, "20.00", page);
+    expect(out.preview?.summary).toContain("Price added");
+    expect(await pricesOf(mug.id)).toHaveLength(2);
   });
 });

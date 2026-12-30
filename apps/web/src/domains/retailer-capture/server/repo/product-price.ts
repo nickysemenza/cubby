@@ -1,12 +1,12 @@
 import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
 import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
-import { and, eq, isNull, not, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
 
 import { loadProductPriceFacts } from "~/domains/product/server/repo/pricing";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { outer, related } from "~/server/db/helpers/related";
+import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { auditLog, price, product } from "~/server/db/schema";
 
@@ -111,30 +111,47 @@ export function sellerlessPriceFrom(hosts: readonly string[]): SQL | undefined {
 }
 
 /**
- * A Price whose seller a clip filled in and that no later real Price from that
- * seller has replaced: a clip has since seen it, so it is not news again.
+ * The latest real price of one item of this Product at a store: sold by
+ * `vendorId`, or seller-less on one of its `hosts`. It is `lasting` when a clip
+ * is what ties it to the store, being seller-less still or filled by a clip
+ * last: seeing it again adds nothing. One observed with its seller lasts a day.
  */
-export function latestAndFilledByClip(vendorId: VendorId): SQL | undefined {
-  return and(
-    sql`EXISTS (
-      SELECT 1 FROM ${auditLog} al
-      WHERE al."entityKind" = ${"price"}
-        AND al."entityId" = ${price.id}
-        AND al."action" = ${"update"}
-        AND al."writeSource" = ${"capture"}
-        AND al."changes"->'vendorId'->'from' = 'null'::jsonb
-        AND al."changes"->'vendorId'->>'to' = ${vendorId}
-    )`,
-    not(
-      related(
-        price,
-        (later) => sql`${later.productId} = ${outer(price.productId)}
-          AND ${later.vendorId} = ${vendorId}
-          AND ${later.seenOn} > ${outer(price.seenOn)}
-          AND NOT ${later.estimated}`,
-      ).exists(),
-    ),
-  );
+export async function latestStorePrice(
+  db: Database,
+  productId: ProductId,
+  vendorId: VendorId | null,
+  hosts: readonly string[],
+) {
+  const [latest] = await repositoryQueries(db)
+    .select({
+      price: price.price,
+      seenOn: price.seenOn,
+      lasting: sql<boolean>`${outer(price.vendorId)} IS NULL OR COALESCE((
+        SELECT al."writeSource" = ${"capture"} FROM ${auditLog} al
+        WHERE al."entityKind" = ${"price"}
+          AND al."entityId" = ${outer(price.id)}
+          AND al."changes" ? 'vendorId'
+        ORDER BY al."createdAt" DESC
+        LIMIT 1
+      ), false)`,
+    })
+    .from(price)
+    .where(
+      and(
+        eq(price.productId, productId),
+        eq(price.estimated, false),
+        eq(price.amountValue, 1),
+        eq(price.amountUnit, "each"),
+        notDeleted(price),
+        or(
+          vendorId ? eq(price.vendorId, vendorId) : undefined,
+          sellerlessPriceFrom(hosts),
+        ),
+      ),
+    )
+    .orderBy(desc(price.seenOn), desc(price.createdAt), desc(price.id))
+    .limit(1);
+  return latest;
 }
 
 /** What Cubby can say of a Product's price; a service is charged for, never priced. */

@@ -183,7 +183,8 @@ export type ClipPorts = {
     brandId: string;
   }): Promise<boolean>;
   /**
-   * Records what the page asks today for a Product already in Cubby.
+   * Records what the page asks today for a Product already in Cubby, unless
+   * its latest price from this store already says so (see `latestStorePrice`).
    * `missing` when the page shows no price and neither does Cubby.
    */
   recordProductPrice?(input: {
@@ -195,16 +196,14 @@ export type ClipPorts = {
   }): Promise<"added" | "unchanged" | "missing">;
   /**
    * Fill the seller on Prices saved from this site before Cubby knew it, this
-   * Product's own first. True when one of its own already says `price`, filled
-   * or not, so recording it again would only duplicate it.
+   * Product's own first.
    */
   fillSellers?(input: {
     productShortcode: string;
-    price: number | null;
     vendorId: VendorId;
     sourceUrl: string;
     pageUrl?: string;
-  }): Promise<boolean>;
+  }): Promise<void>;
   saveToWishlist?(input: {
     productShortcode: string;
     partyShortcode: string;
@@ -1285,11 +1284,9 @@ async function recordPriceAndSellers(
   { picked, newStore }: { picked: boolean; newStore: boolean },
 ): Promise<string | null> {
   try {
-    const alreadyPriced =
-      offer.vendorId &&
-      (picked || newStore) &&
-      (await ports.fillSellers?.({ ...offer, vendorId: offer.vendorId }));
-    if (!picked || !ports.recordProductPrice || alreadyPriced) return null;
+    if (offer.vendorId && (picked || newStore))
+      await ports.fillSellers?.({ ...offer, vendorId: offer.vendorId });
+    if (!picked || !ports.recordProductPrice) return null;
     return PRICE_NOTES[await ports.recordProductPrice(offer)];
   } catch (error) {
     if (error instanceof GrantFenceError) throw error;

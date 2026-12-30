@@ -234,7 +234,6 @@ describe("fillPriceSeller resilience", () => {
   const actor = buildActorContext(USER_ID, "api", { writeSource: "capture" });
   const input = {
     productShortcode: "PRD-SYN1",
-    price: 20,
     vendorId: parseEntityId("vendor", "00000000-0000-4000-8000-0000000000a1"),
     sourceUrl: "https://acme-works.test/p/1",
   };
@@ -256,6 +255,6 @@ describe("fillPriceSeller resilience", () => {
     );
     await expect(
       fillPriceSeller(db, activeGrant, actor, "PRC-SYN1", input),
-    ).resolves.toEqual({ error: expect.any(Error) });
+    ).resolves.toBe(true);
   });
 });

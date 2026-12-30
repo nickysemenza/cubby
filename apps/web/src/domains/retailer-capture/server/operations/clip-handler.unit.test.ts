@@ -3382,7 +3382,7 @@ describe("round 2 containment", () => {
 
       // Same-domain page host + canonical host are both forwarded for healing.
       const createStore = vi.fn(async () => ({ ...acmeStore, created: true }));
-      const fillSellers = vi.fn(async () => false);
+      const fillSellers = vi.fn(async () => undefined);
       const recordCanonicalPrice = vi.fn(async () => "unchanged" as const);
       const pCanonical = ports({
         resolveStore: vi.fn(async () => ({ kind: "unknown" as const })),
