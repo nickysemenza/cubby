@@ -10,14 +10,13 @@ import {
 
 /** What resolving a Product's color reads beside its color text (alias p). */
 export const productShadeSql = sql`p."brandId" AS "colorBrandId", p."colorFamily",
-  p."secondaryColorFamily", p."colorSwatchHex", p."secondaryColorSwatchHex"`;
+  p."secondaryColorFamily", p."colorSwatchHex"`;
 
 export const productShade = z.object({
   colorBrandId: vendorId.nullable(),
   colorFamily: z.string().nullable(),
   secondaryColorFamily: z.string().nullable(),
   colorSwatchHex: z.string().nullable(),
-  secondaryColorSwatchHex: z.string().nullable(),
 });
 
 /** The color to draw for a Product, or null when nothing states one. */
@@ -32,7 +31,6 @@ export function catalogColor(
     colorFamily: shade.colorFamily,
     secondaryColorFamily: shade.secondaryColorFamily,
     colorSwatchHex: shade.colorSwatchHex,
-    secondaryColorSwatchHex: shade.secondaryColorSwatchHex,
   });
   return fact.name || fact.families.length ? fact : null;
 }

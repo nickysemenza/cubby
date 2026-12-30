@@ -4,10 +4,15 @@ import {
   ingredientShortcode,
   ledgerPartyShortcode,
 } from "@cubby/schemas/identifiers";
+import {
+  productColorFamily,
+  standardProductSwatch,
+} from "@cubby/schemas/product-color";
 import type { ExpenseMonthlyAggregate } from "@cubby/schemas/project";
 import { useState } from "react";
 
 import { CalendarAgenda } from "~/domains/calendar/ui/calendar-agenda";
+import { ColorLabel, ColorSwatch } from "~/domains/color/ui/color-swatch";
 import { MonthlySpend } from "~/domains/expense/ui/charts/monthly-spend";
 import { ExpenseSummaryStrip } from "~/domains/expense/ui/expense-summary-strip";
 import {
@@ -646,6 +651,76 @@ function GardenWorkbenchSpecimen() {
   );
 }
 
+const COLOR_STATES = [
+  {
+    label: "Solid",
+    color: { name: "Marine Blue", pattern: "solid", hexes: ["#0078BF"] },
+  },
+  {
+    label: "Split, two colors",
+    color: {
+      name: "Black / Gold",
+      pattern: "split",
+      hexes: ["#242428", "#B69542"],
+    },
+  },
+  {
+    label: "Pale, on light",
+    color: { name: "Alabaster", pattern: "solid", hexes: ["#F5F5F3"] },
+  },
+  {
+    label: "Near-black, on dark",
+    color: { name: "True Black", pattern: "solid", hexes: ["#1A1A1C"] },
+  },
+  {
+    label: "Unknown, name only",
+    color: { name: "Driftwood", pattern: "unknown", hexes: [] },
+  },
+  {
+    label: "Many, text only",
+    color: { name: "Red / White / Blue", pattern: "many", hexes: [] },
+  },
+] as const;
+
+function ProductColorSpecimen() {
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-4">
+        {COLOR_STATES.map(({ label, color }) => {
+          const fact = { ...color, hexes: [...color.hexes], families: [] };
+          return (
+            <Demo key={label} label={label} stack>
+              <span className="text-sm">
+                <ColorLabel color={fact} />
+              </span>
+              <span className="text-sm">
+                <ColorLabel color={fact} size="sm" />
+              </span>
+              {color.pattern === "many" ? null : (
+                <ColorSwatch color={fact} size="lg" />
+              )}
+            </Demo>
+          );
+        })}
+      </div>
+      <Demo label="Family palette" className="gap-x-4">
+        {productColorFamily.options.map((family) => (
+          <span key={family} className="text-sm">
+            <ColorLabel
+              color={{
+                name: family,
+                families: [family],
+                pattern: "solid",
+                hexes: [standardProductSwatch(family)],
+              }}
+            />
+          </span>
+        ))}
+      </Demo>
+    </div>
+  );
+}
+
 export const domainWidgetSpecimens: SpecimenRenderers<"domain-widgets"> = {
   "today-home-cards": TodayHomeCardsSpecimen,
   "calendar-agenda": CalendarAgendaSpecimen,
@@ -656,4 +731,5 @@ export const domainWidgetSpecimens: SpecimenRenderers<"domain-widgets"> = {
   "shopping-card": ShoppingCardSpecimen,
   "recipe-tags-scale": RecipeTagsScaleSpecimen,
   "garden-workbench": GardenWorkbenchSpecimen,
+  "product-color": ProductColorSpecimen,
 };

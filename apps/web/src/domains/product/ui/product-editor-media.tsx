@@ -113,15 +113,7 @@ export function productMedia({
   };
 }
 
-const sharedGarmentFields = [
-  "name",
-  "brandId",
-  "size",
-  "garmentType",
-  "color",
-  "colorFamily",
-  "secondaryColorFamily",
-];
+const sharedGarmentFields = ["name", "brandId", "size", "garmentType", "color"];
 const ownerList = new Intl.ListFormat("en", { type: "conjunction" });
 
 function SharedGarmentEditWarning({
