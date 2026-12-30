@@ -79,7 +79,7 @@ export const ACTIVE_TRACKING_REGISTRATION_STATUSES = [
   "synced_from_provider",
 ] as const satisfies readonly ShipmentTrackingRegistrationStatus[];
 
-/** Hourly cron, the 15-minute daytime burst, or a member's "Sync now". */
+/** Hourly cron, the daytime burst, or a member's "Sync now". */
 const parcelSyncMode = z.enum(["hourly", "burst", "manual"]);
 export type ParcelSyncMode = z.infer<typeof parcelSyncMode>;
 
@@ -114,9 +114,11 @@ export const parcelStatusOut = z.object({
   capWarning: z.boolean(),
   /** When an add found the store full; automatic adds pause until it clears. */
   capReachedAt: timestamp.nullable(),
-  /** Whether the 15-minute daytime burst poll is armed. */
+  /** Whether the daytime burst poll is armed. */
   burstActive: z.boolean(),
   burstUntil: timestamp.nullable(),
+  /** Milliseconds between burst polls; null while no burst is armed. */
+  burstIntervalMs: z.int().positive().nullable(),
   /** Why the connection needs attention (rate limit, auth refusal), or null. */
   issue: z.string().nullable(),
   /** Milliseconds until the provider gate admits a call; 0 while open. */

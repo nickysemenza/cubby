@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { DbLatencyChart } from "~/domains/ai/ui/db-latency-chart";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
+import { QUIET_HOURS_LABEL } from "~/lib/household-schedule";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import * as echart from "~/ui/data-ink/echarts";
 
@@ -222,7 +223,7 @@ describe("System telemetry windows", () => {
     });
     try {
       expect(
-        screen.getByText("Quiet hours run from 23:00–07:00 PT."),
+        screen.getByText(`Quiet hours run ${QUIET_HOURS_LABEL}.`),
       ).toBeVisible();
       const period = screen.getByRole("slider", { name: /Neon wakes/ });
       fireEvent.change(period, { target: { value: "0" } });

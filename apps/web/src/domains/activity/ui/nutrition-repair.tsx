@@ -748,8 +748,8 @@ export function NutritionRepair({
       {data.recipes.length || data.portions.length ? (
         <Disclosure summary="Recipes and recent portions that may change">
           <p className="text-xs text-muted-foreground">
-            Up to 10 direct recipes and 10 portions from the last 90 days. Saved
-            substitutions may exclude this ingredient.
+            A sample of direct recipes and recent portions. Saved substitutions
+            may exclude this ingredient.
           </p>
           {data.recipes.map((r) => (
             <div key={r.id}>

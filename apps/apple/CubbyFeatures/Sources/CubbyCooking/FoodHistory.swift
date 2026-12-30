@@ -39,8 +39,10 @@ private struct FoodHistorySheet: View {
                 } else if let history {
                     Section {
                         Text(history.name).font(.headline)
-                        Text("Direct servings recorded in the Diary over the last 180 days.")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                        Text(
+                            "Direct servings recorded in the Diary over the last \(SharedConstants.foodHistoryDays) days."
+                        )
+                        .font(.subheadline).foregroundStyle(.secondary)
                     }
                     if history.people.isEmpty {
                         Text("No servings recorded in this period.").foregroundStyle(.secondary)

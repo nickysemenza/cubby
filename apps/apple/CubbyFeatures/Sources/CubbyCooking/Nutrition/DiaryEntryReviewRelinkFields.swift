@@ -144,7 +144,7 @@ struct DiaryEntryReviewRelinkFields: View {
             Text("Matching history")
         } footer: {
             Text(
-                "Searches the same person’s selected day and previous 89 days for manual entries with the same name. Select only entries you recognize as the same food."
+                "Searches the same person’s selected day and previous \(Self.historyLookbackDays) days for manual entries with the same name. Select only entries you recognize as the same food."
             )
         }
         .task(id: draft.historySession) {
@@ -238,10 +238,13 @@ struct DiaryEntryReviewRelinkFields: View {
         }
     }
 
+    /// Days before the selected one that the history search covers.
+    private static let historyLookbackDays = 89
+
     private func loadHistory() async {
         let day = food.meal.date
         guard draft.historyEnabled, !isLoadingHistory,
-            let start = NutritionFormat.shiftDay(day.rawValue, by: -89)
+            let start = NutritionFormat.shiftDay(day.rawValue, by: -Self.historyLookbackDays)
         else { return }
         isLoadingHistory = true
         historyMessage = nil

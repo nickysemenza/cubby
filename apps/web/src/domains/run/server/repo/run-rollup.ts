@@ -8,7 +8,10 @@ import { ImageStatus } from "@cubby/schemas/image";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { runStepState } from "@cubby/schemas/run-step";
-import { QUIET_HOURS_END } from "@cubby/schemas/values/client-constants";
+import {
+  QUIET_HOURS_END,
+  STALE_RUN_GRACE_MINUTES,
+} from "@cubby/schemas/values/client-constants";
 import { and, eq, gt, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 
 import {
@@ -46,7 +49,7 @@ import {
   run,
 } from "~/server/db/retained-tables";
 
-const STALE_RUN_GRACE_MS = 15 * 60_000;
+const STALE_RUN_GRACE_MS = STALE_RUN_GRACE_MINUTES * 60_000;
 
 /**
  * Cloud descriptions run as image jobs, not Run turns, so they never beat the

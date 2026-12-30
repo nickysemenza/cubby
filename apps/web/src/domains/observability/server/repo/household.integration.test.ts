@@ -94,7 +94,7 @@ it("serves this member's retained daytime pulse through a forced night refresh a
     data: {
       blockedProviderCount: null,
       caughtUpSentence:
-        "Quiet hours, resumes at 7:00 AM · Provider status unavailable",
+        "Quiet hours, resumes at 7 AM · Provider status unavailable",
       statusTone: "quiet",
     },
   });

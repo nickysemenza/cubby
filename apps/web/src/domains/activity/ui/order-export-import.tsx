@@ -1,5 +1,6 @@
 import {
   ORDER_EXPORT_MAX_BYTES,
+  ORDER_EXPORT_MAX_LABEL,
   ORDER_EXPORT_PAGE_SIZE,
   type OrderExportRow,
 } from "@cubby/schemas/order-export";
@@ -49,7 +50,7 @@ export function OrderExportImport() {
     discard();
     if (!/\.csv$/iu.test(next.name)) {
       setFileError(
-        "Choose a CSV up to 2 MB. Extract the CSV from the retailer’s ZIP first.",
+        `Choose a CSV up to ${ORDER_EXPORT_MAX_LABEL}. Extract the CSV from the retailer’s ZIP first.`,
       );
       return;
     }
@@ -111,7 +112,7 @@ export function OrderExportImport() {
           accept=".csv,text/csv"
           disabled={pending}
           label="Drop a CSV here or choose a file"
-          description="CSV up to 2 MB. Extract the CSV from the retailer’s ZIP first."
+          description={`CSV up to ${ORDER_EXPORT_MAX_LABEL}. Extract the CSV from the retailer’s ZIP first.`}
           maxFiles={1}
           maxSize={ORDER_EXPORT_MAX_BYTES}
           onFilesAdded={(files) => {

@@ -14,7 +14,9 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { maintenance } from "~/integrations/tanstack-query/generated/domains/maintenance.gen";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
+import { scheduleLabel } from "~/lib/household-schedule";
 import { formatCount } from "~/lib/number-format";
+import { scheduledJobDescriptor } from "~/lib/schedule-descriptors";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
@@ -118,7 +120,7 @@ export function MaintenanceRunCard() {
         <Description size="xs">
           {active
             ? `Started ${formatInstant(active.startedAt, "dateShortTime")}${active.trigger === "scheduled" ? " by the daily schedule" : ""}. One pass at a time.`
-            : "Runs daily at 7 a.m. America/Los_Angeles. Each pass runs the declared upkeep steps and keeps their outcomes. Other background work has its own kernel claims."}
+            : `${scheduleLabel(scheduledJobDescriptor("daily-maintenance"))}. Each pass runs the declared upkeep steps and keeps their outcomes. Other background work has its own kernel claims.`}
         </Description>
         <Button
           size="sm"

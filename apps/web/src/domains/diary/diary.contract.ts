@@ -89,7 +89,7 @@ export const diaryContract = defineContract(
     recentFoods: query({
       native: {
         method: "diaryRecentFoods",
-        doc: "Foods and recipes the household logged over the last three weeks, by recency and by frequency, with the latest portion of each. Includes foods already logged that day.",
+        doc: `Foods and recipes the household logged over the last ${schemas.RECENT_FOOD_WINDOW_DAYS} days, by recency and by frequency, with the latest portion of each. Includes foods already logged that day.`,
       },
       note: "Repeat list in the food logger; agents read daily_intake",
       input: schemas.diaryRecentFoodsInput,

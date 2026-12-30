@@ -1,3 +1,4 @@
+import { AI_USAGE_RAW_RETENTION_DAYS } from "@cubby/schemas/ai-cost";
 import { entitySchema } from "@cubby/schemas/entity";
 import { retainedMailContent } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
@@ -27,7 +28,6 @@ import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const EPHEMERAL_ANSWER_RETENTION_DAYS = 30;
-const AI_USAGE_RAW_RETENTION_DAYS = 14;
 /** Non-image Answers keep `raw` this long; nothing reads it after the call. */
 const ANSWER_RAW_RETENTION_DAYS = 7;
 /** Ended Runs' `claim_next_work` results drop their Email copy after this. */

@@ -1,6 +1,7 @@
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import {
   PARCEL_STORED_DELIVERY_CAP,
+  type ParcelQuotaBucketStatus,
   type ParcelStatusOut,
 } from "@cubby/schemas/parcel";
 import { countLabel } from "@cubby/schemas/values/pluralize";
@@ -36,6 +37,12 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 const PARCEL_WEB = "https://web.parcelapp.net";
+
+/** The span a quota counts over: `past 60 min`, or the provider's own day. */
+const quotaWindow = (quota: ParcelQuotaBucketStatus) =>
+  quota.alignment === "utc_day"
+    ? "UTC day"
+    : `past ${quota.windowMs / 60_000} min`;
 
 function ParcelWebLink({ children }: { children: string }) {
   return (
@@ -253,8 +260,8 @@ export function ParcelConnection({
   const { read, add } = data.quotas;
   const today = data.syncDays.at(-1);
   const burst =
-    data.burstActive && data.burstUntil
-      ? `Every 15 min until ${formatInstant(data.burstUntil, "clock")}`
+    data.burstUntil && data.burstIntervalMs
+      ? `Every ${data.burstIntervalMs / 60_000} min until ${formatInstant(data.burstUntil, "clock")}`
       : "Burst polling off";
   const last429 = data.lastUpstream429At
     ? instantFigure(data.lastUpstream429At, displayNow)
@@ -281,11 +288,12 @@ export function ParcelConnection({
         }
       : { value: burst },
     limits: {
-      value: `${formatCount(read.used)}/${formatCount(read.limit)} reads, past 60 min`,
+      value: `${formatCount(read.used)}/${formatCount(read.limit)} reads, ${quotaWindow(read)}`,
       detail: (
         <>
           <span className="block">
-            {formatCount(add.used)}/{formatCount(add.limit)} adds, UTC day
+            {formatCount(add.used)}/{formatCount(add.limit)} adds,{" "}
+            {quotaWindow(add)}
           </span>
           <span className="block" title={last429?.title}>
             {last429 ? (

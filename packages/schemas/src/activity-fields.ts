@@ -93,6 +93,9 @@ export type RunKindDeclaration = {
   steps?: readonly RunStepDeclaration[];
 };
 
+/** Settled Runs keep their Durable Object coordinator this long. */
+export const RUN_COORDINATOR_RETENTION_DAYS = 30;
+
 const once = { mode: "tally", reason: "once" } as const;
 const counted = { mode: "count" } as const;
 
@@ -436,7 +439,7 @@ export const RUN_KINDS = {
         "Open the actual Run for step outcomes and supported retries. Failed image processing can continue retrying independently of this pass.",
     },
     label: "Maintenance",
-    description: "The daily 7 a.m. household pass over backlogs and upkeep.",
+    description: "The daily household pass over backlogs and upkeep.",
     trigger: "scheduled",
     execution: "steps",
     progress: "steps",
@@ -483,11 +486,9 @@ export const RUN_KINDS = {
       },
       {
         key: "coordinators",
-        scope:
-          "Retires Durable Object coordinators for terminal settled Runs older than 30 days; keeps needs_review, active, and researching Runs intact.",
+        scope: `Retires Durable Object coordinators for terminal settled Runs older than ${RUN_COORDINATOR_RETENTION_DAYS} days; keeps needs_review, active, and researching Runs intact.`,
         label: "Coordinator retirement",
-        purpose:
-          "Disposes coordinator transcripts for terminal settled Runs after 30 days.",
+        purpose: `Disposes coordinator transcripts for terminal settled Runs after ${RUN_COORDINATOR_RETENTION_DAYS} days.`,
         action: "Retiring settled coordinators",
         unit: "coordinators",
         input: once,

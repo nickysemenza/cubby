@@ -7,8 +7,8 @@ import {
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { z } from "zod";
 
+import { LIVE_SCHEDULED_JOB_KEYS } from "~/lib/schedule-descriptors";
 import { getBackgroundQueue } from "~/server/cf-env";
-import { LIVE_SCHEDULED_JOB_KEYS } from "~/server/machinery/schedule-descriptors";
 import { createLogger } from "~/server/observability/log";
 
 export const BACKGROUND_JOB_MESSAGE_VERSION = 4 as const;

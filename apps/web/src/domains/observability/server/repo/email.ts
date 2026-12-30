@@ -91,7 +91,12 @@ export async function readVendorEmailFunnel(db: Database, vendorId: string) {
   );
 }
 
+/** A template drifts when recent mail is skipped this much more often than before. */
+const DRIFT = { recentDays: 30, baselineDays: 60, rateRise: 0.25 } as const;
+
 export async function readEmailFunnels(db: Database) {
+  const recentFrom = sql`now()-make_interval(days => ${DRIFT.recentDays}::int)`;
+  const baselineFrom = sql`now()-make_interval(days => ${DRIFT.recentDays + DRIFT.baselineDays}::int)`;
   const rowSchema = funnelSummarySchema.extend({
     vendorName: z.string().nullable(),
     vendorShortcode:
@@ -105,21 +110,21 @@ export async function readEmailFunnels(db: Database) {
     sql`WITH ${emailEvidenceCtes()}, independent_orders AS MATERIALIZED (
     SELECT "vendorId", count(DISTINCT id)::int AS independent FROM (
       SELECT s."vendorId", coalesce(s."linkedPurchaseId",s.id) AS id FROM "ShopOrder" s
-      WHERE ${notDeleted("s")} AND s.source=${shopOrderSource.enum.shopify} AND s."vendorId" IS NOT NULL AND s."placedAt">=now()-interval '30 days'
+      WHERE ${notDeleted("s")} AND s.source=${shopOrderSource.enum.shopify} AND s."vendorId" IS NOT NULL AND s."placedAt">=${recentFrom}
       UNION ALL
       SELECT p."vendorId", p.id FROM "Purchase" p
       JOIN "FinancialTransactionAllocation" a ON a."purchaseId"=p.id AND ${notDeleted("a")}
       JOIN "FinancialTransaction" t ON t.id=a."transactionId" AND ${notDeleted("t")}
-      WHERE ${notDeleted("p")} AND p."vendorId" IS NOT NULL AND t."transactionDate">=current_date-30
+      WHERE ${notDeleted("p")} AND p."vendorId" IS NOT NULL AND t."transactionDate">=current_date-${DRIFT.recentDays}::int
     ) src GROUP BY "vendorId"
   ), vendor_agg AS (
     SELECT a."vendorId",
       ${emailFunnelCounts(sql`COALESCE(lv.accepted, false)`, sql`(lv.id IS NOT NULL)`)},
       count(f.id) FILTER (WHERE f."vendorId" IS NULL)::int AS "unattributedCount",
-      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days')::int AS recent,
-      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days')::int AS baseline,
-      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "recentSkipped",
-      count(f.id) FILTER (WHERE f."receivedAt">=now()-interval '90 days' AND f."receivedAt"<now()-interval '30 days' AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "baselineSkipped"
+      count(f.id) FILTER (WHERE f."receivedAt">=${recentFrom})::int AS recent,
+      count(f.id) FILTER (WHERE f."receivedAt">=${baselineFrom} AND f."receivedAt"<${recentFrom})::int AS baseline,
+      count(f.id) FILTER (WHERE f."receivedAt">=${recentFrom} AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "recentSkipped",
+      count(f.id) FILTER (WHERE f."receivedAt">=${baselineFrom} AND f."receivedAt"<${recentFrom} AND (f.failed OR f.state=${emailCandidatePreview.options[1].shape.status.value}))::int AS "baselineSkipped"
     FROM attribution a
     JOIN f ON f.id = a.id
     LEFT JOIN linked_vendors lv ON lv.id = a.id AND lv."vendorId" = a."vendorId"
@@ -173,7 +178,7 @@ export async function readEmailFunnels(db: Database) {
       if (row.recent < 5 || row.baseline < 5 || !row.independent) return [];
       const recentSkipRate = row.recentSkipped / row.recent,
         baselineSkipRate = row.baselineSkipped / row.baseline;
-      return recentSkipRate - baselineSkipRate >= 0.25
+      return recentSkipRate - baselineSkipRate >= DRIFT.rateRise
         ? [
             {
               vendorShortcode: row.vendorShortcode!,
@@ -181,8 +186,7 @@ export async function readEmailFunnels(db: Database) {
               recentSkipRate,
               baselineSkipRate,
               independentOrderCount: row.independent,
-              reason:
-                "Skip or failure rate rose by at least 25 percentage points in the last 30 days versus the preceding 60 while bank or native Shop orders continued.",
+              reason: `Skip or failure rate rose by at least ${DRIFT.rateRise * 100} percentage points in the last ${DRIFT.recentDays} days versus the preceding ${DRIFT.baselineDays} while bank or native Shop orders continued.`,
             },
           ]
         : [];

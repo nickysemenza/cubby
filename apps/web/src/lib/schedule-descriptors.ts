@@ -3,16 +3,6 @@ import type {
   ScheduledJobCadence,
 } from "@cubby/schemas/scheduled-jobs";
 
-const SCHEDULE_LABELS = {
-  everyTwoHours: "Every 2h 07:00–21:00 PT",
-  twiceDaily: "07:00 & 19:00 PT",
-  daily: "Daily 07:00 PT",
-  daily15: "Daily 07:15 PT",
-  daily30: "Daily 07:30 PT",
-  weekly45: "Sundays 07:45 PT",
-  onDemand: "On demand",
-} as const;
-
 export type LiveScheduledJobCadence = Exclude<
   ScheduledJobCadence,
   "event_driven"
@@ -25,7 +15,6 @@ export type ScheduledJobDescriptor = Pick<
   | "description"
   | "cadence"
   | "carrier"
-  | "schedule"
   | "quietHoursGated"
   | "passName"
   | "staggerMinutes"
@@ -39,8 +28,7 @@ export type ScheduledJobDescriptor = Pick<
 /**
  * Live scheduled jobs admitted by `CronGateDO` (`tick`) and dispatched onto
  * `BACKGROUND_QUEUE`; `staggerMinutes` delays each daily admission past the
- * 07:00 PT slot (as a queue `delaySeconds`) so the morning burst spreads over
- * 07:00/07:15/07:30/07:45 instead of waking every sweep at once. Keeping one
+ * morning slot (as a queue `delaySeconds`) so the burst spreads out instead of waking every sweep at once. Keeping one
  * descriptor table prevents schedule, stagger, quiet-hours, and job-key drift
  * between admission and `/system/pipelines`.
  */
@@ -49,10 +37,9 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
     key: "mailbox-discovery",
     label: "Gmail discovery",
     description:
-      "Scans each connected Gmail mailbox for new order mail every two daytime hours, skipping Run creation when there are no new messages.",
+      "Scans each connected Gmail mailbox for new order mail, skipping Run creation when there are no new messages.",
     cadence: "every_two_hours",
     carrier: "pass",
-    schedule: SCHEDULE_LABELS.everyTwoHours,
     quietHoursGated: true,
     passName: "purchase.mailbox-discovery",
     staggerMinutes: 0,
@@ -60,11 +47,9 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
   {
     key: "tracking-link-poll",
     label: "Public tracking updates",
-    description:
-      "Polls due public shipment tracking pages every two daytime hours.",
+    description: "Polls due public shipment tracking pages.",
     cadence: "every_two_hours",
     carrier: "pass",
-    schedule: SCHEDULE_LABELS.everyTwoHours,
     quietHoursGated: true,
     passName: "shipment.tracking-link-poll",
     staggerMinutes: 0,
@@ -73,10 +58,9 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
     key: "parcel-sync",
     label: "Parcel tracking sync",
     description:
-      "Pulls recent deliveries from every connected Parcel account into Shipment tracking every two daytime hours and registers new parcels; a delivery out or due today adds 15-minute bursts.",
+      "Pulls recent deliveries from every connected Parcel account into Shipment tracking and registers new parcels, checking more often while a delivery is out or due today.",
     cadence: "every_two_hours",
     carrier: "pass",
-    schedule: SCHEDULE_LABELS.everyTwoHours,
     quietHoursGated: true,
     passName: "shipment.parcel-sync",
     staggerMinutes: 0,
@@ -85,10 +69,9 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
     key: "calendar-sync",
     label: "Google Calendar sync",
     description:
-      "Pulls changes from every enabled Google calendar every two daytime hours with incremental sync tokens, falling back to a full import when a token expires.",
+      "Pulls changes from every enabled Google calendar with incremental sync tokens, falling back to a full import when a token expires.",
     cadence: "every_two_hours",
     carrier: "pass",
-    schedule: SCHEDULE_LABELS.everyTwoHours,
     quietHoursGated: true,
     passName: "calendar.google-sync",
     staggerMinutes: 0,
@@ -100,7 +83,6 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
       "Syncs recent Shop orders for every Member with a connected Shop account.",
     cadence: "twice_daily",
     carrier: "pass",
-    schedule: SCHEDULE_LABELS.twiceDaily,
     quietHoursGated: true,
     passName: "shop.discovery",
     staggerMinutes: 0,
@@ -113,7 +95,6 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
       "Deletes self-registered OAuth clients that never reached consent within a day.",
     cadence: "twice_daily",
     carrier: "pass",
-    schedule: SCHEDULE_LABELS.twiceDaily,
     quietHoursGated: true,
     passName: "oauth.prune",
     staggerMinutes: 0,
@@ -126,7 +107,6 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
       "Retries due Product covers and catalog checks after new evidence, including requests that missed their initial wake.",
     cadence: "twice_daily",
     carrier: "pass",
-    schedule: SCHEDULE_LABELS.twiceDaily,
     quietHoursGated: true,
     passName: "product.cover-lookup",
     staggerMinutes: 0,
@@ -135,10 +115,9 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
   {
     key: "daily-maintenance",
     label: "Daily maintenance",
-    description: "Runs the household maintenance Run once a day.",
+    description: "Runs the household maintenance Run.",
     cadence: "daily_upkeep",
     carrier: "run",
-    schedule: SCHEDULE_LABELS.daily30,
     quietHoursGated: true,
     passName: "daily.maintenance",
     staggerMinutes: 30,
@@ -151,7 +130,6 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
       "Prunes expired execution history while keeping answers, decisions, evidence and unfinished work.",
     cadence: "daily_upkeep",
     carrier: "pass",
-    schedule: SCHEDULE_LABELS.daily15,
     quietHoursGated: true,
     passName: "retention",
     staggerMinutes: 15,
@@ -164,7 +142,6 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
       "Admits retained mail and order evidence for purchase import in bounded pages.",
     cadence: "daily_upkeep",
     carrier: "pass",
-    schedule: SCHEDULE_LABELS.daily,
     quietHoursGated: true,
     passName: "purchase.discovery",
     staggerMinutes: 0,
@@ -175,7 +152,6 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
     description: "Drains pending search embeddings and vector deletions.",
     cadence: "daily_upkeep",
     carrier: "pass",
-    schedule: SCHEDULE_LABELS.daily15,
     quietHoursGated: true,
     passName: "embedding.sync",
     staggerMinutes: 15,
@@ -188,7 +164,6 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
     description: "Drains pending photo vectors and vector deletions.",
     cadence: "daily_upkeep",
     carrier: "pass",
-    schedule: SCHEDULE_LABELS.daily15,
     quietHoursGated: true,
     passName: "photo-embedding.sync",
     staggerMinutes: 15,
@@ -199,10 +174,9 @@ export const LIVE_SCHEDULED_JOB_DESCRIPTORS = [
     key: "derived-rebuild",
     label: "Derived rebuild",
     description:
-      "Runs the full weekly backstop sweep of derived snapshots such as quality scores and gap views; write-time refreshes and daily catch-up cover incremental changes.",
+      "Runs the full backstop sweep of derived snapshots such as quality scores and gap views; write-time refreshes and daily catch-up cover incremental changes.",
     cadence: "weekly_upkeep",
     carrier: "pass",
-    schedule: SCHEDULE_LABELS.weekly45,
     quietHoursGated: true,
     passName: "derived.snapshot",
     staggerMinutes: 45,
@@ -259,7 +233,6 @@ export const STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS = [
       "CalendarFeedDurableObject publishes the household CalDAV and VTODO feed as records change.",
     cadence: "event_driven",
     carrier: "durable_object",
-    schedule: SCHEDULE_LABELS.onDemand,
     quietHoursGated: false,
     passName: null,
     staggerMinutes: 0,
@@ -271,7 +244,6 @@ export const STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS = [
       "ExternalAccountDurableObject (shop:<member>) holds each Member's Shop session and spaces calls under Shop's rate limit.",
     cadence: "event_driven",
     carrier: "durable_object",
-    schedule: SCHEDULE_LABELS.onDemand,
     quietHoursGated: false,
     passName: null,
     staggerMinutes: 0,
@@ -286,3 +258,9 @@ export function liveScheduledJobDescriptor(
 ): LiveScheduledJobDescriptor | undefined {
   return LIVE_SCHEDULED_JOB_DESCRIPTORS.find((job) => job.key === key);
 }
+
+/** The descriptor for a job named in code. */
+export const scheduledJobDescriptor = (
+  key: LiveScheduledJobKey,
+): LiveScheduledJobDescriptor =>
+  LIVE_SCHEDULED_JOB_DESCRIPTORS.find((job) => job.key === key)!;

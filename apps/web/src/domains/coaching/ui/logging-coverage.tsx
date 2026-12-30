@@ -121,7 +121,7 @@ export function LoggingCoverageCalendar({
   };
   const dayCount = plainDateDaysBetween(coverage.from, coverage.to) + 1;
   const meta = [
-    dayCount === COVERAGE_DAYS ? "Last 12 weeks" : null,
+    dayCount === COVERAGE_DAYS ? `Last ${COVERAGE_DAYS / 7} weeks` : null,
     `${formatCount(coverage.logged)} of ${formatCount(dayCount)} days logged`,
     `${formatCount(coverage.complete)} complete`,
     coverage.fasting > 0 ? `${formatCount(coverage.fasting)} fasting` : null,

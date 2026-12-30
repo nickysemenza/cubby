@@ -269,24 +269,8 @@ enum CoachingFormat {
 
     static func holdReasonLabel(_ reason: CoachingHoldReason?) -> String {
         guard let reason else { return "Keeping your current estimate steady." }
-        switch reason {
-        case .insufficientHistory:
-            return
-                "Keeping your current estimate steady until at least 7 days of intake and weigh-ins are logged."
-        case .sparseIntake:
-            return
-                "Keeping your current estimate steady until at least 8 complete or fasting days are logged in the last 14 days."
-        case .sparseWeight:
-            return
-                "Keeping your current estimate steady until at least 3 weigh-ins span the last 14 days."
-        case .excessivePartialDays:
-            return
-                "Four or more recent days are marked partial or uncertain. Classify them to resume automatic updates."
-        case .manualMode:
-            return "Manual mode is on, so daily targets stay fixed until you edit them."
-        case .unrecognized(let value):
-            return value.replacingOccurrences(of: "_", with: " ").capitalized
-        }
+        return SharedConstants.coachingHoldReasonDetails[reason.rawValue]
+            ?? reason.rawValue.replacingOccurrences(of: "_", with: " ").capitalized
     }
 
     static func holdBadgeLabel(_ reason: CoachingHoldReason?) -> String {

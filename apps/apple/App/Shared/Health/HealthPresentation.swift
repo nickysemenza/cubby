@@ -341,7 +341,7 @@ struct HealthSyncNarrative: Equatable, Sendable {
         }
 
         switch run.phase {
-        case .recent: title = "Getting the last 30 days first"
+        case .recent: title = "Getting the last \(SharedConstants.healthRecentSyncDays) days first"
         case .history: title = "Importing older history"
         case .catchUp: title = "Checking for new readings"
         case .paused: title = "Paused"

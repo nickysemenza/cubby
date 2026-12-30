@@ -73,7 +73,7 @@ function relaunchRefusal(row: RunControlRow): string | null {
   if (row.purpose === "ai_refresh")
     return "This Run has no current fields scope to resume";
   if (row.inputErased)
-    return "This older mail discovery Run's input was retired after 30 days and cannot be retried in place. Start a new Gmail sync instead.";
+    return "This older mail discovery Run's input has been retired and cannot be retried in place. Start a new Gmail sync instead.";
   if (row.historyOff) return HISTORICAL_MAIL_IMPORT_OFF_LABEL;
   return row.hosted === false
     ? "Cubby no longer runs this kind of work, so this Run cannot continue."

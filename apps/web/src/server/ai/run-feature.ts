@@ -41,7 +41,7 @@ import { getVerifiedImageRendition } from "~/domains/image/server/repo/image-ide
 import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
 import { prepareEmbeddingText } from "~/lib/embedding-input";
 import type { UnparsedError } from "~/lib/error-utils";
-import { nextMailCheck } from "~/lib/household-date";
+import { nextMailCheck } from "~/lib/household-schedule";
 import { analysisImageUrl, originalImageUrl } from "~/lib/image-url";
 import { piCallTarget, type PiCallTarget } from "~/server/ai/adapters";
 import { withPlanAvailability } from "~/server/ai/budget";

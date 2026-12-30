@@ -1,4 +1,5 @@
 import type { healthStatus } from "@cubby/schemas/health";
+import { HEALTH_RECENT_SYNC_DAYS } from "@cubby/schemas/values/client-constants";
 import type { z } from "zod";
 
 import { formatCount } from "~/lib/number-format";
@@ -157,7 +158,7 @@ export function syncNarrative(
     ...base,
     title:
       run.phase === "recent"
-        ? "Getting the last 30 days first"
+        ? `Getting the last ${HEALTH_RECENT_SYNC_DAYS} days first`
         : run.phase === "history"
           ? "Importing older history"
           : "Checking for new readings",

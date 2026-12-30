@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { DEVICE_INACTIVE_AFTER_DAYS } from "@cubby/schemas/device-fields";
 import { deviceInstallBundle } from "@cubby/schemas/device-fields";
 import type { DeviceInstallCreateInput } from "@cubby/schemas/entities/deviceInstall";
 import { deviceInstallRawOut as rawDeviceInstallOut } from "@cubby/schemas/entity-contracts/deviceInstall";
@@ -32,8 +33,8 @@ import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolv
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { appleAppVersionTooOld } from "~/server/lib/apple-app-version";
 
-/** An install not seen for this long is inactive and leaves Apple lane counts. */
-export const DEVICE_INACTIVE_AFTER_MS = 7 * 24 * 60 * 60_000;
+export const DEVICE_INACTIVE_AFTER_MS =
+  DEVICE_INACTIVE_AFTER_DAYS * 24 * 60 * 60_000;
 
 export const deviceInactive = (lastSeenAt: Date | null, now = new Date()) =>
   !lastSeenAt ||

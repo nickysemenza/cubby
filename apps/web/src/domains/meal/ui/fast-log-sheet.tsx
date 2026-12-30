@@ -1,3 +1,7 @@
+import {
+  LEFTOVER_WINDOW_DAYS,
+  RECENT_FOOD_WINDOW_DAYS,
+} from "@cubby/schemas/diary";
 import type {
   DiaryFoodDraft,
   DiaryLogInput,
@@ -292,7 +296,7 @@ function FastLogSheetContent({
 
   const recentWindowQuery = useQuery({
     ...meal.getByDateRange.queryOptions({
-      from: shiftPlainDate(date, -21),
+      from: shiftPlainDate(date, -LEFTOVER_WINDOW_DAYS),
       to: date,
     }),
     enabled: mode === "leftovers",
@@ -1563,7 +1567,7 @@ function RecentAndSearchPanel({
           <Row align="center" gap="xs">
             <HistoryIcon className="size-3.5 text-muted-foreground" />
             <span className="text-xs font-semibold text-foreground-strong">
-              From the last 21 days
+              From the last {RECENT_FOOD_WINDOW_DAYS} days
             </span>
           </Row>
           <Row gap="xs">
@@ -1609,7 +1613,7 @@ function RecentAndSearchPanel({
           <Panel tone="muted" flush className="p-3">
             <Description size="xs">
               {items.length === 0
-                ? "No foods logged in the last 21 days yet. Use Search above, Quick macros, or Barcode."
+                ? `No foods logged in the last ${RECENT_FOOD_WINDOW_DAYS} days yet. Use Search above, Quick macros, or Barcode.`
                 : "No recent foods match that filter."}
             </Description>
           </Panel>
@@ -2977,8 +2981,8 @@ function LeftoversQuickPanel({
     return (
       <Panel tone="muted" flush className="p-3">
         <Description size="xs">
-          No open prepared recipes from the last 21 days. Cook or plan a recipe
-          first to portion leftovers here.
+          No open prepared recipes from the last {LEFTOVER_WINDOW_DAYS} days.
+          Cook or plan a recipe first to portion leftovers here.
         </Description>
       </Panel>
     );
@@ -2987,7 +2991,8 @@ function LeftoversQuickPanel({
   return (
     <Stack gap="xs">
       <Description size="xs">
-        Choose a batch from the last 21 days to divide leftovers among diners.
+        Choose a batch from the last {LEFTOVER_WINDOW_DAYS} days to divide
+        leftovers among diners.
       </Description>
       <ul className="m-0 flex list-none flex-col divide-y divide-border rounded-sheet border border-border bg-sheet p-0">
         {visibleBatches.map((batch) => {

@@ -1305,7 +1305,7 @@ struct TodayContent: View {
                 MacTodayGroup(title: TodaySection.meals.rawValue) { mealContent }
                 MacTodayGroup(title: TodaySection.nutrition.rawValue) { nutritionContent }
                 if let trends {
-                    MacTodayGroup(title: TodaySection.trends.rawValue) { TodayTrendRows(model: trends) }
+                    MacTodayGroup(title: TodaySection.trends.title) { TodayTrendRows(model: trends) }
                 }
             }
         }
@@ -1418,7 +1418,7 @@ extension View {
 
         var body: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                CubbySectionHeader(section.rawValue) {
+                CubbySectionHeader(section.title) {
                     if let orders { OrderScopePicker(selection: orders) }
                 }
                 .padding(.horizontal, CubbyTokens.Space.xs)

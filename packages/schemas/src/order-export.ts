@@ -10,7 +10,9 @@ import {
 } from "./identifier-fields";
 import { currencyCode } from "./money";
 
-export const ORDER_EXPORT_MAX_BYTES = 2_000_000;
+const ORDER_EXPORT_MAX_MB = 2;
+export const ORDER_EXPORT_MAX_BYTES = ORDER_EXPORT_MAX_MB * 1_000_000;
+export const ORDER_EXPORT_MAX_LABEL = `${ORDER_EXPORT_MAX_MB} MB`;
 export const ORDER_EXPORT_PAGE_SIZE = 20;
 
 export const orderExportInput = z.strictObject({

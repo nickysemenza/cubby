@@ -131,9 +131,11 @@ enum RunFieldPresentation {
         } else if let actionableWaitingLabel, !actionableWaitingLabel.isEmpty {
             reason = actionableWaitingLabel
         } else if purpose == "photo_inventory" {
-            reason = "No photo processing progress has been recorded for more than 15 minutes."
+            reason =
+                "No photo processing progress has been recorded for more than \(SharedConstants.staleRunGraceMinutes) minutes."
         } else {
-            reason = "This run has not reported progress for more than 15 minutes."
+            reason =
+                "This run has not reported progress for more than \(SharedConstants.staleRunGraceMinutes) minutes."
         }
 
         let commands: [RunCommand] =

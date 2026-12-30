@@ -3,8 +3,8 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { launchMaintenanceRun } from "~/domains/maintenance/server/service/maintenance.service";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { readScheduledJobs } from "~/domains/work/server/repo/scheduled-jobs";
+import { liveScheduledJobDescriptor } from "~/lib/schedule-descriptors";
 import type { Database } from "~/server/db/database";
-import { liveScheduledJobDescriptor } from "~/server/machinery/schedule-descriptors";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,

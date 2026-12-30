@@ -1,3 +1,4 @@
+import { COACHING_COVERAGE_WINDOW_DAYS } from "@cubby/schemas/coaching";
 import {
   CHECK_IN_RECOMMENDATION_LABELS,
   CHECK_IN_STATUS_LABELS,
@@ -352,7 +353,7 @@ export function UncertainDaysReview({
       )}
 
       <Disclosure
-        summary="Inspect 14-day classifications"
+        summary={`Inspect ${COACHING_COVERAGE_WINDOW_DAYS}-day classifications`}
         keepFolded
         open={allDaysOpen}
         onOpenChange={setAllDaysOpen}
@@ -360,7 +361,7 @@ export function UncertainDaysReview({
         <Stack gap="sm" className="pt-1">
           {recentDaysQuery.isLoading && (
             <output className="text-xs text-muted-foreground">
-              Loading 14-day classifications…
+              Loading {COACHING_COVERAGE_WINDOW_DAYS}-day classifications…
             </output>
           )}
           {recentDaysQuery.isError && (

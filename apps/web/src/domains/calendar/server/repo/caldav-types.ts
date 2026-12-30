@@ -1,3 +1,4 @@
+import { REMINDER_COMPLETED_WINDOW_DAYS } from "@cubby/schemas/calendar";
 import type { CalendarFeedInspection } from "@cubby/schemas/calendar-feed-inspection";
 import type { UserId } from "@cubby/schemas/identifiers";
 import {
@@ -172,7 +173,6 @@ const REMINDER_STATUSES: ReadonlySet<TaskStatus> = new Set([
   "in_progress",
   "done",
 ]);
-export const REMINDER_COMPLETED_WINDOW_DAYS = 30;
 
 function reminderCompletedDate(projection: TaskProjection): string | null {
   if (projection.completedOn) return projection.completedOn;

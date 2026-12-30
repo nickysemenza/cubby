@@ -1,11 +1,11 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import { expect, it } from "vite-plus/test";
 
-import { withCfEnv } from "~/server/cf-env";
 import {
   LIVE_SCHEDULED_JOB_KEYS,
   STATIC_EVENT_DRIVEN_JOB_DESCRIPTORS,
-} from "~/server/machinery/schedule-descriptors";
+} from "~/lib/schedule-descriptors";
+import { withCfEnv } from "~/server/cf-env";
 
 import {
   enqueueBackgroundJobs,

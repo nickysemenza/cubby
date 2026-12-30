@@ -9,6 +9,7 @@ import {
 import { withQuiet } from "./select-control-options.js";
 import type { EnumIcon } from "@cubby/schemas/values/enum-palette";
 import { z } from "zod";
+import { AI_USAGE_RAW_RETENTION_DAYS } from "../ai-cost";
 import { dateTime } from "../codec";
 import {
   ACTIVITY_KIND_LABEL,
@@ -361,7 +362,7 @@ const { definition, readSchemas } = defineEntityModel({
         explanation: {
           ruleId: "image-job.lease-expires-at",
           description:
-            "When the running attempt's lease lapses unless its device renews it (every 15 s). Past it, any device may reclaim the job.",
+            "When the running attempt's lease lapses unless its device renews it. Past it, any device may reclaim the job.",
         },
         validation: readOnly(dateTime.nullable().default(null)),
       },
@@ -396,8 +397,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         explanation: {
           ruleId: "image-job.charged-cost",
-          description:
-            "Recorded charges for this job. A linked run may include the same charges. After 14 days, individual calls roll up into daily totals. Older attempts can show zero unless a saved answer preserves the cost.",
+          description: `Recorded charges for this job. A linked run may include the same charges. After ${AI_USAGE_RAW_RETENTION_DAYS} days, individual calls roll up into daily totals. Older attempts can show zero unless a saved answer preserves the cost.`,
         },
         validation: readOnly(z.number()),
       },
@@ -417,8 +417,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         explanation: {
           ruleId: "image-job.standard-cost",
-          description:
-            "List price of the calls still on record. After 14 days, individual calls roll up into daily totals. Older attempts can show zero unless a saved answer preserves the cost.",
+          description: `List price of the calls still on record. After ${AI_USAGE_RAW_RETENTION_DAYS} days, individual calls roll up into daily totals. Older attempts can show zero unless a saved answer preserves the cost.`,
         },
         validation: readOnly(z.number()),
       },

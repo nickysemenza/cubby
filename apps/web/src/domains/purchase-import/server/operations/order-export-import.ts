@@ -8,6 +8,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   ORDER_EXPORT_MAX_BYTES,
+  ORDER_EXPORT_MAX_LABEL,
   ORDER_EXPORT_PAGE_SIZE,
   orderExportCommitOut,
   type OrderExportCommitInput,
@@ -73,7 +74,7 @@ function refuse(message: string): never {
 function readExport(csv: string) {
   if (new TextEncoder().encode(csv).length > ORDER_EXPORT_MAX_BYTES)
     refuse(
-      "The CSV exceeds 2 MB. Export a shorter date range or split the file at complete orders.",
+      `The CSV exceeds ${ORDER_EXPORT_MAX_LABEL}. Export a shorter date range or split the file at complete orders.`,
     );
   return parseOrderExport(csv);
 }

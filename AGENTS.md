@@ -9,7 +9,7 @@
 - Developers share member setup, recovery and permissions; never log out, clear sessions or revoke access.
 - Apple: one builder per checkout; use `pnpm apple` to lock builds. Test targets. Report gaps.
 - Break contracts alongside generated clients and callers.
-- Shared rules have [one owner](docs/adr/0040-where-shared-rules-live.md).
+- Shared rules have [one owner](docs/adr/0040-where-shared-rules-live.md). Copy formats the defining constant; never retype a schedule, limit or window.
 - Synthetic tests only for high-risk logic or by request.
 - Issues only for deferred code (`kind` + `area:*`). Keep household cleanup private.
 - Public content/commits: synthetic only; omit household amounts, counts, merchants, names, accounts or shortcodes.

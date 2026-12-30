@@ -1,9 +1,10 @@
 /** Bounds each optional lane from dispatch, including transport and queue time. */
 const SEARCH_LANE_DEADLINE_MS = 6_000;
+export const SEARCH_DEADLINE_LABEL = `${SEARCH_LANE_DEADLINE_MS / 1_000} seconds`;
 
 export class SearchDeadlineError extends Error {
   constructor() {
-    super("Search did not finish within 6 seconds.");
+    super(`Search did not finish within ${SEARCH_DEADLINE_LABEL}.`);
     this.name = "SearchDeadlineError";
   }
 }

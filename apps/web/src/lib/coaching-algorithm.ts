@@ -1,5 +1,10 @@
 import {
   COACHING_ALGORITHM_VERSION,
+  COACHING_COVERAGE_WINDOW_DAYS,
+  COACHING_MAX_PARTIAL_OR_UNCERTAIN_DAYS,
+  COACHING_MIN_HISTORY_DAYS,
+  COACHING_MIN_VALID_INTAKE_DAYS,
+  COACHING_MIN_WEIGH_INS,
   COACHING_DISCLAIMER,
   COACHING_MAX_CALORIE_CEILING_KCAL,
   COACHING_MAX_GAIN_RATE_PCT,
@@ -78,19 +83,13 @@ const HUBER_CAP_MULTIPLIER = 2.5;
  * 26-40 kcal and error after a +350 kcal expenditure step by 12-25 kcal.
  */
 const TREND_CHANGE_WINDOW_DAYS = 14;
-/** Days of intake and weigh-ins that decide whether evidence is sufficient. */
-const COVERAGE_WINDOW_DAYS = 14;
 /** Days of trend weight fitted for the displayed weekly pace. */
 const VELOCITY_WINDOW_DAYS = 14;
 const CLIPPED_INNOVATION_WINDOW_DAYS = 7;
 const MAX_CLIPPED_INNOVATIONS_FOR_HIGH = 2;
 const PROJECTION_DAYS = 14;
-const MIN_HISTORY_DAYS = 7;
-const MIN_VALID_INTAKE_DAYS_14 = 8;
 const MAX_DAYS_SINCE_VALID_INTAKE = 4;
-const MIN_WEIGH_INS_14 = 3;
 const MAX_DAYS_SINCE_WEIGH_IN = 7;
-const MAX_PARTIAL_OR_UNCERTAIN_DAYS_14 = 3;
 
 const MIN_EXPENDITURE_KCAL = 900;
 const MAX_EXPENDITURE_KCAL = 6500;
@@ -992,7 +991,7 @@ function measureCoverage(
   evidence: EvidenceIndices,
 ): { coverage: CoachingCoverageSummary; stats: WindowStats } {
   const windowSlice = states.slice(
-    Math.max(0, idx - (COVERAGE_WINDOW_DAYS - 1)),
+    Math.max(0, idx - (COACHING_COVERAGE_WINDOW_DAYS - 1)),
     idx + 1,
   );
   const stats = summarizeCausalWindow(windowSlice);
@@ -1001,7 +1000,7 @@ function measureCoverage(
     coverage: {
       asOfClosedDate:
         evidence.firstEvidence != null ? (states[idx]?.date ?? null) : null,
-      windowDays: COVERAGE_WINDOW_DAYS,
+      windowDays: COACHING_COVERAGE_WINDOW_DAYS,
       historyAgeDays:
         evidence.firstEvidence != null ? idx - evidence.firstEvidence + 1 : 0,
       validIntakeDays: stats.validIntakeCount,
@@ -1009,15 +1008,15 @@ function measureCoverage(
       minValidIntakeDays:
         evidence.firstEvidence != null
           ? Math.min(
-              MIN_VALID_INTAKE_DAYS_14,
+              COACHING_MIN_VALID_INTAKE_DAYS,
               Math.ceil(windowSlice.length * 0.6),
             )
-          : MIN_VALID_INTAKE_DAYS_14,
+          : COACHING_MIN_VALID_INTAKE_DAYS,
       fastingDays: stats.fastingCount,
       partialOrUncertainDays: stats.partialOrUncertainCount,
-      maxPartialOrUncertainDays: MAX_PARTIAL_OR_UNCERTAIN_DAYS_14,
+      maxPartialOrUncertainDays: COACHING_MAX_PARTIAL_OR_UNCERTAIN_DAYS,
       weighInDays: stats.weighInCount,
-      minWeighInDays: MIN_WEIGH_INS_14,
+      minWeighInDays: COACHING_MIN_WEIGH_INS,
       earlyHalfWeighIns: stats.earlyHalfWeighIns,
       recentHalfWeighIns: stats.recentHalfWeighIns,
       daysSinceValidIntake:
@@ -1035,7 +1034,8 @@ function measureCoverage(
 function detectHoldReason(
   coverage: CoachingCoverageSummary,
 ): CoachingHoldReason | null {
-  if (coverage.historyAgeDays < MIN_HISTORY_DAYS) return "insufficient_history";
+  if (coverage.historyAgeDays < COACHING_MIN_HISTORY_DAYS)
+    return "insufficient_history";
   if (coverage.partialOrUncertainDays > coverage.maxPartialOrUncertainDays) {
     return "excessive_partial_days";
   }
@@ -1069,7 +1069,10 @@ function classifyUpdatedConfidence(params: {
   coverage: CoachingCoverageSummary;
 }): CoachingConfidence {
   const { coverage, uncertaintyKcal } = params;
-  if (uncertaintyKcal > 220 || coverage.historyAgeDays < COVERAGE_WINDOW_DAYS) {
+  if (
+    uncertaintyKcal > 220 ||
+    coverage.historyAgeDays < COACHING_COVERAGE_WINDOW_DAYS
+  ) {
     return "low";
   }
   return uncertaintyKcal <= 130 &&
@@ -1152,7 +1155,7 @@ function evaluateDayExpenditure(params: {
     params.prevExpenditureKcal == null ||
     params.trendWeightKg == null ||
     baselineTrendKg == null ||
-    spanDays < MIN_HISTORY_DAYS
+    spanDays < COACHING_MIN_HISTORY_DAYS
   ) {
     return {
       expenditureKcal: params.prevExpenditureKcal,
@@ -1188,11 +1191,11 @@ function evaluateDayExpenditure(params: {
   const measurementSigma =
     170 +
     (TREND_CHANGE_WINDOW_DAYS - spanDays) * 18 +
-    (COVERAGE_WINDOW_DAYS - stats.validIntakeCount) * 20 +
+    (COACHING_COVERAGE_WINDOW_DAYS - stats.validIntakeCount) * 20 +
     Math.max(
       0,
-      COVERAGE_WINDOW_DAYS -
-        Math.min(COVERAGE_WINDOW_DAYS, stats.weighInCount * 2),
+      COACHING_COVERAGE_WINDOW_DAYS -
+        Math.min(COACHING_COVERAGE_WINDOW_DAYS, stats.weighInCount * 2),
     ) *
       12 +
     stats.estimateDaysCount * 10;
@@ -1465,12 +1468,12 @@ const RESUME_CRITERION_TEXT: Record<
       "Keep logging food and weighing in. This fills in as days pass.",
   },
   partial_days: {
-    label: "Partial or uncertain days in the last 14",
+    label: `Partial or uncertain days in the last ${COACHING_COVERAGE_WINDOW_DAYS}`,
     actionHint:
       "Add any missing foods to flagged days. If a day really was incomplete, leave it partial; it leaves the window on its own.",
   },
   valid_intake_days: {
-    label: "Complete or fasting days in the last 14",
+    label: `Complete or fasting days in the last ${COACHING_COVERAGE_WINDOW_DAYS}`,
     actionHint:
       "Log all of what you eat on upcoming days. Missing days stay unknown and never count as zero.",
   },
@@ -1479,7 +1482,7 @@ const RESUME_CRITERION_TEXT: Record<
     actionHint: "One fully logged day brings this up to date once it ends.",
   },
   weigh_in_count: {
-    label: "Weigh-ins in the last 14 days",
+    label: `Weigh-ins in the last ${COACHING_COVERAGE_WINDOW_DAYS} days`,
     actionHint: "Weigh in on a few different days when it suits you.",
   },
   weigh_in_recency: {
@@ -1538,7 +1541,7 @@ function buildResumeCriteria(
     : atLeast(
         "history_days",
         Math.max(0, coverage.historyAgeDays - 1),
-        MIN_HISTORY_DAYS,
+        COACHING_MIN_HISTORY_DAYS,
       );
 
   return [
@@ -2102,8 +2105,8 @@ export function buildCheckInProposal(params: {
   const explanationSteps: CoachingExplanationStep[] = [
     {
       key: "data_coverage",
-      title: "14-day data coverage",
-      detail: `${validIntakeDays14}/14 complete intake days (${fastingDays14} fasting, ${partialOrUncertainDays14} partial/uncertain) and ${weighInDays14} scale weigh-ins.`,
+      title: `${COACHING_COVERAGE_WINDOW_DAYS}-day data coverage`,
+      detail: `${validIntakeDays14}/${COACHING_COVERAGE_WINDOW_DAYS} complete intake days (${fastingDays14} fasting, ${partialOrUncertainDays14} partial/uncertain) and ${weighInDays14} scale weigh-ins.`,
       value: validIntakeDays14,
       unit: "days",
     },
@@ -2263,7 +2266,7 @@ function describeHoldReason(
 ): string {
   switch (reason) {
     case "insufficient_history":
-      return `Holding targets until there are at least ${MIN_HISTORY_DAYS} days of history since the first intake or weight entry.`;
+      return `Holding targets until there are at least ${COACHING_MIN_HISTORY_DAYS} days of history since the first intake or weight entry.`;
     case "sparse_intake":
       if (coverage.validIntakeDays < coverage.minValidIntakeDays)
         return `Holding targets because ${coverage.validIntakeDays} days in the recent window have valid intake (minimum ${coverage.minValidIntakeDays}).`;

@@ -18,7 +18,9 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
+import { scheduleWords } from "~/lib/household-schedule";
 import { formatCount } from "~/lib/number-format";
+import { scheduledJobDescriptor } from "~/lib/schedule-descriptors";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -48,9 +50,9 @@ function NeedsYouLink() {
   );
 }
 
-/** The `mailbox-discovery` schedule (`schedule-descriptors.ts`) in words. */
-const CHECK_PACE = "Every 2 h";
-const CHECK_HOURS = "7 a.m.–9 p.m. PT";
+const CHECKS = scheduleWords(scheduledJobDescriptor("mailbox-discovery"));
+/** Days of searches the History crawl's pace adds up. */
+const SEARCH_PACE_DAYS = 7;
 /** Discovery reads the mailbox several times a day, so a day without a read is late. */
 const CHECK_LATE_AFTER_MS = 24 * 3_600_000;
 /** A crawl left on with searches to run has stalled once two days pass without one. */
@@ -220,7 +222,7 @@ function MailImportSettingsBody({
               "last mailbox read",
             ),
             pace: mailbox.enabled
-              ? { value: CHECK_PACE, detail: CHECK_HOURS }
+              ? { value: CHECKS.pace, detail: CHECKS.hours }
               : undefined,
           },
           {
@@ -254,12 +256,12 @@ function MailImportSettingsBody({
             pace: {
               value: countLabel(
                 mailbox.searchDays
-                  .slice(-7)
+                  .slice(-SEARCH_PACE_DAYS)
                   .reduce((sum, day) => sum + day.count, 0),
                 "search",
                 { formatted: true },
               ),
-              detail: "in the last 7 days",
+              detail: `in the last ${SEARCH_PACE_DAYS} days`,
             },
             about: inProgress ? (
               <>
@@ -287,8 +289,8 @@ function MailImportSettingsBody({
                 <span className="min-w-0">
                   <span className="block font-medium">Daily mail import</span>
                   <span className="block text-xs text-muted-foreground">
-                    {mailbox.label} · checks new mail {CHECK_PACE.toLowerCase()}
-                    , {CHECK_HOURS}
+                    {mailbox.label} · checks new mail{" "}
+                    {CHECKS.pace.toLowerCase()}, {CHECKS.hours}
                   </span>
                 </span>
                 <Switch

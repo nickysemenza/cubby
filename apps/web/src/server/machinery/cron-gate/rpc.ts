@@ -1,6 +1,6 @@
 import type { ProviderGateStatus } from "@cubby/schemas/provider-gate";
 
-import type { LiveScheduledJobKey } from "~/server/machinery/schedule-descriptors";
+import type { LiveScheduledJobKey } from "~/lib/schedule-descriptors";
 
 export type CronGateProviderKey = string;
 
