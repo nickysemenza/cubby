@@ -7,7 +7,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import type { Requested } from "~/server/db/helpers/requested";
-import { SEARCH_KEYWORDS } from "~/server/generated/search-keywords.gen";
+import { SEARCH_KEYWORDS } from "~/server/generated/search-entities.gen";
 
 /** Preserve declared order and qualify physical column names in joined queries. */
 export function storedKeywords(
@@ -50,11 +50,8 @@ export type SearchReadPort = {
   document: (context: SearchDocumentContext) => SQL;
   prefix?: (context: SearchDocumentContext) => SQL;
   facts?: SearchFactLoader;
-  placeIntent?: true;
-  productGrouping?: {
-    role: "anchor" | "activity";
-    productId: (candidateId: SQL) => SQL;
-  };
+  /** The Product a record belongs under, for kinds that declare a Product role. */
+  groupProductId?: (candidateId: SQL) => SQL;
   normalizeKeywords?: (keywords: readonly string[]) => string[];
   /**
    * The ids that both `document` and `embedding` would return, without loading

@@ -13,7 +13,7 @@ import { createRepoIdentity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
@@ -2755,14 +2755,17 @@ describe("Shipment retained evidence", () => {
     if (timelineBlock?.kind !== "records")
       throw new Error("Synthetic timeline missing");
     expect(timelineBlock.rows).toHaveLength(1);
-    expect(timelineBlock.rows[0]?.lines).toEqual(
+    expect(timelineBlock.rows[0]?.sources).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({
-          text: "SMS from Synthetic Parcel Carrier · synthetic-carrier.txt",
-        }),
-        expect.objectContaining({
-          text: "SMS from Synthetic Parcel Carrier · synthetic-second-export.txt",
-        }),
+        {
+          icon: "textMessage",
+          label: "Text from Synthetic Parcel Carrier · synthetic-carrier.txt",
+        },
+        {
+          icon: "textMessage",
+          label:
+            "Text from Synthetic Parcel Carrier · synthetic-second-export.txt",
+        },
       ]),
     );
   });
@@ -2982,6 +2985,104 @@ describe("Shipment retained evidence", () => {
     expect(first.shipmentIds).toHaveLength(2);
     expect(unrelated.shipmentIds[0]).not.toBe(first.shipmentIds[0]);
     expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(3);
+  });
+
+  describe("a tracking number seen again", () => {
+    const seen = (
+      key: string,
+      kind: "carrier_possession" | "delivered",
+      day: string,
+      carrierName = "UPS",
+    ) => {
+      const parcel = packet("1Z999AA10123456784");
+      return capture(
+        key,
+        [
+          {
+            ...parcel,
+            carrierName,
+            observations: parcel.observations.map((event) => ({
+              ...event,
+              kind,
+              carrierName,
+              time: { kind: "date" as const, value: day },
+            })),
+          },
+        ],
+        `${day}T18:00:00Z`,
+      );
+    };
+    const record = (...input: Parameters<typeof seen>) =>
+      recordShipmentEvidence(ctx.db, seen(...input), ctx.actor);
+    const parcels = () =>
+      getDb(ctx.db)
+        .select({
+          id: shipment.shortcode,
+          carrierId: shipment.carrierId,
+          trackingNumber: shipment.trackingNumber,
+        })
+        .from(shipment)
+        .orderBy(asc(shipment.createdAt));
+
+    beforeEach(async () => {
+      for (const name of ["UPS", "USPS"])
+        await insertWithShortcode(ctx.db, "vendor", { name });
+    });
+
+    it.each(["UPS", "USPS"])(
+      "is a new Shipment more than 60 days later (%s)",
+      async (carrierName) => {
+        const first = await record("first", "delivered", "2026-06-03");
+        const [original] = await parcels();
+        const later = [
+          "reused",
+          "carrier_possession",
+          "2026-08-04",
+          carrierName,
+        ] as const;
+        const reused = await record(...later);
+        expect(reused.unresolvedPackages).toEqual([]);
+        expect(reused.shipmentIds).toHaveLength(1);
+        expect(reused.shipmentIds).not.toEqual(first.shipmentIds);
+        const both = await parcels();
+        expect(both).toHaveLength(2);
+        expect(both[0]).toEqual(original);
+        // Replays and nearby scans from other sources keep to their own parcel.
+        expect((await record(...later)).shipmentIds).toEqual(
+          reused.shipmentIds,
+        );
+        expect(
+          (await record("first", "delivered", "2026-06-03")).shipmentIds,
+        ).toEqual(first.shipmentIds);
+        expect(
+          (await record("other", "delivered", "2026-08-06", carrierName))
+            .shipmentIds,
+        ).toEqual(reused.shipmentIds);
+        expect(await parcels()).toEqual(both);
+      },
+    );
+
+    it("joins the existing Shipment from the same carrier within 60 days", async () => {
+      const first = await record("first", "carrier_possession", "2026-06-03");
+      const next = await record("next", "delivered", "2026-08-02");
+      expect(next.unresolvedPackages).toEqual([]);
+      expect(next.shipmentIds).toEqual(first.shipmentIds);
+      expect(await parcels()).toHaveLength(1);
+    });
+
+    it("holds another carrier's claim within 60 days for review", async () => {
+      await record("first", "carrier_possession", "2026-06-03");
+      const before = await parcels();
+      const conflict = await record(
+        "conflict",
+        "delivered",
+        "2026-06-05",
+        "USPS",
+      );
+      expect(conflict.shipmentIds).toEqual([]);
+      expect(conflict.unresolvedPackages).toHaveLength(1);
+      expect(await parcels()).toEqual(before);
+    });
   });
 
   it.each([true, false])(

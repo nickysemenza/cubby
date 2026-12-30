@@ -157,9 +157,11 @@ function RecordsRows({
   const needle = searchable ? search.trim().toLocaleLowerCase() : "";
   const rows = needle
     ? block.rows.filter((row) =>
-        [row.title, ...(row.lines ?? []).map((line) => line.text)].some(
-          (text) => text?.toLocaleLowerCase().includes(needle),
-        ),
+        [
+          row.title,
+          ...(row.lines ?? []).map((line) => line.text),
+          ...(row.sources ?? []).map((source) => source.label),
+        ].some((text) => text?.toLocaleLowerCase().includes(needle)),
       )
     : block.rows.slice(0, limit ?? undefined);
   return (

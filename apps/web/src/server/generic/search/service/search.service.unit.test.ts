@@ -1,4 +1,5 @@
-import { relatedSearchOutSchema, searchHitSchema } from "@cubby/schemas/search";
+import { searchHitSchema } from "@cubby/schemas/search";
+import { relatedSearchOutSchema } from "@cubby/schemas/search-related";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createDatabase } from "~/server/db/database-runtime";
@@ -8,8 +9,8 @@ import { searchTerms } from "~/server/generic/search/repo/search-lexical";
 import {
   findRelatedSearchCandidates,
   findRelatedSearchHits,
-} from "./search.service";
-import type { RelatedSearchPort } from "./search.service";
+} from "./related-search.service";
+import type { RelatedSearchPort } from "./related-search.service";
 
 const unavailableVectorStore: VectorStorePort = {
   configured: () => false,

@@ -1160,7 +1160,7 @@ describe("Store creation and seller healing", () => {
       ],
     });
     expect(mysteryOut.preview?.summary).toContain(
-      "Cubby couldn’t tell which store this is",
+      "No store added: Cubby couldn’t tell which store this is",
     );
     expect(
       await repositoryQueries(db)

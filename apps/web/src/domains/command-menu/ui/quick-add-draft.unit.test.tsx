@@ -17,7 +17,7 @@ import {
   vi,
 } from "vite-plus/test";
 
-import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
+import { lexicalSearch } from "~/integrations/tanstack-query/generated/domains/lexicalSearch.gen";
 import { CommandList } from "~/ui/primitives/command";
 
 import { QuickAddDraftGroup } from "./quick-add-draft";
@@ -47,7 +47,7 @@ describe("QuickAddDraftGroup", () => {
       defaultOptions: { queries: { retry: false } },
     });
     client.setQueryData(
-      search.grouped.queryKey({
+      lexicalSearch.grouped.queryKey({
         query: "rolled oats",
         entityKinds: ["product"],
         limit: 1,
@@ -77,7 +77,7 @@ describe("QuickAddDraftGroup", () => {
       },
     );
     client.setQueryData(
-      search.grouped.queryKey({
+      lexicalSearch.grouped.queryKey({
         query: "pantry",
         entityKinds: ["location"],
         limit: 1,

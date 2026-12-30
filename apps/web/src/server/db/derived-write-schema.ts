@@ -33,12 +33,6 @@ export const derivedWriteOpSchema = z.enum([
 export const DERIVED_BROAD_ENTITY_ID =
   "00000000-0000-0000-0000-000000000000" as const;
 
-/** The `DerivedDirtyTarget.compute` name a pending sweep of a derived target holds. */
-export const sweepMarker = (target: string) => `sweep:${target}`;
-
-/** The `DerivedDirtyTarget.compute` name a captured input table write holds. */
-export const tableDirtyCompute = (table: string) => `table:${table}`;
-
 /**
  * PK-coalesced dirty targets for derived projections and input-table capture.
  * Replaces append-only `DerivedWrite` flooding: repeated writes to the same

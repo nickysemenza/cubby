@@ -8,13 +8,6 @@ import {
 } from "@cubby/schemas/identifiers";
 import { isNeedsYouBulkAnswer } from "@cubby/schemas/needs-you";
 import { sourceTransactionRecordDispositionReason } from "@cubby/schemas/source-transaction-record-fields";
-import {
-  financeRuleOutcomeSchema,
-  standingRuleDraftSchema,
-  standingRuleShortcodeSchema,
-  type FinanceRuleOutcome,
-  type StandingRuleDraft,
-} from "@cubby/schemas/standing-rule";
 import { minorToMoney } from "@cubby/schemas/values/money";
 import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
@@ -50,15 +43,6 @@ import {
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
 import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-hold";
-import {
-  matchesRulePattern,
-  type FinanceRuleCandidate,
-} from "~/domains/standing-rules/server/policy/match-standing-rule";
-import {
-  approveStandingRule,
-  recordStandingRuleHit,
-  saveMemberStandingRule,
-} from "~/domains/standing-rules/server/repo/standing-rules";
 import { createTask } from "~/domains/task/server/repo/crud";
 import { updateSourceObservationJudgments } from "~/domains/transaction-import/server/repo/source-occurrence";
 import type { Database } from "~/server/db/database";
@@ -123,7 +107,7 @@ const pairPayloadSchema = z.object({
 
 /**
  * `classify_kind` payload: either a transaction kind for the record, or an
- * ignore disposition. Shares the finance StandingRule outcome vocabulary.
+ * ignore disposition.
  */
 export const classifyKindPayloadSchema = z
   .object({
@@ -138,11 +122,7 @@ export const classifyKindPayloadSchema = z
     (payload) => Boolean(payload.kind) !== Boolean(payload.disposition),
     "A classification sets exactly one of kind or disposition.",
   );
-export type ClassifyKindPayload = z.infer<typeof classifyKindPayloadSchema>;
-
-const approveRulePayloadSchema = z.object({
-  ruleId: standingRuleShortcodeSchema,
-});
+type ClassifyKindPayload = z.infer<typeof classifyKindPayloadSchema>;
 
 const DEFAULT_IGNORE_NOTE = "Ignored from Needs you.";
 
@@ -1013,17 +993,6 @@ async function applyClassifyKindAction(
   );
 }
 
-function outcomeAsClassification(
-  outcome: FinanceRuleOutcome,
-): ClassifyKindPayload | null {
-  if (outcome.disposition === "ignored")
-    return {
-      disposition: "ignored",
-      dispositionReason: outcome.dispositionReason ?? "not_a_purchase",
-    };
-  return outcome.kind ? { kind: outcome.kind } : null;
-}
-
 /**
  * The statement records `upload_evidence` re-reconciles: the record itself,
  * or for a booked transaction the current observation of every live statement
@@ -1107,32 +1076,6 @@ async function applyUploadEvidenceAction(
   for (const recordId of recordIds)
     await reconcileBankTransaction(tx, recordId, { actor });
   return `Re-checked ${row.primaryShortcode} with the new evidence.`;
-}
-
-async function applyApproveRuleAction(
-  tx: Database,
-  actor: ActorContext,
-  row: NeedsYouQuestionRow,
-  action: NeedsYouQuestionAction,
-): Promise<string> {
-  const { ruleId } = approveRulePayloadSchema.parse(action.payload);
-  const rule = await approveStandingRule(tx, { id: ruleId }, actor);
-  const classification =
-    rule.outcome.domain === "finance"
-      ? outcomeAsClassification(rule.outcome)
-      : null;
-  if (classification && row.primaryEntity === "sourceTransactionRecord") {
-    await applyFinanceOutcomeToRecord(
-      tx,
-      actor,
-      row.primaryEntityId,
-      classification,
-    );
-    await recordStandingRuleHit(tx, rule.id);
-  } else if (row.primaryEntity === "sourceTransactionRecord") {
-    await reconcileBankTransaction(tx, row.primaryEntityId, { actor });
-  }
-  return `Approved ${rule.shortcode}.`;
 }
 
 /**
@@ -1340,9 +1283,6 @@ export async function answerNeedsYouQuestion(
         case "classify_kind":
           notice = await applyClassifyKindAction(tx, actor, row, action);
           break;
-        case "approve_rule":
-          notice = await applyApproveRuleAction(tx, actor, row, action);
-          break;
         case "acknowledge_alert":
           // The answered row records who acknowledged the alert and when.
           notice = "Acknowledged.";
@@ -1382,147 +1322,12 @@ export function resolveClusterAction(
 }
 
 /**
- * The finance rule a cluster's "Save as rule" creates: the AI's proposed
- * match when the card carries one, else an exact merchant (or descriptor)
- * match scoped to the record's account and direction.
- */
-export function financeRuleDraftForRecord(input: {
-  label?: string | null;
-  classification: ClassifyKindPayload;
-  proposedRule?: StandingRuleDraft | null;
-  record: Pick<
-    FinanceRuleCandidate,
-    "accountId" | "direction" | "merchant" | "descriptor"
-  >;
-}): StandingRuleDraft {
-  const outcome = financeRuleOutcomeSchema.parse({
-    domain: "finance",
-    ...(input.classification.disposition === "ignored"
-      ? {
-          disposition: "ignored",
-          dispositionReason:
-            input.classification.dispositionReason ?? "not_a_purchase",
-        }
-      : { kind: input.classification.kind }),
-  });
-  const proposedMatch =
-    input.proposedRule?.match.domain === "finance"
-      ? input.proposedRule.match
-      : null;
-  let match = proposedMatch;
-  if (!match) {
-    const { record } = input;
-    const fallback = (["merchant", "descriptor"] as const)
-      .map((field) => {
-        const text = record[field];
-        return { field, text, pattern: text?.trim().slice(0, 200) ?? "" };
-      })
-      .find(({ text, pattern }) => matchesRulePattern(text, "exact", pattern));
-    if (!fallback)
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Saving a standing rule requires a usable merchant or statement description.",
-      );
-    match = {
-      domain: "finance",
-      accountId: record.accountId
-        ? parseShortcodeFor("financialAccount", record.accountId)
-        : null,
-      direction: record.direction,
-      field: fallback.field,
-      patternKind: "exact",
-      pattern: fallback.pattern,
-    };
-  }
-  const what =
-    outcome.disposition === "ignored"
-      ? "ignore"
-      : (outcome.kind ?? "classify").replaceAll("_", " ");
-  return standingRuleDraftSchema.parse({
-    label:
-      input.label?.trim() ||
-      input.proposedRule?.label ||
-      `${match.pattern} → ${what}`.slice(0, 200),
-    match,
-    outcome,
-  });
-}
-
-/**
- * The standing rule the AI proposed with the answer the member chose. A rule
- * proposed for another answer would save the wrong match and label.
- */
-export function proposedRuleForAnswer(
-  metadata: NeedsYouQuestionRow["metadata"],
-  actionId: string,
-): StandingRuleDraft | null {
-  const suggestion = z
-    .object({
-      actionId: z.string(),
-      proposedRule: standingRuleDraftSchema.nullable().optional(),
-    })
-    .safeParse(metadata?.aiSuggestion);
-  return suggestion.success && suggestion.data.actionId === actionId
-    ? (suggestion.data.proposedRule ?? null)
-    : null;
-}
-
-async function draftClusterRule(
-  tx: Database,
-  template: NeedsYouQuestionAction,
-  sample: NeedsYouQuestionRow,
-  statement: Awaited<ReturnType<typeof readStatementAnswerContext>> | null,
-  label: string | undefined,
-): Promise<StandingRuleDraft> {
-  if (template.kind !== "classify_kind" || !statement)
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Only a classification answer can be saved as a standing rule.",
-    );
-  const classification = classifyKindPayloadSchema.parse(template.payload);
-  const { record, effectiveAmount } = statement;
-  const q = repositoryQueries(tx);
-  const [event] = await q
-    .select({ accountId: sourceTransactionRecord.accountId })
-    .from(sourceTransactionRecord)
-    .where(eq(sourceTransactionRecord.id, record.eventId))
-    .limit(1);
-  let accountShortcode: string | null = null;
-  if (event?.accountId) {
-    const [account] = await q
-      .select({ shortcode: financialAccount.shortcode })
-      .from(financialAccount)
-      .where(
-        and(
-          eq(financialAccount.id, event.accountId),
-          notDeleted(financialAccount),
-        ),
-      )
-      .limit(1);
-    accountShortcode = account?.shortcode ?? null;
-  }
-  return financeRuleDraftForRecord({
-    label,
-    classification,
-    proposedRule: proposedRuleForAnswer(sample.metadata, template.id),
-    record: {
-      accountId: accountShortcode,
-      direction: effectiveAmount > 0n ? "outflow" : "inflow",
-      merchant: record.merchant,
-      descriptor: record.rawDescription,
-    },
-  });
-}
-
-/**
  * Answers the selected `questionIds` of one cluster with one action inside a
  * single serialized transaction. Each must still be open, in the cluster and
  * in scope, and offer that exact action; the rest count as skipped and stay
  * as they are. No question outside the selection is chosen, and the call
  * refuses when none of the selection qualifies. `remaining` counts the
- * cluster's open questions in the same scope. With `saveAsStandingRule`, a
- * `classify_kind` answer also saves the matching active StandingRule in the
- * same transaction.
+ * cluster's open questions in the same scope.
  */
 export async function answerNeedsYouCluster(
   db: Database,
@@ -1532,14 +1337,11 @@ export async function answerNeedsYouCluster(
     clusterKey: string;
     actionId: string;
     questionIds: readonly string[];
-    saveAsStandingRule?: boolean;
-    ruleLabel?: string;
   },
 ): Promise<{
   applied: number;
   skipped: number;
   remaining: number;
-  ruleShortcode: string | null;
 }> {
   return withMoneyLock(db, async (tx) => {
     const q = repositoryQueries(tx);
@@ -1554,11 +1356,6 @@ export async function answerNeedsYouCluster(
       .where(and(openInCluster, inArray(needsYouQuestion.id, requested)))
       .orderBy(asc(needsYouQuestion.createdAt), asc(needsYouQuestion.id));
 
-    let first: {
-      row: NeedsYouQuestionRow;
-      action: NeedsYouQuestionAction;
-      statement: Awaited<ReturnType<typeof readStatementAnswerContext>> | null;
-    } | null = null;
     let refusal: AppError | null = null;
     let applied = 0;
     for (const { id } of selected) {
@@ -1571,33 +1368,15 @@ export async function answerNeedsYouCluster(
       const action = row ? resolveClusterAction(input.actionId, row) : null;
       if (!row || !action) continue;
       try {
-        const statement = await repositoryTransactionDatabase(
-          tx,
-          async (savepoint) => {
-            // An Ignore answer changes the resolver's admission, so read before applying.
-            const sample =
-              input.saveAsStandingRule &&
-              !first &&
-              action.kind === "classify_kind"
-                ? await readStatementAnswerContext(
-                    savepoint,
-                    parseEntityId(
-                      "sourceTransactionRecord",
-                      requireStatementRecord(row),
-                    ),
-                  )
-                : null;
-            await answerNeedsYouQuestion(
-              savepoint,
-              actor,
-              { questionId: row.id, actionId: action.id },
-              { memberPartyId: scope.memberPartyId },
-            );
-            return sample;
-          },
-        );
+        await repositoryTransactionDatabase(tx, async (savepoint) => {
+          await answerNeedsYouQuestion(
+            savepoint,
+            actor,
+            { questionId: row.id, actionId: action.id },
+            { memberPartyId: scope.memberPartyId },
+          );
+        });
         applied += 1;
-        first ??= { row, action, statement };
       } catch (error) {
         if (!(error instanceof AppError)) throw error;
         if (error.reason === "JOB_NOT_FOUND") continue;
@@ -1606,7 +1385,7 @@ export async function answerNeedsYouCluster(
         refusal ??= error;
       }
     }
-    if (!first)
+    if (applied === 0)
       throw (
         refusal ??
         createAppError(
@@ -1615,23 +1394,6 @@ export async function answerNeedsYouCluster(
         )
       );
 
-    let ruleShortcode: string | null = null;
-    if (input.saveAsStandingRule) {
-      // Drafted from a card the answer applied to, never a refused one.
-      const { row, action, statement } = first;
-      if (action.kind === "approve_rule") {
-        ruleShortcode = approveRulePayloadSchema.parse(action.payload).ruleId;
-      } else {
-        const rule = await saveMemberStandingRule(
-          tx,
-          await draftClusterRule(tx, action, row, statement, input.ruleLabel),
-          actor,
-        );
-        // The cluster answers were manual. The saved rule has not run yet.
-        ruleShortcode = rule.shortcode;
-      }
-    }
-
     return {
       applied,
       skipped: requested.length - applied,
@@ -1639,7 +1401,6 @@ export async function answerNeedsYouCluster(
         needsYouQuestion,
         openInCluster,
       ),
-      ruleShortcode,
     };
   });
 }

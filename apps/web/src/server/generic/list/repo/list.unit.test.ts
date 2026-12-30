@@ -12,7 +12,7 @@ import type { Database } from "~/server/db";
 import { createDatabase } from "~/server/db/database-runtime";
 import { product, productCategory, task, vendor } from "~/server/db/schema";
 import { loadKernelScaffoldLookup } from "~/server/entity-kernel/scaffold-loader";
-import { SEARCH_KEYWORDS } from "~/server/generated/search-keywords.gen";
+import { SEARCH_KEYWORDS } from "~/server/generated/search-entities.gen";
 import { renderWhereSql } from "~/server/testing/mock-db";
 
 import { ListContext } from "./field-compiler";

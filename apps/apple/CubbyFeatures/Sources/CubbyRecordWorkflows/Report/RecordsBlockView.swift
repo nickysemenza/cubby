@@ -45,12 +45,17 @@ struct RecordRowLinks: Equatable {
         let list = row.listLink.map { Route.entityList($0.entity, filters: $0.filterState) }
         destination = record ?? list
         self.list = record == nil ? nil : list.map { (row.trailing ?? "View records", $0) }
-        references = row.lines.compactMap { line in
-            guard let ref = line.ref, let entity = EntityKey(rawValue: ref.entity) else { return nil }
-            return Reference(label: line.text, record: RecordSelection(key: entity, id: ref.id))
-        }
+        references =
+            row.lines.compactMap { line in
+                guard let ref = line.ref, let entity = EntityKey(rawValue: ref.entity) else { return nil }
+                return Reference(label: line.text, record: RecordSelection(key: entity, id: ref.id))
+            }
+            + row.sources.compactMap { source in
+                source.record.map { Reference(label: source.label, record: $0) }
+            }
         urls =
             row.lines.compactMap { line in line.url.map { Web(label: line.text, url: $0) } }
+            + row.sources.compactMap { source in source.link.map { Web(label: source.label, url: $0) } }
             + [
                 row.externalLinkLabel.flatMap { label in
                     row.externalLinkURL.map { Web(label: label, url: $0) }
@@ -167,25 +172,31 @@ struct RecordRowView: View {
         CompactEntityRow(
             title: row.title,
             imageURL: row.imageURL,
-            symbol: row.entity.map { EntityCatalog[$0].icon } ?? .emptySlot,
+            symbol: row.entity.map { EntityCatalog[$0].icon } ?? row.sources.first?.symbol ?? .emptySlot,
             thumbnailSize: large ? 112 : RecordRowMetrics.thumbnail,
             // The leading command already supplies the row's glyph; real images still show.
             showsFallbackImage: leadingCommand == nil
         ) {
             // One server status leads line two, as a list row's status mark does; several keep
-            // their own wrapping line below.
-            if row.badges.count == 1, let badge = row.badges.first {
+            // their own wrapping line below. The source follows the status, wrapping whole when
+            // the two don't fit; without one, the row's first line does.
+            let badge = row.badges.count == 1 ? row.badges.first : nil
+            let inline = badge != nil && row.sources.isEmpty ? row.lines.first : nil
+            if !row.sources.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: CubbyTokens.Space.xs) { statusAndSources(badge, linked: linked) }
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        statusAndSources(badge, linked: linked)
+                    }
+                }
+            } else if let badge {
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    StatusPill(text: badge.label, tone: badge.tone?.chipTone ?? .neutral)
-                    if let first = row.lines.first { lineView(first, linked: linked) }
+                    statusPill(badge)
+                    if let inline { lineView(inline, linked: linked) }
                 }
-                ForEach(row.lines.dropFirst().stableKeyed(by: \.text)) { item in
-                    lineView(item.value, linked: linked)
-                }
-            } else {
-                ForEach(row.lines.stableKeyed(by: \.text)) { item in
-                    lineView(item.value, linked: linked)
-                }
+            }
+            ForEach(row.lines.dropFirst(inline == nil ? 0 : 1).stableKeyed(by: \.text)) { item in
+                lineView(item.value, linked: linked)
             }
         } rail: {
             if let trailing = row.trailing, !trailing.isEmpty {
@@ -223,6 +234,17 @@ struct RecordRowView: View {
             if !row.paths.isEmpty { RecordPathView(paths: row.paths) }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    private func statusPill(_ badge: ReportPresentation.Status) -> some View {
+        StatusPill(text: badge.label, tone: badge.tone?.chipTone ?? .neutral)
+    }
+
+    @ViewBuilder private func statusAndSources(
+        _ badge: ReportPresentation.Status?, linked: Bool
+    ) -> some View {
+        if let badge { statusPill(badge) }
+        EventSourceLine(sources: row.sources, linked: linked)
     }
 
     @ViewBuilder private func lineView(_ line: ReportPresentation.Line, linked: Bool) -> some View {

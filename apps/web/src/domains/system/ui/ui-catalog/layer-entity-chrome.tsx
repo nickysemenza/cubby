@@ -17,7 +17,6 @@ import {
   type NeedsYouBand,
   NeedsYouBandFilter,
   NeedsYouDetail,
-  RuleCode,
   UrgencyBadge,
 } from "~/entity/machinery/needs-you-parts";
 import { currentSidebarItem, navSections } from "~/entity/navigation/nav-items";
@@ -668,7 +667,6 @@ function NeedsYouChromeSpecimen() {
       actionId: "merge",
       confidence: 0.91,
       rationale: "Same vendor, unit price, and 3 L container size.",
-      proposedRule: null,
     },
     actions: [
       {
@@ -688,13 +686,12 @@ function NeedsYouChromeSpecimen() {
 
   return (
     <div className="grid min-w-0 gap-4" onClickCapture={interceptLinks}>
-      <Demo label="Band filter and rule code">
+      <Demo label="Band filter">
         <NeedsYouBandFilter
           value={band}
           onValueChange={setBand}
           counts={{ totalCount: 9, alertCount: 2, missingFactCount: 7 }}
         />
-        <RuleCode code="RUL-4K8M" />
       </Demo>
       <div className="grid min-w-0 gap-4 lg:grid-cols-2">
         <Panel tone="default" flush className="space-y-2.5 p-3">

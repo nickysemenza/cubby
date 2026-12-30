@@ -15,7 +15,6 @@ struct ActivityView: View {
     @State private var attention: GenericEntityListModel?
     @State private var needsYou: TodayNeedsYouModel?
     @State private var loadedSession: Int?
-    @State private var showingStandingRules = false
     @State private var showingHouseholdWork = false
 
     private var hasLocalWork: Bool {
@@ -78,15 +77,6 @@ struct ActivityView: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("activity.changes")
-                    Button {
-                        showingStandingRules = true
-                    } label: {
-                        Label("Standing rules", icon: .task)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("activity.standingRules")
                     // On Mac the sidebar nests these under Work.
                     #if os(iOS)
                         ForEach(Self.manifestDestinations) { destination in
@@ -101,9 +91,6 @@ struct ActivityView: View {
         .cubbySectionStyle()
         .sunroomListCanvas()
         .navigationTitle("Work")
-        .sheet(isPresented: $showingStandingRules) {
-            StandingRulesView(client: appModel.client)
-        }
         .sheet(isPresented: $showingHouseholdWork, onDismiss: { Task { await load() } }) {
             NavigationStack {
                 HostedWorkspaceView(

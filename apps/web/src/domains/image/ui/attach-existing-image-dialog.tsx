@@ -27,7 +27,7 @@ import {
 } from "~/entity/picker/entity-search-hooks";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { image as imageOperations } from "~/integrations/tanstack-query/generated/domains/image.gen";
-import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
+import { lexicalSearch } from "~/integrations/tanstack-query/generated/domains/lexicalSearch.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { Picker } from "~/ui/forms/picker";
@@ -62,7 +62,7 @@ export function AttachExistingImageDialog({
           : [...galleryEntities],
         limit: pagination.pageSize,
       },
-      search.find,
+      lexicalSearch.find,
     ),
     enabled: query.trim().length > 0,
   });

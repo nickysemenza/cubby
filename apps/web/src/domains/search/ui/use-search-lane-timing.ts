@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
+import { lexicalSearch } from "~/integrations/tanstack-query/generated/domains/lexicalSearch.gen";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 import { recordCommandSearch } from "~/lib/perf/perf-store";
 
@@ -43,7 +44,7 @@ interface RequestTiming {
   end?: number;
 }
 const operations = new Set<string>([
-  search.grouped.id,
+  lexicalSearch.grouped.id,
   search.relatedGrouped.id,
   search.photos.id,
   search.documents.id,

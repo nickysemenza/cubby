@@ -30,7 +30,6 @@ import type {
   SearchableEntityText,
   SearchReadPort,
 } from "~/server/generic/search/repo/search-read-port";
-import { liveAliasSql } from "~/server/lib/live-row";
 import { wasm, wasmServerFormat } from "~/server/wasm";
 
 /** From the first separator on: the second color of "Olive / White". */
@@ -160,13 +159,6 @@ export function normalizeProductSearchKeywords(
 }
 
 export const productSearch = {
-  productGrouping: {
-    role: "anchor",
-    productId: (candidateId) => sql`(
-            SELECT p.id FROM "Product" p
-            WHERE p.id = ${candidateId} AND ${liveAliasSql("p")}
-    )`,
-  },
   facts: async (db, refs) => {
     const productIds = refs.map(({ entityId }) =>
       parseEntityId("product", entityId),

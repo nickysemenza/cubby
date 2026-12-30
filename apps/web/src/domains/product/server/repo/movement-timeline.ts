@@ -2,6 +2,7 @@ import type {
   EntityTimelineOut,
   EntityTimelinePagination,
 } from "@cubby/schemas/entity-timeline";
+import type { EventSource } from "@cubby/schemas/event-source";
 import {
   type ExpenseShortcode,
   parseEntityId,
@@ -175,6 +176,17 @@ const movementEventLink = (movement: ProductMovementLine) =>
   movement.expenseId
     ? { entity: "expense" as const, id: movement.expenseId }
     : { entity: "product" as const, id: movement.productId };
+
+/** The ledger line that states the movement, else the Purchase it was linked from. */
+const movementEventSource = (
+  movement: ProductMovementLine,
+  from: ProductMovementPurchase | null,
+): { source?: EventSource } =>
+  movement.expenseId
+    ? { source: { icon: "expense", label: "Expense" } }
+    : from
+      ? { source: { icon: "purchase", label: "Purchase" } }
+      : {};
 
 const emptyTimeline = (
   pagination: EntityTimelinePagination,
@@ -698,6 +710,7 @@ export function toEntityTimeline(
       label: movement.name,
       amount: movement.cost,
       link: movementEventLink(movement),
+      ...movementEventSource(movement, group.purchase),
       detail: [
         KIND_LABEL[movement.kind],
         unitsLabel(movement),

@@ -18,7 +18,7 @@ The design books every row at its best hypothesis, stamps how firmly it is known
 1. **Book always, with proof tiers.** Every statement row books immediately, stamped with `FinancialTransaction.proofTier`:
    - `member_pinned` (rank 4): a household member set or confirmed it.
    - `proven` (rank 3): deterministic identity, issuer-native authority, or downstream proof (a linked transfer leg or an order-backed Purchase allocation).
-   - `inferred` (rank 2): an active `StandingRule` or a confident fast-tier AI answer.
+   - `inferred` (rank 2): a confident fast-tier AI answer.
    - `assumed` (rank 1): the safest best guess when nothing else settles the row.
    - `assumed` bookings stay in default spending totals with a quiet badge and filter, so totals never under-count.
 2. **Self-correcting source authority.** A strictly more authoritative source attaching to an automated booking replaces its merchant, descriptor and category (`canSupersedeAutomatedBooking`). Source order: issuer-native exports (`apple-card`, bank CSV or PDF) above live aggregator sync (`monarch` MCP) above historical aggregator CSVs. Automation never changes a `member_pinned` booking.
@@ -29,7 +29,7 @@ The design books every row at its best hypothesis, stamps how firmly it is known
 
 The bank reconciler (`reconcile-bank-transaction`) settles each row with the first step that applies:
 
-1. **Deterministic rules.** Member decisions, exact copies and re-exports, active `StandingRule`s, and category kinds.
+1. **Deterministic rules.** Member decisions, exact copies and re-exports, and category kinds.
 2. **Fungible duplicate pairing.** Rows in one equivalence class (account, signed amount, normalized merchant) pair across snapshots by closest date with an id tie-break, and attach with no model call. Duplicate attaches have no dollar cap: `isDuplicateAttachAllowed` gates them on how often that exact amount recurs on the account. `match-transfer-pair` pairs symmetric equal-amount transfer legs the same way.
 3. **Fast-tier cached AI.** One funnel (`triage-statement-kind`, `triage-p2p-counterparty`, `triage-duplicate-judge`) asks one canonical question per distinct row shape. Every answer is stored as an `Answer`, so a re-drain pays nothing for questions it has already asked. Confident answers book at `inferred`; in book-always mode no dollar cap applies.
 4. **Book the best guess (`assumed`).** `assumedFallbackKind` picks the safest kind:
@@ -64,7 +64,7 @@ The email reconciler uses the same `$250` missing-fact threshold.
 `sourceTransactionRecord.drainHistory` pages through open statement history in two phases per page:
 
 1. **Outside the money lock.** When AI is on and budget remains, plan the page's model questions through the reconciler's read-only inspection and answer them from the cache or the fast tier.
-2. **Under the money lock.** Snapshot the guarded Expense ledger, accept the page with standing rules, book-always and the warmed judge, and on the last page close stale statement cards and sweep legacy `duplicate:transfer:*`, `duplicate:tx-purchase:*` and `duplicate:order-purchase:*` cards. Then snapshot again. A change to any pre-existing `member_pinned` or `proven` Expense rolls the page back and stops the drain for review.
+2. **Under the money lock.** Snapshot the guarded Expense ledger, accept the page with book-always and the warmed judge, and on the last page close stale statement cards and sweep legacy `duplicate:transfer:*`, `duplicate:tx-purchase:*` and `duplicate:order-purchase:*` cards. Then snapshot again. A change to any pre-existing `member_pinned` or `proven` Expense rolls the page back and stops the drain for review.
 
 Defaults: AI spend capped at `$2` per run, `bookAlways: true`. A book-always drain whose budget is spent keeps going on rules, fungible pairing, cached answers and the `assumed` fallback instead of stopping. Progress reports bookings by proof tier, alerts and missing facts opened, AI spend, and the Expense delta.
 

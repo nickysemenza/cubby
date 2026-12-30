@@ -40,6 +40,7 @@ import {
   SearchMatchOrigin,
   searchHitContext,
 } from "~/entity/presentation/search-utils";
+import { lexicalSearch } from "~/integrations/tanstack-query/generated/domains/lexicalSearch.gen";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
 import { AiIcon } from "~/ui/icons/ai.gen";
@@ -270,7 +271,7 @@ function useDirectPhotoResults({
   const photoLexicalEnabled =
     hasQuery && !waiting && type !== "image" && mode === "photos";
   const photoLexical = useQuery({
-    ...search.grouped.queryOptions(
+    ...lexicalSearch.grouped.queryOptions(
       searchRequest(draft, photoLexicalEnabled, "image", 50),
     ),
     enabled: photoLexicalEnabled,
@@ -362,7 +363,7 @@ export function SearchPage({ query = "", type, selected }: SearchPageProps) {
     "lexical",
     primaryShouldSearch ? "active" : "idle",
     {
-      ...search.grouped.queryOptions(
+      ...lexicalSearch.grouped.queryOptions(
         searchRequest(draft, primaryShouldSearch, entityKind, 50),
       ),
       enabled: primaryShouldSearch,

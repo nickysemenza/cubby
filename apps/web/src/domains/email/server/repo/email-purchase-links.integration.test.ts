@@ -36,7 +36,6 @@ import {
   deletePurchases,
 } from "~/domains/purchase/server/repo/purchase";
 import { associateShipment } from "~/domains/shipment/server/repo/evidence";
-import { createStandingRule } from "~/domains/standing-rules/server/repo/standing-rules";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { needsYouQuestion } from "~/server/db/schema";
@@ -563,16 +562,6 @@ describe("Email Purchase link decisions", () => {
         status: "open",
       },
     ]);
-    await createStandingRule(
-      ctx.db,
-      {
-        label: "Synthetic noise",
-        match: { domain: "email", senderDomain: "shop.example" },
-        outcome: { domain: "email", action: "ignore_noise" },
-      },
-      ctx.actor,
-    );
-    expect(await question()).toMatchObject([{ status: "dismissed" }]);
   });
   async function facts(id: typeof email.$inferSelect.id) {
     await reconcileEmail(ctx.db, id);

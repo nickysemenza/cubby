@@ -296,7 +296,6 @@ function reconcile(
     result: reconcileBankTransaction(db, record.id, {
       pageCache,
       preloadedAccounts: [account],
-      standingRules: [],
       skipDownstream: true,
     }),
     cached: () => pageCacheCandidates(pageCache, lookup)?.[0],

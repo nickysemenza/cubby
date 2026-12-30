@@ -97,6 +97,8 @@ public struct ReportPresentation: Hashable, Sendable {
         public let badges: [Status]
         /// The row's text: an untoned line is its result, `muted` lines are evidence.
         public var lines: [Line]
+        /// Who told Cubby about this row, most direct first.
+        public var sources: [EventSource] = []
         /// Raw material kept out of the way (an operation's arguments).
         public let detailLabel: String?
         public let detailText: String?
@@ -557,6 +559,7 @@ public struct ReportPresentation: Hashable, Sendable {
                             ref: $0.ref.map { Ref(entity: $0.entity, id: $0.id) },
                             url: $0.url.flatMap(URL.init(string:)))
                     },
+                    sources: row.sources ?? [],
                     detailLabel: row.detail?.label, detailText: row.detail?.text,
                     externalLinkLabel: row.externalLink?.label,
                     externalLinkURL: row.externalLink.flatMap { URL(string: $0.url) },

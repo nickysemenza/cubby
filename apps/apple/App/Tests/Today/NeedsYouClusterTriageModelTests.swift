@@ -24,7 +24,7 @@ struct NeedsYouClusterTriageModelTests {
                 if request.url?.path == "/api/operations/machinery.decideCluster" {
                     sent.withLock { $0.append(input) }
                     answered.withLock { $0 = true }
-                    return (200, Data(#"{"applied":2,"skipped":0,"remaining":49,"ruleShortcode":null}"#.utf8))
+                    return (200, Data(#"{"applied":2,"skipped":0,"remaining":49}"#.utf8))
                 }
                 guard input["domain"] == .string("finance") else { return (500, Self.failure) }
                 return answered.withLock { $0 }
@@ -40,19 +40,18 @@ struct NeedsYouClusterTriageModelTests {
         let dining = try #require(model.cards.first?.question.actions.first)
         // Nothing selected: no answer is offered and nothing is sent.
         #expect(model.groupAction == nil)
-        #expect(await !model.answerSelected(with: dining, saveAsStandingRule: false, ruleLabel: nil))
+        #expect(await !model.answerSelected(with: dining))
         #expect(sent.withLock { $0.isEmpty })
 
         model.toggleSelection(model.cards[0])
         model.toggleSelection(model.cards[2])
         model.chosenActionID = "dining"
         let action = try #require(model.groupAction)
-        #expect(await model.answerSelected(with: action, saveAsStandingRule: false, ruleLabel: nil))
+        #expect(await model.answerSelected(with: action))
 
         let input = try #require(sent.withLock { $0.first })
         #expect(input["questionIds"] == .array([.string("a"), .string("c")]))
         #expect(input["domain"] == .string("finance"))
-        #expect(input["saveAsStandingRule"] == nil)
         #expect(model.selection.isEmpty)
         #expect(model.cards.map(\.id) == ["b"])
         #expect(model.currentID == "b")
@@ -84,7 +83,7 @@ struct NeedsYouClusterTriageModelTests {
         model.selectPage()
         #expect(model.selection == ["a", "b", "c"])
 
-        #expect(await !model.answerSelected(with: dining, saveAsStandingRule: false, ruleLabel: nil))
+        #expect(await !model.answerSelected(with: dining))
         #expect(model.actionError != nil)
         #expect(model.cards.map(\.id) == ["a", "b"])
         #expect(model.selection == ["b"])
@@ -121,43 +120,6 @@ struct NeedsYouClusterTriageModelTests {
         // A question with no group answer can't join the selection.
         model.toggleSelection(model.cards[3])
         #expect(model.selection == ["a", "b", "c"])
-    }
-
-    @Test func aRuleIsChosenAgainWhenTheSelectionOrAnswerChanges() async throws {
-        let cluster = Cluster(["a", "b", "c"])
-        defer { TriageStub.handler.withLock { $0 = nil } }
-        TriageStub.handler.withLock { $0 = { cluster.respond(to: $0) } }
-        let model = NeedsYouClusterTriageModel(clusterKey: "cluster-a", client: try makeClient())
-        await model.load()
-        func chooseRule() {
-            model.saveAsRule = true
-            model.ruleLabel = "Lunches"
-        }
-        model.toggleSelection(model.cards[0])
-        model.chosenActionID = "dining"
-
-        chooseRule()
-        // Reading the same questions again changes nothing.
-        await model.load()
-        #expect(model.saveAsRule)
-        #expect(model.ruleLabel == "Lunches")
-
-        model.toggleSelection(model.cards[1])
-        #expect(!model.saveAsRule)
-        #expect(model.ruleLabel.isEmpty)
-
-        chooseRule()
-        model.chosenActionID = "fuel"
-        #expect(!model.saveAsRule)
-        #expect(model.ruleLabel.isEmpty)
-
-        // A selected question closing elsewhere also changes the selection.
-        chooseRule()
-        cluster.open.withLock { $0.removeAll { $0 == "b" } }
-        await model.load()
-        #expect(model.selection == ["a"])
-        #expect(!model.saveAsRule)
-        #expect(model.ruleLabel.isEmpty)
     }
 
     @Test func webHandoffKeepsTheDomain() throws {
@@ -197,7 +159,7 @@ struct NeedsYouClusterTriageModelTests {
         // The 51st question can be answered, and only it is sent.
         model.toggleSelection(model.cards[0])
         let dining = try #require(model.cards.first?.question.actions.first)
-        #expect(await model.answerSelected(with: dining, saveAsStandingRule: false, ruleLabel: nil))
+        #expect(await model.answerSelected(with: dining))
         #expect(cluster.answers.withLock { $0.first }?["questionIds"] == .array([.string("q50")]))
         #expect(model.cards.first?.id == "q51")
         #expect(model.pageRange == "51–100 of 119")
@@ -243,7 +205,7 @@ struct NeedsYouClusterTriageModelTests {
         model.toggleSelection(model.cards[0])
         model.toggleSelection(model.cards[1])
         cluster.open.withLock { $0.removeAll { $0 == "b" } }
-        #expect(await model.answerSelected(with: dining, saveAsStandingRule: false, ruleLabel: nil))
+        #expect(await model.answerSelected(with: dining))
         #expect(model.notice?.isPartial == true)
         #expect(
             model.notice?.text
@@ -317,8 +279,7 @@ struct NeedsYouClusterTriageModelTests {
                     open.removeAll { ids.contains($0) }
                     let applied = before - open.count
                     let result = """
-                        {"applied":\(applied),"skipped":\(ids.count - applied),"remaining":\(open.count),
-                         "ruleShortcode":null}
+                        {"applied":\(applied),"skipped":\(ids.count - applied),"remaining":\(open.count)}
                         """
                     return (200, Data(result.utf8))
                 }

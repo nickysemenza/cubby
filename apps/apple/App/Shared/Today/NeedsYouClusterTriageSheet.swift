@@ -44,17 +44,9 @@ final class NeedsYouClusterTriageModel {
     /// The question under review.
     private(set) var currentID: String?
     /// Questions picked for a group answer; always a subset of `cards`, so of one page.
-    private(set) var selection: Set<String> = [] {
-        didSet { if selection != oldValue { clearRule() } }
-    }
+    private(set) var selection: Set<String> = []
     /// The group answer the member picked, while the selection still shares it.
-    var chosenActionID: String? {
-        didSet { if chosenActionID != oldValue { clearRule() } }
-    }
-    /// Whether the group answer also saves a StandingRule, and the rule's name. Each is a choice
-    /// about one selection and one answer, so a change to either clears both.
-    var saveAsRule = false
-    var ruleLabel = ""
+    var chosenActionID: String?
     /// Open questions in the whole cluster, on every page.
     private(set) var openCount = 0
     /// Open questions ahead of the shown page.
@@ -189,17 +181,10 @@ final class NeedsYouClusterTriageModel {
             ?? shared.first { $0.kind == .acknowledgeAlert }
     }
 
-    private func clearRule() {
-        saveAsRule = false
-        ruleLabel = ""
-    }
-
     /// Takes a new list, keeping the member's place. A selected question stays selected only
     /// while it is still listed and asks the same thing.
     private func replaceCards(with next: [Card]) {
         let previous = cards
-        let previousAction = groupAction?.id
-        defer { if groupAction?.id != previousAction { clearRule() } }
         selection = selection.filter { id in
             guard let before = previous.first(where: { $0.id == id }),
                 let after = next.first(where: { $0.id == id })
@@ -330,17 +315,14 @@ final class NeedsYouClusterTriageModel {
     }
 
     /// Applies `action` to the selected questions and no others. Returns whether any were answered.
-    func answerSelected(
-        with action: NeedsYouAction, saveAsStandingRule: Bool, ruleLabel: String?
-    ) async -> Bool {
+    func answerSelected(with action: NeedsYouAction) async -> Bool {
         let ids = selectedCards.map(\.id)
         guard canInteract, !ids.isEmpty, sharedActions.contains(action) else { return false }
         isApplyingGroup = true
         defer { isApplyingGroup = false }
         do {
             let result = try await client.decideNeedsYouCluster(
-                clusterKey: clusterKey, actionId: action.id, questionIds: ids, domain: domain,
-                saveAsStandingRule: saveAsStandingRule, ruleLabel: ruleLabel)
+                clusterKey: clusterKey, actionId: action.id, questionIds: ids, domain: domain)
             actionError = nil
             notice = Notice(text: Self.summary(result), isPartial: result.skipped > 0)
             selection = []
@@ -383,14 +365,13 @@ final class NeedsYouClusterTriageModel {
             )
         }
         if result.remaining > 0 { parts.append("\(ValueFormat.count(result.remaining)) still open.") }
-        if let rule = result.ruleShortcode { parts.append("Saved rule \(rule).") }
         return parts.joined(separator: " ")
     }
 }
 
 /// The native Needs you cluster review. With room, the backlog stays beside the question under
 /// review; on a phone one question leads and the backlog opens as a jump list. Questions selected
-/// in the backlog can share one answer (and save it as a StandingRule). A longer cluster shows one
+/// in the backlog can share one answer. A longer cluster shows one
 /// page at a time. Web's Work stays one toolbar tap away.
 struct NeedsYouClusterTriageSheet: View {
     /// Narrower than this, the backlog moves into the jump list.
@@ -831,9 +812,6 @@ struct NeedsYouClusterTriageSheet: View {
 
     // MARK: Group answer
 
-    /// Only a classification answer can become a StandingRule.
-    private var canSaveAsRule: Bool { model.groupAction?.kind == .classifyKind }
-
     private func groupLabel(_ action: NeedsYouAction) -> String {
         model.selectedCards.first?.question.clusterLabel(for: action) ?? action.label
     }
@@ -866,15 +844,6 @@ struct NeedsYouClusterTriageSheet: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("needsYou.cluster.action")
-                if canSaveAsRule {
-                    Toggle("Save as standing rule", isOn: $model.saveAsRule)
-                        .accessibilityIdentifier("needsYou.cluster.saveRule")
-                    if model.saveAsRule {
-                        TextField("Rule label (optional)", text: $model.ruleLabel)
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityIdentifier("needsYou.cluster.ruleLabel")
-                    }
-                }
             }
             Button {
                 confirmingGroup = true
@@ -894,10 +863,7 @@ struct NeedsYouClusterTriageSheet: View {
                 "Answer \(selectedCountText) “\(model.groupAction.map(groupLabel) ?? "")”?",
                 isPresented: $confirmingGroup, titleVisibility: .visible
             ) {
-                Button(
-                    canSaveAsRule && model.saveAsRule
-                        ? "Answer \(selectedCountText) and save rule" : "Answer \(selectedCountText)"
-                ) { answerSelected() }
+                Button("Answer \(selectedCountText)") { answerSelected() }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text(
@@ -911,11 +877,8 @@ struct NeedsYouClusterTriageSheet: View {
 
     private func answerSelected() {
         guard let action = model.groupAction else { return }
-        let save = canSaveAsRule && model.saveAsRule
-        let label = model.ruleLabel
         Task {
-            _ = await model.answerSelected(
-                with: action, saveAsStandingRule: save, ruleLabel: save ? label : nil)
+            _ = await model.answerSelected(with: action)
             announceOutcome()
             // The outcome shows beside the question under review.
             if showingJumpList { showingJumpList = false } else { focusReview() }

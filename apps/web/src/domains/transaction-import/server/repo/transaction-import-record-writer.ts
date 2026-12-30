@@ -1,10 +1,10 @@
 import type { EntityId } from "@cubby/schemas/identifiers";
 import { sql } from "drizzle-orm";
 
+import { tableDirtyCompute } from "~/server/db/derived-compute-names";
 import {
   DERIVED_BROAD_ENTITY_ID,
   derivedWriteOpSchema,
-  tableDirtyCompute,
 } from "~/server/db/derived-write-schema";
 import {
   repositoryQueries,

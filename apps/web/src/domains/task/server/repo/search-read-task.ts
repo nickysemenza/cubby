@@ -56,15 +56,12 @@ async function loadEmbeddingText(
   }));
 }
 export const taskSearch = {
-  productGrouping: {
-    role: "activity",
-    productId: (candidateId) => sql`(
-            SELECT p.id
-            FROM "Task" t
-            JOIN "Product" p ON p.id = ${effectiveFieldSql("task", "subjectProductId", "t")} AND ${liveAliasSql("p")}
-            WHERE t.id = ${candidateId} AND ${liveAliasSql("t")}
-    )`,
-  },
+  groupProductId: (candidateId) => sql`(
+      SELECT p.id
+      FROM "Task" t
+      JOIN "Product" p ON p.id = ${effectiveFieldSql("task", "subjectProductId", "t")} AND ${liveAliasSql("p")}
+      WHERE t.id = ${candidateId} AND ${liveAliasSql("t")}
+  )`,
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.task}, t."id"::text, t."shortcode", t."name", p."name", ${effectiveFieldSql("task", "trade", "t")}, ARRAY[]::text[], ARRAY[${effectiveFieldSql("task", "trade", "t")}, sp."name"]::text[]
       FROM "Task" t LEFT JOIN "Project" p ON p."id" = ${effectiveFieldSql("task", "projectId", "t")} AND ${notDeleted(alias(project, "p"))} LEFT JOIN "Product" sp ON sp."id" = ${effectiveFieldSql("task", "subjectProductId", "t")} AND ${notDeleted(alias(product, "sp"))}

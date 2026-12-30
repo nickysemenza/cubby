@@ -168,6 +168,7 @@ describe("client bundle boundary", () => {
         "assets/domains/purchase-import/server/operations/agent-services.js",
         "assets/server/workflows/background-tasks/dispatch-v4.js",
         "assets/server/mcp/server.js",
+        "assets/server/generic/search/operations/lexical-search.server.js",
       ]) {
         const abs = path.join(bundleDir, rel);
         await mkdir(path.dirname(abs), { recursive: true });

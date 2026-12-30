@@ -2927,6 +2927,7 @@ const compileParsedEntity = (
     dataQuality,
     searchKeywords: compileSearchKeywords(declaration, fieldModel, context),
     searchInputs: declaration.search.inputs,
+    searchResultRole: declaration.search.resultRole,
     classificationPolicies: declaration.capabilities.classificationPolicies,
     analytics: declaration.analytics,
   };

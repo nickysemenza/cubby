@@ -68,6 +68,7 @@ const entry = (channel: string) => ({
   references: {},
   userId: "user-1",
   channel,
+  source: { icon: "web", label: "Web" },
   oauthClient: null,
   device: null,
   runId: null,

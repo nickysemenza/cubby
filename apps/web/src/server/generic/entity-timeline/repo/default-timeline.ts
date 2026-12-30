@@ -220,6 +220,7 @@ const auditEvents = (
           detail: entry.provenance
             ? `${detail}\nCubby provenance: ${JSON.stringify(entry.provenance)}`
             : detail,
+          source: entry.source,
           link: recordLink(entity, record),
         },
       },

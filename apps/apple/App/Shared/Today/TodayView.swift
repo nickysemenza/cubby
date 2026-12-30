@@ -234,10 +234,10 @@ struct AuditEntryRow: View {
             people: PeopleMark.people(key: key, title: entry.entityName ?? "")
         ) {
             let kind = key.map { EntityCatalog[$0].singular } ?? entry.entityKind.rawValue
-            if let writer = entry.writerText {
-                Text("\(kind) · \(writer)")
-            } else {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 Text(kind)
+                Image(entry.source.symbol).accessibilityHidden(true)
+                Text(entry.source.label).accessibilityLabel("Source: \(entry.source.label)")
             }
         } rail: {
             Text(group.foldSummary ?? entry.action.rawValue.capitalized)

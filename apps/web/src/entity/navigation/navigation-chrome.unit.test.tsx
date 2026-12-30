@@ -79,7 +79,6 @@ describe("desktop sidebar", () => {
       "Transaction imports",
       "Research",
       "Changes",
-      "Standing rules",
       "Suggested categories",
       "Finance triage",
     ]);

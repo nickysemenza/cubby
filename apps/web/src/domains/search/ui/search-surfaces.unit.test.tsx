@@ -11,6 +11,7 @@ import { fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { expect, it, vi } from "vite-plus/test";
 
 import { useGlobalSearch } from "~/domains/command-menu/ui/use-global-search";
+import { lexicalSearch } from "~/integrations/tanstack-query/generated/domains/lexicalSearch.gen";
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 import { work } from "~/integrations/tanstack-query/generated/domains/work.gen";
 
@@ -63,7 +64,7 @@ const diagnostics = {
 
 it("filters inspected results in inventory and toggles search timings", async () => {
   const client = new QueryClient();
-  client.setQueryData(search.grouped.queryKey({ query, limit: 50 }), {
+  client.setQueryData(lexicalSearch.grouped.queryKey({ query, limit: 50 }), {
     groups: [product, recipe],
     diagnostics,
     countsByKind: { product: 100, recipe: 1 },
@@ -153,7 +154,7 @@ it.each([
   "with %i direct Command-K results optional lanes are %s",
   (count, state) => {
     const client = new QueryClient();
-    client.setQueryData(search.grouped.queryKey({ query, limit: 12 }), {
+    client.setQueryData(lexicalSearch.grouped.queryKey({ query, limit: 12 }), {
       groups: ["PRD-2222", "PRD-3333", "PRD-4444", "PRD-5555"]
         .slice(0, count)
         .map((code) => ({
@@ -204,12 +205,15 @@ it("shows the capture receipt before a Purchase exists without requesting unrela
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  client.setQueryData(search.grouped.queryKey({ query: orderId, limit: 50 }), {
-    groups: [],
-    diagnostics,
-    countsByKind: {},
-    cappedKinds: [],
-  });
+  client.setQueryData(
+    lexicalSearch.grouped.queryKey({ query: orderId, limit: 50 }),
+    {
+      groups: [],
+      diagnostics,
+      countsByKind: {},
+      cappedKinds: [],
+    },
+  );
   client.setQueryData(
     work.captureConvergence.queryKey({
       externalKeys: [externalKey],
@@ -284,14 +288,18 @@ it("keeps direct image filenames visible while visual suggestions are collapsed"
     scores: undefined,
   };
   // The mixed page omits the image even though the image-scoped query finds it.
-  client.setQueryData(search.grouped.queryKey({ query, limit: 50 }), {
+  client.setQueryData(lexicalSearch.grouped.queryKey({ query, limit: 50 }), {
     groups: [product],
     diagnostics,
     countsByKind: { image: 1, product: 1 },
     cappedKinds: [],
   });
   client.setQueryData(
-    search.grouped.queryKey({ query, entityKinds: ["image"], limit: 50 }),
+    lexicalSearch.grouped.queryKey({
+      query,
+      entityKinds: ["image"],
+      limit: 50,
+    }),
     {
       groups: [
         {
@@ -362,7 +370,7 @@ it("keeps direct image filenames visible while visual suggestions are collapsed"
 
 it("hides a previous command result immediately when the query changes", () => {
   const client = new QueryClient();
-  client.setQueryData(search.grouped.queryKey({ query, limit: 12 }), {
+  client.setQueryData(lexicalSearch.grouped.queryKey({ query, limit: 12 }), {
     groups: [product],
     diagnostics,
     countsByKind: { product: 1 },
@@ -404,7 +412,11 @@ it("loads image-scoped matches when Photos overrides another type scope", async 
     title: "scoped-photo.jpg",
   };
   client.setQueryData(
-    search.grouped.queryKey({ query, entityKinds: ["product"], limit: 50 }),
+    lexicalSearch.grouped.queryKey({
+      query,
+      entityKinds: ["product"],
+      limit: 50,
+    }),
     {
       groups: [product],
       diagnostics,
@@ -413,7 +425,11 @@ it("loads image-scoped matches when Photos overrides another type scope", async 
     },
   );
   client.setQueryData(
-    search.grouped.queryKey({ query, entityKinds: ["image"], limit: 50 }),
+    lexicalSearch.grouped.queryKey({
+      query,
+      entityKinds: ["image"],
+      limit: 50,
+    }),
     {
       groups: [
         {

@@ -37,10 +37,8 @@ import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { householdDateTime } from "~/lib/household-date";
 import { mealTargetTime } from "~/lib/meal-intake";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import {
-  derivedDirtyTarget,
-  tableDirtyCompute,
-} from "~/server/db/derived-write-schema";
+import { tableDirtyCompute } from "~/server/db/derived-compute-names";
+import { derivedDirtyTarget } from "~/server/db/derived-write-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { repositoryTransaction } from "~/server/db/repository-access.boundary";
 import {

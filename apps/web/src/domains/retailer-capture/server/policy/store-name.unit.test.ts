@@ -86,6 +86,29 @@ describe("storeFromMarkup", () => {
     });
   });
 
+  it("reads the brand a ProductGroup holds for its variants", () => {
+    const jsonLd = [
+      {
+        "@type": "ProductGroup",
+        name: "Synthetic printer bundle",
+        brand: { "@type": "Brand", name: "Acme Goods" },
+        hasVariant: [
+          {
+            "@type": "Product",
+            name: "Synthetic printer bundle",
+            sku: "SYN-1",
+            offers: { "@type": "Offer", price: 49, priceCurrency: "USD" },
+          },
+        ],
+      },
+    ];
+    expect(storeFromMarkup(jsonLd, "acme-goods.test")).toEqual({
+      name: "Acme Goods",
+      domain: "acme-goods.test",
+    });
+    expect(storeFromMarkup(jsonLd, "other-shop.test")).toBeNull();
+  });
+
   it("checks Product brand, then Offer seller, then Organization / WebSite / OnlineStore", () => {
     const fromOffer = [
       {

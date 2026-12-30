@@ -24,10 +24,8 @@ import {
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { checkSurvivorValues } from "~/server/generic/merge/repo/merge-preview";
-import {
-  findRelatedSearchHits,
-  findSearchHits,
-} from "~/server/generic/search/service/search.service";
+import { findRelatedSearchHits } from "~/server/generic/search/service/related-search.service";
+import { findSearchHits } from "~/server/generic/search/service/search.service";
 
 import { bindEntityKernelContext, type EntityKernelContext } from "./adapter";
 import {

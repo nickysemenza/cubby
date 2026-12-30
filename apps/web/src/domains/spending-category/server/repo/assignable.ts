@@ -1,7 +1,4 @@
-import type {
-  EntityId,
-  SpendingCategoryShortcode,
-} from "@cubby/schemas/identifiers";
+import type { EntityId } from "@cubby/schemas/identifiers";
 import { and, count, eq, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
@@ -56,30 +53,6 @@ export async function assertAssignableSpendingCategory(
 ): Promise<void> {
   if (id == null) return;
   await assertAssignableSpendingCategories(db, [id]);
-}
-
-/** Refuses targeting a `groupOnly` SpendingCategory by public shortcode. */
-export async function assertAssignableSpendingCategoryShortcode(
-  db: Database | DrizzleTransaction,
-  shortcode: SpendingCategoryShortcode | string | null | undefined,
-): Promise<void> {
-  if (!shortcode) return;
-  const normalized = shortcode.trim().toUpperCase();
-  const [blocked] = await unwrapDb(db)
-    .select({
-      name: spendingCategory.name,
-      shortcode: spendingCategory.shortcode,
-    })
-    .from(spendingCategory)
-    .where(
-      and(
-        eq(spendingCategory.shortcode, normalized),
-        eq(spendingCategory.groupOnly, true),
-        notDeleted(spendingCategory),
-      ),
-    )
-    .limit(1);
-  if (blocked) throw formatGroupOnlyError(blocked.name, blocked.shortcode);
 }
 
 export type DirectSpendingCategoryCounts = {

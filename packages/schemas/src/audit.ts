@@ -4,6 +4,7 @@ import { valueListFilterFields } from "./filter-sentinel-fields";
 import { dateTime } from "./codec";
 import { auditChannelSchema, writeSourceSchema } from "./context";
 import { entitySchema } from "./entity";
+import { eventSource } from "./event-source";
 import { type ShortcodeEntity } from "./entity-manifest";
 import { auditableEntities } from "./generated/entity-roster.gen";
 import {
@@ -184,6 +185,8 @@ const auditLogEntryOut = z
     userId: z.string(),
     channel: auditChannelSchema,
     writeSource: writeSourceSchema.nullable().optional(),
+    /** What made the change, worded for display from the fields around it. */
+    source: eventSource,
     /** The MCP OAuth client; its name is resolved at read time. */
     oauthClient: z
       .object({ id: z.string(), name: z.string().nullable() })

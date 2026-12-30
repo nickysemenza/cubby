@@ -19,11 +19,8 @@ import {
   MAX_PAGE_SIZE,
   MAX_SORTS,
 } from "@cubby/schemas/pagination";
-import {
-  relatedSearchOutSchema,
-  searchableEntitySchema,
-  searchHitSchema,
-} from "@cubby/schemas/search";
+import { searchableEntitySchema, searchHitSchema } from "@cubby/schemas/search";
+import { relatedSearchOutSchema } from "@cubby/schemas/search-related";
 import { z } from "zod";
 
 import {

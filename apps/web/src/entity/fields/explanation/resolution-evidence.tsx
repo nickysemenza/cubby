@@ -10,10 +10,8 @@ import type { ReactNode } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import {
-  ReportRefLink,
-  ReportTimeDisplay,
-} from "~/entity/entity-detail/records-ledger";
+import { ReportRefLink } from "~/entity/components/report-ref-link";
+import { ReportTimeDisplay } from "~/entity/entity-detail/records-ledger";
 import { useEntityMetadata } from "~/entity/metadata";
 import { ShortcodeProse } from "~/entity/prose/shortcode-prose";
 import { DateDisplay } from "~/ui/data-ink/date-display";

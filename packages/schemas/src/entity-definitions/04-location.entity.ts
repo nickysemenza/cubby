@@ -1073,6 +1073,7 @@ Rules:
 
     search: {
       mode: "semantic",
+      resultRole: "place",
       inputs: [
         ...imageDescriptionInputs("location"),
         ...borrowedProductCoverInputs({ productIdColumn: "productId" }),

@@ -6,8 +6,8 @@ import type {
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { InternalSearchCandidate } from "./search-candidate";
 import { groupSearchCandidates } from "./search-grouping.service";
-import type { InternalSearchCandidate } from "./search.service";
 
 const candidate = (
   entityKind: SearchableEntity,
@@ -15,11 +15,16 @@ const candidate = (
   options: {
     matchField?: SearchMatchField;
     matchKind?: SearchMatchKind;
+    product?: InternalSearchCandidate;
   } = {},
 ): InternalSearchCandidate => ({
   id: testShortcode(entityKind, seed),
   entityId: testEntityId(entityKind, seed),
+  groupProductId:
+    options.product?.entityId ??
+    (entityKind === "product" ? testEntityId(entityKind, seed) : null),
   entityKind,
+  imageUrl: null,
   title: `${entityKind} ${seed}`,
   subtitle: null,
   typeHint: null,
@@ -30,43 +35,19 @@ const candidate = (
   matchTerms: [seed],
 });
 
-const candidateKey = (value: InternalSearchCandidate) =>
-  `${value.entityKind}:${value.entityId}`;
-
-const relations = (
-  entries: ReadonlyArray<
-    readonly [InternalSearchCandidate, InternalSearchCandidate | null]
-  >,
-) =>
-  new Map(
-    entries.map(([value, product]) => [
-      candidateKey(value),
-      product?.entityId ?? null,
-    ]),
-  );
-
 describe("groupSearchCandidates", () => {
   it("collapses placements and linked activity under a Product", () => {
     const product = candidate("product", "driver");
     const placement = candidate("inventory", "placement", {
       matchKind: "prefix",
+      product,
     });
-    const expense = candidate("expense", "linked-expense");
-    const task = candidate("task", "linked-task");
+    const expense = candidate("expense", "linked-expense", { product });
+    const task = candidate("task", "linked-task", { product });
     const unlinkedExpense = candidate("expense", "unlinked-expense");
     const candidates = [product, placement, expense, task, unlinkedExpense];
 
-    const groups = groupSearchCandidates(
-      candidates,
-      relations([
-        [product, product],
-        [placement, product],
-        [expense, product],
-        [task, product],
-        [unlinkedExpense, null],
-      ]),
-      true,
-    );
+    const groups = groupSearchCandidates(candidates, true);
 
     expect(groups).toHaveLength(2);
     expect(groups[0]).toMatchObject({
@@ -86,15 +67,11 @@ describe("groupSearchCandidates", () => {
       candidate("product", `product-${index}`),
     );
     const placements = Array.from({ length: 40 }, (_, index) =>
-      candidate("inventory", `placement-${index}`),
+      candidate("inventory", `placement-${index}`, { product: products[0]! }),
     );
     const candidates = [...placements, ...products];
-    const relationMap = relations([
-      ...placements.map((placement) => [placement, products[0]!] as const),
-      ...products.map((product) => [product, product] as const),
-    ]);
 
-    const groups = groupSearchCandidates(candidates, relationMap, true);
+    const groups = groupSearchCandidates(candidates, true);
 
     expect(groups).toHaveLength(8);
     expect(groups.every((group) => group.kind === "product")).toBe(true);
@@ -103,15 +80,9 @@ describe("groupSearchCandidates", () => {
 
   it("keeps explicit scopes direct", () => {
     const product = candidate("product", "scoped-product");
-    const placement = candidate("inventory", "scoped-placement");
+    const placement = candidate("inventory", "scoped-placement", { product });
 
-    expect(
-      groupSearchCandidates(
-        [placement],
-        relations([[placement, product]]),
-        false,
-      ),
-    ).toEqual([
+    expect(groupSearchCandidates([placement], false)).toEqual([
       expect.objectContaining({
         kind: "entity",
         candidate: placement,
@@ -128,14 +99,7 @@ describe("groupSearchCandidates", () => {
       matchField: "alias",
     });
 
-    const groups = groupSearchCandidates(
-      [product, location],
-      relations([
-        [product, product],
-        [location, null],
-      ]),
-      true,
-    );
+    const groups = groupSearchCandidates([product, location], true);
 
     expect(groups[0]).toMatchObject({
       kind: "entity",

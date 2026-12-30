@@ -118,20 +118,17 @@ export const machineryContract = defineContract(
     decideCluster: mutation({
       native: true,
       description:
-        "Answer the selected questionIds of one Needs you cluster with the same action id. Each must be open, visible to the member, in the cluster (and in domain, when given) and offer that exact action id; the rest are left unchanged and counted in skipped. Refuses when none qualifies. remaining counts the open questions left in the cluster in the same scope. Duplicate or conflict cards accept only a uniform keep-distinct or dismiss; merges stay per card. With saveAsStandingRule, a classification answer also saves the matching active standing rule (RUL-…) in the same transaction, optionally named by ruleLabel.",
+        "Answer the selected questionIds of one Needs you cluster with the same action id. Each must be open, visible to the member, in the cluster (and in domain, when given) and offer that exact action id; the rest are left unchanged and counted in skipped. Refuses when none qualifies. remaining counts the open questions left in the cluster in the same scope. Duplicate or conflict cards accept only a uniform keep-distinct or dismiss; merges stay per card.",
       input: z.strictObject({
         clusterKey: z.string().min(1),
         actionId: z.string().min(1),
         questionIds: z.array(z.uuid()).min(1).max(100),
         domain: needsYouDomainSchema.optional(),
-        saveAsStandingRule: z.boolean().optional(),
-        ruleLabel: z.string().min(1).max(200).optional(),
       }),
       output: z.object({
         applied: z.number().int().nonnegative(),
         skipped: z.number().int().nonnegative(),
         remaining: z.number().int().nonnegative(),
-        ruleShortcode: z.string().nullable(),
       }),
       invalidates: DECISION_INVALIDATES,
     }),

@@ -1,7 +1,6 @@
 import { entityRefKey } from "@cubby/schemas/entity";
 import type {
   SearchableEntity,
-  SearchHit,
   SearchableEntityRef,
 } from "@cubby/schemas/search";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
@@ -26,21 +25,16 @@ import {
 import { rerankContexts } from "~/server/generic/embedding/service/semantic/reranker";
 import { productionVectorStore } from "~/server/generic/embedding/service/semantic/vector-store";
 import {
-  hydrateSearchHitRefs,
   readSearchHitRefs,
   type InternalSearchCandidate,
-} from "~/server/generic/search/service/search.service";
+} from "~/server/generic/search/service/search-candidate";
 import { createLogger } from "~/server/observability/log";
 import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 const log = createLogger("semantic-search");
 
-export type SemanticProductCandidate = SemanticCandidate<
-  SearchHit & { entityId: string }
->;
-
-type SemanticCandidate<Hit> = {
-  item: Hit & { name: string };
+export type SemanticProductCandidate = {
+  item: InternalSearchCandidate & { name: string };
   similarity: number;
   reranked: boolean;
   reason: string;
@@ -135,18 +129,14 @@ export function rankRowsByRef<
   });
 }
 
-async function semanticCandidates<Hit extends InternalSearchCandidate>(
+async function semanticCandidates(
   db: Database,
   query: string,
   limit: number,
   entityKind: SearchableEntity,
-  readHits: (
-    db: Database,
-    refs: readonly EntityEmbeddingCandidate[],
-  ) => Promise<Hit[]>,
   options: { owner?: AiCallOwner; rerank: boolean },
 ): Promise<
-  SemanticCandidate<Hit>[] | ReturnType<typeof optionalAiUnavailable>
+  SemanticProductCandidate[] | ReturnType<typeof optionalAiUnavailable>
 > {
   try {
     const scan = await scanSemanticRefs(db, query, limit, entityKind, options);
@@ -155,7 +145,7 @@ async function semanticCandidates<Hit extends InternalSearchCandidate>(
       return [];
     }
     const refs = scan.candidates;
-    const hits = await readHits(db, refs);
+    const hits = await readSearchHitRefs(db, refs);
     const { provider, model } = getSemanticEmbeddingConfig();
     const candidates = rankRowsByRef(refs, hits).map(({ row: hit, ref }) => ({
       item: { ...hit, name: hit.title },
@@ -185,7 +175,7 @@ export const semanticEntityCandidates = (
   entityKind: SearchableEntity,
   owner?: AiCallOwner,
 ) =>
-  semanticCandidates(db, query, limit, entityKind, readSearchHitRefs, {
+  semanticCandidates(db, query, limit, entityKind, {
     owner,
     rerank: false,
   });
@@ -199,7 +189,7 @@ export const semanticProductCandidates = (
 ): Promise<
   SemanticProductCandidate[] | ReturnType<typeof optionalAiUnavailable>
 > =>
-  semanticCandidates(db, query, limit, "product", hydrateSearchHitRefs, {
+  semanticCandidates(db, query, limit, "product", {
     owner,
     rerank: true,
   });

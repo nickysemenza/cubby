@@ -18,6 +18,7 @@ import {
   shortcodeEntities,
   type ShortcodeEntity,
 } from "@cubby/schemas/entity-manifest";
+import { auditEventSource } from "@cubby/schemas/event-source";
 import {
   type DeviceId,
   type LedgerPartyId,
@@ -452,48 +453,58 @@ export async function getAuditLog(
           ...entry
         },
         index,
-      ) => ({
-        ...entry,
-        oauthClient: oauthClientId
-          ? { id: oauthClientId, name: client?.name ?? null }
-          : null,
-        device: device
-          ? {
-              id: parseShortcodeFor("device", device.shortcode),
-              name: device.name,
-            }
-          : null,
-        runId: run ? parseShortcodeFor("run", run.shortcode) : null,
-        clientName: entry.clientName ? clientAppName(entry.clientName) : null,
-        entryKey: encodeAuditCursor({ id, createdAt: entry.createdAt }),
-        // `Entity` still knows a hard-deleted payload's code.
-        entityId: identity?.shortcode ?? null,
-        canonicalEntityId: identity?.canonical?.shortcode ?? null,
-        entityName:
-          nameByRef.get(entityRefKey(entry.entityKind, entityId)) ?? null,
-        displayImage:
-          displayImageByRef.get(entityRefKey(entry.entityKind, entityId)) ??
-          deletedLogoByRef.get(entityRefKey(entry.entityKind, entityId)) ??
-          null,
-        changes: publicAuditChanges(entry.entityKind, changes, shortcodeByRef),
-        references: Object.fromEntries(
-          entryChangeRefs[index]!.flatMap((ref) => {
-            const key = entityRefKey(ref.entity, ref.id);
-            const shortcode = shortcodeByRef.get(key);
-            return shortcode
-              ? [
-                  [
-                    shortcode,
-                    {
-                      name: nameByRef.get(key) ?? null,
-                      displayImage: displayImageByRef.get(key) ?? null,
-                    },
-                  ],
-                ]
-              : [];
-          }),
-        ),
-      }),
+      ) => {
+        const writer = {
+          oauthClient: oauthClientId
+            ? { id: oauthClientId, name: client?.name ?? null }
+            : null,
+          device: device
+            ? {
+                id: parseShortcodeFor("device", device.shortcode),
+                name: device.name,
+              }
+            : null,
+          clientName: entry.clientName ? clientAppName(entry.clientName) : null,
+        };
+        return {
+          ...entry,
+          ...writer,
+          source: auditEventSource({ ...entry, ...writer }),
+          runId: run ? parseShortcodeFor("run", run.shortcode) : null,
+          entryKey: encodeAuditCursor({ id, createdAt: entry.createdAt }),
+          // `Entity` still knows a hard-deleted payload's code.
+          entityId: identity?.shortcode ?? null,
+          canonicalEntityId: identity?.canonical?.shortcode ?? null,
+          entityName:
+            nameByRef.get(entityRefKey(entry.entityKind, entityId)) ?? null,
+          displayImage:
+            displayImageByRef.get(entityRefKey(entry.entityKind, entityId)) ??
+            deletedLogoByRef.get(entityRefKey(entry.entityKind, entityId)) ??
+            null,
+          changes: publicAuditChanges(
+            entry.entityKind,
+            changes,
+            shortcodeByRef,
+          ),
+          references: Object.fromEntries(
+            entryChangeRefs[index]!.flatMap((ref) => {
+              const key = entityRefKey(ref.entity, ref.id);
+              const shortcode = shortcodeByRef.get(key);
+              return shortcode
+                ? [
+                    [
+                      shortcode,
+                      {
+                        name: nameByRef.get(key) ?? null,
+                        displayImage: displayImageByRef.get(key) ?? null,
+                      },
+                    ],
+                  ]
+                : [];
+            }),
+          ),
+        };
+      },
     ),
     nextCursor,
   };
