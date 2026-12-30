@@ -74,6 +74,7 @@ const CATALOG_QUERIES: CatalogQueries = {
     WHERE n.nspname = 'public'
       AND c.relkind IN ('r', 'm', 'p')
       AND ic.relkind IN ('i', 'I')
+      AND pg_get_indexdef(idx.indexrelid) NOT LIKE '% USING lakebase_bm25 %'
       AND ${notExtensionMember("pg_class", "c.oid")}
       AND ${notExtensionMember("pg_class", "ic.oid")}`,
   triggers: `

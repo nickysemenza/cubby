@@ -2,6 +2,7 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sql } from "drizzle-orm";
+import { refreshSearchTags } from "tooling/db/search-tags-refresh";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -632,7 +633,7 @@ describe("PR 3 non-money projections parity", () => {
     ).toEqual([unrelatedShip.id]);
   });
 
-  it("ranks prefix, FTS, and fuzzy SearchDocument hits via bounded UNION", async () => {
+  it("ranks name, notes and typo hits on documents tagged by the backfill", async () => {
     const db = ctx.db;
     const q = getDb(db);
     const p1 = await insertWithShortcode(db, "product", {
@@ -668,6 +669,8 @@ describe("PR 3 non-money projections parity", () => {
         sourceHash: "syn-hash-2",
       },
     ]);
+    expect(await refreshSearchTags(q)).toBe(2);
+    expect(await refreshSearchTags(q)).toBe(0);
 
     const hits = await findLexicalSearchCandidates(db, {
       query: "espresso",
@@ -677,14 +680,12 @@ describe("PR 3 non-money projections parity", () => {
     expect(hits[0]!.matchKind).toBe("exact");
     expect(hits[1]!.matchKind).toBe("text");
 
-    // Prefix arm short-circuits when limit is already satisfied by prefix/alias matches.
     const prefixOnly = await findLexicalSearchCandidates(db, {
       query: "synthetic espresso",
       limit: 1,
     });
     expect(prefixOnly.map((h) => h.entityId)).toEqual([p1.id]);
 
-    // Fuzzy trigram fallback still finds typo queries when direct arms have no hits.
     const fuzzy = await findLexicalSearchCandidates(db, {
       query: "synthetic espreso blend",
       limit: 5,
@@ -693,7 +694,6 @@ describe("PR 3 non-money projections parity", () => {
       fuzzy.some((h) => h.entityId === p1.id && h.matchKind === "fuzzy"),
     ).toBe(true);
 
-    // Grouped lexical search also runs through single-pass bounded UNION arms.
     const grouped = await findGroupedSearchHits(db, {
       query: "espresso",
       limit: 10,
