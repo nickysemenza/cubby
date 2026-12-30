@@ -531,6 +531,13 @@ type AuditFields<Field, Key> = [Field] extends [Key]
   ? { auditUpdateFields?: readonly Key[] }
   : { auditUpdateFields: readonly Key[] };
 
+const RETURNS_BEFORE_COLUMNS = Symbol("returnsBeforeColumns");
+
+const hasReturnsBeforeColumns = (value: unknown): boolean =>
+  (typeof value === "function" ||
+    (typeof value === "object" && value !== null)) &&
+  RETURNS_BEFORE_COLUMNS in value;
+
 /** {@link createEntityReader} plus the diff-audited column update. */
 export function createEntityCrud<
   TTable extends LiveEntityTable,
@@ -684,6 +691,7 @@ export function createEntityCrud<
       return readOutput
         ? readOutput(tx, {
             entityId: id,
+            beforeColumns: before,
             savedColumns: savedAuthoredColumns(updated, values),
             shortcode: z.object({ shortcode: z.string() }).parse(updated)
               .shortcode,
@@ -702,7 +710,7 @@ export function createEntityCrud<
     publish: (output: TOut, entityId: EntityId<E>) => Full,
     hooks?: UpdateHooks<EntityId<E>>,
   ) {
-    return defineMutationWriter({
+    const writer = defineMutationWriter({
       entity: config.entity,
       read: async (
         receipt: MutationReceipt<E>,
@@ -751,6 +759,10 @@ export function createEntityCrud<
           );
         }),
     });
+    Object.defineProperty(writer.read, RETURNS_BEFORE_COLUMNS, {
+      value: true,
+    });
+    return writer;
   }
 
   return { ...reader, update, updateWriter };
@@ -795,16 +807,23 @@ const readerOf = (ctx: EntityKernelContext): ListReader => ({
 });
 
 /** Bind a field-selecting writer to the kernel context and its actor. */
-export const asActor =
-  <TArgs extends unknown[], TResult>(
-    read: (
-      fields: readonly string[],
-      db: Database,
-      ...args: [...TArgs, ActorContext]
-    ) => TResult,
-  ) =>
-  (ctx: EntityKernelContext, fields: readonly string[], ...args: TArgs) =>
-    read(fields, ctx.db, ...args, ctx.actorContext);
+export const asActor = <TArgs extends unknown[], TResult>(
+  read: (
+    fields: readonly string[],
+    db: Database,
+    ...args: [...TArgs, ActorContext]
+  ) => TResult,
+) => {
+  const bound = (
+    ctx: EntityKernelContext,
+    fields: readonly string[],
+    ...args: TArgs
+  ) => read(fields, ctx.db, ...args, ctx.actorContext);
+  if (hasReturnsBeforeColumns(read)) {
+    Object.defineProperty(bound, RETURNS_BEFORE_COLUMNS, { value: true });
+  }
+  return bound;
+};
 
 type SchemasFor<E extends EntitySchemaBindingEntity> =
   EntitySchemaBindingMap[E];
@@ -979,7 +998,9 @@ export function defineRepository<
     scaffold,
     updatePolicy: spec.updatePolicy,
     updateMoneyScopes: spec.updateMoneyScopes,
-    returnsBeforeColumns: spec.returnsBeforeColumns,
+    returnsBeforeColumns:
+      spec.returnsBeforeColumns ??
+      (hasReturnsBeforeColumns(spec.update) ? true : undefined),
     afterColumnUpdates: spec.afterColumnUpdates,
     listRead,
     read,

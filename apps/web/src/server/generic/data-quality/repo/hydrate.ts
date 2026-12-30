@@ -1,7 +1,9 @@
 import {
   type DataCheck,
   dataCheck,
+  dataCheckExemptible,
   dataChecksByEntity,
+  dataException,
   type DataQuality,
   type DataQualityException,
   dataCheckFacet,
@@ -59,14 +61,12 @@ import {
   hasScopedDirtyChecks,
   historyHoldMismatchSql,
   liveChecksOverlaySql,
-  loadExceptionsBatch,
-  loadPublishedQuality,
   mediaOverrideExistsSql,
   parseQualityExceptions,
   qualityExceptionJsonSql,
   qualityDirtyExistsSql,
   qualityExceptionKey,
-  type QualityExceptionScope,
+  type RawQualityException,
   type StoredEvaluation,
 } from "./stored";
 import { visibleQualityChecksSql } from "./stored-sql";
@@ -621,12 +621,68 @@ const assembleQualityMap = <E extends ScoredEntity>(
   return result;
 };
 
+const storedQualityRowSchema = z.object({
+  id: z.string(),
+  shortcode: z.string(),
+  checks: checkStateRecordSchema,
+});
+
+const storedQualitySingleProbeSchema = z.object({
+  owners: z.array(storedQualityRowSchema),
+  exceptions: z.unknown(),
+});
+
+const storedQualityRelatedProbeSchema = z.object({
+  owners: z.array(storedQualityRowSchema),
+  pairs: z.array(relatedPairRowSchema),
+  related: z.array(
+    storedQualityRowSchema.extend({
+      kind: scoredEntitySchema,
+    }),
+  ),
+  exceptions: z.unknown(),
+});
+
+function materializePublishedEvaluation(
+  kind: ScoredEntity,
+  row: z.infer<typeof storedQualityRowSchema>,
+  own: readonly RawQualityException[],
+  liveCheckNames: ReadonlySet<string>,
+): StoredEvaluation {
+  const checks = { ...row.checks };
+  for (const exception of own) {
+    if (
+      liveCheckNames.has(exception.check) &&
+      checks[exception.check] === "gap" &&
+      dataCheckExemptible[dataCheck.parse(exception.check)] &&
+      exception.waitCurrent
+    ) {
+      checks[exception.check] = "waived";
+    }
+  }
+  return {
+    ...row,
+    checks: Object.fromEntries(
+      dataChecksByEntity[kind].options.map((key) => [
+        key,
+        checks[key] ?? "not_applicable",
+      ]),
+    ),
+    exceptions: own.map((exception) => dataException.parse(exception)),
+  };
+}
+
 const hydrateStoredQualityRows = async <E extends ScoredEntity>(
   db: Database | DrizzleTransaction,
   entity: E,
   ids: readonly EntityId<E>[],
 ): Promise<Map<EntityId<E>, DataQuality>> => {
+  if (!ids.length) return new Map();
   const entry = storedEntryFor(entity);
+  const t = entry.table;
+  const ownerLive = Object.entries(entry.liveChecks?.(t) ?? {});
+  const ownerLiveNames = new Set(ownerLive.map(([check]) => check));
+  const ownerOverlay = liveChecksOverlaySql(entry, ownerLive);
   const links = entry.related;
   const activeLinks = links
     ? scoredEntities.flatMap((target) => {
@@ -634,50 +690,205 @@ const hydrateStoredQualityRows = async <E extends ScoredEntity>(
         return link && !link.detailOnly ? [[target, link] as const] : [];
       })
     : [];
+
   if (activeLinks.length === 0) {
-    const rows = await loadPublishedQuality(db, entity, ids);
-    return assembleQualityMap(entity, rows, new Map());
+    const [probeRaw] = await unwrapDb(db).execute(
+      sql`
+        WITH owner_rows AS MATERIALIZED (
+          SELECT ${t.id} AS id,
+                 ${t.shortcode} AS shortcode,
+                 ${visibleQualityChecksSql(entity, t, sql`(CASE WHEN q.checks IS NULL THEN '{}'::jsonb ELSE q.checks${ownerOverlay} END)`)} AS checks
+          FROM ${t}
+          LEFT JOIN "QualitySnapshot" q
+            ON q."entityId" = ${t.id}
+           AND q.kind = ${entity}
+           AND q."rulesVersion" = ${entry.rulesVersion}
+          WHERE ${t.id} = ANY(${uuidArrayParam(ids)})
+            AND ${liveQualityRow(t)}
+        )
+        SELECT
+          COALESCE(
+            (SELECT json_agg(json_build_object(
+              'id', o.id::text,
+              'shortcode', o.shortcode,
+              'checks', o.checks
+            )) FROM owner_rows o),
+            '[]'::json
+          ) AS owners,
+          COALESCE(
+            (SELECT json_agg(${qualityExceptionJsonSql()})
+            FROM owner_rows o
+            JOIN "DataException"
+              ON ${dataExceptionRecord.entityId} = o.id
+             AND ${dataExceptionRecord.entityKind} = ${entity}
+             AND ${dataExceptionRecord.check} = ANY(${textArrayParam([...dataChecksByEntity[entity].options])})),
+            '[]'::json
+          ) AS exceptions`,
+      "objects",
+    );
+    const probe = storedQualitySingleProbeSchema.parse(probeRaw);
+    if (!probe.owners.length) return new Map();
+    const exceptionsByKey = parseQualityExceptions(probe.exceptions);
+    const ownerRows = probe.owners.map((row) =>
+      materializePublishedEvaluation(
+        entity,
+        row,
+        exceptionsByKey.get(qualityExceptionKey(entity, row.id)) ?? [],
+        ownerLiveNames,
+      ),
+    );
+    return assembleQualityMap(entity, ownerRows, new Map());
   }
-  const pairUnionSql = sql.join(
+
+  const liveNamesByTarget = new Map<ScoredEntity, ReadonlySet<string>>();
+  const pairBranchesSql = sql.join(
     activeLinks.map(
       ([target, link]) => sql`
-        SELECT ${target}::text AS target, p."ownerId"::text AS "ownerId", p."relatedId"::text AS "relatedId"
-        FROM (${link.pairs((ownerId) => sql`${ownerId} = ANY(${uuidArrayParam(ids)})`)}) p`,
+        SELECT ${target}::text AS target, p."ownerId"::uuid AS "ownerId", p."relatedId"::uuid AS "relatedId"
+        FROM (${link.pairs((ownerId) => sql`${ownerId} IN (SELECT id FROM owner_rows)`)}) p`,
     ),
     sql` UNION ALL `,
   );
-  const pairs = z
-    .array(relatedPairRowSchema)
-    .parse(await unwrapDb(db).execute(pairUnionSql, "objects"));
-  const targetIdsByKind = relatedIdsPerTarget(pairs);
-  const exceptionScopes: QualityExceptionScope[] = [
-    { kind: entity, ids },
-    ...targetIdsByKind.map(([kind, targetIds]) => ({
-      kind,
-      ids: targetIds,
-    })),
-  ];
-  const exceptionsByKey = await loadExceptionsBatch(db, exceptionScopes);
-  const [ownerRows, ...relatedEntries] = await Promise.all([
-    loadPublishedQuality(db, entity, ids, exceptionsByKey),
-    ...targetIdsByKind.map(
-      async ([target, targetIds]) =>
-        [
-          target,
-          await loadPublishedQuality(db, target, targetIds, exceptionsByKey),
-        ] as const,
-    ),
-  ]);
-  const evaluatedByTarget = new Map<ScoredEntity, Map<string, Evaluated>>(
-    relatedEntries.map(([target, evaluations]) => [
-      target,
-      new Map(evaluations.map((row) => [row.id, evaluateRow(target, row)])),
-    ]),
+  const relatedRowsSql = sql.join(
+    activeLinks.map(([target]) => {
+      const targetEntry = storedEntryFor(target);
+      const rt = targetEntry.table;
+      const relLive = Object.entries(targetEntry.liveChecks?.(rt) ?? {});
+      liveNamesByTarget.set(target, new Set(relLive.map(([check]) => check)));
+      const relOverlay = liveChecksOverlaySql(targetEntry, relLive);
+      return sql`
+        SELECT ${target}::text AS kind,
+               ${rt.id}::text AS id,
+               ${rt.shortcode} AS shortcode,
+               ${visibleQualityChecksSql(target, rt, sql`(CASE WHEN q.checks IS NULL THEN '{}'::jsonb ELSE q.checks${relOverlay} END)`)} AS checks
+        FROM (
+          SELECT DISTINCT p."relatedId" AS id
+          FROM pair_rows p
+          WHERE p.target = ${target}
+        ) rel_ids
+        JOIN ${rt} ON ${rt.id} = rel_ids.id AND ${liveQualityRow(rt)}
+        LEFT JOIN "QualitySnapshot" q
+          ON q."entityId" = ${rt.id}
+         AND q.kind = ${target}
+         AND q."rulesVersion" = ${targetEntry.rulesVersion}`;
+    }),
+    sql` UNION ALL `,
   );
+  const excTargetsSql = sql.join(
+    [
+      sql`
+        SELECT ${entity}::text AS kind,
+               o.id AS "entityId",
+               ${textArrayParam([...dataChecksByEntity[entity].options])} AS checks
+        FROM owner_rows o`,
+      ...activeLinks.map(
+        ([target]) => sql`
+          SELECT ${target}::text AS kind,
+                 r.id AS "entityId",
+                 ${textArrayParam([...dataChecksByEntity[target].options])} AS checks
+          FROM (
+            SELECT DISTINCT p."relatedId" AS id
+            FROM pair_rows p
+            WHERE p.target = ${target}
+          ) r`,
+      ),
+    ],
+    sql` UNION ALL `,
+  );
+
+  // Single-statement CTE: hydrate owner snapshots, related pair edges,
+  // related snapshots, and live DataException rows in one SQL round trip.
+  const [probeRaw] = await unwrapDb(db).execute(
+    sql`
+      WITH owner_rows AS MATERIALIZED (
+        SELECT ${t.id} AS id,
+               ${t.shortcode} AS shortcode,
+               ${visibleQualityChecksSql(entity, t, sql`(CASE WHEN q.checks IS NULL THEN '{}'::jsonb ELSE q.checks${ownerOverlay} END)`)} AS checks
+        FROM ${t}
+        LEFT JOIN "QualitySnapshot" q
+          ON q."entityId" = ${t.id}
+         AND q.kind = ${entity}
+         AND q."rulesVersion" = ${entry.rulesVersion}
+        WHERE ${t.id} = ANY(${uuidArrayParam(ids)})
+          AND ${liveQualityRow(t)}
+      ),
+      pair_rows AS MATERIALIZED (
+        ${pairBranchesSql}
+      ),
+      related_rows AS (
+        ${relatedRowsSql}
+      ),
+      exc_targets AS (
+        ${excTargetsSql}
+      )
+      SELECT
+        COALESCE(
+          (SELECT json_agg(json_build_object(
+            'id', o.id::text,
+            'shortcode', o.shortcode,
+            'checks', o.checks
+          )) FROM owner_rows o),
+          '[]'::json
+        ) AS owners,
+        COALESCE(
+          (SELECT json_agg(json_build_object(
+            'target', p.target,
+            'ownerId', p."ownerId"::text,
+            'relatedId', p."relatedId"::text
+          )) FROM pair_rows p),
+          '[]'::json
+        ) AS pairs,
+        COALESCE(
+          (SELECT json_agg(json_build_object(
+            'kind', r.kind,
+            'id', r.id,
+            'shortcode', r.shortcode,
+            'checks', r.checks
+          )) FROM related_rows r),
+          '[]'::json
+        ) AS related,
+        COALESCE(
+          (SELECT json_agg(${qualityExceptionJsonSql()})
+          FROM exc_targets et
+          JOIN "DataException"
+            ON ${dataExceptionRecord.entityId} = et."entityId"
+           AND ${dataExceptionRecord.entityKind} = et.kind
+           AND ${dataExceptionRecord.check} = ANY(et.checks)),
+          '[]'::json
+        ) AS exceptions`,
+    "objects",
+  );
+  const probe = storedQualityRelatedProbeSchema.parse(probeRaw);
+  if (!probe.owners.length) return new Map();
+  const exceptionsByKey = parseQualityExceptions(probe.exceptions);
+  const ownerRows = probe.owners.map((row) =>
+    materializePublishedEvaluation(
+      entity,
+      row,
+      exceptionsByKey.get(qualityExceptionKey(entity, row.id)) ?? [],
+      ownerLiveNames,
+    ),
+  );
+  const evaluatedByTarget = new Map<ScoredEntity, Map<string, Evaluated>>();
+  for (const row of probe.related) {
+    const liveNames = liveNamesByTarget.get(row.kind) ?? new Set<string>();
+    const evaluated = evaluateRow(
+      row.kind,
+      materializePublishedEvaluation(
+        row.kind,
+        row,
+        exceptionsByKey.get(qualityExceptionKey(row.kind, row.id)) ?? [],
+        liveNames,
+      ),
+    );
+    const byId = evaluatedByTarget.get(row.kind);
+    if (byId) byId.set(row.id, evaluated);
+    else evaluatedByTarget.set(row.kind, new Map([[row.id, evaluated]]));
+  }
   return assembleQualityMap(
     entity,
     ownerRows,
-    relatedEvaluationsByOwner(pairs, evaluatedByTarget),
+    relatedEvaluationsByOwner(probe.pairs, evaluatedByTarget),
   );
 };
 

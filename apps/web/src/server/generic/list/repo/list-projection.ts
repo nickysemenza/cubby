@@ -146,6 +146,8 @@ function createPageLimiter(max: number): PageLimiter {
 export type ListPagePrefetch = {
   page: ListIdPage;
   media?: Promise<EntityDisplayMedia | EntityDisplayCovers>;
+  /** Published page data quality started alongside ID-prefetched row loads. */
+  quality?: Promise<Map<string, DataQuality>>;
   /** Shared concurrency-4 limiter matching the four-socket Worker request DB pool. */
   limiter: PageLimiter;
   /** Prefetched binding promises so `read` awaits them instead of re-launching. */
@@ -750,6 +752,21 @@ export function listReadPlan<Row>(
                 ),
               )
             : undefined,
+      quality:
+        scope === "list" &&
+        isScored(entity) &&
+        wantedSet.has("dataQuality") &&
+        ids.length
+          ? settled(
+              limiter.run(() =>
+                loadPageDataQualities(
+                  db,
+                  entity,
+                  ids.map((id) => parseEntityId(entity, id)),
+                ),
+              ),
+            )
+          : undefined,
     };
   };
   /**
@@ -1094,16 +1111,18 @@ export function listReadPlan<Row>(
       try {
         [qualities, media] = await Promise.all([
           isScored(entity) && wantedSet.has("dataQuality")
-            ? runBounded(() => {
-                const qualityIds = sources.map(({ identity }) =>
-                  parseEntityId(entity, identity.id),
-                );
-                return qualitySource === "stored"
-                  ? loadPageDataQualities(db, entity, qualityIds)
-                  : loadDataQualities(db, entity, qualityIds, "live", {
-                      stored: early.page.stored,
-                    });
-              })
+            ? qualitySource === "stored" && early.quality
+              ? early.quality
+              : runBounded(() => {
+                  const qualityIds = sources.map(({ identity }) =>
+                    parseEntityId(entity, identity.id),
+                  );
+                  return qualitySource === "stored"
+                    ? loadPageDataQualities(db, entity, qualityIds)
+                    : loadDataQualities(db, entity, qualityIds, "live", {
+                        stored: early.page.stored,
+                      });
+                })
             : undefined,
           early.media,
           nonViaLookupPromise,
