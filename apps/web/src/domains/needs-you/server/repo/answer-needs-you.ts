@@ -59,12 +59,19 @@ import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-h
 import { createTask } from "~/domains/task/server/repo/crud";
 import { updateSourceObservationJudgments } from "~/domains/transaction-import/server/repo/source-occurrence";
 import type { Database } from "~/server/db/database";
-import { withTransaction } from "~/server/db/helpers/core";
+import { resolveDatabaseRuntime } from "~/server/db/database-runtime";
+import {
+  getDb,
+  isTransaction,
+  parentTransactionDatabase,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryQueries,
   repositoryTransactionDatabase,
+  type RepositoryQueryClient,
 } from "~/server/db/repository-access.boundary";
 import {
   email,
@@ -1132,10 +1139,53 @@ function vendorSenderConfirmationRefusalMessage(
   }
 }
 
+async function dismissStaleVendorSenderQuestion(
+  tx: Database,
+  questionId: string,
+  insideOuterTransaction: boolean,
+): Promise<void> {
+  const dismiss = (client: RepositoryQueryClient) =>
+    client
+      .update(needsYouQuestion)
+      .set({
+        status: needsYouQuestionStatus.enum.dismissed,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(needsYouQuestion.id, questionId),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      );
+
+  if (!insideOuterTransaction) {
+    await dismiss(repositoryQueries(tx));
+    return;
+  }
+
+  // An outer session-receipt transaction (e.g. idempotent `machinery.decide`)
+  // rolls back when `CONSTRAINT_VIOLATION` is thrown. Commit the stale
+  // dismissal on an independent pooled connection from the rooted Database so
+  // the stale question stays durably closed after rollback.
+  let durable = tx;
+  while (isTransaction(getDb(durable))) {
+    const parent = parentTransactionDatabase(durable);
+    if (!parent) {
+      await dismiss(repositoryQueries(tx));
+      return;
+    }
+    durable = parent;
+  }
+  await resolveDatabaseRuntime(durable).withConnection(async (client) => {
+    await dismiss(client);
+  });
+}
+
 async function validateConfirmVendorSenderBeforeAnswer(
   tx: Database,
   row: NeedsYouQuestionRow,
   action: NeedsYouQuestionAction,
+  insideOuterTransaction: boolean,
 ): Promise<
   | { ok: true; payload: z.infer<typeof confirmVendorSenderPayloadSchema> }
   | { ok: false; error: AppError }
@@ -1146,20 +1196,8 @@ async function validateConfirmVendorSenderBeforeAnswer(
       "Sender confirmation is only valid on a sender-verification question.",
     );
   }
-  const q = repositoryQueries(tx);
   const dismissStale = () =>
-    q
-      .update(needsYouQuestion)
-      .set({
-        status: needsYouQuestionStatus.enum.dismissed,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(needsYouQuestion.id, row.id),
-          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-        ),
-      );
+    dismissStaleVendorSenderQuestion(tx, row.id, insideOuterTransaction);
   const parsed = confirmVendorSenderPayloadSchema.safeParse(action.payload);
   if (!parsed.success) {
     await dismissStale();
@@ -1365,11 +1403,13 @@ async function answerConfirmVendorSenderAction(
   actor: ActorContext,
   row: NeedsYouQuestionRow,
   action: NeedsYouQuestionAction,
+  insideOuterTransaction: boolean,
 ): Promise<AnswerTransactionResult> {
   const checked = await validateConfirmVendorSenderBeforeAnswer(
     tx,
     row,
     action,
+    insideOuterTransaction,
   );
   if (!checked.ok) return { error: checked.error };
   const answered = await markNeedsYouAnswered(tx, {
@@ -1465,6 +1505,7 @@ export async function answerNeedsYouQuestion(
     ) => Promise<{ notice: string } | { error: Error }>;
   },
 ): Promise<AnswerNeedsYouResult> {
+  const insideOuterTransaction = isTransaction(getDb(db));
   const result = await withMoneyLock<AnswerTransactionResult>(
     db,
     async (tx) => {
@@ -1516,7 +1557,13 @@ export async function answerNeedsYouQuestion(
       }
 
       if (action.kind === "confirm_vendor_sender") {
-        return answerConfirmVendorSenderAction(tx, actor, row, action);
+        return answerConfirmVendorSenderAction(
+          tx,
+          actor,
+          row,
+          action,
+          insideOuterTransaction,
+        );
       }
 
       if (

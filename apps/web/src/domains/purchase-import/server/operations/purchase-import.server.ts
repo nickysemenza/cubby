@@ -175,16 +175,16 @@ export const purchaseImportHandlers = implementOperationDomain(
     promoteMailDiscovery: (context, input) =>
       promoteMemberMailDiscovery(context, input.runId),
     undoSenderAttribution: async (context, input) => {
-      const party = context.actorContext.runId
-        ? null
-        : await context.currentParty();
+      const party = isDirectMember(context.actorContext)
+        ? await context.currentParty()
+        : null;
       if (!party) {
         throw createAppError(
           "HOUSEHOLD_MEMBER_REQUIRED",
           "A household member must undo a sender attribution.",
         );
       }
-      if (input.questionId) {
+      if ("questionId" in input) {
         const undone = await undoVendorSenderQuestionAnswer(
           context.db,
           context.actorContext,
@@ -200,15 +200,15 @@ export const purchaseImportHandlers = implementOperationDomain(
       const undone = await withTransactionDatabase(context.db, async (db) => {
         const result = await undoSenderAttribution(
           db,
-          input.operationId
+          "operationId" in input
             ? {
                 operationId: input.operationId,
                 sender: input.sender,
                 auditEntryKeys: input.auditEntryKeys,
               }
             : {
-                sender: input.sender!,
-                auditEntryKeys: input.auditEntryKeys!,
+                sender: input.sender,
+                auditEntryKeys: input.auditEntryKeys,
               },
           context.actorContext,
         );

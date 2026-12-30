@@ -205,6 +205,7 @@ export type SenderAttributionReceipt = {
 const senderAttributionMetaSchema = z.strictObject({
   kind: z.literal("sender_attribution"),
   operationId: z.uuid(),
+  sequence: z.number().int().positive().optional(),
   senderAddress: vendorEmailSender,
   affectedVendorIds: z.array(z.uuid()).min(1),
   fromVendorId: z.uuid().nullable(),
@@ -282,6 +283,127 @@ function matchesExactSenderDelta(input: {
   return hasInFrom && !hasInTo && input.policiesTo[input.sender] === "excluded";
 }
 
+/**
+ * Rejects undo if any newer `sender_attribution` operation for the same
+ * normalized sender has not been explicitly undone, preventing ABA reversals.
+ */
+async function assertNoNewerActiveSenderAttributionOperations(
+  client: ReturnType<typeof unwrapDb>,
+  params: {
+    normalizedSender: string;
+    operationId: string;
+    targetSequence: number | null;
+    targetMaxCreatedAt: number;
+  },
+): Promise<void> {
+  const otherSenderAuditRows = await client
+    .select({
+      createdAt: auditLog.createdAt,
+      changes: auditLog.changes,
+    })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.entityKind, "vendor"),
+        eq(auditLog.action, "update"),
+        sql`${auditLog.changes}->'senderAttribution'->'to'->>'kind' = 'sender_attribution'`,
+        sql`${auditLog.changes}->'senderAttribution'->'to'->>'senderAddress' = ${params.normalizedSender}`,
+        sql`${auditLog.changes}->'senderAttribution'->'to'->>'operationId' <> ${params.operationId}`,
+      ),
+    );
+  const otherOps = new Map<
+    string,
+    {
+      operationId: string;
+      sequence: number | null;
+      maxCreatedAt: number;
+      affectedVendorIds: Set<string>;
+    }
+  >();
+  for (const row of otherSenderAuditRows) {
+    const parsed = senderAttributionChangeSchema.safeParse(row.changes);
+    if (!parsed.success) continue;
+    const meta = parsed.data.senderAttribution.to;
+    const createdMs = row.createdAt.getTime();
+    const existing = otherOps.get(meta.operationId);
+    if (!existing) {
+      otherOps.set(meta.operationId, {
+        operationId: meta.operationId,
+        sequence: meta.sequence ?? null,
+        maxCreatedAt: createdMs,
+        affectedVendorIds: new Set(meta.affectedVendorIds),
+      });
+    } else {
+      if (createdMs > existing.maxCreatedAt) existing.maxCreatedAt = createdMs;
+      if (meta.sequence !== undefined) existing.sequence = meta.sequence;
+      for (const id of meta.affectedVendorIds)
+        existing.affectedVendorIds.add(id);
+    }
+  }
+  const newerOps = [...otherOps.values()].filter((other) => {
+    if (params.targetSequence !== null && other.sequence !== null) {
+      return other.sequence > params.targetSequence;
+    }
+    if (params.targetSequence === null && other.sequence !== null) {
+      return other.maxCreatedAt >= params.targetMaxCreatedAt;
+    }
+    return other.maxCreatedAt > params.targetMaxCreatedAt;
+  });
+  if (newerOps.length === 0) return;
+
+  const newerOpIds = newerOps.map((op) => op.operationId);
+  const newerUndoRows = await client
+    .select({
+      entityId: auditLog.entityId,
+      undoneOpId: sql<string | null>`COALESCE(
+        ${auditLog.changes}->'senderAttribution'->'to'->>'undoneOperationId',
+        ${auditLog.changes}->'undoSenderAttribution'->>'to'
+      )`,
+    })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.entityKind, "vendor"),
+        eq(auditLog.action, "update"),
+        or(
+          and(
+            sql`${auditLog.changes}->'senderAttribution'->'to'->>'kind' = 'sender_attribution_undo'`,
+            sql`${auditLog.changes}->'senderAttribution'->'to'->>'senderAddress' = ${params.normalizedSender}`,
+            inArray(
+              sql`${auditLog.changes}->'senderAttribution'->'to'->>'undoneOperationId'`,
+              newerOpIds,
+            ),
+          ),
+          inArray(
+            sql`${auditLog.changes}->'undoSenderAttribution'->>'to'`,
+            newerOpIds,
+          ),
+        ),
+      ),
+    );
+  const undoneVendorsByOp = new Map<string, Set<string>>();
+  for (const row of newerUndoRows) {
+    if (!row.undoneOpId) continue;
+    let set = undoneVendorsByOp.get(row.undoneOpId);
+    if (!set) {
+      set = new Set();
+      undoneVendorsByOp.set(row.undoneOpId, set);
+    }
+    set.add(row.entityId);
+  }
+  const hasActiveNewerOp = newerOps.some((op) => {
+    const undone = undoneVendorsByOp.get(op.operationId);
+    if (!undone) return true;
+    for (const vendorId of op.affectedVendorIds) {
+      if (!undone.has(vendorId)) return true;
+    }
+    return false;
+  });
+  if (hasActiveNewerOp) {
+    throw staleSenderAttributionUndo();
+  }
+}
+
 function staleSenderAttributionUndo(
   message = "This sender attribution changed afterward and cannot be undone.",
 ) {
@@ -335,6 +457,21 @@ export async function setSenderAttribution(
       row.id === target?.id || owners.some((owner) => owner.id === row.id),
   );
   const operationId = crypto.randomUUID();
+  const [seqRow] = await client
+    .select({
+      maxSeq: sql<number>`COALESCE(MAX(CASE WHEN (${auditLog.changes}->'senderAttribution'->'to'->>'sequence') ~ '^[0-9]+$' THEN (${auditLog.changes}->'senderAttribution'->'to'->>'sequence')::int ELSE 0 END), 0)`,
+      opCount: sql<number>`COUNT(DISTINCT (${auditLog.changes}->'senderAttribution'->'to'->>'operationId'))::int`,
+    })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.entityKind, "vendor"),
+        eq(auditLog.action, "update"),
+        sql`${auditLog.changes}->'senderAttribution'->'to'->>'kind' = 'sender_attribution'`,
+        sql`${auditLog.changes}->'senderAttribution'->'to'->>'senderAddress' = ${input.sender}`,
+      ),
+    );
+  const sequence = Math.max(seqRow?.maxSeq ?? 0, seqRow?.opCount ?? 0) + 1;
   const affectedVendorIds = affectedRows
     .map((row) => row.id)
     .sort((a, b) => a.localeCompare(b));
@@ -346,6 +483,7 @@ export async function setSenderAttribution(
   const senderAttributionMeta = {
     kind: "sender_attribution" as const,
     operationId,
+    sequence,
     senderAddress: input.sender,
     affectedVendorIds,
     fromVendorId,
@@ -560,6 +698,7 @@ export async function undoSenderAttribution(
       expectedVendorIdsKey = affectedKey;
     } else if (
       meta.operationId !== groupMeta.operationId ||
+      meta.sequence !== groupMeta.sequence ||
       meta.senderAddress !== groupMeta.senderAddress ||
       meta.fromVendorId !== groupMeta.fromVendorId ||
       meta.toVendorId !== groupMeta.toVendorId ||
@@ -689,6 +828,18 @@ export async function undoSenderAttribution(
     .for("no key update");
   const vendorById = new Map(lockedVendors.map((row) => [row.id, row]));
 
+  const targetMaxCreatedAt = auditRows.reduce(
+    (max, row) =>
+      row.createdAt.getTime() > max ? row.createdAt.getTime() : max,
+    0,
+  );
+  await assertNoNewerActiveSenderAttributionOperations(client, {
+    normalizedSender,
+    operationId,
+    targetSequence: groupMeta.sequence ?? null,
+    targetMaxCreatedAt,
+  });
+
   const restoredOwnerCount = parsedEntries.filter((entry) =>
     entry.sendersFrom.some(
       (address) => senderAddress(address) === normalizedSender,
@@ -753,6 +904,15 @@ export async function undoSenderAttribution(
           to: entry.policiesFrom,
         },
         undoSenderAttribution: { from: null, to: operationId },
+        senderAttribution: {
+          from: null,
+          to: {
+            kind: "sender_attribution_undo" as const,
+            undoneOperationId: operationId,
+            senderAddress: normalizedSender,
+            affectedVendorIds: targetVendorIds,
+          },
+        },
       },
     });
   }

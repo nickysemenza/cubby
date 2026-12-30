@@ -35,39 +35,40 @@ export const setVendorSenderOut = z.object({
   operationId: z.uuid().optional(),
   auditEntryKeys: z.array(z.string().min(1)).optional(),
 });
-export const undoVendorSenderInput = z
-  .strictObject({
+const undoVendorSenderAuditEntryKeys = z
+  .array(z.string().min(1))
+  .min(1)
+  .max(50)
+  .describe(
+    "Complete set of AuditLog entry keys created by one sender attribution operation.",
+  );
+
+export const undoVendorSenderInput = z.union([
+  z.strictObject({
     questionId: z
       .uuid()
-      .optional()
       .describe(
         "Answered vendor_sender Needs you question ID to undo using its stored receipt.",
+      ),
+  }),
+  z.strictObject({
+    operationId: z
+      .uuid()
+      .describe(
+        "Operation ID returned by vendor.setSender or recorded on the sender attribution AuditLog entries.",
       ),
     sender: vendorEmailSender
       .optional()
       .describe("Normalized sender email address whose attribution changed."),
-    operationId: z
-      .uuid()
-      .optional()
-      .describe(
-        "Operation ID returned by vendor.setSender or recorded on the sender attribution AuditLog entries.",
-      ),
-    auditEntryKeys: z
-      .array(z.string().min(1))
-      .min(1)
-      .max(50)
-      .optional()
-      .describe(
-        "Complete set of AuditLog entry keys created by one sender attribution operation.",
-      ),
-  })
-  .refine(
-    (value) =>
-      Boolean(value.questionId) ||
-      Boolean(value.operationId) ||
-      Boolean(value.sender && value.auditEntryKeys?.length),
-    "Provide questionId, operationId, or sender with auditEntryKeys.",
-  );
+    auditEntryKeys: undoVendorSenderAuditEntryKeys.optional(),
+  }),
+  z.strictObject({
+    sender: vendorEmailSender.describe(
+      "Normalized sender email address whose attribution changed.",
+    ),
+    auditEntryKeys: undoVendorSenderAuditEntryKeys,
+  }),
+]);
 export const undoVendorSenderOut = z.object({
   operationId: z.uuid(),
   sender: vendorEmailSender,
