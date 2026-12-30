@@ -30,6 +30,7 @@ import type { productLookupUpcOut } from "@cubby/schemas/product";
 import { LEFTOVER_WINDOW_DAYS } from "@cubby/schemas/values/client-constants";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import {
   skipToken,
   useMutation,
@@ -1030,8 +1031,8 @@ function LiveBudgetImpactStrip({
     >
       <span className="text-2xs font-medium text-muted-foreground">
         {targetBudgets.length > 1
-          ? "Both budgets after logging"
-          : "Budget after logging"}
+          ? SHARED_COPY.nutrition.bothBudgetsAfterSaving
+          : SHARED_COPY.nutrition.budgetAfterSaving}
       </span>
       <div
         className={cn(
@@ -1058,9 +1059,13 @@ function LiveBudgetImpactStrip({
                 ) : null}
               </span>
               <span className="font-mono text-2xs tabular-nums">
-                <BudgetImpactValue value={impact.kcal} nutrient="kcal" />
-                <span className="block text-muted-foreground">
-                  Protein{" "}
+                <span className="flex items-center justify-end gap-1">
+                  <MEAL_MEASURE_ICONS.kcal className="size-3" aria-hidden />
+                  <BudgetImpactValue value={impact.kcal} nutrient="kcal" />
+                </span>
+                <span className="flex items-center justify-end gap-1 text-muted-foreground">
+                  <MEAL_MEASURE_ICONS.protein className="size-3" aria-hidden />
+                  Protein
                   <BudgetImpactValue
                     value={impact.protein}
                     nutrient="protein"

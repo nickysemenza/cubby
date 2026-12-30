@@ -15,50 +15,61 @@ struct FoodEditImpactDisclosure: View {
     @State private var revision = 0
 
     var body: some View {
-        DisclosureGroup("Food history impact", isExpanded: $expanded) {
-            if let heightLimit {
-                ViewThatFits(in: .vertical) {
-                    content
-                    ScrollView { content }
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            if let impact {
+                if impact.totalDirectServings > 0 || impact.usedInRecipeCount > 0 {
+                    summary(impact)
                 }
-                .frame(maxHeight: heightLimit)
+            } else if let errorMessage {
+                InlineLoadFailure(message: errorMessage) { revision += 1 }
             } else {
-                content
+                ProgressView("Checking food history")
             }
         }
-        .task(id: expanded ? Request(subject: subject, revision: revision) : nil) {
-            guard expanded else { return }
+        .task(id: Request(subject: subject, revision: revision)) {
             impact = nil
             await load()
         }
     }
 
-    @ViewBuilder private var content: some View {
-        if let impact {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                LabeledContent("Direct servings", value: impact.totalDirectServings.formatted())
-                ForEach(impact.affectedMembers, id: \.eater.id) { member in
-                    LabeledContent(member.eater.name, value: member.servings.formatted())
-                }
-                if let span = impact.dateSpan {
-                    Text(
-                        FoodIdentityPresentation.dateSpan(
-                            first: span.firstDate.rawValue, last: span.lastDate.rawValue))
-                }
-                if impact.usedInRecipeCount > 0 {
-                    LabeledContent("Used in recipes", value: impact.usedInRecipeCount.formatted())
-                    ForEach(impact.usedInRecipes, id: \.recipeId) { recipe in
-                        Text(recipe.name)
-                    }
-                }
-                Text("Accepted coaching targets stay unchanged.")
-                    .foregroundStyle(.secondary)
+    private func summary(_ impact: DiaryFoodEditImpactOut) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            Text(SharedCopy.Nutrition.editImpact).font(.subheadline.weight(.medium))
+            LabeledContent("Direct servings", value: impact.totalDirectServings.formatted())
+            ForEach(impact.affectedMembers, id: \.eater.id) { member in
+                LabeledContent(member.eater.name, value: member.servings.formatted())
             }
-            .font(.footnote)
-        } else if let errorMessage {
-            InlineLoadFailure(message: errorMessage) { revision += 1 }
-        } else {
-            ProgressView("Checking food history")
+            if let span = impact.dateSpan {
+                Text(
+                    FoodIdentityPresentation.dateSpan(
+                        first: span.firstDate.rawValue, last: span.lastDate.rawValue))
+            }
+            if impact.usedInRecipeCount > 0 {
+                DisclosureGroup(isExpanded: $expanded) {
+                    if let heightLimit {
+                        ViewThatFits(in: .vertical) {
+                            recipes(impact)
+                            ScrollView { recipes(impact) }
+                        }
+                        .frame(maxHeight: heightLimit)
+                    } else {
+                        recipes(impact)
+                    }
+                } label: {
+                    LabeledContent("Used in recipes", value: impact.usedInRecipeCount.formatted())
+                }
+            }
+            Text("Accepted coaching targets stay unchanged.")
+                .foregroundStyle(.secondary)
+        }
+        .font(.footnote)
+    }
+
+    private func recipes(_ impact: DiaryFoodEditImpactOut) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            ForEach(impact.usedInRecipes.indices, id: \.self) { index in
+                Text(impact.usedInRecipes[index].name)
+            }
         }
     }
 
