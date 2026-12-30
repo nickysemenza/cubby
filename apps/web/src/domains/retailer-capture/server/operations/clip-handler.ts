@@ -1259,12 +1259,6 @@ async function reviewClipLabel(
   return false;
 }
 
-/** Prices are kept in dollars, so one stated in another currency is not used. */
-const dollarPrice = (price: number | null, currency?: string | null) => {
-  const code = currency?.trim().toUpperCase();
-  return !code || code === "USD" ? price : null;
-};
-
 const PRICE_NOTES = {
   added: "Price added",
   unchanged: null,
@@ -1410,7 +1404,7 @@ async function clipProduct(
     input,
   );
   const offer = {
-    price: dollarPrice(extractedPrice, extracted?.currency),
+    price: extractedPrice,
     vendorId: store.kind === "resolved" ? store.vendor.vendorId : null,
     sourceUrl: storeListingUrl,
   };
