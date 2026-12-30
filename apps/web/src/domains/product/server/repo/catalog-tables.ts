@@ -380,13 +380,18 @@ export async function writeCatalogEntries(
   await upsertEntries(tx, next);
   await wakeColorNames(
     tx,
-    placements.flatMap(({ row, cells }) =>
-      !row.color?.trim() &&
-      cells.color &&
-      cells.color.value !== row.catalogEntry?.cells.color?.value
+    placements.flatMap(({ row, cells }) => {
+      if (row.color?.trim()) return [];
+      const { catalogEntry: entry } = row;
+      // Tables ignore cells read from older columns, so those showed nothing.
+      const shown = entry?.cellsHash === row.inputsHash ? entry.cells : {};
+      return Object.entries(cells).some(
+        ([key, { value }]) =>
+          isColorColumn({ label: key }) && value !== shown[key]?.value,
+      )
         ? [row.id]
-        : [],
-    ),
+        : [];
+    }),
   );
   return next.filter((n) => n.changed).length;
 }
