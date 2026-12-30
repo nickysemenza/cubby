@@ -273,9 +273,6 @@ export function FetchTelemetry({ summary }: { summary: WebFetchSummary }) {
                   label={`${label} by UTC day`}
                   formatValue={format}
                   averageSuffix="/d"
-                  describe={(index) =>
-                    `${formatCalendarDay(periods[index] ?? "", "monthDay")}: ${format(values[index] ?? 0)}${index === periods.length - 1 ? " · partial" : ""}`
-                  }
                   formatAxisLabel={(day) => formatCalendarDay(day, "monthDay")}
                   height={28}
                 />
