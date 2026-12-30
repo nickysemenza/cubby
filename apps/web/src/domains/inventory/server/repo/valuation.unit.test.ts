@@ -66,6 +66,27 @@ describe("inventory acquisition valuation", () => {
     });
   });
 
+  it("lets the chosen replacement price beat a stored money mapping", () => {
+    const [byWeight, byCount, free] = [12, 12, 0].map(
+      (price, index) =>
+        priceInventoryGroup(
+          [index === 0 ? { ...item, amountValue: 100, amountUnit: "g" } : item],
+          {
+            ...good,
+            unitMappings: [
+              { a: { value: 1, unit: "each" }, b: { value: 100, unit: "g" } },
+              { a: { value: 100, unit: "g" }, b: { value: 8, unit: "$" } },
+            ],
+          },
+          [],
+          price,
+        )[0],
+    );
+    expect(byWeight?.evidence.replacementValue).toBe(12);
+    expect(byCount?.evidence.replacementValue).toBe(12);
+    expect(free?.evidence.replacementValue).toBe(0);
+  });
+
   it("does not claim the same receipt beyond its quantity across shelves", () => {
     const results = priceInventoryGroup(
       [

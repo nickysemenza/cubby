@@ -66,7 +66,11 @@ export type PricingAggregate = Omit<
 >;
 
 export type RecordedPrice = z.infer<typeof productRecordedPrice>;
-export type SavedPrice = RecordedPrice & { seenOn: string };
+export type SavedPrice = RecordedPrice & {
+  seenOn: string;
+  /** Before rounding to cents, for multiplying by a quantity. */
+  exactPrice: number;
+};
 
 const EMPTY_AGGREGATE: PricingAggregate = {
   service: false,
@@ -128,12 +132,7 @@ export const resolveProductPricing = (
   const recordedPrice =
     aggregate.service || !recorded
       ? null
-      : {
-          id: recorded.id,
-          price: recorded.price,
-          estimated: recorded.estimated,
-          seller: recorded.seller,
-        };
+      : productRecordedPrice.parse(recorded);
   const effectivePrice = aggregate.service
     ? null
     : (explicitPrice ?? derivedPrice ?? recordedPrice?.price ?? null);
@@ -152,11 +151,9 @@ export const resolveProductPricing = (
     source:
       explicitPrice !== null && !aggregate.service
         ? "explicit"
-        : derivedPrice !== null
+        : effectivePrice !== null
           ? "derived"
-          : recordedPrice !== null
-            ? "recorded"
-            : "none",
+          : "none",
     knownExpenseCount: aggregate.knownExpenseCount,
     unknownExpenseCount: aggregate.unknownExpenseCount,
     knownUnitCount: aggregate.knownUnitCount,
@@ -392,7 +389,8 @@ const loadPricingAggregates = async (
  */
 const SAVED_PRICE_ORDER = `spr."estimated", spr."seenOn" DESC, spr."id"`;
 const savedPriceRows = `"Price" spr WHERE ${liveAliasSqlText("spr")} AND spr."amountUnit" = 'each'`;
-const SAVED_UNIT_PRICE = `round(spr."priceMinor"::numeric / 100 / spr."amountValue"::numeric, 2)::double precision`;
+const SAVED_EXACT_PRICE = `spr."priceMinor"::numeric / 100 / spr."amountValue"::numeric`;
+const SAVED_UNIT_PRICE = `round(${SAVED_EXACT_PRICE}, 2)::double precision`;
 
 const savedProductPriceSql = (productAlias: string) =>
   `(SELECT ${SAVED_UNIT_PRICE} FROM ${savedPriceRows} AND spr."productId" = ${productAlias}."id" ORDER BY ${SAVED_PRICE_ORDER} LIMIT 1)`;
@@ -400,6 +398,7 @@ const savedProductPriceSql = (productAlias: string) =>
 const savedPriceRow = productRecordedPrice.extend({
   productId,
   seenOn: z.iso.date(),
+  exactPrice: z.number(),
 });
 
 /** One winner per product, read apart from the kit walk so it adds one lookup. */
@@ -413,6 +412,7 @@ export const loadSavedPrices = async (
       SELECT DISTINCT ON (spr."productId") spr."productId", spr.shortcode AS id,
              ${sql.raw(SAVED_UNIT_PRICE)} AS price, spr."estimated",
              spr."seenOn"::text AS "seenOn",
+             (${sql.raw(SAVED_EXACT_PRICE)})::double precision AS "exactPrice",
              (SELECT v.name FROM "Vendor" v WHERE v.id = spr."vendorId" AND ${notDeleted("v")}) AS seller
         FROM ${sql.raw(savedPriceRows)} AND spr."productId" = ANY(${uuidArrayParam(ids)})
        ORDER BY spr."productId", ${sql.raw(SAVED_PRICE_ORDER)}`),
@@ -449,7 +449,10 @@ export const loadProductPriceFacts = async (
             ...aggregate,
             service: aggregate.service ?? false,
             manualPrice: row.price,
-            recordedPrice: aggregate.service ? null : recorded,
+            recordedPrice:
+              aggregate.service || !recorded
+                ? null
+                : productRecordedPrice.parse(recorded),
           },
         }),
       ];

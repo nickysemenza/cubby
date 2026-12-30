@@ -59,7 +59,8 @@ export const productPricingOut = z.object({
   derivedPrice: moneyNullable,
   recordedPrice: productRecordedPrice.nullish(),
   effectivePrice: moneyNullable,
-  source: z.enum(["explicit", "derived", "recorded", "none"]),
+  // "derived" also covers a saved Price, so a rolled-back server still parses it.
+  source: z.enum(["explicit", "derived", "none"]),
   knownExpenseCount: z.number().int().nonnegative(),
   unknownExpenseCount: z.number().int().nonnegative(),
   // Sum of acquisition quantities, which are fractional for by-weight lines.

@@ -185,7 +185,11 @@ export const priceInventoryGroup = (
   );
   const replacementValues = computeInventoryValuations(
     amounts,
-    getAllUnitMappingsFromProduct({ ...good, price: replacementPrice }),
+    // A stored money mapping must not outvote the chosen price.
+    getAllUnitMappingsFromProduct({
+      ...(replacementPrice === null ? good : physical),
+      price: replacementPrice,
+    }),
   );
   const average = paidLines.filter(pricedLine).reduce(
     (sum, line) => ({
@@ -308,6 +312,7 @@ export const loadInventoryValuationFacts = async (
     const group = entriesByProduct[good.id] ?? [];
     const productPaidLines = paidByProduct[good.id] ?? [];
     const kitShare = kitShares.get(good.id) ?? null;
+    const saved = savedPrices.get(good.id);
     const results = priceInventoryGroup(
       group,
       {
@@ -318,7 +323,7 @@ export const loadInventoryValuationFacts = async (
       },
       productPaidLines,
       replacementUnitPrice({
-        savedPrice: savedPrices.get(good.id) ?? null,
+        savedPrice: saved ? { ...saved, price: saved.exactPrice } : null,
         paidLines: productPaidLines,
         kitShare,
         manualPrice: good.price,

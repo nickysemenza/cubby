@@ -23,6 +23,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { productScaffold, readProduct } from "./crud";
 import { loadProductPaidPrices } from "./pricing";
+import { attachProductComponents } from "./product-components";
 
 const priceRead = z.object({
   price: z.number().nullable(),
@@ -360,7 +361,7 @@ describe("Product valuation price resolution on canonical reads", () => {
     expect(estimatedRead?.pricing).toMatchObject({
       effectivePrice: 30,
       derivedPrice: null,
-      source: "recorded",
+      source: "derived",
       recordedPrice: {
         id: estimateId,
         price: 30,
@@ -403,7 +404,7 @@ describe("Product valuation price resolution on canonical reads", () => {
     await drainFixtureDerivedWrites(ctx.db);
     expect((await readProduct(ctx.db, item.id))?.pricing).toMatchObject({
       effectivePrice: 22,
-      source: "recorded",
+      source: "derived",
       recordedPrice: {
         id: olderRealId,
         price: 22,
@@ -423,7 +424,7 @@ describe("Product valuation price resolution on canonical reads", () => {
     expect(savedRead?.pricing).toMatchObject({
       effectivePrice: 18,
       derivedPrice: null,
-      source: "recorded",
+      source: "derived",
       recordedPrice: {
         id: newerRealId,
         price: 18,
@@ -537,7 +538,7 @@ describe("Product valuation price resolution on canonical reads", () => {
     await drainFixtureDerivedWrites(ctx.db);
     expect((await readProduct(ctx.db, item.id))?.pricing).toMatchObject({
       effectivePrice: 22,
-      source: "recorded",
+      source: "derived",
       recordedPrice: { id: olderRealId, price: 22 },
     });
 
@@ -612,7 +613,7 @@ describe("Product valuation price resolution on canonical reads", () => {
     expect(freeRead?.pricing).toMatchObject({
       effectivePrice: 0,
       derivedPrice: null,
-      source: "recorded",
+      source: "derived",
       recordedPrice: { id: freePriceId, price: 0 },
     });
     expect(freeRead?.fieldResolutions?.price).toMatchObject({
@@ -628,5 +629,52 @@ describe("Product valuation price resolution on canonical reads", () => {
       { pageIndex: 0, pageSize: 10 },
     );
     expect(pricedList.data.map((row) => row.id)).toEqual([freeItem.id]);
+
+    // A share of a bought kit wins over the part's own saved Price.
+    const kit = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic grinder kit" }),
+      ctx.actor,
+    );
+    const part = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic grinder burr" }),
+      ctx.actor,
+    );
+    await attachProductComponents(
+      ctx.db,
+      kit.entityId,
+      [{ productId: part.entityId, quantity: 1 }],
+      ctx.actor,
+    );
+    await createRepoEntity(
+      ctx,
+      "expense",
+      makeExpenseInput({
+        name: "Synthetic grinder kit purchase",
+        date: "2026-03-01",
+        cost: 10,
+        productId: kit.id,
+        productQuantity: 1,
+      }),
+    );
+    const partPriceId = await savePrice(part.id, 30);
+    await drainFixtureDerivedWrites(ctx.db);
+    const partGraph = await loadEntityProvenanceGraph(context, {
+      entity: "product",
+      id: parseShortcodeFor("product", part.id),
+      pageSize: 20,
+    });
+    const partFact = partGraph.facts.find((fact) => fact.id === "unit-price");
+    expect(partFact?.candidates).toEqual([
+      expect.objectContaining({
+        sourceLabel: "Share of purchased kits",
+        status: "won",
+      }),
+      expect.objectContaining({
+        entityRef: { entityKind: "price", entityId: partPriceId },
+        status: "overridden",
+      }),
+    ]);
   });
 });

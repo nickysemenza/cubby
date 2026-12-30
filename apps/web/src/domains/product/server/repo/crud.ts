@@ -741,9 +741,7 @@ export const productScaffold = listScaffold<
                   ? "none"
                   : row.price !== null
                     ? "explicit"
-                    : saved.derivedPrice === null && saved.recordedPrice
-                      ? "recorded"
-                      : "derived",
+                    : "derived",
             } satisfies typeof saved;
             return [row.id, selected];
           }),

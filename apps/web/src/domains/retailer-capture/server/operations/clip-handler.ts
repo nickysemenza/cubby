@@ -1185,10 +1185,17 @@ async function attachSelectedCover(
   });
 }
 
-const validExtractedPrice = (price: number | null | undefined): number | null =>
-  typeof price === "number" && Number.isFinite(price) && price >= 0
+/** A Price is stored in dollars, so an offer in another currency has none. */
+const dollarPrice = (product: BrowserExtractedProduct | null) => {
+  const price = product?.price;
+  const currency = product?.currency?.trim().toUpperCase() || "USD";
+  return price != null &&
+    Number.isFinite(price) &&
+    price >= 0 &&
+    currency === "USD"
     ? price
     : null;
+};
 
 /**
  * Refuses HTTP error / 404 pages before creating or updating a Product (or
@@ -1313,7 +1320,7 @@ async function clipProduct(
       ["sku", "mpn", "variant_id"].includes(identifier.kind),
     )?.value ?? null;
   const name = extracted?.title ?? input.title;
-  const extractedPrice = validExtractedPrice(extracted?.price);
+  const extractedPrice = dollarPrice(extracted);
   const summary = [
     extracted?.brand,
     name,

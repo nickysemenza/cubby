@@ -389,7 +389,7 @@ describe("applyUpcDataWithSideEffects", () => {
     expect(published.pricing).toMatchObject({
       derivedPrice: null,
       effectivePrice: 9.99,
-      source: "recorded",
+      source: "derived",
       recordedPrice: {
         price: 9.99,
         estimated: true,

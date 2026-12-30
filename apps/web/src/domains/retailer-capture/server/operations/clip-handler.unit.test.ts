@@ -1837,19 +1837,20 @@ describe("round 2 containment", () => {
         sourceUrl: "https://unknown.example.test/items/kettle",
       });
 
-      for (const badPrice of [
-        -5,
-        -0.001,
-        Number.NaN,
-        Number.POSITIVE_INFINITY,
-      ]) {
+      for (const [badPrice, currency] of [
+        [-5, "USD"],
+        [-0.001, "USD"],
+        [Number.NaN, "USD"],
+        [Number.POSITIVE_INFINITY, "USD"],
+        [1500, "JPY"],
+      ] as const) {
         const pBad = ports({
           extractProduct: vi.fn(async () => ({
             title: "Synthetic Mug",
             brand: null,
             variant: null,
             price: badPrice,
-            currency: "USD",
+            currency,
             identifiers: [],
             confidence: "high" as const,
           })),

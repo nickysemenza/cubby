@@ -221,6 +221,34 @@ describe("inventory valuation and replacement value with saved Prices", () => {
     });
   });
 
+  it("multiplies a multipack Price before rounding to cents", async () => {
+    const shelf = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic multipack shelf" }),
+      ctx.actor,
+    );
+    const pack = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic three-pack" }),
+      ctx.actor,
+    );
+    const stock = await createInventoryFixture(
+      ctx.db,
+      {
+        productId: pack.id,
+        locationId: shelf.id,
+        amount: { value: 3, unit: "each" },
+        placement: "stock",
+      },
+      ctx.actor,
+    );
+    await quote(pack.id, 10, { amount: { value: 3, unit: "each" } });
+    expect(await readPublished(stock.entityId)).toMatchObject({
+      value: null,
+      replacementValue: 10,
+    });
+  });
+
   it("falls back through estimated Price, kit share, and manual Product.price", async () => {
     const shelf = await createLocationFixture(
       ctx.db,

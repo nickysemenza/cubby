@@ -136,7 +136,7 @@ describe("saved Price derived refresh across products, recipes, and ingredients"
     await drainFixtureDerivedWrites(ctx.db);
     expect(await publishedProductPrice(productA)).toEqual({
       effectivePrice: 20,
-      source: "recorded",
+      source: "derived",
       sum: 20,
     });
     expect(
@@ -162,7 +162,7 @@ describe("saved Price derived refresh across products, recipes, and ingredients"
     await drainFixtureDerivedWrites(ctx.db);
     expect(await publishedProductPrice(productA)).toEqual({
       effectivePrice: 24,
-      source: "recorded",
+      source: "derived",
       sum: 24,
     });
 
@@ -221,12 +221,12 @@ describe("saved Price derived refresh across products, recipes, and ingredients"
     await drainFixtureDerivedWrites(ctx.db);
     expect(await publishedProductPrice(productA)).toEqual({
       effectivePrice: 18,
-      source: "recorded",
+      source: "derived",
       sum: 18,
     });
     expect(await publishedProductPrice(productB)).toEqual({
       effectivePrice: 12,
-      source: "recorded",
+      source: "derived",
       sum: 12,
     });
 
@@ -251,7 +251,7 @@ describe("saved Price derived refresh across products, recipes, and ingredients"
     await drainFixtureDerivedWrites(ctx.db);
     expect(await publishedProductPrice(productB)).toEqual({
       effectivePrice: 12,
-      source: "recorded",
+      source: "derived",
       sum: 12,
     });
   });

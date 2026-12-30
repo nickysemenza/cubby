@@ -80,7 +80,7 @@ describe("resolveProductPricing", () => {
       derivedPrice: null,
       recordedPrice: saved,
       effectivePrice: 14.5,
-      source: "recorded",
+      source: "derived",
     });
     expect(resolveProductPriceField(null, fallback)).toEqual({
       mode: "inherit",
@@ -111,7 +111,7 @@ describe("resolveProductPricing", () => {
     });
     expect(free).toMatchObject({
       effectivePrice: 0,
-      source: "recorded",
+      source: "derived",
     });
     expect(resolveProductPriceField(null, free)).toMatchObject({
       value: 0,

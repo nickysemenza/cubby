@@ -17,8 +17,8 @@ import { loadStoredInventoryOwnershipTraces } from "~/domains/inventory/server/r
 import { PRICING_OWN_PREDICATES } from "~/domains/product/server/repo/acquisition-lines";
 import { loadProductOwnershipTimelines } from "~/domains/product/server/repo/ownership";
 import {
-  loadSavedPrices,
-  type RecordedPrice,
+  loadProductPricing,
+  type ProductPricing,
 } from "~/domains/product/server/repo/pricing";
 import {
   loadAuthorizedObservationsForPurchases,
@@ -236,8 +236,11 @@ export async function loadProductProvenance(
         canonicalShortcode,
         subject,
         productRow.price,
-        (await loadSavedPrices(context.db, [productUuid])).get(productUuid) ??
-          null,
+        (
+          await loadProductPricing(context.db, [
+            { id: productUuid, price: productRow.price },
+          ])
+        ).get(productUuid),
         expenseRows,
         settlements,
       ),
@@ -603,7 +606,7 @@ function buildProductPriceFact(
   code: string,
   subject: EntityRef,
   catalogPrice: number | null,
-  savedPrice: RecordedPrice | null,
+  pricing: ProductPricing | undefined,
   expenseRows: ReadonlyArray<{
     shortcode: string;
     cost: bigint | null;
@@ -650,6 +653,19 @@ function buildProductPriceFact(
       }),
     );
   }
+  // No Expense of its own but a paid price: its share of a purchased kit.
+  if (!pricedExpense && pricing?.derivedPrice != null) {
+    candidates.push(
+      makeCandidate({
+        idSeed: `${code}:price:kit`,
+        layerKey: "order",
+        sourceLabel: "Share of purchased kits",
+        value: formatDecimalDollars(pricing.derivedPrice),
+        status: catalogPrice === null ? "won" : "overridden",
+      }),
+    );
+  }
+  const savedPrice = pricing?.recordedPrice;
   if (savedPrice) {
     candidates.push(
       makeCandidate({
