@@ -2,9 +2,12 @@ import {
   summarizeMailSearchProgress,
   type MailSearchProgress,
 } from "@cubby/schemas/mailbox-research";
+import type { SyncActivityDay } from "@cubby/schemas/sync-activity";
 
 import { loadGmailCursor } from "~/domains/purchase-import/server/repo/gmail/persistence";
 import { listGmailSyncTargets } from "~/domains/purchase-import/server/repo/gmail/targets";
+import { householdLocalDate } from "~/lib/household-date";
+import { denseSyncDays } from "~/lib/sync-activity";
 import type { Database } from "~/server/db";
 
 /** Each mailbox with its targeted-search progress, counted over today's targets. */
@@ -12,7 +15,13 @@ export async function withMailSearchProgress<T extends { mailboxId: string }>(
   db: Database,
   ledgerPartyId: string,
   mailboxes: readonly T[],
-): Promise<(T & { searches: MailSearchProgress })[]> {
+): Promise<
+  (T & {
+    searches: MailSearchProgress;
+    searchDays: SyncActivityDay[];
+    lastSearchAt: string | null;
+  })[]
+> {
   const targets = (await listGmailSyncTargets(db)).filter(
     (target) => target.ledgerPartyId === ledgerPartyId,
   );
@@ -23,8 +32,19 @@ export async function withMailSearchProgress<T extends { mailboxId: string }>(
         mailboxId: mailbox.mailboxId,
       });
       const target = targets.find((row) => row.mailboxId === mailbox.mailboxId);
+      const finished = (coverage?.scoped ?? []).flatMap(
+        ({ completed, completedAt }) =>
+          completed && completedAt ? [completedAt] : [],
+      );
+      const byDay = new Map<string, number>();
+      for (const at of finished) {
+        const day = householdLocalDate(new Date(at));
+        byDay.set(day, (byDay.get(day) ?? 0) + 1);
+      }
       return {
         ...mailbox,
+        searchDays: denseSyncDays(byDay),
+        lastSearchAt: finished.sort().at(-1) ?? null,
         searches: summarizeMailSearchProgress(
           coverage,
           target?.scopedQueries ?? [],

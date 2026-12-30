@@ -149,7 +149,7 @@ flowchart LR
    - New `apps/web/src/domains/shipment/parcel.contract.ts` (`status`, `connect`, `setHouseholdDefault`, `syncNow`, `clearRateLimit`, `disconnect`, `registerShipment`), registered in the operation router.
    - Run `pnpm generate` to update TanStack Query clients, OpenAPI, and Apple generated contracts.
 2. **Surface 1 — Account Settings (`apps/web/src/domains/account/ui/parcel-connection.tsx`):**
-   - Mirrors [`shop-connection.tsx`](../../apps/web/src/domains/account/ui/shop-connection.tsx) using the shared `SourceSyncStrip`!
+   - Mirrors [`shop-connection.tsx`](../../apps/web/src/domains/account/ui/shop-connection.tsx) using the shared `SourceSyncCard`!
    - Paste API key + test & connect (`web.parcelapp.net` link), `Household default` toggle, `Facts` strip (Last sync, Active/Recent count vs 200 cap with warning badge at `>= 160` or `capReached`, hourly read `X/18`, daily add `X/15`), `Sync now`, `Clear rate limit`, `Disconnect`.
 3. **Surface 2 — `/system/sources` (`apps/web/src/domains/system/ui/sources/`):**
    - Wire `ExternalAccountDO(parcel:*)` and `ExternalAccountDO(shop:*)` into `ProviderGatesPanel` (`sources-observability.ts` server query + `maintenance.clearProviderGate`).

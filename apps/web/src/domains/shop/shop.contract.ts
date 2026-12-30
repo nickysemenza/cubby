@@ -4,6 +4,10 @@ import {
 } from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { shopRateLimitSource } from "@cubby/schemas/shop-fields";
+import {
+  syncActivityBucket,
+  syncActivityDay,
+} from "@cubby/schemas/sync-activity";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -50,12 +54,20 @@ const shopBackfillStatus = z.object({
   unresolvedOrders: z.int().nonnegative(),
   oldestPlacedAt: z.iso.datetime().nullable(),
   lastPageAt: z.iso.datetime().nullable(),
+  upstream429Count: z.int().nonnegative(),
+  localDeferralCount: z.int().nonnegative(),
+  /** Pages landed per five minutes; empty until the Run records its first. */
+  activity: z.array(syncActivityBucket),
 });
 export type ShopBackfillStatus = z.infer<typeof shopBackfillStatus>;
 
 const shopSyncHealth = z.object({
   upstream429Count: z.int().nonnegative(),
   localDeferralCount: z.int().nonnegative(),
+  /** When Shop last answered 429; null if never, or before it was recorded. */
+  lastUpstream429At: z.iso.datetime().nullable(),
+  /** Pages the routine (incremental) sync read per household day. */
+  incrementalDays: z.array(syncActivityDay),
   latestIncremental: shopSyncWindowSummary.nullable(),
   latestBackfill: shopSyncWindowSummary.nullable(),
   backfill: shopBackfillStatus.nullable(),

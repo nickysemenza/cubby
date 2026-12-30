@@ -44,6 +44,7 @@ import type { BrowserEvidenceRunInput } from "./browser-evidence.js";
 import type { PurchaseRepairRunInput } from "./browser-repair.js";
 import type { PhotoInventoryRunInput } from "./photo-run-input.js";
 import { plainDate } from "./base-entity.js";
+import { syncActivityBucket } from "./sync-activity";
 import { financialTransactionNonZeroAmount } from "./financial-transaction-fields.js";
 import {
   EMAIL_RECLASSIFY_LIMIT,
@@ -608,6 +609,8 @@ export const shopBackfillSummarySchema = z.object({
     .array(shopBackfillUnresolvedSampleSchema)
     .max(10)
     .optional(),
+  /** When pages landed; absent on Runs from before it was recorded. */
+  activity: z.array(syncActivityBucket).optional(),
   oldestPlacedAt: z.iso.datetime({ offset: true }).nullable().default(null),
   lastPageAt: z.iso.datetime({ offset: true }).nullable().default(null),
 });

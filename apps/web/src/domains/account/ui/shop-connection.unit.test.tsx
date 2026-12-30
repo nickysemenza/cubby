@@ -41,6 +41,8 @@ const baseConnected = (
   syncHealth: {
     upstream429Count: 0,
     localDeferralCount: 0,
+    lastUpstream429At: null,
+    incrementalDays: [],
     latestIncremental: null,
     latestBackfill: null,
     backfill: null,
@@ -66,6 +68,9 @@ const runningBackfill: ShopBackfillStatus = {
   unresolvedOrders: 0,
   oldestPlacedAt: null,
   lastPageAt: null,
+  upstream429Count: 0,
+  localDeferralCount: 0,
+  activity: [],
 };
 
 describe("ShopConnection", () => {
@@ -103,6 +108,8 @@ describe("ShopConnection", () => {
         syncHealth: {
           upstream429Count: 1,
           localDeferralCount: 0,
+          lastUpstream429At: null,
+          incrementalDays: [],
           latestIncremental: null,
           latestBackfill: null,
           backfill: {
@@ -127,9 +134,8 @@ describe("ShopConnection", () => {
       render(<ShopConnection />, { wrapper: harness.wrapper });
       expect(screen.getByText("Waiting for Shop")).toBeVisible();
       expect(screen.getByText(`Retry in ${seconds} s`)).toBeVisible();
-      expect(
-        screen.getByText("40 orders · 4 pages").parentElement?.textContent,
-      ).toMatch(/^40 orders · 4 pages/u);
+      expect(screen.getByText("40 orders")).toBeVisible();
+      expect(screen.getByText("4 pages")).toBeVisible();
       expect(screen.queryByText("Running")).toBeNull();
 
       await act(() => vi.advanceTimersByTimeAsync((seconds - 1) * 1_000));
@@ -140,7 +146,6 @@ describe("ShopConnection", () => {
       await act(() => vi.advanceTimersByTimeAsync(1_000));
       expect(screen.queryByText("Waiting for Shop")).toBeNull();
       expect(screen.queryByText(/Retry in/u)).toBeNull();
-      expect(screen.getByText("Backfilling history")).toBeVisible();
       expect(screen.getByText("Running")).toBeVisible();
     },
   );
@@ -159,11 +164,11 @@ describe("ShopConnection", () => {
       await screen.findByText("Connected as beta@example.test."),
     ).toBeVisible();
     expect(screen.getByText("Connected")).toBeVisible();
-    expect(screen.getByText("Last sync")).toBeVisible();
     expect(screen.getByText("Not yet")).toBeVisible();
-    expect(screen.queryByText("Latest backfill window")).toBeNull();
-    expect(screen.queryByText("Oldest order seen")).toBeNull();
-    expect(screen.getByText("0 429s · 0 deferrals")).toBeVisible();
+    expect(screen.queryByText(/Latest backfill window/u)).toBeNull();
+    expect(screen.queryByText(/Oldest order seen/u)).toBeNull();
+    expect(screen.getByText("No 429s")).toBeVisible();
+    expect(screen.getByText("429s 0 · deferrals 0, all time")).toBeVisible();
     expect(ops).toEqual(["shop.status"]);
   });
 
@@ -198,6 +203,8 @@ describe("ShopConnection", () => {
             syncHealth: {
               upstream429Count: 1,
               localDeferralCount: 2,
+              lastUpstream429At: null,
+              incrementalDays: [],
               latestIncremental: null,
               latestBackfill: null,
               backfill: {
@@ -221,6 +228,9 @@ describe("ShopConnection", () => {
                     ? "2024-06-15T18:00:00.000Z"
                     : "2023-11-04T18:00:00.000Z",
                 lastPageAt: "2026-12-26T20:04:00.000Z",
+                upstream429Count: 0,
+                localDeferralCount: 0,
+                activity: [],
               },
             },
           }),
@@ -240,6 +250,8 @@ describe("ShopConnection", () => {
             syncHealth: {
               upstream429Count: 0,
               localDeferralCount: 0,
+              lastUpstream429At: null,
+              incrementalDays: [],
               latestIncremental: null,
               latestBackfill: null,
               backfill: {
@@ -261,6 +273,9 @@ describe("ShopConnection", () => {
                 unresolvedOrders: 1,
                 oldestPlacedAt: "2023-11-04T18:00:00.000Z",
                 lastPageAt: "2026-12-26T20:04:00.000Z",
+                upstream429Count: 0,
+                localDeferralCount: 0,
+                activity: [],
               },
             },
           },
@@ -271,23 +286,25 @@ describe("ShopConnection", () => {
 
     render(<ShopConnection />, { wrapper: harness.wrapper });
     await act(() => vi.advanceTimersByTimeAsync(10));
-    expect(screen.getByText("Backfilling history")).toBeVisible();
+    expect(screen.getByText("Running")).toBeVisible();
     expect(screen.getByText("History backfill")).toBeVisible();
-    expect(
-      screen.getByText("26 orders · 1 shipment · 3 pages · 1 unresolved"),
-    ).toBeVisible();
-    expect(screen.getByText("Oldest order seen")).toBeVisible();
-    expect(screen.getByText("Jun 15, 2024")).toBeVisible();
+    expect(screen.getByText("26 orders")).toBeVisible();
+    expect(screen.getByText("1 shipment · 3 pages")).toBeVisible();
+    expect(screen.getByText("1 unresolved")).toBeVisible();
+    expect(screen.getByText("Oldest order seen Jun 15, 2024")).toBeVisible();
+    // The account's lifetime 429s stay apart from this Run's.
+    expect(screen.getByText("Last 429 not recorded")).toBeVisible();
+    expect(screen.getByText("429s 1 · deferrals 2, all time")).toBeVisible();
+    expect(screen.getByText("deferrals 0, this Run")).toBeVisible();
     expect(
       screen.getByRole("link", { name: /Shop history backfill/i }),
     ).toBeVisible();
-    expect(screen.queryByText("Latest backfill window")).toBeNull();
+    expect(screen.queryByText(/Latest backfill window/u)).toBeNull();
 
     await act(() => vi.advanceTimersByTimeAsync(5_010));
-    expect(screen.getByText("Nov 4, 2023")).toBeVisible();
-    expect(
-      screen.getByText("33 orders · 1 shipment · 4 pages · 1 unresolved"),
-    ).toBeVisible();
+    expect(screen.getByText("Oldest order seen Nov 4, 2023")).toBeVisible();
+    expect(screen.getByText("33 orders")).toBeVisible();
+    expect(screen.getByText("1 shipment · 4 pages")).toBeVisible();
     expect(statusReads).toBe(2);
 
     // Disconnecting preserves paused backfill progress + oldest date with year
@@ -296,10 +313,9 @@ describe("ShopConnection", () => {
     await act(() => vi.advanceTimersByTimeAsync(10));
     expect(screen.getByText("Not connected.")).toBeVisible();
     expect(screen.getAllByText("Reconnect required")[0]).toBeVisible();
-    expect(screen.getByText("Nov 4, 2023")).toBeVisible();
-    expect(
-      screen.getByText("33 orders · 1 shipment · 4 pages · 1 unresolved"),
-    ).toBeVisible();
+    expect(screen.getByText("Oldest order seen Nov 4, 2023")).toBeVisible();
+    expect(screen.getByText("33 orders")).toBeVisible();
+    expect(screen.getByText("1 shipment · 4 pages")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Sync now" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Backfill history" }),
@@ -335,7 +351,7 @@ describe("ShopConnection", () => {
     render(<ShopConnection />, { wrapper: harness.wrapper });
     expect(await screen.findByText("Not connected.")).toBeVisible();
     expect(screen.getByRole("button", { name: "Connect Shop" })).toBeVisible();
-    expect(screen.queryByText("Oldest order seen")).toBeNull();
+    expect(screen.queryByText(/Oldest order seen/u)).toBeNull();
     expect(screen.queryByText("Shop source & sync detail")).toBeNull();
   });
 
@@ -351,6 +367,8 @@ describe("ShopConnection", () => {
             syncHealth: {
               upstream429Count: 0,
               localDeferralCount: 0,
+              lastUpstream429At: null,
+              incrementalDays: [],
               latestIncremental: null,
               latestBackfill: null,
               backfill: {
@@ -372,6 +390,9 @@ describe("ShopConnection", () => {
                 unresolvedOrders: 0,
                 oldestPlacedAt: "2022-04-10T18:00:00.000Z",
                 lastPageAt: "2026-12-26T19:00:00.000Z",
+                upstream429Count: 0,
+                localDeferralCount: 0,
+                activity: [],
               },
             },
           }),
@@ -384,9 +405,10 @@ describe("ShopConnection", () => {
     });
 
     render(<ShopConnection />, { wrapper: harness.wrapper });
-    expect(await screen.findByText("Backfill paused")).toBeVisible();
-    expect(screen.getByText("222 orders · 25 pages")).toBeVisible();
-    expect(screen.getByText("Apr 10, 2022")).toBeVisible();
+    expect(await screen.findByText("Paused")).toBeVisible();
+    expect(screen.getByText("222 orders")).toBeVisible();
+    expect(screen.getByText("25 pages")).toBeVisible();
+    expect(screen.getByText("Oldest order seen Apr 10, 2022")).toBeVisible();
     expect(
       screen.getByText(/Shop pagination cursor expired after 25 pages/),
     ).toBeVisible();
@@ -410,6 +432,8 @@ describe("ShopConnection", () => {
           syncHealth: {
             upstream429Count: 0,
             localDeferralCount: 0,
+            lastUpstream429At: null,
+            incrementalDays: [],
             latestIncremental: null,
             latestBackfill: {
               windowFrom: "2026-01-01T08:00:00.000Z",
@@ -434,6 +458,9 @@ describe("ShopConnection", () => {
               unresolvedOrders: 0,
               oldestPlacedAt: "2021-02-03T18:00:00.000Z",
               lastPageAt: "2026-12-25T19:00:00.000Z",
+              upstream429Count: 0,
+              localDeferralCount: 0,
+              activity: [],
             },
           },
         }),
@@ -444,11 +471,10 @@ describe("ShopConnection", () => {
     expect(await screen.findByText("Healthy")).toBeVisible();
     expect(screen.getByText("History backfill")).toBeVisible();
     expect(screen.getByText("Complete")).toBeVisible();
-    expect(
-      screen.getByText("100 orders · 2 shipments · 12 pages"),
-    ).toBeVisible();
-    expect(screen.getByText("Feb 3, 2021")).toBeVisible();
-    expect(screen.queryByText("Latest backfill window")).toBeNull();
+    expect(screen.getByText("100 orders")).toBeVisible();
+    expect(screen.getByText("2 shipments · 12 pages")).toBeVisible();
+    expect(screen.getByText("Oldest order seen Feb 3, 2021")).toBeVisible();
+    expect(screen.queryByText(/Latest backfill window/u)).toBeNull();
   });
 
   it("preserves dated backfill scope and Latest backfill window display", async () => {
@@ -461,6 +487,8 @@ describe("ShopConnection", () => {
           syncHealth: {
             upstream429Count: 0,
             localDeferralCount: 0,
+            lastUpstream429At: null,
+            incrementalDays: [],
             latestIncremental: null,
             latestBackfill: {
               windowFrom: "2026-01-01T08:00:00.000Z",
@@ -485,6 +513,9 @@ describe("ShopConnection", () => {
               unresolvedOrders: 0,
               oldestPlacedAt: "2026-01-02T18:00:00.000Z",
               lastPageAt: "2026-12-20T18:00:00.000Z",
+              upstream429Count: 0,
+              localDeferralCount: 0,
+              activity: [],
             },
           },
         }),
@@ -495,8 +526,8 @@ describe("ShopConnection", () => {
     expect(
       await screen.findByText("Backfill (Jan 1, 2026 – Jan 14, 2026)"),
     ).toBeVisible();
-    expect(screen.getByText("Latest backfill window")).toBeVisible();
-    expect(screen.getByText("Jan 2, 2026")).toBeVisible();
+    expect(screen.getByText(/^Latest backfill window/u)).toBeVisible();
+    expect(screen.getByText("Oldest order seen Jan 2, 2026")).toBeVisible();
   });
 
   it("disables Backfill history while an all-history run is on schedule, and re-enables it when overdue", async () => {
@@ -511,6 +542,8 @@ describe("ShopConnection", () => {
           syncHealth: {
             upstream429Count: 0,
             localDeferralCount: 0,
+            lastUpstream429At: null,
+            incrementalDays: [],
             latestIncremental: null,
             latestBackfill: null,
             backfill: {
@@ -530,7 +563,7 @@ describe("ShopConnection", () => {
     const { unmount } = render(<ShopConnection />, {
       wrapper: harness.wrapper,
     });
-    expect(await screen.findByText("Backfilling history")).toBeVisible();
+    expect(await screen.findByText("Running")).toBeVisible();
     expect(screen.getByText(/Next page in/u)).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Backfill history" }),
@@ -540,7 +573,7 @@ describe("ShopConnection", () => {
     overdue = true;
     harness.queryClient.clear();
     render(<ShopConnection />, { wrapper: harness.wrapper });
-    expect(await screen.findByText("Backfilling history")).toBeVisible();
+    expect(await screen.findByText("Running")).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Backfill history" }),
     ).toBeEnabled();
@@ -558,6 +591,8 @@ describe("ShopConnection", () => {
             syncHealth: {
               upstream429Count: 0,
               localDeferralCount: 0,
+              lastUpstream429At: null,
+              incrementalDays: [],
               latestIncremental: null,
               latestBackfill: null,
               backfill: {
@@ -578,6 +613,9 @@ describe("ShopConnection", () => {
                 unresolvedOrders: 0,
                 oldestPlacedAt: "2026-01-15T18:00:00.000Z",
                 lastPageAt: "2026-12-26T18:30:00.000Z",
+                upstream429Count: 0,
+                localDeferralCount: 0,
+                activity: [],
               },
             },
           }),
@@ -590,7 +628,7 @@ describe("ShopConnection", () => {
     });
 
     render(<ShopConnection />, { wrapper: harness.wrapper });
-    expect(await screen.findByText("Backfill paused")).toBeVisible();
+    expect(await screen.findByText("Paused")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Resume backfill" }));
     await waitFor(() =>
       expect(calls).toContainEqual({

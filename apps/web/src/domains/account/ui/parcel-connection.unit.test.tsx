@@ -42,6 +42,8 @@ const status = (overrides: Partial<ParcelStatusOut> = {}): ParcelStatusOut => ({
     add: quota("parcel:add", 0, 15),
   },
   lastSyncedAt: null,
+  lastUpstream429At: null,
+  syncDays: [],
   ...overrides,
 });
 
@@ -96,7 +98,7 @@ describe("ParcelConnection", () => {
     expect(calls).toEqual([
       { apiKey: SYNTHETIC_KEY, isHouseholdDefault: true },
     ]);
-    expect(screen.getByText("12 recent / 200 cap")).toBeVisible();
+    expect(screen.getByText("12 recent")).toBeVisible();
     expect(screen.queryByText(SYNTHETIC_KEY)).toBeNull();
   });
 
@@ -129,8 +131,8 @@ describe("ParcelConnection", () => {
     expect(
       screen.getByText(/200-delivery store is full/u, { selector: "p" }),
     ).toBeVisible();
-    expect(screen.getByText("7/18 hr")).toBeVisible();
-    expect(screen.getByText("15/15 day")).toBeVisible();
+    expect(screen.getByText("7/18 reads this hour")).toBeVisible();
+    expect(screen.getByText("15/15 adds today")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Clear rate limit" }));
     await waitFor(() => expect(screen.queryByText("Cap paused")).toBeNull());
     expect(calls).toContain("parcel.clearRateLimit");

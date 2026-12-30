@@ -3,23 +3,26 @@ import {
   PARCEL_STORED_DELIVERY_CAP,
   type ParcelStatusOut,
 } from "@cubby/schemas/parcel";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useState } from "react";
 
 import type { SettingsMemberTarget } from "~/domains/account/ui/settings-member-scope";
 import {
-  SourceSyncStrip,
-  type SourceSyncState,
-} from "~/domains/account/ui/source-sync-strip";
+  instantFigure,
+  SourceSyncCard,
+  SyncDayStrip,
+  type SyncJob,
+  type SyncJobState,
+} from "~/domains/account/ui/source-sync-card";
 import {
   formatCountdown,
   useSecondClock,
 } from "~/domains/run/ui/run-health-model";
 import { parcel } from "~/integrations/tanstack-query/generated/domains/parcel.gen";
-import { formatCompactRelative, formatInstant } from "~/lib/date-format";
+import { formatInstant } from "~/lib/date-format";
 import { useDisplayNow } from "~/lib/hooks/use-display-now";
 import { formatCount } from "~/lib/number-format";
-import type { Fact } from "~/ui/domain/facts";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import {
@@ -137,20 +140,6 @@ function ParcelKeyForm({
   );
 }
 
-function capFact(status: ParcelStatusOut): Fact {
-  const recent = status.recentDeliveryCount;
-  return {
-    label: "Deliveries",
-    value: `${recent === null ? "—" : formatCount(recent)} recent / ${PARCEL_STORED_DELIVERY_CAP} cap`,
-    className: "font-mono tabular-nums",
-    tone: status.capReachedAt
-      ? "destructive"
-      : status.capWarning
-        ? "warning"
-        : undefined,
-  };
-}
-
 export function ParcelConnection({
   target,
 }: {
@@ -245,17 +234,12 @@ export function ParcelConnection({
       </Stack>
     );
 
-  const relative = (at: string, format: "monthDayTime" | "clock") =>
-    displayNow === undefined
-      ? formatInstant(at, format)
-      : formatCompactRelative(at, displayNow);
-
-  const stripStatus: SourceSyncState =
+  const state: SyncJobState =
     delay > 0
       ? {
           label: "Rate limited",
           stage: "waiting",
-          reason: formatCountdown(retryAtMs, now),
+          reason: `Retry in ${formatCountdown(retryAtMs, now).replace(/^\+/u, "")}`,
         }
       : data.capReachedAt
         ? {
@@ -266,42 +250,54 @@ export function ParcelConnection({
         : data.lastSyncedAt
           ? { label: "Healthy", stage: "done" }
           : { label: "Connected", stage: "ended" };
-
-  const facts: Fact[] = [
-    {
-      label: "Last sync",
-      value: data.lastSyncedAt
-        ? relative(data.lastSyncedAt, "monthDayTime")
-        : "Not yet",
-      title: data.lastSyncedAt
-        ? formatInstant(data.lastSyncedAt, "timestampExact")
-        : undefined,
-      className: "font-mono tabular-nums",
+  const { read, add } = data.quotas;
+  const today = data.syncDays.at(-1);
+  const burst =
+    data.burstActive && data.burstUntil
+      ? `Every 15 min until ${formatInstant(data.burstUntil, "clock")}`
+      : "Burst polling off";
+  const last429 = data.lastUpstream429At
+    ? instantFigure(data.lastUpstream429At, displayNow)
+    : null;
+  const job: SyncJob = {
+    name: "Routine sync",
+    state,
+    moved: instantFigure(data.lastSyncedAt, displayNow),
+    progress: {
+      value: `${data.recentDeliveryCount === null ? "—" : formatCount(data.recentDeliveryCount)} recent`,
+      detail: `of ${PARCEL_STORED_DELIVERY_CAP} deliveries`,
+      tone: data.capReachedAt
+        ? "destructive"
+        : data.capWarning
+          ? "warning"
+          : undefined,
     },
-    capFact(data),
-    {
-      label: "Read quota",
-      value: `${formatCount(data.quotas.read.used)}/${formatCount(data.quotas.read.limit)} hr`,
-      className: "font-mono tabular-nums",
-      tone: data.quotas.read.remaining === 0 ? "warning" : undefined,
+    pace: today
+      ? {
+          value: countLabel(today.count, "sync", {
+            formatted: true,
+          }),
+          detail: `today · ${burst}`,
+        }
+      : { value: burst },
+    limits: {
+      value: `${formatCount(read.used)}/${formatCount(read.limit)} reads this hour`,
+      detail: (
+        <>
+          <span className="block">
+            {formatCount(add.used)}/{formatCount(add.limit)} adds today
+          </span>
+          <span className="block" title={last429?.title}>
+            {last429 ? <>Last 429 {last429.value}</> : "No 429 recorded"}
+          </span>
+        </>
+      ),
+      tone: read.remaining === 0 || add.remaining === 0 ? "warning" : undefined,
     },
-    {
-      label: "Add quota",
-      value: `${formatCount(data.quotas.add.used)}/${formatCount(data.quotas.add.limit)} day`,
-      className: "font-mono tabular-nums",
-      tone: data.quotas.add.remaining === 0 ? "warning" : undefined,
-    },
-    {
-      label: "Burst polling",
-      value:
-        data.burstActive && data.burstUntil
-          ? `Every 15 min, until ${relative(data.burstUntil, "clock")}`
-          : "Off",
-      title: data.burstUntil
-        ? formatInstant(data.burstUntil, "timestampExact")
-        : undefined,
-    },
-  ];
+    history: (
+      <SyncDayStrip caption="Syncs a day" days={data.syncDays} unit="syncs" />
+    ),
+  };
   const canClearCapPause = data.capReachedAt !== null && delay === 0;
 
   return (
@@ -340,9 +336,9 @@ export function ParcelConnection({
         </StatusText>
       ) : null}
 
-      <SourceSyncStrip
-        status={stripStatus}
-        facts={facts}
+      <SourceSyncCard
+        name="Parcel"
+        jobs={[job]}
         sourcesLinkLabel="Parcel source & sync detail"
         sourcesSource="parcel"
         actions={

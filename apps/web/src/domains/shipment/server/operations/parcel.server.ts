@@ -28,7 +28,7 @@ export const parcelHandlers = implementOperationDomain(parcelContract, {
       context,
       input?.ledgerPartyId,
     );
-    return memberParcelStatus(account, party.id);
+    return memberParcelStatus(context.db, account, party.id);
   },
   connect: async (context, input) => {
     const { party, account } = await memberParcelAccount(
@@ -49,7 +49,7 @@ export const parcelHandlers = implementOperationDomain(parcelContract, {
       context,
       ledgerPartyId,
     );
-    return setParcelHouseholdDefault({
+    return setParcelHouseholdDefault(context.db, {
       ledgerPartyId: party.id,
       account,
       isHouseholdDefault,
@@ -88,8 +88,8 @@ export const parcelHandlers = implementOperationDomain(parcelContract, {
           )
         : null,
       status: returnTargetStatus
-        ? await memberParcelStatus(target, member.id)
-        : await memberParcelStatus(account, party.id),
+        ? await memberParcelStatus(context.db, target, member.id)
+        : await memberParcelStatus(context.db, account, party.id),
     };
   },
   clearRateLimit: async (context, input) => {
@@ -99,7 +99,7 @@ export const parcelHandlers = implementOperationDomain(parcelContract, {
     );
     // The account object clears the gate and the cap pause in one transaction.
     await account.clearRateLimit();
-    return memberParcelStatus(account, party.id);
+    return memberParcelStatus(context.db, account, party.id);
   },
   disconnect: async (context, input) => {
     const { party, account } = await memberParcelAccount(
