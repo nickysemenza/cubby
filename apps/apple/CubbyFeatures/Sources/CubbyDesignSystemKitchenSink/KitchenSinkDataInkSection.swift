@@ -244,9 +244,15 @@ private struct MonogramTileSpecimen: View {
                 tileExample(config.worstCase ? "   " : "Flour", domain: .cook, size: 44)
             }
 
-            Text("People: one, or two who differ").cubbyEyebrow()
+            Text("People: stable IDs, transfer pairs, bare names").cubbyEyebrow()
             HStack(spacing: CubbyTokens.Space.sm) {
-                PeopleMark(people: PeopleMark.inTransferTitle("Avery Lane → Avery Lane"), size: 36)
+                PeopleMark(person: PersonIdentity(id: "LPY-4K7M", name: "Avery Lane"), size: 36)
+                PeopleMark(person: PersonIdentity(id: "LPY-ABCD", name: "Blake Moss"), size: 36)
+                PeopleMark(
+                    people: [
+                        PersonIdentity(id: "LPY-4K7M", name: "Avery Lane"),
+                        PersonIdentity(id: "LPY-ABCD", name: "Blake Moss"),
+                    ], size: 36)
                 PeopleMark(people: PeopleMark.inTransferTitle("Avery Lane → Blake Moss"), size: 36)
             }
         }

@@ -219,7 +219,7 @@ private struct ExperienceCard: View {
             ForEach(experience.participants, id: \.ledgerPartyId) { person in
                 let isMe = person.ledgerPartyId == model.me
                 HStack(spacing: CubbyTokens.Space.sm) {
-                    PeopleMark(people: [person.name], size: 22)
+                    PeopleMark(person: PersonIdentity(id: person.ledgerPartyId, name: person.name), size: 22)
                     Text(isMe ? "You" : person.name).font(.subheadline)
                     Spacer(minLength: CubbyTokens.Space.xs)
                     if let score = person.score {

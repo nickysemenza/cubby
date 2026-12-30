@@ -510,9 +510,10 @@ function PersonAvatarSpecimen() {
         { id: "person-a", name: f.personName },
         { id: "person-b", name: "Jordan Rivera" },
         { id: "person-c", name: "李" },
+        { id: null, name: "Avery Lane" },
       ].map((person) => (
         <span
-          key={person.id}
+          key={person.id ?? person.name}
           className="inline-flex min-w-0 items-center gap-1.5 text-sm"
         >
           <PersonAvatar id={person.id} name={person.name} />

@@ -88,7 +88,7 @@ export function useMemberIdentity({
   userId?: string | null;
   email?: string | null;
   name?: string | null;
-}): { toneKey: string; name: string; image: string | null } {
+}): { toneKey: string | null; name: string; image: string | null } {
   const index = useCachedMemberIndex();
   const user = index
     ? ((ledgerPartyId ? index.byShortcode.get(ledgerPartyId) : undefined) ??
@@ -98,11 +98,7 @@ export function useMemberIdentity({
   const resolvedName =
     user?.name.trim() || name?.trim() || email?.trim() || "Member";
   const toneKey =
-    ledgerPartyId ??
-    user?.ledgerParty?.shortcode ??
-    userId ??
-    email ??
-    resolvedName;
+    ledgerPartyId ?? user?.ledgerParty?.shortcode ?? userId ?? email ?? null;
   return { toneKey, name: resolvedName, image: user?.image ?? null };
 }
 

@@ -85,8 +85,9 @@ export function EntityIdentityMark({
       <span className="relative flex size-full items-center justify-center">
         {people.map((person, index) => (
           <MemberAvatar
-            key={person}
-            name={person}
+            key={person.id ?? person.name}
+            ledgerPartyId={person.id}
+            name={person.name}
             size={avatarSize}
             className={cn(
               people.length === 1 && "size-full",

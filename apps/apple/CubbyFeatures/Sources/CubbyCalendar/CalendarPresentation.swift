@@ -326,8 +326,7 @@ struct CalendarPeople: View {
         if !people.isEmpty {
             HStack(spacing: -4) {
                 ForEach(people) { person in
-                    MonogramTile(title: person.name, domain: EntityKey.ledgerParty.domain, size: size)
-                        .clipShape(Circle())
+                    PeopleMark(person: PersonIdentity(id: person.id, name: person.name), size: size)
                         .overlay(Circle().strokeBorder(CubbyTokens.surface, lineWidth: 1.5))
                         .help(person.label)
                 }

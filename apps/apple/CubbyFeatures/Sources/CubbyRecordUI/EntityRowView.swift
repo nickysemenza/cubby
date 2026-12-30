@@ -204,7 +204,7 @@ package struct EntityRowView: View {
             title: layout.title, imageURL: showsLeadingImage ? presentation.imageURL : nil,
             symbol: EntityCatalog[key].recordSymbol(in: row),
             emoji: showsLeadingImage ? EntityCatalog[key].recordEmoji(in: row) : nil,
-            people: PeopleMark.people(key: key, title: row.title),
+            people: showsLeadingImage ? rowPeople(imageURL: presentation.imageURL) : [],
             titleIdentifier: "entity.row.title.\(key.rawValue).\(row.id)",
             showsFallbackImage: showsLeadingImage && showsFallbackImage
         ) {
@@ -309,6 +309,29 @@ package struct EntityRowView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(CubbyTokens.interaction)
             }
+        }
+    }
+
+    private func rowPeople(imageURL: URL?) -> [PersonIdentity] {
+        switch key {
+        case .ledgerParty:
+            return PeopleMark.people(key: key, id: row.id, title: row.title, imageURL: imageURL)
+        case .ledgerTransfer:
+            let fromName = row.raw.recordValue("fromPartyName")?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let toName = row.raw.recordValue("toPartyName")?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !fromName.isEmpty, !toName.isEmpty {
+                let fromID = row.raw.recordValue("fromPartyId")?.stringValue
+                let toID = row.raw.recordValue("toPartyId")?.stringValue
+                return PeopleMark.deduplicated([
+                    PersonIdentity(id: fromID, name: fromName),
+                    PersonIdentity(id: toID, name: toName),
+                ])
+            }
+            return PeopleMark.inTransferTitle(row.title)
+        default:
+            return []
         }
     }
 

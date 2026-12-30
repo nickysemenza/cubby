@@ -227,11 +227,13 @@ struct AuditEntryRow: View {
 
     private var content: some View {
         let key = EntityKey(rawValue: entry.entityKind.rawValue)
+        let imageURL = entry.displayImage.flatMap { URL(string: $0.representations?.preferred ?? $0.url) }
         return CompactEntityRow(
             title: entry.entityName ?? entry.entityKind.rawValue.capitalized,
-            imageURL: entry.displayImage.flatMap { URL(string: $0.representations?.preferred ?? $0.url) },
+            imageURL: imageURL,
             symbol: key.map { EntityCatalog[$0].icon } ?? .history,
-            people: PeopleMark.people(key: key, title: entry.entityName ?? "")
+            people: PeopleMark.people(
+                key: key, id: entry.entityId, title: entry.entityName ?? "", imageURL: imageURL)
         ) {
             let kind = key.map { EntityCatalog[$0].singular } ?? entry.entityKind.rawValue
             HStack(spacing: CubbyTokens.Space.xs) {
