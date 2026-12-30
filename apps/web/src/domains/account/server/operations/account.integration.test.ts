@@ -15,6 +15,7 @@ import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-l
 import {
   changeMailImport,
   mailImportStatusFor,
+  startMemberMailDiscovery,
 } from "~/domains/purchase-import/server/operations/mail-import-control";
 import {
   GOOGLE_CALENDAR_READONLY_SCOPE,
@@ -23,6 +24,7 @@ import {
 import { account, apikey, session, user } from "~/server/db/auth.schema";
 import { googleCalendarSource } from "~/server/db/google-calendar-schema";
 import { getDb } from "~/server/db/helpers/core";
+import { ledgerParty, run as runTable } from "~/server/db/schema";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
@@ -75,8 +77,13 @@ describe("cross-member household settings operations", () => {
       otherParty.output.id,
       ctx.actor,
     );
+    const [otherPartyRow] = await db
+      .select({ id: ledgerParty.id })
+      .from(ledgerParty)
+      .where(eq(ledgerParty.shortcode, otherParty.output.id));
     return {
       otherUserId,
+      otherPartyId: otherPartyRow!.id,
       selfShortcode: parseShortcodeFor("ledgerParty", selfParty.output.id),
       otherShortcode: parseShortcodeFor("ledgerParty", otherParty.output.id),
     };
@@ -212,7 +219,7 @@ describe("cross-member household settings operations", () => {
   });
 
   it("lets one household member manage another member's Google calendars and mail import switch", async () => {
-    const { otherUserId, otherShortcode, selfShortcode } =
+    const { otherUserId, otherPartyId, otherShortcode, selfShortcode } =
       await seedTwoLinkedMembers();
     const db = getDb(ctx.db);
     const googleAccountId = crypto.randomUUID();
@@ -354,5 +361,26 @@ describe("cross-member household settings operations", () => {
       member: otherShortcode,
     });
     expect(mailAfter.mailboxes[0]?.enabled).toBe(true);
+
+    // Starting Mail discovery for Sam must assign the Run to Sam's party and userId.
+    const startedMail = await startMemberMailDiscovery(
+      req,
+      "sam-google-mailbox",
+      { broad: false, member: otherShortcode },
+    );
+    expect(startedMail.started).toBeGreaterThan(0);
+    const mailRuns = await db
+      .select({
+        ledgerPartyId: runTable.ledgerPartyId,
+        actorUserId: runTable.actorUserId,
+        purpose: runTable.purpose,
+      })
+      .from(runTable)
+      .where(eq(runTable.purpose, "mail_discovery"));
+    expect(mailRuns.length).toBeGreaterThan(0);
+    for (const row of mailRuns) {
+      expect(row.actorUserId).toBe(otherUserId);
+      expect(row.ledgerPartyId).toBe(otherPartyId);
+    }
   });
 });

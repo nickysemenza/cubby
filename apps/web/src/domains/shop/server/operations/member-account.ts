@@ -21,10 +21,13 @@ export async function memberShopAccount(
   targetMember?: LedgerPartyShortcode,
 ) {
   requireMemberControl(context.actorContext);
-  const { party } = await resolveTargetMemberParty(context, targetMember);
+  const { party, userId } = await resolveTargetMemberParty(
+    context,
+    targetMember,
+  );
   const account = externalAccountStub("shop", party.id);
   if (!account) throw new Error("Shop storage is unavailable.");
-  return { party, account };
+  return { party, userId, account };
 }
 
 /**
