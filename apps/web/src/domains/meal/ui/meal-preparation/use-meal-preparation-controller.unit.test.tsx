@@ -180,7 +180,7 @@ it("numbers open leftovers from another meal on the same day", () => {
     },
   });
   client.setQueryData(
-    meal.getByDateRange.queryKey({ from: "2026-02-13", to: "2026-03-15" }),
+    meal.getByDateRange.queryKey({ from: "2026-03-08", to: "2026-03-15" }),
     [currentMeal, sameDayMeal],
   );
 
