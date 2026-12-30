@@ -1,4 +1,5 @@
 import type { CalendarDaySummary, CalendarItem } from "@cubby/schemas/calendar";
+import type { ProductColorFact } from "@cubby/schemas/color";
 import type { DiaryWeekOut } from "@cubby/schemas/diary";
 import {
   ingredientShortcode,
@@ -651,7 +652,13 @@ function GardenWorkbenchSpecimen() {
   );
 }
 
-const COLOR_STATES = [
+const COLOR_STATES: readonly {
+  readonly label: string;
+  readonly color: Pick<
+    ProductColorFact,
+    "name" | "pattern" | "hexes" | "drawing"
+  >;
+}[] = [
   {
     label: "Solid",
     color: { name: "Marine Blue", pattern: "solid", hexes: ["#0078BF"] },
@@ -673,6 +680,99 @@ const COLOR_STATES = [
     color: { name: "True Black", pattern: "solid", hexes: ["#1A1A1C"] },
   },
   {
+    label: "Clear",
+    color: {
+      name: "Clear",
+      pattern: "unknown",
+      hexes: [],
+      drawing: { kind: "clear", hexes: [] },
+    },
+  },
+  {
+    label: "Segments, three",
+    color: {
+      name: "Black/White/Navy",
+      pattern: "many",
+      hexes: [],
+      drawing: { kind: "segments", hexes: ["#242428", "#F5F5F3", "#273C60"] },
+    },
+  },
+  {
+    label: "Segments, four",
+    color: {
+      name: "White, green, silver, navy",
+      pattern: "many",
+      hexes: [],
+      drawing: {
+        kind: "segments",
+        hexes: ["#F5F5F3", "#50804C", "#A7A9AD", "#273C60"],
+      },
+    },
+  },
+  {
+    label: "Rainbow",
+    color: {
+      name: "Multicolor",
+      pattern: "many",
+      hexes: [],
+      drawing: { kind: "rainbow", hexes: [] },
+    },
+  },
+  {
+    label: "Stripe",
+    color: {
+      name: "Mint stripe",
+      pattern: "unknown",
+      hexes: [],
+      drawing: { kind: "stripe", hexes: ["#9ED9B0", "#F5F5F3"] },
+    },
+  },
+  {
+    label: "Plaid",
+    color: {
+      name: "Black plaid",
+      pattern: "unknown",
+      hexes: [],
+      drawing: { kind: "plaid", hexes: ["#242428", "#A7A9AD"] },
+    },
+  },
+  {
+    label: "Dots, light",
+    color: {
+      name: "Pink with white dots",
+      pattern: "unknown",
+      hexes: [],
+      drawing: { kind: "dots", hexes: ["#CF7596", "#F5F5F3"] },
+    },
+  },
+  {
+    label: "Dots, dark",
+    color: {
+      name: "White with dark dots",
+      pattern: "unknown",
+      hexes: [],
+      drawing: { kind: "dots", hexes: ["#F5F5F3", "#242428"] },
+    },
+  },
+  {
+    label: "Leopard",
+    color: {
+      name: "Leopard",
+      pattern: "unknown",
+      hexes: [],
+      drawing: { kind: "leopard", hexes: ["#D2A565", "#5B3A22"] },
+    },
+  },
+  {
+    label: "Snake",
+    color: {
+      name: "Snake print",
+      pattern: "unknown",
+      hexes: [],
+      drawing: { kind: "snake", hexes: ["#D2A565", "#5B3A22"] },
+    },
+  },
+  {
     label: "Unknown, name only",
     color: { name: "Driftwood", pattern: "unknown", hexes: [] },
   },
@@ -680,12 +780,12 @@ const COLOR_STATES = [
     label: "Many, text only",
     color: { name: "Red / White / Blue", pattern: "many", hexes: [] },
   },
-] as const;
+];
 
 function ProductColorSpecimen() {
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-4">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(11.5rem,1fr))] gap-4">
         {COLOR_STATES.map(({ label, color }) => {
           const fact = { ...color, hexes: [...color.hexes], families: [] };
           return (
@@ -696,7 +796,7 @@ function ProductColorSpecimen() {
               <span className="text-sm">
                 <ColorLabel color={fact} size="sm" />
               </span>
-              {color.pattern === "many" ? null : (
+              {color.pattern === "many" && !color.drawing ? null : (
                 <ColorSwatch color={fact} size="lg" />
               )}
             </Demo>

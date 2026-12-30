@@ -1,9 +1,12 @@
 import type {
   ColorRecord,
   ColorSource,
+  ProductColorDrawing,
   ProductColorFact,
 } from "@cubby/schemas/color";
 import { countLabel } from "@cubby/schemas/values/pluralize";
+
+import { validColorDrawing } from "./color-swatch";
 
 const SOURCE_TEXT: Record<ColorSource, string> = {
   manufacturer: "From the maker",
@@ -12,12 +15,33 @@ const SOURCE_TEXT: Record<ColorSource, string> = {
   member: "Set by you",
 };
 
+const DRAWING_TEXT: Record<ProductColorDrawing["kind"], string> = {
+  clear: "See-through",
+  rainbow: "Several colors",
+  segments: "Several colors",
+  stripe: "Patterned",
+  plaid: "Patterned",
+  dots: "Patterned",
+  leopard: "Patterned",
+  snake: "Patterned",
+};
+
+/** Plain words for a valid swatch drawing, or null when none applies. */
+export function drawingSourceText(
+  drawing: ProductColorFact["drawing"],
+): string | null {
+  const valid = validColorDrawing(drawing);
+  return valid ? DRAWING_TEXT[valid.kind] : null;
+}
+
 /** Where a color's shade comes from, in plain words. */
 export function shadeSourceText(
   record: Pick<ColorRecord, "hex" | "source"> | null,
-  shade: Pick<ProductColorFact, "from" | "pattern">,
+  shade: Pick<ProductColorFact, "from" | "pattern" | "drawing">,
 ): string {
   if (record?.hex) return SOURCE_TEXT[record.source];
+  const drawn = drawingSourceText(shade.drawing);
+  if (drawn) return drawn;
   if (shade.from === "word") return "Uses the typical shade";
   if (shade.from === "family") return "Uses the family’s standard shade";
   return shade.pattern === "many" ? "Several colors" : "No shade yet";
@@ -30,8 +54,14 @@ export const MIXED_NAME =
 /** A name drawn from the colors inside it, with no entry of its own. */
 export const isMixedName = (
   record: ColorRecord | null,
-  { pattern }: Pick<ProductColorFact, "pattern">,
-): boolean => record === null && (pattern === "split" || pattern === "many");
+  { pattern, drawing }: Pick<ProductColorFact, "pattern" | "drawing">,
+): boolean => {
+  if (record !== null) return false;
+  const valid = validColorDrawing(drawing);
+  if (valid?.kind === "segments") return true;
+  if (valid?.kind === "rainbow") return false;
+  return pattern === "split" || pattern === "many";
+};
 
 export function productUseText(count: number, own: number): string {
   if (count === 0) return "No products use this color";
