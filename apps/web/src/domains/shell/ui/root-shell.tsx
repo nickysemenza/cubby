@@ -21,6 +21,7 @@ import { authClient } from "~/lib/auth-client";
 import { recoverFromStaleAsset } from "~/lib/deploy-recovery";
 import { useAppearanceSync } from "~/lib/hooks/use-appearance";
 import { useDebug } from "~/lib/hooks/use-debug";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { useAppViewportBounds } from "~/lib/hooks/use-virtual-keyboard";
 import {
   isNativeWorkspacePage,
@@ -68,7 +69,22 @@ const loadTanStackDevtools = createClientOnlyFn(
 );
 const TanStackDevtoolsMount = React.lazy(loadTanStackDevtools);
 
+/**
+ * Refuses input until the page itself is hydrated. This sits in the root route
+ * rather than the document because the router puts a Suspense boundary between
+ * the two: the document hydrates first, and a tap in that gap lands on server
+ * markup React may still replace.
+ */
 export function RootComponent() {
+  const hydrated = useHydrated();
+  return (
+    <div className="contents" inert={!hydrated}>
+      <RootShell />
+    </div>
+  );
+}
+
+function RootShell() {
   useAppearanceSync();
   const nativeWorkspaceParam = rootRoute.useSearch({
     select: (search) => search.nativeWorkspace,
