@@ -17,6 +17,7 @@ import {
 } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { Picker } from "~/ui/forms/picker";
+import { Badge } from "~/ui/primitives/badge";
 import { Panel } from "~/ui/surfaces/panel";
 
 import { OutingStatStrip } from "./how-calculated-disclosure";
@@ -30,7 +31,6 @@ import {
   reportChartStyle,
   ReportList,
   stackedBar,
-  Tag,
 } from "./report-kit";
 
 // ─── 7. Taste over time ─────────────────────────────────────────────────────
@@ -102,9 +102,9 @@ export function TasteOverTimeView({ report }: { report: TasteOverTimeReport }) {
   return (
     <div className="space-y-4">
       <Panel tone="muted" flush className="p-3 text-xs text-muted-foreground">
-        <Tag variant="warning" className="mr-2">
+        <Badge size="xs" variant="warning" className="mr-2">
           Retrospective
-        </Tag>
+        </Badge>
         {report.retrospectiveNotice}
       </Panel>
 
@@ -245,22 +245,22 @@ export function EntertainmentSpendingView({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <Tag variant="info">
+        <Badge size="xs" variant="info">
           {report.dateBasis === "outing"
             ? "Outing-date view"
             : "Purchase-date view"}
-        </Tag>
+        </Badge>
         <span>{report.dateBasisLabel}</span>
         {summary.deduplicatedOverlapCount > 0 && (
-          <Tag variant="positive">
+          <Badge size="xs" variant="positive">
             {formatCount(summary.deduplicatedOverlapCount)} dual-linked expenses
             deduplicated
-          </Tag>
+          </Badge>
         )}
         {summary.undatedExcludedCount > 0 && (
-          <Tag variant="warning">
+          <Badge size="xs" variant="warning">
             {formatCount(summary.undatedExcludedCount)} undated excluded
-          </Tag>
+          </Badge>
         )}
       </div>
 
@@ -318,11 +318,13 @@ export function EntertainmentSpendingView({
                 record={{ id: row.expenseId, name: row.name }}
               />
               {highlightBadge}
-              <Tag variant="secondary">
+              <Badge size="xs" variant="secondary">
                 {BUCKETS.find((bucket) => bucket.key === row.bucket)?.label}
-              </Tag>
+              </Badge>
               {row.linkSource === "both_outing_and_project" && (
-                <Tag variant="outline">Outing + Project (deduped)</Tag>
+                <Badge size="xs" variant="outline">
+                  Outing + Project (deduped)
+                </Badge>
               )}
               <RecordRef entity="outing" record={row.outing} />
               <RecordRef entity="project" record={row.project} />
@@ -538,13 +540,13 @@ export function CollectionOverlapView({
               <div className="flex flex-wrap items-center gap-1.5">
                 <RecordRef entity="artist" record={row.artist} />
                 {highlightBadge}
-                <Tag variant={OVERLAP_BADGE[row.status].variant}>
+                <Badge size="xs" variant={OVERLAP_BADGE[row.status].variant}>
                   {OVERLAP_BADGE[row.status].label}
-                </Tag>
+                </Badge>
                 {row.groupCreditSeenSetCount > 0 && (
-                  <Tag variant="outline">
+                  <Badge size="xs" variant="outline">
                     +{formatCount(row.groupCreditSeenSetCount)} group credit
-                  </Tag>
+                  </Badge>
                 )}
               </div>
               <span className="font-mono text-muted-foreground tabular-nums">
@@ -561,9 +563,9 @@ export function CollectionOverlapView({
                   >
                     <RecordRef entity="product" record={prod} />
                     {prod.isCompilation && (
-                      <Tag variant="plum">
+                      <Badge size="xs" variant="plum">
                         Compilation ({formatCount(prod.linkedArtistCount)})
-                      </Tag>
+                      </Badge>
                     )}
                   </span>
                 ))}

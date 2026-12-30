@@ -4,8 +4,7 @@ import type { HTMLAttributes, ReactNode } from "react";
 
 type EmptyStateProps = Omit<HTMLAttributes<HTMLDivElement>, "children"> & {
   /**
-   * `inline`: one muted line in a dashed slot inside a section, with inline
-   * links ("No purchases yet. Add one or import an order email.").
+   * `inline`: one plain muted line inside a section, with inline links ("No purchases yet. Add one or import an order email.").
    * `page`: a whole table or page — a centred icon, one sentence and one
    * secondary button.
    */
@@ -36,7 +35,7 @@ export function EmptyState({
         data-slot="empty-state"
         data-size="inline"
         className={cn(
-          "rounded-sheet border border-dashed border-hairline-strong px-3 py-2 text-sm/4.5 text-muted-foreground [&_a]:text-link [&_a]:hover:underline",
+          "text-sm/4.5 text-muted-foreground [&_a]:text-link [&_a]:hover:underline",
           className,
         )}
         {...props}
