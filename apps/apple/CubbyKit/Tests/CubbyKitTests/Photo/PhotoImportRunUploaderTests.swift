@@ -292,7 +292,7 @@ struct PhotoImportRunUploaderTests {
         #expect(hashes[2] == cachedHash)
         #expect(items[2]["sourceFingerprint"]?["hash"]?.stringValue == fingerprint.hash.hex)
         let existingID = ImageCode("IMG-ORIGINAL")
-        let index = try HashIndex(entries: [
+        let index = HashIndex(entries: [
             ImageHashEntry(id: existingID, perceptualHash: hashes[0], width: heic.width, height: heic.height)
         ])
         #expect(

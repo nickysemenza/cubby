@@ -16,7 +16,7 @@ struct PhotoMatchDeltaTests {
     }
 
     private func fullMatch(_ entries: [ImageHashEntry]) throws -> [DedupCandidate] {
-        try HashIndex(entries: entries).candidates(for: query)
+        HashIndex(entries: entries).candidates(for: query)
     }
 
     /// Every case must end where a full re-match against the new index would, and re-applying the
@@ -39,7 +39,7 @@ struct PhotoMatchDeltaTests {
         let oldEntries = old.map { entry($0.0, hash: $0.1) }
         let newEntries = new.map { entry($0.0, hash: $0.1) }
         let stored = try fullMatch(oldEntries)
-        let delta = try PhotoMatchDelta(
+        let delta = PhotoMatchDelta(
             previous: Dictionary(uniqueKeysWithValues: oldEntries.map { ($0.id, $0.matchDigest) }),
             current: newEntries)
         let updated = delta.apply(to: stored, query: query)
@@ -49,7 +49,7 @@ struct PhotoMatchDeltaTests {
 
     @Test func anEmptySnapshotTreatsEveryEntryAsChanged() throws {
         let entries = [entry("IMG-A", hash: 0), entry("IMG-B", hash: 0xFFFF)]
-        let delta = try PhotoMatchDelta(previous: [:], current: entries)
+        let delta = PhotoMatchDelta(previous: [:], current: entries)
         #expect(delta.affectedIDs == [ImageCode("IMG-A"), ImageCode("IMG-B")])
         #expect(delta.apply(to: [], query: query) == (try fullMatch(entries)))
     }

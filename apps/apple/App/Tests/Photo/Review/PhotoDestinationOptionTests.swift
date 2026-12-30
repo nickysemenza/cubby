@@ -67,7 +67,7 @@ struct PhotoAttachMatchTests {
 
     @Test func macUploadUsesTheLiveAttachmentAndExactBytes() throws {
         let hash = try PerceptualHash64(hex: "cafecafecafecafe")
-        let index = try HashIndex(entries: [
+        let index = HashIndex(entries: [
             ImageHashEntry(id: macUpload, perceptualHash: hash, width: 1000, height: 500)
         ])
         let candidates = index.candidates(for: HashQuery(perceptualHash: hash, aspectRatio: 2))

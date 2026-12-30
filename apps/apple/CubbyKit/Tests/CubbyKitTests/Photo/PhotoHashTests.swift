@@ -73,7 +73,7 @@ struct HashIndexTests {
                 sourceFingerprint: SourceFingerprint(hash: base, aspectRatio: 0.5)),
             ImageHashEntry(id: ImageCode("IMG-FAR"), perceptualHash: far, width: 1000, height: 500),
         ]
-        let index = try HashIndex(entries: entries)
+        let index = HashIndex(entries: entries)
         let candidates = index.candidates(
             for: HashQuery(
                 perceptualHash: base,
@@ -106,7 +106,7 @@ struct HashIndexTests {
     @Test func comparesEditedSourcesAcrossStoredContentAndSourceFields() throws {
         let original = PerceptualHash64(value: 0)
         let edit = PerceptualHash64(value: 0xff00)
-        let index = try HashIndex(entries: [
+        let index = HashIndex(entries: [
             ImageHashEntry(
                 id: ImageCode("IMG-ORIGINAL"), perceptualHash: original, width: 600, height: 400),
             ImageHashEntry(
@@ -137,7 +137,7 @@ struct HashIndexTests {
     @Test func exactContentMatchSortsAheadOfSourceEvidenceForTheSameImage() throws {
         let hash = PerceptualHash64(value: 42)
         let fingerprint = SourceFingerprint(hash: hash, aspectRatio: 1.5)
-        let index = try HashIndex(entries: [
+        let index = HashIndex(entries: [
             ImageHashEntry(
                 id: ImageCode("IMG-BOTH"), perceptualHash: hash,
                 sourceFingerprint: fingerprint, width: 600, height: 400)
@@ -200,7 +200,7 @@ struct PhotoMatchDiagnosticsTests {
                 inputs: .init(file: input, thumbnail: input, materialized: input),
                 loadedServerEntries: [entry], expectedOwnerShortcode: "PRD-2345"))
         let evaluation = try #require(report.entries.first)
-        let candidate = try HashIndex(entries: [entry]).candidates(for: query).first
+        let candidate = HashIndex(entries: [entry]).candidates(for: query).first
         #expect(evaluation.thumbnailToContent?.distance == distance)
         #expect(evaluation.thumbnailToContent?.verdict.candidateConfidence == candidate?.confidence)
         #expect(evaluation.registeredQueryToContent?.verdict == evaluation.thumbnailToContent?.verdict)

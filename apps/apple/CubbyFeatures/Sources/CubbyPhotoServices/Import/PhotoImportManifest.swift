@@ -1571,9 +1571,10 @@ package final class PhotoImportManifest {
                 sourceFingerprint: query.sourceFingerprint,
                 width: width, height: height)
         }
-        guard !entries.isEmpty, !Task.isCancelled, let index = try? HashIndex(entries: entries) else {
+        guard !entries.isEmpty, !Task.isCancelled else {
             return [:]
         }
+        let index = HashIndex(entries: entries)
         let rows = Array(queries)
         return Dictionary(
             uniqueKeysWithValues: zip(rows, index.candidatesBatch(for: rows.map(\.value))).map {

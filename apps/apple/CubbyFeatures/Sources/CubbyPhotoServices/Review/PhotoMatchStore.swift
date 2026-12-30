@@ -451,7 +451,7 @@ package final class PhotoMatchStore {
                 // matched earlier this session) only needs the entries that changed since then —
                 // re-matching every registered photo against the whole index on each refresh
                 // (after every import, too) was a full library x index pass once results persist.
-                let delta = try PhotoMatchDelta(previous: previousDigests, current: items)
+                let delta = PhotoMatchDelta(previous: previousDigests, current: items)
                 let known = queries.filter { serverCandidates[$0.key] != nil }
                 if !delta.isEmpty, !known.isEmpty {
                     let stored = serverCandidates.filter { known[$0.key] != nil }
@@ -775,7 +775,7 @@ package final class PhotoMatchStore {
         let lanes = max(1, min(ProcessInfo.processInfo.activeProcessorCount - 1, pairs.count / 16))
         let chunkSize = 2_048
         let task = Task.detached(priority: .utility) {
-            let index = try HashIndex(entries: entries)
+            let index = HashIndex(entries: entries)
             return try await withThrowingTaskGroup(of: [(String, [DedupCandidate])].self) { group in
                 let perLane = (pairs.count + lanes - 1) / lanes
                 for lane in 0..<lanes {

@@ -529,7 +529,7 @@ package final class PhotoLibraryStore: NSObject, PHPhotoLibraryChangeObserver {
         do {
             let state = try await analysisStore.matchState(host: host)
             let hashes = try await analysisStore.hashes(for: unchecked.map(\.localIdentifier))
-            let delta = try PhotoMatchDelta(previous: state.indexDigests, current: entries)
+            let delta = PhotoMatchDelta(previous: state.indexDigests, current: entries)
             let partition = await Self.partitionSaved(
                 PhotoAssets(assets: unchecked), saved: state.matches, hashes: hashes)
             let (queries, stored, cold) = (partition.queries, partition.stored, partition.cold)

@@ -19,13 +19,13 @@ public struct PhotoMatchDelta: Sendable {
 
     /// `previous` is the digest snapshot the stored results reflect (empty on a first run, which
     /// makes every current entry `changed`).
-    public init(previous: [ImageCode: UInt64], current: [ImageHashEntry]) throws {
+    public init(previous: [ImageCode: UInt64], current: [ImageHashEntry]) {
         let changed = current.filter { previous[$0.id] != $0.matchDigest }
         let currentIDs = Set(current.map(\.id))
         let removed = previous.keys.filter { !currentIDs.contains($0) }
         self.changed = changed
         affectedIDs = Set(changed.map(\.id)).union(removed)
-        changedIndex = try HashIndex(entries: changed)
+        changedIndex = HashIndex(entries: changed)
     }
 
     public func apply(to stored: [DedupCandidate], query: HashQuery) -> [DedupCandidate] {
