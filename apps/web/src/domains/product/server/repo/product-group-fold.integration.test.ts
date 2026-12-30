@@ -735,6 +735,9 @@ describe("product list server-side group folding", () => {
       count: { value: "4-Pack", from: "size" },
     });
 
+    // Price sorts read the stored price.
+    await drainStoredDerived(ctx.db);
+
     const ops = await listOperations("product");
     const kernelCtx = buildKernelContext(ctx.db);
     const folded = await ops.listFields(
