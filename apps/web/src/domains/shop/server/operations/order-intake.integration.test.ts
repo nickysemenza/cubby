@@ -1722,6 +1722,7 @@ it("does not choose between two Purchases whose lines add up to its total", asyn
 
 it.each([
   ["an unpriced line", { cost: null }],
+  ["an unpriced discount", { cost: null, lineKind: "discount" }],
   ["a reimbursement", { cost: 0n, economicRole: "reimbursement" }],
   ["a planned line", { cost: 0n, future: true }],
   ["an unitemized charge", { cost: 0n, lineBasis: "allocation" }],
@@ -1751,32 +1752,70 @@ it.each([
   expect(purchaseId).not.toBe(other.id);
 });
 
-it("does not match a Purchase another Shop order holds", async () => {
+it.each(["another order", "another member's order with the same ID"])(
+  "does not match a Purchase held by %s",
+  async (holder) => {
+    const { party, vendor: seller } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+    );
+    const runId = await startShopSync(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      "incremental",
+    );
+    const paid = await untotaledPurchase(party, seller, "SYN-86", "2026-09-01");
+    const other = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other member",
+      kind: "member",
+    });
+    const isSameMember = holder === "another order";
+    const { shopifyOrderId: _id, ...row } = (
+      await mapShopOrder({
+        ...shopOrderFixture(),
+        ...(isSameMember ? { id: "synthetic-first-order" } : {}),
+      })
+    ).row;
+    await insertWithShortcode(ctx.db, "shopOrder", {
+      ...row,
+      ledgerPartyId: isSameMember ? party.id : other.id,
+      vendorId: seller.id,
+      linkedPurchaseId: paid.id,
+      lastSyncedAt: new Date("2026-09-02T12:00:00Z"),
+    });
+    const { purchaseId } = await intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      runId,
+      await mapShopOrder({ ...shopOrderFixture(), permalink_url: null }),
+      seller.id,
+    );
+    expect(purchaseId).not.toBe(paid.id);
+  },
+);
+
+it("stops accepting a link by total once Shop prints another number", async () => {
   const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
   const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
-  const paid = await untotaledPurchase(party, seller, "SYN-86", "2026-09-01");
-  const { shopifyOrderId: _id, ...row } = (
-    await mapShopOrder({ ...shopOrderFixture(), id: "synthetic-first-order" })
-  ).row;
-  await insertWithShortcode(ctx.db, "shopOrder", {
-    ...row,
-    ledgerPartyId: party.id,
-    vendorId: seller.id,
-    linkedPurchaseId: paid.id,
-    lastSyncedAt: new Date("2026-09-02T12:00:00Z"),
-  });
-  const { purchaseId } = await intakeShopOrder(
-    ctx.db,
-    ctx.actor,
-    party.id,
-    runId,
-    await mapShopOrder({
-      ...shopOrderFixture(),
-      permalink_url: null,
-    }),
-    seller.id,
+  const paid = await untotaledPurchase(party, seller, "SYN-8700", "2026-09-01");
+  const lines = await liveLines(paid.id);
+  const sync = async (printed: object) =>
+    intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      runId,
+      await mapShopOrder({ ...shopOrderFixture(), ...printed }),
+      seller.id,
+    );
+  expect((await sync({})).purchaseId).toBe(paid.id);
+  expect((await sync({ order_number: "SYN-8700" })).purchaseId).toBe(paid.id);
+  expect((await sync({ order_number: "SYN-9900" })).purchaseId).not.toBe(
+    paid.id,
   );
-  expect(purchaseId).not.toBe(paid.id);
+  expect(await liveLines(paid.id)).toEqual(lines);
 });
 
 it("links the Shop order to the paid Purchase once its own copy is deleted", async () => {

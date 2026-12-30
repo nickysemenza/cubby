@@ -312,7 +312,7 @@ export const linesAccountForTotal = (total: bigint) =>
     sql`${total}::bigint > 0`,
     sql`(
       SELECT sum(e."costMinor") = ${total}::bigint AND bool_and(coalesce(
-        NOT e.future AND e."economicRole" = ${sqlEnumConstant(expenseEconomicRoleSchema, "vendor")}
+        e."costMinor" IS NOT NULL AND NOT e.future AND e."economicRole" = ${sqlEnumConstant(expenseEconomicRoleSchema, "vendor")}
         AND e."lineBasis" = ${sqlEnumConstant(expenseLineBasisSchema, "item_line")}
         AND (e."costMinor" >= 0 OR e."lineKind" IN (
           ${sqlEnumConstant(expenseLineKindSchema, "discount")},
@@ -324,6 +324,12 @@ export const linesAccountForTotal = (total: bigint) =>
       WHERE e."purchaseId" = ${purchase.id} AND ${notDeleted("e")}
     )`,
   )!;
+
+/** The merchant's own order number, when the Shop payload prints one. */
+export const printedNumber = (row: { rawPayload: unknown }) => {
+  const payload = z.record(z.string(), z.json()).safeParse(row.rawPayload).data;
+  return payload ? shopPrintedOrderNumber(payload) : null;
+};
 
 /** Find the legacy Purchase after the caller rules out held order aliases. */
 export async function legacyMailPurchase(
@@ -374,8 +380,7 @@ export async function legacyMailPurchase(
 
   // The merchant's printed order number is the identity its mail cites; one
   // unbridged Purchase of this Vendor printing it is the same order.
-  const payload = z.record(z.string(), z.json()).safeParse(row.rawPayload).data;
-  const printed = payload ? shopPrintedOrderNumber(payload) : null;
+  const printed = printedNumber(row);
   if (printed) {
     const byNumber = await queryLegacyCandidates(
       vendorOrderIdsSql(purchase.orderId, [printed]),
@@ -408,7 +413,10 @@ export async function legacyMailPurchase(
                 notDeleted(shopOrder),
                 eq(shopOrder.source, "shopify"),
                 eq(shopOrder.linkedPurchaseId, purchase.id),
-                ne(shopOrder.shopOrderId, row.shopOrderId),
+                or(
+                  ne(shopOrder.ledgerPartyId, member),
+                  ne(shopOrder.shopOrderId, row.shopOrderId),
+                ),
               ),
             ),
         ),
