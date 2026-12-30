@@ -446,15 +446,15 @@ type PricedPage = Pick<BrowserClipInput, "pagePrice" | "jsonLd">;
 
 /**
  * Whether the reader's price may stand in: the page's markup states none, for
- * one product. An older extension sends no verdict, so any price field left in
- * its markup keeps the price blank.
+ * one product. The markup is checked here too, as an older extension sends no
+ * verdict.
  */
 export const readerMayPrice = ({ pagePrice, jsonLd = [] }: PricedPage) =>
-  (pagePrice
-    ? pagePrice.kind === "none"
-    : !jsonLdNodes(jsonLd).some((node) =>
-        Object.keys(node).some((key) => /price(?!Range)/iu.test(key)),
-      )) && markupProducts(jsonLd).length <= 1;
+  (pagePrice?.kind ?? "none") === "none" &&
+  !jsonLdNodes(jsonLd).some((node) =>
+    Object.keys(node).some((key) => /price(?!Range)/iu.test(key)),
+  ) &&
+  markupProducts(jsonLd).length <= 1;
 
 /**
  * The price a clip saves. Capture's `pagePrice` verdict, judged on the whole

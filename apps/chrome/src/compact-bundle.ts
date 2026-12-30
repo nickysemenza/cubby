@@ -20,6 +20,10 @@
  */
 
 import type { PagePrice } from "@cubby/schemas/browser-companion";
+import type { pagePrice } from "@cubby/schemas/values/page-price";
+
+/** `pagePrice`, which the build writes into the reader below. */
+declare const PAGE_PRICE: typeof pagePrice | undefined;
 
 /** What the page itself suggests; `inspect.ts` decides the final kind. */
 type BundleKind = "order" | "product" | "recipe" | "pdf" | "page";
@@ -113,7 +117,7 @@ export type PageBundle = {
     alt?: string;
   }[];
   jsonLd: unknown[];
-  /** Judged beside this read by `pagePrice`, from the page's raw JSON-LD. */
+  /** `pagePrice` of the raw scripts this read scrubbed; the build adds it. */
   pagePrice?: PagePrice;
   labelEvidenceComplete?: boolean;
   recipeHtml?: string;
@@ -267,6 +271,7 @@ export function compactPageBundle(
   if (!limits) return { url: location.href, reason: challengeReason };
   if (limits.stopOnChallenge && challengeReason)
     throw new Error("The page needs the member to continue.");
+  // PAGE_PRICE is declared here by the build.
   const mode = limits.mode ?? "evidence";
   const investigation = mode === "investigation";
   const fullRead = investigation || mode === "evidence";
@@ -572,11 +577,12 @@ export function compactPageBundle(
         identifiers[key] = String(value).slice(0, 60);
     }
   };
+  const ldScripts = Array.from(
+    document.querySelectorAll('script[type="application/ld+json"]'),
+    (script) => script.textContent ?? "",
+  );
   const readJsonLd = (): void => {
-    for (const script of document.querySelectorAll<HTMLScriptElement>(
-      'script[type="application/ld+json"]',
-    )) {
-      const text = script.textContent ?? "";
+    for (const text of ldScripts) {
       if (text.length > jsonBudget || jsonLd.length >= 10) {
         labelEvidenceComplete = false;
         continue;
@@ -3747,6 +3753,9 @@ export function compactPageBundle(
     tables,
     ...(tableAssets.length ? { tableAssets } : {}),
     jsonLd,
+    ...(mode === "evidence" && typeof PAGE_PRICE === "function"
+      ? { pagePrice: PAGE_PRICE(location.href, ldScripts, jsonLd) }
+      : {}),
     labelEvidenceComplete,
     ...(recipeHtml ? { recipeHtml } : {}),
     headings,

@@ -17,7 +17,6 @@ import {
   browserContextOut,
 } from "@cubby/schemas/browser-clip-response";
 import { isErrorPageTitle } from "@cubby/schemas/values/browser-capture";
-import { pagePrice } from "@cubby/schemas/values/page-price";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { bundleLimits, RECIPE_HTML_LIMIT } from "./bundle-limits.ts";
 import {
@@ -209,9 +208,8 @@ export async function readBundleDocument(
   const jsonLdSchema = (cachedJsonLdSchema ??= (
     await captureWasm()
   ).json_ld_schema());
-  const target = { tabId, ...(documentId && { documentIds: [documentId] }) };
-  const read = chrome.scripting.executeScript({
-    target,
+  const [injected] = await chrome.scripting.executeScript({
+    target: { tabId, ...(documentId && { documentIds: [documentId] }) },
     func: compactPageBundle,
     args: [
       {
@@ -221,24 +219,8 @@ export async function readBundleDocument(
       },
     ],
   });
-  // Queued right behind the read. The page scrubs and shortens its JSON-LD
-  // for the read, so only the page itself can still judge its price.
-  const judged =
-    mode === "evidence"
-      ? chrome.scripting
-          .executeScript({ target, func: pagePrice, args: [tab.url] })
-          .catch(() => [])
-      : null;
-  const [injected] = await read;
   if (documentId && injected?.documentId !== documentId) return null;
   const bundle = injected?.result ?? null;
-  if (bundle && judged) {
-    const [verdict] = await judged;
-    bundle.pagePrice =
-      verdict?.result && verdict.documentId === injected?.documentId
-        ? verdict.result
-        : { kind: "unclear" };
-  }
   // The page may have navigated to a denied URL while it was read, or
   // after: both what it reported and where the tab is now must be readable.
   if (!bundle || isDenied(bundle.pageUrl, state)) return null;
@@ -463,7 +445,12 @@ async function clipPayload(
     ...(bundle.tables.length ? { tables: bundle.tables } : {}),
     // Parsed with JSON.parse in the page, so every entry is plain JSON.
     ...(jsonLd.length ? { jsonLd } : {}),
-    ...(bundle.pagePrice && !order ? { pagePrice: bundle.pagePrice } : {}),
+    // Only a clip that may save a Product has a price to settle.
+    ...(bundle.pagePrice &&
+    (destination === "product" ||
+      (destination === "auto" && !order && inspection.kind !== "recipe"))
+      ? { pagePrice: bundle.pagePrice }
+      : {}),
     ...(bundle.labelEvidenceComplete && jsonLd.length && !order
       ? { labelEvidenceComplete: true as const }
       : {}),

@@ -361,18 +361,26 @@ test("a product clip carries the page's own price, judged on its whole markup", 
       price,
       priceCurrency: "USD",
     });
-    const kettle = (offers: unknown) =>
+    const kettle = (offers: unknown, sku = "SYN-111") =>
       `<script type="application/ld+json">${JSON.stringify({
         "@context": "https://schema.org",
         "@type": "Product",
         name: "Synthetic Kettle",
-        sku: "SYN-111",
+        sku,
         offers,
       })}</script>`;
-    const two = kettle([offer(111, "19.00"), offer(222, "39.00")]);
+    const both = [offer(111, "19.00"), offer(222, "39.00")];
+    const two = kettle(both);
     // The clip's own address loses `option`, which only the page can compare.
     for (const [address, markup, pagePrice] of [
-      ["?option=222&token=SECRET", two, { kind: "one", usd: 39 }],
+      ["?token=SECRET", two, { kind: "one", usd: 19 }],
+      // The store renders the variant its address selects, or an earlier one.
+      [
+        "?option=222&token=SECRET",
+        kettle(both, "SYN-222"),
+        { kind: "one", usd: 39 },
+      ],
+      ["?option=222&old&token=SECRET", two, { kind: "unclear" }],
       ["?option=333&token=SECRET", two, { kind: "unclear" }],
       ["?broken", two + kettle([]).replace("}<", "<"), { kind: "unclear" }],
       [
@@ -565,6 +573,7 @@ test("Cubby fetches a saved recipe's photo, and the browser sends its own only w
     await expect(progress).toBeHidden();
     await expect(note).not.toContainText("photo");
     expect(clips()[0]).toMatchObject({ destination: "recipe", coverUrls });
+    expect(clips()[0]).not.toHaveProperty("pagePrice");
     // Asking for the photo sends the page's text no second time.
     expect(clips()[1]).toEqual({
       destination: "recipe",
