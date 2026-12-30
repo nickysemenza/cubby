@@ -200,7 +200,16 @@ export function RootComponent() {
             <BottomNav authed={authed} workspace={workspace} />
           )}
           {!nativeWorkspace && <CommandMenuHost ref={menu} />}
-          <Toaster />
+          {/* Outside the shell, so it needs the tab bar's height said again. */}
+          <div
+            className={
+              nativeWorkspace
+                ? "contents"
+                : "contents [--app-chrome-bottom:calc(3.5rem+1px+env(safe-area-inset-bottom))] md:[--app-chrome-bottom:0px]"
+            }
+          >
+            <Toaster />
+          </div>
           <ErrorDetailsDialogHost />
           <DevtoolsWrapper />
         </RecordOverlayProvider>
