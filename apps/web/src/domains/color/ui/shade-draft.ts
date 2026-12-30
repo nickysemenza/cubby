@@ -38,7 +38,7 @@ export function shadeDraft(saved: SavedShade | null, fact: Shades): ShadeDraft {
 }
 
 /** `#RRGGBB` for a typed shade, null when blank, undefined when unreadable. */
-export function parseShade(text: string): string | null | undefined {
+function parseShade(text: string): string | null | undefined {
   const digits = text.trim().replace(/^#/u, "").toUpperCase();
   if (!digits) return null;
   if (/^[\dA-F]{3}$/u.test(digits)) return `#${digits.replace(/./gu, "$&$&")}`;

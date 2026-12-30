@@ -94,7 +94,7 @@ function familyTree(
 }
 
 /** Every family that has a color, then the names without one. */
-export function allFamilies(tree: ColorTreeOut): FamilyTree[] {
+function allFamilies(tree: ColorTreeOut): FamilyTree[] {
   return [...tree.families.map(({ family }) => family), null]
     .map((family) =>
       familyTree(tree, family, (item) => mainFamily(item) === family),

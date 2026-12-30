@@ -17,7 +17,7 @@ const patterns = FINISHES.map(
 );
 
 /** The finish a color name states, e.g. "Matte Black". */
-export function finishNamed(text: string | null): ProductFinish | null {
+function finishNamed(text: string | null): ProductFinish | null {
   if (!text) return null;
   return patterns.find(([, pattern]) => pattern.test(text))?.[0] ?? null;
 }

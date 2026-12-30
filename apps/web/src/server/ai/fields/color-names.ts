@@ -169,7 +169,7 @@ export interface ColorPlan {
  * A common word is shared, with a typical shade. A made-up name belongs to its
  * brand and gets no shade, since nobody has seen it.
  */
-export function planFromMeaning(
+function planFromMeaning(
   brandId: VendorId | null,
   name: string,
   { family, common, hex }: ColorNameMeaning,

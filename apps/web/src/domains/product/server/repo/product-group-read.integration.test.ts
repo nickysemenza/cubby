@@ -14,6 +14,8 @@ import {
   readProductGroups,
   readProductVersions,
 } from "~/domains/product/server/repo/product-group-read";
+import { appendDecisions } from "~/server/ai/fields/repo/append-decisions";
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb } from "~/server/db/helpers/core";
 import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
@@ -147,6 +149,28 @@ describe("product.group multi-id read and Vendor key lookup", () => {
     expect(
       group.members.find(({ id }) => id === harbor.shortcode)?.color,
     ).toMatchObject(expected.get(harbor.shortcode)!);
+
+    // Somebody said it has no color, so its name no longer supplies one.
+    await appendDecisions(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        kind: "none",
+        subject: recordScopeKey("product", harbor.id),
+        field: "colorFamily",
+        value: null,
+      },
+    ]);
+    const blank = { name: "Harbor", families: [], hexes: [] };
+    const [after] = (await readProductCatalog(ctx.db, category.id)).tables;
+    const versions = (await readProductVersions(ctx.db)).groups[0]!.versions;
+    for (const rows of [
+      after!.rows,
+      versions,
+      (await readProductGroup(ctx.db, harbor.id)).members,
+    ])
+      expect(
+        rows.find(({ id }) => id === harbor.shortcode)?.color,
+      ).toMatchObject(blank);
   });
 
   it("projects common facts, fresh catalog specs, and family prices from stored rows", async () => {

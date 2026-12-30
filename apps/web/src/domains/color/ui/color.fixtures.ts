@@ -26,7 +26,7 @@ const wordmark = svg(
   48,
   '<text x="0" y="38" font-family="serif" font-size="42" letter-spacing="8" fill="#111">HOLLOW ELM</text>',
 );
-export const shirtPhoto = (hex: string) =>
+const shirtPhoto = (hex: string) =>
   svg(
     96,
     96,
