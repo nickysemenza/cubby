@@ -606,14 +606,20 @@ it("handles immediate dismissal of a locally started Activity and replacement Ac
     environment: "development",
     appIdentity: "production",
   });
-  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
-    dismissedSessionId: sessionA,
-    environment: "development",
-    appIdentity: "production",
-  });
+  await registerDeliveryLiveActivity(
+    ctx.db,
+    alex.actor,
+    alex.sessionId,
+    {
+      dismissedSessionId: sessionA,
+      environment: "development",
+      appIdentity: "production",
+    },
+    { now: MIDDAY },
+  );
 
   const { sent, transport } = captureTransport();
-  // First sync snaps __pending_dismiss__ to current semanticKey without restarting.
+  // Dismissal captured the current semantic key, so the first sync does not restart.
   const firstSync = await syncDeliveryLiveActivities(ctx.db, {
     transport,
     credentials,
@@ -645,4 +651,150 @@ it("handles immediate dismissal of a locally started Activity and replacement Ac
   });
   expect(thirdSync.sent).toBe(1);
   expect(sent[0]?.token).toBe(localTokenB);
+});
+
+it("suppresses restart when a locally started Activity is dismissed before its initial token registered", async () => {
+  const alex = await createMemberInstall("Alex UnregisteredDismiss");
+  const credentials = await syntheticApnsCredentials();
+  const startToken = "f".repeat(64);
+  const unregisteredLocalSession = randomUUID();
+
+  await addShopShipment({
+    owner: alex,
+    vendorName: "Synthetic Ceramics",
+    trackingNumber: "SYNTRACKUNREG1",
+    carrierName: "UPS",
+    status: "out_for_delivery",
+    eventTime: householdDateTime(DAY, 9 * 60),
+  });
+
+  // Device registered pushToStartToken while idle; user started a local Activity and dismissed it
+  // before its initial activityToken ever reached the server.
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    pushToStartToken: startToken,
+    environment: "development",
+    appIdentity: "production",
+  });
+  await registerDeliveryLiveActivity(
+    ctx.db,
+    alex.actor,
+    alex.sessionId,
+    {
+      dismissedSessionId: unregisteredLocalSession,
+      environment: "development",
+      appIdentity: "production",
+    },
+    { now: MIDDAY },
+  );
+
+  const { sent, transport } = captureTransport();
+  const res = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: MIDDAY,
+  });
+  expect(res.sent).toBe(0);
+  expect(sent).toHaveLength(0);
+
+  // A new delivery arrives, then the device retries the same dismissal and its token lands
+  // late. Neither may widen the dismissal or revive the dismissed Activity.
+  await addShopShipment({
+    owner: alex,
+    vendorName: "Synthetic Candles",
+    trackingNumber: "SYNTRACKUNREG2",
+    carrierName: "USPS",
+    status: "out_for_delivery",
+    eventTime: householdDateTime(DAY, 12 * 60 + 30),
+  });
+  const later = householdDateTime(DAY, 12 * 60 + 35);
+  await registerDeliveryLiveActivity(
+    ctx.db,
+    alex.actor,
+    alex.sessionId,
+    {
+      dismissedSessionId: unregisteredLocalSession,
+      environment: "development",
+      appIdentity: "production",
+    },
+    { now: later },
+  );
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    activityToken: "7".repeat(64),
+    activitySessionId: unregisteredLocalSession,
+    environment: "development",
+    appIdentity: "production",
+  });
+  const restarted = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: later,
+  });
+  expect(restarted.sent).toBe(1);
+  expect(sent[0]?.token).toBe(startToken);
+});
+
+it("does not swallow a new overnight delivery into a dismissal recorded during quiet hours", async () => {
+  const alex = await createMemberInstall("Alex QuietDismiss");
+  const credentials = await syntheticApnsCredentials();
+  const startToken = "9".repeat(64);
+  const localToken = "8".repeat(64);
+  const localSession = randomUUID();
+  const nextMorning = householdDateTime("2026-12-31", 7 * 60 + 5);
+
+  await addShopShipment({
+    owner: alex,
+    vendorName: "Synthetic Books",
+    trackingNumber: "SYNTRACKNIGHT1",
+    carrierName: "UPS",
+    status: "out_for_delivery",
+    eventTime: householdDateTime(DAY, 18 * 60),
+  });
+
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    pushToStartToken: startToken,
+    activityToken: localToken,
+    activitySessionId: localSession,
+    environment: "development",
+    appIdentity: "production",
+  });
+  // User dismisses at 11:30 PM during quiet hours before any server push recorded lastStateKey.
+  await registerDeliveryLiveActivity(
+    ctx.db,
+    alex.actor,
+    alex.sessionId,
+    {
+      dismissedSessionId: localSession,
+      environment: "development",
+      appIdentity: "production",
+    },
+    { now: QUIET_NIGHT },
+  );
+
+  const { sent, transport } = captureTransport();
+  // Quiet-hours sync defers without sending.
+  const nightSync = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: QUIET_NIGHT,
+  });
+  expect(nightSync.sent).toBe(0);
+
+  // A brand-new shipment goes out for delivery the next morning.
+  await addShopShipment({
+    owner: alex,
+    vendorName: "Synthetic Coffee",
+    trackingNumber: "SYNTRACKMORN2",
+    carrierName: "USPS",
+    status: "out_for_delivery",
+    eventTime: householdDateTime("2026-12-31", 6 * 60 + 30),
+  });
+
+  // At 7:05 AM the new delivery MUST start a fresh Live Activity instead of being swallowed.
+  const morningSync = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: nextMorning,
+  });
+  expect(morningSync.sent).toBe(1);
+  expect(sent).toHaveLength(1);
 });

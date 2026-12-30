@@ -636,6 +636,26 @@ async function loadLiveRegistrations(
 }
 
 /**
+ * The semantic key that would start this member's delivery Activity right now, or
+ * null when nothing is out for delivery. Recorded as the dismissed state at the
+ * moment of dismissal, so it must match the key `syncDeliveryLiveActivities` compares.
+ */
+export async function currentDeliveryStateKey(
+  db: Database,
+  member: { id: LedgerPartyId; shortcode: LedgerPartyShortcode },
+  now: Date,
+): Promise<string | null> {
+  const arrivals = await readArrivals(db, member, now);
+  const plan = buildDeliveryLiveActivityPlan(
+    arrivals.arriving,
+    arrivals.householdDeliveredToday,
+    false,
+    now,
+  );
+  return plan.kind === "active" ? plan.semanticKey : null;
+}
+
+/**
  * Reconcile every registered iOS install's consolidated delivery Live Activity
  * over APNs (`start`, `update`, `end`). Reads arrivals once per household
  * member and atomically claims start sessions to prevent duplicate starts.
@@ -874,22 +894,11 @@ async function reconcileInstallActivity(
   if (!reg.pushToStartToken || !plan.hasOutForDelivery) {
     return { sent: false, nextWakeAt: null };
   }
-  if (reg.activityState === "dismissed") {
-    if (reg.dismissedStateKey === "__pending_dismiss__") {
-      await getDb(db)
-        .update(deliveryLiveActivityRegistration)
-        .set({ dismissedStateKey: plan.semanticKey, updatedAt: now })
-        .where(
-          and(
-            eq(deliveryLiveActivityRegistration.id, reg.id),
-            eq(deliveryLiveActivityRegistration.generation, reg.generation),
-          ),
-        );
-      return { sent: false, nextWakeAt: null };
-    }
-    if (reg.dismissedStateKey === plan.semanticKey) {
-      return { sent: false, nextWakeAt: null };
-    }
+  if (
+    reg.activityState === "dismissed" &&
+    reg.dismissedStateKey === plan.semanticKey
+  ) {
+    return { sent: false, nextWakeAt: null };
   }
   // If APNs already accepted a push-to-start for this exact state, wait for the
   // device's update token (or a new semantic state) instead of re-alerting.
@@ -919,6 +928,8 @@ async function reconcileInstallActivity(
         activityState: "starting",
         activitySessionId: claimedSessionId,
         startRequestedAt: now,
+        // The previous session's state; set again once APNs accepts this start.
+        lastStateKey: null,
         nextAttemptAt: null,
         updatedAt: now,
       })

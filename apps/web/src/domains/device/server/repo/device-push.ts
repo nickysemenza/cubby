@@ -1,13 +1,15 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
+  deliveryActivityState,
   deliveryLiveActivityRegisterInput,
   devicePushRegistration,
   type DeliveryLiveActivityRegisterInput,
 } from "@cubby/schemas/device-fields";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
+import { currentDeliveryStateKey } from "~/domains/observability/server/repo/delivery-live-activity";
 import type { Database } from "~/server/db";
 import {
   getDb,
@@ -168,6 +170,85 @@ export async function testDevicePush(db: Database, code: string) {
   );
 }
 
+/** The one delivery Activity the server believes an install is showing, or last dismissed. */
+type DeliveryActivityLifecycle = Pick<
+  typeof deliveryLiveActivityRegistration.$inferSelect,
+  | "activityToken"
+  | "activitySessionId"
+  | "activityState"
+  | "startRequestedAt"
+  | "dismissedStateKey"
+  | "lastStateKey"
+>;
+
+const IDLE_LIFECYCLE: DeliveryActivityLifecycle = {
+  activityToken: null,
+  activitySessionId: null,
+  activityState: "idle",
+  startRequestedAt: null,
+  dismissedStateKey: null,
+  lastStateKey: null,
+};
+
+/**
+ * Apply one device report to the held lifecycle. `lastStateKey` always belongs to
+ * `activitySessionId`, and a dismissed session keeps its id so a retried dismissal
+ * or late token from that same Activity changes nothing.
+ */
+function applyDeliveryActivityReport(
+  held: DeliveryActivityLifecycle,
+  input: DeliveryLiveActivityRegisterInput,
+  currentStateKey: string | null,
+): DeliveryActivityLifecycle {
+  const dismissed = held.activityState === "dismissed";
+
+  if (typeof input.activityToken === "string") {
+    const activitySessionId =
+      input.activitySessionId ??
+      (dismissed ? null : held.activitySessionId) ??
+      crypto.randomUUID();
+    const sameSession = held.activitySessionId === activitySessionId;
+    if (dismissed && sameSession) return held;
+    return {
+      activityToken: input.activityToken,
+      activitySessionId,
+      activityState: "active",
+      startRequestedAt: null,
+      dismissedStateKey: null,
+      lastStateKey: sameSession ? held.lastStateKey : null,
+    };
+  }
+
+  if (input.dismissedSessionId) {
+    const sameSession = held.activitySessionId === input.dismissedSessionId;
+    const anotherIsLive =
+      !sameSession &&
+      (held.activityState === "starting" || held.activityState === "active");
+    if (anotherIsLive || (dismissed && sameSession)) return held;
+    return {
+      activityToken: null,
+      activitySessionId: input.dismissedSessionId,
+      activityState: "dismissed",
+      startRequestedAt: null,
+      // Prefer the state APNs last delivered to this Activity: a delivery the member
+      // never saw must still start a new one. An unregistered Activity has none.
+      dismissedStateKey:
+        (sameSession ? held.lastStateKey : null) ?? currentStateKey,
+      lastStateKey: null,
+    };
+  }
+
+  if (
+    input.activityToken === null &&
+    !dismissed &&
+    (!input.activitySessionId ||
+      held.activitySessionId === input.activitySessionId)
+  )
+    return IDLE_LIFECYCLE;
+
+  return held;
+}
+
 /**
  * Register or update an install's ActivityKit tokens and lifecycle for the
  * consolidated delivery Live Activity. Independent of `UNUserNotificationCenter`
@@ -178,6 +259,7 @@ export async function registerDeliveryLiveActivity(
   actor: ActorContext,
   sessionId: string | null,
   rawInput: DeliveryLiveActivityRegisterInput,
+  { now = new Date() }: { now?: Date } = {},
 ) {
   const input = deliveryLiveActivityRegisterInput.parse(rawInput);
   if (!actor.deviceInstallId || !actor.deviceId || !sessionId)
@@ -189,6 +271,11 @@ export async function registerDeliveryLiveActivity(
     throw new Error(
       "Link this login to a household member before enabling delivery Live Activities.",
     );
+  // Capture what the member is dismissing now. Deferring this to a later sync would
+  // also dismiss deliveries that arrive in between, such as overnight.
+  const currentStateKey = input.dismissedSessionId
+    ? await currentDeliveryStateKey(db, owner, now)
+    : null;
   const secrets = [input.pushToStartToken, input.activityToken].filter(
     (token): token is string => typeof token === "string" && token.length > 0,
   );
@@ -236,83 +323,40 @@ export async function registerDeliveryLiveActivity(
         input.pushToStartToken ??
         (sameOwner ? existing.pushToStartToken : null);
 
-      let nextActivityToken = sameOwner ? existing.activityToken : null;
-      let nextSessionId = sameOwner ? existing.activitySessionId : null;
-      let nextState = sameOwner ? existing.activityState : ("idle" as const);
-      let nextStartRequestedAt = sameOwner ? existing.startRequestedAt : null;
-      let nextDismissedStateKey = sameOwner ? existing.dismissedStateKey : null;
-      let nextLastStateKey = sameOwner ? existing.lastStateKey : null;
-      let shouldReconcile = false;
-
-      if (input.dismissedSessionId && typeof input.activityToken !== "string") {
-        if (sameOwner && nextSessionId === input.dismissedSessionId) {
-          nextActivityToken = null;
-          nextSessionId = null;
-          nextState = "dismissed";
-          nextStartRequestedAt = null;
-          if (nextLastStateKey) {
-            nextDismissedStateKey = nextLastStateKey;
-          } else {
-            // Locally started Activity dismissed before server reconciliation: snap the
-            // current semantic key on the next sync pass so unchanged deliveries stay suppressed.
-            nextDismissedStateKey = "__pending_dismiss__";
-            shouldReconcile = true;
-          }
-        }
-      } else if (input.activityToken === null) {
-        if (
-          sameOwner &&
-          (!input.activitySessionId ||
-            nextSessionId === input.activitySessionId)
-        ) {
-          nextActivityToken = null;
-          nextSessionId = null;
-          nextState = "idle";
-          nextStartRequestedAt = null;
-        }
-      } else if (typeof input.activityToken === "string") {
-        const incomingSession =
-          input.activitySessionId ?? nextSessionId ?? crypto.randomUUID();
-        const sameSession =
-          sameOwner && existing.activitySessionId === incomingSession;
-        const tokenChanged =
-          nextActivityToken !== input.activityToken ||
-          nextSessionId !== incomingSession ||
-          nextState !== "active";
-        nextActivityToken = input.activityToken;
-        nextSessionId = incomingSession;
-        nextState = "active";
-        nextStartRequestedAt = null;
-        nextDismissedStateKey = null;
-        if (tokenChanged) {
-          // Preserve lastStateKey when the push-started session reports its token so
-          // immediate dismissal suppresses re-starts; clear only for a new local session.
-          if (!sameSession) nextLastStateKey = null;
-          shouldReconcile = true;
-        }
-      } else if (
-        input.pushToStartToken &&
-        (!sameOwner || existing.pushToStartToken !== input.pushToStartToken)
-      ) {
-        shouldReconcile = true;
-      }
+      const held = sameOwner ? existing : IDLE_LIFECYCLE;
+      const next = applyDeliveryActivityReport(held, input, currentStateKey);
+      const activityRegistered =
+        next.activityToken !== null &&
+        (next.activityToken !== held.activityToken ||
+          next.activitySessionId !== held.activitySessionId ||
+          next.activityState !== held.activityState);
+      const startTokenChanged =
+        nextPushToStart !== null &&
+        nextPushToStart !== (sameOwner ? existing.pushToStartToken : null);
+      const lifecycle = {
+        activityToken: next.activityToken,
+        activitySessionId: next.activitySessionId,
+        activityState: next.activityState,
+        startRequestedAt: next.startRequestedAt,
+        dismissedStateKey: next.dismissedStateKey,
+        lastStateKey: next.lastStateKey,
+      } satisfies DeliveryActivityLifecycle;
 
       const sameGeneration =
         sameOwner &&
         existing.sessionId === sessionId &&
         existing.pushToStartToken === nextPushToStart &&
-        existing.activityToken === nextActivityToken &&
-        existing.activitySessionId === nextSessionId;
+        existing.activityToken === next.activityToken &&
+        existing.activitySessionId === next.activitySessionId;
       const generation = sameGeneration
         ? existing.generation
         : crypto.randomUUID();
-      const now = new Date();
       const persistedSecrets = [
         ...secrets,
         existing?.pushToStartToken,
         existing?.activityToken,
         nextPushToStart,
-        nextActivityToken,
+        next.activityToken,
       ].filter(
         (token): token is string =>
           typeof token === "string" && token.length > 0,
@@ -329,37 +373,29 @@ export async function registerDeliveryLiveActivity(
               apnsEnvironment: input.environment,
               appIdentity: input.appIdentity,
               pushToStartToken: nextPushToStart,
-              activityToken: nextActivityToken,
-              activitySessionId: nextSessionId,
-              activityState: nextState,
-              startRequestedAt: nextStartRequestedAt,
-              dismissedStateKey: nextDismissedStateKey,
-              lastStateKey: nextLastStateKey,
+              ...lifecycle,
               lastError: null,
               nextAttemptAt: null,
               updatedAt: now,
             })
             .where(eq(deliveryLiveActivityRegistration.id, existing.id));
         } else {
-          await getDb(tx).insert(deliveryLiveActivityRegistration).values({
-            deviceId: install.id,
-            userId: actor.userId,
-            sessionId,
-            generation,
-            apnsEnvironment: input.environment,
-            appIdentity: input.appIdentity,
-            pushToStartToken: nextPushToStart,
-            activityToken: nextActivityToken,
-            activitySessionId: nextSessionId,
-            activityState: nextState,
-            startRequestedAt: nextStartRequestedAt,
-            dismissedStateKey: nextDismissedStateKey,
-            lastStateKey: nextLastStateKey,
-          });
+          await getDb(tx)
+            .insert(deliveryLiveActivityRegistration)
+            .values({
+              deviceId: install.id,
+              userId: actor.userId,
+              sessionId,
+              generation,
+              apnsEnvironment: input.environment,
+              appIdentity: input.appIdentity,
+              pushToStartToken: nextPushToStart,
+              ...lifecycle,
+            });
         }
       });
 
-      if (shouldReconcile) {
+      if (activityRegistered || startTokenChanged) {
         await runAfterCommit(tx, async () => {
           await enqueueBackgroundJob({
             version: BACKGROUND_JOB_MESSAGE_VERSION,
@@ -368,7 +404,7 @@ export async function registerDeliveryLiveActivity(
         });
       }
 
-      return { registered: Boolean(nextPushToStart || nextActivityToken) };
+      return { registered: Boolean(nextPushToStart || next.activityToken) };
     }),
   );
 }
@@ -388,13 +424,7 @@ export async function clearDeliveryLiveActivity(
     if (input?.sessionId) {
       await getDb(tx)
         .update(deliveryLiveActivityRegistration)
-        .set({
-          activityToken: null,
-          activitySessionId: null,
-          activityState: "idle",
-          startRequestedAt: null,
-          updatedAt: new Date(),
-        })
+        .set({ ...IDLE_LIFECYCLE, updatedAt: new Date() })
         .where(
           and(
             eq(
@@ -405,6 +435,11 @@ export async function clearDeliveryLiveActivity(
             eq(
               deliveryLiveActivityRegistration.activitySessionId,
               input.sessionId,
+            ),
+            // A dismissal must keep suppressing restarts after its Activity is cleared.
+            ne(
+              deliveryLiveActivityRegistration.activityState,
+              deliveryActivityState.enum.dismissed,
             ),
           ),
         );
