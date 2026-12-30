@@ -9,6 +9,9 @@ import {
   normalizeBarFilters,
 } from "./filter-bar-core";
 
+/** The pause ⌘K waits for too: longer reads as lag, shorter searches each letter. */
+const TYPING_PAUSE_MS = 120;
+
 interface UseFilterBarDraftArgs {
   /** Filters as the owning state (table columns, URL) currently has them. */
   externalFilters: Filter[];
@@ -19,7 +22,7 @@ interface UseFilterBarDraftArgs {
 
 /**
  * Live apply for the filter panel and chips: there is no Apply. A pick commits
- * on the interaction; typing commits after a 250ms debounce. Local edits, the
+ * on the interaction; typing commits after `TYPING_PAUSE_MS`. Local edits, the
  * debounce, and the
  * reconciliation that keeps an external change (a saved view, a reset, a URL
  * restore) from being clobbered by an in-flight debounce.
@@ -44,7 +47,7 @@ export function useFilterBarDraft({
   }));
   const { draftFilters, pendingKeys } = state;
   const [debouncedDraftFilters] = useDebouncedValue(draftFilters, {
-    wait: 250,
+    wait: TYPING_PAUSE_MS,
   });
 
   const draftKey = filterStateKey(draftFilters);

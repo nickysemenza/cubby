@@ -213,6 +213,11 @@ export interface CubbyTableMeta {
   rowContentVersion?: unknown;
   /** Semantic server scope, including filters not represented by table controls. */
   valueChangeScope?: string;
+  /**
+   * The rows still belong to the query this one replaces. They are only a
+   * picture: nothing selects, opens, edits, steps through or totals them.
+   */
+  previousRows?: boolean;
   /** Code-defined layout a "Customized" badge and "Restore default" compare against. */
   defaultLayout?: CubbyDefaultTableLayout;
   /**

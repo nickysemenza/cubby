@@ -9,6 +9,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useState,
 } from "react";
@@ -106,7 +107,8 @@ export function VirtualTableBody<TItem extends RowData>({
   } = controller;
   // Dimming starts 120ms into a transition so a fast sort never flickers;
   // `inert` waits for the same moment so a quick sort or filter never kicks
-  // keyboard focus out of the table to <body>.
+  // keyboard focus out of the table to <body>. Another query's rows are inert
+  // at once.
   const [dimmed, setDimmed] = useState(false);
   useEffect(() => {
     if (!isTransitioning) {
@@ -116,6 +118,16 @@ export function VirtualTableBody<TItem extends RowData>({
     const timer = setTimeout(() => setDimmed(true), 120);
     return () => clearTimeout(timer);
   }, [isTransitioning]);
+  const inert = dimmed || table.options.meta?.previousRows === true;
+  // The old rows leave their scroll position behind them.
+  const replacingRows = isTransitioning && rows.length > 0;
+  useLayoutEffect(() => {
+    if (!replacingRows) return;
+    const pane = tableContainerRef.current;
+    return () => {
+      if (pane) pane.scrollTop = 0;
+    };
+  }, [replacingRows, tableContainerRef]);
   const centerLayout = useMemo(() => {
     const painted = (column: { id: string }) =>
       !unpaintedColumns.has(column.id);
@@ -457,8 +469,8 @@ export function VirtualTableBody<TItem extends RowData>({
 
   return (
     <TableBody
-      inert={dimmed ? true : undefined}
-      aria-disabled={dimmed || undefined}
+      inert={inert || undefined}
+      aria-disabled={inert || undefined}
       className={cn(
         "transition-opacity duration-(--brand-motion-fast) ease-cozy",
         // Delayed so a fast sort or filter never flickers.

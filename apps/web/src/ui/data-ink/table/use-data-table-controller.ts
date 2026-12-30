@@ -118,7 +118,11 @@ export function useDataTableController<TItem extends RowData>({
   const hasNextPage = infiniteScroll?.hasNextPage ?? false;
   const isFetchingNextPage = infiniteScroll?.isFetchingNextPage ?? false;
   const isFetchNextPageError = infiniteScroll?.isFetchNextPageError ?? false;
-  const isTransitioning = infiniteScroll?.isTransitioning ?? false;
+  // An embedded list passes no paging controls, but its rows still change over.
+  const isTransitioning =
+    infiniteScroll?.isTransitioning ??
+    table.options.meta?.previousRows ??
+    false;
   const hasDesktopInfiniteSentinel =
     !isTransitioning &&
     (hasNextPage || isFetchingNextPage || isFetchNextPageError);
@@ -212,7 +216,8 @@ export function useDataTableController<TItem extends RowData>({
     table,
     tableContainerRef,
     fitScope,
-    hydrated,
+    // Rows on their way in or out would fit the columns to the wrong values.
+    hydrated && !isTransitioning,
   );
   // Automatic omissions are presentation only: do not feed them to the list
   // query. Include hidden columns here so they can return as the pane widens.

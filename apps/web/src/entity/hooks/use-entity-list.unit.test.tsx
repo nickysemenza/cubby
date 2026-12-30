@@ -278,4 +278,46 @@ describe("useEntityList", () => {
       ),
     );
   });
+
+  it("marks the rows a new query replaces until its own arrive", async () => {
+    const answers = new Map<string, () => void>();
+    const { result, rerender } = renderHook(
+      ({ scope }: { scope: string }) =>
+        useEntityList<TestRow, { scope: string }>({
+          entity: "product",
+          queryOptions: ({ filters }) => ({
+            queryKey: [
+              "operation",
+              "entity.list",
+              { entity: "product", input: { filters } },
+            ],
+            execute: async () => {
+              await new Promise<void>((resolve) =>
+                answers.set(filters.scope, resolve),
+              );
+              return listQueryOptions().execute();
+            },
+          }),
+          buildFilters: () => ({ scope }),
+          columns: NO_COLUMNS,
+        }),
+      { initialProps: { scope: "first" }, wrapper: harness.wrapper },
+    );
+    const previousRows = () =>
+      result.current.workbench.table.options.meta?.previousRows ?? false;
+    const answer = async (scope: string) => {
+      await waitFor(() => expect(answers.has(scope)).toBe(true));
+      act(() => answers.get(scope)!());
+    };
+    await answer("first");
+    await waitFor(() => expect(result.current.data).toHaveLength(2));
+    expect(previousRows()).toBe(false);
+
+    rerender({ scope: "second" });
+    expect(result.current.data).toHaveLength(2);
+    expect(previousRows()).toBe(true);
+
+    await answer("second");
+    await waitFor(() => expect(previousRows()).toBe(false));
+  });
 });

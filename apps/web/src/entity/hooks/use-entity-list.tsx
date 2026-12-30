@@ -876,6 +876,7 @@ export function useEntityList<
 
   const {
     data,
+    isPreviousData,
     totalCount,
     sums,
     groups,
@@ -1317,7 +1318,8 @@ export function useEntityList<
   const availableRowIds = useMemo(
     () =>
       collectAvailableRowIds({
-        tableData,
+        // A new query clears the selection, though its old rows stay visible.
+        tableData: isPreviousData ? [] : tableData,
         getRowId,
         getSubRows,
         rowActionsGuard,
@@ -1333,6 +1335,7 @@ export function useEntityList<
       effectiveFoldGroups,
       getRowId,
       getSubRows,
+      isPreviousData,
       rowActionsGuard,
       tableData,
       treeChildren.loadedIdsByLeader,
@@ -1397,6 +1400,7 @@ export function useEntityList<
   );
   const table = useTableConfig({
     valueChangeScope: selectionScope,
+    previousRows: isPreviousData,
     data: tableData,
     columns: allColumns,
     tableState,

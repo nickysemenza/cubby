@@ -659,7 +659,11 @@ function ServerListBody({
     summaryOnly: view === PIVOT_VIEW_ID,
   });
   usePageCount(list.totalCount);
-  useRememberRecordSequence(entity, list.data, list.totalCount);
+  useRememberRecordSequence(
+    entity,
+    list.workbench.table.options.meta?.previousRows ? undefined : list.data,
+    list.totalCount,
+  );
   const [chipsTarget, setChipsTarget] = useState<HTMLDivElement | null>(null);
   const groupAdd = useGroupAddRows({
     entity,

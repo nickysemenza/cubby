@@ -683,7 +683,7 @@ function PinnedFooterCell<TItem extends RowData>({
       )}
       style={inset}
     >
-      {header.isPlaceholder ? null : footer}
+      {header.isPlaceholder || table.options.meta?.previousRows ? null : footer}
     </TableCell>
   );
 }
@@ -1257,10 +1257,11 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
     controller;
   const bodyRef = useRef<VirtualTableBodyHandle>(null);
   const rowContextMenu = useRowContextMenu(table, rows);
+  const previousRows = table.options.meta?.previousRows;
   const stepRow = useCallback(
     (direction: -1 | 1) => {
       const index = rows.findIndex((row) => row.id === currentRowId);
-      if (index < 0 || !onRowClick) return false;
+      if (index < 0 || !onRowClick || previousRows) return false;
       for (
         let i = index + direction;
         i >= 0 && i < rows.length;
@@ -1280,7 +1281,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
       }
       return false;
     },
-    [rows, currentRowId, entity, onRowClick],
+    [rows, currentRowId, entity, onRowClick, previousRows],
   );
   const columnHeadHeight = useColumnHeadHeight(
     tableContainerRef,

@@ -81,6 +81,8 @@ interface UseTableConfigOptions<TData extends RowData> {
    */
   rowContentVersion?: unknown;
   valueChangeScope?: string;
+  /** Rows of the query being replaced; see `CubbyTableMeta`. */
+  previousRows?: boolean;
   /** All rows are loaded; see `CubbyTableMeta`. */
   completeLocalData?: boolean;
   /** Group by choices the column header menus offer; see `CubbyTableMeta`. */
@@ -132,6 +134,7 @@ export function useTableConfig<TData extends RowData>({
   filterFields,
   rowContentVersion,
   valueChangeScope,
+  previousRows,
   completeLocalData,
   grouping,
   sortFields,
@@ -255,6 +258,10 @@ export function useTableConfig<TData extends RowData>({
       ...(filterFields?.length ? { filterFields } : {}),
       ...(rowContentVersion !== undefined ? { rowContentVersion } : {}),
       ...(valueChangeScope !== undefined ? { valueChangeScope } : {}),
+      // Another query's rows are replaced, not changed.
+      ...(previousRows
+        ? { previousRows, valueChangeScope: "previous rows" }
+        : {}),
       ...(completeLocalData ? { completeLocalData } : {}),
       ...(grouping ? { grouping } : {}),
       ...(sortFields ? { sortFields } : {}),
@@ -333,6 +340,7 @@ export function useTableConfig<TData extends RowData>({
     filterFields,
     rowContentVersion,
     valueChangeScope,
+    previousRows,
     completeLocalData,
     grouping,
     sortFields,
