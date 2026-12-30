@@ -1148,6 +1148,21 @@ async function seedConnectedHousehold(
     if (locationIndex === 4) wardrobeProducts.push(product);
   }
 
+  const catalogPriceByCode = new Map<string, number>([
+    ...oatPackages.map((item, i) => [oatProducts[i]!.id, item.price] as const),
+    ...granolaProducts.map((p) => [p.id, 6] as const),
+    ...groceries.map(
+      ([, , price], i) => [groceryProducts[i]!.id, price] as const,
+    ),
+    [phone.id, 250] as const,
+    [tool.id, 85] as const,
+    ...CLOTHING_ITEMS.map((item, i) => [clothing[i]!.id, item.price] as const),
+    ...seedProducts.map((p) => [p.id, 4] as const),
+    ...HOUSEHOLD_SUPPLIES.map(
+      ([, , , price], i) => [supplyProducts[i]!.id, price] as const,
+    ),
+  ]);
+
   // Layer 4+: run the non-money graph (inventory, tasks, garden, meals, photos,
   // wishlist) concurrently with the money-lock-serialized purchase ledger lane.
   const nonMoneyLane = async () => {
@@ -1321,23 +1336,8 @@ async function seedConnectedHousehold(
           context.actorContext,
         );
         for (const [productId, price, seenOn] of [
-          ...oatPackages.map(
-            (item, i) => [oatProducts[i]!.id, item.price, day(-10)] as const,
-          ),
-          ...granolaProducts.map((p) => [p.id, 6, day(-10)] as const),
-          ...groceries.map(
-            ([, , price], i) =>
-              [groceryProducts[i]!.id, price, day(-10)] as const,
-          ),
-          [phone.id, 250, day(-10)] as const,
-          [tool.id, 85, day(-10)] as const,
-          ...CLOTHING_ITEMS.map(
-            (item, i) => [clothing[i]!.id, item.price, day(-10)] as const,
-          ),
-          ...seedProducts.map((p) => [p.id, 4, day(-10)] as const),
-          ...HOUSEHOLD_SUPPLIES.map(
-            ([, , , price], i) =>
-              [supplyProducts[i]!.id, price, day(-10)] as const,
+          ...[...catalogPriceByCode.entries()].map(
+            ([id, amount]) => [id, amount, day(-10)] as const,
           ),
           [kit.id, 45, day(-10)] as const,
           [parts[0]!.id, 38, day(-3)] as const,
@@ -1460,7 +1460,6 @@ async function seedConnectedHousehold(
       .select({
         code: schema.product.shortcode,
         name: schema.product.name,
-        price: schema.product.price,
       })
       .from(schema.product);
     const catalogByCode = new Map<string, (typeof products)[number]>(
@@ -1485,13 +1484,17 @@ async function seedConnectedHousehold(
           ? oatProducts[line]!
           : domainProducts[productIndex]!;
         const catalog = catalogByCode.get(product.id);
-        assert(catalog?.price != null, "Receipt product needs a price");
+        const catalogPrice = catalogPriceByCode.get(product.id);
+        assert(
+          catalog && catalogPrice != null,
+          "Receipt product needs a price",
+        );
         const quantity = item?.quantity ?? 1;
         return {
           product,
           name: item?.title ?? catalog.name,
           quantity,
-          cost: item?.cost ?? catalog.price * quantity,
+          cost: item?.cost ?? catalogPrice * quantity,
         };
       });
       const receiptTotal = receiptLines.reduce(

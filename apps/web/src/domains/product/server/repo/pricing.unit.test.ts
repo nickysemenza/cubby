@@ -1,3 +1,4 @@
+import { productPriceFacts } from "@cubby/schemas/product-fields";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -216,6 +217,55 @@ describe("resolveProductPricing over a projected kit share", () => {
         knownUnitCount: 1,
       }).derivedPrice,
     ).toBe(22.11);
+  });
+});
+
+describe("productPriceFacts stored snapshot compatibility", () => {
+  it("parses stored snapshots that still carry manualPrice: null", () => {
+    const legacyNull = productPriceFacts.parse({
+      value: null,
+      evidence: {
+        manualPrice: null,
+        recordedPrice: null,
+        service: false,
+        knownCost: 0,
+        knownUnitCount: 0,
+        knownExpenseCount: 0,
+        unknownExpenseCount: 0,
+      },
+    });
+    expect(legacyNull).toEqual({
+      value: null,
+      evidence: {
+        recordedPrice: null,
+        service: false,
+        knownCost: 0,
+        knownUnitCount: 0,
+        knownExpenseCount: 0,
+        unknownExpenseCount: 0,
+      },
+    });
+    expect("manualPrice" in legacyNull.evidence).toBe(false);
+
+    const legacyPriced = productPriceFacts.parse({
+      value: 12.5,
+      evidence: {
+        manualPrice: null,
+        recordedPrice: {
+          id: testShortcode("price", "PRC-2345"),
+          price: 12.5,
+          estimated: false,
+          seller: "Synthetic Market",
+        },
+        service: false,
+        knownCost: 0,
+        knownUnitCount: 0,
+        knownExpenseCount: 0,
+        unknownExpenseCount: 0,
+      },
+    });
+    expect(legacyPriced.value).toBe(12.5);
+    expect("manualPrice" in legacyPriced.evidence).toBe(false);
   });
 });
 

@@ -13,7 +13,7 @@ export async function productPriceState(
   id: ProductId,
 ): Promise<"known" | "missing" | "service"> {
   const rows = await repositoryQueries(db)
-    .select({ id: product.id, price: product.price })
+    .select({ id: product.id })
     .from(product)
     .where(and(eq(product.id, id), notDeleted(product)));
   const facts = (await loadProductPriceFacts(db, rows)).get(id);

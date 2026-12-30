@@ -1156,7 +1156,6 @@ const { definition, readSchemas } = defineEntityModel(
                 "fdc_id",
                 "labelNutrition",
                 "usdaUnavailable",
-                "price",
                 "deletedAt",
               ],
               paths: ingredientRecipePaths,
@@ -1172,7 +1171,6 @@ const { definition, readSchemas } = defineEntityModel(
                 "fdc_id",
                 "labelNutrition",
                 "usdaUnavailable",
-                "price",
                 "deletedAt",
               ],
               paths: ingredientRecipePaths.map((path) => [
@@ -1195,7 +1193,6 @@ const { definition, readSchemas } = defineEntityModel(
                 "fdc_id",
                 "labelNutrition",
                 "usdaUnavailable",
-                "price",
                 "deletedAt",
               ],
               path: [
@@ -1223,7 +1220,6 @@ const { definition, readSchemas } = defineEntityModel(
                 "fdc_id",
                 "labelNutrition",
                 "usdaUnavailable",
-                "price",
                 "deletedAt",
               ],
               path: [

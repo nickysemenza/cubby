@@ -315,7 +315,7 @@ describe("kit cost split", () => {
     expect(await costs(tool, bits)).toEqual([75, 7.5]);
   });
 
-  it("does not claim savings for a kit that was never bought, even with saved Prices and a typed-in price", async () => {
+  it("does not claim savings for a kit that was never bought, even with saved Prices", async () => {
     const [kit, tool, bits] = [
       await add("unbought kit"),
       await add("unbought tool"),
@@ -325,10 +325,6 @@ describe("kit cost split", () => {
       [tool, 1],
       [bits, 2],
     ]);
-    await getDb(ctx.db)
-      .update(product)
-      .set({ price: 90 })
-      .where(eq(product.id, kit.id));
     await quote(kit, 90);
     await quote(tool, 80);
     await quote(bits, 20);

@@ -426,7 +426,6 @@ export const loadProductPriceFacts = async (
           evidence: {
             ...aggregate,
             service: aggregate.service ?? false,
-            manualPrice: null,
             recordedPrice:
               aggregate.service || !recorded
                 ? null
