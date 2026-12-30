@@ -293,6 +293,9 @@ export function callSocket(
         socketPath,
         path: "/",
         method: "POST",
+        // A pooled keep-alive socket outlives the bridge, so a later call would
+        // fail with EPIPE instead of saying the socket is gone.
+        agent: false,
         headers: { "Content-Type": "application/json" },
         timeout: boundedTimeout,
       },
