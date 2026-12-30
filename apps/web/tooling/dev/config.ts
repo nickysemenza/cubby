@@ -92,8 +92,6 @@ export function localWorker(production: WorkerConfig, profile: DevProfile) {
       ),
       HYPERDRIVE: localHyperdrive(),
       HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS: bindings.text("0"),
-      HYPERDRIVE_CACHED: localHyperdrive(),
-      HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS: bindings.text("0"),
       HYPERDRIVE_BACKGROUND: localHyperdrive(),
       MEDIA_BUCKET: bindings.r2({ name: `${name}-storage` }),
       USDA_RELEASES: bindings.r2({ name: `${name}-usda-releases` }),

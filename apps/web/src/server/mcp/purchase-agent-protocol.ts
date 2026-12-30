@@ -15,10 +15,7 @@ import { run as runTable } from "~/server/db/schema";
 import { loadPurchaseAgentProtocolHooks } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import type { Principal, RunDelegation } from "~/server/http/authenticate";
-import {
-  bindWriteContext,
-  selectOperationContext,
-} from "~/server/http/request-context";
+import { bindWriteContext } from "~/server/http/request-context";
 
 /**
  * Writers that enforce the purchase agent's run protocol themselves (stable
@@ -55,7 +52,7 @@ export async function inPurchaseAgentTransaction<T>(
   run: (transactional: Principal, db: Database) => Promise<T>,
   options: { wait?: (ms: number) => Promise<void> } = {},
 ): Promise<T> {
-  const selected = await selectOperationContext(principal.context, "strong");
+  const selected = principal.context;
   return withRetriedMoneyLock(
     selected.db,
     (transactionDb) =>

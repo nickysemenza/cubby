@@ -7,41 +7,36 @@ import {
   afterExecutionTasks,
   getBackgroundDatabaseConnectionString,
 } from "../cf-env";
-import type {
-  RequestDatabaseRuntimeScope,
-  RequestDbConnections,
-} from "./db-runtime-resolver";
+import type { DatabaseRuntime } from "./database-runtime";
+import type { DbSession, RequestDbConnections } from "./db-runtime-resolver";
 import { withoutInteractiveReadBudget } from "./interactive-read-budget";
 
-export type { RequestDbConnections };
+export type { DbSession, RequestDbConnections };
 
-const requestDbStore = new AsyncLocalStorage<RequestDatabaseRuntimeScope>();
+const requestDbStore = new AsyncLocalStorage<DbSession>();
 const log = createLogger("db");
 
-export const getRequestDbScope = (): RequestDatabaseRuntimeScope | undefined =>
+export const getRequestDbScope = (): DbSession | undefined =>
   requestDbStore.getStore();
 
-async function closeRuntimes(
-  runtimes: RequestDatabaseRuntimeScope["runtimes"],
-) {
-  const closed = await Promise.allSettled(
-    Object.values(runtimes).flatMap((runtime) =>
-      runtime.close ? [runtime.close()] : [],
-    ),
-  );
-  for (const result of closed) {
-    if (result.status === "rejected")
-      log.error("Failed closing database pool", { error: result.reason });
+async function closeRuntime(runtime: DatabaseRuntime | undefined) {
+  if (!runtime?.close) return;
+  try {
+    await runtime.close();
+  } catch (error) {
+    log.error("Failed closing database pool", { error });
   }
 }
 
-async function closeScope(holder: RequestDatabaseRuntimeScope) {
+async function closeScope(holder: DbSession) {
   holder.closed = true;
-  await closeRuntimes(holder.runtimes);
+  const runtime = holder.runtime;
+  holder.runtime = undefined;
+  await closeRuntime(runtime);
 }
 
 /**
- * Close any open background-scope pools while `fn` runs (e.g. across a long
+ * Close any open background-scope pool while `fn` runs (e.g. across a long
  * Durable Object RPC or LLM HTTP request) so Hyperdrive does not drop idle
  * sockets. The next query after `fn` lazily opens a fresh pool. Outside a
  * background scope, `fn` simply runs.
@@ -57,9 +52,9 @@ export const withInvocationDbReleased = async <T>(
 ): Promise<T> => {
   const active = requestDbStore.getStore();
   if (!active || active.closed || active.kind !== "background") return fn();
-  const released = active.runtimes;
-  active.runtimes = {};
-  const closing = closeRuntimes(released);
+  const released = active.runtime;
+  active.runtime = undefined;
+  const closing = closeRuntime(released);
   try {
     return await fn();
   } finally {
@@ -68,10 +63,10 @@ export const withInvocationDbReleased = async <T>(
 };
 
 /**
- * Run a request with per-request strong and bounded-stale database bindings.
+ * Run a request with a unified per-request database session (`HYPERDRIVE`).
  * Pool construction remains lazy: requests that never resolve a Database
- * handle never create a local pg pool or wake the origin database. The pools
- * close once the response body finishes (or the handler throws) and every
+ * handle never create a local pg pool or wake the origin database. The pool
+ * closes once the response body finishes (or the handler throws) and every
  * `waitUntil` task the request registered has settled; an upgraded socket
  * keeps pg's idle timeout instead.
  */
@@ -79,17 +74,16 @@ export const withRequestDb = async (
   connections: RequestDbConnections,
   fn: () => Promise<Response>,
 ): Promise<Response> => {
-  const holder: RequestDatabaseRuntimeScope = {
+  const holder: DbSession = {
     kind: "http",
     connections,
-    runtimes: {},
   };
   let response: Response;
   try {
     response = await requestDbStore.run(holder, fn);
   } catch (error) {
     // A handler that failed may still have registered waitUntil tasks using
-    // these pools: close after they settle, and surface the original error.
+    // this pool: close after they settle, and surface the original error.
     if (!afterExecutionTasks(undefined, () => closeScope(holder)))
       await closeScope(holder);
     throw error;
@@ -122,13 +116,11 @@ export const withInvocationDb = async <T>(
   if (active && !active.closed) return run();
   const invocationConnection =
     getBackgroundDatabaseConnectionString() ?? connectionString;
-  const holder: RequestDatabaseRuntimeScope = {
+  const holder: DbSession = {
     kind: "background",
     connections: {
-      strong: invocationConnection,
-      boundedStale: invocationConnection,
+      connectionString: invocationConnection,
     },
-    runtimes: {},
   };
   try {
     return await requestDbStore.run(holder, run);

@@ -27,6 +27,5 @@ export const entityInspectorHealthContract = defineContract(
   {
     exposure: "capability",
     mcpToolGroup: "maintenance",
-    readPolicy: "financialEntity",
   },
 );

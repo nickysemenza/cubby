@@ -146,10 +146,10 @@ export function USDAFoodList({
       return {
         queryKey: operations.list.queryKey(input),
         meta: policy.meta,
-        execute: async (signal, consistency) => {
+        execute: async (signal, skipEarlyRead) => {
           const page = await operations.list.call(input, {
             signal,
-            consistency,
+            ...(skipEarlyRead ? { skipEarlyRead: true } : {}),
           });
           return {
             ...page,

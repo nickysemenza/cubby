@@ -25,7 +25,6 @@ import { entityPreviewQueryOptions } from "~/entity/entity-query";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
-import { STRONG_READ_HEADER } from "~/lib/read-consistency";
 import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 
@@ -220,13 +219,13 @@ it.each(["purchase_repair", "product_enrichment"] as const)(
       repairWrites: [fact, companion],
     };
     const requests: unknown[] = [];
-    const refreshes: Array<string | null> = [];
+    let refreshes = 0;
     const response = Promise.withResolvers<void>();
     let undone = false;
-    restore = overrideOperationDispatch(async (operation, input, transport) => {
+    restore = overrideOperationDispatch(async (operation, input) => {
       if (operation === "run.work") return { ok: true, data: read };
       if (operation === "run.workSnapshot") {
-        refreshes.push(new Headers(transport.headers).get(STRONG_READ_HEADER));
+        refreshes += 1;
         return {
           ok: true,
           data: {
@@ -372,9 +371,7 @@ it.each(["purchase_repair", "product_enrichment"] as const)(
         receiptRef: fact.receiptRef,
       })),
     );
-    expect(
-      refreshes.filter((consistency) => consistency === "strong"),
-    ).toHaveLength(2);
+    expect(refreshes).toBeGreaterThanOrEqual(2);
   },
 );
 

@@ -101,10 +101,7 @@ export function entityListFor<E extends ListEntity>(
     entity,
     queryKey: (input: EntityListParams<E>) =>
       queryKeyFor(keyInputFor(wireInputFor(input))),
-    queryOptions: (
-      input: EntityListParams<E>,
-      readOptions?: { consistency?: "strong" },
-    ) => {
+    queryOptions: (input: EntityListParams<E>) => {
       const wireInput = wireInputFor(input);
       const keyInput = keyInputFor(wireInput);
       const policy = operation.policy(keyInput);
@@ -113,11 +110,9 @@ export function entityListFor<E extends ListEntity>(
         queryFn: async ({ signal, client, queryKey }) =>
           call(parseEntityListInput(entity, wireInput), {
             signal,
-            consistency:
-              readOptions?.consistency ??
-              (client.getQueryState(queryKey)?.isInvalidated
-                ? "strong"
-                : undefined),
+            ...(client.getQueryState(queryKey)?.isInvalidated
+              ? { skipEarlyRead: true }
+              : {}),
           }),
         meta: policy.meta,
         ...policy.freshness,
@@ -135,10 +130,10 @@ export function entityListFor<E extends ListEntity>(
       return {
         queryKey: queryKeyFor(keyInput),
         meta: policy.meta,
-        execute: (signal: AbortSignal, consistency?: "strong") =>
+        execute: (signal: AbortSignal, skipEarlyRead?: boolean) =>
           call(parseEntityListInput(entity, wireInput), {
             signal,
-            consistency,
+            ...(skipEarlyRead ? { skipEarlyRead: true } : {}),
           }),
       };
     },
@@ -150,8 +145,11 @@ export function entityListFor<E extends ListEntity>(
       return {
         queryKey: queryKeyFor(parsed),
         meta: policy.meta,
-        execute: (signal: AbortSignal, consistency?: "strong") =>
-          selectedCall(parsed, { signal, consistency }),
+        execute: (signal: AbortSignal, skipEarlyRead?: boolean) =>
+          selectedCall(parsed, {
+            signal,
+            ...(skipEarlyRead ? { skipEarlyRead: true } : {}),
+          }),
       };
     },
     browserInfiniteQueryOptions: (
@@ -181,9 +179,9 @@ export function entityListFor<E extends ListEntity>(
             {
               ...(pageParam === 0 ? initialRead : undefined),
               signal,
-              consistency: client.getQueryState(queryKey)?.isInvalidated
-                ? "strong"
-                : undefined,
+              ...(client.getQueryState(queryKey)?.isInvalidated
+                ? { skipEarlyRead: true }
+                : {}),
             },
           ),
         initialPageParam: 0,
@@ -209,9 +207,9 @@ export function entityListFor<E extends ListEntity>(
             }),
             {
               signal,
-              consistency: client.getQueryState(queryKey)?.isInvalidated
-                ? "strong"
-                : undefined,
+              ...(client.getQueryState(queryKey)?.isInvalidated
+                ? { skipEarlyRead: true }
+                : {}),
             },
           ),
         initialPageParam: 0,

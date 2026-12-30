@@ -42,7 +42,6 @@ export function entityDetailFor<E extends DetailEntity>(entity: E) {
       const input = inputFor(shortcode);
       const result = await operation.call(
         parseEntityDetailInput(entity, input),
-        { consistency: "strong" },
       );
       return correlateEntityDetail(entity, result);
     },
@@ -57,15 +56,10 @@ export function entityDetailFor<E extends DetailEntity>(entity: E) {
         // Some conditional detail queries use an empty placeholder while
         // disabled. Validate when React Query actually executes, not while
         // rendering options.
-        queryFn: async ({ signal, client, queryKey }) => {
+        queryFn: async ({ signal }) => {
           const result = await operation.call(
             parseEntityDetailInput(entity, input),
-            {
-              signal,
-              consistency: client.getQueryState(queryKey)?.isInvalidated
-                ? "strong"
-                : undefined,
-            },
+            { signal },
           );
           return correlateEntityDetail(entity, result);
         },

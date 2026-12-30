@@ -225,7 +225,7 @@ it("returns PostgreSQL's statement timeout to an interactive caller and keeps ba
   });
   expect(await setting(ctx.db)).toBe(baseline);
 
-  for (const role of ["strong", "bounded-stale"] as const) {
+  for (const role of ["strong", "background"] as const) {
     const capped = tracePool(
       createPostgresPool({
         connectionString: ctx.databaseUrl,

@@ -34,7 +34,7 @@ test("refuses inherited remote database and object storage targets", () => {
         "postgresql://user:secret@db.example.com/cubby",
     },
     {
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_CACHED:
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE:
         "postgresql://user:secret@db.example.com/cubby",
     },
     {

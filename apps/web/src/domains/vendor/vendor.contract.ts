@@ -55,7 +55,6 @@ export const vendorContract = defineContract(
     }),
     previewMerge: query({
       exposure: "view",
-      readPolicy: "strong",
       input: mergeVendorsInput,
       output: vendorMergeOrderReviewOut,
       cache: { tags: [["vendor"], ["purchase"]] },

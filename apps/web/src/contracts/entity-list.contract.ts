@@ -130,5 +130,5 @@ export const entityListContract = defineContract(
       observability: { entities: listEntities },
     }),
   },
-  { exposure: "view", readPolicy: "financialEntity" },
+  { exposure: "view" },
 );

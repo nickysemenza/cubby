@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
-import { badgeMayBeStale, noteBadgeWrite } from "~/lib/read-consistency";
 
 import { calendarHouseholdRipple, exactRippleTags } from "./cache-tags";
 import { invalidateOperationTags } from "./operation-cache";
@@ -53,23 +52,19 @@ describe("operation catalog", () => {
     ).toThrow("calendar.rotateFeed is a mutation and cannot declare cache");
   });
 
-  it("reads current data when an invalidated inactive baseline is fetched later", async () => {
+  it("skips early-read reuse when an invalidated inactive baseline is fetched later", async () => {
     const restore = overrideOperationDispatch(
-      async (_operation, _input, { headers }) => ({
+      async (_operation, _input, { skipEarlyRead }) => ({
         ok: true,
         data: {
-          items: [
-            new Headers(headers).get("x-cubby-read-consistency") === "strong"
-              ? "fresh"
-              : "cached",
-          ],
+          items: [skipEarlyRead ? "fresh" : "initial"],
         },
       }),
     );
     const client = new QueryClient();
     try {
       const options = calendar.range.queryOptions({ start: "2026-10-27" });
-      expect(await client.fetchQuery(options)).toEqual({ items: ["cached"] });
+      expect(await client.fetchQuery(options)).toEqual({ items: ["initial"] });
       await invalidateOperationTags(
         client,
         exactRippleTags([["calendar", "range"]]),
@@ -80,17 +75,12 @@ describe("operation catalog", () => {
       restore();
     }
   });
-  it("keeps a badge provisional until a successful read starts beyond the cache window", async () => {
+  it("retains inactive shell badge entries on removeInactive invalidation", async () => {
     const client = new QueryClient();
-    vi.useFakeTimers();
-    vi.stubGlobal("window", {});
-    const headersRead: (string | null)[] = [];
-    const restore = overrideOperationDispatch(
-      async (_op, _input, { headers }) => {
-        headersRead.push(new Headers(headers).get("x-cubby-read-consistency"));
-        return { ok: true, data: {} };
-      },
-    );
+    const restore = overrideOperationDispatch(async () => ({
+      ok: true,
+      data: {},
+    }));
     try {
       const dashboard = defineOperationDomain(
         defineContract("dashboard", {
@@ -103,23 +93,13 @@ describe("operation catalog", () => {
       );
       const options = dashboard.counts.queryOptions();
       const badge = client.getQueryCache().build(client, options);
-      noteBadgeWrite();
       await client.fetchQuery(options);
-      expect(badgeMayBeStale(badge)).toBe(true);
       await invalidateOperationTags(client, exactRippleTags([["dashboard"]]), {
         removeInactive: true,
       });
       expect(client.getQueryCache().get(badge.queryHash)).toBe(badge);
-      await vi.advanceTimersByTimeAsync(90_000);
-      expect(badgeMayBeStale(badge)).toBe(true);
-      badge.invalidate();
-      await client.fetchQuery(options);
-      expect(headersRead).toEqual([null, null]);
-      expect(badgeMayBeStale(badge)).toBe(false);
     } finally {
       restore();
-      vi.unstubAllGlobals();
-      vi.useRealTimers();
       client.clear();
     }
   });

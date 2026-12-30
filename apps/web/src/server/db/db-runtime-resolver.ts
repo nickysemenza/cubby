@@ -2,18 +2,15 @@ import type { DatabaseRuntime } from "./database-runtime";
 import type { RequestDbRole } from "./db-pg-tracing";
 
 /**
- * Sockets one Worker request may open, inside the Worker connection ceiling:
- * two strong plus two bounded-stale, four total. Two slots remain for
+ * Sockets one interactive Worker request may open, inside the 6-connection
+ * Worker ceiling: four for Postgres via HYPERDRIVE, leaving two slots for
  * subrequests (providers, Durable Objects, storage and telemetry).
  */
-const WORKER_REQUEST_CONNECTIONS = {
-  strong: 2,
-  "bounded-stale": 2,
-} as const satisfies Record<RequestDbRole, number>;
+const INTERACTIVE_CONNECTIONS = 4;
 
 /**
  * One background invocation (a queue permit, the cron tick or a Durable Object
- * request) holds one shared two-socket pool: both roles resolve to it.
+ * request) holds one dedicated two-socket bulkhead pool on HYPERDRIVE_BACKGROUND.
  * docs/infrastructure.md#background-connection-budget owns the origin-cap
  * invariant this enters.
  */
@@ -25,13 +22,14 @@ const BACKGROUND_CONNECTIONS = 2;
  */
 const BACKGROUND_CONNECTION_TIMEOUT_MS = 10_000;
 
+/** Three checkouts plus backoff fit the 18s MCP read budget. */
+const MCP_CONNECTION_TIMEOUT_MS = 5_000;
+
 export interface RequestDbConnections {
   mcp?: boolean;
-  strong: string;
-  boundedStale: string;
+  connectionString: string;
   /** Verified default of the HTTP strong login; never inherited by background pools. */
-  strongStatementTimeoutMs?: number;
-  boundedStaleStatementTimeoutMs?: number;
+  statementTimeoutMs?: number;
   /**
    * Workerd harness only: a shorter pg-pool idle timeout, so a socket test's
    * quiet window need not outlast production's ten-second default.
@@ -39,10 +37,10 @@ export interface RequestDbConnections {
   poolIdleTimeoutMs?: number;
 }
 
-export interface RequestDatabaseRuntimeScope {
+export interface DbSession {
   kind: "http" | "background";
   connections: RequestDbConnections;
-  runtimes: Partial<Record<RequestDbRole, DatabaseRuntime>>;
+  runtime?: DatabaseRuntime;
   clientOrdinal?: number;
   closed?: boolean;
 }
@@ -58,17 +56,18 @@ type DatabaseRuntimeFactory = (
 ) => DatabaseRuntime;
 
 /**
- * Private role resolver used by the public Database handles. It owns the
- * strong/stale binding choice, per-request cache, Worker pool limits, and
+ * Unified `DbSession` resolver behind the public `db` handle. It owns the
+ * lazy per-request interactive pool (`max: 4` on HYPERDRIVE), the dedicated
+ * background bulkhead (`max: 2` on HYPERDRIVE_BACKGROUND), and the Node
  * module-runtime fallback as one testable policy.
  */
 export class DatabaseRuntimeResolver {
-  readonly #requestScope: () => RequestDatabaseRuntimeScope | undefined;
+  readonly #requestScope: () => DbSession | undefined;
   readonly #moduleRuntime: () => DatabaseRuntime | undefined;
   readonly #createRuntime: DatabaseRuntimeFactory;
 
   constructor(input: {
-    requestScope: () => RequestDatabaseRuntimeScope | undefined;
+    requestScope: () => DbSession | undefined;
     moduleRuntime: () => DatabaseRuntime | undefined;
     createRuntime: DatabaseRuntimeFactory;
   }) {
@@ -77,45 +76,31 @@ export class DatabaseRuntimeResolver {
     this.#createRuntime = input.createRuntime;
   }
 
-  resolve(role: RequestDbRole): DatabaseRuntime {
+  resolve(): DatabaseRuntime {
     const scope = this.#requestScope();
     if (scope) {
       if (scope.closed)
         throw new Error("Database invocation scope has completed");
-      // Background reads are never stale-routed: both roles share one pool.
-      if (scope.kind === "background" && role === "bounded-stale")
-        return this.resolve("strong");
-      const existing = scope.runtimes[role];
-      if (existing) return existing;
+      if (scope.runtime) return scope.runtime;
 
-      const connectionString =
-        role === "strong"
-          ? scope.connections.strong
-          : scope.connections.boundedStale;
+      const background = scope.kind === "background";
+      const role: RequestDbRole = background ? "background" : "strong";
       // Hyperdrive owns pooled connection lifecycle. Operation-specific execution
       // budgets use SET LOCAL inside their transaction, never session overrides here.
       const runtime = this.#createRuntime(
-        connectionString,
-        scope.kind === "background"
-          ? BACKGROUND_CONNECTIONS
-          : scope.connections.mcp && role === "bounded-stale"
-            ? 1
-            : WORKER_REQUEST_CONNECTIONS[role],
+        scope.connections.connectionString,
+        background ? BACKGROUND_CONNECTIONS : INTERACTIVE_CONNECTIONS,
         role,
         () => (scope.clientOrdinal = (scope.clientOrdinal ?? 0) + 1),
         scope.connections.poolIdleTimeoutMs,
-        scope.kind === "background"
+        background
           ? BACKGROUND_CONNECTION_TIMEOUT_MS
           : scope.connections.mcp
-            ? 5_000 // Three checkouts plus backoff fit the 18s MCP read budget.
+            ? MCP_CONNECTION_TIMEOUT_MS
             : undefined,
-        scope.kind === "background"
-          ? undefined
-          : role === "bounded-stale"
-            ? scope.connections.boundedStaleStatementTimeoutMs
-            : scope.connections.strongStatementTimeoutMs,
+        background ? undefined : scope.connections.statementTimeoutMs,
       );
-      scope.runtimes[role] = runtime;
+      scope.runtime = runtime;
       return runtime;
     }
 

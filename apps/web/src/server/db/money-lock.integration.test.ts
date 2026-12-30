@@ -52,7 +52,7 @@ describe("two-tier money lock", () => {
       .mockReturnValue(150);
     onTestFinished(() => cap.mockRestore());
     const http = (run: () => Promise<void>) =>
-      withRequestDb({ strong: "unused", boundedStale: "unused" }, async () => {
+      withRequestDb({ connectionString: "unused" }, async () => {
         await run();
         return new Response(null);
       });

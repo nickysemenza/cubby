@@ -22,18 +22,12 @@ import type { AvailabilityService } from "~/domains/recipe/server/service/availa
 import type { parseIngredientLinesHybrid } from "~/domains/recipe/server/service/hybrid-ingredient-parser";
 import type { USDAService } from "~/domains/usda-food/server/service/usda.service";
 import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
-import { STRONG_READ_HEADER } from "~/lib/read-consistency";
 import { afterResponse } from "~/server/cf-env";
 import type { USDAClient } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
-import { boundedStaleDb, db } from "~/server/db";
-import { readMemberMarker } from "~/server/db/freshness/member-marker";
+import { db } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  decideReadConsistency,
-  type ReadConsistencyDecision,
-} from "~/server/db/read-consistency";
 import { createAppError } from "~/server/errors/app-error";
 // Static on purpose: importing auth lazily inside a Worker request left the
 // purchase agent's MCP tool calls unanswered (#2536).
@@ -171,6 +165,41 @@ type ResolvedRequestDevice = {
 };
 
 const DEVICE_LAST_SEEN_THROTTLE_MS = 5 * 60_000;
+const MAX_RECENT_DEVICE_BUMPS = 256;
+/**
+ * In-isolate suppression for concurrent or rapid requests while a device's
+ * `lastSeenAt` is stale. The authoritative `SELECT` still runs on every
+ * request; only duplicate `afterResponse` UPDATEs within the 5-minute throttle
+ * window are suppressed.
+ */
+const recentDeviceLastSeenBumps = new Map<DeviceInstallId, number>();
+
+function rememberDeviceLastSeenBump(
+  deviceInstallId: DeviceInstallId,
+  nowMs: number,
+): void {
+  if (recentDeviceLastSeenBumps.size >= MAX_RECENT_DEVICE_BUMPS) {
+    const oldest = recentDeviceLastSeenBumps.keys().next().value;
+    if (oldest !== undefined) recentDeviceLastSeenBumps.delete(oldest);
+  }
+  recentDeviceLastSeenBumps.set(deviceInstallId, nowMs);
+}
+
+function shouldScheduleDeviceLastSeenBump(
+  deviceInstallId: DeviceInstallId,
+  nowMs: number,
+): boolean {
+  const previous = recentDeviceLastSeenBumps.get(deviceInstallId);
+  if (
+    previous !== undefined &&
+    nowMs >= previous &&
+    nowMs - previous < DEVICE_LAST_SEEN_THROTTLE_MS
+  ) {
+    return false;
+  }
+  rememberDeviceLastSeenBump(deviceInstallId, nowMs);
+  return true;
+}
 
 function parseLastSeenMs(
   value: Date | string | null | undefined,
@@ -202,12 +231,11 @@ export function isDeviceLastSeenStale(
  * a hibernated Durable Object adds ~2 s of cold-wake latency after brief idle
  * gaps.
  *
- * The lookup always runs as a plain `SELECT` (using `boundedStaleDb` unless
- * strong consistency is requested, with a strong fallback on miss so newly
- * registered installs remain visible immediately). When `bumpLastSeen` is true
- * and `lastSeenAt` is null or older than 5 minutes, `DeviceInstall.lastSeenAt`
- * is bumped asynchronously via `afterResponse` on the strong database handle so
- * Apple reads never open a strong write CTE inline.
+ * The lookup always runs as an authoritative plain `SELECT`. When
+ * `bumpLastSeen` is true and `lastSeenAt` is null or older than 5 minutes,
+ * `DeviceInstall.lastSeenAt` is bumped asynchronously via `afterResponse` (with
+ * in-isolate duplicate-write suppression inside the 5-minute window) so Apple
+ * reads never open a write CTE inline.
  */
 export async function resolveRequestDevice(
   database: Database,
@@ -215,7 +243,6 @@ export async function resolveRequestDevice(
   options: {
     preferDoorbellDeviceCache?: boolean;
     bumpLastSeen?: boolean;
-    readDb?: Database;
     now?: Date;
   } = {},
 ): Promise<ResolvedRequestDevice> {
@@ -232,41 +259,33 @@ export async function resolveRequestDevice(
       };
     }
   }
-  const forceStrong = headers.get(STRONG_READ_HEADER) === "strong";
-  const lookupDb =
-    options.readDb ??
-    (!forceStrong && database === db ? boundedStaleDb : database);
-  const selectDevice = (target: Database) =>
-    getDb(target).execute<{
-      deviceId: string;
-      deviceInstallId: string;
-      lastSeenAt: Date | string | null;
-    }>(sql`
-      SELECT
-        di.id AS "deviceInstallId",
-        d.id AS "deviceId",
-        di."lastSeenAt" AS "lastSeenAt"
-      FROM "DeviceInstall" di
-      INNER JOIN "Device" d ON d.id = di."deviceId"
-      WHERE di."installationId" = ${installationId}
-        AND ${notDeleted("di")}
-        AND ${notDeleted("d")}
-      LIMIT 1
-    `);
-
-  let result = await selectDevice(lookupDb);
-  if (!result.rows[0] && lookupDb !== database) {
-    result = await selectDevice(database);
-  }
+  const result = await getDb(database).execute<{
+    deviceId: string;
+    deviceInstallId: string;
+    lastSeenAt: Date | string | null;
+  }>(sql`
+    SELECT
+      di.id AS "deviceInstallId",
+      d.id AS "deviceId",
+      di."lastSeenAt" AS "lastSeenAt"
+    FROM "DeviceInstall" di
+    INNER JOIN "Device" d ON d.id = di."deviceId"
+    WHERE di."installationId" = ${installationId}
+      AND ${notDeleted("di")}
+      AND ${notDeleted("d")}
+    LIMIT 1
+  `);
   const row = result.rows[0];
   if (!row) return { deviceId: null, deviceInstallId: null };
 
   const deviceId = parseEntityId("device", row.deviceId);
   const deviceInstallId = parseEntityId("deviceInstall", row.deviceInstallId);
+  const nowMs = options.now?.getTime() ?? Date.now();
 
   if (
     options.bumpLastSeen &&
-    isDeviceLastSeenStale(row.lastSeenAt, options.now?.getTime())
+    isDeviceLastSeenStale(row.lastSeenAt, nowMs) &&
+    shouldScheduleDeviceLastSeenBump(deviceInstallId, nowMs)
   ) {
     await afterResponse(async () => {
       try {
@@ -281,6 +300,9 @@ export async function resolveRequestDevice(
             )
         `);
       } catch (error) {
+        if (recentDeviceLastSeenBumps.get(deviceInstallId) === nowMs) {
+          recentDeviceLastSeenBumps.delete(deviceInstallId);
+        }
         requestContextLog.warn("device lastSeenAt touch failed", {
           deviceInstallId,
           error: String(error),
@@ -302,9 +324,8 @@ export const currentParty = (
   const read = () =>
     currentMemberLedgerParty(database, { userId: authenticatedUserId });
   // Transaction-bound handles must see their own uncommitted changes.
-  if (database !== db && database !== boundedStaleDb) return read();
-  const role = database === db ? "strong" : "bounded-stale";
-  return memoizeInRequest(`currentParty:${role}:${authenticatedUserId}`, read);
+  if (database !== db) return read();
+  return memoizeInRequest(`currentParty:${authenticatedUserId}`, read);
 };
 
 /**
@@ -335,10 +356,6 @@ export const createRequestContext = async ({
   preferDoorbellDeviceCache?: boolean;
 }) => {
   const crudServices = buildCrudServices(db);
-  const readConsistency: ReadConsistencyDecision = {
-    consistency: "strong",
-    reason: "authoritative-operation",
-  };
 
   if (opts.actor) {
     const { deviceId, deviceInstallId } = await resolveRequestDevice(
@@ -375,7 +392,6 @@ export const createRequestContext = async ({
     annotateActiveSpan(actorSpanAttributes(sessionId, actorContext));
     return {
       ...crudServices,
-      readConsistency,
       auth: { userId, sessionId },
       currentParty: () => currentParty(crudServices.db, userId),
       actorContext,
@@ -412,7 +428,6 @@ export const createRequestContext = async ({
     annotateActiveSpan(actorSpanAttributes(sessionId, actorContext));
   return {
     ...crudServices,
-    readConsistency,
     auth: { userId: authenticatedUserId, sessionId },
     currentParty: authenticatedUserId
       ? () => currentParty(crudServices.db, authenticatedUserId)
@@ -438,11 +453,6 @@ export function requireActor(context: RequestContext) {
   };
 }
 
-export interface DatabaseReadRouting {
-  cachedDb: Database;
-  readMarker: typeof readMemberMarker;
-}
-
 /** Bind every database-backed member lookup to the transaction that owns the write. */
 export function bindWriteContext(
   context: AuthenticatedRequestContext,
@@ -458,50 +468,6 @@ export function bindWriteContext(
       context.actorContext,
     ),
     currentParty: () => currentParty(database, context.auth.userId),
-  };
-}
-
-/** Resolve per logical operation without a household freshness RPC. */
-export async function selectOperationContext<
-  Context extends ReturnType<typeof requireActor>,
->(
-  context: Context,
-  policy: "context" | "strong" | "shell-badge",
-  routing: DatabaseReadRouting = {
-    // Only the root request handle has a cached peer. A scoped transaction
-    // or injected database must never escape to another database's pool.
-    cachedDb: context.db === db ? boundedStaleDb : context.db,
-    readMarker: readMemberMarker,
-  },
-): Promise<Context> {
-  const readConsistency: ReadConsistencyDecision =
-    policy === "strong"
-      ? { consistency: "strong", reason: "authoritative-operation" }
-      : decideReadConsistency({
-          boundedStaleAvailable: routing.cachedDb !== context.db,
-          browser:
-            context.requestOrigin === "ui" &&
-            context.actorContext.channel === "web",
-          marker: await routing.readMarker(context.headers, context.auth),
-          shellBadge: policy === "shell-badge",
-          forceStrong: context.headers.get(STRONG_READ_HEADER) === "strong",
-        });
-  const selected =
-    readConsistency.consistency === "bounded-stale"
-      ? routing.cachedDb
-      : context.db;
-  return {
-    ...context,
-    db: selected,
-    currentParty:
-      selected === context.db
-        ? context.currentParty
-        : () => currentParty(selected, context.auth.userId),
-    readConsistency,
-    services: {
-      ...context.services,
-      ...deferredRequestServices(selected, context.usdaClient).services,
-    },
   };
 }
 

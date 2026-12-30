@@ -24,7 +24,6 @@ import {
 } from "~/server/db/schema";
 import { entityMcpGetCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
-import { selectOperationContext } from "~/server/http/request-context";
 
 import { readDirectMemberPrincipal } from "./principal-context";
 
@@ -114,8 +113,7 @@ export function registerCubbyResourceTemplates(server: McpServer): void {
       if (!command.success) {
         throw new ResourceNotFoundError(uri.href);
       }
-      const context = await selectOperationContext(principal.context, "strong");
-      const result = await executeEntity(context, command.data);
+      const result = await executeEntity(principal.context, command.data);
       if (!result.item) {
         throw new ResourceNotFoundError(uri.href);
       }

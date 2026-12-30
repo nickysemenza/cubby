@@ -43,7 +43,6 @@ export const importsContract = defineContract(
     }),
     settlementNoticePreview: query({
       exposure: "view",
-      readPolicy: "strong",
       note: "Member preview of the deterministic fields in a retained settlement Email.",
       description:
         "Read the payment, refund or payout evidence printed on a retained notice.",

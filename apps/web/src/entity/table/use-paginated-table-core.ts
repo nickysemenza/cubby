@@ -31,7 +31,7 @@ export interface ListQueryPlan<
 > {
   queryKey: QueryKey;
   meta?: QueryMeta;
-  execute: (signal: AbortSignal, consistency?: "strong") => Promise<TPage>;
+  execute: (signal: AbortSignal, skipEarlyRead?: boolean) => Promise<TPage>;
 }
 
 /**

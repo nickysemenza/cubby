@@ -9,11 +9,10 @@ import {
 import type { OperationIdOfKind } from "~/lib/generated/operation-registry.gen";
 import { parseOperationOutput, OperationError } from "~/lib/operation-error";
 import { operationWireValueSchema } from "~/lib/operation-result";
-import { acceptMemberWriteCookie } from "~/lib/read-consistency";
 
 /**
  * Open a workflow stream over `POST /api/operations/<id>`. The server ends a
- * completed stream with a data-less envelope carrying the final read marker;
+ * completed stream with a data-less envelope marking clean completion;
  * a body that ends without it, or without a failure envelope, was cut off.
  */
 export async function openWorkflowStream<
@@ -55,7 +54,6 @@ export async function openWorkflowStream<
       for await (const result of results) {
         signal.throwIfAborted();
         if (result.ok && result.data === undefined) {
-          acceptMemberWriteCookie(result.readMarker);
           completed = true;
           continue;
         }

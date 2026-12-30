@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { runWithExecutionCtx, setCfEnv } from "~/server/cf-env";
-import { boundedStaleDb, db as strongDb } from "~/server/db";
+import { db as strongDb } from "~/server/db";
 import * as repositoryAccess from "~/server/db/repository-access.boundary";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
@@ -180,46 +180,6 @@ function createFakeSnapshotStore(
     },
   };
 }
-
-it("routes Postgres snapshot reads and writes to strongDb when callers pass boundedStaleDb", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(new Date("2026-12-04T18:00:00Z"));
-  const owner = new DatabaseFreshnessFake();
-  setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
-  const store = createFakeSnapshotStore(null);
-  const queriesSpy = vi
-    .spyOn(repositoryAccess, "repositoryQueries")
-    .mockReturnValue(store.client);
-  const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
-
-  const result = await runWithExecutionCtx({ waitUntil }, () =>
-    readWithNightSnapshot(
-      "dashboard-counts",
-      z.object({ count: z.int() }),
-      async () => ({ count: 42 }),
-      false,
-      false,
-      boundedStaleDb,
-    ),
-  );
-
-  expect(result).toMatchObject({
-    data: { count: 42 },
-    meta: { fromCache: false },
-  });
-  expect(waitUntil).toHaveBeenCalledTimes(1);
-  await waitUntil.mock.calls[0]?.[0];
-
-  expect(store.writes).toHaveLength(1);
-  expect(store.writes[0]?.payload).toEqual({ count: 42 });
-  // Both the initial read and the background write must have used strongDb,
-  // never the read-only bounded-stale pool.
-  expect(queriesSpy).toHaveBeenCalledTimes(2);
-  for (const [handle] of queriesSpy.mock.calls) {
-    expect(handle).toBe(strongDb);
-    expect(handle).not.toBe(boundedStaleDb);
-  }
-});
 
 it("prefers the fresher DO copy when Postgres holds a stale row, and prefers Postgres when Postgres is fresher", async () => {
   vi.useFakeTimers();

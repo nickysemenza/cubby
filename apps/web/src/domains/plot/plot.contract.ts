@@ -41,7 +41,6 @@ export const plotContract = defineContract(
   {
     catalog: query({
       exposure: "capability",
-      readPolicy: "strong",
       input: plotCatalogInputSchema,
       native: { method: "plotCatalog" },
       output: plotCatalogOutputSchema,
@@ -125,7 +124,6 @@ export const plotContract = defineContract(
     }),
     query: query({
       exposure: "capability",
-      readPolicy: "strong",
       input: plotQueryInputSchema,
       native: { method: "plotQuery" },
       output: plotQueryOutputSchema,
@@ -151,7 +149,6 @@ export const plotContract = defineContract(
     }),
     sparklines: query({
       exposure: "capability",
-      readPolicy: "strong",
       input: plotSparklinesInputSchema,
       output: plotSparklinesOutputSchema,
       native: { method: "plotSparklines" },
@@ -161,7 +158,6 @@ export const plotContract = defineContract(
   },
   {
     exposure: "capability",
-    readPolicy: "strong",
     mcpToolGroup: "plot",
   },
 );

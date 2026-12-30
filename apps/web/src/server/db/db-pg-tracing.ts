@@ -49,7 +49,7 @@ export function setOwnedWriteGuard(guard: OwnedWriteGuard | null): void {
 
 const log = createLogger("db-acquire");
 
-export type RequestDbRole = "strong" | "bounded-stale";
+export type RequestDbRole = "strong" | "background";
 
 const DB_SYSTEM = "postgresql";
 const DB_NAMESPACE = "cubby";
@@ -618,15 +618,15 @@ const budgetClientQuery = (
       });
     }
     appliedMs = undefined;
-    // Preserve Hyperdrive caching when the origin login already caps the read.
+    // Keep standalone reads on autocommit when the origin login already caps the read.
     if (originStatementTimeoutMs > 0 && originStatementTimeoutMs <= timeoutMs)
       return query(...args);
     // When the origin login enforces a server-side timeout (Hyperdrive), run
     // shorter standalone reads as one autocommit query instead of wrapping them
-    // in BEGIN/set_config/COMMIT (which triples round trips and disables
-    // Hyperdrive caching). Enforce the shorter deadline client-side and evict
-    // the connection with release(true) if it overruns; the origin timeout
-    // still caps the Postgres backend server-side.
+    // in BEGIN/set_config/COMMIT (which triples round trips). Enforce the
+    // shorter deadline client-side and evict the connection with release(true)
+    // if it overruns; the origin timeout still caps the Postgres backend
+    // server-side.
     if (originStatementTimeoutMs > 0) {
       return (async () => {
         const pending = query(...args);

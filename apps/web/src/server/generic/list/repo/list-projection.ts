@@ -85,7 +85,7 @@ type PageLimiter = {
 };
 
 /**
- * Concurrency cap matching the two-socket Worker request DB pool, starting the
+ * Concurrency cap matching the four-socket Worker request DB pool, starting the
  * first `max` tasks synchronously so `prefetch` begins work before returning.
  */
 function createPageLimiter(max: number): PageLimiter {
@@ -146,7 +146,7 @@ function createPageLimiter(max: number): PageLimiter {
 export type ListPagePrefetch = {
   page: ListIdPage;
   media?: Promise<EntityDisplayMedia | EntityDisplayCovers>;
-  /** Shared concurrency-2 limiter matching the two-socket Worker request DB pool. */
+  /** Shared concurrency-4 limiter matching the four-socket Worker request DB pool. */
   limiter: PageLimiter;
   /** Prefetched binding promises so `read` awaits them instead of re-launching. */
   prefetchedBindings: Map<unknown, Promise<void>>;
@@ -698,7 +698,7 @@ export function listReadPlan<Row>(
       });
       return promise;
     };
-    const limiter = createPageLimiter(2);
+    const limiter = createPageLimiter(4);
     const prefetchedBindings = new Map<unknown, Promise<void>>();
     void settled(page.stored);
     if (ids.length)

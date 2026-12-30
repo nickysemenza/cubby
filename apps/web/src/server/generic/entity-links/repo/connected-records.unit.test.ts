@@ -70,7 +70,7 @@ function makeTracedDb(options: {
       query,
       connect: vi.fn(async () => pgClient),
     }),
-    options.role ?? "bounded-stale",
+    options.role ?? "strong",
     options.originStatementTimeoutMs ?? 30_000,
   );
   const client = drizzle({ client: pool });
@@ -104,9 +104,9 @@ describe("connected-records execution mode", () => {
     viewKey: "products",
   };
 
-  it("runs standalone reads on bounded-stale / Hyperdrive in autocommit without BEGIN/set_config/COMMIT", async () => {
+  it("runs standalone reads on Hyperdrive in autocommit without BEGIN/set_config/COMMIT", async () => {
     const { db, executed, release } = makeTracedDb({
-      role: "bounded-stale",
+      role: "strong",
       originStatementTimeoutMs: 30_000,
       onQuery: async () => emptyPageResult(),
     });
@@ -126,7 +126,7 @@ describe("connected-records execution mode", () => {
 
   it("enforces the standalone deadline on Hyperdrive and evicts the client on timeout", async () => {
     const { db, executed, release } = makeTracedDb({
-      role: "bounded-stale",
+      role: "strong",
       originStatementTimeoutMs: 30_000,
       onQuery: () => new Promise<pg.QueryResult>(() => undefined),
     });

@@ -82,22 +82,17 @@ export function bindingsWithKernelExecutor(
 }
 
 /**
- * A registration runtime whose runner reports its calendar and freshness side
- * effects to the given spies (absent spies discard them).
+ * A registration runtime whose runner reports its calendar side effects to the
+ * given spies (absent spies discard them).
  */
 export function observedMcpRuntime(spies: {
   markCalendarDirty?: (reason: string) => void;
-  recordDatabaseWrite?: (operation: string) => Promise<void>;
 }): McpToolRegistrationRuntime {
-  const recordDatabaseWrite =
-    spies.recordDatabaseWrite ?? (async () => undefined);
   return {
     executeOperation: createOperationExecutor({
       observe: observeOperation,
       markCalendarDirty: (reason) => spies.markCalendarDirty?.(reason),
-      recordDatabaseWrite,
     }),
-    recordDatabaseWrite,
   };
 }
 
@@ -131,9 +126,7 @@ export function registerTestTool<
     config.kind === "query"
       ? query({ input: config.input, output: config.output })
       : mutation({ input: config.input, output: config.output });
-  const defaultRuntime = observedMcpRuntime({
-    recordDatabaseWrite: runtime?.recordDatabaseWrite,
-  });
+  const defaultRuntime = observedMcpRuntime({});
   const run = runtime?.executeOperation ?? defaultRuntime.executeOperation!;
   const handler: OperationHandler<z.output<Output>> = (options) => {
     // Ad hoc writes still exercise the runner's after-commit path. Supply a

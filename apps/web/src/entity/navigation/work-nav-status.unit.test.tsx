@@ -12,9 +12,9 @@ import { QUERY_CLIENT_DEFAULT_OPTIONS } from "~/integrations/tanstack-query/quer
 import {
   beginShellBadgeSnapshot,
   commitShellBadgeSnapshot,
-  noteBadgeWrite,
+  invalidateShellBadgeSnapshots,
   setShellBadgeActorScope,
-} from "~/lib/read-consistency";
+} from "~/lib/shell-badge-snapshot";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 
@@ -170,10 +170,9 @@ describe("shell badge snapshot invalidation and doorbell refresh", () => {
     );
     expect(calls).toBe(1);
 
-    // A write occurs: server state is now 6 and session snapshots are cleared
-    // with a persisted write barrier.
+    // A write occurs: server state is now 6 and session snapshots are cleared.
     serverCount = 6;
-    noteBadgeWrite();
+    invalidateShellBadgeSnapshots();
 
     // Mounting a second observer against the old pre-write cached query data
     // must NOT re-persist the stale count into sessionStorage.
@@ -313,11 +312,7 @@ describe("shell badge snapshot invalidation and doorbell refresh", () => {
     // Seed Session A's snapshot in sessionStorage so the mounted observer
     // hydrates directly from its memoized `snapshot` (0 network calls).
     setShellBadgeActorScope("user-a");
-    const attemptA = beginShellBadgeSnapshot(
-      "dashboard.counts",
-      undefined,
-      Date.now(),
-    );
+    const attemptA = beginShellBadgeSnapshot("dashboard.counts", undefined);
     commitShellBadgeSnapshot(attemptA!, makeDashboardCounts(77));
 
     const view = render(

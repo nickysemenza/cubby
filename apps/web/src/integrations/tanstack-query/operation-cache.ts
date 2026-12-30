@@ -10,7 +10,7 @@ import type { DatabaseChanges } from "~/lib/doorbell";
 import {
   isShellBadgeKey,
   isShellBadgeSnapshotKey,
-} from "~/lib/read-consistency";
+} from "~/lib/shell-badge-snapshot";
 
 import {
   EMPTY_INVALIDATION_TAG_SET,

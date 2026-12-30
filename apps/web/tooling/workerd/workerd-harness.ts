@@ -383,9 +383,8 @@ async function workerdHarnessOptions(
 const databaseEnvironmentKeys = [
   // Test-side fixtures and helpers connect through this.
   "E2E_DATABASE_URL",
-  // The Worker's Hyperdrive bindings resolve through these in workerd.
+  // The Worker's Hyperdrive binding resolves through this in workerd.
   "WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE",
-  "WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_CACHED",
 ] as const;
 
 function installDatabaseEnvironment(databaseUrl: string) {

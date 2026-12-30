@@ -1,11 +1,6 @@
-import { hashKey, useQueryClient, type QueryKey } from "@tanstack/react-query";
-import { useSyncExternalStore, type ReactElement, type ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 
 import { formatCompactCount, formatCount } from "~/lib/number-format";
-import {
-  badgeMayBeStale,
-  subscribeBadgeFreshness,
-} from "~/lib/read-consistency";
 import {
   Tooltip,
   TooltipContent,
@@ -16,16 +11,6 @@ export type BadgeLinkProps = {
   render: (badge: ReactNode) => ReactElement;
   railLabel?: string;
 };
-
-export function useBadgeMayBeStale(key: QueryKey) {
-  const cache = useQueryClient().getQueryCache();
-  const hash = hashKey(key);
-  return useSyncExternalStore(
-    subscribeBadgeFreshness,
-    () => badgeMayBeStale(cache.get(hash)),
-    () => false,
-  );
-}
 
 /**
  * A sidebar count: compact on screen (`544K`, `1.2M`) so the row never

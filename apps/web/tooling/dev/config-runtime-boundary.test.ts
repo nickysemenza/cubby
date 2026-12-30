@@ -176,11 +176,14 @@ test("productionWorker preserves safety invariants, connection budget, and DO SQ
     },
   );
   assert.deepEqual(
-    productionWorker.env.HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS,
-    {
-      type: "text",
-      value: "30000",
-    },
+    Object.keys(productionWorker.env)
+      .filter((key) => key.startsWith("HYPERDRIVE"))
+      .sort(),
+    [
+      "HYPERDRIVE",
+      "HYPERDRIVE_BACKGROUND",
+      "HYPERDRIVE_STRONG_STATEMENT_TIMEOUT_MS",
+    ],
   );
 
   // Secrets must never be declared as plaintext text bindings.

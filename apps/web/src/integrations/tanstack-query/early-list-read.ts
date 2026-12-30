@@ -1,6 +1,5 @@
 import { browserOperationPath } from "~/lib/browser-operation-path";
 import { operationTraceHeaders } from "~/lib/operation-observability";
-import { STRONG_READ_HEADER } from "~/lib/read-consistency";
 
 /**
  * The first read of each browser-rendered list at its plain URL, exactly as the
@@ -142,16 +141,14 @@ const EARLY_READ_MAX_AGE_MS = 30_000;
 export function claimEarlyRead(
   url: string,
   init: RequestInit,
+  skipEarlyRead = false,
 ): Promise<Response> | undefined {
   if (typeof window === "undefined") return undefined;
   const page: EarlyReadWindow = window;
   const early = page.__cubbyEarlyRead;
   if (!early || early.url !== url || early.body !== init.body) return undefined;
   delete page.__cubbyEarlyRead;
-  if (
-    performance.now() - early.at > EARLY_READ_MAX_AGE_MS ||
-    new Headers(init.headers).has(STRONG_READ_HEADER)
-  )
+  if (skipEarlyRead || performance.now() - early.at > EARLY_READ_MAX_AGE_MS)
     return undefined;
   return early.response.then(
     (response) => (response.ok ? response : fetch(url, init)),

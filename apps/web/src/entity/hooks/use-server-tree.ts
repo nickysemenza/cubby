@@ -24,22 +24,19 @@ async function readScope<E extends ListEntity>(
   entity: E,
   input: EntityListParams<E>,
   nesting: ListNesting,
-  consistency?: "strong",
+  forceFresh = false,
 ): Promise<EntityListRecord<E>[]> {
   const list = entityListFor(entity);
   const rows: EntityListRecord<E>[] = [];
   for (let pageIndex = 0; ; pageIndex++) {
-    const options = list.queryOptions(
-      {
-        ...input,
-        nesting,
-        pagination: { pageIndex, pageSize: TREE_PAGE_SIZE },
-      },
-      { consistency },
-    );
+    const options = list.queryOptions({
+      ...input,
+      nesting,
+      pagination: { pageIndex, pageSize: TREE_PAGE_SIZE },
+    });
     const page = await queryClient.fetchQuery({
       ...options,
-      ...(consistency === "strong" ? { staleTime: 0 } : {}),
+      ...(forceFresh ? { staleTime: 0 } : {}),
     });
     // SAFETY: entityListFor(entity) parses every page with entity E's list
     // output schema; TS cannot resolve the indexed type through generic E.
@@ -133,7 +130,7 @@ export function useServerTree<E extends ListEntity>(
           parentId === null
             ? { scope: "roots" }
             : { scope: "children", parentId },
-          client.getQueryState(queryKey)?.isInvalidated ? "strong" : undefined,
+          client.getQueryState(queryKey)?.isInvalidated === true,
         ),
     })),
     combine,

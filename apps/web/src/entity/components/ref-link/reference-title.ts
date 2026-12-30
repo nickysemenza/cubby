@@ -32,7 +32,6 @@ const titleRow = z.looseObject({ id: z.string() });
 const text = z.string().nullish();
 
 type Waiter = {
-  strong: boolean;
   resolve: (value: ReferenceTitle | null) => void;
   reject: (error: unknown) => void;
 };
@@ -70,9 +69,6 @@ async function readTitles(
   try {
     const result = await titlePlan(entity, ids).execute(
       new AbortController().signal,
-      ids.some((id) => waiters.get(id)?.some((waiter) => waiter.strong))
-        ? "strong"
-        : undefined,
     );
     const rows = new Map<string, z.infer<typeof titleRow>>();
     for (const item of result.items) {
@@ -134,12 +130,11 @@ function flush() {
 function loadReferenceTitle(
   entity: ListEntity,
   id: string,
-  strong: boolean,
 ): Promise<ReferenceTitle | null> {
   return new Promise((resolve, reject) => {
     const waiters = pending.get(entity) ?? new Map<string, Waiter[]>();
     pending.set(entity, waiters);
-    waiters.set(id, [...(waiters.get(id) ?? []), { strong, resolve, reject }]);
+    waiters.set(id, [...(waiters.get(id) ?? []), { resolve, reject }]);
     scheduled ??= setTimeout(flush, 0);
   });
 }
@@ -157,12 +152,7 @@ export function referenceTitleQueryOptions(entity: ListEntity, id: string) {
   }
   return queryOptions({
     queryKey: ["referenceTitle", entity, id] as const,
-    queryFn: ({ client, queryKey }) =>
-      loadReferenceTitle(
-        entity,
-        id,
-        client.getQueryState(queryKey)?.isInvalidated === true,
-      ),
+    queryFn: () => loadReferenceTitle(entity, id),
     meta,
   });
 }

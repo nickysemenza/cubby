@@ -61,5 +61,5 @@ export const entityReportContract = defineContract(
       cache: reportCache,
     }),
   },
-  { exposure: "view", readPolicy: "financialEntity" },
+  { exposure: "view" },
 );

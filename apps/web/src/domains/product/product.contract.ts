@@ -64,7 +64,6 @@ export const productContract = defineContract(
   {
     nutritionCatalogPreview: query({
       exposure: "capability",
-      readPolicy: "strong",
       description:
         "Scan a batch of ingredient-linked products for nutrition and serving evidence without creating Work. Pass nextBatch as after until null. Keep batchSize and after unchanged to stage the reviewed batch.",
       input: catalogRequest,
@@ -100,7 +99,6 @@ export const productContract = defineContract(
     }),
     nutritionRepairPreview: query({
       exposure: "internal",
-      readPolicy: "strong",
       description:
         "Review exact product changes and possible meal impact before approval.",
       input: repairSelection,

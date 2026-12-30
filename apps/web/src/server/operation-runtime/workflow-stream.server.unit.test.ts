@@ -4,16 +4,10 @@ import { z } from "zod";
 
 import { publicOperationErrorSchema } from "~/lib/operation-result";
 import { createDatabase } from "~/server/db/database-runtime";
-import {
-  withMemberFreshness,
-  readMemberMarker,
-  recordDatabaseWrite as recordMemberWrite,
-} from "~/server/db/freshness/member-marker";
 import { withErrorReporting } from "~/server/errors/report-error";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import { NOOP_TRACE_SPAN } from "~/server/observability/span";
-import * as operationRuntime from "~/server/operation-runtime/operation.server";
 import type {
   AuthenticatedOperationContext,
   OperationRequest,
@@ -49,10 +43,8 @@ type StreamRun = (
   signal: AbortSignal,
 ) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
 
-const recordDatabaseWrite = vi.fn(async () => undefined);
 const runtime: WorkflowStreamRuntime = {
   observe: async (_definition, _observation, run) => await run(NOOP_TRACE_SPAN),
-  recordDatabaseWrite,
 };
 
 const responseFor = (
@@ -90,64 +82,30 @@ const streamFrameSchema = z.object({
   error: publicOperationErrorSchema.optional(),
 });
 
-describe("workflow stream freshness notifications", () => {
+describe("workflow stream lifecycle", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("delivers a signed session marker for commits after the last progress event", async () => {
-    await withMemberFreshness(async () => {
-      const response = workflowStream(
-        {
-          request: request(),
-          input: {},
-          operation: "ai.backfillLocationDescriptions",
-          inputSchema: z.object({}),
-          eventSchema: z.object({ n: z.number() }),
-          run: async function* () {
-            yield { n: 1 };
-          },
-        },
-        { ...runtime, recordDatabaseWrite: recordMemberWrite },
-      );
-      const values = await collect(response);
-      const last = values.at(-1);
-      expect(last?.readMarker).toBeDefined();
-      expect(last).toMatchObject({ ok: true, data: undefined });
-      const cookie = last?.readMarker?.split(";")[0];
-      if (!cookie) throw new Error("Missing final signed marker");
-      const headers = new Headers({ cookie });
-      // Validate outside this invocation's in-memory read-your-writes scope.
-      await withMemberFreshness(async () => {
-        expect((await readMemberMarker(headers, context.auth)).kind).toBe(
-          "valid",
-        );
-      });
-    });
-  });
-
-  it("notifies before progress and again during mutation stream finalization", async () => {
-    let callsWhenSecondEventStarts = 0;
+  it("emits progress frames followed by a data-less completion sentinel", async () => {
     const response = responseFor(
       "ai.backfillLocationDescriptions",
       async function* () {
         yield { n: 1 };
-        callsWhenSecondEventStarts = recordDatabaseWrite.mock.calls.length;
         yield { n: 2 };
       },
     );
 
-    await collect(response);
+    const values = await collect(response);
 
-    expect(callsWhenSecondEventStarts).toBe(1);
-    expect(recordDatabaseWrite).toHaveBeenCalledTimes(3);
-    expect(recordDatabaseWrite).toHaveBeenNthCalledWith(
-      1,
-      "ai.backfillLocationDescriptions",
-    );
+    expect(values).toEqual([
+      { ok: true, data: { n: 1 } },
+      { ok: true, data: { n: 2 } },
+      { ok: true, data: undefined },
+    ]);
   });
 
-  it("notifies after a stream that committed progress and then failed", async () => {
+  it("emits a normalized failure frame when a stream fails after progress", async () => {
     const response = withErrorReporting(
       () =>
         responseFor("ai.backfillLocationDescriptions", async function* () {
@@ -167,10 +125,9 @@ describe("workflow stream freshness notifications", () => {
       message: "later batch failed",
       diagnostics: { sentryEventId: "sample-stream-event", stage: "run" },
     });
-    expect(recordDatabaseWrite).toHaveBeenCalledTimes(2);
   });
 
-  it("notifies when cancellation follows committed progress", async () => {
+  it("aborts the workflow signal when the consumer cancels mid-stream", async () => {
     const finished = vi.fn();
     const response = responseFor(
       "ai.backfillLocationDescriptions",
@@ -193,7 +150,6 @@ describe("workflow stream freshness notifications", () => {
 
     await vi.waitFor(() => {
       expect(finished).toHaveBeenCalledOnce();
-      expect(recordDatabaseWrite.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
   });
 
@@ -212,7 +168,6 @@ describe("workflow stream freshness notifications", () => {
         run,
       },
       {
-        ...runtime,
         observe: async () => {
           throw error;
         },
@@ -220,34 +175,5 @@ describe("workflow stream freshness notifications", () => {
     );
     await expect(collect(response)).rejects.toBe(error);
     expect(run).not.toHaveBeenCalled();
-  });
-
-  it("can be cancelled while the terminal frame's read marker resolves", async () => {
-    const preparing = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
-    const signed = Promise.withResolvers<void>();
-    const mark = vi.spyOn(operationRuntime, "withReadMarker");
-    mark.mockImplementation(async (result) => {
-      preparing.resolve();
-      await resume.promise;
-      signed.resolve();
-      return result;
-    });
-    try {
-      const response = responseFor(
-        "ai.backfillLocationDescriptions",
-        async function* () {},
-      );
-      const reader = response.getReader();
-      const read = reader.read();
-      await preparing.promise;
-      await reader.cancel("Synthetic cancellation during marker signing");
-      await expect(read).resolves.toMatchObject({ done: true });
-      resume.resolve();
-      await signed.promise;
-    } finally {
-      resume.resolve();
-      mark.mockRestore();
-    }
   });
 });

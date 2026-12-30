@@ -305,10 +305,7 @@ export function DiaryEntryReview({
     setError(undefined);
     setApprovedFingerprint(undefined);
     try {
-      const result = await meal.previewEntryChange.call(
-        { change },
-        { consistency: "strong" },
-      );
+      const result = await meal.previewEntryChange.call({ change });
       const matchesSelection =
         result.rows.length === affected.length &&
         affected.every((expected) =>
@@ -373,9 +370,7 @@ export function DiaryEntryReview({
         await Promise.all(
           batch.map(async (changedDate) => {
             const input = { date: changedDate };
-            const day = await meal.getNutrition.call(input, {
-              consistency: "strong",
-            });
+            const day = await meal.getNutrition.call(input);
             const foods =
               day.people.find((person) => person.eater.id === eater.id)
                 ?.foods ?? [];

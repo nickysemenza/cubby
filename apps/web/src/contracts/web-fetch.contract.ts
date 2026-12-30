@@ -53,5 +53,5 @@ export const webFetchContract = defineContract(
         "Re-fetch a recorded attempt's un-tokenized public URL. A tracking-link attempt replays through shipment.replay_tracking_link.",
     }),
   },
-  { exposure: "view", readPolicy: "strong" },
+  { exposure: "view" },
 );

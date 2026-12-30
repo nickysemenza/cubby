@@ -1,7 +1,6 @@
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import {
   type GetNextPageParamFunction,
-  hashKey,
   type InfiniteData,
   infiniteQueryOptions,
   mutationOptions as tanstackMutationOptions,
@@ -31,11 +30,8 @@ import { operationWireValueSchema } from "~/lib/operation-result";
 import {
   beginShellBadgeSnapshot,
   commitShellBadgeSnapshot,
-  isShellBadgeRead,
   isShellBadgeSnapshotRead,
-  noteBadgeRead,
-  observeBadgeWriteCookie,
-} from "~/lib/read-consistency";
+} from "~/lib/shell-badge-snapshot";
 
 import {
   EMPTY_INVALIDATION_TAG_SET,
@@ -550,24 +546,17 @@ function buildQueryDescriptor<
       return tanstackQueryOptions({
         queryKey: parsedQueryKey(input),
         queryFn: async ({ signal, client, queryKey }) => {
-          const badge = isShellBadgeRead(id, input);
           const snapshotEligible = isShellBadgeSnapshotRead(id, input);
-          if (badge || snapshotEligible) observeBadgeWriteCookie();
-          const startedAt = Date.now();
           const badgeSnapshotAttempt = snapshotEligible
-            ? beginShellBadgeSnapshot(id, input, startedAt)
+            ? beginShellBadgeSnapshot(id, input)
             : null;
           const data = await operation.call(input, {
             signal,
-            ...(!badge && client.getQueryState(queryKey)?.isInvalidated
-              ? { consistency: "strong" as const }
+            ...(client.getQueryState(queryKey)?.isInvalidated
+              ? { skipEarlyRead: true }
               : {}),
           });
           if (typeof window !== "undefined" && !signal.aborted) {
-            if (badge || snapshotEligible) {
-              const query = client.getQueryCache().get(hashKey(queryKey));
-              if (query) noteBadgeRead(query, startedAt);
-            }
             if (badgeSnapshotAttempt) {
               commitShellBadgeSnapshot(badgeSnapshotAttempt, data);
             }
@@ -617,7 +606,7 @@ function buildQueryDescriptor<
             {
               signal,
               ...(client.getQueryState(queryKey)?.isInvalidated
-                ? { consistency: "strong" as const }
+                ? { skipEarlyRead: true }
                 : {}),
             },
           ),

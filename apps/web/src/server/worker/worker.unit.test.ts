@@ -71,8 +71,6 @@ describe("Worker direct routes", () => {
       fromPartial<Env>({
         CF_VERSION_METADATA: version,
         HYPERDRIVE: hyperdrive,
-        HYPERDRIVE_CACHED: hyperdrive,
-        HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS: "1000",
       }),
       context,
     );
@@ -949,7 +947,6 @@ describe("Worker event composition", () => {
       const env = fromPartial<Env>({
         CF_VERSION_METADATA: version,
         HYPERDRIVE: { connectionString: "postgres://unused" },
-        HYPERDRIVE_CACHED: { connectionString: "postgres://unused" },
         DB_FRESHNESS: namespace,
       });
 

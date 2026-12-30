@@ -109,6 +109,5 @@ export const observabilityContract = defineContract(
   {
     exposure: "capability",
     mcpToolGroup: "observability_read",
-    readPolicy: "strong",
   },
 );

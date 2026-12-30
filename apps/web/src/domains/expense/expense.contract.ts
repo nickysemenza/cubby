@@ -52,7 +52,6 @@ export const expenseContract = defineContract(
       output: schemas.expenseFacetCountsOut,
     }),
     chargeContext: query({
-      readPolicy: "strong",
       input: expenseShortcode,
       output: schemas.expenseChargeContextOut
         .unwrap()
@@ -62,7 +61,6 @@ export const expenseContract = defineContract(
         .nullable(),
     }),
     inventoryOwnershipContext: query({
-      readPolicy: "strong",
       exposure: "capability",
       description:
         "An inventory entry's inherited owner and beneficiary evidence with its evidenceFingerprint, for entity.confirm_ownership and finance.confirm_inventory_beneficiary.",
@@ -71,7 +69,6 @@ export const expenseContract = defineContract(
     }),
     /** Beneficiaries/funders last used with a vendor, for prefilling the create form. */
     vendorAttributionDefaults: query({
-      readPolicy: "strong",
       note: "Create-form prefill",
       input: vendorAttributionDefaultsInput,
       output: vendorAttributionDefaultsOut,

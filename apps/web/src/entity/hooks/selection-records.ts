@@ -28,7 +28,7 @@ export async function loadSelectionRecords<
       resultMembership,
       pagination: { pageIndex: 0, pageSize: 100 },
     });
-    const page = await plan.execute(signal, "strong");
+    const page = await plan.execute(signal);
     const byId = new Map(page.items.map((row) => [row.id, row]));
     const mismatchMessage =
       "The selected records no longer match the list. Select them again before running this action.";

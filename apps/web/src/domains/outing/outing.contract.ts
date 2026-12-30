@@ -202,6 +202,5 @@ export const outingContract = defineContract(
   },
   {
     exposure: "capability",
-    readPolicy: "strong",
   },
 );

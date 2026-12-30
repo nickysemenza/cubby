@@ -95,7 +95,6 @@ export const shipmentContract = defineContract(
       exposure: "internal",
       input: shipmentSalesInput,
       output: shipmentSalesOutput,
-      readPolicy: "strong",
       cache: {
         tags: [
           ["shipment"],

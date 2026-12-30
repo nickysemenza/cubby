@@ -19,11 +19,7 @@ import {
   resetMutationAttemptStore,
   setMutationAttemptActorScope,
 } from "./mutation-attempt";
-import {
-  beginOperationCall,
-  overrideOperationDispatch,
-  operationCall,
-} from "./operation-call";
+import { overrideOperationDispatch, operationCall } from "./operation-call";
 
 let restore = () => {};
 beforeEach(() => {
@@ -42,34 +38,6 @@ afterEach(() => {
 const ok = <T>(data: T): OperationResult<T> => ({ ok: true, data });
 
 describe("operation call", () => {
-  it("preserves member freshness for reads and abandoned household writes", () => {
-    const document = { cookie: "cubby.last_write=synthetic-signed-marker" };
-    vi.stubGlobal("document", document);
-    vi.stubGlobal("location", { protocol: "https:" });
-    try {
-      const read = beginOperationCall({
-        operation: "entity.detail",
-        kind: "query",
-        input: undefined,
-      });
-      expect(document.cookie).toBe("cubby.last_write=synthetic-signed-marker");
-      read.finish({ error: new Error("abandoned") }, true);
-      expect(document.cookie).toBe("cubby.last_write=synthetic-signed-marker");
-
-      const write = beginOperationCall({
-        operation: "fieldAuthority.apply",
-        kind: "mutation",
-        input: {},
-      });
-      expect(document.cookie).toMatch(/^cubby\.last_write=pending;/u);
-      document.cookie = "cubby.last_write=synthetic-signed-marker";
-      write.finish({ error: new Error("abandoned") }, true);
-      expect(document.cookie).toMatch(/^cubby\.last_write=pending;/u);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
   it("dispatches through the shared seam and observes the bound entity", async () => {
     const dispatch = vi.fn(async () => ok({ items: ["one"] }));
     restore = overrideOperationDispatch(dispatch);

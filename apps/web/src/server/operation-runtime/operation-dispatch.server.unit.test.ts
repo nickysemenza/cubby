@@ -215,7 +215,6 @@ describe("operation endpoint", () => {
             controller.enqueue({
               ok: false as const,
               error: { code: "INTERNAL_SERVER_ERROR", message: "Stopped" },
-              readMarker: "synthetic-marker",
             });
             controller.close();
           },
@@ -242,7 +241,6 @@ describe("operation endpoint", () => {
       {
         ok: false,
         error: { code: "INTERNAL_SERVER_ERROR", message: "Stopped" },
-        readMarker: "synthetic-marker",
       },
     ]);
     expect(loadWorkflowStreamHandler).toHaveBeenCalledWith(

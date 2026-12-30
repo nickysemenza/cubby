@@ -123,7 +123,6 @@ export const rankingContract = defineContract(
   },
   {
     exposure: "capability",
-    readPolicy: "strong",
     mcpToolGroup: "ranking",
   },
 );

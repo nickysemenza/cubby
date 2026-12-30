@@ -101,10 +101,10 @@ describe("withInvocationDbReleased", () => {
           events.push("closed");
         },
       } as unknown as DatabaseRuntime;
-      scope.runtimes.strong = held;
+      scope.runtime = held;
       const result = await withInvocationDbReleased(async () => {
         events.push("rpc");
-        expect(scope.runtimes).toEqual({});
+        expect(scope.runtime).toBeUndefined();
         expect(scope.closed).toBeUndefined();
         return 42;
       });
@@ -167,7 +167,7 @@ describe("withInvocationDbReleased", () => {
     const db = createDatabase(() => {
       const scope = getRequestDbScope();
       if (!scope) throw new Error("missing scope");
-      return (scope.runtimes.strong ??= makeRuntime());
+      return (scope.runtime ??= makeRuntime());
     });
 
     await withInvocationDb(connection, async () => {

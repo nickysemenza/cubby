@@ -34,5 +34,5 @@ export const entityMutationContract = defineContract(
       },
     }),
   },
-  { exposure: "view", readPolicy: "financialEntity" },
+  { exposure: "view" },
 );
