@@ -41,6 +41,7 @@ import {
   ListEvidenceSummary,
   ListMetricValue,
 } from "~/entity/entity-list/list-evidence-summary";
+import { exactGroupedColumnIds } from "~/entity/entity-list/list-grouping";
 import {
   listRootsScope,
   listTreeBatches,
@@ -422,12 +423,12 @@ function worklistColumnPresentation(
   };
 }
 
-/** One section total: a sum, with "partial" when some records have no value. */
+/** One section metric: sum (with avg for 2+ rows) or avg-only for intensive fields. */
 function GroupMetricValue({
   metric,
   value,
 }: {
-  metric: { label: string; format: string };
+  metric: { label: string; format: string; aggregate?: "sum" | "avg" };
   value: NonNullable<ListGroupSummary["metrics"]>[string];
 }) {
   const money =
@@ -438,6 +439,31 @@ function GroupMetricValue({
     ) : (
       formatCount(number)
     );
+  const partial = value.coverage !== null && value.coverage < 1;
+  if (metric.aggregate === "avg") {
+    const average =
+      value.sum !== null && value.presentCount > 0
+        ? value.sum / value.presentCount
+        : null;
+    return (
+      <span
+        className="inline items-center"
+        title={`${metric.label}: average across ${value.presentCount} of ${value.totalCount} records`}
+      >
+        {average === null ? (
+          <NoneValue />
+        ) : (
+          <span className="inline-flex items-baseline gap-1">
+            <span className="font-sans text-xs font-normal text-muted-foreground">
+              avg
+            </span>
+            {amount(average)}
+          </span>
+        )}
+        {partial && <span className="ml-1 text-muted-foreground">partial</span>}
+      </span>
+    );
+  }
   // The mean over records with a value; absent values are not zeros.
   const average =
     value.sum !== null && value.presentCount > 1
@@ -454,9 +480,7 @@ function GroupMetricValue({
           avg {amount(average)}
         </span>
       )}
-      {value.coverage !== null && value.coverage < 1 && (
-        <span className="ml-1 text-muted-foreground">partial</span>
-      )}
+      {partial && <span className="ml-1 text-muted-foreground">partial</span>}
     </span>
   );
 }
@@ -1361,6 +1385,16 @@ export function useEntityList<
     [rowActionsGuard],
   );
   const enableSelection = presentationState.listBulkActions.enableRowSelection;
+  const autoHiddenKey = exactGroupedColumnIds(
+    groupBy,
+    choices,
+    metadata.fields.fields,
+    metadata.summary.titleField,
+  ).join("\0");
+  const autoHiddenColumns = useMemo(
+    () => (autoHiddenKey ? autoHiddenKey.split("\0") : undefined),
+    [autoHiddenKey],
+  );
   const table = useTableConfig({
     valueChangeScope: selectionScope,
     data: tableData,
@@ -1381,6 +1415,7 @@ export function useEntityList<
     columnVisibility: listVisibility,
     onColumnVisibilityChange: setColumnVisibility,
     adaptiveColumns: fitColumns,
+    autoHiddenColumns,
     scrollRestorationId: entity,
     serverTotals,
     closedGroupUnselectedCount,

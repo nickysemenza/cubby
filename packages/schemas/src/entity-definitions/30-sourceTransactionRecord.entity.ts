@@ -736,6 +736,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Source",
           columnBar: true,
           format: "currency",
+          summary: "none",
         },
       }),
       {
@@ -744,7 +745,11 @@ const { definition, readSchemas } = defineEntityModel({
         column: { specialized: "minor-unit-money" },
         kind: "number",
         label: "Original signed amount",
-        display: { columnGroup: "Source", format: "currency" },
+        display: {
+          columnGroup: "Source",
+          format: "currency",
+          summary: "none",
+        },
         validation: readOnly(z.number()),
       },
       {

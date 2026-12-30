@@ -422,16 +422,17 @@ const { definition, readSchemas } = defineEntityModel({
         listOrder: 4,
         columnLabel: "Total",
         format: "currency",
+        summary: "none",
         width: "sm",
       }),
       amount(
         "lineSum",
-        { listHidden: true, format: "currency" },
+        { listHidden: true, format: "currency", summary: "none" },
         "Items total",
       ),
       amount(
         "unitemizedDelta",
-        { listHidden: true, format: "currency" },
+        { listHidden: true, format: "currency", summary: "none" },
         "Not in the items",
       ),
       nullableText(

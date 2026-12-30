@@ -5,7 +5,10 @@ export {
   entityFieldEnvelopeDependencies,
 } from "./generated/entity-field-envelope-assignments.gen";
 
-export { isAdditiveForRecord } from "./field-provenance";
+export {
+  moneySummaryForField,
+  type MoneySummaryKind,
+} from "./field-provenance";
 
 export {
   generatedEntityFieldModels as entityFieldModels,

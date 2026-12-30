@@ -16,6 +16,7 @@ import {
 } from "@cubby/schemas/compiler/manifest-wire";
 import {
   isAdditiveForRecord,
+  moneySummaryForField,
   type RecordStage as KernelStage,
 } from "@cubby/schemas/field-provenance";
 import { capitalize } from "@cubby/schemas/values/text-case";
@@ -510,6 +511,7 @@ const fieldJSON = (
     inUpdate: fieldModel.update.includes(field.key),
     ...fieldDisplayJSON(field.display),
     additiveForRecord: isAdditiveForRecord(field.provenance),
+    moneySummary: moneySummaryForField(field.provenance, field.display.summary),
   };
 };
 
@@ -845,6 +847,7 @@ const presentationJSON = (
       label: total.label,
       keys: [...total.keys],
       format: total.format,
+      aggregate: total.aggregate === "avg" ? "avg" : undefined,
     })),
     shelfSubtitle: [...(list.shelf?.subtitle ?? [])],
     titleSubtitle: list.titleSubtitle,
@@ -883,6 +886,9 @@ const presentationJSON = (
       fields: [...section.fields],
     })),
     // The filter a fresh list opens with, as the same wire patch.
+    defaultGroupBy: list.defaultGroupBy.length
+      ? list.defaultGroupBy
+      : undefined,
     initialFilters: savedViewFilters(
       { id: "initialFilter", filters: list.initialFilter },
       filterDescriptors,
@@ -1173,6 +1179,7 @@ const manifestDescriptors = (
 const ABSENT_MEANS: Readonly<Record<string, unknown>> = {
   "FieldDescriptor.applicability": [],
   "FieldDescriptor.additiveForRecord": true,
+  "FieldDescriptor.moneySummary": "sum",
   "FilterDescriptor.singleValue": false,
 };
 

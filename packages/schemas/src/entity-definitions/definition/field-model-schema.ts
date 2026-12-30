@@ -4,7 +4,10 @@ import {
   enumRoles,
 } from "@cubby/schemas/values/enum-palette";
 import { z } from "zod";
-import { recordStage as kernelStage } from "../../field-provenance";
+import {
+  moneySummaryKind,
+  recordStage as kernelStage,
+} from "../../field-provenance";
 import { sortDirection } from "../../pagination";
 import {
   columnPrioritiesList as COLUMN_PRIORITIES,
@@ -318,6 +321,13 @@ export const buildFieldModelSchemas = (p: SchemaPrimitives) => {
       columnGroup: orNull(nonEmptyString()),
       /** Supplement the numeric value with a shared loaded-row magnitude scale. */
       columnBar: flag(false),
+      /**
+       * How tables and relation headings summarize this money column across
+       * rows. Omitted defaults to `"sum"` for own fields and `"none"` for
+       * relation-derived rollups. Set `"avg"` for unit prices or asking prices
+       * and `"none"` for reconciliation cues or raw bank observations.
+       */
+      summary: orNull(moneySummaryKind),
       /**
        * Roster (label, tone) for the enum-like value this field renders when
        * it has no select control of its own: a derived status, or the

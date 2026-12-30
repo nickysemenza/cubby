@@ -80,7 +80,7 @@ interface SectionHeaderProps {
 }
 
 const ACTION_CLASS =
-  "inline-flex min-h-11 min-w-11 items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground opacity-0 transition-opacity group-hover/section:opacity-100 hover:bg-background hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:opacity-100 md:min-h-0 md:min-w-0";
+  "inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground opacity-0 transition-opacity group-hover/section:opacity-100 hover:bg-background hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-coarse:opacity-100 md:min-h-0 md:min-w-0";
 
 /**
  * Header of one grouped-list section: a neutral band with the section's
@@ -190,7 +190,7 @@ export function SectionHeader({
           {onFilter ? (
             <button type="button" onClick={onFilter} className={actionClass}>
               <FilterIcon aria-hidden className="size-3.5" />
-              Filter to this
+              <span className="max-sm:sr-only">Filter to this</span>
               <span className="sr-only">: {title}</span>
             </button>
           ) : null}
@@ -202,7 +202,7 @@ export function SectionHeader({
               title="Removes matching records from every group. Collapse this section to keep the records and totals unchanged."
             >
               <HideIcon aria-hidden className="size-3.5" />
-              Exclude matching records
+              <span className="max-sm:sr-only">Exclude matching records</span>
               <span className="sr-only">: {title}</span>
             </button>
           ) : null}

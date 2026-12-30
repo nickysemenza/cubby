@@ -1,5 +1,8 @@
 import type { Entity, EntityRef } from "@cubby/schemas/entity";
-import type { EntityFieldProvenance } from "@cubby/schemas/entity-fields";
+import type {
+  EntityFieldProvenance,
+  MoneySummaryKind,
+} from "@cubby/schemas/entity-fields";
 import type { GeneratedListFieldPresentation } from "@cubby/schemas/entity-projection-types";
 import { type NumberRange } from "@cubby/schemas/values/filter";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
@@ -97,6 +100,8 @@ export interface CubbyColumnMeta<TData = CellData> {
   columnGroup?: string;
   /** Generated origin metadata for relation-backed or computed values. */
   provenance?: EntityFieldProvenance | null;
+  /** How footers and relation headings summarize a money column (`sum` | `avg` | `none`). */
+  moneySummary?: MoneySummaryKind;
   /** Fetchable explanation for a manifest-declared computed value. */
   explanation?: ColumnExplanation | RowColumnExplanation<TData>;
   /** Specialist cell already supplies the relation workbench interaction. */
