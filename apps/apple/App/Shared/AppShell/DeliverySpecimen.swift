@@ -18,7 +18,7 @@ struct DeliverySpecimen: View {
             statusText: "Out for delivery", statusPill: "by 7:50 PM", statusTone: "active",
             carrierCode: "usps", delivered: false, outForDelivery: true,
             windowStartEpoch: windowStart, windowEndEpoch: windowEnd,
-            thumbnailKey: "photo", destination: "cubby://entity/shipment/SHIP-DEMO1")
+            thumbnailKey: "photo", destination: "cubby://entity/SHIP-DEMO1")
         let household = Item(
             shipmentShortcode: "household-1", title: "Package for Alex",
             subtitle: "Delivered · UPS", statusText: "Delivered", statusPill: "12:12 PM",
@@ -28,7 +28,7 @@ struct DeliverySpecimen: View {
             shipmentShortcode: "b", title: "Coffee filters", subtitle: "Roaster · Weather delay",
             statusText: "Delayed", statusPill: "Mon, Jan 4", statusTone: "delayed",
             carrierCode: "ups", delivered: false, outForDelivery: false, delayed: true,
-            thumbnailKey: "logo", isLogoThumbnail: true, destination: "cubby://entity/shipment/SHIP-DEMO2")
+            thumbnailKey: "logo", isLogoThumbnail: true, destination: "cubby://entity/SHIP-DEMO2")
         let arrived = Item(
             shipmentShortcode: "c", title: "Tea towels", subtitle: "Delivered 12:18 PM",
             statusText: "Delivered", statusPill: "Receive 2", statusTone: "delivered",

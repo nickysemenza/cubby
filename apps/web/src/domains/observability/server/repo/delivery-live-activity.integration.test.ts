@@ -22,6 +22,7 @@ import type { ApnsTransport } from "~/server/generic/push/repo/apns";
 import { syntheticApnsCredentials } from "~/server/generic/push/repo/delivery.fixtures";
 
 import { syncDeliveryLiveActivities } from "./delivery-live-activity";
+import { readArrivals } from "./pulse-evidence";
 
 const ctx = withTestDb();
 
@@ -230,6 +231,7 @@ it("starts via push-to-start with input-push-token, reconciles updates with dedu
     now: MIDDAY,
   });
   expect(first.sent).toBe(1);
+  expect(first.nextWakeAt).toBeNull();
   expect(sent).toHaveLength(1);
   expect(sent[0]!.token).toBe(startToken);
   expect(sent[0]!.pushType).toBe("liveactivity");
@@ -243,17 +245,33 @@ it("starts via push-to-start with input-push-token, reconciles updates with dedu
   expect(claimedSession).toBeTruthy();
   const startSerialized = JSON.stringify(sent[0]!.body);
   expect(startSerialized).toContain("Synthetic Lantern Co");
+  expect(startSerialized).toContain(
+    `cubby://entity/${alexShip.shipment.shortcode}`,
+  );
   expect(startSerialized).not.toContain("Secret Boutique");
   expect(startSerialized).not.toContain("Sam");
 
-  // Second sync 10 seconds later must NOT send a duplicate start while waiting for token.
+  // Second sync 5 minutes later (past 90s grace) with unchanged state must NOT re-alert.
   const duplicateGuard = await syncDeliveryLiveActivities(ctx.db, {
     transport,
     credentials,
-    now: new Date(MIDDAY.getTime() + 10_000),
+    now: new Date(MIDDAY.getTime() + 5 * 60_000),
   });
   expect(duplicateGuard.sent).toBe(0);
   expect(sent).toHaveLength(1);
+
+  // Stale dismissal for an unrelated session must NOT cancel the pending starting session.
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    dismissedSessionId: "stale-prior-session-id",
+    environment: "development",
+    appIdentity: "production",
+  });
+  const [stillStarting] = await getDb(ctx.db)
+    .select()
+    .from(deliveryLiveActivityRegistration)
+    .where(eq(deliveryLiveActivityRegistration.deviceId, alex.install.id));
+  expect(stillStarting?.activityState).toBe("starting");
+  expect(stillStarting?.activitySessionId).toBe(claimedSession);
 
   // 2. Sam's package is delivered today + Alex's phone reports its update push token.
   await addShopShipment({
@@ -438,4 +456,125 @@ it("defers during quiet hours and isolates dead update tokens from push-to-start
     .where(eq(deliveryLiveActivityRegistration.deviceId, alex.install.id));
   expect(row?.activityToken).toBeNull();
   expect(row?.pushToStartToken).toBe(startToken);
+});
+
+it("prefers same-day date-only delivered over timed out_for_delivery without borrowing prior delivered clocks and honors local IANA zones", async () => {
+  const alex = await createMemberInstall("Alex Precision");
+  const ship = await addShopShipment({
+    owner: alex,
+    vendorName: "Synthetic Florist",
+    trackingNumber: "SYNTRACKDATE1",
+    carrierName: "USPS",
+    status: "out_for_delivery",
+    eventTime: householdDateTime(DAY, 8 * 60),
+  });
+  // Yesterday's erroneous delivered clock + today's date-only delivered scan.
+  await getDb(ctx.db)
+    .insert(shipmentObservation)
+    .values([
+      {
+        shipmentId: ship.shipment.id,
+        sourceCaptureId: ship.capture.id,
+        sourceKey: ship.capture.sourceKey,
+        sourcePackageId: ship.pkg.id,
+        occurrenceKey: `occ-${randomUUID()}`,
+        fingerprint: randomUUID(),
+        event: {
+          sourceEventKey: null,
+          kind: "delivered",
+          time: {
+            kind: "instant",
+            value: householdDateTime("2026-12-29", 14 * 60).toISOString(),
+          },
+          timeBasis: "stated_event",
+          rawStatus: "Delivered yesterday",
+          location: null,
+          carrierName: "USPS",
+          carrierId: null,
+          trackingNumber: "SYNTRACKDATE1",
+        },
+        firstSeenAt: MIDDAY,
+        lastSeenAt: MIDDAY,
+      },
+      {
+        shipmentId: ship.shipment.id,
+        sourceCaptureId: ship.capture.id,
+        sourceKey: ship.capture.sourceKey,
+        sourcePackageId: ship.pkg.id,
+        occurrenceKey: `occ-${randomUUID()}`,
+        fingerprint: randomUUID(),
+        event: {
+          sourceEventKey: null,
+          kind: "delivered",
+          time: { kind: "date", value: DAY },
+          timeBasis: "stated_event",
+          rawStatus: "Delivered today",
+          location: null,
+          carrierName: "USPS",
+          carrierId: null,
+          trackingNumber: "SYNTRACKDATE1",
+        },
+        firstSeenAt: MIDDAY,
+        lastSeenAt: MIDDAY,
+      },
+    ]);
+
+  // Second shipment delivered with explicit Eastern local IANA timezone.
+  const eastShip = await addShopShipment({
+    owner: alex,
+    vendorName: "Synthetic Press",
+    trackingNumber: "SYNTRACKEAST1",
+    carrierName: "UPS",
+    status: "out_for_delivery",
+    eventTime: householdDateTime(DAY, 7 * 60),
+  });
+  await getDb(ctx.db)
+    .insert(shipmentObservation)
+    .values({
+      shipmentId: eastShip.shipment.id,
+      sourceCaptureId: eastShip.capture.id,
+      sourceKey: eastShip.capture.sourceKey,
+      sourcePackageId: eastShip.pkg.id,
+      occurrenceKey: `occ-${randomUUID()}`,
+      fingerprint: randomUUID(),
+      event: {
+        sourceEventKey: null,
+        kind: "delivered",
+        time: {
+          kind: "local",
+          value: `${DAY}T15:00:00`,
+          timezone: "America/New_York",
+        },
+        timeBasis: "stated_event",
+        rawStatus: "Delivered",
+        location: null,
+        carrierName: "UPS",
+        carrierId: null,
+        trackingNumber: "SYNTRACKEAST1",
+      },
+      firstSeenAt: MIDDAY,
+      lastSeenAt: MIDDAY,
+    });
+
+  const arrivals = await readArrivals(
+    ctx.db,
+    {
+      id: alex.party.id,
+      shortcode: parseShortcodeFor("ledgerParty", alex.party.shortcode),
+    },
+    MIDDAY,
+  );
+  const dateOnly = arrivals.arriving.find(
+    (row) => row.shipmentShortcode === ship.shipment.shortcode,
+  );
+  expect(dateOnly?.status).toBe("delivered");
+  expect(dateOnly?.statusDay).toBe(DAY);
+  expect(dateOnly?.deliveredAt).toBeNull();
+
+  const eastern = arrivals.arriving.find(
+    (row) => row.shipmentShortcode === eastShip.shipment.shortcode,
+  );
+  expect(eastern?.status).toBe("delivered");
+  // 15:00 EST (UTC-5 in December) == 20:00:00Z
+  expect(eastern?.deliveredAt).toBe(`${DAY}T20:00:00.000Z`);
 });

@@ -113,6 +113,7 @@ import { insertAndReturn } from "~/server/db/helpers/crud";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
   catalogTable,
+  deliveryLiveActivityRegistration,
   financialTransaction,
   purchase,
   ledgerTransfer,
@@ -1338,6 +1339,16 @@ async function seedRunOwnedRows(db: Database, ids: StagingIds, runId: RunId) {
         auditId: crypto.randomUUID(),
         creationKey: "synthetic:created-result",
         registration: crypto.randomUUID(),
+      });
+    if (deviceInstallId)
+      await insertAndReturn(db, deliveryLiveActivityRegistration, {
+        deviceId: deviceInstallId,
+        userId: owner.actorUserId,
+        sessionId: crypto.randomUUID(),
+        generation: crypto.randomUUID(),
+        apnsEnvironment: "development",
+        appIdentity: "production",
+        pushToStartToken: "synthetic-delete-policy-start-token",
       });
     await insertAndReturn(db, photoRunImage, {
       runId: photoRun.id,

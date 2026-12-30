@@ -323,7 +323,7 @@ function buildOwnActivityItem(
     windowEndEpoch: validWindow ? windowEndEpoch : null,
     thumbnailKey,
     isLogoThumbnail,
-    destination: `cubby://entity/shipment/${item.shipmentShortcode}`,
+    destination: `cubby://entity/${item.shipmentShortcode}`,
   };
 }
 
@@ -880,6 +880,14 @@ async function reconcileInstallActivity(
   ) {
     return { sent: false, nextWakeAt: null };
   }
+  // If APNs already accepted a push-to-start for this exact state, wait for the
+  // device's update token (or a new semantic state) instead of re-alerting.
+  if (
+    reg.activityState === "starting" &&
+    reg.lastStateKey === plan.semanticKey
+  ) {
+    return { sent: false, nextWakeAt: null };
+  }
   if (!credentials) {
     await recordError(
       db,
@@ -900,7 +908,7 @@ async function reconcileInstallActivity(
         activityState: "starting",
         activitySessionId: claimedSessionId,
         startRequestedAt: now,
-        nextAttemptAt: new Date(now.getTime() + START_PENDING_GRACE_MS),
+        nextAttemptAt: null,
         updatedAt: now,
       })
       .where(
@@ -908,7 +916,7 @@ async function reconcileInstallActivity(
           eq(deliveryLiveActivityRegistration.id, reg.id),
           eq(deliveryLiveActivityRegistration.generation, reg.generation),
           sql`${deliveryLiveActivityRegistration.activityToken} IS NULL`,
-          sql`(${deliveryLiveActivityRegistration.activityState} <> ${deliveryActivityState.enum.starting} OR ${deliveryLiveActivityRegistration.startRequestedAt} IS NULL OR ${deliveryLiveActivityRegistration.startRequestedAt} <= ${new Date(now.getTime() - START_PENDING_GRACE_MS)})`,
+          sql`(${deliveryLiveActivityRegistration.activityState} <> ${deliveryActivityState.enum.starting} OR ${deliveryLiveActivityRegistration.startRequestedAt} IS NULL OR (${deliveryLiveActivityRegistration.startRequestedAt} <= ${new Date(now.getTime() - START_PENDING_GRACE_MS)} AND ${deliveryLiveActivityRegistration.lastStateKey} IS DISTINCT FROM ${plan.semanticKey}))`,
         ),
       )
       .returning({ id: deliveryLiveActivityRegistration.id });
@@ -1006,10 +1014,7 @@ async function deliverAndRecord(
         lastStateKey: params.mode === "end" ? null : params.semanticKey,
         lastSentAt: params.now,
         lastError: null,
-        nextAttemptAt:
-          params.mode === "start"
-            ? new Date(params.now.getTime() + START_PENDING_GRACE_MS)
-            : null,
+        nextAttemptAt: null,
         ...(params.mode === "end"
           ? {
               activityToken: null,
@@ -1029,10 +1034,7 @@ async function deliverAndRecord(
       );
     return {
       sent: true,
-      nextWakeAt:
-        params.mode === "start"
-          ? new Date(params.now.getTime() + START_PENDING_GRACE_MS)
-          : null,
+      nextWakeAt: null,
     };
   }
 

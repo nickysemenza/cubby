@@ -245,11 +245,7 @@ export async function registerDeliveryLiveActivity(
       let shouldReconcile = false;
 
       if (input.dismissedSessionId) {
-        if (
-          !nextSessionId ||
-          nextSessionId === input.dismissedSessionId ||
-          nextState === "starting"
-        ) {
+        if (sameOwner && nextSessionId === input.dismissedSessionId) {
           nextActivityToken = null;
           nextSessionId = null;
           nextState = "dismissed";
@@ -258,9 +254,9 @@ export async function registerDeliveryLiveActivity(
         }
       } else if (input.activityToken === null) {
         if (
-          !input.activitySessionId ||
-          !nextSessionId ||
-          nextSessionId === input.activitySessionId
+          sameOwner &&
+          (!input.activitySessionId ||
+            nextSessionId === input.activitySessionId)
         ) {
           nextActivityToken = null;
           nextSessionId = null;
@@ -270,19 +266,30 @@ export async function registerDeliveryLiveActivity(
       } else if (typeof input.activityToken === "string") {
         const incomingSession =
           input.activitySessionId ?? nextSessionId ?? crypto.randomUUID();
-        const tokenChanged =
-          nextActivityToken !== input.activityToken ||
-          nextSessionId !== incomingSession ||
-          nextState !== "active";
-        nextActivityToken = input.activityToken;
-        nextSessionId = incomingSession;
-        nextState = "active";
-        nextStartRequestedAt = null;
-        nextDismissedStateKey = null;
-        if (tokenChanged) {
-          // Force a reconciliation pass so any state change while starting or rotating delivers now.
-          nextLastStateKey = null;
-          shouldReconcile = true;
+        const isStaleActiveToken =
+          sameOwner &&
+          nextState === "active" &&
+          Boolean(nextSessionId) &&
+          Boolean(input.activitySessionId) &&
+          input.activitySessionId !== nextSessionId;
+        if (!isStaleActiveToken) {
+          const sameSession =
+            sameOwner && existing.activitySessionId === incomingSession;
+          const tokenChanged =
+            nextActivityToken !== input.activityToken ||
+            nextSessionId !== incomingSession ||
+            nextState !== "active";
+          nextActivityToken = input.activityToken;
+          nextSessionId = incomingSession;
+          nextState = "active";
+          nextStartRequestedAt = null;
+          nextDismissedStateKey = null;
+          if (tokenChanged) {
+            // Preserve lastStateKey when the push-started session reports its token so
+            // immediate dismissal suppresses re-starts; clear only for a new local session.
+            if (!sameSession) nextLastStateKey = null;
+            shouldReconcile = true;
+          }
         }
       } else if (
         input.pushToStartToken &&
@@ -301,11 +308,42 @@ export async function registerDeliveryLiveActivity(
         ? existing.generation
         : crypto.randomUUID();
       const now = new Date();
+      const persistedSecrets = [
+        ...secrets,
+        existing?.pushToStartToken,
+        existing?.activityToken,
+        nextPushToStart,
+        nextActivityToken,
+      ].filter(
+        (token): token is string =>
+          typeof token === "string" && token.length > 0,
+      );
 
-      if (existing) {
-        await getDb(tx)
-          .update(deliveryLiveActivityRegistration)
-          .set({
+      await withTokensScrubbed(persistedSecrets, async () => {
+        if (existing) {
+          await getDb(tx)
+            .update(deliveryLiveActivityRegistration)
+            .set({
+              userId: actor.userId,
+              sessionId,
+              generation,
+              apnsEnvironment: input.environment,
+              appIdentity: input.appIdentity,
+              pushToStartToken: nextPushToStart,
+              activityToken: nextActivityToken,
+              activitySessionId: nextSessionId,
+              activityState: nextState,
+              startRequestedAt: nextStartRequestedAt,
+              dismissedStateKey: nextDismissedStateKey,
+              lastStateKey: nextLastStateKey,
+              lastError: null,
+              nextAttemptAt: null,
+              updatedAt: now,
+            })
+            .where(eq(deliveryLiveActivityRegistration.id, existing.id));
+        } else {
+          await getDb(tx).insert(deliveryLiveActivityRegistration).values({
+            deviceId: install.id,
             userId: actor.userId,
             sessionId,
             generation,
@@ -318,28 +356,9 @@ export async function registerDeliveryLiveActivity(
             startRequestedAt: nextStartRequestedAt,
             dismissedStateKey: nextDismissedStateKey,
             lastStateKey: nextLastStateKey,
-            lastError: null,
-            nextAttemptAt: null,
-            updatedAt: now,
-          })
-          .where(eq(deliveryLiveActivityRegistration.id, existing.id));
-      } else {
-        await getDb(tx).insert(deliveryLiveActivityRegistration).values({
-          deviceId: install.id,
-          userId: actor.userId,
-          sessionId,
-          generation,
-          apnsEnvironment: input.environment,
-          appIdentity: input.appIdentity,
-          pushToStartToken: nextPushToStart,
-          activityToken: nextActivityToken,
-          activitySessionId: nextSessionId,
-          activityState: nextState,
-          startRequestedAt: nextStartRequestedAt,
-          dismissedStateKey: nextDismissedStateKey,
-          lastStateKey: nextLastStateKey,
-        });
-      }
+          });
+        }
+      });
 
       if (shouldReconcile) {
         await runAfterCommit(tx, async () => {

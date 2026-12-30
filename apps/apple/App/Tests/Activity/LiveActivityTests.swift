@@ -215,7 +215,7 @@ struct LiveActivityTests {
                       "windowEndEpoch": 1798663500,
                       "thumbnailKey": null,
                       "isLogoThumbnail": false,
-                      "destination": "cubby://entity/shipment/SHIP-0001"
+                      "destination": "cubby://entity/SHIP-0001"
                     },
                     {
                       "shipmentShortcode": "household-a1b2c3",
@@ -246,9 +246,36 @@ struct LiveActivityTests {
             let state = try JSONDecoder().decode(DeliveryActivityAttributes.ContentState.self, from: payload)
             #expect(state.headline == "1 out · 1 delivered")
             #expect(state.items[0].liveWindowInterval != nil)
+            #expect(CubbyLink(url: try #require(URL(string: state.items[0].destination))) != nil)
             #expect(state.items[1].anonymized == true)
             #expect(state.items[1].destination == "cubby://today")
             #expect(state.updatedDate == Date(timeIntervalSince1970: 1_798_662_120))
+        }
+
+        @Test func contentStateFitsUnderActivityKitByteBudget() throws {
+            let hugeText = String(repeating: "A", count: 900)
+            let items = (1...3).map { index in
+                DeliveryActivityAttributes.Item(
+                    shipmentShortcode: "SHIP-BIG\(index)",
+                    title: "\(hugeText)-\(index)",
+                    subtitle: hugeText,
+                    statusText: "Out for delivery",
+                    statusPill: "by 7:50 PM",
+                    statusTone: "active",
+                    carrierCode: "ups",
+                    delivered: false,
+                    outForDelivery: true,
+                    contents: "In this box: \(hugeText)",
+                    thumbnailKey: nil,
+                    destination: "cubby://entity/SHIP-BIG\(index)")
+            }
+            let raw = DeliveryActivityAttributes.ContentState(
+                items: items, totalCount: 3, outForDeliveryCount: 3, allDelivered: false,
+                updatedAtEpoch: 1_798_662_120)
+            let fitted = raw.fittedForActivityKit()
+            let encodedSize = try JSONEncoder().encode(fitted).count
+            #expect(encodedSize <= 3800)
+            #expect(fitted.items.allSatisfy { $0.contents == nil })
         }
 
         @Test func startBackoffBoundsRetriesAndResetsOnSuccess() {

@@ -161,6 +161,7 @@ describe("delivery live activity projection", () => {
       "Package for Alex",
       "Synthetic Granola",
     ]);
+    expect(plan.state.items[0]?.destination).toBe("cubby://entity/SHIP-OUT");
     expect(plan.state.items[1]).toMatchObject({
       shipmentShortcode: "household-1234",
       statusPill: "12:12 PM",

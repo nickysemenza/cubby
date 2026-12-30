@@ -60,6 +60,12 @@ final class HouseholdPulseCoordinator {
     private var lastRegisteredActivityToken: (sessionID: String, token: String)?
     private var pendingDismissedSessionID: String?
     private var registrationFlushTask: Task<Void, Never>?
+    private var registrationRetryTask: Task<Void, Never>?
+    private var registrationRetryAttempt = 0
+    private var backgroundRestoreTask: Task<Void, Never>?
+    private var lastActiveSemanticState: DeliveryActivityAttributes.ContentState?
+    private var dismissedSemanticState: DeliveryActivityAttributes.ContentState?
+    private var preSignOutCleared = false
 
     init(
         store: HouseholdPulseSnapshotStore = .shared,
@@ -122,12 +128,38 @@ final class HouseholdPulseCoordinator {
         self.foreground = foreground
         synchronizeSession()
         guard foreground, clearing == nil else { return }
+        registrationRetryAttempt = 0
+        registrationRetryTask?.cancel()
+        registrationRetryTask = nil
         flushPendingRegistrations()
         if let pending = pendingDeliverySnapshot, model?.phase == .signedIn {
             pendingDeliverySnapshot = nil
             scheduleReconcile(pending)
         }
         refresh()
+    }
+
+    /// Called by `AppModel.signOut()` while credentials are still valid so the server removes
+    /// this install's ActivityKit tokens before session revocation.
+    func stop(client: CubbyClient) async {
+        registrationFlushTask?.cancel()
+        registrationFlushTask = nil
+        registrationRetryTask?.cancel()
+        registrationRetryTask = nil
+        registrationRetryAttempt = 0
+        pendingPushToStartToken = nil
+        lastRegisteredPushToStartToken = nil
+        pendingActivityToken = nil
+        lastRegisteredActivityToken = nil
+        pendingDismissedSessionID = nil
+        lastActiveSemanticState = nil
+        dismissedSemanticState = nil
+        preSignOutCleared = true
+        for active in await Self.runningActivities() {
+            locallyEndedSessions.insert(active.sessionID)
+            await DeliveryActivityAttributes.end(active.id)
+        }
+        _ = try? await client.clearDeliveryLiveActivity(nil)
     }
 
     /// Activation and Today's refreshes. Unforced reads wait five minutes; forced reads ten seconds.
@@ -171,6 +203,9 @@ final class HouseholdPulseCoordinator {
 
     private func handlePushToStartToken(_ tokenHex: String) {
         pendingPushToStartToken = tokenHex
+        registrationRetryAttempt = 0
+        registrationRetryTask?.cancel()
+        registrationRetryTask = nil
         flushPendingRegistrations()
     }
 
@@ -179,6 +214,9 @@ final class HouseholdPulseCoordinator {
         if pendingDismissedSessionID == sessionID {
             pendingDismissedSessionID = nil
         }
+        registrationRetryAttempt = 0
+        registrationRetryTask?.cancel()
+        registrationRetryTask = nil
         flushPendingRegistrations()
     }
 
@@ -193,7 +231,11 @@ final class HouseholdPulseCoordinator {
         let wasLocalEnd = locallyEndedSessions.remove(sessionID) != nil
         locallyStartedSessions.remove(sessionID)
         if dismissed && !wasLocalEnd {
+            dismissedSemanticState = lastActiveSemanticState
             pendingDismissedSessionID = sessionID
+            registrationRetryAttempt = 0
+            registrationRetryTask?.cancel()
+            registrationRetryTask = nil
             flushPendingRegistrations()
         }
     }
@@ -227,7 +269,7 @@ final class HouseholdPulseCoordinator {
     }
 
     private func flushPendingRegistrations() {
-        guard let model, model.phase == .signedIn, clearing == nil else { return }
+        guard let model, clearing == nil else { return }
         let needsStartToken =
             pendingPushToStartToken != nil && pendingPushToStartToken != lastRegisteredPushToStartToken
         let needsActivityToken =
@@ -236,56 +278,94 @@ final class HouseholdPulseCoordinator {
                 || pendingActivityToken?.sessionID != lastRegisteredActivityToken?.sessionID)
         let needsDismissal = pendingDismissedSessionID != nil
         guard needsStartToken || needsActivityToken || needsDismissal else { return }
+
+        // On a cold background push-to-start wake (before SwiftUI attaches a foreground scene),
+        // restore Keychain credentials so the new Activity update token registers immediately.
+        if model.phase == .restoring {
+            if backgroundRestoreTask == nil {
+                backgroundRestoreTask = Task { [weak self, weak model] in
+                    defer { self?.backgroundRestoreTask = nil }
+                    guard let model else { return }
+                    await HealthSyncCoordinator.shared.restoreLaunchSession(model)
+                    self?.flushPendingRegistrations()
+                }
+            }
+            return
+        }
+        guard model.phase == .signedIn else { return }
         guard registrationFlushTask == nil else { return }
 
         let client = model.client
         let session = model.sessionGeneration
+        let attemptedStart =
+            pendingPushToStartToken != lastRegisteredPushToStartToken ? pendingPushToStartToken : nil
+        let attemptedActivity =
+            pendingActivityToken != nil
+                && (pendingActivityToken?.token != lastRegisteredActivityToken?.token
+                    || pendingActivityToken?.sessionID != lastRegisteredActivityToken?.sessionID)
+            ? pendingActivityToken : nil
+        let attemptedDismissed = pendingDismissedSessionID
+
         registrationFlushTask = Task {
+            var succeeded = false
             defer {
                 registrationFlushTask = nil
-                // Re-check in case a newer token arrived while this request was in flight.
                 if isCurrent(session) {
-                    let moreStart =
-                        pendingPushToStartToken != nil
+                    let newerArrived =
+                        pendingPushToStartToken != attemptedStart
                         && pendingPushToStartToken != lastRegisteredPushToStartToken
-                    let moreActivity =
-                        pendingActivityToken != nil
-                        && (pendingActivityToken?.token != lastRegisteredActivityToken?.token
-                            || pendingActivityToken?.sessionID != lastRegisteredActivityToken?.sessionID)
-                    if moreStart || moreActivity || pendingDismissedSessionID != nil {
+                        || (pendingActivityToken?.token != attemptedActivity?.token
+                            || pendingActivityToken?.sessionID != attemptedActivity?.sessionID)
+                            && pendingActivityToken != nil
+                            && (pendingActivityToken?.token != lastRegisteredActivityToken?.token
+                                || pendingActivityToken?.sessionID != lastRegisteredActivityToken?.sessionID)
+                        || (pendingDismissedSessionID != nil
+                            && pendingDismissedSessionID != attemptedDismissed)
+                    if succeeded || newerArrived {
                         flushPendingRegistrations()
                     }
                 }
             }
-            let startToken =
-                pendingPushToStartToken != lastRegisteredPushToStartToken ? pendingPushToStartToken : nil
-            let activityPair =
-                pendingActivityToken != nil
-                    && (pendingActivityToken?.token != lastRegisteredActivityToken?.token
-                        || pendingActivityToken?.sessionID != lastRegisteredActivityToken?.sessionID)
-                ? pendingActivityToken : nil
-            let dismissed = pendingDismissedSessionID
 
             let input = DeliveryLiveActivityRegisterInput(
-                pushToStartToken: startToken,
-                activityToken: activityPair.map { .value($0.token) } ?? .absent,
-                activitySessionId: activityPair.map { .value($0.sessionID) } ?? .absent,
-                dismissedSessionId: dismissed,
+                pushToStartToken: attemptedStart,
+                activityToken: attemptedActivity.map { .value($0.token) } ?? .absent,
+                activitySessionId: attemptedActivity.map { .value($0.sessionID) } ?? .absent,
+                dismissedSessionId: attemptedDismissed,
                 environment: Self.currentApnsEnvironment,
                 appIdentity: AppleAppIdentity.current == .development ? .development : .production)
             do {
                 _ = try await client.registerDeliveryLiveActivity(input)
                 guard isCurrent(session) else { return }
-                if let startToken { lastRegisteredPushToStartToken = startToken }
-                if let activityPair { lastRegisteredActivityToken = activityPair }
-                if let dismissed, pendingDismissedSessionID == dismissed {
+                if let attemptedStart { lastRegisteredPushToStartToken = attemptedStart }
+                if let attemptedActivity { lastRegisteredActivityToken = attemptedActivity }
+                if let attemptedDismissed, pendingDismissedSessionID == attemptedDismissed {
                     pendingDismissedSessionID = nil
                 }
+                registrationRetryAttempt = 0
+                registrationRetryTask?.cancel()
+                registrationRetryTask = nil
+                succeeded = true
             } catch {
                 if !error.isCancellation {
                     Diagnostics.report(error, context: "shipments.liveActivity.register")
+                    scheduleRegistrationRetry(session: session)
                 }
             }
+        }
+    }
+
+    private func scheduleRegistrationRetry(session: Int) {
+        let backoffSeconds: [UInt64] = [5, 15, 60, 300]
+        guard registrationRetryAttempt < backoffSeconds.count else { return }
+        let delay = backoffSeconds[registrationRetryAttempt]
+        registrationRetryAttempt += 1
+        registrationRetryTask?.cancel()
+        registrationRetryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, self.isCurrent(session) else { return }
+            self.registrationRetryTask = nil
+            self.flushPendingRegistrations()
         }
     }
 
@@ -334,15 +414,22 @@ final class HouseholdPulseCoordinator {
         applying = nil
         reconciling = nil
         registrationFlushTask = nil
+        registrationRetryTask?.cancel()
+        registrationRetryTask = nil
+        registrationRetryAttempt = 0
         pendingDeliverySnapshot = nil
         queuedSnapshot = nil
         lastRegisteredPushToStartToken = nil
         lastRegisteredActivityToken = nil
         pendingDismissedSessionID = nil
+        lastActiveSemanticState = nil
+        dismissedSemanticState = nil
         startBackoff.succeeded()
         lastRead = .distantPast
         latestAppliedRead = nil
-        let clearClient = previousSession != nil ? model.client : nil
+        let alreadyCleared = preSignOutCleared
+        preSignOutCleared = false
+        let clearClient = previousSession != nil && !alreadyCleared ? model.client : nil
         clearing = Task {
             await previousClear?.value
             await read?.value
@@ -428,6 +515,9 @@ final class HouseholdPulseCoordinator {
             guard isCurrent(session) else { return }
         }
         let primary = running.first
+        if let primary {
+            lastActiveSemanticState = primary.state.semanticCopy
+        }
         let now = Date.now
         let plan = DeliveryActivityPlan.plan(for: snapshot, hasRunningActivity: primary != nil, now: now)
 
@@ -471,6 +561,7 @@ final class HouseholdPulseCoordinator {
             if let primary {
                 let state = DeliveryActivityAttributes.ContentState(
                     summary, thumbnailKeys: cached.keys, now: now)
+                lastActiveSemanticState = state.semanticCopy
                 if primary.state != state {
                     await DeliveryActivityAttributes.update(
                         primary.id, state: state, staleDate: Date.now.addingTimeInterval(4 * 60 * 60))
@@ -481,6 +572,27 @@ final class HouseholdPulseCoordinator {
             guard isCurrent(session) else { return }
             if cached.changed { await Self.reloadWidget() }
             guard isCurrent(session) else { return }
+            let state = DeliveryActivityAttributes.ContentState(
+                summary, thumbnailKeys: cached.keys, now: now)
+            // Respect user dismissal until the semantic delivery state actually changes.
+            if let dismissed = dismissedSemanticState {
+                if dismissed == state.semanticCopy {
+                    pendingDeliverySnapshot = nil
+                    return
+                }
+                dismissedSemanticState = nil
+            }
+            // Re-check in case an APNs push-to-start Activity arrived while thumbnails downloaded.
+            if let existing = await Self.runningActivities().first {
+                guard isCurrent(session) else { return }
+                lastActiveSemanticState = state.semanticCopy
+                if existing.state != state {
+                    await DeliveryActivityAttributes.update(
+                        existing.id, state: state, staleDate: Date.now.addingTimeInterval(4 * 60 * 60))
+                }
+                return
+            }
+            guard isCurrent(session) else { return }
             // Activity.request requires an active scene (`visibility` otherwise), and a refused
             // start waits out its backoff; either way the next foregrounding retries.
             guard foreground, LiveActivityRequestPolicy.canRequest, startBackoff.allows(at: now) else {
@@ -490,8 +602,6 @@ final class HouseholdPulseCoordinator {
             pendingDeliverySnapshot = nil
             let sessionID = UUID().uuidString
             locallyStartedSessions.insert(sessionID)
-            let state = DeliveryActivityAttributes.ContentState(
-                summary, thumbnailKeys: cached.keys, now: now)
             let outcome = await Self.startActivity(sessionID: sessionID, state: state, now: now)
             guard isCurrent(session) else {
                 if case .started(let id) = outcome {
@@ -503,6 +613,7 @@ final class HouseholdPulseCoordinator {
             switch outcome {
             case .started(let id):
                 startBackoff.succeeded()
+                lastActiveSemanticState = state.semanticCopy
                 attachActivityObserver(activityID: id, sessionID: sessionID, fromPushStart: false)
             case .disabled:
                 locallyStartedSessions.remove(sessionID)
@@ -737,6 +848,58 @@ final class HouseholdPulseCoordinator {
 }
 
 nonisolated extension DeliveryActivityAttributes.ContentState {
+    private static let maxActivityKitBytes = 3800
+
+    /// Semantic state without freshness timestamp for dismissal and deduplication comparisons.
+    var semanticCopy: Self {
+        Self(
+            items: items,
+            totalCount: totalCount,
+            outForDeliveryCount: outForDeliveryCount,
+            deliveredCount: deliveredCount,
+            delayedCount: delayedCount,
+            allDelivered: allDelivered,
+            updatedAtEpoch: nil)
+    }
+
+    private func replacingItems(_ nextItems: [DeliveryActivityAttributes.Item]) -> Self {
+        Self(
+            items: nextItems,
+            totalCount: totalCount,
+            outForDeliveryCount: outForDeliveryCount,
+            deliveredCount: deliveredCount,
+            delayedCount: delayedCount,
+            allDelivered: allDelivered,
+            updatedAtEpoch: updatedAtEpoch)
+    }
+
+    /// Mirrors server `fitApnsPayload` so locally started or updated Activities never exceed
+    /// ActivityKit's 4 KB ContentState ceiling.
+    func fittedForActivityKit(maxBytes: Int = maxActivityKitBytes) -> Self {
+        let encoder = JSONEncoder()
+        let fits: (Self) -> Bool = { candidate in
+            (try? encoder.encode(candidate).count) ?? 0 <= maxBytes
+        }
+        var state = self
+        if fits(state) { return state }
+
+        // Step 1: drop optional box contents lines.
+        state = state.replacingItems(
+            state.items.map { $0.trimmed(dropContents: true, maxLength: nil) })
+        if fits(state) { return state }
+
+        // Step 2: cap titles and subtitles cleanly.
+        state = state.replacingItems(
+            state.items.map { $0.trimmed(dropContents: true, maxLength: 60) })
+        if fits(state) { return state }
+
+        // Step 3: trim visible rows down to 1 if still over budget.
+        while state.items.count > 1, !fits(state) {
+            state = state.replacingItems(Array(state.items.dropLast()))
+        }
+        return state
+    }
+
     init(_ summary: DeliveryActivityPlan.Summary, thumbnailKeys: [String: String], now: Date) {
         let ownRows: [DeliveryActivityAttributes.Item] = summary.items.map { item in
             var row = DeliveryActivityAttributes.Item(
@@ -754,18 +917,44 @@ nonisolated extension DeliveryActivityAttributes.ContentState {
         let delayedAndDue = ownRows.filter { $0.outForDelivery != true && !$0.delivered }
         let combined = Array(
             (outAndDelivered + householdRows + delayedAndDue).prefix(DeliveryActivityPlan.maxVisible))
-        self.init(
+        self = Self(
             items: combined,
             totalCount: summary.totalCount,
             outForDeliveryCount: summary.outForDeliveryCount,
             deliveredCount: summary.deliveredCount,
             delayedCount: summary.delayedCount,
             allDelivered: summary.allDelivered,
-            updatedAtEpoch: floor(now.timeIntervalSince1970))
+            updatedAtEpoch: floor(now.timeIntervalSince1970)
+        ).fittedForActivityKit()
     }
 }
 
 nonisolated extension DeliveryActivityAttributes.Item {
+    func trimmed(dropContents: Bool, maxLength: Int?) -> Self {
+        let nextTitle = maxLength.map { String(title.prefix($0)) } ?? title
+        let nextSubtitle =
+            maxLength.flatMap { limit in subtitle.map { String($0.prefix(limit)) } } ?? subtitle
+        return Self(
+            shipmentShortcode: shipmentShortcode,
+            title: nextTitle,
+            trackingSuffix: trackingSuffix,
+            subtitle: nextSubtitle,
+            statusText: statusText,
+            statusPill: statusPill,
+            statusTone: statusTone,
+            carrierCode: carrierCode,
+            delivered: delivered,
+            outForDelivery: outForDelivery,
+            delayed: delayed,
+            anonymized: anonymized,
+            contents: dropContents ? nil : contents,
+            windowStartEpoch: windowStartEpoch,
+            windowEndEpoch: windowEndEpoch,
+            thumbnailKey: thumbnailKey,
+            isLogoThumbnail: isLogoThumbnail,
+            destination: destination)
+    }
+
     private static func householdClock(_ date: Date?) -> String? {
         guard let date else { return nil }
         var style = Date.FormatStyle(date: .omitted, time: .shortened)  // display-format-ok: household clock
