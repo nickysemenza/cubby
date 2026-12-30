@@ -356,7 +356,8 @@ export async function writePlacements(
   await wakeColorNames(
     tx,
     next.flatMap(({ row, entry: { facts } }) =>
-      facts.color?.from === "name" &&
+      facts.color &&
+      facts.color.from !== "color" &&
       facts.color.value !== row.entry?.facts.color?.value
         ? [row.id]
         : [],
