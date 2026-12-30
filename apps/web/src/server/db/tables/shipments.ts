@@ -1,4 +1,3 @@
-import type { ProvenanceJson as KernelJson } from "@cubby/schemas/field-provenance";
 import type { EntityId } from "@cubby/schemas/identifiers";
 import type { ShipmentId } from "@cubby/schemas/identifiers";
 import type { RetainedMailContent } from "@cubby/schemas/mailbox-research";
@@ -48,35 +47,6 @@ import {
 
 import { user } from "../auth.schema";
 import { sqlEnumConstant, sqlEnumList } from "../sql-enum";
-
-export const shipmentPackageObservation = pgTable(
-  "ShipmentPackageObservation",
-  {
-    id: pkUuid(),
-    scopeKey: text("scopeKey").notNull(),
-    sourceKey: text("sourceKey").notNull(),
-    packageKey: text("packageKey").notNull(),
-    actorUserId: text("actorUserId"),
-    values: jsonb("values").notNull().$type<KernelJson>(),
-    manual: boolean("manual").notNull().default(false),
-    createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("ShipmentPackageObservation_scope_idx").on(
-      table.scopeKey,
-      table.createdAt,
-    ),
-  ],
-);
-
-export const shipmentIdentityLock = pgTable(
-  "ShipmentIdentityLock",
-  {
-    key: text("key").primaryKey(),
-    revision: integer("revision").notNull().default(0),
-  },
-  (_table): PgTableExtraConfigValue[] => [],
-);
 
 export const shipmentSourceCapture = pgTable(
   "ShipmentSourceCapture",

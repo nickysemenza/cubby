@@ -218,6 +218,14 @@ then skip its Workers, and a Worker from an earlier release fails to save or
 search once the column is gone. Once it is dropped, never roll back past the tag
 search release.
 
+### Archiving the Shipment header log
+
+Merge `20261230174241_archive_shipment_header_log` only after both `cubby` and
+`cubby-background` serve the release that writes Shipments under one lock. Any
+earlier Worker reads and writes `ShipmentPackageObservation` and
+`ShipmentIdentityLock` on every Shipment write, so it fails once they move. Once
+the migration is applied, never roll back past that release.
+
 ## Snapshot investigation
 
 For Neon snapshot read-back through MCP, pass `finalize: false` explicitly to
