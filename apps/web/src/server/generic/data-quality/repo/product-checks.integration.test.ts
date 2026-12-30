@@ -15,7 +15,6 @@ import {
   attachExistingImageToEntity,
   updateImageIntegrity,
 } from "~/domains/image/server/repo/image";
-import { recordPrice } from "~/domains/price/server/repo/price";
 import { updateProduct } from "~/domains/product/server/repo/crud";
 import {
   attachProductComponents,
@@ -43,6 +42,7 @@ import {
   makeExpenseInput,
   makeLocationInput,
   makeProductInput,
+  savePriceFixture,
 } from "~/server/testing/repo.fixtures";
 import { readWorkQueueFixture as readWorkQueue } from "~/server/testing/work-queue.fixtures";
 
@@ -641,18 +641,10 @@ describe("stored Product quality", () => {
       }),
       ctx.actor,
     );
-    await recordPrice(
+    await savePriceFixture(
       ctx.db,
-      {
-        productId: stockedOnlyImageMissing.id,
-        vendorId: null,
-        seenOn: "2026-01-01",
-        price: 10,
-        amount: { value: 1, unit: "each" },
-        estimated: false,
-        sourceUrl: null,
-        note: null,
-      },
+      { shortcode: stockedOnlyImageMissing.id },
+      10,
       ctx.actor,
     );
     await createInventoryFixture(

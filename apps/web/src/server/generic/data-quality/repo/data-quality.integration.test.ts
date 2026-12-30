@@ -37,6 +37,7 @@ import {
   makeExpenseInput,
   makeLocationInput,
   makeProductInput,
+  savePriceFixture,
 } from "~/server/testing/repo.fixtures";
 
 import { researchDistinctReason } from "./exception-reasons";
@@ -678,9 +679,9 @@ describe("data quality: list filters, sort and hydration agree", () => {
     const categoryId = category.output.id;
     const make = async (
       name: string,
-      input: { categoryId?: typeof categoryId; price?: number },
-    ) =>
-      createProductFixture(
+      { price, ...input }: { categoryId?: typeof categoryId; price?: number },
+    ) => {
+      const made = await createProductFixture(
         ctx.db,
         makeProductInput({
           name,
@@ -690,6 +691,15 @@ describe("data quality: list filters, sort and hydration agree", () => {
         }),
         TEST_ACTOR,
       );
+      if (price !== undefined)
+        await savePriceFixture(
+          ctx.db,
+          { shortcode: made.id },
+          price,
+          TEST_ACTOR,
+        );
+      return made;
+    };
     const catalog = await make("DQ catalog only", { categoryId });
     const priced = await make("DQ catalog priced", { price: 4 });
     const zero = await make("DQ catalog zero", { categoryId, price: 0 });

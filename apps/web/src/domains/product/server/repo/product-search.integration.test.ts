@@ -3,12 +3,12 @@ import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
-import { recordPrice } from "~/domains/price/server/repo/price";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { drainStoredDerived } from "~/server/testing/background-queue";
 import {
   createProductIdentityFixture,
   makeProductInput,
+  savePriceFixture,
 } from "~/server/testing/repo.fixtures";
 
 import { productSearch } from "./crud";
@@ -39,20 +39,7 @@ describe("product picker search", () => {
       }),
       ctx.actor,
     );
-    await recordPrice(
-      ctx.db,
-      {
-        productId: branded.id,
-        vendorId: null,
-        seenOn: "2026-01-01",
-        price: 5,
-        amount: { value: 1, unit: "each" },
-        estimated: false,
-        sourceUrl: null,
-        note: null,
-      },
-      ctx.actor,
-    );
+    await savePriceFixture(ctx.db, { shortcode: branded.id }, 5, ctx.actor);
     const other = await createProductIdentityFixture(
       ctx.db,
       makeProductInput({ name: "Synthetic picker widget plain" }),
