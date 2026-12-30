@@ -245,25 +245,37 @@ final class HouseholdPulseCoordinator {
     /// The one Activity deliveries may occupy. Any other running Activity is retired before it
     /// ends, and whatever that changes for the server is sent at once.
     private func settlePrimaryActivity(session: Int) async -> RunningActivity? {
-        let attached = registry.attachedActivityIDs
-        let running = await Self.runningActivities()
-        guard isCurrent(session) else { return nil }
-        let reported = registry.pendingReport
-        let wasDismissed = registry.hasPendingDismissal
-        let primaryID = registry.settle(
-            running: running.map { ($0.id, $0.sessionID) }, attachedBefore: attached)
-        let primary = running.first { $0.id == primaryID }
-        if let primary {
-            attachActivityObserver(activityID: primary.id, sessionID: primary.sessionID)
+        while true {
+            let attached = registry.attachedActivityIDs
+            let readEpoch = registry.dismissalEpoch
+            let running = await Self.runningActivities()
+            guard isCurrent(session) else { return nil }
+            let reported = registry.pendingReport
+            let wasDismissed = registry.hasPendingDismissal
+            let wasAmbiguous = registry.hasPendingAmbiguousDismissal
+            let primaryID = registry.settle(
+                running: running.map { ($0.id, $0.sessionID) },
+                attachedBefore: attached, readEpoch: readEpoch)
+            let primary = running.first { $0.id == primaryID }
+            if let primary {
+                attachActivityObserver(activityID: primary.id, sessionID: primary.sessionID)
+            }
+            if !wasDismissed, registry.hasPendingDismissal {
+                dismissedSemanticState = lastActiveSemanticState
+            }
+            if registry.pendingReport != reported
+                || (wasAmbiguous && !registry.hasPendingAmbiguousDismissal)
+            {
+                flushNewRegistration()
+            }
+            for duplicate in running where duplicate.id != primaryID {
+                await DeliveryActivityAttributes.end(duplicate.id)
+            }
+            if registry.hasPendingAmbiguousDismissal, readEpoch < registry.dismissalEpoch {
+                continue
+            }
+            return primary
         }
-        if !wasDismissed, registry.hasPendingDismissal {
-            dismissedSemanticState = lastActiveSemanticState
-        }
-        if registry.pendingReport != reported { flushNewRegistration() }
-        for duplicate in running where duplicate.id != primaryID {
-            await DeliveryActivityAttributes.end(duplicate.id)
-        }
-        return primary
     }
 
     private static var currentApnsEnvironment: ApnsEnvironment {
@@ -284,7 +296,9 @@ final class HouseholdPulseCoordinator {
 
     /// The next request the server needs, or `nil` when it is up to date. An ended session goes
     /// out alone: a start token beside it could start an Activity before the report that follows.
+    /// Holds all registrations while an ambiguous dismissal awaits settlement.
     private var pendingRegistration: PendingRegistration? {
+        if registry.hasPendingAmbiguousDismissal { return nil }
         let report = registry.pendingReport
         if case .ended = report { return PendingRegistration(pushToStartToken: nil, report: report) }
         let start = pendingPushToStartToken == lastRegisteredPushToStartToken ? nil : pendingPushToStartToken
@@ -908,6 +922,9 @@ nonisolated struct DeliveryActivityRegistry {
     /// until settlement confirms whether those other entries are actually running (demotes to
     /// `.ended`) or had already vanished (promotes to `.dismissed`).
     private var pendingAmbiguousDismissal: String?
+    /// Incremented whenever an ambiguous dismissal is recorded so reads started earlier cannot
+    /// demote it based on a stale ActivityKit snapshot.
+    private(set) var dismissalEpoch: UInt64 = 0
     private(set) var activeActivityID: String?
 
     private var active: Entry? { live.first { $0.activityID == activeActivityID } }
@@ -958,8 +975,11 @@ nonisolated struct DeliveryActivityRegistry {
     /// `attachedBefore` holds the Activities attached before `running` was read; one attached since
     /// is missing from the list only because the list is older.
     mutating func settle(
-        running: [(activityID: String, sessionID: String)], attachedBefore: Set<String>? = nil
+        running: [(activityID: String, sessionID: String)],
+        attachedBefore: Set<String>? = nil,
+        readEpoch: UInt64? = nil
     ) -> String? {
+        let canResolveAmbiguousDismissal = (readEpoch ?? dismissalEpoch) >= dismissalEpoch
         let candidates = running.filter { !retired.contains($0.activityID) }
         let listed = Set(candidates.map(\.activityID))
         let known = attachedBefore ?? attachedActivityIDs
@@ -986,14 +1006,20 @@ nonisolated struct DeliveryActivityRegistry {
                     vanished += missing
                 }
             } else {
-                if let candidate { endedSessionIDs.append(candidate) }
+                if let candidate {
+                    if canResolveAmbiguousDismissal {
+                        endedSessionIDs.append(candidate)
+                    } else {
+                        pendingAmbiguousDismissal = candidate
+                    }
+                }
                 for entry in missing {
                     retire(activityID: entry.activityID, sessionID: entry.sessionID)
                 }
             }
             return nil
         }
-        demoteAmbiguousDismissal()
+        if canResolveAmbiguousDismissal { demoteAmbiguousDismissal() }
         attach(activityID: survivor.activityID, sessionID: survivor.sessionID)
         activate(survivor.activityID)
         let others =
@@ -1032,6 +1058,7 @@ nonisolated struct DeliveryActivityRegistry {
                 // Defer sending `.ended` until settlement confirms another Activity is truly live.
                 demoteAmbiguousDismissal()
                 pendingAmbiguousDismissal = entry.sessionID
+                dismissalEpoch &+= 1
                 return false
             }
             endedSessionIDs.append(entry.sessionID)

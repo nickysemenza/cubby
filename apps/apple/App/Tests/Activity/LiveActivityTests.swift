@@ -414,6 +414,33 @@ struct LiveActivityTests {
             #expect(registry.pendingReport == nil)
         }
 
+        @Test func aStaleReadStartedBeforeDismissalNeverDemotesIt() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            let staleAttached = registry.attachedActivityIDs
+            let staleEpoch = registry.dismissalEpoch
+
+            // a2 attaches and is dismissed while the older read is still in flight.
+            registry.attach(activityID: "a2", sessionID: "s2")
+            _ = registry.end("a2", dismissed: true)
+            #expect(registry.hasPendingAmbiguousDismissal)
+
+            // Stale read returns a1 (which actually already vanished); must NOT demote s2.
+            _ = registry.settle(
+                running: [("a1", "s1")], attachedBefore: staleAttached, readEpoch: staleEpoch)
+            #expect(registry.hasPendingAmbiguousDismissal)
+            #expect(registry.pendingReport == nil)
+
+            // Fresh read started after the dismissal sees empty and promotes s2 after retiring s1.
+            let freshAttached = registry.attachedActivityIDs
+            let freshEpoch = registry.dismissalEpoch
+            _ = registry.settle(running: [], attachedBefore: freshAttached, readEpoch: freshEpoch)
+            #expect(!registry.hasPendingAmbiguousDismissal)
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            registry.acknowledge(.ended(sessionID: "s1"))
+            #expect(registry.pendingReport == .dismissed(sessionID: "s2"))
+        }
+
         @Test func anActivityAttachedAfterTheListWasReadIsNotMissing() {
             var registry = DeliveryActivityRegistry()
             registry.attach(activityID: "a1", sessionID: "s1")
