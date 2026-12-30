@@ -127,10 +127,16 @@ function useLedgerFilterState<TData extends RowData>({
   );
   const [openEditor, setOpenEditor] = useState<string | null>(null);
   const externalColumnFilters = table.state.columnFilters;
-  const facets = useFilterFacets(query, [
-    ...(openEditor ? [openEditor] : []),
-    ...externalColumnFilters.map((filter) => filter.id),
-  ]);
+  // Text has nothing to count, so a search does not ask for its facet.
+  const facets = useFilterFacets(
+    query,
+    [
+      ...(openEditor ? [openEditor] : []),
+      ...externalColumnFilters.map((filter) => filter.id),
+    ].filter(
+      (id) => declaredFields.find(({ key }) => key === id)?.type !== "text",
+    ),
+  );
   const fields = useMemo(
     () => withFacets(declaredFields, facets),
     [declaredFields, facets],

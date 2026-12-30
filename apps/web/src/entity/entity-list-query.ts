@@ -70,7 +70,12 @@ export function entityListFor<E extends ListEntity>(
     input: EntityListInputByEntity[E],
     options?: OperationCallOptions,
   ): Promise<EntitySelectedListResultByEntity[ListEntity]> => {
-    const result = await operation.call(withExplicitTotals(input), options);
+    // A page of rows does not share its Worker's two database connections with
+    // the facets and hydration that would otherwise ride in the same batch.
+    const result = await operation.call(withExplicitTotals(input), {
+      ...options,
+      ...(options?.speculative ? {} : { batch: false }),
+    });
     if (!("selectedFields" in result))
       throw new Error("A selected list returned no projection witness");
     if (
