@@ -17,6 +17,7 @@ import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Switch } from "~/ui/primitives/switch";
 import { Panel } from "~/ui/surfaces/panel";
+import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 const DRAIN_POLL_MS = 3_000;
@@ -27,39 +28,6 @@ const LIVE_STATUSES = new Set(["running", "pending", "queued"]);
 const DRAIN_BUDGET_MICROS = 2_000_000;
 
 const microsToDollars = (micros: number) => micros / 1_000_000;
-
-function Section({
-  id,
-  title,
-  aside,
-  children,
-}: {
-  id: string;
-  title: string;
-  aside?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section aria-labelledby={id} className="min-w-0">
-      <Panel tone="default" flush className="flex min-w-0 flex-col gap-3 p-4">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2
-            id={id}
-            className="text-base font-semibold tracking-[-0.01em] text-foreground-strong"
-          >
-            {title}
-          </h2>
-          {aside ? (
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              {aside}
-            </div>
-          ) : null}
-        </div>
-        {children}
-      </Panel>
-    </section>
-  );
-}
 
 function Stat({ label, value }: { label: string; value: ReactNode }) {
   return (
@@ -191,130 +159,138 @@ function DrainCard() {
   );
   const estimate = preview.data;
   return (
-    <Section id="finance-drain" title="Drain safe history">
-      <p className="max-w-prose text-sm text-muted-foreground">
-        Accepts open statement rows in pages, stopping for review if a page
-        would change a confirmed or proven Expense. With Book always, rows
-        nothing settles book at their best guess as Assumed. Only large guesses
-        ($500+) raise an alert and mid-size ones ($250+) a missing fact.
-      </p>
-      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={preview.isFetching}
-          onClick={() => {
-            if (previewing) void preview.refetch();
-            else setPreviewing(true);
-          }}
-        >
-          {preview.isFetching ? "Pricing…" : "Preview AI cost"}
-        </Button>
-        <DrainSwitch checked={ai} onCheckedChange={setAi}>
-          Use AI triage (
-          {formatCurrency(microsToDollars(DRAIN_BUDGET_MICROS), 0)} cap)
-        </DrainSwitch>
-        <DrainSwitch checked={bookAlways} onCheckedChange={setBookAlways}>
-          Book always (proof tiers)
-        </DrainSwitch>
-        <Button
-          size="sm"
-          className="ml-auto max-sm:ml-0"
-          disabled={drain.isPending}
-          onClick={() =>
-            drain.mutate(
-              {
-                ai,
-                bookAlways,
-                maxCostMicros: DRAIN_BUDGET_MICROS,
-              },
-              {
-                onSuccess: (result) => {
-                  setRunId(result.runId);
-                  toast.success(
-                    result.started
-                      ? "Drain started."
-                      : "A drain is already running; following it.",
-                  );
+    <Panel tone="default" flush className="min-w-0 p-4">
+      <Section title="Drain safe history" headingAs="h2">
+        <p className="max-w-prose text-sm text-muted-foreground">
+          Accepts open statement rows in pages, stopping for review if a page
+          would change a confirmed or proven Expense. With Book always, rows
+          nothing settles book at their best guess as Assumed. Only large
+          guesses ($500+) raise an alert and mid-size ones ($250+) a missing
+          fact.
+        </p>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={preview.isFetching}
+            onClick={() => {
+              if (previewing) void preview.refetch();
+              else setPreviewing(true);
+            }}
+          >
+            {preview.isFetching ? "Pricing…" : "Preview AI cost"}
+          </Button>
+          <DrainSwitch checked={ai} onCheckedChange={setAi}>
+            Use AI triage (
+            {formatCurrency(microsToDollars(DRAIN_BUDGET_MICROS), 0)} cap)
+          </DrainSwitch>
+          <DrainSwitch checked={bookAlways} onCheckedChange={setBookAlways}>
+            Book always (proof tiers)
+          </DrainSwitch>
+          <Button
+            size="sm"
+            className="ml-auto max-sm:ml-0"
+            disabled={drain.isPending}
+            onClick={() =>
+              drain.mutate(
+                {
+                  ai,
+                  bookAlways,
+                  maxCostMicros: DRAIN_BUDGET_MICROS,
                 },
-                onError: (error) =>
-                  showErrorToast(error, "Couldn't start the drain"),
-              },
-            )
-          }
-        >
-          {drain.isPending ? "Starting…" : "Start drain"}
-        </Button>
-      </div>
-      {preview.isError ? (
-        <QueryError query={preview} title="the cost preview" />
-      ) : estimate ? (
-        <div
-          data-testid="drain-preview"
-          className="flex min-w-0 flex-col gap-2"
-        >
-          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-            <Stat
-              label="Open rows"
-              value={formatCount(estimate.totalOpenHeads)}
-            />
-            <Stat
-              label="Unique questions"
-              value={formatCount(estimate.uniqueKeys)}
-            />
-            <Stat label="Cached" value={formatCount(estimate.cachedCount)} />
-            <Stat label="To ask" value={formatCount(estimate.uncachedCount)} />
-            <Stat
-              label="Estimated cost"
-              value={
-                <>
-                  {formatCurrency(
-                    microsToDollars(estimate.estimatedCostMicros),
-                  )}
-                  <span className="text-muted-foreground">
-                    {" of "}
-                    {formatCurrency(microsToDollars(estimate.maxCostMicros))}
-                  </span>
-                </>
-              }
-            />
-          </dl>
-          {estimate.exceedsBudget ? (
-            <Badge variant="warning" className="self-start">
-              Over budget: the AI pass stops at the cap and holds the rest
-            </Badge>
-          ) : null}
+                {
+                  onSuccess: (result) => {
+                    setRunId(result.runId);
+                    toast.success(
+                      result.started
+                        ? "Drain started."
+                        : "A drain is already running; following it.",
+                    );
+                  },
+                  onError: (error) =>
+                    showErrorToast(error, "Couldn't start the drain"),
+                },
+              )
+            }
+          >
+            {drain.isPending ? "Starting…" : "Start drain"}
+          </Button>
         </div>
-      ) : null}
-      {runId ? <TriageDrainProgress runId={runId} /> : null}
-      <Link
-        to="/financial-transactions"
-        search={{ proofTier: "assumed" }}
-        className="self-start text-xs text-link hover:underline"
-      >
-        Review Assumed bookings
-      </Link>
-    </Section>
+        {preview.isError ? (
+          <QueryError query={preview} title="the cost preview" />
+        ) : estimate ? (
+          <div
+            data-testid="drain-preview"
+            className="flex min-w-0 flex-col gap-2"
+          >
+            <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <Stat
+                label="Open rows"
+                value={formatCount(estimate.totalOpenHeads)}
+              />
+              <Stat
+                label="Unique questions"
+                value={formatCount(estimate.uniqueKeys)}
+              />
+              <Stat label="Cached" value={formatCount(estimate.cachedCount)} />
+              <Stat
+                label="To ask"
+                value={formatCount(estimate.uncachedCount)}
+              />
+              <Stat
+                label="Estimated cost"
+                value={
+                  <>
+                    {formatCurrency(
+                      microsToDollars(estimate.estimatedCostMicros),
+                    )}
+                    <span className="text-muted-foreground">
+                      {" of "}
+                      {formatCurrency(microsToDollars(estimate.maxCostMicros))}
+                    </span>
+                  </>
+                }
+              />
+            </dl>
+            {estimate.exceedsBudget ? (
+              <Badge variant="warning" className="self-start">
+                Over budget: the AI pass stops at the cap and holds the rest
+              </Badge>
+            ) : null}
+          </div>
+        ) : null}
+        {runId ? <TriageDrainProgress runId={runId} /> : null}
+        <Link
+          to="/financial-transactions"
+          search={{ proofTier: "assumed" }}
+          className="self-start text-xs text-link hover:underline"
+        >
+          Review Assumed bookings
+        </Link>
+      </Section>
+    </Panel>
   );
 }
 
 /** Direct link to the single Needs you queue in Work, filtered to Finance. */
 function FinanceWorkHandoff() {
   return (
-    <Section id="finance-work" title="Questions">
-      <p className="max-w-prose text-sm text-muted-foreground">
-        Review held finance questions in Work, filtered to Finance.
-      </p>
-      <div className="flex flex-wrap items-center gap-2">
-        <Link
-          to="/work"
-          search={{ domain: "finance" }}
-          className={buttonVariants({ size: "sm", variant: "outline" })}
-        >
-          Open Finance questions in Work
-        </Link>
-      </div>
-    </Section>
+    <Panel tone="default" flush className="min-w-0 p-4">
+      <Section title="Questions" headingAs="h2">
+        <p className="max-w-prose text-sm text-muted-foreground">
+          Review held finance questions in Work, filtered to Finance.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/work"
+            search={{ domain: "finance" }}
+            className={buttonVariants({ size: "sm", variant: "outline" })}
+          >
+            Open Finance questions in Work
+          </Link>
+        </div>
+      </Section>
+    </Panel>
   );
 }
 
