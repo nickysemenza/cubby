@@ -4,7 +4,7 @@ import type { FundingRefusalSource } from "@cubby/schemas/mail-import-settings";
 import { RUN_PURPOSE_LABEL } from "@cubby/schemas/run-fields";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { RUN_PURPOSE_ICONS } from "~/entity/generated/run-purpose-icons.gen";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
@@ -12,7 +12,6 @@ import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
 import {
   formatAiCost,
-  formatAiCostSubtotal,
   formatCompactAiCost,
   formatCount,
   formatCurrency,
@@ -40,6 +39,7 @@ import {
 } from "~/ui/primitives/code-block";
 import { EnumPill } from "~/ui/primitives/enum-pill";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 import { Stack } from "~/ui/surfaces/stack";
@@ -50,6 +50,8 @@ import {
   buildRungRecentFilter,
   decisionBaseline,
   extrapolateModelCost,
+  formatCompactRate,
+  formatCoveredCostCell,
   providerDisplayName,
   type LadderPivotLeafRow,
 } from "./ai-ladders-model";
@@ -68,10 +70,10 @@ const PRICING_SOURCE_LABELS = {
   provider_list: "Provider list",
 } as const;
 
-function formatRate(value: number | null): string {
-  if (value === null) return "unpriced";
-  if (value === 0) return "$0";
-  return formatAiCost(value);
+function RateValue({ value }: { value: number | null }) {
+  const compact = formatCompactRate(value);
+  if (value === null || value === 0) return <>{compact}</>;
+  return <span title={`Exact: ${formatAiCost(value)} / 1M`}>{compact}</span>;
 }
 
 function statusPillForRung(leaf: LadderPivotLeafRow) {
@@ -188,18 +190,28 @@ function RateCardSection({
             rowHeader: true,
             truncate: "code",
           }),
-          col.text("In / 1M", (item) => formatRate(item.inputPerMillion), {
-            numeric: true,
-          }),
-          col.text("Out / 1M", (item) => formatRate(item.outputPerMillion), {
-            numeric: true,
-          }),
+          col.text(
+            "In / 1M",
+            (item) => <RateValue value={item.inputPerMillion} />,
+            {
+              numeric: true,
+            },
+          ),
+          col.text(
+            "Out / 1M",
+            (item) => <RateValue value={item.outputPerMillion} />,
+            {
+              numeric: true,
+            },
+          ),
           col.text(
             "Cache rd",
             (item) =>
-              item.cacheReadPerMillion != null
-                ? formatRate(item.cacheReadPerMillion)
-                : "—",
+              item.cacheReadPerMillion != null ? (
+                <RateValue value={item.cacheReadPerMillion} />
+              ) : (
+                "—"
+              ),
             { numeric: true },
           ),
         ]}
@@ -338,21 +350,42 @@ export function AiRungInspector({
   onPrev?: () => void;
   onNext?: () => void;
 }) {
+  const [live, setLive] = useState(false);
   const recentFilter = useMemo(() => buildRungRecentFilter(leaf), [leaf]);
   const recentQuery = useQuery({
     ...ai.usageRecent.queryOptions({ limit: 50, filters: recentFilter }),
+    refetchInterval: live ? 5_000 : false,
   });
   const recentCalls = useMemo(
     () => recentQuery.data?.items ?? [],
     [recentQuery.data],
   );
-  const pricedEligibleCalls =
-    leaf.totals.calls - leaf.totals.failedWithoutUsageCount;
   const livelinePoints = useMemo(
     () => buildLivelineLatencyPoints(recentCalls),
     [recentCalls],
   );
   const latestDuration = livelinePoints.at(-1)?.value ?? 0;
+  const livelineWindowSecs = useMemo(() => {
+    const first = livelinePoints[0]?.time;
+    const last = livelinePoints.at(-1)?.time;
+    if (first === undefined || last === undefined) return 60;
+    const updatedSec =
+      recentQuery.dataUpdatedAt > 0
+        ? Math.floor(recentQuery.dataUpdatedAt / 1000)
+        : last;
+    const anchor = live ? Math.max(last, updatedSec) : last;
+    return Math.max(60, anchor - first + 10);
+  }, [livelinePoints, live, recentQuery.dataUpdatedAt]);
+  const chargedCovered = formatCoveredCostCell(
+    leaf.totals.chargedCost,
+    leaf.totals.chargedUnpricedCount,
+    leaf.totals,
+  );
+  const standardCovered = formatCoveredCostCell(
+    leaf.totals.standardCost,
+    leaf.totals.standardUnpricedCount,
+    leaf.totals,
+  );
 
   const ProviderIcon = PROVIDER_ICONS[leaf.provider];
   const liveStatus = leaf.liveStatus;
@@ -436,8 +469,12 @@ export function AiRungInspector({
         <Row gap="xs" align="center" wrap className="pt-1">
           {statusPillForRung(leaf)}
           {leaf.includedCap ? (
-            <Badge variant="outline" size="sm">
-              Included cap
+            <Badge
+              variant="outline"
+              size="sm"
+              title="Free-only callers (such as field suggestions) stop at this rung and never fall through to paid BYOK."
+            >
+              Free-only stop
             </Badge>
           ) : null}
           {refusalAction}
@@ -458,24 +495,24 @@ export function AiRungInspector({
             {
               label: "Charged",
               value:
-                leaf.totals.calls > 0
-                  ? formatAiCostSubtotal(
-                      leaf.totals.chargedCost,
-                      leaf.totals.chargedUnpricedCount,
-                      pricedEligibleCalls,
-                    )
-                  : "—",
+                leaf.totals.calls > 0 ? (
+                  <span title={chargedCovered.title}>
+                    {chargedCovered.display}
+                  </span>
+                ) : (
+                  "—"
+                ),
             },
             {
               label: "Standard equiv",
               value:
-                leaf.totals.calls > 0
-                  ? formatAiCostSubtotal(
-                      leaf.totals.standardCost,
-                      leaf.totals.standardUnpricedCount,
-                      pricedEligibleCalls,
-                    )
-                  : "—",
+                leaf.totals.calls > 0 ? (
+                  <span title={standardCovered.title}>
+                    {standardCovered.display}
+                  </span>
+                ) : (
+                  "—"
+                ),
             },
             {
               label: "Saved",
@@ -549,18 +586,26 @@ export function AiRungInspector({
                 await recentQuery.refetch();
               }}
             />
+          ) : recentQuery.isLoading ? (
+            <Skeleton
+              className="h-28 w-full"
+              aria-label="Loading recent call latency"
+            />
           ) : (
             <LivelineCard
+              key={live ? leaf.id : `${leaf.id}:${recentQuery.dataUpdatedAt}`}
               ariaLabel={`Recent call latency for ${leaf.label}`}
               title="Call duration"
               detail={
                 recentCalls.length > 0
-                  ? `${formatCount(recentCalls.length)} recent calls`
+                  ? `${formatCount(recentCalls.length)} recent calls${live ? " · Live (5s)" : " · Snapshot"}`
                   : undefined
               }
               data={livelinePoints}
               value={latestDuration}
-              loading={recentQuery.isLoading}
+              window={livelineWindowSecs}
+              paused={!live}
+              onPausedChange={(nextPaused) => setLive(!nextPaused)}
               emptyText="No recent calls in retention window"
               formatValue={(ms) => formatDuration(ms)}
               referenceLine={

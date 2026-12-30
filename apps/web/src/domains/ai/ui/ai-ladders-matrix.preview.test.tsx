@@ -209,10 +209,11 @@ it("renders ladders, Workers AI neuron pool, explicit zero vs unpriced rates, an
     expect(await screen.findByText("Frontier Chat")).toBeVisible();
     expect(screen.getByText("Text Decisions")).toBeVisible();
     expect(screen.getByText("3,250 / 10,000 neurons")).toBeVisible();
-    expect(screen.getByText("Included cap")).toBeVisible();
-    expect(screen.getByText("$0.1000 / $0")).toBeVisible();
+    expect(screen.getByText("Free-only stop")).toBeVisible();
+    expect(screen.getByText("$0.10 / $0")).toBeVisible();
     expect(screen.getByText("unpriced")).toBeVisible();
     expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Collapse all" })).toBeVisible();
     expect(screen.getByText("Grand total")).toBeVisible();
 
     // Open inspector on Claude credit rung
@@ -293,6 +294,116 @@ it("dispatches resetFundingRefusal on Retry and offers ChatGPT usage link for pl
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(calls).toEqual([{ source: "credit" }]));
   } finally {
+    restore();
+    harness.dispose();
+  }
+});
+
+it("fits inside 1280px layout without horizontal clipping and renders uncached snapshot Liveline across multi-hour calls", async () => {
+  await page.viewport(1280, 800);
+  const harness = createBrowserTestHarness();
+  const restore = overrideOperationDispatch(async (operation) => {
+    if (operation === "ai.usageRecent") {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return {
+        ok: true,
+        data: {
+          items: [
+            {
+              id: "call-1",
+              feature: "field-suggestion",
+              provider: "google-ai-studio",
+              model: DECISION_MODEL,
+              operation: "suggestFields",
+              jobKind: null,
+              jobId: null,
+              cacheStatus: null,
+              applicationCacheStatus: null,
+              transport: "gateway" as const,
+              inputTokens: 1_000,
+              outputTokens: 50,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              attempt: 1,
+              status: "succeeded" as const,
+              gatewayLogId: null,
+              standardCost: 0.0001,
+              chargedCost: 0,
+              costEvidence: null,
+              durationMs: 280,
+              entityKind: null,
+              entityId: null,
+              createdAt: new Date("2026-12-20T10:00:00.000Z"),
+            },
+            {
+              id: "call-2",
+              feature: "field-suggestion",
+              provider: "google-ai-studio",
+              model: DECISION_MODEL,
+              operation: "suggestFields",
+              jobKind: null,
+              jobId: null,
+              cacheStatus: null,
+              applicationCacheStatus: null,
+              transport: "gateway" as const,
+              inputTokens: 1_000,
+              outputTokens: 50,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              attempt: 1,
+              status: "succeeded" as const,
+              gatewayLogId: null,
+              standardCost: 0.0001,
+              chargedCost: 0,
+              costEvidence: null,
+              durationMs: 420,
+              entityKind: null,
+              entityId: null,
+              createdAt: new Date("2026-12-20T12:00:00.000Z"),
+            },
+          ],
+        },
+      };
+    }
+    throw new Error(`Unexpected ${operation}`);
+  });
+  try {
+    const overview = makeOverview();
+
+    const { container } = render(
+      <div className="max-w-[1040px]">
+        <AiLaddersMatrix overview={overview} />
+      </div>,
+      { wrapper: harness.wrapper },
+    );
+
+    expect(await screen.findByText("Frontier Chat")).toBeVisible();
+    const table = container.querySelector("table");
+    const scroller = table?.parentElement;
+    expect(table).not.toBeNull();
+    expect(scroller).not.toBeNull();
+    expect(table!.scrollWidth).toBeLessThanOrEqual(scroller!.clientWidth + 1);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /#1\s*Gemini Decisions/ }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/2 recent calls · Snapshot/)).toBeVisible();
+      const card = document.querySelector("[data-slot='liveline-card']");
+      expect(card?.getAttribute("data-streaming")).toBe("idle");
+      expect(
+        card?.querySelector("[data-slot='liveline-static'] svg polyline"),
+      ).not.toBeNull();
+    });
+
+    // Verify mobile viewport and dark color scheme render without throwing.
+    document.documentElement.classList.add("dark");
+    await page.viewport(375, 812);
+    expect(
+      screen.getByText("Workers AI free pool (2026-12-20 UTC)"),
+    ).toBeVisible();
+  } finally {
+    document.documentElement.classList.remove("dark");
     restore();
     harness.dispose();
   }
