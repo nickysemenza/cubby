@@ -16,6 +16,7 @@ import {
 import { formatFieldProvenance } from "~/entity/fields/field-provenance";
 import { useEntityMetadata } from "~/entity/metadata";
 import { formatCurrency } from "~/lib/number-format";
+import { settlementSummary } from "~/lib/settlement-summary";
 import { TableCellWorkbench } from "~/ui/data-ink/table/table-cell-workbench";
 import { Description } from "~/ui/primitives/description";
 import { Row } from "~/ui/surfaces/row";
@@ -53,6 +54,7 @@ function FinancialSettlement({
 }) {
   const settlement = fieldValueOf(purchase.fields.financialReconciliation);
   if (!settlement) return null;
+  const { mismatch, figures, notes } = settlementSummary(settlement);
   return (
     <Stack gap="sm">
       <Row align="center" justify="between">
@@ -61,52 +63,24 @@ function FinancialSettlement({
           {settlement.transactionCount} entries
         </span>
       </Row>
-      <Row align="center" justify="between">
-        <span className="text-sm text-muted-foreground">Posted</span>
-        <span className="font-mono tabular-nums">
-          {formatCurrency(settlement.postedTotal, 2, { fixedCents: true })}
-        </span>
-      </Row>
-      <Row align="center" justify="between">
-        <span className="text-sm text-muted-foreground">Linked bank total</span>
-        <span className="font-mono tabular-nums">
-          {formatCurrency(settlement.projectedTotal, 2, { fixedCents: true })}
-        </span>
-      </Row>
-      {settlement.expectedRemainder !== 0 && (
-        <Row align="center" justify="between">
-          <span className="text-sm text-muted-foreground">
-            Expected remainder
-          </span>
-          <span className="font-mono tabular-nums">
-            {settlement.expectedRemainder == null
-              ? "Pricing incomplete"
-              : formatCurrency(settlement.expectedRemainder, 2, {
-                  fixedCents: true,
-                })}
-          </span>
+      {mismatch ? <p className="text-sm text-warning-ink">{mismatch}</p> : null}
+      {figures.map((figure) => (
+        <Row key={figure.label} align="center" justify="between">
+          <span className="text-sm text-muted-foreground">{figure.label}</span>
+          {figure.amount === null ? (
+            <span>{figure.text}</span>
+          ) : (
+            <span className="font-mono tabular-nums">
+              {formatCurrency(figure.amount, 2, { fixedCents: true })}
+            </span>
+          )}
         </Row>
-      )}
-      {settlement.pendingShipmentAmount != null && (
-        <p className="text-sm text-muted-foreground">
-          {formatCurrency(settlement.pendingShipmentAmount, 2, {
-            fixedCents: true,
-          })}{" "}
-          of the remainder is pending at the bank.
-        </p>
-      )}
-      {settlement.status === "mismatch" && settlement.delta != null && (
-        <Row align="center" justify="between">
-          <span className="text-sm text-muted-foreground">Delta</span>
-          <span className="font-mono tabular-nums">
-            {formatCurrency(settlement.delta, 2, { fixedCents: true })}
-          </span>
-        </Row>
-      )}
-      <Description size="xs">
-        Settlement amounts are evidence only. Expense lines remain Cubby&apos;s
-        only source of spend.
-      </Description>
+      ))}
+      {notes.map((note) => (
+        <Description key={note} size="xs">
+          {note}
+        </Description>
+      ))}
       <LinkedTransactions
         purchaseId={purchase.id}
         onAddTransaction={onAddTransaction}
