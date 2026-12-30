@@ -2880,7 +2880,6 @@ export const recordOffer = (
 ) => {
   if (!Number.isFinite(price) || price < 0)
     throw new RangeError("Offer price must be a non-negative finite number.");
-  const rounded = round2(price);
   return recordPrice(
     db,
     {
@@ -2889,7 +2888,7 @@ export const recordOffer = (
       vendorId: null,
       sourceUrl: null,
       seenOn: householdLocalDate(),
-      price: rounded === 0 ? 0 : rounded,
+      price: round2(price),
       amount: { value: 1, unit: "each" },
     },
     actor,

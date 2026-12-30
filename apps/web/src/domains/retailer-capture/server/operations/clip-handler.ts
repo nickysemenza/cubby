@@ -1185,17 +1185,17 @@ async function attachSelectedCover(
   });
 }
 
+const validExtractedPrice = (price: number | null | undefined): number | null =>
+  typeof price === "number" && Number.isFinite(price) && price >= 0
+    ? price
+    : null;
+
 /**
  * Refuses HTTP error / 404 pages before creating or updating a Product (or
  * recording listing evidence / attaching media). Only structured Product
  * JSON-LD or an extracted price (never URL-derived or model-echoed IDs)
  * exempts a page whose title looks like an error page.
  */
-const validExtractedPrice = (price: number | null | undefined): number | null =>
-  typeof price === "number" && Number.isFinite(price) && price >= 0
-    ? price
-    : null;
-
 function assertNotErrorProductPage(
   input: BrowserClipInput,
   tier1: BrowserExtractedProduct | null,

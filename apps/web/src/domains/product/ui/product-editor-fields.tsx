@@ -171,7 +171,7 @@ export function ProductBarcodeField(props: SpecializedIntentRendererProps) {
   );
 }
 
-/** Provider lookup fills identity and price, resolving its Brand claim to a Vendor reference. */
+/** Provider lookup fills identity, resolving its Brand claim to a Vendor reference. */
 function ScalarBarcodeField({ form, field }: SpecializedIntentRendererProps) {
   const brands = useProductBrandIngress();
   const [lookupImageUrl, setLookupImageUrl] = useState<string | null>(null);

@@ -265,11 +265,6 @@ function clipPorts(
           notes: `Clipped from ${input.sourceUrl}`,
         });
         if (input.price !== null) {
-          if (!Number.isFinite(input.price) || input.price < 0)
-            throw new RangeError(
-              "Clipped product price must be a non-negative finite number.",
-            );
-          const rounded = round2(input.price);
           const [seller] = input.vendorId
             ? await repositoryQueries(tx)
                 .select({ shortcode: vendor.shortcode })
@@ -282,7 +277,7 @@ function clipPorts(
             productId: created,
             vendorId: seller?.shortcode ?? null,
             seenOn: householdLocalDate(),
-            price: rounded === 0 ? 0 : rounded,
+            price: round2(input.price),
             amount: { value: 1, unit: "each" },
             sourceUrl: input.sourceUrl,
           });
