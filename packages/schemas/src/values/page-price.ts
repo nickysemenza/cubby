@@ -4,8 +4,9 @@ import type { PagePrice } from "../browser-companion";
  * The price a product page states in its own JSON-LD, judged from every raw
  * script before Capture scrubs or shortens them. A wrong price is worse than
  * none, so an offer counts only when every field it carries is on the plain
- * list below, and anything else makes the page `unclear`. Several prices need
- * the page's address to name one of them.
+ * list below, and anything else makes the page `unclear`. Of several prices,
+ * the page's address picks one. An address that picks nothing leaves it to the
+ * identifiers of the Product the store rendered.
  *
  * Capture injects this function into the page, so it uses nothing outside its
  * own body. Given `scripts`, it is pure. Without them it reads the document,
@@ -42,6 +43,9 @@ export function pagePrice(
     /^(?:Offer|AggregateOffer|PriceSpecification|UnitPriceSpecification)$/u;
   const ID_FIELDS =
     "@id sku mpn gtin gtin8 gtin12 gtin13 gtin14 productID asin identifier";
+  /** Says where a visit came from, never what the page shows. */
+  const TRACKING =
+    /^(?:utm_.*|gad_.*|mc_[ce]id|gclid|fbclid|msclkid|[gw]braid|srsltid)$/iu;
   const ASIN = /^b0[a-z0-9]{8}$/u;
   const refuse = (): never => {
     throw new Error("unclear");
@@ -71,7 +75,7 @@ export function pagePrice(
     const fragment = url.hash.includes("=") ? url.hash.slice(1) : "";
     const options = new Map(
       [url.searchParams, new URLSearchParams(fragment)].flatMap((params) =>
-        Array.from(params.entries()).filter(([key]) => !/^utm_/iu.test(key)),
+        Array.from(params.entries()).filter(([key]) => !TRACKING.test(key)),
       ),
     );
     const address = url.pathname.toLowerCase().replace(/\.html?$/u, "");
@@ -139,17 +143,11 @@ export function pagePrice(
     return usd[0] ?? null;
   };
 
-  const walk = (
-    value: unknown,
-    field: string,
-    parent: Scope,
-    depth: number,
-  ) => {
+  const walk = (value: unknown, field: string, parent: Scope) => {
     if (typeof value !== "object" || value === null) return;
-    if (depth > 20) refuse();
     if (Array.isArray(value)) {
       if (value.length > 200) refuse();
-      for (const item of value) walk(item, field, parent, depth + 1);
+      for (const item of value) walk(item, field, parent);
       return;
     }
     const node = value as Json;
@@ -164,8 +162,10 @@ export function pagePrice(
     const isOffer =
       field === "offers" ||
       types.some((type) => PLAIN_TYPE.test(type)) ||
-      keys.some((key) => /price/iu.test(key) && key !== "priceRange");
-    if (isProduct && keys.includes("priceRange")) refuse();
+      // A seller's price range is about its shop, not this product.
+      keys.some(
+        (key) => /price/iu.test(key) && (isProduct || key !== "priceRange"),
+      );
     // A price written where an offer belongs.
     for (const key of ["offers", "priceSpecification"])
       if ([node[key]].flat().some((item) => has(item) && !isNode(item)))
@@ -184,15 +184,11 @@ export function pagePrice(
     } else if (isOffer) {
       const own = idsOf(node);
       if (own.length) scope.offerIds = own;
-      if (item && !scope.product) {
-        scope.product = item;
-        scope.productIds = idsOf(item);
-      }
     }
     const before = entries.length;
     const usd = isOffer ? plainAmount(node, types) : null;
     if (usd !== null) entries.push({ ...scope, usd });
-    for (const key of keys) walk(node[key], key, scope, depth + 1);
+    for (const key of keys) walk(node[key], key, scope);
     if (entries.length > before) return;
     if (isOffer) entries.push({ ...scope, usd: null });
     else if (isProduct && field !== "itemOffered") unpriced.push(scope);
@@ -216,7 +212,7 @@ export function pagePrice(
     ).filter((text) => text.trim());
     if (texts.length > 10 || texts.join("").length > 1_000_000) refuse();
     const root = { place: null, offerIds: [], product: null, productIds: [] };
-    for (const text of texts) walk(JSON.parse(text), "", root, 0);
+    for (const text of texts) walk(JSON.parse(text), "", root);
 
     if (!entries.some(({ usd }) => usd !== null)) return { kind: "none" };
     // A Product without a price beside another's may be the one on the page.
@@ -258,27 +254,44 @@ export function pagePrice(
     };
 
     const isOnePrice = new Set(entries.map(({ usd }) => usd)).size === 1;
-    const picked = entries.filter((entry) =>
-      isOnePrice ? relation(entry) !== "other" : relation(entry) === "this",
+    const [first] = products;
+    // At an address that selects nothing, the store itself chose what it
+    // rendered. An unknown option or fragment may be the visitor's choice.
+    const isBare = !page.options.size && !URL.parse(pageUrl)?.hash;
+    const shownIds = entries.some(({ offerIds }) => overlap(offerIds, named))
+      ? named
+      : (first?.productIds ?? []);
+    const shown = entries.filter(
+      (entry) =>
+        isBare &&
+        relation(entry) !== "other" &&
+        overlap(entry.offerIds, shownIds),
     );
+    const picked = isOnePrice
+      ? entries.filter((entry) => relation(entry) !== "other")
+      : shown.length
+        ? shown
+        : entries.filter((entry) => relation(entry) === "this");
     const usd = picked[0]?.usd ?? refuse();
+    /** Whether a price is plainly another item's: by address, or by its own ids. */
+    const isOther = (entry: Entry) =>
+      (relation(entry) === "other" ||
+        (shown.length > 0 &&
+          entry.offerIds.length > 0 &&
+          entry.product === first?.product)) &&
+      !picked.some((pick) =>
+        pick.product === entry.product
+          ? overlap(pick.offerIds, entry.offerIds)
+          : overlap(
+              [...pick.offerIds, ...pick.productIds],
+              [...entry.offerIds, ...entry.productIds],
+            ),
+      );
     const isSettled =
       isOnePrice ||
       // Cubby saves the page under its first Product.
-      (picked.every((entry) => sameProduct(entry, products[0] ?? entry)) &&
-        entries.every(
-          (entry) =>
-            entry.usd === usd ||
-            (relation(entry) === "other" &&
-              !picked.some((pick) =>
-                pick.product === entry.product
-                  ? overlap(pick.offerIds, entry.offerIds)
-                  : overlap(
-                      [...pick.offerIds, ...pick.productIds],
-                      [...entry.offerIds, ...entry.productIds],
-                    ),
-              )),
-        ));
+      (picked.every((entry) => first && sameProduct(entry, first)) &&
+        entries.every((entry) => entry.usd === usd || isOther(entry)));
     return isSettled ? { kind: "one", usd } : { kind: "unclear" };
   } catch {
     return { kind: "unclear" };

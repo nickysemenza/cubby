@@ -2179,6 +2179,19 @@ describe("round 2 containment", () => {
             `${PAGE}?variant=222`,
           ],
           [
+            "the Product's SKU at an address that selects nothing",
+            raw(
+              shirt(
+                [
+                  offer("39.00", { sku: "S", url: `${PAGE}?variant=111` }),
+                  offer("42.00", { sku: "L", url: `${PAGE}?variant=222` }),
+                ],
+                { sku: "S" },
+              ),
+            ),
+            39,
+          ],
+          [
             "an offer for another ASIN",
             raw(shirt(offer("39.00", { url: "/dp/B000000002" }))),
             null,

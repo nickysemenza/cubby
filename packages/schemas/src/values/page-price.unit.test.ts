@@ -127,7 +127,6 @@ describe("pagePrice", () => {
         "https://www.shop.example.test/collections/new/products/shirt?variant=111",
       ),
     ).toEqual(one(19));
-    expect(judge(documents)).toEqual(UNCLEAR);
     expect(judge(documents, `${PAGE}?variant=333`)).toEqual(UNCLEAR);
   });
 
@@ -137,6 +136,69 @@ describe("pagePrice", () => {
     expect(judge([shirt(offer("19.00", { url: "/" }))], front)).toEqual(
       one(19),
     );
+  });
+
+  describe("at an address that selects no offer", () => {
+    const models = (patch: object, addressed = true) => [
+      shirt(
+        [
+          ["SYN-B1", 39],
+          ["SYN-B2", 39],
+          ["SYN-W1", 42],
+          ["SYN-EW", 81],
+          ["SYN-DUP", 50],
+          ["SYN-DUP", 55],
+        ].map(([sku, price]) =>
+          offer(price, { sku, ...(addressed && { url: `?Model=${sku}` }) }),
+        ),
+        patch,
+      ),
+    ];
+
+    it.each<[string, object, object]>([
+      ["the base model", { sku: "SYN-B2" }, one(39)],
+      ["another model", { sku: "SYN-W1" }, one(42)],
+      ["another identifier of the offer", { mpn: "SYN-EW" }, one(81)],
+      ["a SKU no offer has", { sku: "SYN-X" }, UNCLEAR],
+      ["no SKU", {}, UNCLEAR],
+      ["a SKU offered at two prices", { sku: "SYN-DUP" }, UNCLEAR],
+    ])(
+      "takes the offer the Product says it shows: %s",
+      (_label, patch, out) => {
+        expect(judge(models(patch))).toEqual(out);
+        expect(judge(models(patch, false))).toEqual(out);
+        expect(judge(models(patch), `${PAGE}?utm_source=x&gclid=1`)).toEqual(
+          out,
+        );
+      },
+    );
+
+    it.each<[string, object]>([
+      ["?Model=SYN-W1", one(42)],
+      ["?Model=SYN-X", UNCLEAR],
+      // Not an option of these offers, but it may still choose a variant.
+      ["?color=blue", UNCLEAR],
+      ["#SYN-W1", UNCLEAR],
+      ["/SYN-W1", one(42)],
+    ])("lets an address that selects something win: %s", (address, out) => {
+      expect(judge(models({ sku: "SYN-B2" }), PAGE + address)).toEqual(out);
+    });
+
+    it("needs every other price to be a different item of that Product", () => {
+      const main = (other: object) =>
+        judge([
+          shirt([offer(39, { sku: "A" }), offer(42, other)], { sku: "A" }),
+        ]);
+      expect(main({ sku: "B" })).toEqual(one(39));
+      expect(main({})).toEqual(UNCLEAR);
+      // Being listed first does not make a variant the one on the page.
+      const variants = ["A", "B"].map((sku, index) =>
+        shirt(offer(39 + index, { sku }), { sku }),
+      );
+      expect(
+        judge([{ "@type": "ProductGroup", hasVariant: variants }]),
+      ).toEqual(UNCLEAR);
+    });
   });
 
   it("needs every option the offers name", () => {
