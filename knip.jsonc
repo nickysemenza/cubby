@@ -61,6 +61,7 @@
         "tooling/e2e/local-e2e.ts",
         "tooling/native/sim-e2e.ts",
         "tooling/workerd/build-cf.ts",
+        "tooling/workerd/cold-request-bench.ts",
         "tooling/workerd/do-sql.ts",
         "tooling/workerd/upload-sentry-sourcemaps.ts",
         // Scripts and specs run by path from Playwright, Miniflare, Vite, or Vitest.
