@@ -55,3 +55,7 @@ live contract details in place.
 | [0042](0042-pi-works-the-members-browser.md)                          | Pi works the member's browser through thin glue                                    |
 | [0043](0043-authored-wardrobe-records.md)                             | Wardrobe fit, wear and authored variant sets                                       |
 | [0044](0044-one-permission-set-per-member.md)                         | One permission set per member, in the app or through an agent                      |
+| [0045](0045-unified-database-session.md)                              | Unified database session and single interactive Hyperdrive pool                    |
+| [0046](0046-single-worker-and-lazy-entity-runtime.md)                 | Single Worker with structural lazy entity and table seams                          |
+| [0047](0047-health-archive-and-evidence-retention.md)                 | Private R2 health archive and evidence-preserving retention                        |
+| [0048](0048-catalog-replication-and-local-index.md)                   | Durable catalog replication for on-device search                                   |
