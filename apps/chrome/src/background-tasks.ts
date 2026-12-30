@@ -103,7 +103,7 @@ import {
   readRun,
   waitingTab,
 } from "./member-wait.ts";
-import { PageRead, READ_STOPPED } from "./page-overlay.ts";
+import { PageRead, READ_STOPPED, runContext } from "./page-overlay.ts";
 import { tuckTabInCubbyGroup } from "./tab-presence.ts";
 import { isQuietHoursNow } from "./quiet-hours.ts";
 import {
@@ -1307,7 +1307,7 @@ export async function captureUrlInBackground(options: {
       const initiatingGrantId = activeGrantId(connection, preState);
       if (!initiatingGrantId)
         return { ok: false, message: "Connect Cubby first." };
-      const read = new PageRead();
+      const read = new PageRead({ why: "Saving the page you requested" });
       const expectedOrderId = options.expectedOrderId?.trim() || null;
       const requireSamePath = Boolean(
         options.targets?.targetProductId || expectedOrderId,
@@ -1970,10 +1970,7 @@ async function observeAgentPage(
     const why = read.stopped ? "stopped" : kind;
     const [errorCode, errorMessage] =
       typeof why === "string" ? pageFailures[why] : why;
-    if (
-      !command.productResearch &&
-      (errorCode === "captcha" || errorCode === "login_required")
-    ) {
+    if (errorCode === "captcha" || errorCode === "login_required") {
       const tabId = await signInTab(command.url, url, initiatingGrantId);
       const { runShortcode: run, url: page } = command;
       if (tabId)
@@ -1982,6 +1979,8 @@ async function observeAgentPage(
           grantId: initiatingGrantId,
           url: page,
           tabId,
+          why: read.context?.why,
+          ...(command.productResearch && { productResearch: true as const }),
           ...(errorCode === "captcha" && { only: "tab" }),
           ...(kind === "root_redirect" && { only: "orders" }),
         });
@@ -2003,7 +2002,15 @@ async function observeAgentPage(
   };
   const stillBound = (url: string) =>
     agentBindingStillValid(connection, url, initiatingGrantId);
-  const read = new PageRead();
+  const read = new PageRead(
+    runContext(
+      connection.origin,
+      command.runShortcode,
+      command.productResearch
+        ? "Checking product details against your order"
+        : "Checking your store records",
+    ),
+  );
   try {
     const guarded = await openGuardedBackgroundTab({
       url: command.url,
@@ -2473,7 +2480,9 @@ async function executeEvidenceClaim(
   return outcome;
 
   async function observe() {
-    const read = new PageRead();
+    const read = new PageRead(
+      runContext(connection.origin, claim.run, "Checking delivery progress"),
+    );
     try {
       const guarded = await openGuardedBackgroundTab({
         url,

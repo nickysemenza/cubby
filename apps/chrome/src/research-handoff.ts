@@ -4,6 +4,7 @@ import {
   type ProductResearchHandoff,
 } from "@cubby/schemas/product-capture-research";
 
+import { matchingResearchTab } from "./member-wait.ts";
 import { cubby } from "./api.ts";
 import { BROWSER_TARGET } from "./capture-origins.ts";
 import { compactPageBundle, type PageProbe } from "./compact-bundle.ts";
@@ -85,9 +86,11 @@ export async function openResearchHandoff(
     const waits = await readHandoffs();
     if (waits.some((wait) => wait.id === id && wait.grantId === grantId))
       return;
-    const tab = await chrome.tabs.create({ url: "about:blank", active: true });
-    if (tab.id === undefined) return;
-    const tabId = tab.id;
+    const existing = await matchingResearchTab(grantId, allowedProofUrls);
+    const tabId =
+      existing ??
+      (await chrome.tabs.create({ url: "about:blank", active: true })).id;
+    if (tabId === undefined) return;
     const key = { id, grantId, expiresAt: Date.now() + LOCAL_HANDOFF_TTL_MS };
     // Register before navigation so passive capture cannot run on a sign-in page.
     const registered = await writeInOrder(async () => {
@@ -99,8 +102,12 @@ export async function openResearchHandoff(
       return true;
     });
     if (registered && (await safeForGrant(connection, grantId, openUrl)))
-      await chrome.tabs.update(tabId, { url: openUrl });
-    else await chrome.tabs.remove(tabId).catch(() => {});
+      await chrome.tabs.update(
+        tabId,
+        existing === undefined ? { url: openUrl } : { active: true },
+      );
+    else if (existing === undefined)
+      await chrome.tabs.remove(tabId).catch(() => {});
   });
 }
 

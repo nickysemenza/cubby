@@ -8,7 +8,7 @@
 import { cubby, isHttpsUrl, type RunStatusResponse } from "./api.ts";
 import { isCubbyOrigin } from "./config-sync.ts";
 import { siteOf } from "./deny-list.ts";
-import { erase, flashDone, leaveNote } from "./page-overlay.ts";
+import { erase, flashDone, leaveNote, runContext } from "./page-overlay.ts";
 import { syncPresence } from "./tab-presence.ts";
 import {
   isActiveGrant,
@@ -44,6 +44,7 @@ export type MemberWait = {
   only?: "orders" | "tab";
   /** Product research shares one optional notice for this store and grant. */
   productResearch?: true;
+  why?: string;
   /** Set once the Run asks. Until then it may still go on without them. */
   ask?: { interventionId: string; taskId: string; kind: keyof typeof NEEDED };
   /** The tab is past the page, so the question has its answer. */
@@ -94,6 +95,22 @@ export async function waitingTab(url: string) {
   const waits = asking(await readWaits());
   const wait = waits.find((each) => sameSite(each.url, url));
   return wait && (await waitPage(wait)) ? wait.tabId : undefined;
+}
+
+/** An explicit handoff may focus the existing challenge, never navigate a member tab. */
+export async function matchingResearchTab(grantId: string, urls: string[]) {
+  const matches = (await readWaits()).filter(
+    (wait) =>
+      wait.grantId === grantId &&
+      wait.productResearch &&
+      !wait.passed &&
+      wait.until > Date.now() &&
+      urls.includes(wait.url),
+  );
+  const [wait] = matches;
+  if (!wait || matches.length !== 1) return;
+  const url = await waitPage(wait);
+  if (url && urls.includes(url)) return wait.tabId;
 }
 
 /** The member goes on with the site of `url` in `tabId`, a new tab. */
@@ -193,12 +210,19 @@ async function waitPage(wait: MemberWait) {
 
 /** Says in `tabId` what its Run waits for. It reads nothing there. */
 export async function showWait(tabId: number) {
-  if ((await readState()).paused) return;
+  const state = await readState();
+  if (state.paused || !state.connection) return;
   const wait = asking(await readWaits()).find((each) => each.tabId === tabId);
-  const url = wait && (await waitPage(wait));
-  const ttlMs = (wait?.until ?? 0) - Date.now();
+  if (!wait || !isActiveGrant(state, null, wait.grantId)) return;
+  const url = await waitPage(wait);
+  const ttlMs = wait.until - Date.now();
   if (url)
     await leaveNote(tabId, url, {
+      context: runContext(
+        state.connection.origin,
+        wait.run,
+        wait.why ?? "Checking your store records",
+      ),
       says: NEEDED[wait.ask.kind],
       ttlMs,
       tone: "waiting",
@@ -228,8 +252,11 @@ export const onWaitsChanged = (before?: MemberWait[], after?: MemberWait[]) =>
     }
     for (const [index, wait] of now.entries()) {
       // Runs that wait in one tab share its notice.
-      if (inTab([...old, ...now.slice(0, index)], wait)) continue;
-      void showWait(wait.tabId).catch(() => {});
+      if (inTab(now.slice(0, index), wait)) continue;
+      const previous = old.find((item) => item.tabId === wait.tabId);
+      if (previous?.run !== wait.run || previous.ask.kind !== wait.ask.kind)
+        void showWait(wait.tabId).catch(() => {});
+      if (previous) continue;
       const first = wait.productResearch ? wait.grantId : wait.run;
       const about = `${first} ${siteOf(wait.url)}`;
       const noticed = await readList<string>(NOTICED);

@@ -39,6 +39,15 @@ async function overlayInfo(page: Page) {
           await cdp.send("DOM.getOuterHTML", { backendNodeId: p.backendNodeId })
         ).outerHTML.replace(/<[^>]*>/gu, "")
       : "";
+    const link = nodes.find((node) => node.nodeName === "A");
+    const purpose = nodes.find((node) => node.attributes?.includes("purpose"));
+    if (tone === "waiting")
+      return {
+        tone,
+        text,
+        why: purpose?.children?.[0]?.children?.[0]?.nodeValue,
+        href: link?.attributes?.[link.attributes.indexOf("href") + 1],
+      };
     return { tone, text };
   } finally {
     await cdp.detach();
@@ -87,12 +96,17 @@ test("tab group alerts with emoji/orange/auto-expand, updates favicons and toolb
       });
       return mock.runStatuses.get(run)!;
     };
-    const readCommand = async (code: string, url: string) => {
+    const readCommand = async (
+      code: string,
+      url: string,
+      productResearch = false,
+    ) => {
       const done = mock.results.length;
       mock.commands.push({
         id: crypto.randomUUID(),
         runShortcode: code as Run,
         kind: "read",
+        ...(productResearch && { productResearch: true, skipImages: true }),
         url,
         expectedHost: new URL(url).hostname,
         sectionHint: null,
@@ -119,7 +133,7 @@ test("tab group alerts with emoji/orange/auto-expand, updates favicons and toolb
       worker.evaluate(() => chrome.action.getBadgeText({}));
 
     const first = startRun("RUN-AAAA");
-    await readCommand("RUN-AAAA", ORDER);
+    await readCommand("RUN-AAAA", ORDER, true);
     const shopTab = context
       .pages()
       .find((page) => page.url().startsWith(SHOP))!;
@@ -135,12 +149,13 @@ test("tab group alerts with emoji/orange/auto-expand, updates favicons and toolb
     const groupId = (await groups())[0]!.id;
 
     // Once Cubby asks for sign-in, the group flips to orange ⚠️ Cubby and expands.
+    first.status = "completed";
     first.pendingIntervention = {
       interventionId: "ask-1",
       taskId: "task-1",
       kind: "sign_in",
       prompt: "Sign in",
-      openUrl: ORDER,
+      openUrl: null,
     };
     await fireAlarm(harness, "cubby-tasks");
 
@@ -157,6 +172,8 @@ test("tab group alerts with emoji/orange/auto-expand, updates favicons and toolb
       .poll(() => overlayInfo(shopTab))
       .toEqual({
         tone: "waiting",
+        why: "Checking product details against your order",
+        href: expect.stringMatching(/\/runs\/RUN-AAAA$/u),
         text: "Sign in and Cubby will continue",
       });
     await expect
@@ -212,6 +229,9 @@ test("tab group alerts with emoji/orange/auto-expand, updates favicons and toolb
         hrefs: ["/site-icon.png"],
       });
     await expect.poll(globalBadge).toBe("!");
+    await expect
+      .poll(() => mock.callsTo("runs/RUN-AAAA/intervention"))
+      .toHaveLength(1);
 
     // Clearing the second wait restores the group to green "Cubby" and clears the badge.
     second.status = "cancelled";

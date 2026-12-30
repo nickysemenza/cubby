@@ -34,7 +34,21 @@ const loadStyles = () =>
     // The brand's shared tokens hang on `:root`, which a shadow tree lacks.
   ).then((sheets) => sheets.join("\n").replaceAll(":root,", ":host,")));
 
+export type ReadContext = { why: string; runUrl?: string };
+
+export function runContext(
+  origin: string,
+  run: string,
+  why: string,
+): ReadContext {
+  return {
+    why,
+    runUrl: new URL("/runs/" + encodeURIComponent(run), origin).href,
+  };
+}
+
 type Note = {
+  context?: ReadContext;
   says: string;
   ttlMs: number;
   silent?: boolean;
@@ -49,6 +63,7 @@ type FaviconHandle = {
   restore(): void;
 };
 type OverlayHandle = {
+  context?: ReadContext;
   says: string;
   tone: OverlayTone;
   stoppable: boolean;
@@ -72,7 +87,15 @@ type World = {
 function drawOverlay(
   css: string,
   url: string,
-  { says, ttlMs, silent, stoppable = false, tone = "reading", favicon }: Note,
+  {
+    says,
+    context,
+    ttlMs,
+    silent,
+    stoppable = false,
+    tone = "reading",
+    favicon,
+  }: Note,
   faviconHref: string | null,
 ) {
   const bare = (href: string) => href.split("#")[0];
@@ -146,6 +169,8 @@ function drawOverlay(
   const existing = world.cubbyOverlay;
   if (
     existing &&
+    existing.context?.runUrl === context?.runUrl &&
+    existing.context?.why === context?.why &&
     existing.tone === tone &&
     existing.stoppable === stoppable &&
     existing.favicon === favicon
@@ -202,7 +227,20 @@ function drawOverlay(
     const dot = add(pill, "span", "dot");
     dot.setAttribute("aria-hidden", "true");
   }
-  const text = add(pill, "p");
+  const copy = context ? add(pill, "div", "copy") : pill;
+  if (context) {
+    const header = add(copy, "div", "purpose");
+    add(header, "span").textContent = context.why;
+    if (context.runUrl) {
+      const link = document.createElement("a");
+      link.href = context.runUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "View run";
+      header.append(link);
+    }
+  }
+  const text = add(copy, "p");
   let timer: ReturnType<typeof setTimeout>;
   const end = () => {
     clearTimeout(timer);
@@ -234,6 +272,7 @@ function drawOverlay(
     });
   }
   const handle: OverlayHandle = {
+    context,
     says,
     tone,
     stoppable,
@@ -338,6 +377,7 @@ async function remove(tabId: number) {
  * and the overlay stays until the last one ends. Its owner must `end` it.
  */
 export class PageRead {
+  constructor(readonly context?: ReadContext) {}
   /** The member pressed Stop: nothing more may leave the browser. */
   stopped = false;
   over = false;
@@ -377,6 +417,7 @@ export class PageRead {
     if (!url) return await remove(tabId);
     const frame = await draw(tabId, url, {
       says: this.#says,
+      context: this.context,
       ttlMs: OVERLAY_TTL_MS,
       silent: this.#spoken,
       stoppable: true,
