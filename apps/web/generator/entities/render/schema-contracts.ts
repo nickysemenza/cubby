@@ -48,7 +48,85 @@ const ordinaryGalleryWrite = (
   declaredGalleryEntities.has(entity.key) &&
   entity.fieldModel[operation].some((key) => GALLERY_WRITE_KEYS.has(key));
 
-/** Direct stored values supported by the existing ordinary writer. */
+type OrdinaryWriteField = {
+  key: string;
+  reference: string | null;
+  /** The date columns a range field stores. */
+  range?: { start: string; end: string };
+  /** A link set, resolved to ids and written by the entity's `relations`. */
+  links?: true;
+};
+
+type CompiledFieldModel = CompiledEntity["fieldModel"];
+type StoredField = CompiledFieldModel["storage"][number];
+
+/** The column kinds and encodings the ordinary writer stores as sent. */
+const storesAsSent = (
+  storage: StoredField,
+  field: CompiledFieldModel["fields"][number],
+) =>
+  !(storage.kind === "json" && field.kind !== "json") &&
+  (storage.specialized === null ||
+    ["text-array", "double-precision", "bigint"].includes(
+      storage.specialized,
+    ) ||
+    storage.specialized.startsWith("enum:") ||
+    (storage.kind === "json" && storage.specialized.startsWith("json:"))) &&
+  [
+    "text",
+    "enum",
+    "number",
+    "boolean",
+    "date",
+    "timestamp",
+    "text-array",
+    "identifier",
+    "json",
+  ].includes(storage.kind);
+
+/**
+ * How the ordinary writer stores one field, or null when it needs a domain
+ * writer: inherited values and policies touching companion fields do. A scalar
+ * whose reset only clears itself still writes one column.
+ */
+const ordinaryWriteField = (
+  { fields, storage: stored }: CompiledFieldModel,
+  key: string,
+): OrdinaryWriteField | null => {
+  const field = fields.find((candidate) => candidate.key === key);
+  const storage = stored.find((candidate) => candidate.key === key);
+  if (!field) return null;
+  if (field.dateRange)
+    return {
+      key,
+      reference: null,
+      range: { start: field.dateRange.start, end: field.dateRange.end },
+    };
+  // A set of links has no column: the writer resolves it for `relations`.
+  if (!storage)
+    return field.reference?.multiple
+      ? { key, reference: field.reference.entity, links: true }
+      : null;
+  if (
+    (field.collection && field.kind !== "text-array") ||
+    field.reference?.multiple ||
+    (field.reference !== null && storage.reference === null) ||
+    (field.resolution !== null &&
+      (field.resolution.inherit !== undefined ||
+        field.resolution.chain !== undefined ||
+        field.resolution.confirm !== null ||
+        field.resolution.none !== null ||
+        Object.keys(field.resolution.reset ?? {}).length !== 1 ||
+        !Object.hasOwn(field.resolution.reset ?? {}, field.key))) ||
+    !storesAsSent(storage, field) ||
+    (storage.reference !== null &&
+      field.reference?.entity !== storage.reference)
+  )
+    return null;
+  return { key, reference: storage.reference };
+};
+
+/** Every field an operation writes, or null when one needs a domain writer. */
 const ordinaryWriteFields = (
   entity: CompiledEntity,
   operation: "create" | "update",
@@ -62,55 +140,14 @@ const ordinaryWriteFields = (
     (key) => !(gallery && GALLERY_WRITE_KEYS.has(key)),
   );
   if (!contract[operation] || keys.length === 0) return null;
-  // A scalar whose reset only clears itself still writes one column; inherited
-  // values and policies touching companion fields require their domain writer.
-  const fields = keys.map((key) => {
-    const field = fieldModel.fields.find((candidate) => candidate.key === key);
-    const storage = fieldModel.storage.find(
-      (candidate) => candidate.key === key,
-    );
-    if (
-      !field ||
-      !storage ||
-      (field.collection && field.kind !== "text-array") ||
-      field.reference?.multiple ||
-      (field.reference !== null && storage.reference === null) ||
-      (field.resolution !== null &&
-        (field.resolution.inherit !== undefined ||
-          field.resolution.chain !== undefined ||
-          field.resolution.confirm !== null ||
-          field.resolution.none !== null ||
-          Object.keys(field.resolution.reset ?? {}).length !== 1 ||
-          !Object.hasOwn(field.resolution.reset ?? {}, field.key))) ||
-      (storage.kind === "json" && field.kind !== "json") ||
-      (storage.specialized !== null &&
-        storage.specialized !== "text-array" &&
-        storage.specialized !== "double-precision" &&
-        storage.specialized !== "bigint" &&
-        !storage.specialized.startsWith("enum:") &&
-        !(
-          storage.kind === "json" &&
-          field.kind === "json" &&
-          storage.specialized.startsWith("json:")
-        )) ||
-      ![
-        "text",
-        "enum",
-        "number",
-        "boolean",
-        "date",
-        "timestamp",
-        "text-array",
-        "identifier",
-        "json",
-      ].includes(storage.kind) ||
-      (storage.reference !== null &&
-        field.reference?.entity !== storage.reference)
-    )
-      return null;
-    return { key, storage };
-  });
+  const fields = keys.map((key) => ordinaryWriteField(fieldModel, key));
   if (fields.some((field) => field === null)) return null;
+  // A create that may leave a required column out needs its own writer.
+  const alwaysSent = (key: string) =>
+    keys.includes(key) &&
+    fieldModel.fields
+      .find((field) => field.key === key)
+      ?.validation.create?.safeParse(undefined).success !== true;
   if (
     operation === "create" &&
     fieldModel.storage.some(
@@ -118,7 +155,7 @@ const ordinaryWriteFields = (
         !storage.nullable &&
         storage.default === "none" &&
         storage.key !== "shortcode" &&
-        !keys.includes(storage.key),
+        !alwaysSent(storage.key),
     )
   )
     return null;
@@ -288,10 +325,7 @@ export const renderEntitySchemaArtifacts = (
         });
         entry.create = {
           schema: tsReference(entity.contract.create.export),
-          fields: create.map(({ key, storage }) => ({
-            key,
-            reference: storage.reference,
-          })),
+          fields: create,
           ...(ordinaryGalleryWrite(entity, "create") ? { gallery: true } : {}),
         };
       }
@@ -302,10 +336,7 @@ export const renderEntitySchemaArtifacts = (
         });
         entry.update = {
           schema: tsReference(entity.contract.update.export),
-          fields: update.map(({ key, storage }) => ({
-            key,
-            reference: storage.reference,
-          })),
+          fields: update,
           ...(ordinaryGalleryWrite(entity, "update") ? { gallery: true } : {}),
         };
       }

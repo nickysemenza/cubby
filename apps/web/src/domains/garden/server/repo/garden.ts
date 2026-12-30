@@ -1,35 +1,19 @@
-import type { ActorContext } from "@cubby/schemas/context";
-import { dateRangeFromDates } from "@cubby/schemas/date-range";
-import {
-  type gardenEntryCreateInput,
-  type gardenEntryUpdateData,
-} from "@cubby/schemas/entities/gardenEntry";
-import {
-  type plantingCreateInput,
-  type plantingUpdateData,
-} from "@cubby/schemas/entities/planting";
-import { entityFieldModels } from "@cubby/schemas/entity-fields";
 import type { EntityLinkKind } from "@cubby/schemas/entity-link-catalog";
 import {
   rawGardenEntryOut,
   rawGardenEntryListItemOut,
-  type RawGardenEntryOut,
 } from "@cubby/schemas/garden-entry-raw-read";
 import {
   parseEntityId,
   parseShortcodeFor,
-  type GardenEntryId,
   type PlantingId,
 } from "@cubby/schemas/identifiers";
 import {
   rawPlantingOut,
   rawPlantingListItemOut,
-  type RawPlantingOut,
 } from "@cubby/schemas/planting-raw-read";
 import { isPlantingSourceFeature } from "@cubby/schemas/product-category-relations";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
-import type { z } from "zod";
 
 import {
   type EntryPlantingLink,
@@ -38,7 +22,6 @@ import {
 import { gardenEntryTitleSql } from "~/domains/garden/server/repo/garden-entry-title";
 import { gardenEntrySearch } from "~/domains/garden/server/repo/search-read-garden-entry";
 import { plantingSearch } from "~/domains/garden/server/repo/search-read-planting";
-import { syncEntityImages } from "~/domains/image/server/repo/entity-image-sync";
 import {
   expectedHarvestFor,
   guideWindowsFor,
@@ -49,192 +32,108 @@ import {
 import { getCategoryFeature } from "~/domains/product-category/server/repo/product-category";
 import { gardenEntryRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.gardenEntry.gen";
 import { plantingRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.planting.gen";
-import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
-import {
-  associateUploadedImages,
-  galleryBinding,
-  updateLiveAndReturn,
-} from "~/server/db/helpers/crud";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { householdDaySql } from "~/server/db/helpers/query";
 import { outer, related } from "~/server/db/helpers/related";
-import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
-import { getRelationalDb } from "~/server/db/relational";
+import { gardenEntry, plant, planting, product } from "~/server/db/schema";
 import {
-  entityLink,
-  gardenEntry,
-  plant,
-  planting,
-  product,
-} from "~/server/db/schema";
-import {
-  type MutationReceipt,
-  createEntityReader,
-  defineMutationWriter,
+  createEntityCrud,
+  type WriteRules,
+  writerResult,
 } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
+import { ENTITY_STORED_WRITES } from "~/server/generated/entity-write-bindings.gen";
+import { linkRelations } from "~/server/generic/entity-links/repo/entity-links";
 import {
-  computeChanges,
-  diffUnorderedIdSet,
-  logAuditEntry,
-} from "~/server/generic/audit-log/repo/audit-log";
-import {
-  assertLiveLinkEndpoints,
-  linkValues,
-  liveLinks,
-  ofLinkKind,
-} from "~/server/generic/entity-links/repo/entity-links";
-import { galleryReads } from "~/server/generic/list/repo/declared-reads";
+  galleryReads,
+  namedReferences,
+} from "~/server/generic/list/repo/declared-reads";
 import { listScaffold } from "~/server/generic/list/repo/list";
-import {
-  resolveAllOrThrow,
-  resolveLiveShortcode,
-} from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 type GardenDb = Database | DrizzleTransaction;
 
-// `z.input`, not `z.infer`/`z.output`: every defaultable create field
-// (`status`, `outcome`, …) is optional pre-parse and non-optional
-// post-parse, but this repo function does its own `?? null` coalescing
-// rather than relying on zod's default-fill — the wider input type is both
-// what a direct (non-entity-kernel) caller naturally writes and a safe
-// supertype of what the entity kernel actually hands in (already-parsed
-// output is assignable to the more permissive input shape).
-type PlantingCreateInput = z.input<typeof plantingCreateInput>;
-type PlantingUpdateData = z.infer<typeof plantingUpdateData>;
-type GardenEntryCreateInput = z.input<typeof gardenEntryCreateInput>;
-type GardenEntryUpdateData = z.infer<typeof gardenEntryUpdateData>;
-
-const required = async <
-  T extends "location" | "plant" | "planting" | "product" | "task",
->(
-  db: GardenDb,
-  shortcode: string,
-  entity: T,
-) => {
-  const id = await resolveLiveShortcode(db, shortcode, entity);
-  if (!id)
-    throw createAppError(
-      "REFERENCED_RECORD_MISSING",
-      `The selected ${entity} no longer exists.`,
-    );
-  return parseEntityId(entity, id);
-};
-
 /** Keep garden source links semantic without introducing a Product subtype. */
-const validatePlantingSource = async (
-  db: GardenDb,
-  plantId: string | null,
-  sourceProductId: string | null,
-): Promise<void> => {
-  if (!sourceProductId) return;
-  const [source] = await unwrapDb(db)
-    .select({
-      categoryId: product.categoryId,
-      growsPlantId: product.growsPlantId,
-    })
-    .from(product)
-    .where(
-      and(
-        eq(product.id, parseEntityId("product", sourceProductId)),
-        notDeleted(product),
-      ),
+const plantingRules: WriteRules<typeof planting.$inferSelect> = {
+  check: async (tx, id, values) => {
+    if (values.plantId === undefined && values.sourceProductId === undefined)
+      return;
+    const [saved] = await tx
+      .select({
+        plantId: planting.plantId,
+        sourceProductId: planting.sourceProductId,
+      })
+      .from(planting)
+      .where(eq(planting.id, parseEntityId("planting", id)));
+    if (!saved?.sourceProductId) return;
+    const [source] = await tx
+      .select({
+        categoryId: product.categoryId,
+        growsPlantId: product.growsPlantId,
+      })
+      .from(product)
+      .where(and(eq(product.id, saved.sourceProductId), notDeleted(product)))
+      // A Product update checks dependent plantings after updating its row.
+      .for("share");
+    if (!source)
+      throw createAppError(
+        "REFERENCED_RECORD_MISSING",
+        "The selected planting source Product no longer exists.",
+      );
+    if (
+      !isPlantingSourceFeature(await getCategoryFeature(tx, source.categoryId))
     )
-    // A Product update checks dependent plantings after updating its row.
-    .for("share")
-    .limit(1);
-  if (!source)
-    throw createAppError(
-      "REFERENCED_RECORD_MISSING",
-      "The selected planting source Product no longer exists.",
-    );
-  if (
-    !isPlantingSourceFeature(await getCategoryFeature(db, source.categoryId))
-  ) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "A planting source Product must be a garden product, not a food Product. Choose a garden Product or change the Product category before using it as a planting source.",
-    );
-  }
-  if (source.growsPlantId && plantId && source.growsPlantId !== plantId) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "The planting source Product grows a different plant.",
-    );
-  }
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "A planting source Product must be a garden product, not a food Product. Choose a garden Product or change the Product category before using it as a planting source.",
+      );
+    if (source.growsPlantId && source.growsPlantId !== saved.plantId)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The planting source Product grows a different plant.",
+      );
+  },
 };
 
-// The joins `rawPlantingOut`'s name/guide projections read; shared by the row
-// read and the list so both parse the same shape.
-const plantingReferences = {
-  plant: {
-    columns: {
-      shortcode: true,
-      name: true,
-      gardenGuideKey: true,
-      daysFromSowMin: true,
-      daysFromSowMax: true,
-      daysFromTransplantMin: true,
-      daysFromTransplantMax: true,
-    },
-  },
-  sourceProduct: { columns: { shortcode: true, name: true } },
-  location: { columns: { shortcode: true, name: true } },
-  task: { columns: { shortcode: true, name: true } },
-} as const;
-
-const loadPlantingReferences = (db: GardenDb, ids: readonly string[]) =>
-  getRelationalDb(db).query.planting.findMany({
-    where: {
-      RAW: (table: PgTable) =>
-        relationalSql(
-          table,
+/** What a planting's guide windows and expected harvest read from its plant. */
+const loadPlantFacts = async (db: GardenDb, ids: readonly string[]) =>
+  new Map(
+    (
+      await unwrapDb(db)
+        .select({
+          id: planting.id,
+          gardenGuideKey: plant.gardenGuideKey,
+          daysFromSowMin: plant.daysFromSowMin,
+          daysFromSowMax: plant.daysFromSowMax,
+          daysFromTransplantMin: plant.daysFromTransplantMin,
+          daysFromTransplantMax: plant.daysFromTransplantMax,
+        })
+        .from(planting)
+        .innerJoin(plant, eq(plant.id, planting.plantId))
+        .where(
           inArray(
             planting.id,
             ids.map((id) => parseEntityId("planting", id)),
           ),
-        ),
-    },
-    columns: { id: true },
-    with: plantingReferences,
-  });
+        )
+    ).map((row) => [row.id, row] as const),
+  );
 
-type PlantingWithReferences = Awaited<
-  ReturnType<typeof loadPlantingReferences>
->[number];
+type PlantFacts = NonNullable<
+  ReturnType<Awaited<ReturnType<typeof loadPlantFacts>>["get"]>
+>;
 
-type PlantingReadRow = typeof planting.$inferSelect &
-  Omit<PlantingWithReferences, "id">;
-
-const plantingRelationFields = (row: PlantingReadRow) => {
-  if (!row.plant?.shortcode)
-    throw new Error("Planting plant reference was not loaded");
-  return {
-    plantId: parseShortcodeFor("plant", row.plant.shortcode),
-    sourceProductId: row.sourceProduct
-      ? parseShortcodeFor("product", row.sourceProduct.shortcode)
-      : null,
-    locationId: row.location
-      ? parseShortcodeFor("location", row.location.shortcode)
-      : null,
-    taskId: row.task ? parseShortcodeFor("task", row.task.shortcode) : null,
-    plantName: row.plant?.name ?? null,
-    sourceProductName: row.sourceProduct?.name ?? null,
-    locationName: row.location?.name ?? null,
-    taskName: row.task?.name ?? null,
-  };
-};
-
-const plantingDerivedFields = (row: PlantingReadRow) => {
-  const gardenGuideKey = resolveGardenGuideKey(row.plant?.gardenGuideKey);
+const plantingDerivedFields = (
+  row: typeof planting.$inferSelect,
+  plantFacts: PlantFacts | undefined,
+) => {
+  const gardenGuideKey = resolveGardenGuideKey(plantFacts?.gardenGuideKey);
   const { sow, transplant } = guideWindowsFor(gardenGuideKey);
   const harvest = expectedHarvestFor({
     key: gardenGuideKey,
-    plant: row.plant,
+    plant: plantFacts ?? null,
     sowedOn: row.sowedOn,
     transplantedOn: row.transplantedOn,
   });
@@ -260,488 +159,6 @@ const entryPlantingFields = (links: readonly EntryPlantingLink[]) => {
   };
 };
 
-/**
- * Replace one entry's live planting set while retaining association history.
- * The caller owns the surrounding transaction.  Existing tombstones are
- * rematerialized instead of creating a second row for the same pair.
- */
-const replaceGardenEntryPlantings = async (
-  tx: DrizzleTransaction,
-  gardenEntryId: GardenEntryId,
-  plantingShortcodes: readonly string[],
-): Promise<string[]> => {
-  // Serialize replacements for one entry.  The live-pair partial unique index
-  // protects duplicates, but only the parent row lock makes two concurrent
-  // full-set replacements observe and audit one deterministic predecessor.
-  await tx
-    .select({ id: gardenEntry.id })
-    .from(gardenEntry)
-    .where(and(eq(gardenEntry.id, gardenEntryId), notDeleted(gardenEntry)))
-    .for("update");
-  const resolved = await resolveAllOrThrow(tx, "planting", plantingShortcodes);
-  const nextIds = [...new Set(resolved)];
-  const rows = await unwrapDb(tx)
-    .select({
-      id: entityLink.id,
-      plantingId: entityLink.toEntityId,
-      deletedAt: entityLink.deletedAt,
-    })
-    .from(entityLink)
-    .where(
-      and(
-        ofLinkKind("gardenEntryPlanting"),
-        eq(entityLink.fromEntityId, gardenEntryId),
-      ),
-    )
-    .orderBy(desc(entityLink.createdAt));
-  const liveRows = rows.filter((row) => row.deletedAt === null);
-  const currentIds = new Set(liveRows.map((row) => row.plantingId));
-  const nextIdSet = new Set<string>(nextIds);
-  const now = new Date();
-
-  const removedIds = liveRows
-    .map((row) => row.plantingId)
-    .filter((id) => !nextIdSet.has(id));
-  if (removedIds.length > 0) {
-    await tx
-      .update(entityLink)
-      .set({ deletedAt: now, updatedAt: now })
-      .where(
-        and(
-          eq(entityLink.fromEntityId, gardenEntryId),
-          inArray(entityLink.toEntityId, removedIds),
-          liveLinks("gardenEntryPlanting"),
-        ),
-      );
-  }
-
-  const addIds = nextIds.filter((id) => !currentIds.has(id));
-  await assertLiveLinkEndpoints(tx, "gardenEntryPlanting", [
-    gardenEntryId,
-    ...addIds,
-  ]);
-  for (const plantingId of addIds) {
-    const tombstone = rows.find(
-      (row) => row.plantingId === plantingId && row.deletedAt !== null,
-    );
-    if (tombstone) {
-      await tx
-        .update(entityLink)
-        .set({ deletedAt: null, updatedAt: now })
-        .where(eq(entityLink.id, tombstone.id));
-    } else {
-      await tx
-        .insert(entityLink)
-        .values(linkValues("gardenEntryPlanting", gardenEntryId, plantingId));
-    }
-  }
-
-  const shortcodeRows = await unwrapDb(tx)
-    .select({ shortcode: planting.shortcode })
-    .from(planting)
-    .innerJoin(
-      entityLink,
-      and(
-        eq(entityLink.toEntityId, planting.id),
-        eq(entityLink.fromEntityId, gardenEntryId),
-        liveLinks("gardenEntryPlanting"),
-      ),
-    )
-    .where(notDeleted(planting))
-    .orderBy(planting.shortcode);
-  return shortcodeRows.map((row) =>
-    parseShortcodeFor("planting", row.shortcode),
-  );
-};
-
-export const createPlanting = defineMutationWriter({
-  entity: "planting",
-  read: (
-    receipt: MutationReceipt<"planting">,
-    db: Database,
-    _data: PlantingCreateInput,
-    _actor: ActorContext,
-  ) => readPlantingById(db, receipt.entityId),
-  write: async (
-    readOutput,
-    db: Database,
-    data: PlantingCreateInput,
-    actor: ActorContext,
-  ) =>
-    withTransaction(db, async (tx) => {
-      const plantId = await required(tx, data.plantId, "plant");
-      const sourceProductId = data.sourceProductId
-        ? await required(tx, data.sourceProductId, "product")
-        : null;
-      await validatePlantingSource(tx, plantId, sourceProductId);
-      const locationId = data.locationId
-        ? await required(tx, data.locationId, "location")
-        : null;
-      const taskId = data.taskId
-        ? await required(tx, data.taskId, "task")
-        : null;
-      const fields = holdFieldsValues(
-        "planting",
-        {
-          plantId,
-          sourceProductId,
-          locationId,
-          taskId,
-          status: data.status ?? "planned",
-          outcome: data.outcome ?? null,
-          quantity: data.quantity ?? null,
-          notes: data.notes ?? null,
-          plannedWindow: data.plannedWindow ?? null,
-          sowedOn: data.season?.start ?? null,
-          plannedTransplantOn: data.plannedTransplantOn ?? null,
-          transplantedOn: data.transplantedOn ?? null,
-          finishedOn: data.season?.end ?? null,
-        },
-        "create",
-      );
-      const row = await insertWithShortcode(tx, "planting", fields.values);
-      await fields.settle(tx, actor, row);
-      await logAuditEntry(tx, actor, {
-        entityKind: "planting",
-        entityId: row.id,
-        action: "create",
-      });
-      const entityId = parseEntityId("planting", row.id);
-      return readOutput(
-        {
-          entityId,
-          shortcode: row.shortcode,
-        },
-        () => readPlantingById(tx, entityId),
-      );
-    }),
-});
-
-export const createGardenEntry = defineMutationWriter({
-  entity: "gardenEntry",
-  read: (
-    receipt: MutationReceipt<"gardenEntry">,
-    db: Database,
-    _data: GardenEntryCreateInput,
-    _actor: ActorContext,
-  ) => readGardenEntryById(db, receipt.entityId),
-  write: async (
-    readOutput,
-    db: Database,
-    data: GardenEntryCreateInput,
-    actor: ActorContext,
-  ) =>
-    withTransaction(db, async (tx) => {
-      const locationId = await required(tx, data.locationId, "location");
-      const fields = holdFieldsValues(
-        "gardenEntry",
-        {
-          locationId,
-          kind: data.kind ?? "note",
-          observedOn: data.observedOn,
-          notes: data.notes ?? null,
-          harvestAmount: data.harvestAmount ?? null,
-        },
-        "create",
-      );
-      const row = await insertWithShortcode(tx, "gardenEntry", fields.values);
-      const entityId = parseEntityId("gardenEntry", row.id);
-      await fields.settle(tx, actor, row);
-      if (data.plantingIds !== undefined) {
-        await replaceGardenEntryPlantings(tx, entityId, data.plantingIds);
-      }
-      if (data.pendingImageIds && data.pendingImageIds.length > 0) {
-        // `resolveAllOrThrow`, not `resolveAllPresent`: unlike product/location/
-        // recipe/purchase, a caller-supplied `IMG-` code that doesn't resolve
-        // here is bad input, not a silent drop.
-        const imageIds = await resolveAllOrThrow(
-          tx,
-          "image",
-          data.pendingImageIds,
-        );
-        await associateUploadedImages(
-          tx,
-          galleryBinding("gardenEntry"),
-          row.id,
-          imageIds,
-        );
-      }
-      await logAuditEntry(tx, actor, {
-        entityKind: "gardenEntry",
-        entityId: row.id,
-        action: "create",
-      });
-      return readOutput(
-        {
-          entityId,
-          shortcode: row.shortcode,
-        },
-        () => readGardenEntryById(tx, entityId),
-      );
-    }),
-});
-
-/** Every field in the update roster is an ordinary patchable field — no
- * lifecycle guard. `status`/`locationId`/`finishedOn` change like any other
- * column, and the diff on the `model.audit` fields becomes the audit entry
- * `changes`, so the timeline shows what actually moved (not a bare "updated"). */
-export const updatePlanting = defineMutationWriter({
-  entity: "planting",
-  read: async (
-    receipt: MutationReceipt<"planting">,
-    db: Database,
-    _id: PlantingId,
-    _data: PlantingUpdateData,
-    _actor: ActorContext,
-  ) => ({
-    planting: await readPlantingById(db, receipt.entityId),
-    detachedImageKeys: receipt.detachedImageKeys ?? [],
-  }),
-  write: async (
-    readOutput,
-    db: Database,
-    id: PlantingId,
-    data: PlantingUpdateData,
-    actor: ActorContext,
-  ) =>
-    withTransaction(db, async (tx) => {
-      const [before] = await tx
-        .select()
-        .from(planting)
-        .where(and(eq(planting.id, id), notDeleted(planting)))
-        .for("update")
-        .limit(1);
-      if (!before) {
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "The planting no longer exists.",
-        );
-      }
-      const optionalResolved = async <
-        K extends "product" | "location" | "task",
-      >(
-        code: string | null | undefined,
-        entity: K,
-      ) =>
-        code === undefined
-          ? undefined
-          : code
-            ? await required(tx, code, entity)
-            : null;
-      const plantId =
-        data.plantId !== undefined
-          ? await required(tx, data.plantId, "plant")
-          : undefined;
-      const sourceProductId = await optionalResolved(
-        data.sourceProductId,
-        "product",
-      );
-      const locationId = await optionalResolved(data.locationId, "location");
-      const taskId = await optionalResolved(data.taskId, "task");
-      if (plantId !== undefined || sourceProductId !== undefined) {
-        await validatePlantingSource(
-          tx,
-          plantId === undefined ? before.plantId : plantId,
-          sourceProductId === undefined
-            ? before.sourceProductId
-            : sourceProductId,
-        );
-      }
-      const values = buildPartialUpdateValues({
-        plantId,
-        sourceProductId,
-        locationId,
-        taskId,
-        status: data.status,
-        outcome: data.outcome,
-        quantity: data.quantity,
-        notes: data.notes,
-        plannedWindow: data.plannedWindow,
-        sowedOn:
-          data.season === undefined ? undefined : (data.season?.start ?? null),
-        plannedTransplantOn: data.plannedTransplantOn,
-        transplantedOn: data.transplantedOn,
-        finishedOn:
-          data.season === undefined ? undefined : (data.season?.end ?? null),
-      });
-      const fields = holdFieldsValues("planting", values);
-      const updated = await updateLiveAndReturn(
-        tx,
-        planting,
-        fields.values,
-        id,
-      );
-      await fields.settle(tx, actor, updated, before);
-      const changes = computeChanges(
-        {
-          ...before,
-          season: dateRangeFromDates(before.sowedOn, before.finishedOn),
-        },
-        {
-          ...updated,
-          season: dateRangeFromDates(updated.sowedOn, updated.finishedOn),
-        },
-        [...entityFieldModels.planting.audit],
-      );
-      if (changes) {
-        await logAuditEntry(tx, actor, {
-          entityKind: "planting",
-          entityId: id,
-          action: "update",
-          changes,
-        });
-      }
-      return readOutput(
-        { entityId: id, shortcode: before.shortcode, detachedImageKeys: [] },
-        async () => ({
-          planting: await readPlantingById(tx, id),
-          detachedImageKeys: [],
-        }),
-      );
-    }),
-  item: (full) => full.planting,
-});
-
-type GardenEntryUpdateInput = GardenEntryUpdateData & {
-  pendingImageIds?: readonly string[];
-  removeImageIds?: readonly string[];
-  imageOrder?: readonly string[];
-};
-
-/** Every field in the update roster is an ordinary patchable field. */
-export const updateGardenEntry = defineMutationWriter({
-  entity: "gardenEntry",
-  read: (
-    receipt: MutationReceipt<"gardenEntry">,
-    db: Database,
-    _id: GardenEntryId,
-    _data: GardenEntryUpdateInput,
-    _actor: ActorContext,
-  ) => readGardenEntryById(db, receipt.entityId),
-  write: async (
-    readOutput,
-    db: Database,
-    id: GardenEntryId,
-    data: GardenEntryUpdateInput,
-    actor: ActorContext,
-  ) =>
-    withTransaction(db, async (tx) => {
-      const [before] = await tx
-        .select()
-        .from(gardenEntry)
-        .where(and(eq(gardenEntry.id, id), notDeleted(gardenEntry)))
-        .for("update")
-        .limit(1);
-      if (!before) {
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "The garden entry no longer exists.",
-        );
-      }
-      const locationId =
-        data.locationId !== undefined
-          ? await required(tx, data.locationId, "location")
-          : undefined;
-      let beforePlantingIds: string[] | undefined;
-      let plantingIdsChanged = false;
-      if (data.plantingIds !== undefined) {
-        const beforeRows = await unwrapDb(tx)
-          .select({ shortcode: planting.shortcode })
-          .from(entityLink)
-          .innerJoin(planting, eq(planting.id, entityLink.toEntityId))
-          .where(
-            and(
-              eq(entityLink.fromEntityId, id),
-              liveLinks("gardenEntryPlanting"),
-              notDeleted(planting),
-            ),
-          )
-          .orderBy(planting.shortcode);
-        beforePlantingIds = beforeRows.map((row) =>
-          parseShortcodeFor("planting", row.shortcode),
-        );
-        const resolved = await resolveAllOrThrow(
-          tx,
-          "planting",
-          data.plantingIds,
-        );
-        const nextRows = await unwrapDb(tx)
-          .select({ shortcode: planting.shortcode })
-          .from(planting)
-          .where(inArray(planting.id, [...new Set(resolved)]))
-          .orderBy(planting.shortcode);
-        const nextPlantingIds = nextRows.map((row) =>
-          parseShortcodeFor("planting", row.shortcode),
-        );
-        plantingIdsChanged =
-          diffUnorderedIdSet(beforePlantingIds, nextPlantingIds) !== undefined;
-      }
-      const values = buildPartialUpdateValues({
-        locationId,
-        kind: data.kind,
-        observedOn: data.observedOn,
-        notes: data.notes,
-        harvestAmount: data.harvestAmount,
-        // Association-only edits are still edits to the GardenEntry resource;
-        // keep its optimistic/concurrency timestamp monotonic even when all
-        // scalar fields were omitted.
-        updatedAt: plantingIdsChanged ? new Date() : undefined,
-      });
-      const fields = holdFieldsValues("gardenEntry", values);
-      const updated = await updateLiveAndReturn(
-        tx,
-        gardenEntry,
-        fields.values,
-        id,
-      );
-      await fields.settle(tx, actor, updated, before);
-      let afterPlantingIds: string[] | undefined;
-      if (data.plantingIds !== undefined) {
-        afterPlantingIds = await replaceGardenEntryPlantings(
-          tx,
-          id,
-          data.plantingIds,
-        );
-      }
-      // `unresolved: "throw"` — a caller-supplied `IMG-` code that doesn't
-      // resolve is bad input here, unlike product/location/recipe/purchase's
-      // silent-drop convention.
-      await syncEntityImages(
-        tx,
-        "gardenEntry",
-        galleryBinding("gardenEntry"),
-        id,
-        data,
-        { unresolved: "throw" },
-      );
-      const changes = computeChanges(
-        before,
-        updated,
-        entityFieldModels.gardenEntry.audit.filter(
-          (field) => field !== "plantingIds",
-        ),
-      );
-      const plantingChanges =
-        beforePlantingIds && afterPlantingIds
-          ? diffUnorderedIdSet(beforePlantingIds, afterPlantingIds)
-          : undefined;
-      const allChanges = plantingChanges
-        ? { ...changes, plantingIds: plantingChanges }
-        : changes;
-      if (allChanges) {
-        await logAuditEntry(tx, actor, {
-          entityKind: "gardenEntry",
-          entityId: id,
-          action: "update",
-          changes: allChanges,
-        });
-      }
-      return readOutput({ entityId: id, shortcode: before.shortcode }, () =>
-        readGardenEntryById(tx, id),
-      );
-    }),
-});
-
 export const plantingScaffold = listScaffold("planting", planting, {
   readSchema: plantingRepositoryReadSchema,
   derived: {
@@ -763,34 +180,11 @@ export const plantingScaffold = listScaffold("planting", planting, {
     },
     search: plantingSearch,
     media: true,
-    bindings: (bind) => {
-      const references = bind.ids(async ({ db, ids }) => {
-        const rows = await loadPlantingReferences(db, ids);
-        return new Map(rows.map(({ id, ...row }) => [id, row]));
-      });
-      const withReferences = (
-        row: typeof planting.$inferSelect,
-        loaded: ReadonlyMap<string, Omit<PlantingWithReferences, "id">>,
-      ): PlantingReadRow => {
-        const related = loaded.get(row.id);
-        if (!related) throw new Error("Planting references were not loaded");
-        return { ...row, ...related };
-      };
-      return [
-        references.fields(
-          rawPlantingListItemOut.pick({
-            plantId: true,
-            sourceProductId: true,
-            locationId: true,
-            taskId: true,
-            plantName: true,
-            sourceProductName: true,
-            locationName: true,
-            taskName: true,
-          }),
-          (row, loaded) => plantingRelationFields(withReferences(row, loaded)),
-        ),
-        references.fields(
+    references: namedReferences("planting", rawPlantingListItemOut),
+    bindings: (bind) => [
+      bind
+        .ids(({ db, ids }) => loadPlantFacts(db, ids))
+        .fields(
           rawPlantingListItemOut.pick({
             guideSowWindow: true,
             guideTransplantWindow: true,
@@ -798,21 +192,31 @@ export const plantingScaffold = listScaffold("planting", planting, {
             expectedHarvestEnd: true,
             expectedHarvest: true,
           }),
-          (row, loaded) => plantingDerivedFields(withReferences(row, loaded)),
+          (row, loaded) => plantingDerivedFields(row, loaded.get(row.id)),
         ),
-      ];
-    },
+    ],
   },
 });
 
-const plantingReader = createEntityReader<
-  unknown,
-  RawPlantingOut,
-  "planting",
-  GardenDb
->({ entity: "planting", scaffold: plantingScaffold, output: rawPlantingOut });
-/** One live Planting by internal id; throws `PLANTING_NOT_FOUND`. */
-const readPlantingById = plantingReader.getByID;
+const plantings = createEntityCrud({
+  entity: "planting",
+  table: planting,
+  scaffold: plantingScaffold,
+  output: rawPlantingOut,
+  lock: true,
+  rules: plantingRules,
+  toUpdate: buildPartialUpdateValues<
+    Awaited<ReturnType<typeof ENTITY_STORED_WRITES.planting.update>>["data"]
+  >,
+});
+export const createPlanting = plantings.createWriter(
+  ENTITY_STORED_WRITES.planting.create,
+  (output) => output,
+);
+export const updatePlanting = plantings.updateWriter(
+  ENTITY_STORED_WRITES.planting.update,
+  writerResult,
+);
 /** Live Plantings by internal id in one batched read; missing ids are omitted. */
 export const readPlantingsByIds = async (db: GardenDb, ids: PlantingId[]) =>
   (await plantingScaffold.getByIds(db, ids)).data.map((row) =>
@@ -854,70 +258,43 @@ export const gardenEntryScaffold = listScaffold("gardenEntry", gardenEntry, {
     // sort (see `buildOrderBy`'s doc comment).
     tieBreaker: desc(gardenEntry.createdAt),
     media: true,
-    bindings: (bind) => {
-      const byEntryIds = (ids: readonly string[]) => ({
-        RAW: (table: PgTable) =>
-          relationalSql(
-            table,
-            inArray(
-              gardenEntry.id,
-              ids.map((id) => parseEntityId("gardenEntry", id)),
-            ),
-          ),
-      });
-      const locations = bind.ids(async ({ db, ids }) => {
-        const rows = await getRelationalDb(db).query.gardenEntry.findMany({
-          where: byEntryIds(ids),
-          columns: { id: true },
-          with: { location: { columns: { shortcode: true, name: true } } },
-        });
-        return new Map(rows.map((row) => [row.id, row.location]));
-      });
-      const plantings = bind.ids(({ db, ids }) => loadEntryPlantings(db, ids));
-      const locationOf = (
-        row: { id: string },
-        loaded: ReadonlyMap<string, { shortcode: string; name: string }>,
-      ) => {
-        const location = loaded.get(row.id);
-        if (!location) throw new Error("Garden entry location was not loaded");
-        return location;
-      };
-      return [
-        locations.fields(
-          rawGardenEntryListItemOut.pick({
-            locationId: true,
-            locationName: true,
-          }),
-          (row, loaded) => {
-            const location = locationOf(row, loaded);
-            return {
-              locationId: parseShortcodeFor("location", location.shortcode),
-              locationName: location.name,
-            };
-          },
-        ),
-        plantings.fields(
+    references: namedReferences("gardenEntry", rawGardenEntryListItemOut),
+    bindings: (bind) => [
+      bind
+        .ids(({ db, ids }) => loadEntryPlantings(db, ids))
+        .fields(
           rawGardenEntryListItemOut.pick({
             plantingIds: true,
             plantings: true,
           }),
           (row, loaded) => entryPlantingFields(loaded.get(row.id) ?? []),
         ),
-        galleryReads(bind, rawGardenEntryListItemOut),
-      ];
-    },
+      galleryReads(bind, rawGardenEntryListItemOut),
+    ],
   },
 });
 
-const gardenEntryReader = createEntityReader<
-  unknown,
-  RawGardenEntryOut,
-  "gardenEntry",
-  GardenDb
->({
+const entries = createEntityCrud({
   entity: "gardenEntry",
+  table: gardenEntry,
   scaffold: gardenEntryScaffold,
   output: rawGardenEntryOut,
+  // Two full-set replacements of one entry's plantings must not interleave.
+  lock: true,
+  unknownImages: "refuse",
+  toUpdate: ({
+    plantingIds: _links,
+    ...columns
+  }: Awaited<
+    ReturnType<typeof ENTITY_STORED_WRITES.gardenEntry.update>
+  >["data"]) => buildPartialUpdateValues(columns),
+  relations: linkRelations("plantingIds", JOURNAL_LINK),
 });
-/** One live garden entry by internal id; throws `GARDEN_ENTRY_NOT_FOUND`. */
-const readGardenEntryById = gardenEntryReader.getByID;
+export const createGardenEntry = entries.createWriter(
+  ENTITY_STORED_WRITES.gardenEntry.create,
+  (output) => output,
+);
+export const updateGardenEntry = entries.updateWriter(
+  ENTITY_STORED_WRITES.gardenEntry.update,
+  writerResult,
+);

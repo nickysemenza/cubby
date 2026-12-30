@@ -395,8 +395,7 @@ export function defineEntityModel<const T extends EntityInput>(
 
 const GALLERY_ATTACHMENT_COLUMN = "EntityAttachment.entityId";
 /** Marks the attachment edge a gallery declaration implies. */
-export const DERIVED_GALLERY_EDGE_NOTE =
-  "Derived from capabilities.images.storage.";
+const DERIVED_GALLERY_EDGE_NOTE = "Derived from capabilities.images.storage.";
 
 /**
  * A gallery is a declaration: an entity that stores its own gallery images

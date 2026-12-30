@@ -42,7 +42,7 @@ export function savedAuthoredColumns(
   const values: Readonly<Record<string, unknown>> = { ...row };
   return Object.fromEntries(
     Object.entries(authored)
-      .filter(([, value]) => value !== undefined)
+      .filter(([key, value]) => value !== undefined && key in values)
       .map(([key]) => [key, values[key]]),
   );
 }

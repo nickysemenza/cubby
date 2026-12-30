@@ -32,7 +32,6 @@ import {
 } from "./garden";
 
 const plantings = bindShortcodeResolver("planting");
-const entries = bindShortcodeResolver("gardenEntry");
 
 /** Live (entry, planting code) pairs of every entry naming one of `ids`. */
 const entryPlantingSets = async (
@@ -104,14 +103,7 @@ export const plantingRepository = defineRepository("planting", {
   schemas: plantingSchemaBindings,
   scaffold: plantingScaffold,
   create: asActor(createPlanting.read),
-  update: async (ctx, fields, shortcode, data) =>
-    updatePlanting.read(
-      fields,
-      ctx.db,
-      await plantings.one(ctx.db, shortcode),
-      data,
-      ctx.actorContext,
-    ),
+  update: asActor(updatePlanting.read),
   delete: async (ctx, shortcodes) => {
     const ids = await plantings.all(ctx.db, shortcodes);
     const result = await deleteByPolicy(ctx.db, {
@@ -131,14 +123,7 @@ export const gardenEntryRepository = defineRepository("gardenEntry", {
   schemas: gardenEntrySchemaBindings,
   scaffold: gardenEntryScaffold,
   create: asActor(createGardenEntry.read),
-  update: async (ctx, fields, shortcode, data) =>
-    updateGardenEntry.read(
-      fields,
-      ctx.db,
-      await entries.one(ctx.db, shortcode),
-      data,
-      ctx.actorContext,
-    ),
+  update: asActor(updateGardenEntry.read),
 });
 
 export const plantingDeleteEdgeHandlers = (context: {

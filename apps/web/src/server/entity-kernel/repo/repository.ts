@@ -58,6 +58,7 @@ import {
   type InferSelectModel,
 } from "drizzle-orm";
 import type { PgTable, PgUpdateSetSource } from "drizzle-orm/pg-core";
+import { isEqual } from "es-toolkit";
 import { type output as ZodOutput, type ZodSchema, type ZodType, z } from "zod";
 
 import {
@@ -112,7 +113,7 @@ import {
   savedAuthoredColumns,
   type MutationReceipt,
 } from "./mutation-writer";
-import { isGalleryStoredWrite } from "./stored-writes";
+import { isGalleryStoredWrite, type UnsavedLinks } from "./stored-writes";
 
 /* -------------------------------------------------------------------------- */
 /* Reads                                                                       */
@@ -130,14 +131,16 @@ const createEntityRowFetcher =
   async (
     db: ReaderDb,
     id: string,
+    lock: boolean,
   ): Promise<InferSelectModel<T> | undefined> => {
     // SAFETY: every accepted concrete PgTable has a full column selection.
     const queryTable: PgTable = table;
-    const rows = await repositoryQueries(db)
+    const query = repositoryQueries(db)
       .select(getTableColumns(queryTable))
       .from(queryTable)
       .where(and(eq(table.id, id), notDeleted(table)))
       .limit(1);
+    const rows = await (lock ? query.for("no key update") : query);
     // SAFETY: the explicit projection contains exactly this table's stored columns.
     const [row] = rows as InferSelectModel<T>[];
     return row;
@@ -146,14 +149,55 @@ const createEntityRowFetcher =
 /** The scaffold reads a record reader runs: by public code and by id. */
 type RecordScaffold = Pick<EntityListScaffold, "get" | "getByIds">;
 
+/** An entity's own rules, run inside its ordinary writers' transaction. */
+export type WriteRules<Row extends object = object> = {
+  /** Refuse a stored state, after the row is written. A method, so a rule may name its own row type. */
+  check?(
+    tx: DrizzleTransaction,
+    id: string,
+    values: Partial<Row>,
+  ): Promise<void>;
+};
+
+/**
+ * Link sets an entity's writes replace, keyed by field and audited like its
+ * columns. `read` runs around `write`, and leaves out a set `data` does not
+ * name.
+ */
+type WriteRelations<E extends ShortcodeEntity, TRelKey extends string> = {
+  read(
+    tx: DrizzleTransaction,
+    id: EntityId<E>,
+    data: object,
+  ): Promise<RelationSnapshot<TRelKey>>;
+  write(tx: DrizzleTransaction, id: EntityId<E>, data: object): Promise<void>;
+};
+
+type RelationSnapshot<TKey extends string> = Partial<
+  Record<TKey, readonly unknown[]>
+>;
+
+/** Fails to compile when a write carries a link set nothing saves. */
+type SavesLinks<Values, TRelKey extends string> = [
+  UnsavedLinks<Values, TRelKey>,
+] extends [never]
+  ? unknown
+  : { linkSetsWithoutRelations: UnsavedLinks<Values, TRelKey> };
+
 type EntityReaderConfig<
   TRow,
   TOut,
   E extends ShortcodeEntity,
   TDb extends ReaderDb = Database,
+  TRelKey extends string = never,
 > = {
   /** Drives the 404 message and the shortcode this reader resolves. */
   entity: E;
+  /** What the declaration cannot say about this entity's writes. */
+  rules?: WriteRules;
+  relations?: WriteRelations<E, TRelKey>;
+  /** Refuse a photo code that names no live image; the default ignores it. */
+  unknownImages?: "refuse";
 } & (
   | {
       /** The entity's declared read; a record is a one-row scaffold read. */
@@ -186,7 +230,8 @@ export function createEntityReader<
   TOut,
   E extends ShortcodeEntity,
   TDb extends ReaderDb = Database,
->(config: EntityReaderConfig<TRow, TOut, E, TDb>) {
+  TRelKey extends string = never,
+>(config: EntityReaderConfig<TRow, TOut, E, TDb, TRelKey>) {
   const getByIDOrNull = async (
     db: TDb,
     id: EntityId<E>,
@@ -235,11 +280,9 @@ export function createEntityReader<
   };
 
   /** Ordinary creates publish through the canonical scaffold on the write transaction. */
-  function createWriter<TInput, Full>(
-    values: (
-      tx: DrizzleTransaction,
-      data: TInput,
-    ) => ShortcodeInsertValues<E> | Promise<ShortcodeInsertValues<E>>,
+  function createWriter<TInput, Full, V extends ShortcodeInsertValues<E>>(
+    values: ((tx: DrizzleTransaction, data: TInput) => V | Promise<V>) &
+      SavesLinks<V, TRelKey>,
     publish: (output: TOut, entityId: EntityId<E>) => Full,
   ) {
     const readCreated = async (
@@ -288,13 +331,13 @@ export function createEntityReader<
             });
           }
           await fields.settle(tx, actor, { ...row, id: entityId });
-          const detachedImageKeys = await syncOrdinaryGallery(
-            tx,
-            config.entity,
+          await config.relations?.write(tx, entityId, inserted);
+          await config.rules?.check?.(tx, entityId, inserted);
+          const detachedImageKeys = await ordinaryGallerySync(
+            config,
             values,
-            entityId,
             data,
-          );
+          )?.(tx, entityId);
           return readOutput(
             {
               entityId,
@@ -324,16 +367,17 @@ const galleryEdits = z.object({
 /**
  * An ordinary writer of an entity that stores its own gallery hands the
  * request's image edits to the shared gallery sync in its transaction, the
- * same sequence every domain gallery writer runs. Returns the storage keys
- * of images it detached, for deletion after commit.
+ * same sequence every domain gallery writer runs. Undefined when the request
+ * edits no photos. The sync returns the storage keys of images it detached,
+ * for deletion after commit.
  */
-async function syncOrdinaryGallery(
-  tx: DrizzleTransaction,
-  entity: string,
+function ordinaryGallerySync(
+  { entity, unknownImages }: { entity: string; unknownImages?: "refuse" },
   writer: unknown,
-  id: string,
   data: unknown,
-): Promise<string[] | undefined> {
+):
+  | ((tx: DrizzleTransaction, id: string) => Promise<string[] | undefined>)
+  | undefined {
   if (!isGalleryStoredWrite(writer)) return undefined;
   const parsedEntity = entitySchema.parse(entity);
   if (!isGalleryEntity(parsedEntity)) return undefined;
@@ -344,16 +388,19 @@ async function syncOrdinaryGallery(
     !edits.imageOrder?.length
   )
     return undefined;
-  // Loaded on use: image writers initialize during this module's import cycle.
-  const { syncEntityImages } = await loadImageWriteHooks();
-  const { detachedImageKeys } = await syncEntityImages(
-    tx,
-    parsedEntity,
-    galleryBinding(parsedEntity),
-    id,
-    edits,
-  );
-  return detachedImageKeys.length ? detachedImageKeys : undefined;
+  return async (tx, id) => {
+    // Loaded on use: image writers initialize during this module's import cycle.
+    const { syncEntityImages } = await loadImageWriteHooks();
+    const { detachedImageKeys } = await syncEntityImages(
+      tx,
+      parsedEntity,
+      galleryBinding(parsedEntity),
+      id,
+      edits,
+      { unresolved: unknownImages === "refuse" ? "throw" : "drop" },
+    );
+    return detachedImageKeys.length ? detachedImageKeys : undefined;
+  };
 }
 
 /** Standard full readback. Ingredient imports publish just the record. */
@@ -390,8 +437,10 @@ type EntityCrudConfig<
   TUpdate,
   E extends AuditableEntity & ShortcodeEntity,
   TRelKey extends string,
-> = EntityReaderConfig<TRow, TOut, E, ReaderDb> & {
+> = EntityReaderConfig<TRow, TOut, E, ReaderDb, TRelKey> & {
   table: TTable;
+  /** Hold the row from the before-read, so a waiting writer sees the last one's values. */
+  lock?: true;
   /** Column values to write; `before` is the live row, for derived values. */
   toUpdate: (
     data: TUpdate,
@@ -407,24 +456,6 @@ type EntityCrudConfig<
     id: EntityId<E>,
     data: TUpdate,
   ) => Promise<void>;
-  /**
-   * Id sets that are audited as fields but are not columns of `table` (a link
-   * set, a child list). `read` runs before and after the column UPDATE and
-   * both snapshots join the diff; `write` applies the update's relation
-   * changes between the first read and the UPDATE.
-   */
-  relations?: {
-    read: (
-      tx: DrizzleTransaction,
-      id: EntityId<E>,
-      data: TUpdate,
-    ) => Promise<RelationSnapshot<TRelKey>>;
-    write?: (
-      tx: DrizzleTransaction,
-      id: EntityId<E>,
-      data: TUpdate,
-    ) => Promise<void>;
-  };
 } & AuditFields<
     (typeof entityFieldModels)[E]["audit"][number],
     keyof InferSelectModel<TTable> | TRelKey
@@ -435,24 +466,16 @@ type AuditFields<Field, Key> = [Field] extends [Key]
   ? { auditUpdateFields?: readonly Key[] }
   : { auditUpdateFields: readonly Key[] };
 
-/**
- * The collections an entity's `relations` hook reports, keyed by audited
- * field: id sets or row lists, compared structurally by the audit diff.
- */
-type RelationSnapshot<TKey extends string> = Partial<
-  Record<TKey, readonly unknown[]>
->;
-
 /** {@link createEntityReader} plus the diff-audited column update. */
 export function createEntityCrud<
   TTable extends LiveEntityTable,
   TRow extends object,
   TOut,
-  TUpdate,
+  TUpdate extends object,
   E extends AuditableEntity & ShortcodeEntity,
   TRelKey extends string = never,
 >(config: EntityCrudConfig<TTable, TRow, TOut, TUpdate, E, TRelKey>) {
-  const reader = createEntityReader<TRow, TOut, E, ReaderDb>(config);
+  const reader = createEntityReader<TRow, TOut, E, ReaderDb, TRelKey>(config);
   const fetchStoredRow = createEntityRowFetcher(config.table);
   /** Atomic before-state, column/relation writes, audit and reread; household updates use last-write-wins. */
   function update(
@@ -470,6 +493,7 @@ export function createEntityCrud<
       db: ReaderDb,
       receipt: MutationReceipt<E> & { shortcode: string },
     ) => Promise<TResult>,
+    saveGallery?: () => Promise<void>,
   ): Promise<TResult>;
   function update<TResult>(
     db: ReaderDb,
@@ -480,32 +504,48 @@ export function createEntityCrud<
       db: ReaderDb,
       receipt: MutationReceipt<E> & { shortcode: string },
     ) => Promise<TResult>,
+    saveGallery?: () => Promise<void>,
   ): Promise<TOut | TResult> {
     return withTransactionOn(db, async (tx) => {
       // Money entities take the money lock before locking rows.
       await enterKernelWrite(tx, config.entity);
       await config.prepare?.(tx, id, data);
-      const before = await fetchStoredRow(tx, id);
+      // Photo positions follow the saved ones, so photo edits take turns.
+      const before = await fetchStoredRow(
+        tx,
+        id,
+        config.lock === true || saveGallery !== undefined,
+      );
       if (!before) {
         throw createAppError(
           ENTITY_NOT_FOUND_REASON[config.entity],
           `${ENTITY_LABEL[config.entity]} ${id} not found`,
         );
       }
-      const relationsBefore: RelationSnapshot<TRelKey> =
+      await saveGallery?.();
+      const readRelations = async (): Promise<RelationSnapshot<TRelKey>> =>
         (await config.relations?.read(tx, id, data)) ?? {};
-      await config.relations?.write?.(tx, id, data);
+      const relationsBefore = await readRelations();
+      await config.relations?.write(tx, id, data);
+      const relationsAfter = await readRelations();
       const fieldsPlan = fieldsPlanOf(config.entity);
       const values = config.toUpdate(data, before);
       const written = Object.entries(values)
         .filter(([, value]) => value !== undefined)
         .map(([column]) => column);
-      const updated = written.length
-        ? await updateLiveAndReturn(tx, config.table, values, id)
-        : before;
+      // A link-only edit is still an edit to this record.
+      const relinked = !isEqual(relationsBefore, relationsAfter);
+      const updated =
+        written.length || relinked
+          ? await updateLiveAndReturn(
+              tx,
+              config.table,
+              relinked ? { ...values, updatedAt: new Date() } : values,
+              id,
+            )
+          : before;
+      await config.rules?.check?.(tx, id, values);
       if (entityManifest[config.entity].auditable) {
-        const relationsAfter: RelationSnapshot<TRelKey> =
-          (await config.relations?.read(tx, id, data)) ?? {};
         // Audit values retain the same dollar-number shape as entity reads.
         const moneyFields = new Set<string>(
           entityFieldModels[config.entity].storage
@@ -525,14 +565,12 @@ export function createEntityCrud<
               ]),
           ),
         });
-        const changes = computeChanges(
-          snapshot({ ...before, ...relationsBefore }),
-          snapshot({ ...before, ...updated, ...relationsAfter }),
-          [
-            ...(config.auditUpdateFields ??
-              entityFieldModels[config.entity].audit),
-          ],
-        );
+        const from = snapshot({ ...before, ...relationsBefore });
+        const to = snapshot({ ...before, ...updated, ...relationsAfter });
+        const changes = computeChanges(from, to, [
+          ...(config.auditUpdateFields ??
+            entityFieldModels[config.entity].audit),
+        ]);
         if (changes)
           await logAuditEntry(tx, actor, {
             entityKind: config.entity,
@@ -545,7 +583,12 @@ export function createEntityCrud<
           actor,
           fieldsPlan,
           id,
-          changes,
+          // Suggestions also follow fields that history leaves out.
+          computeChanges<Record<string, unknown>>(
+            from,
+            to,
+            fieldsPlan ? [...fieldsPlan.reads] : [],
+          ),
         );
       }
       // Re-read on `tx`: the new state is uncommitted, so another pool
@@ -561,12 +604,13 @@ export function createEntityCrud<
     });
   }
 
-  function updateWriter<Selector, TInput, Full>(
-    prepare: (
+  function updateWriter<Selector, TInput, Full, V extends TUpdate>(
+    prepare: ((
       tx: DrizzleTransaction,
       selector: Selector,
       data: TInput,
-    ) => Promise<{ id: EntityId<E>; data: TUpdate }>,
+    ) => Promise<{ id: EntityId<E>; data: V }>) &
+      SavesLinks<V, TRelKey>,
     publish: (output: TOut, entityId: EntityId<E>) => Full,
   ) {
     return defineMutationWriter({
@@ -588,14 +632,8 @@ export function createEntityCrud<
       ) =>
         withTransactionOn(db, async (tx) => {
           const prepared = await prepare(tx, selector, data);
-          // The gallery is synced before the row's own update reads it back.
-          const detachedImageKeys = await syncOrdinaryGallery(
-            tx,
-            config.entity,
-            prepare,
-            prepared.id,
-            data,
-          );
+          const syncGallery = ordinaryGallerySync(config, prepare, data);
+          let detachedImageKeys: string[] | undefined;
           return update(
             tx,
             prepared.id,
@@ -616,6 +654,10 @@ export function createEntityCrud<
                     detachedImageKeys,
                   ),
               ),
+            syncGallery &&
+              (async () => {
+                detachedImageKeys = await syncGallery(tx, prepared.id);
+              }),
           );
         }),
     });

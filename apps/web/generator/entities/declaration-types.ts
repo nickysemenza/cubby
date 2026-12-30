@@ -491,7 +491,9 @@ export type CompiledEntity = Readonly<{
 
 export type { EntityArtifacts } from "../artifacts.ts";
 
-const isDeclarationObject = (value: unknown): value is DeclarationObject =>
+export const isDeclarationObject = (
+  value: unknown,
+): value is DeclarationObject =>
   typeof value === "object" &&
   value !== null &&
   !Array.isArray(value) &&
