@@ -152,8 +152,13 @@ export async function waitForAppHydration(page: Page) {
     // Locator attachment uses increasing retry delays. Poll this explicit
     // readiness marker in the browser so a hydrated shell does not wait for
     // the next Node-side retry before the journey can interact with it.
+    // A streamed section arrives in a hidden `S:` holder until React swaps it
+    // in. The client can render the same section first, so wait for the holders
+    // to go or label locators match both copies.
     const ready = await page.waitForFunction(
-      (selector) => document.querySelector(selector) !== null,
+      (selector) =>
+        document.querySelector(selector) !== null &&
+        document.querySelector('div[hidden][id^="S:"]') === null,
       AUTHENTICATED_SHELL_READY,
       { polling: "raf", timeout: 15000 },
     );

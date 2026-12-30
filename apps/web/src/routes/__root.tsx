@@ -18,7 +18,6 @@ import {
   SENTRY_RELEASE_META,
 } from "~/lib/build-metadata";
 import { appearanceScript } from "~/lib/hooks/use-appearance";
-import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { isNativeWorkspacePage } from "~/lib/native-workspace";
 
 import appCss from "../styles.css?url";
@@ -144,23 +143,9 @@ function RootDocument({ children }: { children: React.ReactNode }) {
         <HeadContent />
       </head>
       <body>
-        <HydrationBoundary>{children}</HydrationBoundary>
+        {children}
         <Scripts />
       </body>
     </html>
-  );
-}
-
-// The stable children keep their SSR markup when the boundary becomes interactive.
-function HydrationBoundary({ children }: { children: React.ReactNode }) {
-  const hydrated = useHydrated();
-  return (
-    <div
-      className="contents"
-      inert={!hydrated}
-      data-hydrating={hydrated ? undefined : ""}
-    >
-      {children}
-    </div>
   );
 }
