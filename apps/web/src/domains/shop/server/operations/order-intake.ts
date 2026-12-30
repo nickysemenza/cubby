@@ -15,7 +15,10 @@ import {
   type VendorId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import { commitPurchaseImportOut } from "@cubby/schemas/purchase-import";
+import {
+  commitPurchaseImportOut,
+  type ExtractedPurchaseLine,
+} from "@cubby/schemas/purchase-import";
 import {
   getErrorMessage,
   type AppErrorReason,
@@ -1521,6 +1524,10 @@ export async function reintakeUnlinkedShopifyOrders(
   inTransaction: <T>(write: (tx: Database) => Promise<T>) => Promise<T> = (
     write,
   ) => withTransactionDatabase(db, write),
+  thumbnails: Array<{
+    purchaseId: PurchaseId;
+    lines: readonly ExtractedPurchaseLine[];
+  }> = [],
 ) {
   const unlinked = and(
     notDeleted(shopOrder),
@@ -1594,7 +1601,6 @@ export async function reintakeUnlinkedShopifyOrders(
       : null;
   };
 
-  const thumbnails = [];
   for (const { id } of due) {
     const task = await inTransaction((tx) =>
       withMoneyLock(tx, (locked) => reintake(locked, id)),

@@ -1773,15 +1773,17 @@ async function fetchShopPage(
     }
   }
   const ready = prefetch.state === "ready" ? prefetch : null;
-  const fetchedAt = new Date(ready?.fetchedAt ?? Date.now());
+  let fetchedAt = new Date(ready?.fetchedAt ?? Date.now());
   try {
     const response =
       ready?.response ??
       (await retryDoCall(
-        async (): Promise<ShopRead<ShopOrders>> =>
-          ctx.account.searchOrders(request, {
+        async (): Promise<ShopRead<ShopOrders>> => {
+          fetchedAt = new Date();
+          return ctx.account.searchOrders(request, {
             paced: ctx.parsedInput.mode === "backfill",
-          }),
+          });
+        },
         { maxAttempts: 2 },
       ));
     return { kind: "response", response, fetchedAt };
@@ -1965,20 +1967,19 @@ async function commitShopSyncPage(
       if (retained) noteUnresolved(mapped, retained.shortcode, reason);
     }
     if (input.completeRun && ctx.parsedInput.mode !== "tracking")
-      thumbnailTasks.push(
-        ...(await reintakeUnlinkedShopifyOrders(
-          ctx.db,
-          actor,
-          ledgerPartyId,
-          ctx.row.id,
-          new Set(
-            [
-              ...input.mappedRecords,
-              ...input.parseFallbacks.map(({ mapped }) => mapped),
-            ].map(({ row }) => row.shopOrderId),
-          ),
-          inOwnedStep,
-        )),
+      await reintakeUnlinkedShopifyOrders(
+        ctx.db,
+        actor,
+        ledgerPartyId,
+        ctx.row.id,
+        new Set(
+          [
+            ...input.mappedRecords,
+            ...input.parseFallbacks.map(({ mapped }) => mapped),
+          ].map(({ row }) => row.shopOrderId),
+        ),
+        inOwnedStep,
+        thumbnailTasks,
       );
 
     return inOwnedStep(async (tx) => {
@@ -2359,9 +2360,8 @@ async function executeShopSyncStep(
     return { status: "paused", detail: "shop_record_error" };
   }
 
-  if (!txResult.committed) {
-    return { status: "skipped", detail: "checkpoint_advanced" };
-  }
+  // Orders this wake committed keep their thumbnails even if another wake
+  // finished the page.
   for (const task of txResult.thumbnailTasks) {
     await attachShopOrderLineThumbnails(db, task).catch((error: unknown) => {
       log.warn("shop_sync_thumbnail_failed", {
@@ -2370,6 +2370,9 @@ async function executeShopSyncStep(
         error: error instanceof Error ? error.message : String(error),
       });
     });
+  }
+  if (!txResult.committed) {
+    return { status: "skipped", detail: "checkpoint_advanced" };
   }
   if (transition.completeRun) {
     await cancelPendingShopFetch(ctx);

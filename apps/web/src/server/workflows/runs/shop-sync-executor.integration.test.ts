@@ -1328,59 +1328,75 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
     expect(await db.select().from(purchase)).toHaveLength(2);
   });
 
-  it("keeps an order a newer wake committed when an older wake of the same page writes later", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
-    const db = getDb(ctx.db);
-    const order = (id: string, delivery_status: string) => ({
-      ...syntheticOrder({
-        id,
-        placedAt: "2026-09-05T12:00:00Z",
-        sellerName: `Synthetic seller ${id}`,
-        sellerDomain: `${id}.example`,
-        shopifyShopId: `shop-${id}`,
-        shopifyOrderId: `ord-${id}`,
-      }),
-      delivery_status,
-    });
-    const runId = await startShopSync(ctx.db, ctx.actor, party.id, "backfill");
-    const harness = makeShopTestEnv({
-      searchOrders: async () => {
-        // While this older answer is in flight, a newer wake gets one order in.
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        await intakeShopOrder(
-          ctx.db,
-          ctx.actor,
-          party.id,
-          runId,
-          await mapShopOrder(order("first", "delivered")),
-        );
-        return {
-          ok: true,
-          data: {
-            orders: [
-              order("first", "in_transit"),
-              order("second", "in_transit"),
-            ],
-            shipments: [],
-            pagination: { has_next_page: false },
-          },
-        };
-      },
-    });
-    await withCfEnv(harness.env, async () => {
-      expect(
-        await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
-      ).toEqual({ status: "terminal", runStatus: "completed" });
-    });
-    const stored = await db
-      .select({ id: shopOrder.shopOrderId, status: shopOrder.deliveryStatus })
-      .from(shopOrder)
-      .orderBy(shopOrder.shopOrderId);
-    expect(stored).toEqual([
-      { id: "first", status: "delivered" },
-      { id: "second", status: "in_transit" },
-    ]);
-  });
+  it.each([
+    { name: "an older answer", retried: false, first: "delivered" },
+    { name: "a retried answer", retried: true, first: "in_transit" },
+  ])(
+    "orders a stored order against $name by when Shop was asked",
+    async ({ retried, first }) => {
+      const { party } = await memberImportWorld(ctx.db, ctx.actor);
+      const db = getDb(ctx.db);
+      const order = (id: string, delivery_status: string) => ({
+        ...syntheticOrder({
+          id,
+          placedAt: "2026-09-05T12:00:00Z",
+          sellerName: `Synthetic seller ${id}`,
+          sellerDomain: `${id}.example`,
+          shopifyShopId: `shop-${id}`,
+          shopifyOrderId: `ord-${id}`,
+        }),
+        delivery_status,
+      });
+      const runId = await startShopSync(
+        ctx.db,
+        ctx.actor,
+        party.id,
+        "backfill",
+      );
+      let asked = 0;
+      const harness = makeShopTestEnv({
+        searchOrders: async () => {
+          const answer = {
+            ok: true as const,
+            data: {
+              orders: [
+                order("first", "in_transit"),
+                order("second", "in_transit"),
+              ],
+              shipments: [],
+              pagination: { has_next_page: false },
+            },
+          };
+          if (asked++) return answer;
+          // While this request is in flight, a newer wake gets one order in.
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          await intakeShopOrder(
+            ctx.db,
+            ctx.actor,
+            party.id,
+            runId,
+            await mapShopOrder(order("first", "delivered")),
+          );
+          if (retried)
+            throw Object.assign(new Error("reset"), { retryable: true });
+          return answer;
+        },
+      });
+      await withCfEnv(harness.env, async () => {
+        expect(
+          await executeRunStepJob(ctx.db, { runId, purpose: "shop_sync" }),
+        ).toEqual({ status: "terminal", runStatus: "completed" });
+      });
+      const stored = await db
+        .select({ id: shopOrder.shopOrderId, status: shopOrder.deliveryStatus })
+        .from(shopOrder)
+        .orderBy(shopOrder.shopOrderId);
+      expect(stored).toEqual([
+        { id: "first", status: first },
+        { id: "second", status: "in_transit" },
+      ]);
+    },
+  );
 
   it("isolates per-record parse failures (preserving usable raw evidence and surfacing unretainable IDs), pauses on auth expiry, and recovers auth-paused + stranded runs", async () => {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);
