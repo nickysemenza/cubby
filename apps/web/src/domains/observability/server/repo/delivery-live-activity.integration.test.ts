@@ -851,7 +851,7 @@ it("ignores a delayed token from a dismissed or cleared Activity", async () => {
   await register({ dismissedSessionId: a });
   await register({ activityToken: tokenB, activitySessionId: b });
   // A clear for a session the server never held still retires it.
-  await clearDeliveryLiveActivity(ctx.db, alex.actor, { sessionId: c });
+  await register({ activityToken: null, activitySessionId: c });
 
   await register({ activityToken: "a3".repeat(32), activitySessionId: a });
   await register({ activityToken: "c1".repeat(32), activitySessionId: c });
@@ -859,9 +859,17 @@ it("ignores a delayed token from a dismissed or cleared Activity", async () => {
   expect(held.activitySessionId).toBe(b);
   expect(held.activityToken).toBe(tokenB);
 
-  await clearDeliveryLiveActivity(ctx.db, alex.actor, { sessionId: b });
+  await register({ activityToken: null, activitySessionId: b });
   await register({ activityToken: "b4".repeat(32), activitySessionId: b });
   expect((await heldRegistration(alex.install)).activityState).toBe("idle");
+
+  // Sign-out clear removes the install registration row entirely.
+  await clearDeliveryLiveActivity(ctx.db, alex.actor);
+  const rowsAfterSignOut = await getDb(ctx.db)
+    .select()
+    .from(deliveryLiveActivityRegistration)
+    .where(eq(deliveryLiveActivityRegistration.deviceId, alex.install.id));
+  expect(rowsAfterSignOut).toHaveLength(0);
 });
 
 it("does not let a stale dismissal widen a newer one to a delivery that arrived since", async () => {
@@ -925,7 +933,11 @@ it("accepts an unregistered survivor's dismissal once its retired duplicate is c
   });
   const duplicate = (await heldRegistration(alex.install)).activitySessionId!;
 
-  await clearDeliveryLiveActivity(ctx.db, alex.actor, { sessionId: duplicate });
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    activityToken: null,
+    activitySessionId: duplicate,
+    ...TARGET,
+  });
   await registerDeliveryLiveActivity(
     ctx.db,
     alex.actor,
@@ -969,8 +981,10 @@ it.each([
       now: MIDDAY,
       // While the older update is in flight, its Activity ends and a new one starts.
       transport: async () => {
-        await clearDeliveryLiveActivity(ctx.db, alex.actor, {
-          sessionId: older,
+        await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+          activityToken: null,
+          activitySessionId: older,
+          ...TARGET,
         });
         await outForDelivery(alex, "Frames", 12 * 60);
         await syncDeliveryLiveActivities(ctx.db, {

@@ -154,7 +154,7 @@ final class HouseholdPulseCoordinator {
             registry.discard(active.id)
             await DeliveryActivityAttributes.end(active.id)
         }
-        _ = try? await client.clearDeliveryLiveActivity(nil)
+        _ = try? await client.clearDeliveryLiveActivity()
     }
 
     /// Activation and Today's refreshes. Unforced reads wait five minutes; forced reads ten seconds.
@@ -470,7 +470,7 @@ final class HouseholdPulseCoordinator {
                 await DeliveryActivityAttributes.end(active.id)
             }
             if let clearClient {
-                _ = try? await clearClient.clearDeliveryLiveActivity(nil)
+                _ = try? await clearClient.clearDeliveryLiveActivity()
             }
             if self.session == generation {
                 clearing = nil

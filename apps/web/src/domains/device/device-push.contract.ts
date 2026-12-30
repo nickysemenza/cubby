@@ -1,5 +1,4 @@
 import {
-  deliveryLiveActivityClearInput,
   deliveryLiveActivityRegisterInput,
   devicePushRegisterInput,
   devicePushRegisterOutput,
@@ -32,8 +31,8 @@ export const devicePushContract = defineContract(
     }),
     clearDeliveryActivity: mutation({
       native: { method: "clearDeliveryLiveActivity" },
-      note: "Clear delivery Live Activity push tokens for the signed-in install (sign-out or Activity end)",
-      input: deliveryLiveActivityClearInput.nullable(),
+      note: "Clear delivery Live Activity push tokens for the signed-in install on sign-out",
+      input: z.null(),
       output: devicePushRegisterOutput,
     }),
     test: mutation({

@@ -263,7 +263,7 @@ struct TodayModelTests {
         defer { TodayModelStub.handler.withLock { $0 = nil } }
         TodayModelStub.handler.withLock { handler in
             handler = { _ in
-                if night.withLock({ $0 }) { return (503, Self.failurePayload) }
+                if night.withLock({ $0 }) { return (503, Self.quietHoursFailurePayload) }
                 return (200, Self.pulsePayload)
             }
         }
@@ -492,6 +492,9 @@ struct TodayModelTests {
         """#.utf8)
     nonisolated private static let failurePayload = Data(
         #"{"code":"TEST","message":"Still offline"}"#.utf8)
+    nonisolated private static let quietHoursFailurePayload = Data(
+        #"{"code":"SERVICE_UNAVAILABLE","message":"Quiet hours","reason":"QUIET_HOURS_SESSION_UNAVAILABLE"}"#
+            .utf8)
 
     nonisolated private static let pulsePayload = Data(
         #"""
