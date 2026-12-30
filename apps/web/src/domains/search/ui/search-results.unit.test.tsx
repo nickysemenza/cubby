@@ -139,24 +139,35 @@ function seededClient() {
       stages: [],
     },
   };
-  for (const [limit, related, media] of [
-    [50, 24, 12],
-    [12, 6, 5],
-  ] as const) {
-    client.setQueryData(
-      lexicalSearch.grouped.queryKey({ query, limit }),
-      lexical,
-    );
-    client.setQueryData(
-      search.relatedGrouped.queryKey({ query, limit: related }),
-      { status: "ready", groups: [group("PRD-3333", "Sample sibling")] },
-    );
-    for (const lane of [search.photos, search.documents])
-      client.setQueryData(lane.queryKey({ query, limit: media }), {
-        status: "ready",
-        results: [],
-      });
-  }
+  client.setQueryData(
+    lexicalSearch.grouped.queryKey({ query, limit: 50 }),
+    lexical,
+  );
+  client.setQueryData(search.relatedGrouped.queryKey({ query, limit: 24 }), {
+    status: "ready",
+    groups: [group("PRD-3333", "Sample sibling")],
+  });
+  for (const lane of [search.photos, search.documents])
+    client.setQueryData(lane.queryKey({ query, limit: 12 }), {
+      status: "ready",
+      results: [],
+    });
+  client.setQueryData(
+    lexicalSearch.grouped.queryKey({ query, limit: 12 }),
+    lexical,
+  );
+  client.setQueryData(
+    search.relatedGrouped.queryKey({ query, limit: 6, rerank: false }),
+    { status: "ready", groups: [group("PRD-3333", "Sample sibling")] },
+  );
+  client.setQueryData(search.photos.queryKey({ query, limit: 5 }), {
+    status: "ready",
+    results: [],
+  });
+  client.setQueryData(
+    search.documents.queryKey({ query, limit: 5, mode: "keyword" }),
+    { status: "ready", results: [] },
+  );
   return client;
 }
 

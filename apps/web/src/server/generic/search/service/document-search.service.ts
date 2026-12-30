@@ -167,6 +167,7 @@ export async function searchDocumentPdfs(
 
   return withTrace(TraceNames.service("search", "documents"), async (span) => {
     span.setAttributes({ "search.limit": limit });
+    const keywordOnly = input.mode === "keyword";
     let response: AiSearchSearchResponse;
     try {
       signal?.throwIfAborted();
@@ -176,10 +177,16 @@ export async function searchDocumentPdfs(
             query,
             ai_search_options: {
               retrieval: {
-                retrieval_type: "hybrid",
-                fusion_method: "rrf",
-                keyword_match_mode: "or",
-                match_threshold: RETRIEVAL_MATCH_THRESHOLD,
+                retrieval_type: keywordOnly ? "keyword" : "hybrid",
+                ...(keywordOnly
+                  ? {}
+                  : {
+                      fusion_method: "rrf",
+                      match_threshold: RETRIEVAL_MATCH_THRESHOLD,
+                    }),
+                // Without the reranker to drop them, "or" returns documents that
+                // share only one common word with the query.
+                keyword_match_mode: keywordOnly ? "and" : "or",
                 max_num_results: Math.min(limit * 3, 30),
                 filters: {
                   folder: {
@@ -191,10 +198,12 @@ export async function searchDocumentPdfs(
                   ? { context_expansion: contextExpansion }
                   : {}),
               },
-              reranking: {
-                enabled: true,
-                match_threshold: RERANKING_MATCH_THRESHOLD,
-              },
+              reranking: keywordOnly
+                ? { enabled: false }
+                : {
+                    enabled: true,
+                    match_threshold: RERANKING_MATCH_THRESHOLD,
+                  },
               // Prefix filtering + live Postgres verification enforce isolation
               // and remove deleted records; super_strict_match avoids false
               // hits between distinct short-keyword receipt/model queries.

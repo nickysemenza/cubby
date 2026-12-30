@@ -358,22 +358,22 @@ export async function embedQueryWithMeta(
     }
     const db = opts?.db;
     if (!db) return null;
-    const stored = await readModelAnswer(db, queryEmbeddingSpec, input);
-    const cacheStatus: QueryEmbeddingResult["cacheStatus"] = stored
-      ? "ask"
-      : "provider";
-    const vector =
-      stored?.output ??
-      (await withDirectAnswer(
-        db,
-        {
-          ...queryEmbeddingSpec,
-          produce: (request, owner) =>
-            produceQueryEmbedding(db, request, owner.runId),
+    let produced = false;
+    const vector = await withDirectAnswer(
+      db,
+      {
+        ...queryEmbeddingSpec,
+        produce: (request, owner) => {
+          produced = true;
+          return produceQueryEmbedding(db, request, owner.runId);
         },
-        input,
-        { runId: opts?.runId ?? null },
-      ));
+      },
+      input,
+      { runId: opts?.runId ?? null },
+    );
+    const cacheStatus: QueryEmbeddingResult["cacheStatus"] = produced
+      ? "provider"
+      : "ask";
     queryEmbeddingCache.set(key, vector);
     if (edge && url) {
       await afterResponse(async () => {

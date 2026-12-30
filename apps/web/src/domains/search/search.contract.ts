@@ -17,6 +17,7 @@ import {
 } from "@cubby/schemas/search";
 import {
   similarEntitiesInputSchema,
+  relatedSearchGroupsInputSchema,
   relatedSearchGroupsOutSchema,
   relatedSearchOutSchema,
 } from "@cubby/schemas/search-related";
@@ -48,7 +49,7 @@ export const searchContract = defineContract(
       exposure: "view",
       readPolicy: "strong",
       note: "includeRelated: true runs the same free-text related search",
-      input: searchQueryInputSchema,
+      input: relatedSearchGroupsInputSchema,
       output: relatedSearchGroupsOutSchema,
     }),
     photos: query({

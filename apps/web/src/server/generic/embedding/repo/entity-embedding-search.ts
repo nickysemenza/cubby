@@ -172,6 +172,7 @@ export async function findSemanticEntityCandidates(
   options: {
     entityKinds?: SearchableEntity[];
     limit: number;
+    minSimilarity?: number;
   },
 ): Promise<{ candidates: EntityEmbeddingCandidate[] }> {
   const kinds = options.entityKinds?.length
@@ -182,7 +183,14 @@ export async function findSemanticEntityCandidates(
     topK: candidateBudget(options.limit),
   });
   return {
-    candidates: await resolveLiveMatches(db, raw, kinds, options.limit),
+    candidates: await resolveLiveMatches(
+      db,
+      raw,
+      kinds,
+      options.limit,
+      undefined,
+      options.minSimilarity,
+    ),
   };
 }
 

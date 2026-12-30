@@ -1,3 +1,5 @@
+import type { DocumentSearchMode } from "@cubby/schemas/search";
+
 import { search } from "~/integrations/tanstack-query/generated/domains/search.gen";
 
 import {
@@ -11,15 +13,22 @@ export function useMediaSearch(
   gate: SearchLaneGate,
   limit: number,
   timeline: SearchTimeline,
+  options?: { documentsMode?: DocumentSearchMode },
 ) {
   const enabled = gate === "active";
-  const input = { query: enabled ? query : "inactive-search", limit };
+  const activeQuery = enabled ? query : "inactive-search";
+  const photoInput = { query: activeQuery, limit };
+  const documentInput = {
+    query: activeQuery,
+    limit,
+    ...(options?.documentsMode ? { mode: options.documentsMode } : {}),
+  };
   const { query: photos, metrics: photosMetrics } = useSearchLaneQuery(
     timeline,
     "photos",
     gate,
     {
-      ...search.photos.queryOptions(input),
+      ...search.photos.queryOptions(photoInput),
       enabled,
       staleTime: 30_000,
     },
@@ -29,7 +38,7 @@ export function useMediaSearch(
     "documents",
     gate,
     {
-      ...search.documents.queryOptions(input),
+      ...search.documents.queryOptions(documentInput),
       enabled,
       staleTime: 30_000,
     },

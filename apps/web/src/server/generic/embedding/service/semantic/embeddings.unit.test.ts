@@ -10,15 +10,19 @@ import {
 } from "vite-plus/test";
 import { z } from "zod";
 
+import * as directAnswer from "~/server/ai/direct-answer";
 import { withAiInputs } from "~/server/ai/evaluation-inputs";
 import { AI_CACHE_TTL_SECONDS } from "~/server/ai/gateway";
+import * as modelAnswer from "~/server/ai/repo/model-answer";
 import * as cfEnv from "~/server/cf-env";
+import { createDatabase } from "~/server/db/database-runtime";
 import { gatewayEgressEnv } from "~/server/testing/ai-gateway-egress";
 
 import {
   embedTexts,
   embedImages,
   embedQuery,
+  embedQueryWithMeta,
   semanticEmbeddingsConfigured,
 } from "./embeddings";
 
@@ -248,5 +252,41 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
       ],
       dimensions: 512,
     });
+  });
+
+  it("reads the stored Answer once through withDirectAnswer and distinguishes ask vs provider status", async () => {
+    vi.spyOn(cfEnv, "getVectorIndex").mockReturnValue(
+      fromPartial<NonNullable<ReturnType<typeof cfEnv.getVectorIndex>>>({}),
+    );
+    const readSpy = vi.spyOn(modelAnswer, "readModelAnswer");
+    const db = createDatabase(() => {
+      throw new Error("Stubbed direct answer should not hit Postgres");
+    });
+
+    const replayVector = embedding();
+    vi.spyOn(directAnswer, "withDirectAnswer").mockResolvedValueOnce(
+      replayVector,
+    );
+    const replay = await embedQueryWithMeta(`replay-${crypto.randomUUID()}`, {
+      db,
+    });
+    expect(replay).toEqual({ vector: replayVector, cacheStatus: "ask" });
+    expect(readSpy).not.toHaveBeenCalled();
+
+    const { sent } = stubEmbeddingGateway(workersAiEmbeddingsResponse(1));
+    vi.spyOn(directAnswer, "withDirectAnswer").mockImplementationOnce(
+      async (_db, spec, input) =>
+        (await spec.produce(spec.input.parse(input), { runId: null })).output,
+    );
+    const produced = await embedQueryWithMeta(
+      `produced-${crypto.randomUUID()}`,
+      { db, interactive: true },
+    );
+    expect(produced?.cacheStatus).toBe("provider");
+    expect(produced?.vector).toHaveLength(512);
+    expect(
+      sent.filter((call) => call.url.includes("gateway.ai.cloudflare.com")),
+    ).toHaveLength(1);
+    expect(readSpy).not.toHaveBeenCalled();
   });
 });

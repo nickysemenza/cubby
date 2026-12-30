@@ -1,9 +1,9 @@
-import type {
-  SearchDiagnostics,
-  SearchQueryInput,
-} from "@cubby/schemas/search";
+import type { SearchDiagnostics } from "@cubby/schemas/search";
 import { searchEntityScope } from "@cubby/schemas/search";
-import type { RelatedSearchOut } from "@cubby/schemas/search-related";
+import type {
+  RelatedSearchGroupsInput,
+  RelatedSearchOut,
+} from "@cubby/schemas/search-related";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import type { Database } from "~/server/db";
@@ -13,6 +13,7 @@ import {
 } from "~/server/generic/embedding/repo/entity-embedding-search";
 import {
   SEMANTIC_MIN_QUERY_LENGTH,
+  SEMANTIC_RELATED_MIN_SIMILARITY,
   SEMANTIC_SEARCH_RERANK_MIN_SCORE,
 } from "~/server/generic/embedding/service/semantic/constants";
 import {
@@ -81,7 +82,7 @@ const productionRelatedSearchPort: RelatedSearchPort = {
 /** Ranked semantic candidates without presentation hydration. */
 export async function findRelatedSearchCandidates(
   db: Database | undefined,
-  input: ServiceSearchQueryInput,
+  input: ServiceSearchQueryInput & { rerank?: boolean },
   port: RelatedSearchPort = productionRelatedSearchPort,
   maxLimit = 50,
   timings = new SearchTimings(),
@@ -122,12 +123,16 @@ export async function findRelatedSearchCandidates(
     const limit = Math.min(Math.max(input.limit ?? 5, 1), maxLimit);
     const entityKinds = searchEntityScope(input);
     cacheStatus = embedding.cacheStatus;
+    const skipRerank = input.rerank === false;
     const fetchLimit = Math.min(Math.max(limit * 2, 16), 24);
     const scan = await raceWithSignal(
       timings.measure("vectorize", () =>
         findSemanticEntityCandidates(db, port.vectorStore, embedding.vector, {
           entityKinds,
           limit: fetchLimit,
+          ...(skipRerank
+            ? { minSimilarity: SEMANTIC_RELATED_MIN_SIMILARITY }
+            : {}),
         }),
       ),
       signal,
@@ -135,8 +140,12 @@ export async function findRelatedSearchCandidates(
     candidateCount = scan.candidates.length;
     let orderedCandidates: (EntityEmbeddingCandidate & {
       rerankScore?: number;
-    })[] = scan.candidates;
-    const rerank = port.rerank;
+    })[] = skipRerank
+      ? [...scan.candidates].sort(
+          (left, right) => right.similarity - left.similarity,
+        )
+      : scan.candidates;
+    const rerank = skipRerank ? undefined : port.rerank;
     if (orderedCandidates.length > 0 && rerank) {
       if (signal?.aborted) throw abortError(signal);
       const reranked = await raceWithSignal(
@@ -243,7 +252,7 @@ const readSearchGroupProducts = async (db: Database, ids: string[]) =>
 
 export async function findRelatedSearchGroups(
   db: Database,
-  input: SearchQueryInput,
+  input: RelatedSearchGroupsInput,
   signal?: AbortSignal,
 ) {
   const timings = new SearchTimings();
