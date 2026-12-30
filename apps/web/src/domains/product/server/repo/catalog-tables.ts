@@ -807,6 +807,8 @@ export async function readProductCatalog(
           id: m.shortcode,
           name: m.name,
           brand: m.brand,
+          color: null,
+          finish: null,
           size: m.size,
           sizeSortValue: sortableScalarValue(m),
           lastPrice: paidInfo?.price ?? null,

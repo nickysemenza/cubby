@@ -28,6 +28,10 @@ export const productColorFamily = z.enum(
 export type ProductColorFamily = z.infer<typeof productColorFamily>;
 export const productSwatchHex = z.string().regex(/^#[0-9A-Fa-f]{6}$/u);
 
+/** The shade a family draws when nothing more exact is known. */
+export const standardProductSwatch = (family: ProductColorFamily): string =>
+  colorSwatches[family];
+
 const nearbyPairs = [
   ["Black", "Gray"],
   ["Black", "Navy"],

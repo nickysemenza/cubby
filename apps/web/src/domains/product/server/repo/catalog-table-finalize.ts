@@ -68,6 +68,8 @@ export interface RawCatalogRow {
   readonly id: CatalogRowOut["id"];
   readonly name: string;
   readonly brand: string | null;
+  readonly color: CatalogRowOut["color"];
+  readonly finish: string | null;
   readonly size: string | null;
   readonly sizeSortValue: number | null;
   readonly lastPrice: number | null;
@@ -214,6 +216,9 @@ export function finalizeCatalogTableSection(input: {
     id: input.id,
     title: input.title,
     showSizeColumn,
+    showColorColumn: false,
+    showFinishColumn: false,
+    colorFilter: [],
     specColumns: resolvedColumns,
     filterColumns,
     rows,

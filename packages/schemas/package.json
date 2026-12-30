@@ -161,6 +161,7 @@
     "./product-capture-research": "./src/product-capture-research.ts",
     "./product-fields": "./src/product-fields.ts",
     "./garment": "./src/garment.ts",
+    "./color": "./src/color.ts",
     "./product-color": "./src/product-color.ts",
     "./product-purchased": "./src/product-purchased.ts",
     "./product-workflow": "./src/product-workflow.ts",

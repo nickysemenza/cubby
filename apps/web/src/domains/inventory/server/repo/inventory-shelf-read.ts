@@ -9,12 +9,10 @@ import type {
   InventoryShelfItem,
   InventoryShelfOut,
 } from "@cubby/schemas/inventory-shelf";
-import {
-  agreeingProductSwatch,
-  productColorFamily,
-} from "@cubby/schemas/product-color";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 
+import { resolveProductColor } from "~/domains/color/server/policy/resolve-color";
+import { loadColorBook } from "~/domains/color/server/repo/color";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database } from "~/server/db";
@@ -43,7 +41,6 @@ import {
 import { isPieceStock } from "./inventory-shelf-care-plan";
 import {
   type InventoryShelfDescriptorDecisions,
-  legacyInventoryShelfColor,
   legacyInventoryShelfType,
   selectInventoryShelfRows,
   inventoryShelfTextFilter,
@@ -98,7 +95,9 @@ async function readShelfStock(
       type: product.garmentType,
       color: product.colorFamily,
       secondaryColor: product.secondaryColorFamily,
+      brandId: product.brandId,
       swatch: product.colorSwatchHex,
+      secondSwatch: product.secondaryColorSwatchHex,
       locationCode: location.shortcode,
       locationName: location.name,
       quantity: inventoryEntry.amountValue,
@@ -266,7 +265,8 @@ async function readInventoryShelfSnapshot(
   const membership = inventoryShelfMembership(input, member?.shortcode);
   const { scope } = membership;
   const selection: InventoryShelfInput = input.inventoryId ? {} : input;
-  const [stock, maker, category] = await Promise.all([
+  const [colors, stock, maker, category] = await Promise.all([
+    loadColorBook(db),
     scope === "me" && !member
       ? []
       : readShelfStock(db, input.inventoryId, membership),
@@ -301,20 +301,22 @@ async function readInventoryShelfSnapshot(
   const candidates = scoped.flatMap(({ row, ownership }) => {
     const isApparel = row.category?.feature === "apparel";
     const held = decisions.get(recordScopeKey("product", row.productId));
+    // A person who marked the color unknown keeps the name from filling it in.
+    const color = resolveProductColor(colors, {
+      brandId: row.brandId,
+      color: held?.primaryColor && row.color === null ? null : row.colorway,
+      colorFamily: row.color,
+      secondaryColorFamily: row.secondaryColor,
+      colorSwatchHex: row.swatch,
+      secondaryColorSwatchHex: row.secondSwatch,
+    });
     const fallback = {
-      colorFamily:
-        isApparel && row.color === null && !held?.primaryColor
-          ? legacyInventoryShelfColor(row.colorway)
-          : undefined,
+      colorFamily: row.color === null ? color.families[0] : undefined,
       type:
         isApparel && row.type === null && !held?.type
           ? legacyInventoryShelfType(row.category?.name)
           : undefined,
     };
-    const colorFamily =
-      productColorFamily.safeParse(row.color).data ??
-      fallback.colorFamily ??
-      null;
     const person = ownership.effectiveOwner;
     const item = {
       id: parseShortcodeFor("inventory", row.shortcode),
@@ -343,11 +345,9 @@ async function readInventoryShelfSnapshot(
           : null,
       size: isApparel ? row.size : null,
       colorway: row.colorway,
-      colorFamily,
-      secondaryColorFamily: colorFamily
-        ? (productColorFamily.safeParse(row.secondaryColor).data ?? null)
-        : null,
-      colorSwatchHex: agreeingProductSwatch(colorFamily, row.swatch),
+      colorFamily: color.families[0] ?? null,
+      secondaryColorFamily: color.families[1] ?? null,
+      color: { ...color, name: row.colorway },
       location: {
         id: parseShortcodeFor("location", row.locationCode),
         name: row.locationName,

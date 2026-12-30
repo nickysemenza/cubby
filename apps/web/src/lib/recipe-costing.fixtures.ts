@@ -76,6 +76,7 @@ export const makeProduct = (
   secondaryColorFamily: null,
   garmentType: null,
   colorSwatchHex: null,
+  secondaryColorSwatchHex: null,
   fit: null,
   materialComposition: null,
   careInstructions: null,
