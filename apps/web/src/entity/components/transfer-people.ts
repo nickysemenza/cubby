@@ -30,7 +30,7 @@ function deduplicate(people: TransferPerson[]): TransferPerson[] {
   return out;
 }
 
-/** Prefer the transfer read's party IDs and names; only parse legacy titles without inventing IDs. */
+/** Uses the record's parties when it is loaded; a pill or picker with only the title gets names without IDs. */
 export function transferPeople(
   title?: string,
   record?: unknown,
