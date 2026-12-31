@@ -101,7 +101,7 @@ import { DataTableToolbar } from "./data-table-toolbar";
 import { DesktopDataRow as DataRow } from "./desktop-data-row";
 import { TableEmptyState } from "./entity-empty-states";
 import { FoldedGroupRow } from "./folded-group-row";
-import { HeaderFilterEditor } from "./ledger-filters";
+import { HeaderTableControls } from "./ledger-filters";
 import { useListQuery } from "./list-query-context";
 import { useRowContextMenu } from "./row-context-menu";
 import { TableFooterBar } from "./table-footer-bar";
@@ -1359,7 +1359,7 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
         <Stack className={fillContainer ? "min-h-0 flex-1" : undefined}>
           {/* Without a toolbar, the headers filter and hide in place. */}
           {showToolbar ? null : (
-            <HeaderFilterEditor
+            <HeaderTableControls
               table={table}
               entity={entity}
               optionHints={filterOptionHints}

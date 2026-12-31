@@ -104,46 +104,54 @@ export type RelationSectionPlan = Omit<
 const isListEntity = (value: string): value is ListEntity =>
   listEntities.some((entity) => entity === value);
 
-/** Hides the columns every list adds beside the ones a section declared. */
-function declaredColumnVisibility(
+/**
+ * Which of the target's columns a section shows at rest. The table paints
+ * this, its rows request it and the first page keys on it, so a painted
+ * column always has its value. A section without `columns` keeps the
+ * target's own hidden defaults; `declaredOnly` also drops the columns every
+ * list adds beside the declared ones.
+ */
+function relationColumnVisibility(
   queryClient: QueryClient,
-  target: ListEntity,
-  columns: readonly string[],
+  plan: RelationSectionPlan,
+  declaredOnly: boolean,
 ): Record<string, boolean> {
-  const { fields, relatedViews } = entityMetadata(queryClient, target);
+  const { fields, relatedViews } = entityMetadata(queryClient, plan.target);
+  const visibility = Object.fromEntries(
+    fields.fields
+      .filter((field) => field.display.list)
+      .map((field) => {
+        const id = field.display.columnId ?? field.key;
+        const added =
+          id === "dataQuality" || field.display.standard
+            ? !declaredOnly
+            : false;
+        return [
+          id,
+          plan.columns === null
+            ? id !== plan.backReferenceColumn && !field.display.listHidden
+            : plan.columns.includes(id) || (added && !field.display.listHidden),
+        ];
+      }),
+  );
+  if (!declaredOnly || plan.columns === null) return visibility;
   const added = [
+    "dataQuality",
     "machineryStage",
     ...relatedViews.map((view) => `related:${view.key}`),
-    ...fields.fields
-      .filter((field) => field.display.list && field.display.standard)
-      .map((field) => field.display.columnId ?? field.key),
-  ];
-  return Object.fromEntries(
-    added.filter((id) => !columns.includes(id)).map((id) => [id, false]),
-  );
+  ].filter((id) => !plan.columns?.includes(id));
+  return {
+    ...visibility,
+    ...Object.fromEntries(added.map((id) => [id, false])),
+  };
 }
 
-/** The section's declared columns determine its canonical row demand. */
 const relationReadProjection =
-  (plan: RelationSectionPlan): ListReadProjection =>
+  (plan: RelationSectionPlan, declaredOnly: boolean): ListReadProjection =>
   (queryClient, entity, visibility = DEFAULT_LIST_COLUMN_VISIBILITY) => {
-    const columns = plan.columns === null ? null : new Set(plan.columns);
-    const sectionVisibility = Object.fromEntries(
-      entityMetadata(queryClient, entity)
-        .fields.fields.filter((field) => field.display.list)
-        .map((field) => {
-          const key = field.display.columnId ?? field.key;
-          return [
-            key,
-            columns
-              ? columns.has(key)
-              : key !== plan.backReferenceColumn && !field.display.listHidden,
-          ];
-        }),
-    );
     const fields = declaredListReadProjection(queryClient, entity, {
       ...DEFAULT_LIST_COLUMN_VISIBILITY,
-      ...sectionVisibility,
+      ...relationColumnVisibility(queryClient, plan, declaredOnly),
       ...visibility,
     });
     return [
@@ -505,12 +513,16 @@ function useFirstPageOptions({
   plan,
   recordId,
   overviewLimit = null,
+  declaredOnly = false,
   operations = productionOperations,
 }: EntityRelationTableProps) {
   const effectivePageSize = overviewLimit ?? plan.pageSize;
   const queryClient = useQueryClient();
   useEntityMetadata(plan.target);
-  const projection = useMemo(() => relationReadProjection(plan), [plan]);
+  const projection = useMemo(
+    () => relationReadProjection(plan, declaredOnly),
+    [declaredOnly, plan],
+  );
   return entityListFor(
     plan.target,
     operations.list,
@@ -647,13 +659,18 @@ function LiveEntityRelationTable({
   const inspectRows = isBrowserRoutedEntity(target);
   const queryClient = useQueryClient();
   useEntityMetadata(target);
-  const readProjection = useMemo(() => relationReadProjection(plan), [plan]);
+  const readProjection = useMemo(
+    () => relationReadProjection(plan, declaredOnly),
+    [declaredOnly, plan],
+  );
+  // Only routes that differ by row earn the "Connected through" column.
+  const [varyingRoutes, setVaryingRoutes] = useState(false);
   const initialColumnVisibility = useMemo(
-    () =>
-      declaredOnly && plan.columns !== null
-        ? declaredColumnVisibility(queryClient, target, plan.columns)
-        : undefined,
-    [declaredOnly, plan.columns, queryClient, target],
+    () => ({
+      ...relationColumnVisibility(queryClient, plan, declaredOnly),
+      connection: varyingRoutes,
+    }),
+    [declaredOnly, plan, queryClient, varyingRoutes],
   );
   const movementSource = relationshipMovementSource(
     plan.source,
@@ -850,11 +867,10 @@ function LiveEntityRelationTable({
     () => new Map(evidenceItems.map((item) => [item.target.entityId, item])),
     [evidenceItems],
   );
-  // Only routes that differ by row earn the "Connected through" column.
   const routes = new Set(
     evidenceItems.map((item) => connectionRoute(item.paths)),
   );
-  const varyingRoutes = routes.size > 1;
+  if (varyingRoutes !== routes.size > 1) setVaryingRoutes(routes.size > 1);
   const connectionColumn = plan.derived
     ? undefined
     : list.workbench.table.getColumn("connection");

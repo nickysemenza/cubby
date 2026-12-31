@@ -20,6 +20,7 @@ import {
 } from "#web/tests/editor-metadata.fixtures.ts";
 import { installFeatures } from "~/domains/registry";
 import { createEntityMutationPort } from "~/entity/editing/use-entity-commands";
+import { entityMetadata } from "~/entity/metadata";
 import type { EntityListInputByEntity } from "~/entity/model/list-contracts";
 import { getEntityListItemSchema } from "~/entity/model/read-schemas/list-contracts";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
@@ -550,5 +551,101 @@ describe("EntityRelationTable", () => {
       id: task.id,
       data: { status: "done" },
     });
+  });
+
+  const taskList = (inputs: EntityListInputByEntity["task"][]) =>
+    entityList.list.withTransport(async ({ input }) => {
+      inputs.push(input as EntityListInputByEntity["task"]);
+      return {
+        selectedFields: input.fields,
+        items: [
+          {
+            ...mock(taskListItem, { seed: 5 }),
+            id: testShortcode("task", "TSK-TEST"),
+            status: "not_started" as const,
+            actions: [],
+          },
+        ],
+        meta: {
+          hasNextPage: false,
+          pageIndex: 0,
+          pageSize: 50,
+          totalCount: 1,
+          sums: {},
+        },
+      };
+    });
+
+  it("paints only the columns it requests when a section declares none", async () => {
+    const inputs: EntityListInputByEntity["task"][] = [];
+    render(
+      <EntityRelationTable
+        plan={{ ...planFor("project", "tasks"), columns: null, groupBy: null }}
+        recordId={testShortcode("project", "PRJ-TEST")}
+        title="Tasks"
+        operations={{ list: taskList(inputs) }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    await screen.findByText("Not started");
+    const painted = new Set(
+      [
+        ...document.querySelectorAll<HTMLElement>("thead th[data-column-id]"),
+      ].map((header) => header.dataset.columnId),
+    );
+    const requested = new Set<string>(inputs.at(-1)?.fields);
+    const fields = entityMetadata(queryClient, "task").fields.fields.filter(
+      (field) => field.display.list,
+    );
+    const isPainted = (field: (typeof fields)[number]) =>
+      painted.has(field.display.columnId ?? field.key);
+    const hidden = fields.filter((field) => field.display.listHidden);
+    expect(hidden).not.toHaveLength(0);
+    expect(hidden.filter(isPainted)).toEqual([]);
+    expect([...requested]).toEqual(
+      expect.arrayContaining(fields.filter(isPainted).map(({ key }) => key)),
+    );
+  });
+
+  it("undoes a column hidden and a filter set from a header without a toolbar", async () => {
+    const inputs: EntityListInputByEntity["task"][] = [];
+    render(
+      <EntityRelationTable
+        plan={{ ...planFor("project", "tasks"), groupBy: null }}
+        recordId={testShortcode("project", "PRJ-TEST")}
+        title="Tasks"
+        overviewLimit={5}
+        operations={{ list: taskList(inputs) }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    await screen.findByText("Not started");
+    const strip = () => document.querySelector("[data-table-changes]");
+    const dueHeader = () =>
+      document.querySelector('thead th[data-column-id="dueDate"]');
+    expect(strip()).toBeNull();
+    expect(dueHeader()).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Due column menu" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Hide column" }),
+    );
+    const show = await screen.findByRole("button", { name: "Show Due column" });
+    expect(dueHeader()).toBeNull();
+    fireEvent.click(show);
+    await waitFor(() => expect(dueHeader()).not.toBeNull());
+    expect(strip()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Status column menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Filter/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /Done/ }));
+    await waitFor(() => expect(strip()).not.toBeNull());
+    fireEvent.click(
+      within(strip() as HTMLElement).getByRole("button", {
+        name: "Clear Status filter",
+      }),
+    );
+    await waitFor(() => expect(strip()).toBeNull());
+    expect(inputs.at(-1)?.filters).toEqual(inputs[0]?.filters);
   });
 });

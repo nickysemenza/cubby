@@ -1364,7 +1364,7 @@ function FilterChip({
  * filter, "+ Filter" into the panel, Clear, and the filtered total. The page
  * strip it renders into carries the totals and suggestion sweep status.
  */
-function ActiveFilterChips({
+export function ActiveFilterChips({
   filters,
   fields,
   onChange,
