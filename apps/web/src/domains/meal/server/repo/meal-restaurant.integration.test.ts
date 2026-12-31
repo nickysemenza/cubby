@@ -66,12 +66,13 @@ describe("meal restaurant and charge links", () => {
   const seed = async (
     rows: Partial<SourceTransactionRecordInput>[],
     fingerprint = crypto.randomUUID(),
+    source: "bank-csv" | "monarch" = "bank-csv",
   ) => {
     await recordSourceTransactionRecords(
       ctx.db,
       recordSourceTransactionRecordsInput.parse({
         import: {
-          source: "bank-csv",
+          source,
           label: "Synthetic statement",
           fingerprint,
           dateKind: "transaction",
@@ -187,6 +188,114 @@ describe("meal restaurant and charge links", () => {
     ]);
   });
 
+  it("keeps a distinct provider charge across syncs and flags cross-source overlap", async () => {
+    const [morning] = await seed(
+      [{ providerTransactionId: "synthetic-morning" }],
+      undefined,
+      "monarch",
+    );
+    await seed(
+      [{ providerTransactionId: "synthetic-afternoon" }],
+      undefined,
+      "monarch",
+    );
+    const account = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic shared card",
+      identity: { kind: "credit_card", network: "visa" },
+    });
+    const booking = await createRepoEntity(ctx, "financialTransaction", {
+      accountId: account.output.id,
+      kind: "purchase",
+      status: "observed",
+      amount: 17,
+      sourceRefs: [],
+    });
+    await db()
+      .update(sourceTransactionRecord)
+      .set({ accountId: account.entityId });
+    await db()
+      .update(sourceTransactionRecord)
+      .set({ acceptedTransactionId: booking.entityId })
+      .where(eq(sourceTransactionRecord.id, morning!.id));
+    const distinct = (await shelf()).charges;
+    expect(distinct).toHaveLength(2);
+    expect(distinct.map((row) => row.ambiguousGroupKey)).toEqual([null, null]);
+    await seed([{}]);
+    await db()
+      .update(sourceTransactionRecord)
+      .set({ accountId: account.entityId });
+    const crossSource = (await shelf()).charges;
+    expect(crossSource).toHaveLength(3);
+    expect(crossSource[0]!.ambiguousGroupKey).toBeTruthy();
+    expect(new Set(crossSource.map((row) => row.ambiguousGroupKey)).size).toBe(
+      1,
+    );
+  });
+
+  it("excludes unmapped payment-app accounts and checking movements while keeping merchant purchases", async () => {
+    const merchantNames = [
+      "Farm to Table",
+      "Sushi to Go",
+      'Cafe "Roma"',
+      "Synthetic Checkout",
+    ];
+    const checking = await createRepoEntity(ctx, "financialAccount", {
+      name: "Synthetic checking",
+      identity: { kind: "bank_account", accountType: "checking" },
+    });
+    const app = {
+      accountDescriptor: "Venmo",
+      merchant: "Synthetic Person",
+      rawDescription: "Synthetic Person",
+    };
+    const purchases = merchantNames.map((merchant) => ({
+      merchant,
+      rawDescription: merchant,
+    }));
+    purchases[3]!.rawDescription = "PAYPAL PP* SYNTHETIC CHECKOUT";
+    const movements = [
+      "Splitwise transfer",
+      "CREDIT CRD AUTOPAY",
+      "CREDIT CRD EPAY",
+      "CRCARDPMT",
+      "AMEX EPAYMENT",
+      "WIRE TRANSFER",
+      "ONLINE TRANSFER",
+      "ACH TRANSFER",
+      "INTERNAL TRANSFER",
+    ];
+    const debit = [
+      "POS DEBIT",
+      "DEBIT CARD PURCHASE",
+      "CHECKCARD",
+      "DBT CRD",
+      "VISA DDA PUR",
+    ];
+    const rows = await seed([
+      app,
+      ...purchases,
+      ...movements.map((rawDescription) => ({ rawDescription })),
+      ...debit.map((prefix) => ({
+        rawDescription: `${prefix} SYNTHETIC BISTRO`,
+      })),
+    ]);
+    for (const row of rows.slice(1)) {
+      await db()
+        .update(sourceTransactionRecord)
+        .set({ accountId: checking.entityId })
+        .where(eq(sourceTransactionRecord.id, row.id));
+    }
+    expect(
+      (await shelf()).charges
+        .map((charge) => charge.sourceTransactionRecordId)
+        .sort(),
+    ).toEqual(
+      [...rows.slice(1, 5), ...rows.slice(5 + movements.length)]
+        .map((row) => row.shortcode)
+        .sort(),
+    );
+  });
+
   it("keeps separate statement positions and flags possible twins across snapshots", async () => {
     const sameSnapshot = await seed([{}, {}]);
     const account = await createRepoEntity(ctx, "financialAccount", {
@@ -225,11 +334,9 @@ describe("meal restaurant and charge links", () => {
       .update(sourceTransactionRecord)
       .set({ acceptedTransactionId: booking.entityId })
       .where(eq(sourceTransactionRecord.id, sameSnapshot[0]!.id));
-    expect(
-      (await shelf()).charges
-        .map((row) => row.sourceTransactionRecordId)
-        .sort(),
-    ).toEqual(sameSnapshot.map((row) => row.shortcode).sort());
+    const afterBooking = (await shelf()).charges;
+    expect(afterBooking).toHaveLength(3);
+    expect(afterBooking.every((row) => row.ambiguousGroupKey)).toBe(true);
   });
 
   it("keeps member edits, retries identically, and leaves ledger and meal cost intact", async () => {
@@ -371,7 +478,11 @@ describe("meal restaurant and charge links", () => {
       buildEntity("place", { ...poi, kind: "other" }),
       ctx.actor,
     );
-    const first = await select(poi);
+    const first = await select({
+      ...poi,
+      region: "California",
+      country: "United States",
+    });
     expect(first).not.toBe(other.entityId);
     expect(
       await select({
@@ -381,6 +492,32 @@ describe("meal restaurant and charge links", () => {
         country: "US",
       }),
     ).toBe(first);
+    expect(await select({ ...poi, region: "CA", country: "US" })).toBe(first);
+    const noCoordinates = await createPlace.read(
+      ["id"],
+      ctx.db,
+      buildEntity("place", {
+        name: "Synthetic second location",
+        address: poi.address,
+        city: poi.city,
+        region: "California",
+      }),
+      ctx.actor,
+    );
+    expect(
+      await select({
+        ...poi,
+        name: "Synthetic second location",
+        country: "United States",
+      }),
+    ).toBe(noCoordinates.entityId);
+    expect(
+      await select({
+        ...poi,
+        name: "Synthetic second location",
+        city: "Elsewhere",
+      }),
+    ).not.toBe(noCoordinates.entityId);
     expect(await select({ ...poi, longitude: -72 })).not.toBe(first);
     expect(
       await select({ ...poi, address: "105 Example Street", city: "" }),

@@ -335,15 +335,38 @@ function statementP2PRail(
 export function statementNamesPayment(
   descriptor: StatementDescriptor & {
     accountKind?: FinancialAccountIdentity["kind"] | null;
+    accountType?:
+      | Extract<
+          FinancialAccountIdentity,
+          { kind: "bank_account" }
+        >["accountType"]
+      | null;
+    accountDescriptor?: string;
   },
 ) {
   const text = `${descriptor.rawDescription ?? ""} ${descriptor.merchant ?? ""}`;
+  const account = descriptor.accountKind
+    ? ""
+    : (descriptor.accountDescriptor ?? "");
+  const railText = `${text} ${account}`;
+  // PayPal checkout carries a merchant after PP*, unlike peer-payment rows.
+  const peerText = /\bPP\*\s*[\p{L}\p{N}]/iu.test(text)
+    ? railText.replace(/\bpaypal\b/gi, "")
+    : railText;
+  const checking =
+    descriptor.accountKind === "bank_account" &&
+    descriptor.accountType === "checking";
   return (
-    statementP2PRail(descriptor, { storedValue: false }) ||
+    P2P_RAIL.test(words(peerText)) ||
+    /\bsplitwise\b/i.test(peerText) ||
     CREDIT_CARD_PAYMENT.test(text) ||
     BANK_SELF_TRANSFER.test(text) ||
     (descriptor.accountKind === "bank_account" &&
-      /\b(?:credit\s+crd\s+epay|epayment\s+ach\s+pmt|applecard\s+gsbank\s+payment|(?:online|ach|wire|internal)\s+transfer\s+(?:to|from))\b/i.test(
+      /\b(?:epayment\s+ach\s+pmt|applecard\s+gsbank\s+payment|(?:online|ach|wire|internal)\s+transfer\s+(?:to|from))\b/i.test(
+        text,
+      )) ||
+    (checking &&
+      /\b(?:credit\s+crd\s+(?:autopay|epay)|crcardpmt|amex\s+epayment|(?:online|ach|wire|internal)\s+transfer)\b/i.test(
         text,
       ))
   );

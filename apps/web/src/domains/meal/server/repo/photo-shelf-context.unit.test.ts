@@ -26,6 +26,20 @@ describe("saved meal photo home", () => {
     ).toEqual({ lat: 40, lng: -180, radiusMeters: 150 });
   });
 
+  it("does not count home days again in a nearby runner-up", () => {
+    const home = { lat: 40.0003, lng: 30 };
+    const visits = Array.from({ length: 23 }, (_, i) => ({
+      date: `2026-06-${String(i + 1).padStart(2, "0")}`,
+      point: i === 0 ? home : { ...home, lat: 40.00085 },
+    }));
+    expect(
+      deriveMealPhotoHome(
+        [...visits, { date: today, point: { lat: 40.0021, lng: 30 } }],
+        today,
+      ),
+    ).toMatchObject({ ...home, lat: 40.00085 });
+  });
+
   it("requires dates spanning two weeks and twice the support of a runner-up", () => {
     const a = { lat: 40, lng: 30 };
     const b = { lat: 42, lng: 30 };

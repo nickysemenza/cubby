@@ -100,6 +100,11 @@ interface ChargeRow {
   vendorId: string | null;
   accountId: string | null;
   accountKind: FinancialAccountIdentity["kind"] | null;
+  accountType:
+    | Extract<FinancialAccountIdentity, { kind: "bank_account" }>["accountType"]
+    | null;
+  accountDescriptor: string;
+  providerTransactionId: string | null;
   accountLabel: string | null;
   source: string;
   snapshotKey: string;
@@ -147,6 +152,7 @@ export function mealChargeRowsSql(roots: SQL) {
       ft.id AS "acceptedId", ft.kind AS "bookedKind", ft.merchant AS "bookedMerchant",
       ft."ledgerTransferId" AS "linkedTransferId", confirmed.name AS "vendorName", confirmed.id AS "vendorId",
       a.id AS "accountId", a.identity->>'kind' AS "accountKind", a.name AS "accountLabel",
+      a.identity->>'accountType' AS "accountType", r."accountDescriptor", r."providerTransactionId",
       r.source, COALESCE(r."physicalImportId", r."batchId")::text AS "snapshotKey",
       heads.hold,
       (r.disposition = ${open} AND o."reviewState" = ${ready}
@@ -301,26 +307,13 @@ async function readCharges(
       String(row.amountMinor),
       fungibleMerchantKey(row.merchant, row.rawDescription),
     ]);
-  const bookedSnapshots = new Map<string, Set<string>>();
-  for (const row of rows) {
-    const key = twinKey(row);
-    if (!key || !row.acceptedId) continue;
-    const snapshots = bookedSnapshots.get(key) ?? new Set<string>();
-    snapshots.add(row.snapshotKey);
-    bookedSnapshots.set(key, snapshots);
-  }
-  const candidates = [...preferred.values()].filter((row) => {
-    const key = twinKey(row);
-    const booked = key ? bookedSnapshots.get(key) : undefined;
-    return row.acceptedId || !booked || booked.has(row.snapshotKey);
-  });
+  const candidates = [...preferred.values()];
   const inferred = await merchantVendorInferences(
     db,
     candidates.filter((row) => !row.vendorName).map(chargeMerchant),
   );
   const twins = new Map<string, ChargeRow[]>();
   for (const row of candidates) {
-    if (row.acceptedId || !row.accountId) continue;
     const key = twinKey(row);
     if (!key) continue;
     const current = twins.get(key) ?? [];
@@ -329,8 +322,18 @@ async function readCharges(
   }
   const ambiguous = new Map<string, string>();
   for (const group of twins.values()) {
-    if (new Set(group.map((row) => row.snapshotKey)).size < 2) continue;
-    for (const row of group) ambiguous.set(row.eventId, group[0]!.shortcode);
+    const possibleTwins = group.filter((row) =>
+      group.some(
+        (other) =>
+          row.source !== other.source ||
+          (row.snapshotKey !== other.snapshotKey &&
+            (!row.providerTransactionId ||
+              !other.providerTransactionId ||
+              row.providerTransactionId === other.providerTransactionId)),
+      ),
+    );
+    for (const row of possibleTwins)
+      ambiguous.set(row.eventId, possibleTwins[0]!.shortcode);
   }
   const suggestedVendors = new Map(
     candidates.map((row) => {
@@ -567,7 +570,7 @@ export function deriveMealPhotoHome(
   );
 }
 
-function clusterHome(samples: HomeSample[]): ShelfOutput["home"] {
+function strongestHomeCluster(samples: HomeSample[]) {
   // A spherical grid avoids longitude seams and bounds the work even if
   // every photo is from the same kitchen. Keep one point per day per cell.
   const cellWidth = homeRadius / 2;
@@ -594,7 +597,7 @@ function clusterHome(samples: HomeSample[]): ShelfOutput["home"] {
     if (!cell.days.has(date)) cell.days.set(date, point);
     cells.set(cellKey, cell);
   }
-  const clusters = Array.from(cells.values(), ({ x, y, z, center }) => {
+  return Array.from(cells.values(), ({ x, y, z, center }) => {
     const points = new Map<string, Point>();
     for (let dx = -2; dx <= 2; dx++) {
       for (let dy = -2; dy <= 2; dy++) {
@@ -612,14 +615,19 @@ function clusterHome(samples: HomeSample[]): ShelfOutput["home"] {
       }
     }
     return { center, points };
-  }).sort((a, b) => b.points.size - a.points.size);
-  const best = clusters[0];
+  }).sort((a, b) => b.points.size - a.points.size)[0];
+}
+
+function clusterHome(samples: HomeSample[]): ShelfOutput["home"] {
+  const best = strongestHomeCluster(samples);
   if (!best || best.points.size < 5) return null;
   const dates = [...best.points.keys()].sort();
   if (plainDateDaysBetween(dates[0]!, dates[dates.length - 1]!) < 14)
     return null;
-  const second = clusters.find(
-    ({ center }) => distanceMeters(best.center, center) > homeRadius,
+  const second = strongestHomeCluster(
+    samples.filter(
+      ({ point }) => distanceMeters(best.center, point) > homeRadius,
+    ),
   );
   if (second && best.points.size < 2 * second.points.size) return null;
   const median = (values: number[]) => {

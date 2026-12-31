@@ -504,20 +504,21 @@ async function matchRestaurantPlace(
     )
       return false;
     const savedAddress = addressParts(row);
-    if (
-      address.some(
-        (part, index) =>
-          part && savedAddress[index] && part !== savedAddress[index],
-      )
-    )
-      return false;
+    const conflicts = (index: number) =>
+      Boolean(
+        address[index] &&
+        savedAddress[index] &&
+        address[index] !== savedAddress[index],
+      );
+    if (conflicts(0) || conflicts(1)) return false;
     if (row.latitude !== null && row.longitude !== null) return nearby(row);
     return Boolean(
       address[0] &&
       address[1] &&
       savedAddress[0] &&
       savedAddress[1] &&
-      address.slice(2).every((part, index) => part === savedAddress[index + 2]),
+      !conflicts(2) &&
+      !conflicts(3),
     );
   });
   if (matches.length > 1) {
