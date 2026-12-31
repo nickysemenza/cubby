@@ -230,6 +230,24 @@ public struct HeroActionRunner: Sendable {
         }
     }
 
+    /// Every entity whose read surfaces depend on Price writes (cost rollups, valuation, and
+    /// unbought-product fallbacks). Mirrors `ripple.price` in
+    /// `apps/web/src/integrations/tanstack-query/cache-tags.ts`.
+    public static let priceDependentKeys: Set<EntityKey> = [
+        .price, .product, .vendor, .ingredient, .wishlistItem,
+        .inventory, .location, .recipe, .meal,
+    ]
+
+    /// The record's own entity plus every related entity declared in the manifest (and the wider
+    /// price-dependent set for `.price`), so open screens watching dependent entities refresh
+    /// alongside the mutated record.
+    public static func affectedKeys(for descriptor: EntityDescriptor) -> Set<EntityKey> {
+        var keys: Set<EntityKey> = [descriptor.key]
+        for relation in descriptor.relations { keys.insert(relation.target) }
+        if descriptor.key == .price { keys.formUnion(priceDependentKeys) }
+        return keys
+    }
+
     // MARK: - Run
 
     /// Runs the plan. A destructive plan throws `confirmationRequired` unless `confirmed`; the
@@ -244,7 +262,7 @@ public struct HeroActionRunner: Sendable {
         switch plan.kind {
         case .delete:
             try await client.delete(descriptor, id: row.id)
-            return .completed("\(descriptor.singular) deleted", changed: [entity])
+            return .completed("\(descriptor.singular) deleted", changed: Self.affectedKeys(for: descriptor))
         case .operation(let operation):
             let resolved = try Self.resolvedValues(operation.fields, values: values)
             let body = Self.fill(operation.body, rowID: row.id, itemID: itemID, values: resolved)

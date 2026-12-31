@@ -389,4 +389,93 @@ struct HeroActionRunnerTests {
         }
         #expect(editor == nil)
     }
+
+    @Test func deletingAPriceNotifiesAllPriceDependentEntities() async throws {
+        let recorder = capture { _ in
+            (
+                200,
+                Data(
+                    #"{"action":"delete","entity":"price","deletedReferences":[],"affectedEdges":[],"sideEffects":{}}"#
+                        .utf8)
+            )
+        }
+        let runner = try makeRunner()
+        let plan = try #require(HeroActionRunner.plan(for: .delete, on: .price))
+        let outcome = try await runner.perform(
+            plan, on: .price, row: Self.row("PRC-4K7M"), values: [:], confirmed: true)
+        guard case .completed(_, let changed) = outcome else {
+            Issue.record("Expected completed outcome")
+            return
+        }
+        let expected: Set<EntityKey> = [
+            .price, .product, .vendor, .ingredient, .wishlistItem,
+            .inventory, .location, .recipe, .meal,
+        ]
+        #expect(expected.isSubset(of: changed))
+        #expect(HeroActionRunner.affectedKeys(for: EntityCatalog[.price]) == expected)
+        #expect(!HeroActionRunner.affectedKeys(for: EntityCatalog[.task]).contains(.meal))
+        let request = try #require(recorder.requests.first)
+        #expect(request.body == ["action": "delete", "entity": "price", "ids": ["PRC-4K7M"]])
+    }
+
+    @Test func fieldUpdatesKeepOriginalSingleEntityRefreshAndNullToggleSemantics() async throws {
+        let recorder = capture { _ in
+            (
+                200,
+                Data(#"{"action":"update","entity":"task","item":{"id":"TSK-4K7M"},"sideEffects":{}}"#.utf8)
+            )
+        }
+        let runner = try makeRunner()
+        let setPlan = try JSONDecoder().decode(
+            HeroActionPlan.self,
+            from: Data(
+                """
+                {"kind":"setField","label":"Complete","icon":"approve",
+                 "entities":["task"],"field":"status","value":"done"}
+                """.utf8))
+        let setOutcome = try await runner.perform(
+            setPlan, on: .task, row: Self.row("TSK-4K7M"), values: [:], confirmed: false)
+        guard case .completed(_, let setChanged) = setOutcome else {
+            Issue.record("Expected completed outcome for setField")
+            return
+        }
+        #expect(setChanged == [.task])
+
+        let editPlan = try JSONDecoder().decode(
+            HeroActionPlan.self,
+            from: Data(
+                """
+                {"kind":"editField","label":"Set notes","icon":"edit",
+                 "entities":["task"],"field":"notes"}
+                """.utf8))
+        let editOutcome = try await runner.perform(
+            editPlan, on: .task, row: Self.row("TSK-4K7M"), values: ["notes": "Ready"], confirmed: false)
+        guard case .completed(_, let editChanged) = editOutcome else {
+            Issue.record("Expected completed outcome for editField")
+            return
+        }
+        #expect(editChanged == [.task])
+
+        let togglePlan = try JSONDecoder().decode(
+            HeroActionPlan.self,
+            from: Data(
+                """
+                {"kind":"toggleField","label":"Toggle flag","icon":"adjust",
+                 "entities":["task"],"field":"completed","stateField":"completedAt"}
+                """.utf8))
+        let toggleNull = try await runner.perform(
+            togglePlan, on: .task, row: Self.row("TSK-4K7M", raw: ["completedAt": .null]), values: [:],
+            confirmed: false)
+        guard case .completed(_, let toggleChanged) = toggleNull else {
+            Issue.record("Expected completed outcome for toggleField")
+            return
+        }
+        #expect(toggleChanged == [.task])
+        #expect(recorder.requests.last?.body["data"] == ["completed": true])
+
+        _ = try await runner.perform(
+            togglePlan, on: .task, row: Self.row("TSK-4K7M", raw: ["completedAt": false]), values: [:],
+            confirmed: false)
+        #expect(recorder.requests.last?.body["data"] == ["completed": false])
+    }
 }

@@ -22,6 +22,8 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
     /// One line in dense lists; nil lets every fact wrap where the row is the only place they show.
     package var contextLineLimit: Int?
     package var showsFallbackImage: Bool
+    /// Draws the title in secondary ink while keeping contrast readable in light and dark.
+    package var muted: Bool
     // Slots are built once in `init` and stored as values, so SwiftUI can compare a row with its
     // previous self and skip unchanged rows when the list's parent updates.
     private let context: Context
@@ -40,6 +42,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
         titleLineLimit: Int? = RecordRowMetrics.titleLineLimit,
         contextLineLimit: Int? = 1,
         showsFallbackImage: Bool = true,
+        muted: Bool = false,
         @ViewBuilder context: () -> Context,
         @ViewBuilder rail: () -> Rail,
         @ViewBuilder supplement: () -> Supplement
@@ -54,6 +57,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
         self.titleLineLimit = titleLineLimit
         self.contextLineLimit = contextLineLimit
         self.showsFallbackImage = showsFallbackImage
+        self.muted = muted
         self.context = context()
         self.rail = rail()
         self.supplement = supplement()
@@ -76,7 +80,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(title)
                             .font(RecordRowMetrics.titleFont)
-                            .foregroundStyle(CubbyTokens.foreground)
+                            .foregroundStyle(muted ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground)
                             .lineLimit(titleLineLimit)
                             .truncationMode(.tail)
                             .accessibilityIdentifier(titleIdentifier)

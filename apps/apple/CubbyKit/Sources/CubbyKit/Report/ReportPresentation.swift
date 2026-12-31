@@ -59,6 +59,12 @@ public struct ReportPresentation: Hashable, Sendable {
             public var cellKinds: [Int: CellKind] = [:]
             /// The row where its columns do not fit; nil reads its cells in order.
             public var compact: Compact? = nil
+            /// The civil day behind `cells[date.column]`, so clients add a relative age.
+            public var date: RowDate? = nil
+            /// A row its table's footer leaves out, drawn quieter.
+            public var muted: Bool = false
+            /// The saved Prices this row speaks for; each has its own row-menu actions.
+            public var savedPrices: [SavedPrice] = []
 
             /// Every record the cells name besides the one the row opens, in column order.
             public var otherRecords: [NamedRecord] {
@@ -67,6 +73,93 @@ public struct ReportPresentation: Hashable, Sendable {
                 }
                 .filter { $0.ref != ref }
             }
+
+            /// The quiet detail line for a compact row, replacing the entry that matches
+            /// `cells[date.column]` with the typed civil day so clients draw a live relative age.
+            public var compactDetailSegments: [CompactDetailSegment] {
+                if let compact {
+                    let dateText = date.flatMap { cells.indices.contains($0.column) ? cells[$0.column] : nil }
+                    var replacedDate = false
+                    return compact.detail.map { entry in
+                        if !replacedDate, let date, let dateText, entry == dateText {
+                            replacedDate = true
+                            return .relativeDate(day: date.day)
+                        }
+                        return .text(entry)
+                    }
+                }
+                guard cells.count > 2 else { return [] }
+                return (1..<(cells.count - 1)).map { index in
+                    if let date, date.column == index {
+                        return .relativeDate(day: date.day)
+                    }
+                    return .text(cells[index])
+                }
+            }
+
+            /// Whether `compactDetailSegments` carries a typed relative-date segment.
+            public var hasRelativeCompactDate: Bool {
+                compactDetailSegments.contains {
+                    if case .relativeDate = $0 { true } else { false }
+                }
+            }
+
+            /// Whether the cell at `column` renders interactive record links.
+            public func hasRecordLinks(at column: Int) -> Bool {
+                if case .records(let records) = cellKinds[column] { !records.isEmpty } else { false }
+            }
+
+            /// Single spoken summary for a wide grid row (seller, date, price, and "not averaged"
+            /// when muted) so VoiceOver announces the row once on its leading cell while record
+            /// links and menus remain reachable.
+            public var accessibilitySummary: String {
+                var parts: [String] = []
+                var mentionsNotAveraged = false
+                for raw in cells {
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    let pieces =
+                        trimmed
+                        .components(separatedBy: "\n")
+                        .flatMap { $0.components(separatedBy: " · ") }
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    for piece in pieces {
+                        if piece.caseInsensitiveCompare("not averaged") == .orderedSame {
+                            mentionsNotAveraged = true
+                        }
+                        parts.append(piece)
+                    }
+                }
+                if muted, !mentionsNotAveraged {
+                    parts.append("not averaged")
+                }
+                return parts.joined(separator: ", ")
+            }
+        }
+        public struct RowDate: Hashable, Sendable {
+            public let column: Int
+            public let day: String
+
+            public init(column: Int, day: String) {
+                self.column = column
+                self.day = day
+            }
+        }
+        public struct SavedPrice: Hashable, Sendable, Identifiable {
+            public let id: String
+            public let label: String
+            public let estimated: Bool
+
+            public init(id: String, label: String, estimated: Bool) {
+                self.id = id
+                self.label = label
+                self.estimated = estimated
+            }
+        }
+        public enum CompactDetailSegment: Hashable, Sendable {
+            case text(String)
+            case relativeDate(day: String)
         }
         public enum CellKind: Hashable, Sendable {
             case figure
@@ -540,6 +633,11 @@ public struct ReportPresentation: Hashable, Sendable {
                                 }),
                             compact: row.compact.map {
                                 Table.Compact(value: $0.value, detail: $0.detail)
+                            },
+                            date: row.date.map { Table.RowDate(column: $0.column, day: $0.day) },
+                            muted: row.muted ?? false,
+                            savedPrices: (row.savedPrices ?? []).map {
+                                Table.SavedPrice(id: $0.id, label: $0.label, estimated: $0.estimated)
                             })
                     },
                     footer: table.footer.map { Table.Footer(label: $0.label, value: $0.value) },

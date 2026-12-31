@@ -1,9 +1,11 @@
 import CubbyAPI
+import CubbyAppCore
 import CubbyCooking
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import CubbyRecords
@@ -1513,5 +1515,41 @@ struct RecordPageTests {
         #expect(
             RecordPageFiguresView.jumpTitle(for: DetailPagePlanner.headerID, in: product)
                 == product.singular)
+    }
+
+    @Test("Product Unit price header with average count wraps cleanly at iPhone 17e width")
+    func unitPriceHeaderAverageCountWrapsAtPhoneWidth() throws {
+        let product = EntityCatalog[.product]
+        guard
+            let figures = product.presentation.page.sections.compactMap({ section -> [RecordPageFigure]? in
+                guard case .figures(let items) = section.body else { return nil }
+                return items
+            }).first
+        else {
+            Issue.record("Expected Product figures section")
+            return
+        }
+        func renderHeight(_ detailLabel: String) throws -> Int {
+            let row = EntityRow(
+                id: "PRD-2345", title: "Synthetic ground anise", subtitle: nil, imageURL: nil,
+                raw: [
+                    "id": "PRD-2345",
+                    "name": "Synthetic ground anise",
+                    "unitPrice": ["price": 2.5, "unit": "oz"],
+                    "unitPriceDetailLabel": .string(detailLabel),
+                ])
+            let loads = RecordPageLoadStore(descriptor: product, recordID: row.id)
+            let view = RecordPageFiguresView(
+                descriptor: product, row: row, retry: [], figures: figures,
+                loads: loads, loadOf: { _ in nil }, relationSections: [], connectedRecords: nil,
+                onJump: { _ in }
+            )
+            .frame(width: 358)
+            .environment(AppModel.preview(signedIn: true))
+            return try #require(ImageRenderer(content: view).cgImage).height
+        }
+        let shortHeight = try renderHeight("$2.50/oz")
+        let averagedHeight = try renderHeight("$2.50/oz · $0.088/g · average of 3")
+        #expect(averagedHeight > shortHeight)
     }
 }

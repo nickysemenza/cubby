@@ -496,6 +496,160 @@ private struct ReportTableView: View {
     }
 }
 
+// MARK: - Saved-price row actions
+
+/// Runs the row-menu actions on saved Prices inside a report list table (Edit, Mark as estimate /
+/// Mark as a real price, Copy Code, Delete). Reuses `EntityEditorSheet` and `RecordActionPresenter`
+/// and writes the explicit opposite Boolean for `estimated` so stored `false` values flip cleanly.
+@MainActor
+@Observable
+package final class ReportSavedPriceActions {
+    package struct EditingPrice: Identifiable, Equatable {
+        package let id: String
+    }
+
+    package var editing: EditingPrice?
+    package let presenter = RecordActionPresenter(entity: .price, showsNotice: false)
+    package private(set) var isToggling = false
+
+    package var isBusy: Bool { isToggling || presenter.isBusy }
+
+    package init() {}
+
+    package static func toggleLabel(for price: ReportPresentation.Table.SavedPrice) -> String {
+        price.estimated ? "Mark as a real price" : "Mark as estimate"
+    }
+
+    package static func toggleIcon(for price: ReportPresentation.Table.SavedPrice) -> CubbyIcon {
+        price.estimated ? .verified : .adjust
+    }
+
+    package static func actionPrefix(
+        for price: ReportPresentation.Table.SavedPrice, in row: ReportPresentation.Table.Row
+    ) -> String {
+        row.savedPrices.count > 1 ? "\(price.label): " : ""
+    }
+
+    package enum AccessibilityActionKind: Equatable, Sendable {
+        case edit(ReportPresentation.Table.SavedPrice)
+        case toggleEstimate(ReportPresentation.Table.SavedPrice)
+        case copyCode(ReportPresentation.Table.SavedPrice)
+        case delete(ReportPresentation.Table.SavedPrice)
+    }
+
+    package struct AccessibilityActionItem: Identifiable, Equatable, Sendable {
+        package let id: String
+        package let title: String
+        package let kind: AccessibilityActionKind
+    }
+
+    package static func accessibilityActions(
+        for row: ReportPresentation.Table.Row, isBusy: Bool
+    ) -> [AccessibilityActionItem] {
+        row.savedPrices.flatMap { price -> [AccessibilityActionItem] in
+            let prefix = actionPrefix(for: price, in: row)
+            var items: [AccessibilityActionItem] = []
+            if !isBusy {
+                items.append(
+                    AccessibilityActionItem(
+                        id: "\(price.id):edit", title: "\(prefix)Edit", kind: .edit(price)))
+                items.append(
+                    AccessibilityActionItem(
+                        id: "\(price.id):toggle",
+                        title: "\(prefix)\(toggleLabel(for: price))",
+                        kind: .toggleEstimate(price)))
+            }
+            items.append(
+                AccessibilityActionItem(
+                    id: "\(price.id):copy", title: "\(prefix)Copy Code", kind: .copyCode(price)))
+            if !isBusy {
+                items.append(
+                    AccessibilityActionItem(
+                        id: "\(price.id):delete", title: "\(prefix)Delete", kind: .delete(price)))
+            }
+            return items
+        }
+    }
+
+    package func edit(_ price: ReportPresentation.Table.SavedPrice) {
+        guard !isBusy else { return }
+        editing = EditingPrice(id: price.id)
+    }
+
+    package func copyCode(_ price: ReportPresentation.Table.SavedPrice) {
+        Clipboard.copy(price.id)
+    }
+
+    package func toggleEstimate(_ price: ReportPresentation.Table.SavedPrice, appModel: AppModel) {
+        guard !isBusy else { return }
+        isToggling = true
+        Task {
+            _ = await runToggleEstimate(price, appModel: appModel)
+        }
+    }
+
+    /// Writes the explicit opposite `estimated` Boolean and notifies all price-dependent entities
+    /// so open Product, recipe, meal, inventory, and wishlist screens refresh.
+    @discardableResult
+    package func performToggleEstimate(
+        _ price: ReportPresentation.Table.SavedPrice, appModel: AppModel
+    ) async -> Bool {
+        guard !isBusy else { return false }
+        isToggling = true
+        return await runToggleEstimate(price, appModel: appModel)
+    }
+
+    private func runToggleEstimate(
+        _ price: ReportPresentation.Table.SavedPrice, appModel: AppModel
+    ) async -> Bool {
+        defer { isToggling = false }
+        let descriptor = EntityCatalog[.price]
+        do {
+            try await appModel.client.update(
+                descriptor,
+                id: price.id,
+                patch: EntityPatch(values: ["estimated": .bool(!price.estimated)]))
+            appModel.recordEntityMutation(keys: HeroActionRunner.affectedKeys(for: descriptor))
+            return true
+        } catch {
+            appModel.handle(error, context: "report.priceAction")
+            return false
+        }
+    }
+
+    package func delete(_ price: ReportPresentation.Table.SavedPrice, appModel: AppModel) {
+        guard !isBusy else { return }
+        guard let plan = HeroActionRunner.plan(for: .delete, on: .price) else { return }
+        let row = EntityRow(id: price.id, title: price.label, subtitle: nil, imageURL: nil, raw: [:])
+        presenter.start(plan, row: row, appModel: appModel) { _, _ in }
+    }
+}
+
+private struct OptionalRowContextMenu<MenuContent: View>: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder let menuContent: () -> MenuContent
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.contextMenu { menuContent() }
+        } else {
+            content
+        }
+    }
+}
+
+private struct OptionalAccessibilityLabel: ViewModifier {
+    let label: String?
+
+    func body(content: Content) -> some View {
+        if let label {
+            content.accessibilityLabel(label)
+        } else {
+            content
+        }
+    }
+}
+
 // MARK: - List table
 
 /// A table that is its section's list. Its columns line up under headings where one line of each
@@ -506,6 +660,13 @@ private struct ReportListTableView: View {
     var onShowAll: (() -> Void)?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(AppModel.self) private var appModel
+    @State private var priceActions = ReportSavedPriceActions()
+
+    private struct IndexedDetailSegment: Identifiable {
+        let id: String
+        let segment: ReportPresentation.Table.CompactDetailSegment
+        let hasTrailingSeparator: Bool
+    }
 
     /// Counts the rows an overview holds back; nil when every row is drawn.
     private var held: HeldRows? {
@@ -515,6 +676,14 @@ private struct ReportListTableView: View {
 
     private var rows: ArraySlice<ReportPresentation.Table.Row> {
         table.rows.prefix(held?.shown ?? table.rows.count)
+    }
+
+    private var hasSavedPrices: Bool {
+        table.rows.contains { !$0.savedPrices.isEmpty }
+    }
+
+    private var gridColumnCount: Int {
+        table.columns.count + (hasSavedPrices ? 1 : 0)
     }
 
     var body: some View {
@@ -532,6 +701,11 @@ private struct ReportListTableView: View {
                 Text("Showing the first rows only.").font(.caption).foregroundStyle(.secondary)
             }
         }
+        .recordActionPresentation(priceActions.presenter, onFinished: { _, _ in })
+        .sheet(item: $priceActions.editing) { target in
+            EntityEditorSheet(key: .price, mode: .update(id: target.id)) { _ in }
+                .environment(appModel)
+        }
     }
 
     // MARK: Two-line rows
@@ -540,55 +714,167 @@ private struct ReportListTableView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rows) { row in
                 if row.id != rows.first?.id { Divider() }
-                if let route = routeTarget(row.ref) {
-                    NavigationLink(value: route) { compactRow(row) }
-                        // Several rows share one list cell: each link takes only its own tap.
-                        .buttonStyle(.plain)
-                        .navigationLinkIndicatorVisibility(.hidden)
-                        .contextMenu { menu(row) }
-                } else {
-                    compactRow(row)
+                HStack(alignment: .center, spacing: CubbyTokens.Space.xs) {
+                    Group {
+                        if let route = routeTarget(row.ref) {
+                            NavigationLink(value: route) { compactRow(row) }
+                                // Several rows share one list cell: each link takes only its own tap.
+                                .buttonStyle(.plain)
+                                .navigationLinkIndicatorVisibility(.hidden)
+                        } else {
+                            compactRow(row)
+                        }
+                    }
+                    .accessibilityActions {
+                        rowAccessibilityActions(row, includeOtherRecords: true)
+                    }
+                    .modifier(
+                        OptionalRowContextMenu(
+                            enabled: !row.savedPrices.isEmpty || !row.otherRecords.isEmpty
+                        ) {
+                            compactContextMenu(row)
+                        })
+                    if hasSavedPrices {
+                        if !row.savedPrices.isEmpty {
+                            savedPriceMenuButton(row)
+                        } else {
+                            reservedMenuSpace
+                        }
+                    }
                 }
             }
             heldRows
             if let footer = table.footer {
                 Divider()
-                twoLines(title: footer.label, value: footer.value, detail: nil)
+                HStack(alignment: .center, spacing: CubbyTokens.Space.xs) {
+                    twoLines(title: footer.label, value: footer.value, detail: nil)
+                    if hasSavedPrices {
+                        reservedMenuSpace
+                    }
+                }
             }
         }
     }
 
-    private func compactRow(_ row: ReportPresentation.Table.Row) -> some View {
-        twoLines(
-            title: row.cells.first ?? "", value: row.compact?.value ?? row.cells.last,
-            detail: row.compact?.detail.joined(separator: " · ") ?? middleCells(row))
+    /// Reserves the same trailing width as the row menu on menu-less rows and the footer so
+    /// every price aligns on one right edge whenever any row in the table carries saved prices.
+    private var reservedMenuSpace: some View {
+        Color.clear
+            .frame(width: CubbyTokens.hitTarget, height: 1)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func compactRow(_ row: ReportPresentation.Table.Row) -> some View {
+        let value = row.compact?.value ?? row.cells.last
+        if row.hasRelativeCompactDate {
+            twoLines(
+                title: row.cells.first ?? "",
+                value: value,
+                muted: row.muted,
+                detailSegments: row.compactDetailSegments)
+        } else {
+            twoLines(
+                title: row.cells.first ?? "",
+                value: value,
+                detail: row.compact?.detail.joined(separator: " · ") ?? middleCells(row),
+                muted: row.muted)
+        }
     }
 
     /// The value moves under the title before either is cut off.
-    private func twoLines(title: String, value: String?, detail: String?) -> some View {
-        CompactEntityRow(title: title, titleLineLimit: nil, showsFallbackImage: false) {
+    private func twoLines(
+        title: String, value: String?, detail: String?, muted: Bool = false
+    ) -> some View {
+        CompactEntityRow(title: title, titleLineLimit: nil, showsFallbackImage: false, muted: muted) {
             EmptyView()
         } rail: {
             RecordRailColumns(cells: [
-                RecordRailCell(id: "value", label: table.columns.last ?? "", value: value, sub: nil)
+                RecordRailCell(
+                    id: "value", label: table.columns.last ?? "", value: value, sub: nil,
+                    tone: muted ? .muted : .plain)
             ])
         } supplement: {
             // Beneath both, so the line has the row's whole width.
             if let detail {
                 Text(detail)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityElement(children: .combine)
     }
 
+    private func twoLines(
+        title: String, value: String?, muted: Bool,
+        detailSegments: [ReportPresentation.Table.CompactDetailSegment]
+    ) -> some View {
+        CompactEntityRow(title: title, titleLineLimit: nil, showsFallbackImage: false, muted: muted) {
+            EmptyView()
+        } rail: {
+            RecordRailColumns(cells: [
+                RecordRailCell(
+                    id: "value", label: table.columns.last ?? "", value: value, sub: nil,
+                    tone: muted ? .muted : .plain)
+            ])
+        } supplement: {
+            if !detailSegments.isEmpty {
+                WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                    ForEach(indexedDetailSegments(detailSegments)) { item in
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            switch item.segment {
+                            case .relativeDate(let day):
+                                DateDisplay(day, relativeOnly: true)
+                            case .text(let text):
+                                Text(text)
+                            }
+                            if item.hasTrailingSeparator {
+                                Text("·").accessibilityHidden(true)
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func indexedDetailSegments(
+        _ segments: [ReportPresentation.Table.CompactDetailSegment]
+    ) -> [IndexedDetailSegment] {
+        segments.enumerated().map { index, segment in
+            let key: String =
+                switch segment {
+                case .text(let value): "t:\(index):\(value)"
+                case .relativeDate(let day): "d:\(index):\(day)"
+                }
+            return IndexedDetailSegment(
+                id: key, segment: segment, hasTrailingSeparator: index < segments.count - 1)
+        }
+    }
+
     private func middleCells(_ row: ReportPresentation.Table.Row) -> String {
         row.cells.dropFirst().dropLast().joined(separator: " · ")
     }
 
+    // MARK: Row menus & VoiceOver actions
+
+    @ViewBuilder private func compactContextMenu(_ row: ReportPresentation.Table.Row) -> some View {
+        if !row.savedPrices.isEmpty {
+            savedPriceMenuItems(row)
+        }
+        if !row.otherRecords.isEmpty {
+            if !row.savedPrices.isEmpty {
+                Section { otherRecordsMenuItems(row) }
+            } else {
+                otherRecordsMenuItems(row)
+            }
+        }
+    }
+
     /// Every record the row names besides the one it opens: its seller, and a price folded into it.
-    @ViewBuilder private func menu(_ row: ReportPresentation.Table.Row) -> some View {
+    @ViewBuilder private func otherRecordsMenuItems(_ row: ReportPresentation.Table.Row) -> some View {
         ForEach(row.otherRecords, id: \.self) { record in
             if let entity = EntityKey(rawValue: record.ref.entity) {
                 Button(
@@ -596,6 +882,86 @@ private struct ReportListTableView: View {
                     systemImage: EntityCatalog[entity].icon.systemName
                 ) {
                     appModel.navigator.openRecord(RecordSelection(key: entity, id: record.ref.id))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func savedPriceMenuItems(_ row: ReportPresentation.Table.Row) -> some View {
+        if row.savedPrices.count == 1, let price = row.savedPrices.first {
+            savedPriceButtons(for: price, separateDelete: true)
+        } else {
+            ForEach(row.savedPrices) { price in
+                Section(price.label) {
+                    savedPriceButtons(for: price, separateDelete: false)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func savedPriceButtons(
+        for price: ReportPresentation.Table.SavedPrice, separateDelete: Bool
+    ) -> some View {
+        Button("Edit", systemImage: CubbyIcon.edit.systemName) {
+            priceActions.edit(price)
+        }
+        .disabled(priceActions.isBusy)
+        Button(
+            ReportSavedPriceActions.toggleLabel(for: price),
+            systemImage: ReportSavedPriceActions.toggleIcon(for: price).systemName
+        ) {
+            priceActions.toggleEstimate(price, appModel: appModel)
+        }
+        .disabled(priceActions.isBusy)
+        Button("Copy Code", systemImage: CubbyIcon.copy.systemName) {
+            priceActions.copyCode(price)
+        }
+        if separateDelete { Divider() }
+        Button("Delete", systemImage: CubbyIcon.delete.systemName, role: .destructive) {
+            priceActions.delete(price, appModel: appModel)
+        }
+        .disabled(priceActions.isBusy)
+    }
+
+    private func savedPriceMenuButton(_ row: ReportPresentation.Table.Row) -> some View {
+        Menu {
+            savedPriceMenuItems(row)
+        } label: {
+            Image(.more)
+                .font(.subheadline)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .frame(width: CubbyTokens.hitTarget, height: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        #if os(macOS)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        #endif
+        .disabled(priceActions.isBusy)
+        .accessibilityLabel("Price actions")
+        .accessibilityIdentifier("report.table.menu.\(row.id)")
+    }
+
+    @ViewBuilder private func rowAccessibilityActions(
+        _ row: ReportPresentation.Table.Row, includeOtherRecords: Bool
+    ) -> some View {
+        ForEach(ReportSavedPriceActions.accessibilityActions(for: row, isBusy: priceActions.isBusy)) { item in
+            Button(item.title) {
+                switch item.kind {
+                case .edit(let price): priceActions.edit(price)
+                case .toggleEstimate(let price): priceActions.toggleEstimate(price, appModel: appModel)
+                case .copyCode(let price): priceActions.copyCode(price)
+                case .delete(let price): priceActions.delete(price, appModel: appModel)
+                }
+            }
+        }
+        if includeOtherRecords {
+            ForEach(row.otherRecords, id: \.self) { record in
+                if let entity = EntityKey(rawValue: record.ref.entity) {
+                    Button("\(EntityCatalog[entity].singular): \(record.label)") {
+                        appModel.navigator.openRecord(RecordSelection(key: entity, id: record.ref.id))
+                    }
                 }
             }
         }
@@ -614,7 +980,7 @@ private struct ReportListTableView: View {
     private var grid: some View {
         Grid(
             alignment: .leadingFirstTextBaseline, horizontalSpacing: CubbyTokens.Space.md,
-            verticalSpacing: CubbyTokens.Space.xs
+            verticalSpacing: 0
         ) {
             GridRow {
                 ForEach(table.columns.indices, id: \.self) { index in
@@ -624,7 +990,13 @@ private struct ReportListTableView: View {
                         .accessibilityAddTraits(.isHeader)
                         // The first column takes the spare width, keeping figures at the edge.
                         .frame(maxWidth: index == 0 ? .infinity : nil, alignment: .leading)
+                        .padding(.bottom, CubbyTokens.Space.sm)
                         .gridColumnAlignment(isFigure(index) ? .trailing : .leading)
+                }
+                if hasSavedPrices {
+                    Color.clear
+                        .gridCellUnsizedAxes([.horizontal, .vertical])
+                        .accessibilityHidden(true)
                 }
             }
             ForEach(rows) { row in
@@ -632,19 +1004,38 @@ private struct ReportListTableView: View {
                 GridRow {
                     ForEach(table.columns.indices, id: \.self) { index in
                         // Whole, or the grid does not fit and the rows are drawn instead.
-                        cell(row, index).fixedSize()
+                        gridCell(row, index)
+                    }
+                    if hasSavedPrices {
+                        if !row.savedPrices.isEmpty {
+                            savedPriceMenuButton(row)
+                        } else {
+                            Color.clear
+                                .gridCellUnsizedAxes([.horizontal, .vertical])
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
                 .frame(minHeight: CubbyTokens.hitTarget)
             }
             if held != nil {
-                heldRows.gridCellColumns(table.columns.count)
+                heldRows.gridCellColumns(gridColumnCount)
             }
             if let footer = table.footer {
                 Divider()
                 GridRow {
-                    Text(footer.label).gridCellColumns(max(1, table.columns.count - 1))
-                    Text(footer.value).monospacedDigit().fixedSize()
+                    Text(footer.label)
+                        .padding(.vertical, CubbyTokens.Space.sm)
+                        .gridCellColumns(max(1, table.columns.count - 1))
+                    Text(footer.value)
+                        .monospacedDigit()
+                        .fixedSize()
+                        .padding(.vertical, CubbyTokens.Space.sm)
+                    if hasSavedPrices {
+                        Color.clear
+                            .gridCellUnsizedAxes([.horizontal, .vertical])
+                            .accessibilityHidden(true)
+                    }
                 }
                 .fontWeight(.medium)
                 .frame(minHeight: CubbyTokens.hitTarget)
@@ -658,25 +1049,100 @@ private struct ReportListTableView: View {
         table.rows.contains { $0.cellKinds[index] == .figure }
     }
 
-    @ViewBuilder private func cell(_ row: ReportPresentation.Table.Row, _ index: Int) -> some View {
+    @ViewBuilder private func gridCell(_ row: ReportPresentation.Table.Row, _ index: Int) -> some View {
+        let isSummaryCell = index == 0
+        cell(row, index, accessibilityLabelOverride: isSummaryCell ? row.accessibilitySummary : nil)
+            .fixedSize()
+            .padding(.vertical, CubbyTokens.Space.sm)
+            .contentShape(Rectangle())
+            .accessibilityHidden(!isSummaryCell && !row.hasRecordLinks(at: index))
+            .accessibilityActions {
+                if isSummaryCell, !row.savedPrices.isEmpty {
+                    rowAccessibilityActions(row, includeOtherRecords: false)
+                }
+            }
+            .modifier(
+                OptionalRowContextMenu(enabled: !row.savedPrices.isEmpty) {
+                    savedPriceMenuItems(row)
+                })
+    }
+
+    @ViewBuilder private func cell(
+        _ row: ReportPresentation.Table.Row, _ index: Int, accessibilityLabelOverride: String? = nil
+    ) -> some View {
         let text = row.cells.indices.contains(index) ? row.cells[index] : ""
+        let primaryInk = row.muted ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground
         switch row.cellKinds[index] {
         case .records(let records) where records.isEmpty:
-            Text(text).foregroundStyle(CubbyTokens.graphiteSecondary)
+            Text(text)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .modifier(OptionalAccessibilityLabel(label: accessibilityLabelOverride))
         case .records(let records):
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                ForEach(records, id: \.self) { record in
+                ForEach(Array(records.enumerated()), id: \.element) { offset, record in
+                    let labelOverride = offset == 0 ? accessibilityLabelOverride : nil
                     if let entity = EntityKey(rawValue: record.ref.entity) {
                         RecordReferenceLink(
                             ref: RecordReference(entity: entity, id: record.ref.id, title: record.label),
-                            style: .field)
+                            style: .field
+                        )
+                        .modifier(OptionalAccessibilityLabel(label: labelOverride))
                     } else {
                         Text(record.label)
+                            .foregroundStyle(primaryInk)
+                            .modifier(OptionalAccessibilityLabel(label: labelOverride))
                     }
                 }
             }
-        case .figure: Text(text).monospacedDigit()
-        case nil: Text(text)
+        case .figure:
+            figureCell(text, muted: row.muted, primaryInk: primaryInk)
+                .modifier(OptionalAccessibilityLabel(label: accessibilityLabelOverride))
+        case nil:
+            if let rowDate = row.date, rowDate.column == index {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs / 2) {
+                    Text(text)
+                        .foregroundStyle(primaryInk)
+                        .accessibilityHidden(DatePresentation.value(rowDate.day) != nil)
+                    DateDisplay(rowDate.day, relativeOnly: true)
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                .accessibilityElement(children: .combine)
+                .modifier(OptionalAccessibilityLabel(label: accessibilityLabelOverride))
+            } else {
+                Text(text)
+                    .foregroundStyle(primaryInk)
+                    .modifier(OptionalAccessibilityLabel(label: accessibilityLabelOverride))
+            }
         }
+    }
+
+    @ViewBuilder private func figureCell(_ text: String, muted: Bool, primaryInk: Color) -> some View {
+        let lines = Self.figureLines(text, muted: muted)
+        if lines.count > 1 {
+            VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs / 2) {
+                Text(lines[0])
+                    .monospacedDigit()
+                    .foregroundStyle(primaryInk)
+                Text(lines.dropFirst().joined(separator: "\n"))
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            Text(text)
+                .monospacedDigit()
+                .foregroundStyle(primaryInk)
+        }
+    }
+
+    private static func figureLines(_ text: String, muted: Bool) -> [String] {
+        let explicit = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if explicit.count > 1 { return explicit }
+        let suffix = " · not averaged"
+        if muted, text.hasSuffix(suffix) {
+            return [String(text.dropLast(suffix.count)), "not averaged"]
+        }
+        return [text]
     }
 }

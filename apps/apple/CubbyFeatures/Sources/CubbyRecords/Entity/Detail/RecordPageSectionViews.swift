@@ -389,8 +389,9 @@ struct RecordPageFiguresView: View {
                     .foregroundStyle(
                         reading.isError ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground
                     )
-                    .lineLimit(1)
+                    .lineLimit(3)
                     .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let context = reading.context, !context.isEmpty {
                 Text(context)
@@ -492,8 +493,8 @@ struct RecordPageFiguresView: View {
                         .foregroundStyle(
                             reading.isError ? CubbyTokens.graphiteSecondary : CubbyTokens.foreground
                         )
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .accessibilityElement(children: .combine)
