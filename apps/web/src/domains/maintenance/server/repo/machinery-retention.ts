@@ -1,4 +1,5 @@
 import { AI_USAGE_RAW_RETENTION_DAYS } from "@cubby/schemas/ai-cost";
+import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import { imageProcessingJobState } from "@cubby/schemas/image-processing";
 import {
   emailStatus,
@@ -47,6 +48,7 @@ import {
   mailboxMessage,
   shipmentSourceCapture,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { tombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
@@ -145,8 +147,13 @@ const MAIL_DISCOVERY_COMPACT_PROGRESS_KEYS = [
   "memberRequestedAt",
 ] as const;
 
-/** A Run evicted mid-turn replays its stored model turn within minutes; keep 2h (or until its Run settles). */
-const AGENT_TURN_ANSWER_RETENTION_HOURS = 2;
+/**
+ * Active/needs_review Runs keep mid-turn replay receipts for 24h so an overnight
+ * quiet-hours deferral (ADR 0030) never misses cache on resume; settled/deleted
+ * Runs prune immediately. Legacy rows without `runId` keep 12h (>8h quiet hours).
+ */
+const AGENT_TURN_ANSWER_RETENTION_HOURS = 24;
+const AGENT_TURN_LEGACY_ANSWER_RETENTION_HOURS = 12;
 
 const RETIRED_ANSWER_FEATURES = ["entity.embedding"] as const;
 
@@ -224,6 +231,9 @@ export async function pruneRetiredAndEphemeralAnswers(
   const turnCutoff = new Date(
     now.getTime() - AGENT_TURN_ANSWER_RETENTION_HOURS * HOUR_MS,
   );
+  const legacyTurnCutoff = new Date(
+    now.getTime() - AGENT_TURN_LEGACY_ANSWER_RETENTION_HOURS * HOUR_MS,
+  );
   const { rows } = await getDb(db).execute<{ affected: number }>(sql`
     WITH doomed AS (
       SELECT a."inputHash"
@@ -235,6 +245,10 @@ export async function pruneRetiredAndEphemeralAnswers(
           a.feature = ${PURCHASE_AGENT_TURN_FEATURE}
           AND (
             a."createdAt" < ${utcTimestamp(turnCutoff)}
+            OR (
+              a."runId" IS NULL
+              AND a."createdAt" < ${utcTimestamp(legacyTurnCutoff)}
+            )
             OR (
               a."runId" IS NOT NULL
               -- includes-deleted: a soft-deleted Run will never replay a stored turn.
@@ -1012,9 +1026,9 @@ export async function pruneOldClassificationObservations(
         )
         AND NOT EXISTS (
           SELECT 1 FROM "Decision" d
-          WHERE d.channel = ${"assignment"}
+          WHERE d.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
             AND d.field = 'reimport-purchase'
-            AND d.kind = ${"set"}
+            AND d.kind = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
             AND d.value->>'observationId' = o.id::text
         )
         AND NOT EXISTS (
@@ -1077,10 +1091,11 @@ type CompactableEmailRow = CompactableEmailCandidate & {
  *   shipment evidence, exceptions, decisions, open questions, or order/tracking keys
  * - any `Email` targeted by an active/non-terminal `Run` (`runId` or `Run.input->'emails'`)
  * - any `Email` that has ANY protected `EmailClassificationObservation`
- *   (within 14d, `unverified`, `resolution`, conflicted, non-`unrelated`
- *   classification, active-Run, carrier-feed release guard, active exception /
- *   invalid-evidence wait, or referenced by a `reimport-purchase` `Decision` or
- *   `MailHandlingReceipt`) or a review conflict (`emailReviewConflictSql`).
+ *   (within 14d, `unverified`, `resolution` or unknown/null stage, conflicted,
+ *   non-`unrelated` classification, active-Run, carrier-feed release guard,
+ *   active exception / invalid-evidence wait, or referenced by a
+ *   `reimport-purchase` `Decision` or `MailHandlingReceipt`) or a review
+ *   conflict (`emailReviewConflictSql`).
  */
 function compactableUnrelatedEmailWhereSql(
   cutoff: Date,
@@ -1236,9 +1251,10 @@ function compactableUnrelatedEmailWhereSql(
     )
     -- Retire routine >14d automated unrelated observations with the compacted Email,
     -- while strictly blocking compaction if any observation is recent (<14d),
-    -- unverified, resolution, conflicted, non-unrelated, active-Run, carrier-feed
-    -- release guarded, exception/invalid-evidence guarded, or referenced by a
-    -- reimport-purchase Decision or MailHandlingReceipt.
+    -- unverified, non-automated (including resolution or unknown/null stage),
+    -- conflicted, non-unrelated, active-Run, carrier-feed release guarded,
+    -- exception/invalid-evidence guarded, or referenced by a reimport-purchase
+    -- Decision or MailHandlingReceipt.
     -- includes-deleted: checks both live and soft-deleted Runs for observation safety.
     AND NOT EXISTS (
       SELECT 1 FROM "EmailClassificationObservation" o
@@ -1246,7 +1262,8 @@ function compactableUnrelatedEmailWhereSql(
         AND (
           o."createdAt" >= ${utcTimestamp(observationCutoff)}
           OR o.application = ${"unverified"}
-          OR o.stage = ${mailboxClassificationStage.enum.resolution}
+          OR o.stage IS NULL
+          OR o.stage <> ALL(${textArrayParam(AUTOMATED_CLASSIFICATION_STAGES)})
           OR o.conflict IS NOT NULL
           OR o.classification IS DISTINCT FROM ${mailboxClassification.enum.unrelated}
           OR (
@@ -1277,9 +1294,9 @@ function compactableUnrelatedEmailWhereSql(
           )
           OR EXISTS (
             SELECT 1 FROM "Decision" d
-            WHERE d.channel = ${"assignment"}
+            WHERE d.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
               AND d.field = 'reimport-purchase'
-              AND d.kind = ${"set"}
+              AND d.kind = ${sqlEnumConstant(decisionKind, decisionKind.enum.set)}
               AND d.value->>'observationId' = o.id::text
           )
           OR EXISTS (

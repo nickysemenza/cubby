@@ -310,6 +310,24 @@ decision is never touched, and the automatic history's correction records the
 member's dismissal. Ambiguous order ids and amount matches remain suggestions.
 The link leaves relevance classification alone.
 
+Addendum (30-day compaction of settled automated unrelated mail): settled
+unreferenced `unrelated` Emails older than 30 days whose only classification
+observations are older than 14 days from automated stages (`rule`, `decision`,
+`model`) predicting `unrelated`—with no member resolution, unknown-stage
+observation, conflict, unverified observation, prior `related`/`uncertain`
+prediction, link, decision, receipt, attachment, shipment evidence, exception,
+carrier-feed guard, classification wait, or active Run—compact into canonical
+`MailboxMessage` rows (`emailId = NULL`, `compactedAt = now()`). Compaction
+retires their `Email` row and routine automated `unrelated`
+`EmailClassificationObservation` rows from the live operational table and live
+accuracy-sampling window while preserving canonical mailbox identity, sender,
+subject, internal date, classification, version, and checksum on
+`MailboxMessage` for sync dedup and on-demand promotion. Live Emails under 30
+days, and all related, uncertain, resolved, conflicted, linked, and reviewed
+Emails remain full entities with immutable observation history indefinitely.
+Review writes revalidate their target handle inside the serialized mail write
+boundary so a review cannot persist against concurrently compacted evidence.
+
 The [import journey](../guide/import-journey.md)
 owns the `unsettled` Email lifecycle, attempt bounds and coordinator failure
 recovery.

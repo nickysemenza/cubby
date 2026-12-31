@@ -17,13 +17,16 @@ import { z } from "zod";
 
 import { emailReviewConflictSql } from "~/domains/email/server/repo/email-sql";
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
+import { withEmailEvidenceWrite } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
 import {
   promoteMailboxMessageToEmail,
   readExistingGmailMessageIds,
 } from "~/domains/purchase-import/server/repo/gmail/persistence";
 import type { GmailProvider } from "~/domains/purchase-import/server/repo/gmail/types";
+import { reviewEmailEvidence } from "~/domains/purchase-import/server/repo/mail-decision-review";
 import { ingestGmailMessages } from "~/domains/purchase-import/server/service/gmail/ingest";
 import { executeAtomicOperation } from "~/domains/run/server/repo/operation";
+import { kernelCtx } from "~/domains/run/server/service/suggestion-sweep.fixtures";
 import {
   listAiUsageFilterOptions,
   summarizeAiUsage,
@@ -97,7 +100,7 @@ describe("machinery retention", () => {
     return { id: party!.id, shortcode };
   };
 
-  it("prunes retired, expired semantic-query, >2h purchase.agent-turn, and settled-Run purchase.agent-turn Answers while preserving AuditLog provenance and image raw costs", async () => {
+  it("prunes retired, expired semantic-query, expired/settled purchase.agent-turn Answers while keeping active Runs through quiet-hours recovery and preserving AuditLog provenance", async () => {
     const db = getDb(ctx.db);
     const hoursAgo = (hours: number) =>
       new Date(now.getTime() - hours * 60 * 60 * 1000);
@@ -203,32 +206,42 @@ describe("machinery retention", () => {
     ]);
     await db.insert(answer).values([
       {
-        inputHash: "syn-ans-turn-old",
+        inputHash: "syn-ans-turn-legacy-old",
         feature: "purchase.agent-turn",
         producer: "model",
         model: "synthetic",
         promptVersion: "1",
         output: { ok: true },
-        createdAt: hoursAgo(3),
+        createdAt: hoursAgo(13),
       },
       {
-        inputHash: "syn-ans-turn-live-null-run",
+        inputHash: "syn-ans-turn-legacy-quiet-hours",
         feature: "purchase.agent-turn",
         producer: "model",
         model: "synthetic",
         promptVersion: "1",
         output: { ok: true },
-        createdAt: hoursAgo(1),
+        createdAt: hoursAgo(10),
       },
       {
-        inputHash: "syn-ans-turn-live-running",
+        inputHash: "syn-ans-turn-running-quiet-hours",
         feature: "purchase.agent-turn",
         producer: "model",
         model: "synthetic",
         promptVersion: "1",
         runId: runningRun!.id,
         output: { ok: true },
-        createdAt: hoursAgo(1),
+        createdAt: hoursAgo(10),
+      },
+      {
+        inputHash: "syn-ans-turn-running-expired",
+        feature: "purchase.agent-turn",
+        producer: "model",
+        model: "synthetic",
+        promptVersion: "1",
+        runId: runningRun!.id,
+        output: { ok: true },
+        createdAt: hoursAgo(25),
       },
       {
         inputHash: "syn-ans-turn-live-needs-review",
@@ -238,7 +251,7 @@ describe("machinery retention", () => {
         promptVersion: "1",
         runId: needsReviewRun!.id,
         output: { ok: true },
-        createdAt: hoursAgo(1),
+        createdAt: hoursAgo(10),
       },
       {
         inputHash: "syn-ans-turn-settled-completed",
@@ -363,7 +376,7 @@ describe("machinery retention", () => {
       .returning({ id: auditLog.id });
 
     const outcome = await pruneRetiredAndEphemeralAnswers(ctx.db, { now });
-    expect(outcome).toEqual({ affected: 7, more: false });
+    expect(outcome).toEqual({ affected: 8, more: false });
 
     // Run a full retention page too and confirm AuditLog -> Answer join and image standardCostMicros survive.
     const page = await runMachineryRetentionPage(ctx.db, { now });
@@ -377,9 +390,9 @@ describe("machinery retention", () => {
       "syn-ans-image-cost",
       "syn-ans-live",
       "syn-ans-semantic-fresh",
+      "syn-ans-turn-legacy-quiet-hours",
       "syn-ans-turn-live-needs-review",
-      "syn-ans-turn-live-null-run",
-      "syn-ans-turn-live-running",
+      "syn-ans-turn-running-quiet-hours",
     ]);
 
     const joined = await db.execute<{
@@ -3372,11 +3385,27 @@ describe("machinery retention", () => {
       runId: endedRun!.id,
       checksum: eligibleCompleted.checksum,
       classification: "unrelated",
-      stage: null,
+      stage: "rule",
       classificationVersion: "v1",
       application: "observed",
       createdAt: oldAt,
     });
+
+    // Unknown historical stage (stage: null) MUST remain protected from compaction.
+    const withNullStageObs = await makeEmail("keep-null-stage-obs");
+    const [nullStageObs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: withNullStageObs.id,
+        runId: endedRun!.id,
+        checksum: withNullStageObs.checksum,
+        classification: "unrelated",
+        stage: null,
+        classificationVersion: "v1",
+        application: "applied",
+        createdAt: oldAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
 
     // Routine >14d automated `unrelated` observations (`applied`, `rule`/`decision`/`model`,
     // and `publication` capture metadata) retire alongside their compacted Email into
@@ -3795,6 +3824,7 @@ describe("machinery retention", () => {
       withActiveRun,
       withUnverifiedDecision,
       withConflict,
+      withNullStageObs,
       withRecentObs,
       withResolutionObs,
       withPriorRelatedObs,
@@ -3828,6 +3858,7 @@ describe("machinery retention", () => {
       expect(remainingObsIds.has(retiredId)).toBe(false);
     }
     for (const keptObsId of [
+      nullStageObs!.id,
       recentObs!.id,
       resolutionObs!.id,
       priorRelatedObs!.id,
@@ -3966,5 +3997,98 @@ describe("machinery retention", () => {
       compactedAt: null,
       classification: "related",
     });
+  });
+
+  it("rejects history review inside the mail write boundary if unrelated compaction commits after initial handle lookup", async () => {
+    const db = getDb(ctx.db);
+    const party = await makeParty();
+    await db
+      .update(ledgerParty)
+      .set({ userId: ctx.actor.userId })
+      .where(sql`${ledgerParty.id} = ${party.id}::uuid`);
+    const oldAt = daysAgo(45);
+    const checksum = await sha256Hex("compact-race-email");
+
+    const [mail] = await insertEntityFixtures(ctx.db, email, "email", [
+      {
+        shortcode: generateShortcode("email"),
+        ledgerPartyId: party.id,
+        provider: "gmail",
+        mailboxId: "syn-race-mailbox",
+        messageId: "compact-race-msg",
+        threadId: "thread-compact-race-msg",
+        sender: "News <news@race.example>",
+        subject: "Race test newsletter",
+        receivedAt: oldAt,
+        checksum,
+        classification: "unrelated",
+        classificationStage: "model",
+        classificationVersion: "v1",
+        status: "completed",
+        createdAt: oldAt,
+        updatedAt: oldAt,
+      },
+    ]);
+    const [obs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: mail!.id,
+        checksum,
+        classification: "unrelated",
+        stage: "model",
+        classificationVersion: "v1",
+        application: "applied",
+        createdAt: oldAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
+
+    // Hold the mail write lane in an independent async context while
+    // reviewEmailEvidence resolves the handle and passes ownership/checksum
+    // checks pre-lock, then commit compaction before releasing the lane.
+    let signalGateAcquired!: () => void;
+    const gateAcquired = new Promise<void>((resolve) => {
+      signalGateAcquired = resolve;
+    });
+    let allowCompactCommit!: () => void;
+    const compactCanCommit = new Promise<void>((resolve) => {
+      allowCompactCommit = resolve;
+    });
+
+    const compactPromise = withEmailEvidenceWrite(ctx.db, async (txDb) => {
+      signalGateAcquired();
+      await compactCanCommit;
+      return compactOldUnrelatedEmails(txDb, { now });
+    });
+
+    await gateAcquired;
+
+    let settledWhileLocked = false;
+    const reviewOutcomePromise = reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
+      kind: "email_relevance",
+      id: obs!.id,
+      checksum,
+      operationId: crypto.randomUUID(),
+      verdict: "wrong",
+      intent: "history",
+    })
+      .then(() => ({ ok: true as const }))
+      .catch((error: unknown) => ({ error }));
+    void reviewOutcomePromise.finally(() => {
+      settledWhileLocked = true;
+    });
+
+    // Let reviewEmailEvidence pass pre-lock lookup + ownership check and block on the mail gate.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(settledWhileLocked).toBe(false);
+
+    allowCompactCommit();
+    expect(await compactPromise).toEqual({ affected: 1, more: false });
+
+    const outcome = await reviewOutcomePromise;
+    expect("error" in outcome ? String(outcome.error) : "").toContain(
+      "Email evidence not found",
+    );
+    const reviewDecisions = await db.select({ id: decision.id }).from(decision);
+    expect(reviewDecisions).toEqual([]);
   });
 });
