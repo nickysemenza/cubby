@@ -17,7 +17,13 @@ import {
   type RetainedMail,
 } from "~/domains/mail/server/repo/retained-mail";
 import { mailReadContent } from "~/domains/purchase-import/server/repo/gmail/read-content";
-import { resolveOrderShipmentTargets } from "~/domains/shipment/server/repo/delivery-state";
+import {
+  loadShipmentDeliveryStates,
+  orderShipmentIds,
+  orderShipmentIdsBatch,
+  resolveOrderShipmentTargetsFromStates,
+  type ShipmentDeliveryState,
+} from "~/domains/shipment/server/repo/delivery-state";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -212,6 +218,111 @@ export type DeliveredOrderMailResolution = {
   preloadedMail: RetainedMail;
 };
 
+type RetainedMailMetadataRow = Awaited<
+  ReturnType<typeof readRetainedMailRows>
+>[number];
+
+type PrecomputedDeliveredTarget = {
+  row: RetainedMailMetadataRow;
+  reached: { shipmentIds: string[]; shopOrderIds: string[] };
+  states: ReadonlyMap<string, ShipmentDeliveryState>;
+};
+
+const deliveredTargetKey = (item: PendingDeliveredOrderMail) =>
+  `${item.email.id.toLowerCase()}:${item.purchase.id.toLowerCase()}`;
+
+const mailAndPartyKey = (orderMailId: string, ledgerPartyId: string) =>
+  `${orderMailId.toLowerCase()}:${ledgerPartyId.toLowerCase()}`;
+
+const deliveryStateFor = (
+  states: ReadonlyMap<string, ShipmentDeliveryState>,
+  id: string,
+) => states.get(id) ?? states.get(id.toLowerCase());
+
+/**
+ * Batch-preflights a page of pending `delivered` order Emails in constant O(1)
+ * queries without hydrating R2 bodies, returning only pairs that currently
+ * reach at least one active Shipment along with their preloaded mail metadata
+ * and delivery states.
+ */
+export async function preflightDeliveredOrderMailTargets(
+  db: Database,
+  pending: readonly PendingDeliveredOrderMail[],
+): Promise<
+  Array<{
+    item: PendingDeliveredOrderMail;
+    precomputed: PrecomputedDeliveredTarget;
+  }>
+> {
+  const dated = pending.filter((item) => Boolean(item.email.receivedAt));
+  if (!dated.length) return [];
+
+  const ledgerPartyIds = [
+    ...new Set(dated.map((item) => item.email.ledgerPartyId)),
+  ];
+  const orderMailIds = [
+    ...new Set(dated.map((item) => item.email.orderMailId)),
+  ];
+  const rows = await readRetainedMailRows(db, {
+    ledgerPartyIds,
+    orderMailIds,
+  });
+  const rowByMailAndParty = new Map(
+    rows.map((row) => [mailAndPartyKey(row.id, row.ledgerPartyId), row]),
+  );
+
+  const withRows = dated.flatMap((item) => {
+    const row = rowByMailAndParty.get(
+      mailAndPartyKey(item.email.orderMailId, item.email.ledgerPartyId),
+    );
+    return row ? [{ item, row }] : [];
+  });
+  if (!withRows.length) return [];
+
+  const reachedByKey = await orderShipmentIdsBatch(
+    db,
+    withRows.map(({ item, row }) => ({
+      key: deliveredTargetKey(item),
+      input: {
+        ledgerPartyId: item.email.ledgerPartyId,
+        purchaseIds: [item.purchase.id],
+        orderKeys:
+          item.email.mailKeysChecksum === row.rawChecksum
+            ? (item.email.orderKeys ?? [])
+            : [],
+        vendorId: item.purchase.vendorId,
+        excludeEmailId: item.email.id,
+      },
+    })),
+  );
+
+  const allShipmentIds = [
+    ...new Set(
+      [...reachedByKey.values()].flatMap((reached) => reached.shipmentIds),
+    ),
+  ];
+  if (!allShipmentIds.length) return [];
+
+  const states = await loadShipmentDeliveryStates(db, allShipmentIds);
+  const candidates: Array<{
+    item: PendingDeliveredOrderMail;
+    precomputed: PrecomputedDeliveredTarget;
+  }> = [];
+  for (const { item, row } of withRows) {
+    const reached = reachedByKey.get(deliveredTargetKey(item));
+    if (!reached?.shipmentIds.length) continue;
+    const hasOpen = reached.shipmentIds.some(
+      (id) => deliveryStateFor(states, id)?.lifecycle === "active",
+    );
+    if (!hasOpen) continue;
+    candidates.push({
+      item,
+      precomputed: { row, reached, states },
+    });
+  }
+  return candidates;
+}
+
 /**
  * Resolves a pending `delivered` Email's Shipment evidence on the one open
  * Shipment its order reaches (`resolveOrderShipmentTargets`), else null:
@@ -229,36 +340,65 @@ export async function resolveDeliveredOrderMailEvidence(
   options: {
     deferred: boolean;
     preloadedMail?: RetainedMail;
+    precomputed?: PrecomputedDeliveredTarget;
     lock?: "share" | "update";
   },
 ): Promise<DeliveredOrderMailResolution | null> {
   const { email: message, purchase: order } = pending;
   if (!message.receivedAt) return null;
-  const [row] = await readRetainedMailRows(
-    db,
-    {
-      ledgerPartyIds: [message.ledgerPartyId],
-      orderMailIds: [message.orderMailId],
-    },
-    options.lock,
-  );
+  const row =
+    options.precomputed && !options.lock
+      ? options.precomputed.row
+      : (
+          await readRetainedMailRows(
+            db,
+            {
+              ledgerPartyIds: [message.ledgerPartyId],
+              orderMailIds: [message.orderMailId],
+            },
+            options.lock,
+          )
+        )[0];
   if (!row) return null;
+
+  const targetInput = {
+    ledgerPartyId: message.ledgerPartyId,
+    purchaseIds: [order.id],
+    orderKeys:
+      message.mailKeysChecksum === row.rawChecksum
+        ? (message.orderKeys ?? [])
+        : [],
+    vendorId: order.vendorId,
+    excludeEmailId: message.id,
+  };
+  const reached =
+    options.precomputed && !options.lock
+      ? options.precomputed.reached
+      : await orderShipmentIds(db, targetInput);
+  if (!reached.shipmentIds.length) return null;
+  const states =
+    options.precomputed && !options.lock
+      ? options.precomputed.states
+      : await loadShipmentDeliveryStates(db, reached.shipmentIds);
+  const hasOpen = reached.shipmentIds.some(
+    (id) => states.get(id)?.lifecycle === "active",
+  );
+  if (!hasOpen) return null;
+
   const original: RetainedMail =
     options.preloadedMail && matchesPreloadedMail(row, options.preloadedMail)
       ? { ...row, content: options.preloadedMail.content }
       : await hydrateRetainedMailRow(row);
   const content = mailReadContent(original.content, {});
-  const match = await resolveOrderShipmentTargets(db, {
-    ledgerPartyId: message.ledgerPartyId,
-    purchaseIds: [order.id],
-    orderKeys:
-      message.mailKeysChecksum === original.rawChecksum
-        ? (message.orderKeys ?? [])
-        : [],
-    vendorId: order.vendorId,
-    excludeEmailId: message.id,
-    text: [message.subject, content.bodyText].filter(Boolean).join("\n"),
-  });
+  const match = await resolveOrderShipmentTargetsFromStates(
+    db,
+    {
+      ...targetInput,
+      text: [message.subject, content.bodyText].filter(Boolean).join("\n"),
+    },
+    reached,
+    states,
+  );
   if (match.kind !== "unique") return null;
   const target = match.shipment;
   if (

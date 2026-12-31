@@ -66,6 +66,37 @@ export const decisionTotalsColumnsFor = (
 });
 
 /**
+ * Whether a captured table write can make any `MealRecipe.decisionTotals` row
+ * stale. Single owner shared by {@link markMealRecipeDecisionTotalsStaleForWrite}
+ * and `runDerivedDrainObligations` so unrelated drain batches never open empty
+ * `publishSnapshotPage` transactions.
+ */
+export const mealRecipeDecisionTotalsAffectsWrite = (
+  write: {
+    table: string;
+    ids: readonly string[];
+    previous?: Readonly<Record<string, readonly string[]>>;
+  },
+  broad = false,
+): boolean => {
+  if (
+    write.table !== "Ingredient" &&
+    write.table !== "Product" &&
+    write.table !== "ProductUnitMapping" &&
+    write.table !== "EntityExternalId"
+  )
+    return false;
+  if (broad || write.ids.length > 0) return true;
+  if (write.table === "Product")
+    return (write.previous?.ingredientId?.length ?? 0) > 0;
+  if (write.table === "ProductUnitMapping")
+    return (write.previous?.productId?.length ?? 0) > 0;
+  if (write.table === "EntityExternalId")
+    return (write.previous?.entityId?.length ?? 0) > 0;
+  return false;
+};
+
+/**
  * Match explicit product picks by shortcode even if the write removed the
  * ingredient link. Also match substitute ingredients and changes to their products.
  */
@@ -78,6 +109,7 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
   },
   broad = false,
 ): Promise<number> => {
+  if (!mealRecipeDecisionTotalsAffectsWrite(write, broad)) return 0;
   const previousIngredientIds =
     write.table === "Product" ? (write.previous?.ingredientId ?? []) : [];
   const previousProductIds =
@@ -98,14 +130,6 @@ export const markMealRecipeDecisionTotalsStaleForWrite = async (
               WHERE "entityKind" = ${entitySchema.enum.product} AND id = ANY(${uuidArrayParam(write.ids)})
               UNION SELECT unnest(${uuidArrayParam(previousProductIds)}) AS id`
           : null;
-  if (write.table !== "Ingredient" && products == null) return 0;
-  if (
-    !broad &&
-    !write.ids.length &&
-    !previousProductIds.length &&
-    !previousIngredientIds.length
-  )
-    return 0;
 
   const baseIngredientIds = products
     ? sql`SELECT p."ingredientId" AS id FROM "Product" p JOIN products ON products.id = p.id

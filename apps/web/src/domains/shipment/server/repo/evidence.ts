@@ -1,5 +1,6 @@
 import { buildActorContext, type ActorContext } from "@cubby/schemas/context";
 import {
+  parseEntityId,
   parseShortcodeFor,
   type EmailId,
   type PurchaseId,
@@ -22,7 +23,7 @@ import { z } from "zod";
 
 import { readEmailAcceptedSourceOrders } from "~/domains/email/server/repo/email-purchase-associations";
 import type { RetainedMail } from "~/domains/mail/server/repo/retained-mail";
-import { resolveShipmentPurchaseFromSources } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import { resolveShipmentsPurchasesFromSources } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { carrierNotificationSql } from "~/domains/shipment/server/policy/carrier-notification";
 import {
   carrierCaptureEvidence,
@@ -94,6 +95,7 @@ import {
 import {
   pendingDeliveredOrderMail,
   pendingDeliveredOrderMailPage,
+  preflightDeliveredOrderMailTargets,
   type DeliveredMailCursor,
   type PendingDeliveredOrderMail,
   resolveDeliveredOrderMailEvidence,
@@ -464,23 +466,10 @@ async function preflightUnlinkedShipments(
   shipmentIds: readonly ShipmentId[],
 ): Promise<ShipmentId[]> {
   if (!shipmentIds.length) return [];
-  const rows = await getDb(db)
-    .select({ id: shipment.id })
-    .from(shipment)
-    .where(
-      and(
-        inArray(shipment.id, [...shipmentIds]),
-        isNull(shipment.purchaseId),
-        eq(shipment.purchaseAssociationReviewed, false),
-        notDeleted(shipment),
-      ),
-    );
-  const matched: ShipmentId[] = [];
-  for (const row of rows) {
-    const resolved = await resolveShipmentPurchaseFromSources(db, row.id);
-    if (resolved) matched.push(row.id);
-  }
-  return matched;
+  const resolved = await resolveShipmentsPurchasesFromSources(db, shipmentIds);
+  return shipmentIds.filter((id) =>
+    resolved.has(parseEntityId("shipment", id.toLowerCase())),
+  );
 }
 
 /** Joins each unlinked, unreviewed live Shipment through the one authoritative linker. */
@@ -702,23 +691,46 @@ export async function convergeDeliveredOrderMail(
       emailId: input.emailId,
     }));
   if (!pending.length) return 0;
+  const eligible = pending.filter(
+    (item) =>
+      (!deferred || Boolean(item.email.ownerUserId)) &&
+      Boolean(item.email.receivedAt),
+  );
+  if (!eligible.length) return 0;
+
   const candidates: Array<{
     item: (typeof pending)[number];
     preloadedMail: RetainedMail;
     evidence: RecordShipmentEvidenceInput;
   }> = [];
-  for (const item of pending) {
-    if (deferred && !item.email.ownerUserId) continue;
+  if (eligible.length === 1) {
+    const item = eligible[0]!;
     const resolved = await resolveDeliveredOrderMailEvidence(db, item, {
       deferred,
       preloadedMail: preloadedFor(item.email.orderMailId),
     });
-    if (!resolved) continue;
-    candidates.push({
-      item,
-      preloadedMail: resolved.preloadedMail,
-      evidence: resolved.evidence,
-    });
+    if (resolved) {
+      candidates.push({
+        item,
+        preloadedMail: resolved.preloadedMail,
+        evidence: resolved.evidence,
+      });
+    }
+  } else {
+    const preflighted = await preflightDeliveredOrderMailTargets(db, eligible);
+    for (const { item, precomputed } of preflighted) {
+      const resolved = await resolveDeliveredOrderMailEvidence(db, item, {
+        deferred,
+        preloadedMail: preloadedFor(item.email.orderMailId),
+        precomputed,
+      });
+      if (!resolved) continue;
+      candidates.push({
+        item,
+        preloadedMail: resolved.preloadedMail,
+        evidence: resolved.evidence,
+      });
+    }
   }
   if (!candidates.length) return 0;
 
@@ -824,15 +836,15 @@ async function linkResolvableShipments(
   db: Database,
   shipmentIds: readonly ShipmentId[],
 ): Promise<boolean> {
+  const matched = await preflightUnlinkedShipments(db, shipmentIds);
+  if (!matched.length) return false;
   let linked = false;
-  for (let start = 0; start < shipmentIds.length; start += CONVERGE_CHUNK) {
-    const chunk = shipmentIds.slice(start, start + CONVERGE_CHUNK);
-    const matched = await preflightUnlinkedShipments(db, chunk);
-    if (!matched.length) continue;
+  for (let start = 0; start < matched.length; start += CONVERGE_CHUNK) {
+    const chunk = matched.slice(start, start + CONVERGE_CHUNK);
     await withMoneyLock(
       db,
       async (tx) => {
-        const joined = await convergeUnlinkedShipments(tx, matched);
+        const joined = await convergeUnlinkedShipments(tx, chunk);
         if (joined.length) linked = true;
       },
       { label: "shipment.converge_unlinked" },

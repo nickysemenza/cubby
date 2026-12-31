@@ -1,3 +1,4 @@
+import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -14,6 +15,11 @@ import {
   memberImportWorld,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import {
+  resolveShipmentPurchaseFromSources,
+  resolveShipmentsPurchasesFromSources,
+} from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import * as moneyLock from "~/server/db/money-lock";
 import {
@@ -22,6 +28,8 @@ import {
   withMoneyScope,
 } from "~/server/db/money-lock";
 import {
+  email,
+  emailTrackingRef,
   orderMail,
   orderMailEvent,
   shipment,
@@ -484,5 +492,313 @@ describe("shipment convergence lock contention & revalidation", () => {
     expect(recorded).toBe(1);
     expect(lockSpy).toHaveBeenCalled();
     expect(discoveryLocks).toEqual([true]);
+  });
+
+  it("keeps convergeShipmentsPage queries flat O(1) as unlinked unreviewed Shipments scale (including candidate-heavy unlinked merchant Emails and out-of-window resolvedTracking)", async () => {
+    const { party, vendor: seller } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+    );
+    const oldOrder = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      { vendorId: seller.id, orderId: "SYN-OLD-REUSED", date: "2024-01-10" },
+      ctx.actor,
+    );
+
+    const seedUnlinkedBatch = async (start: number, count: number) => {
+      for (let i = start; i < start + count; i += 1) {
+        const trackingNumber = `1Z999AA10${String(1000000 + i)}`;
+        const isSms = i % 2 === 0;
+        await recordShipmentEvidence(
+          ctx.db,
+          {
+            source: isSms
+              ? {
+                  kind: "sms_message",
+                  externalKey: `sms-scale-${i}`,
+                  sender: "+15550100001",
+                  sentAt: { kind: "date", value: "2026-07-06" },
+                  capturedAt: "2026-07-06T12:00:00Z",
+                  content: `Carrier alert for ${trackingNumber}`,
+                }
+              : {
+                  kind: "tracking_page",
+                  url: `https://carrier.example/track/${trackingNumber}`,
+                  externalKey: `web-scale-${i}`,
+                  capturedAt: "2026-07-06T12:00:00Z",
+                  content: `Tracking ${trackingNumber} in transit`,
+                },
+            purchaseId: null,
+            shipments: [
+              {
+                shipmentId: null,
+                sourceShipmentKey: trackingNumber,
+                distinctPackageEvidence: null,
+                carrierId: null,
+                carrierName: "UPS",
+                trackingNumber,
+                extraTrackingNumbers: [],
+                purpose: "incoming",
+                observations: [
+                  {
+                    sourceEventKey: `scale-${i}:transit`,
+                    kind: "in_transit",
+                    time: { kind: "date", value: "2026-07-06" },
+                    timeBasis: "stated_event",
+                    rawStatus: "In transit",
+                    location: null,
+                    carrierId: null,
+                    carrierName: "UPS",
+                    trackingNumber,
+                  },
+                ],
+              },
+            ],
+          },
+          ctx.actor,
+        );
+        if (isSms) {
+          // Matching merchant Email in window WITHOUT any Purchase link:
+          // prefilter must reject it without falling back to per-shipment SQL.
+          const unlinkedMail = await retainedMailFixture(ctx.db, {
+            ledgerPartyId: party.id,
+            vendorId: seller.id,
+            messageId: `msg-unlinked-track-${i}`,
+            checksum: `a${String(i).padStart(63, "0")}`,
+            subject: `Your shipment ${trackingNumber}`,
+            bodyText: `Tracking ${trackingNumber} is on the way.`,
+            receivedAt: new Date("2026-07-05T12:00:00Z"),
+          });
+          await getDb(ctx.db)
+            .update(email)
+            .set({
+              mailKeysChecksum: unlinkedMail.rawChecksum,
+              trackingKeys: [{ number: trackingNumber, carrier: "UPS" }],
+            })
+            .where(eq(email.id, unlinkedMail.emailId));
+          await getDb(ctx.db).insert(emailTrackingRef).values({
+            emailId: unlinkedMail.emailId,
+            normalizedNumber: trackingNumber,
+            carrier: "UPS",
+          });
+
+          // Historical linked Email with resolvedTracking outside the identity
+          // window: bounded receivedAt filter must exclude it in the prefilter.
+          const oldMail = await retainedMailFixture(ctx.db, {
+            ledgerPartyId: party.id,
+            vendorId: seller.id,
+            messageId: `msg-old-resolved-track-${i}`,
+            checksum: `b${String(i).padStart(63, "0")}`,
+            subject: `Old order ${trackingNumber}`,
+            bodyText: `Old shipment ${trackingNumber}.`,
+            receivedAt: new Date("2024-01-10T12:00:00Z"),
+          });
+          await getDb(ctx.db)
+            .update(email)
+            .set({
+              mailKeysChecksum: oldMail.rawChecksum,
+              structuredSignals: {
+                version: 1,
+                parcels: [],
+                orders: [],
+                carrierFeed: null,
+                letterOnly: false,
+                trackingLinks: [],
+                resolvedTracking: [
+                  {
+                    number: trackingNumber,
+                    carrier: "UPS",
+                    order: "SYN-OLD-REUSED",
+                  },
+                ],
+              },
+            })
+            .where(eq(email.id, oldMail.emailId));
+          const [oldEvent] = await getDb(ctx.db)
+            .insert(orderMailEvent)
+            .values({
+              orderMailId: oldMail.id,
+              event: "shipped",
+              orderId: "SYN-OLD-REUSED",
+              sourceKey: `old-reused-${i}:shipped`,
+            })
+            .returning();
+          await publishEmailLinkDecision(ctx.db, {
+            emailId: oldMail.emailId,
+            eventId: oldEvent!.id,
+            purchaseId: oldOrder.id,
+            decision: "linked",
+            evidenceChecksum: oldMail.rawChecksum,
+            proposedBy: "agent",
+            decidedByUserId: ctx.actor.userId,
+          });
+        }
+      }
+    };
+
+    const measure = () =>
+      withDatabaseOperationMetrics(async (metrics) => {
+        const page = await convergeShipmentsPage(ctx.db, null);
+        return { page, queryCount: metrics.queryCount };
+      });
+
+    await seedUnlinkedBatch(0, 4);
+    const small = await measure();
+    expect(small.page.linked).toBe(false);
+    expect(small.page.after).toBeNull();
+
+    await seedUnlinkedBatch(4, 10);
+    const large = await measure();
+    expect(large.page.linked).toBe(false);
+    expect(large.page.after).toBeNull();
+
+    // Must stay flat O(1) — zero per-shipment SQL scaling even with unlinked
+    // merchant Emails and out-of-window resolvedTracking candidates.
+    expect(large.queryCount).toBe(small.queryCount);
+    expect(large.queryCount).toBeLessThanOrEqual(8);
+  });
+
+  it("normalizes uppercase Shipment UUIDs in single and batched purchase resolution", async () => {
+    const { vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+    const order = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: seller.id,
+        orderId: "SYN-UPPERCASE-UUID",
+        date: "2026-07-08",
+      },
+      ctx.actor,
+    );
+    const created = await seedTransitShipment({
+      trackingNumber: "UPPER-UUID-1",
+      externalKey: "upper-uuid-1",
+      capturedAt: "2026-07-08T12:00:00Z",
+      eventDate: "2026-07-08",
+      purchaseId: null,
+    });
+    const [row] = await getDb(ctx.db)
+      .select({ id: shipment.id })
+      .from(shipment)
+      .where(eq(shipment.shortcode, created.shipmentIds[0]!));
+    const upperId = parseEntityId("shipment", row!.id.toUpperCase());
+
+    const single = await resolveShipmentPurchaseFromSources(ctx.db, upperId, {
+      extraOrderIds: ["SYN-UPPERCASE-UUID"],
+    });
+    expect(single).toEqual({
+      purchaseId: order.id,
+      orderId: "SYN-UPPERCASE-UUID",
+    });
+
+    const batched = await resolveShipmentsPurchasesFromSources(
+      ctx.db,
+      [upperId],
+      new Map([[upperId, { extraOrderIds: ["SYN-UPPERCASE-UUID"] }]]),
+    );
+    expect(batched.get(row!.id)).toEqual({
+      purchaseId: order.id,
+      orderId: "SYN-UPPERCASE-UUID",
+    });
+  });
+
+  it("keeps convergeDeliveredOrderMail queries flat O(1) and skips R2 reads when Shipments are already delivered", async ({
+    onTestFinished,
+  }) => {
+    const { party, vendor: seller } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+    );
+    const purchaseIds: Parameters<
+      typeof convergeDeliveredOrderMail
+    >[1]["purchaseIds"][number][] = [];
+
+    const seedClosedDeliveredPair = async (index: number) => {
+      const orderId = `SYN-CLOSED-DELIV-${index}`;
+      const order = await createPurchaseEventRecord(
+        ctx.db,
+        "purchase",
+        { vendorId: seller.id, orderId, date: "2026-07-07" },
+        ctx.actor,
+      );
+      await recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "tracking_page",
+            url: `https://carrier.example/track/CLOSED-${index}`,
+            externalKey: `closed-deliv-${index}`,
+            capturedAt: "2026-07-07T18:00:00Z",
+            content: `Package CLOSED-${index} delivered`,
+          },
+          purchaseId: order.shortcode,
+          shipments: [
+            {
+              shipmentId: null,
+              sourceShipmentKey: `CLOSED-${index}`,
+              distinctPackageEvidence: null,
+              carrierId: null,
+              carrierName: "Synthetic Parcel Carrier",
+              trackingNumber: `CLOSED-${index}`,
+              extraTrackingNumbers: [],
+              purpose: "incoming",
+              observations: [
+                {
+                  sourceEventKey: `closed-deliv-${index}:delivered`,
+                  kind: "delivered",
+                  time: { kind: "date", value: "2026-07-07" },
+                  timeBasis: "stated_event",
+                  rawStatus: "Delivered",
+                  location: null,
+                  carrierId: null,
+                  carrierName: "Synthetic Parcel Carrier",
+                  trackingNumber: `CLOSED-${index}`,
+                },
+              ],
+            },
+          ],
+        },
+        ctx.actor,
+      );
+      await seedPendingDeliveredMail({
+        ledgerPartyId: party.id,
+        vendorId: seller.id,
+        purchaseId: order.id,
+        orderId,
+        messageId: `msg-closed-deliv-${index}`,
+        checksum: String(index % 10).repeat(64),
+        subject: `Delivered order ${orderId}`,
+        bodyText: `Order ${orderId} was delivered.`,
+        sourceKey: `syn-closed-deliv-${index}:delivered`,
+      });
+      purchaseIds.push(order.id);
+    };
+
+    const r2Spy = vi.spyOn(contentStorage, "getOrderMailContent");
+    onTestFinished(() => r2Spy.mockRestore());
+
+    const measure = () =>
+      withDatabaseOperationMetrics(async (metrics) => {
+        const recorded = await convergeDeliveredOrderMail(ctx.db, {
+          purchaseIds,
+        });
+        return { recorded, queryCount: metrics.queryCount };
+      });
+
+    for (let i = 0; i < 2; i += 1) await seedClosedDeliveredPair(i);
+    r2Spy.mockClear();
+    const small = await measure();
+    expect(small.recorded).toBe(0);
+    expect(r2Spy).not.toHaveBeenCalled();
+
+    for (let i = 2; i < 10; i += 1) await seedClosedDeliveredPair(i);
+    r2Spy.mockClear();
+    const large = await measure();
+    expect(large.recorded).toBe(0);
+
+    expect(large.queryCount).toBe(small.queryCount);
+    expect(large.queryCount).toBeLessThanOrEqual(8);
+    expect(r2Spy).not.toHaveBeenCalled();
   });
 });

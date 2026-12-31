@@ -33,7 +33,7 @@ import {
   shipmentTrackingIdentityNumber,
 } from "@cubby/schemas/shipment-fields";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
-import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { emailLinkDecisionsForEmailSql } from "~/domains/email/server/repo/email-decision-sql";
@@ -469,13 +469,14 @@ export async function findPurchaseForShopOrderViaShipment(
 }
 
 interface ShipmentOrderPurchaseLookup {
+  shipmentId: ShipmentId;
   orderId: string;
   vendorId: VendorId | null;
   ownerIds: readonly LedgerPartyId[];
 }
 
 /**
- * Resolves a strictly unique live `Purchase` for an explicit `orderId`
+ * Resolves a strictly unique live `Purchase` per explicit `orderId`
  * (optionally narrowed by `vendorId`) when owner evidence does not conflict.
  * Matches `Purchase.orderId` directly, or—when a Shop/bank-created Purchase
  * has no `orderId` yet—a live sibling `Shipment` already linked to that
@@ -485,61 +486,134 @@ interface ShipmentOrderPurchaseLookup {
  * party ownership so another member's equal order is ambiguity, never a
  * filtered-out rival.
  */
-async function findUniquePurchaseForShipmentOrder(
+async function findUniquePurchasesForShipmentOrdersBatch(
   db: RepositoryQueryInput,
-  input: ShipmentOrderPurchaseLookup,
-): Promise<PurchaseId | null> {
-  if (!normalizeOrderKey(input.orderId)) return null;
-  const q = repositoryQueries(db);
-  const matches = await q
-    .select({
-      id: purchase.id,
-      purchaserOverrideId: purchase.purchaserOverrideId,
-      accountPartyId: vendorAccount.ledgerPartyId,
-    })
-    .from(purchase)
-    .leftJoin(
-      vendorAccount,
-      and(
-        eq(vendorAccount.id, purchase.vendorAccountId),
-        notDeleted(vendorAccount),
-      ),
-    )
-    .where(
-      and(
-        notDeleted(purchase),
-        or(
-          matchingOrderIdSql(purchase.orderId, sql`${input.orderId}::text`),
-          and(
-            isNull(purchase.orderId),
-            sql`EXISTS (
-              SELECT 1 FROM "Shipment" sibling
-              WHERE sibling."purchaseId" = ${purchase.id}
-                AND ${notDeleted("sibling")}
-                AND ${matchingOrderIdSql(sql`sibling."orderId"`, sql`${input.orderId}::text`)}
-            )`,
-          ),
-        ),
-        input.vendorId ? eq(purchase.vendorId, input.vendorId) : undefined,
-      ),
-    )
-    .limit(2);
+  lookups: readonly ShipmentOrderPurchaseLookup[],
+): Promise<Map<ShipmentId, PurchaseId>> {
+  const valid = lookups.filter((lookup) =>
+    Boolean(normalizeOrderKey(lookup.orderId)),
+  );
+  if (!valid.length) return new Map();
 
-  if (matches.length !== 1) return null;
-  const match = matches[0]!;
-  for (const ownerId of input.ownerIds) {
+  const req = requestedRows(
+    valid.map((lookup) => ({
+      shipmentId: lookup.shipmentId,
+      orderId: lookup.orderId,
+      vendorId: lookup.vendorId,
+    })),
+    { shipmentId: "uuid", orderId: "text", vendorId: "uuid" },
+    "req",
+  );
+  const rows = await repositoryQueries(db).execute<{
+    shipmentId: string;
+    purchaseId: string;
+    purchaserOverrideId: string | null;
+    accountPartyId: string | null;
+  }>(sql`
+    WITH req AS MATERIALIZED (
+      SELECT
+        ${req.col("shipmentId")} AS "shipmentId",
+        ${req.col("orderId")} AS "orderId",
+        ${req.col("vendorId")} AS "vendorId"
+      FROM ${req.from}
+    ),
+    direct_matches AS (
+      SELECT
+        r."shipmentId",
+        p.id AS "purchaseId",
+        p."purchaserOverrideId",
+        account."ledgerPartyId" AS "accountPartyId"
+      FROM req r
+      JOIN "Purchase" p
+        ON ${notDeleted("p")}
+        AND ${matchingOrderIdSql(sql`p."orderId"`, sql`r."orderId"`)}
+        AND (r."vendorId" IS NULL OR p."vendorId" = r."vendorId")
+      LEFT JOIN "VendorAccount" account
+        ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+    ),
+    sibling_matches AS (
+      SELECT
+        r."shipmentId",
+        p.id AS "purchaseId",
+        p."purchaserOverrideId",
+        account."ledgerPartyId" AS "accountPartyId"
+      FROM req r
+      JOIN "Shipment" sibling
+        ON ${notDeleted("sibling")}
+        AND sibling."purchaseId" IS NOT NULL
+        AND ${matchingOrderIdSql(sql`sibling."orderId"`, sql`r."orderId"`)}
+      JOIN "Purchase" p
+        ON p.id = sibling."purchaseId"
+        AND ${notDeleted("p")}
+        AND p."orderId" IS NULL
+        AND (r."vendorId" IS NULL OR p."vendorId" = r."vendorId")
+      LEFT JOIN "VendorAccount" account
+        ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+    ),
+    all_matches AS (
+      SELECT DISTINCT
+        "shipmentId",
+        "purchaseId",
+        "purchaserOverrideId",
+        "accountPartyId"
+      FROM (
+        SELECT * FROM direct_matches
+        UNION ALL
+        SELECT * FROM sibling_matches
+      ) combined
+    ),
+    ranked AS (
+      SELECT
+        "shipmentId"::text AS "shipmentId",
+        "purchaseId"::text AS "purchaseId",
+        "purchaserOverrideId"::text AS "purchaserOverrideId",
+        "accountPartyId"::text AS "accountPartyId",
+        row_number() OVER (PARTITION BY "shipmentId" ORDER BY "purchaseId") AS rn
+      FROM all_matches
+    )
+    SELECT "shipmentId", "purchaseId", "purchaserOverrideId", "accountPartyId"
+    FROM ranked
+    WHERE rn <= 2
+  `);
+
+  const byShipment = new Map<
+    ShipmentId,
+    Array<{
+      purchaseId: PurchaseId;
+      purchaserOverrideId: string | null;
+      accountPartyId: string | null;
+    }>
+  >();
+  for (const row of rows.rows) {
+    const sid = parseEntityId("shipment", row.shipmentId);
+    const list = byShipment.get(sid) ?? [];
+    list.push({
+      purchaseId: parseEntityId("purchase", row.purchaseId),
+      purchaserOverrideId: row.purchaserOverrideId,
+      accountPartyId: row.accountPartyId,
+    });
+    byShipment.set(sid, list);
+  }
+
+  const resolved = new Map<ShipmentId, PurchaseId>();
+  for (const lookup of valid) {
+    const matches = byShipment.get(lookup.shipmentId);
+    if (!matches || matches.length !== 1) continue;
+    const match = matches[0]!;
     if (
-      !purchaseOwnerMatchesParty({
-        purchaserOverrideId: match.purchaserOverrideId,
-        accountPartyId: match.accountPartyId,
-        partyId: ownerId,
-        mode: "allowUnowned",
-      })
+      lookup.ownerIds.every((ownerId) =>
+        purchaseOwnerMatchesParty({
+          purchaserOverrideId: match.purchaserOverrideId,
+          accountPartyId: match.accountPartyId,
+          partyId: ownerId,
+          mode: "allowUnowned",
+        }),
+      )
     ) {
-      return null;
+      resolved.set(lookup.shipmentId, match.purchaseId);
     }
   }
-  return match.id;
+  return resolved;
 }
 
 export interface ResolvedShipmentPurchase {
@@ -636,66 +710,130 @@ export function emailTrackingRefCandidatesSql(
   `;
 }
 
+interface TrackingLinkedPurchaseLookup {
+  shipmentId: ShipmentId;
+  trackingNumbers: readonly string[];
+  ownerIds: readonly string[];
+  windowStart: Date;
+  windowEnd: Date;
+}
+
 /**
  * Live Purchases directly linked (accepted order, active link decision) to a
- * live Email of one of the Shipment's source owners that prints one of the
+ * live Email of one of each Shipment's source owners that prints one of the
  * Shipment's tracking numbers within the Shipment's identity period (carriers
  * reuse numbers). Direct links only: a Purchase reached through this Shipment
  * would be circular.
  */
-async function findTrackingLinkedPurchases(
+async function findTrackingLinkedPurchasesBatch(
   db: RepositoryQueryInput,
-  input: {
-    trackingNumbers: readonly string[];
-    ownerIds: readonly string[];
-    windowStart: Date;
-    windowEnd: Date;
-  },
-): Promise<TrackingLinkedPurchase[]> {
-  if (!input.ownerIds.length) return [];
-  const trackingRefBranch = emailTrackingRefCandidatesSql(
-    input.trackingNumbers,
+  lookups: readonly TrackingLinkedPurchaseLookup[],
+): Promise<Map<ShipmentId, TrackingLinkedPurchase[]>> {
+  const active = lookups.filter(
+    (lookup) => lookup.ownerIds.length > 0 && lookup.trackingNumbers.length > 0,
   );
-  if (!trackingRefBranch) return [];
+  if (!active.length) return new Map();
+
+  const allTrackingNumbers = [
+    ...new Set(active.flatMap((lookup) => lookup.trackingNumbers)),
+  ];
+  const trackingRefBranch = emailTrackingRefCandidatesSql(allTrackingNumbers);
+  if (!trackingRefBranch) return new Map();
+
+  const allOwnerIds = [...new Set(active.flatMap((lookup) => lookup.ownerIds))];
+  const payload = active.map((lookup) => ({
+    shipmentId: lookup.shipmentId,
+    trackingNumbers: [...lookup.trackingNumbers],
+    ownerIds: [...lookup.ownerIds],
+    windowStart: lookup.windowStart.toISOString(),
+    windowEnd: lookup.windowEnd.toISOString(),
+  }));
+
   const rows = await repositoryQueries(db).execute<{
+    shipmentId: string;
     purchaseId: string;
     vendorId: string | null;
     purchaserOverrideId: string | null;
     accountPartyId: string | null;
   }>(sql`
-    WITH candidate_emails AS MATERIALIZED (
+    WITH req AS MATERIALIZED (
+      SELECT
+        r."shipmentId",
+        ARRAY(SELECT jsonb_array_elements_text(r."trackingNumbers")) AS "trackingNumbers",
+        ARRAY(SELECT (jsonb_array_elements_text(r."ownerIds"))::uuid) AS "ownerIds",
+        r."windowStart",
+        r."windowEnd"
+      FROM jsonb_to_recordset(${JSON.stringify(payload)}::jsonb)
+        AS r("shipmentId" uuid, "trackingNumbers" jsonb, "ownerIds" jsonb, "windowStart" timestamp, "windowEnd" timestamp)
+    ),
+    candidate_emails AS MATERIALIZED (
       ${trackingRefBranch}
+    ),
+    email_matches AS MATERIALIZED (
+      SELECT DISTINCT
+        "Email"."ledgerPartyId",
+        "Email"."receivedAt",
+        ${shipmentTrackingComparisonKeySql(sql`tk.entry->>'number'`)} AS "trackingNumber",
+        p.id AS "purchaseId",
+        p."vendorId",
+        p."purchaserOverrideId",
+        account."ledgerPartyId" AS "accountPartyId"
+      FROM candidate_emails c
+      JOIN "Email" ON "Email".id = c.id
+      CROSS JOIN LATERAL jsonb_array_elements("Email"."trackingKeys") tk(entry)
+      CROSS JOIN LATERAL (${directEmailPurchaseAssociationsSql()}) linked
+      JOIN "Purchase" p ON p.id = linked."purchaseId" AND ${notDeleted("p")}
+      LEFT JOIN "VendorAccount" account
+        ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+      WHERE ${notDeleted("Email")}
+        AND "Email"."ledgerPartyId" = ANY(${uuidArrayParam(allOwnerIds)})
+        AND jsonb_typeof("Email"."trackingKeys") = 'array'
+        AND ${shipmentTrackingComparisonKeySql(sql`tk.entry->>'number'`)}
+          = ANY(${textArrayParam(allTrackingNumbers)})
+    ),
+    per_shipment AS (
+      SELECT DISTINCT
+        r."shipmentId",
+        m."purchaseId",
+        m."vendorId",
+        m."purchaserOverrideId",
+        m."accountPartyId"
+      FROM req r
+      JOIN email_matches m
+        ON m."trackingNumber" = ANY(r."trackingNumbers")
+        AND m."ledgerPartyId" = ANY(r."ownerIds")
+        AND m."receivedAt" BETWEEN
+          r."windowStart" - make_interval(days => ${SHIPMENT_IDENTITY_PERIOD_DAYS})
+          AND r."windowEnd" + make_interval(days => ${SHIPMENT_IDENTITY_PERIOD_DAYS})
+    ),
+    ranked AS (
+      SELECT
+        "shipmentId"::text AS "shipmentId",
+        "purchaseId"::text AS "purchaseId",
+        "vendorId"::text AS "vendorId",
+        "purchaserOverrideId"::text AS "purchaserOverrideId",
+        "accountPartyId"::text AS "accountPartyId",
+        row_number() OVER (PARTITION BY "shipmentId" ORDER BY "purchaseId") AS rn
+      FROM per_shipment
     )
-    SELECT DISTINCT
-      p.id AS "purchaseId",
-      p."vendorId",
-      p."purchaserOverrideId",
-      account."ledgerPartyId" AS "accountPartyId"
-    FROM candidate_emails c
-    JOIN "Email" ON "Email".id = c.id
-    CROSS JOIN LATERAL (${directEmailPurchaseAssociationsSql()}) linked
-    JOIN "Purchase" p ON p.id = linked."purchaseId" AND ${notDeleted("p")}
-    LEFT JOIN "VendorAccount" account
-      ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-    WHERE ${notDeleted("Email")}
-      AND "Email"."ledgerPartyId" = ANY(${uuidArrayParam([...input.ownerIds])})
-      AND "Email"."receivedAt" BETWEEN
-        ${input.windowStart.toISOString()}::timestamp - make_interval(days => ${SHIPMENT_IDENTITY_PERIOD_DAYS})
-        AND ${input.windowEnd.toISOString()}::timestamp + make_interval(days => ${SHIPMENT_IDENTITY_PERIOD_DAYS})
-      AND jsonb_typeof("Email"."trackingKeys") = 'array'
-      AND EXISTS (
-        SELECT 1 FROM jsonb_array_elements("Email"."trackingKeys") tk(entry)
-        WHERE ${shipmentTrackingComparisonKeySql(sql`tk.entry->>'number'`)}
-          = ANY(${textArrayParam([...input.trackingNumbers])})
-      )
-    LIMIT 10
+    SELECT "shipmentId", "purchaseId", "vendorId", "purchaserOverrideId", "accountPartyId"
+    FROM ranked
+    WHERE rn <= 10
   `);
-  return rows.rows.map((row) => ({
-    purchaseId: parseEntityId("purchase", row.purchaseId),
-    vendorId: row.vendorId ? parseEntityId("vendor", row.vendorId) : null,
-    purchaserOverrideId: row.purchaserOverrideId,
-    accountPartyId: row.accountPartyId,
-  }));
+
+  const byShipment = new Map<ShipmentId, TrackingLinkedPurchase[]>();
+  for (const row of rows.rows) {
+    const sid = parseEntityId("shipment", row.shipmentId);
+    const list = byShipment.get(sid) ?? [];
+    list.push({
+      purchaseId: parseEntityId("purchase", row.purchaseId),
+      vendorId: row.vendorId ? parseEntityId("vendor", row.vendorId) : null,
+      purchaserOverrideId: row.purchaserOverrideId,
+      accountPartyId: row.accountPartyId,
+    });
+    byShipment.set(sid, list);
+  }
+  return byShipment;
 }
 
 /**
@@ -950,36 +1088,254 @@ async function resolveCarrierOnlyPurchase(
   };
 }
 
-/** Carrier alerts and tracking mirrors describe the parcel without establishing a buyer. */
-async function shipmentPurchaseSources(
+type CarrierOnlyCandidateInput = {
+  shipmentId: ShipmentId;
+  trackingNumber: string;
+  carrierName: string | null;
+  requiredEmailId?: EmailId;
+  checkoutId?: ShopOrderId;
+  noticeOwner: LedgerPartyId | null;
+  mirrorOwner: LedgerPartyId | null;
+};
+
+const canonicalShipmentId = (id: ShipmentId): ShipmentId =>
+  parseEntityId("shipment", id.toLowerCase());
+
+/**
+ * Sound superset prefilter for a batch of carrier-only Shipments. Returns every
+ * `shipmentId` that has at least one bounded-window candidate Email with a
+ * direct live Purchase association (`EmailTrackingRef` or indexed
+ * `structuredSignals->'resolvedTracking'`), checkout override, short tracking
+ * key, or active `vendor_export` shipping-label Purchase in window, so unlinked
+ * carrier-only parcels (including pages with unlinked merchant Emails) resolve
+ * to `null` in one query without duplicating {@link resolveCarrierOnlyPurchase}.
+ */
+async function filterCarrierOnlyCandidates(
   db: RepositoryQueryInput,
-  shipmentRow: { id: ShipmentId; trackingNumber: string | null },
-) {
+  items: readonly CarrierOnlyCandidateInput[],
+): Promise<Set<ShipmentId>> {
+  const candidates = new Set<ShipmentId>();
+  const toPrefilter: Array<{
+    shipmentId: ShipmentId;
+    number: string;
+    refKey: string;
+    mirrorOwner: LedgerPartyId | null;
+  }> = [];
+
+  for (const item of items) {
+    const shipmentId = canonicalShipmentId(item.shipmentId);
+    const number = shipmentTrackingIdentityNumber(item.trackingNumber);
+    if (number.length < 8 || !/\d/u.test(number)) continue;
+    const refKey = shipmentTrackingComparisonKey(number);
+    if (item.checkoutId || refKey.length < 8) {
+      candidates.add(shipmentId);
+      continue;
+    }
+    toPrefilter.push({
+      shipmentId,
+      number,
+      refKey,
+      mirrorOwner:
+        item.mirrorOwner && item.carrierName ? item.mirrorOwner : null,
+    });
+  }
+
+  if (!toPrefilter.length) return candidates;
+
+  const refBranch = emailTrackingRefCandidatesSql(
+    toPrefilter.map((row) => row.refKey),
+  );
+  if (!refBranch) {
+    for (const row of toPrefilter) candidates.add(row.shipmentId);
+    return candidates;
+  }
+
+  const req = requestedRows(
+    toPrefilter.map((row) => ({
+      shipmentId: row.shipmentId,
+      number: row.number,
+      mirrorOwner: row.mirrorOwner,
+    })),
+    { shipmentId: "uuid", number: "text", mirrorOwner: "uuid" },
+    "req",
+  );
+  const hasMirrorLookups = toPrefilter.some((row) => row.mirrorOwner !== null);
+
+  const hitRows = await repositoryQueries(db).execute<{ shipmentId: string }>(
+    sql`
+      WITH req AS MATERIALIZED (
+        SELECT
+          ${req.col("shipmentId")} AS "shipmentId",
+          ${req.col("number")} AS number,
+          ${req.col("mirrorOwner")} AS "mirrorOwner"
+        FROM ${req.from}
+      ),
+      req_windows AS MATERIALIZED (
+        SELECT
+          r."shipmentId",
+          r.number,
+          r."mirrorOwner",
+          w.first_day,
+          w.last_day,
+          ((w.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int)::timestamp
+            AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_from,
+          ((w.first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS + 1}::int)::timestamp
+            AT TIME ZONE 'America/Los_Angeles' AT TIME ZONE 'UTC') AS received_to
+        FROM req r
+        CROSS JOIN LATERAL ${shipmentIdentityWindowSql(sql`r."shipmentId"`)} w
+      ),
+      window_bounds AS MATERIALIZED (
+        SELECT
+          min(received_from) AS min_from,
+          max(received_to) AS max_to
+        FROM req_windows
+      ),
+      ref_emails AS MATERIALIZED (
+        ${refBranch}
+      ),
+      email_hits AS (
+        SELECT DISTINCT r."shipmentId"
+        FROM ref_emails c
+        JOIN "Email" ON "Email".id = c.id
+        JOIN req_windows r
+          ON "Email"."receivedAt" >= r.received_from
+          AND "Email"."receivedAt" < r.received_to
+          AND "Email"."trackingKeys" @> jsonb_build_array(jsonb_build_object('number', r.number))
+        WHERE ${notDeleted("Email")}
+          AND "Email"."mailKeysChecksum" = "Email".checksum
+          AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
+          AND NOT ${isNotificationSenderSql(sql`"Email"`)}
+          AND EXISTS (
+            SELECT 1
+            FROM LATERAL (${directEmailPurchaseAssociationsSql()}) linked
+            JOIN "Purchase" p ON p.id = linked."purchaseId" AND ${notDeleted("p")}
+          )
+      ),
+      resolved_tracking_hits AS (
+        SELECT DISTINCT r."shipmentId"
+        FROM "Email"
+        JOIN req_windows r
+          ON "Email"."receivedAt" >= r.received_from
+          AND "Email"."receivedAt" < r.received_to
+          AND "Email"."structuredSignals"->'resolvedTracking' @> jsonb_build_array(jsonb_build_object('number', r.number))
+        WHERE ${notDeleted("Email")}
+          AND "Email"."receivedAt" >= (SELECT min_from FROM window_bounds)
+          AND "Email"."receivedAt" < (SELECT max_to FROM window_bounds)
+          AND "Email"."mailKeysChecksum" = "Email".checksum
+          AND "Email"."structuredSignals" IS NOT NULL
+          AND "Email"."structuredSignals" ? 'resolvedTracking'
+          AND "Email"."structuredSignals"->>'carrierFeed' IS NULL
+          AND NOT ${isNotificationSenderSql(sql`"Email"`)}
+          AND EXISTS (
+            SELECT 1
+            FROM LATERAL (${directEmailPurchaseAssociationsSql()}) linked
+            JOIN "Purchase" p ON p.id = linked."purchaseId" AND ${notDeleted("p")}
+          )
+      )
+      ${
+        hasMirrorLookups
+          ? sql`,
+      mirror_hits AS (
+        SELECT DISTINCT r."shipmentId"
+        FROM req_windows r
+        JOIN "SourceOrderObservation" obs
+          ON obs."sourceKind" = ${importSourceKind.enum.vendor_export}
+          AND obs."ledgerPartyId" = r."mirrorOwner"
+          AND obs.extraction->>'status' = ${"ready" satisfies ImportExtractionOutcome["status"]}
+        JOIN "Purchase" p
+          ON p.id = obs."purchaseId"
+          AND p."vendorId" = obs."vendorId"
+          AND ${notDeleted("p")}
+          AND p."lifecycleDisposition" = ${purchaseLifecycleDisposition.enum.active}
+          AND p.date BETWEEN r.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int
+            AND r.first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE
+            WHEN jsonb_typeof(obs.extraction#>'{candidate,shipments}') = 'array'
+              THEN obs.extraction#>'{candidate,shipments}'
+            ELSE '[]'::jsonb
+          END
+        ) parcel
+        WHERE r."mirrorOwner" IS NOT NULL
+          AND ${shipmentTrackingKeySql(sql`parcel->>'trackingNumber'`)} = r.number
+      )`
+          : sql.empty()
+      }
+      SELECT "shipmentId"::text AS "shipmentId" FROM email_hits
+      UNION
+      SELECT "shipmentId"::text AS "shipmentId" FROM resolved_tracking_hits
+      ${
+        hasMirrorLookups
+          ? sql`
+      UNION
+      SELECT "shipmentId"::text AS "shipmentId" FROM mirror_hits`
+          : sql.empty()
+      }
+    `,
+  );
+
+  for (const row of hitRows.rows) {
+    candidates.add(parseEntityId("shipment", row.shipmentId.toLowerCase()));
+  }
+  return candidates;
+}
+
+type ShipmentPurchaseSourceRow = {
+  ownerId: LedgerPartyId | null;
+  emailId: string | null;
+  shopOrderId: string | null;
+  mirrorCarrier: string | null;
+  carrierOnly: boolean;
+  neutral: boolean;
+  sender: string | null;
+  subject: string | null;
+  retained: ExtractedCaptureEvidence | null;
+};
+
+/** Carrier alerts and tracking mirrors describe the parcel without establishing a buyer. */
+async function shipmentPurchaseSourcesByShipment(
+  db: RepositoryQueryInput,
+  shipmentRows: readonly { id: ShipmentId; trackingNumber: string | null }[],
+): Promise<Map<ShipmentId, ShipmentPurchaseSourceRow[]>> {
+  const byShipment = new Map<ShipmentId, ShipmentPurchaseSourceRow[]>();
+  if (!shipmentRows.length) return byShipment;
+  const normalizedRows = shipmentRows.map((row) => ({
+    id: canonicalShipmentId(row.id),
+    trackingNumber: row.trackingNumber,
+  }));
+  for (const row of normalizedRows) byShipment.set(row.id, []);
+
   const q = repositoryQueries(db);
-  const shipmentId = shipmentRow.id;
+  const targetReq = requestedRows(
+    normalizedRows,
+    { id: "uuid", trackingNumber: "text" },
+    "target",
+  );
+  const shipmentIds = normalizedRows.map((row) => row.id);
+
   // Retired sources still constrain ownership but cannot prove a carrier exception.
-  const captures = await q.execute<{
-    ownerId: LedgerPartyId | null;
-    emailId: string | null;
-    shopOrderId: string | null;
-    mirrorCarrier: string | null;
-    carrierOnly: boolean;
-    neutral: boolean;
-    sender: string | null;
-    subject: string | null;
-    retained: ExtractedCaptureEvidence | null;
-  }>(sql`
-    WITH captures AS (
-      SELECT soc."captureId" AS id
+  const captures = await q.execute<
+    ShipmentPurchaseSourceRow & { shipmentId: string }
+  >(sql`
+    WITH target_shipments AS MATERIALIZED (
+      SELECT
+        ${targetReq.col("id")} AS id,
+        ${targetReq.col("trackingNumber")} AS "trackingNumber"
+      FROM ${targetReq.from}
+    ),
+    captures AS (
+      SELECT ob."shipmentId", soc."captureId" AS id
       FROM "ShipmentObservation" ob
       JOIN "ShipmentObservationCapture" soc ON soc."observationId" = ob.id
-      WHERE ob."shipmentId" = ${shipmentId}::uuid
+      WHERE ob."shipmentId" = ANY(${uuidArrayParam(shipmentIds)})
       UNION
-      SELECT ob."sourceCaptureId"
+      SELECT ob."shipmentId", ob."sourceCaptureId"
       FROM "ShipmentObservation" ob
-      WHERE ob."shipmentId" = ${shipmentId}::uuid
+      WHERE ob."shipmentId" = ANY(${uuidArrayParam(shipmentIds)})
     )
-    SELECT ssc."emailId", ssc."shopOrderId", ssc.source->>'carrierName' AS "mirrorCarrier", e.sender, e.subject, coalesce(e."ledgerPartyId", so."ledgerPartyId") AS "ownerId",
+    SELECT
+      captures."shipmentId"::text AS "shipmentId",
+      ssc."emailId", ssc."shopOrderId", ssc.source->>'carrierName' AS "mirrorCarrier", e.sender, e.subject, coalesce(e."ledgerPartyId", so."ledgerPartyId") AS "ownerId",
       ssc.source->>'kind' = ANY(${textArrayParam(["tracking_page", "carrier_api"] satisfies ShipmentEvidenceSource["kind"][])}) AS neutral,
       CASE WHEN ${notDeleted("e")} AND e.checksum = ssc.checksum
         AND ${isNotificationSenderSql(sql`e`)}
@@ -987,243 +1343,129 @@ async function shipmentPurchaseSources(
         THEN ssc."extractedEvidence" END AS retained, (
       ssc.source->>'kind' IN ('sms_export', 'sms_message')
       OR (ssc.source->>'kind' = ${"shop_order" satisfies ShipmentEvidenceSource["kind"]} AND so.id IS NOT NULL AND ${notDeleted("so")} AND ${shopTrackingOnlySql(sql`so`)}
-        AND ${shipmentTrackingKeySql(sql`ssc.source->>'trackingNumber'`)} = ${shipmentTrackingKeySql(sql`${shipmentRow.trackingNumber}::text`)})
-      OR (${notDeleted("e")} AND e.checksum = ssc.checksum AND ${carrierNotificationSql(sql`e`, sql`${shipmentRow.trackingNumber}::text`)})
+        AND ${shipmentTrackingKeySql(sql`ssc.source->>'trackingNumber'`)} = ${shipmentTrackingKeySql(sql`s."trackingNumber"`)})
+      OR (${notDeleted("e")} AND e.checksum = ssc.checksum AND ${carrierNotificationSql(sql`e`, sql`s."trackingNumber"`)})
     ) IS TRUE AS "carrierOnly"
     FROM captures
+    JOIN target_shipments s ON s.id = captures."shipmentId"
     JOIN "ShipmentSourceCapture" ssc ON ssc.id = captures.id
     LEFT JOIN "ShopOrder" so ON so.id = ssc."shopOrderId"
     LEFT JOIN "Email" e ON e.id = ssc."emailId"
   `);
+
+  const primaryByShipment = new Map(
+    normalizedRows.map((row) => [
+      row.id,
+      row.trackingNumber && shipmentTrackingIdentityNumber(row.trackingNumber),
+    ]),
+  );
+
   // Older carrier captures predate structured feeds. Re-read the retained
   // body with the same parser so a digest's Outbound section stays excluded.
-  const primary =
-    shipmentRow.trackingNumber &&
-    shipmentTrackingIdentityNumber(shipmentRow.trackingNumber);
   for (const row of captures.rows) {
-    if (row.carrierOnly || !row.retained || !primary) continue;
-    const feed = parseCarrierEmail({
-      sender: row.sender,
-      subject: row.subject,
-      text: row.retained.texts.join("\n"),
-      links: row.retained.links.map(({ href }) => href),
-      receivedDay: null,
-    });
-    row.carrierOnly =
-      feed?.packages.some((parcel) => parcel.trackingNumber === primary) ??
-      false;
+    const sid = parseEntityId("shipment", row.shipmentId.toLowerCase());
+    const primary = primaryByShipment.get(sid);
+    if (!row.carrierOnly && row.retained && primary) {
+      const feed = parseCarrierEmail({
+        sender: row.sender,
+        subject: row.subject,
+        text: row.retained.texts.join("\n"),
+        links: row.retained.links.map(({ href }) => href),
+        receivedDay: null,
+      });
+      row.carrierOnly =
+        feed?.packages.some((parcel) => parcel.trackingNumber === primary) ??
+        false;
+    }
+    byShipment.get(sid)?.push(row);
   }
-  return captures.rows;
+  return byShipment;
 }
 
-/**
- * The one authoritative Shipment-to-Purchase linker. Inspects an unlinked,
- * unreviewed live `Shipment` and all of its attached `ShipmentSourceCapture`s
- * to resolve a unique live `Purchase`. Incoming carrier-only parcels require
- * a directly linked merchant Email from the purchasing member. Otherwise:
- * 1. An attached live `ShopOrder.linkedPurchaseId` (unique and owner-compatible), else
- * 2. The tracking bridge and the order number together
- *    ({@link chooseShipmentPurchase}): live Emails printing the Shipment's
- *    tracking number that are directly linked to one Purchase, and a unique
- *    normalized merchant `orderId` (from `Shipment.orderId`, attached
- *    `Email.orderKeys` / `OrderMailEvent.orderId`, or `ShopOrder.rawPayload`)
- *    plus consistent `vendorId` (exact `(vendorId, orderId)` match, or
- *    unambiguous live `Purchase.orderId` when no vendor is attributed yet).
- *    The tracking bridge spans merchant and carrier order-number prefixes;
- *    when both resolve and disagree, nothing links.
- */
-export async function resolveShipmentPurchaseFromSources(
+async function shipmentPurchaseSources(
   db: RepositoryQueryInput,
-  shipmentId: ShipmentId,
-  options?: {
-    extraOrderIds?: readonly string[];
-    carrierOnlyEmailId?: EmailId;
-    checkoutId?: ShopOrderId;
-  },
-): Promise<ResolvedShipmentPurchase | null> {
-  const q = repositoryQueries(db);
-  const [shipmentRow] = await q
-    .select({
-      id: shipment.id,
-      orderId: shipment.orderId,
-      purchaseId: shipment.purchaseId,
-      purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
-      trackingNumber: shipment.trackingNumber,
-      extraTrackingNumbers: shipment.extraTrackingNumbers,
-      createdAt: shipment.createdAt,
-      purpose: shipment.purpose,
-      carrierName: vendor.name,
-    })
-    .from(shipment)
-    .leftJoin(vendor, eq(vendor.id, shipment.carrierId))
-    .where(and(eq(shipment.id, shipmentId), notDeleted(shipment)))
-    .limit(1);
+  shipmentRow: { id: ShipmentId; trackingNumber: string | null },
+) {
+  const id = canonicalShipmentId(shipmentRow.id);
+  return (
+    (await shipmentPurchaseSourcesByShipment(db, [shipmentRow])).get(id) ?? []
+  );
+}
 
-  if (
-    !shipmentRow ||
-    shipmentRow.purchaseId !== null ||
-    shipmentRow.purchaseAssociationReviewed
-  ) {
-    return null;
+export type ResolveShipmentPurchaseOptions = {
+  extraOrderIds?: readonly string[];
+  carrierOnlyEmailId?: EmailId;
+  checkoutId?: ShopOrderId;
+};
+
+type EligibleUnlinkedShipment = {
+  id: ShipmentId;
+  orderId: string | null;
+  purchaseId: PurchaseId | null;
+  purchaseAssociationReviewed: boolean;
+  trackingNumber: string | null;
+  extraTrackingNumbers: readonly { trackingNumber: string }[] | null;
+  createdAt: Date;
+  purpose: typeof shipment.$inferSelect.purpose;
+  carrierName: string | null;
+};
+
+type MerchantShipmentBatchItem = {
+  shipmentRow: EligibleUnlinkedShipment;
+  options: ResolveShipmentPurchaseOptions | undefined;
+  emailIds: EmailId[];
+  shopOrderIds: ShopOrderId[];
+};
+
+async function resolveCarrierOnlyShipmentsBatch(
+  db: RepositoryQueryInput,
+  carrierOnlyItems: readonly CarrierOnlyCandidateInput[],
+  resolved: Map<ShipmentId, ResolvedShipmentPurchase>,
+): Promise<void> {
+  if (carrierOnlyItems.length === 1) {
+    const item = carrierOnlyItems[0]!;
+    const match = await resolveCarrierOnlyPurchase(db, item);
+    if (match) resolved.set(item.shipmentId, match);
+    return;
   }
-
-  const captures = await shipmentPurchaseSources(db, shipmentRow);
-  const incoming =
-    shipmentRow.purpose === "incoming" || shipmentRow.purpose === "unknown";
-  const onlyCarrierSources =
-    captures.some((row) => row.carrierOnly) &&
-    captures.every((row) => row.carrierOnly || row.neutral);
-  if (incoming && onlyCarrierSources && shipmentRow.trackingNumber) {
-    const noticeOwners = new Set(
-      captures.flatMap((row) =>
-        row.emailId && row.ownerId ? [row.ownerId] : [],
-      ),
-    );
-    // A tracking-only Shop capture may predate the corresponding carrier Vendor.
-    // Conflicting retained claims cannot establish a label's direction.
-    const carriers = new Set(
-      [
-        shipmentRow.carrierName,
-        ...captures.map((row) => (row.shopOrderId ? row.mirrorCarrier : null)),
-      ].flatMap((name) =>
-        name?.trim()
-          ? [carrierFamilyName(name) ?? name.trim().toLowerCase()]
-          : [],
-      ),
-    );
-    if (carriers.size > 1) return null;
-    return resolveCarrierOnlyPurchase(db, {
-      mirrorOwner: captures.every(
-        (row) => row.shopOrderId && row.ownerId === captures[0]?.ownerId,
-      )
-        ? (captures[0]?.ownerId ?? null)
-        : null,
-      noticeOwner: noticeOwners.size === 1 ? [...noticeOwners][0]! : null,
-      shipmentId,
-      trackingNumber: shipmentRow.trackingNumber,
-      carrierName: shipmentRow.carrierName ?? [...carriers][0] ?? null,
-      requiredEmailId: options?.carrierOnlyEmailId,
-      checkoutId: options?.checkoutId,
-    });
+  if (carrierOnlyItems.length <= 1) return;
+  const candidateIds = await filterCarrierOnlyCandidates(db, carrierOnlyItems);
+  for (const item of carrierOnlyItems) {
+    if (!candidateIds.has(item.shipmentId)) continue;
+    const match = await resolveCarrierOnlyPurchase(db, item);
+    if (match) resolved.set(item.shipmentId, match);
   }
-  if (options?.carrierOnlyEmailId || options?.checkoutId || onlyCarrierSources)
-    return null;
+}
 
-  const emailIds = [
-    ...new Set(
-      captures.flatMap((row) =>
-        row.emailId && !(incoming && row.carrierOnly)
-          ? [parseEntityId("email", row.emailId)]
-          : [],
-      ),
-    ),
-  ];
-  const shopOrderIds = [
-    ...new Set(
-      captures.flatMap((row) =>
-        row.shopOrderId && !(incoming && row.carrierOnly)
-          ? [parseEntityId("shopOrder", row.shopOrderId)]
-          : [],
-      ),
-    ),
-  ];
-
-  const [emailRows, shopRows] = await Promise.all([
-    emailIds.length
-      ? q
-          .select({
-            ledgerPartyId: email.ledgerPartyId,
-            orderKeys: currentOrderKeys,
-            orderMailId: email.orderMailId,
-            receivedAt: email.receivedAt,
-            vendorId: orderMail.vendorId,
-          })
-          .from(email)
-          .leftJoin(orderMail, eq(orderMail.id, email.orderMailId))
-          .where(and(inArray(email.id, emailIds), notDeleted(email)))
-      : Promise.resolve([]),
-    shopOrderIds.length
-      ? q
-          .select({
-            ledgerPartyId: shopOrder.ledgerPartyId,
-            vendorId: shopOrder.vendorId,
-            linkedPurchaseId: shopOrder.linkedPurchaseId,
-            rawPayload: shopOrder.rawPayload,
-          })
-          .from(shopOrder)
-          .where(
-            and(inArray(shopOrder.id, shopOrderIds), notDeleted(shopOrder)),
-          )
-      : Promise.resolve([]),
-  ]);
-
-  const ownerIds = [
-    ...new Set<LedgerPartyId>([
-      ...emailRows.map((row) => row.ledgerPartyId),
-      ...shopRows.map((row) => row.ledgerPartyId),
-    ]),
-  ];
-
-  // 1. If attached ShopOrders already point to a single live Purchase whose
-  // owner does not conflict with any source on this Shipment, adopt it.
-  const linkedFromShop = [
-    ...new Set(
-      shopRows.flatMap((row) =>
-        row.linkedPurchaseId ? [row.linkedPurchaseId] : [],
-      ),
-    ),
-  ];
-  if (linkedFromShop.length === 1) {
-    const [target] = await q
-      .select({
-        id: purchase.id,
-        purchaserOverrideId: purchase.purchaserOverrideId,
-        accountPartyId: vendorAccount.ledgerPartyId,
-      })
-      .from(purchase)
-      .leftJoin(
-        vendorAccount,
-        and(
-          eq(vendorAccount.id, purchase.vendorAccountId),
-          notDeleted(vendorAccount),
-        ),
-      )
-      .where(and(eq(purchase.id, linkedFromShop[0]!), notDeleted(purchase)))
-      .limit(1);
-    if (
-      target &&
-      ownerIds.every((ownerId) =>
-        purchaseOwnerMatchesParty({
-          purchaserOverrideId: target.purchaserOverrideId,
-          accountPartyId: target.accountPartyId,
-          partyId: ownerId,
-          mode: "allowUnowned",
-        }),
-      )
-    ) {
-      return { purchaseId: target.id, orderId: null };
-    }
-  }
-
-  // 2. Collect explicit merchant orderId and vendorId from Shipment + captures.
-  const orderMailIds = [
-    ...new Set(
-      emailRows.flatMap((row) => (row.orderMailId ? [row.orderMailId] : [])),
-    ),
-  ];
-  const eventRows = orderMailIds.length
-    ? await q
-        .select({ orderId: orderMailEvent.orderId })
-        .from(orderMailEvent)
-        .where(
-          and(
-            inArray(orderMailEvent.orderMailId, orderMailIds),
-            isNull(orderMailEvent.supersededAt),
-            unwithdrawnMailEventSql(sql`${orderMailEvent.id}`),
-          ),
-        )
-    : [];
-
+function extractShipmentOrderAndTrackingLookup(input: {
+  shipmentRow: EligibleUnlinkedShipment;
+  options: ResolveShipmentPurchaseOptions | undefined;
+  emailRows: ReadonlyArray<{
+    orderKeys: string[] | null;
+    orderMailId: string | null;
+    receivedAt: Date | null;
+    vendorId: VendorId | null;
+  }>;
+  shopRows: ReadonlyArray<{
+    vendorId: VendorId | null;
+    rawPayload: unknown;
+  }>;
+  ownerIds: readonly LedgerPartyId[];
+  eventsByOrderMailId: ReadonlyMap<string, Array<{ orderId: string | null }>>;
+}): {
+  vendorIds: VendorId[];
+  resolvedOrderId: string | null;
+  orderLookup: ShipmentOrderPurchaseLookup | null;
+  trackingLookup: TrackingLinkedPurchaseLookup | null;
+} | null {
+  const {
+    shipmentRow,
+    options,
+    emailRows,
+    shopRows,
+    ownerIds,
+    eventsByOrderMailId,
+  } = input;
   const orderByNormalized = new Map<string, string>();
   const recordOrderCandidate = (raw: string | null | undefined) => {
     if (!raw) return;
@@ -1245,8 +1487,11 @@ export async function resolveShipmentPurchaseFromSources(
       recordOrderCandidate(parsedKeys.find((k) => normalizeOrderKey(k)));
     }
   }
-  for (const row of eventRows) {
-    recordOrderCandidate(row.orderId);
+  for (const row of emailRows) {
+    if (!row.orderMailId) continue;
+    for (const eventRow of eventsByOrderMailId.get(row.orderMailId) ?? []) {
+      recordOrderCandidate(eventRow.orderId);
+    }
   }
   for (const row of shopRows) {
     recordOrderCandidate(extractShopPayloadOrderId(row.rawPayload));
@@ -1262,12 +1507,13 @@ export async function resolveShipmentPurchaseFromSources(
 
   const resolvedOrderId =
     orderByNormalized.size === 1 ? [...orderByNormalized.values()][0]! : null;
-  const orderPurchaseId = resolvedOrderId
-    ? await findUniquePurchaseForShipmentOrder(db, {
+  const orderLookup = resolvedOrderId
+    ? {
+        shipmentId: shipmentRow.id,
         orderId: resolvedOrderId,
         vendorId: vendorIds[0] ?? null,
         ownerIds,
-      })
+      }
     : null;
 
   const trackingNumbers = [
@@ -1282,31 +1528,427 @@ export async function resolveShipmentPurchaseFromSources(
         .filter((number) => number.length >= 8),
     ),
   ];
-  const captureDates = emailRows.flatMap((row) =>
-    row.receivedAt ? [row.receivedAt.getTime()] : [],
-  );
-  const windowStart = captureDates.length
-    ? new Date(Math.min(...captureDates))
-    : shipmentRow.createdAt;
-  const windowEnd = captureDates.length
-    ? new Date(Math.max(...captureDates))
-    : shipmentRow.createdAt;
-  const chosen = chooseShipmentPurchase({
-    trackingLinked: await findTrackingLinkedPurchases(db, {
+  let trackingLookup: TrackingLinkedPurchaseLookup | null = null;
+  if (trackingNumbers.length && ownerIds.length) {
+    const captureDates = emailRows.flatMap((row) =>
+      row.receivedAt ? [row.receivedAt.getTime()] : [],
+    );
+    const windowStart = captureDates.length
+      ? new Date(Math.min(...captureDates))
+      : shipmentRow.createdAt;
+    const windowEnd = captureDates.length
+      ? new Date(Math.max(...captureDates))
+      : shipmentRow.createdAt;
+    trackingLookup = {
+      shipmentId: shipmentRow.id,
       trackingNumbers,
       ownerIds,
       windowStart,
       windowEnd,
-    }),
-    orderPurchaseId,
-    ownerIds,
-    vendorIds,
+    };
+  }
+  return { vendorIds, resolvedOrderId, orderLookup, trackingLookup };
+}
+
+async function resolveMerchantShipmentsBatch(
+  db: RepositoryQueryInput,
+  merchantItems: readonly MerchantShipmentBatchItem[],
+  resolved: Map<ShipmentId, ResolvedShipmentPurchase>,
+): Promise<void> {
+  if (!merchantItems.length) return;
+  const q = repositoryQueries(db);
+  const allEmailIds = [
+    ...new Set(merchantItems.flatMap((item) => item.emailIds)),
+  ];
+  const allShopOrderIds = [
+    ...new Set(merchantItems.flatMap((item) => item.shopOrderIds)),
+  ];
+
+  const [allEmailRows, allShopRows] = await Promise.all([
+    allEmailIds.length
+      ? q
+          .select({
+            id: email.id,
+            ledgerPartyId: email.ledgerPartyId,
+            orderKeys: currentOrderKeys,
+            orderMailId: email.orderMailId,
+            receivedAt: email.receivedAt,
+            vendorId: orderMail.vendorId,
+          })
+          .from(email)
+          .leftJoin(orderMail, eq(orderMail.id, email.orderMailId))
+          .where(
+            and(
+              sql`${email.id} = ANY(${uuidArrayParam(allEmailIds)})`,
+              notDeleted(email),
+            ),
+          )
+      : Promise.resolve([]),
+    allShopOrderIds.length
+      ? q
+          .select({
+            id: shopOrder.id,
+            ledgerPartyId: shopOrder.ledgerPartyId,
+            vendorId: shopOrder.vendorId,
+            linkedPurchaseId: shopOrder.linkedPurchaseId,
+            rawPayload: shopOrder.rawPayload,
+          })
+          .from(shopOrder)
+          .where(
+            and(
+              sql`${shopOrder.id} = ANY(${uuidArrayParam(allShopOrderIds)})`,
+              notDeleted(shopOrder),
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
+
+  const emailById = new Map(allEmailRows.map((row) => [row.id, row]));
+  const shopById = new Map(allShopRows.map((row) => [row.id, row]));
+
+  const hydratedMerchant = merchantItems.map((item) => {
+    const emailRows = item.emailIds.flatMap((id) => {
+      const row = emailById.get(id);
+      return row ? [row] : [];
+    });
+    const shopRows = item.shopOrderIds.flatMap((id) => {
+      const row = shopById.get(id);
+      return row ? [row] : [];
+    });
+    const ownerIds = [
+      ...new Set<LedgerPartyId>([
+        ...emailRows.map((row) => row.ledgerPartyId),
+        ...shopRows.map((row) => row.ledgerPartyId),
+      ]),
+    ];
+    const linkedFromShop = [
+      ...new Set(
+        shopRows.flatMap((row) =>
+          row.linkedPurchaseId ? [row.linkedPurchaseId] : [],
+        ),
+      ),
+    ];
+    return { ...item, emailRows, shopRows, ownerIds, linkedFromShop };
   });
-  if (!chosen) return null;
-  return {
-    purchaseId: chosen,
-    orderId: chosen === orderPurchaseId ? resolvedOrderId : null,
-  };
+
+  // 1. If attached ShopOrders already point to a single live Purchase whose
+  // owner does not conflict with any source on this Shipment, adopt it.
+  const shopCandidatePurchaseIds = [
+    ...new Set(
+      hydratedMerchant.flatMap((item) =>
+        item.linkedFromShop.length === 1 ? [item.linkedFromShop[0]!] : [],
+      ),
+    ),
+  ];
+  const shopTargetsById = new Map(
+    (shopCandidatePurchaseIds.length
+      ? await q
+          .select({
+            id: purchase.id,
+            purchaserOverrideId: purchase.purchaserOverrideId,
+            accountPartyId: vendorAccount.ledgerPartyId,
+          })
+          .from(purchase)
+          .leftJoin(
+            vendorAccount,
+            and(
+              eq(vendorAccount.id, purchase.vendorAccountId),
+              notDeleted(vendorAccount),
+            ),
+          )
+          .where(
+            and(
+              sql`${purchase.id} = ANY(${uuidArrayParam(shopCandidatePurchaseIds)})`,
+              notDeleted(purchase),
+            ),
+          )
+      : []
+    ).map((row) => [row.id, row]),
+  );
+
+  const step2Items: typeof hydratedMerchant = [];
+  for (const item of hydratedMerchant) {
+    if (item.linkedFromShop.length === 1) {
+      const target = shopTargetsById.get(item.linkedFromShop[0]!);
+      if (
+        target &&
+        item.ownerIds.every((ownerId) =>
+          purchaseOwnerMatchesParty({
+            purchaserOverrideId: target.purchaserOverrideId,
+            accountPartyId: target.accountPartyId,
+            partyId: ownerId,
+            mode: "allowUnowned",
+          }),
+        )
+      ) {
+        resolved.set(item.shipmentRow.id, {
+          purchaseId: target.id,
+          orderId: null,
+        });
+        continue;
+      }
+    }
+    step2Items.push(item);
+  }
+
+  if (!step2Items.length) return;
+
+  // 2. Collect explicit merchant orderId and vendorId from Shipment + captures.
+  const allOrderMailIds = [
+    ...new Set(
+      step2Items.flatMap((item) =>
+        item.emailRows.flatMap((row) =>
+          row.orderMailId ? [row.orderMailId] : [],
+        ),
+      ),
+    ),
+  ];
+  const allEventRows = allOrderMailIds.length
+    ? await q
+        .select({
+          orderMailId: orderMailEvent.orderMailId,
+          orderId: orderMailEvent.orderId,
+        })
+        .from(orderMailEvent)
+        .where(
+          and(
+            sql`${orderMailEvent.orderMailId} = ANY(${uuidArrayParam(allOrderMailIds)})`,
+            isNull(orderMailEvent.supersededAt),
+            unwithdrawnMailEventSql(sql`${orderMailEvent.id}`),
+          ),
+        )
+    : [];
+
+  const eventsByOrderMailId = new Map<
+    string,
+    Array<{ orderId: string | null }>
+  >();
+  for (const row of allEventRows) {
+    const list = eventsByOrderMailId.get(row.orderMailId) ?? [];
+    list.push({ orderId: row.orderId });
+    eventsByOrderMailId.set(row.orderMailId, list);
+  }
+
+  const orderLookups: ShipmentOrderPurchaseLookup[] = [];
+  const trackingLookups: TrackingLinkedPurchaseLookup[] = [];
+  const preparedStep2: Array<{
+    shipmentId: ShipmentId;
+    ownerIds: readonly LedgerPartyId[];
+    vendorIds: readonly VendorId[];
+    resolvedOrderId: string | null;
+  }> = [];
+
+  for (const item of step2Items) {
+    const extracted = extractShipmentOrderAndTrackingLookup({
+      shipmentRow: item.shipmentRow,
+      options: item.options,
+      emailRows: item.emailRows,
+      shopRows: item.shopRows,
+      ownerIds: item.ownerIds,
+      eventsByOrderMailId,
+    });
+    if (!extracted) continue;
+    if (extracted.orderLookup) orderLookups.push(extracted.orderLookup);
+    if (extracted.trackingLookup)
+      trackingLookups.push(extracted.trackingLookup);
+    preparedStep2.push({
+      shipmentId: item.shipmentRow.id,
+      ownerIds: item.ownerIds,
+      vendorIds: extracted.vendorIds,
+      resolvedOrderId: extracted.resolvedOrderId,
+    });
+  }
+
+  const [orderPurchaseByShipment, trackingLinkedByShipment] = await Promise.all(
+    [
+      findUniquePurchasesForShipmentOrdersBatch(db, orderLookups),
+      findTrackingLinkedPurchasesBatch(db, trackingLookups),
+    ],
+  );
+
+  for (const item of preparedStep2) {
+    const orderPurchaseId =
+      orderPurchaseByShipment.get(item.shipmentId) ?? null;
+    const chosen = chooseShipmentPurchase({
+      trackingLinked: trackingLinkedByShipment.get(item.shipmentId) ?? [],
+      orderPurchaseId,
+      ownerIds: item.ownerIds,
+      vendorIds: item.vendorIds,
+    });
+    if (!chosen) continue;
+    resolved.set(item.shipmentId, {
+      purchaseId: chosen,
+      orderId: chosen === orderPurchaseId ? item.resolvedOrderId : null,
+    });
+  }
+}
+
+/**
+ * Batched entry point for the one authoritative Shipment-to-Purchase linker.
+ * Resolves a set of unlinked, unreviewed live `Shipment`s in constant `O(1)`
+ * queries across the page instead of per-shipment N+1 loops. Single-item
+ * callers delegate here through {@link resolveShipmentPurchaseFromSources}.
+ */
+export async function resolveShipmentsPurchasesFromSources(
+  db: RepositoryQueryInput,
+  rawShipmentIds: readonly ShipmentId[],
+  optionsByShipment?: ReadonlyMap<ShipmentId, ResolveShipmentPurchaseOptions>,
+): Promise<Map<ShipmentId, ResolvedShipmentPurchase>> {
+  const shipmentIds = [...new Set(rawShipmentIds.map(canonicalShipmentId))];
+  const resolved = new Map<ShipmentId, ResolvedShipmentPurchase>();
+  if (!shipmentIds.length) return resolved;
+
+  const normalizedOptions = optionsByShipment
+    ? new Map(
+        [...optionsByShipment.entries()].map(([id, opts]) => [
+          canonicalShipmentId(id),
+          opts,
+        ]),
+      )
+    : undefined;
+
+  const q = repositoryQueries(db);
+  const shipmentRows = await q
+    .select({
+      id: shipment.id,
+      orderId: shipment.orderId,
+      purchaseId: shipment.purchaseId,
+      purchaseAssociationReviewed: shipment.purchaseAssociationReviewed,
+      trackingNumber: shipment.trackingNumber,
+      extraTrackingNumbers: shipment.extraTrackingNumbers,
+      createdAt: shipment.createdAt,
+      purpose: shipment.purpose,
+      carrierName: vendor.name,
+    })
+    .from(shipment)
+    .leftJoin(vendor, eq(vendor.id, shipment.carrierId))
+    .where(
+      and(
+        sql`${shipment.id} = ANY(${uuidArrayParam(shipmentIds)})`,
+        isNull(shipment.purchaseId),
+        eq(shipment.purchaseAssociationReviewed, false),
+        notDeleted(shipment),
+      ),
+    );
+
+  if (!shipmentRows.length) return resolved;
+
+  const capturesByShipment = await shipmentPurchaseSourcesByShipment(
+    db,
+    shipmentRows,
+  );
+
+  const carrierOnlyItems: CarrierOnlyCandidateInput[] = [];
+  const merchantItems: MerchantShipmentBatchItem[] = [];
+
+  for (const shipmentRow of shipmentRows) {
+    const shipmentId = canonicalShipmentId(shipmentRow.id);
+    const options = normalizedOptions?.get(shipmentId);
+    const captures = capturesByShipment.get(shipmentId) ?? [];
+    const incoming =
+      shipmentRow.purpose === "incoming" || shipmentRow.purpose === "unknown";
+    const onlyCarrierSources =
+      captures.some((row) => row.carrierOnly) &&
+      captures.every((row) => row.carrierOnly || row.neutral);
+
+    if (incoming && onlyCarrierSources && shipmentRow.trackingNumber) {
+      const noticeOwners = new Set(
+        captures.flatMap((row) =>
+          row.emailId && row.ownerId ? [row.ownerId] : [],
+        ),
+      );
+      // A tracking-only Shop capture may predate the corresponding carrier Vendor.
+      // Conflicting retained claims cannot establish a label's direction.
+      const carriers = new Set(
+        [
+          shipmentRow.carrierName,
+          ...captures.map((row) =>
+            row.shopOrderId ? row.mirrorCarrier : null,
+          ),
+        ].flatMap((name) =>
+          name?.trim()
+            ? [carrierFamilyName(name) ?? name.trim().toLowerCase()]
+            : [],
+        ),
+      );
+      if (carriers.size > 1) continue;
+      carrierOnlyItems.push({
+        mirrorOwner: captures.every(
+          (row) => row.shopOrderId && row.ownerId === captures[0]?.ownerId,
+        )
+          ? (captures[0]?.ownerId ?? null)
+          : null,
+        noticeOwner: noticeOwners.size === 1 ? [...noticeOwners][0]! : null,
+        shipmentId: shipmentRow.id,
+        trackingNumber: shipmentRow.trackingNumber,
+        carrierName: shipmentRow.carrierName ?? [...carriers][0] ?? null,
+        requiredEmailId: options?.carrierOnlyEmailId,
+        checkoutId: options?.checkoutId,
+      });
+      continue;
+    }
+
+    if (
+      options?.carrierOnlyEmailId ||
+      options?.checkoutId ||
+      onlyCarrierSources
+    )
+      continue;
+
+    const emailIds = [
+      ...new Set(
+        captures.flatMap((row) =>
+          row.emailId && !(incoming && row.carrierOnly)
+            ? [parseEntityId("email", row.emailId)]
+            : [],
+        ),
+      ),
+    ];
+    const shopOrderIds = [
+      ...new Set(
+        captures.flatMap((row) =>
+          row.shopOrderId && !(incoming && row.carrierOnly)
+            ? [parseEntityId("shopOrder", row.shopOrderId)]
+            : [],
+        ),
+      ),
+    ];
+    merchantItems.push({ shipmentRow, options, emailIds, shopOrderIds });
+  }
+
+  await resolveCarrierOnlyShipmentsBatch(db, carrierOnlyItems, resolved);
+  await resolveMerchantShipmentsBatch(db, merchantItems, resolved);
+  return resolved;
+}
+
+/**
+ * The one authoritative Shipment-to-Purchase linker. Inspects an unlinked,
+ * unreviewed live `Shipment` and all of its attached `ShipmentSourceCapture`s
+ * to resolve a unique live `Purchase`. Incoming carrier-only parcels require
+ * a directly linked merchant Email from the purchasing member. Otherwise:
+ * 1. An attached live `ShopOrder.linkedPurchaseId` (unique and owner-compatible), else
+ * 2. The tracking bridge and the order number together
+ *    ({@link chooseShipmentPurchase}): live Emails printing the Shipment's
+ *    tracking number that are directly linked to one Purchase, and a unique
+ *    normalized merchant `orderId` (from `Shipment.orderId`, attached
+ *    `Email.orderKeys` / `OrderMailEvent.orderId`, or `ShopOrder.rawPayload`)
+ *    plus consistent `vendorId` (exact `(vendorId, orderId)` match, or
+ *    unambiguous live `Purchase.orderId` when no vendor is attributed yet).
+ *    The tracking bridge spans merchant and carrier order-number prefixes;
+ *    when both resolve and disagree, nothing links.
+ */
+export async function resolveShipmentPurchaseFromSources(
+  db: RepositoryQueryInput,
+  shipmentId: ShipmentId,
+  options?: ResolveShipmentPurchaseOptions,
+): Promise<ResolvedShipmentPurchase | null> {
+  const normalizedId = canonicalShipmentId(shipmentId);
+  const results = await resolveShipmentsPurchasesFromSources(
+    db,
+    [normalizedId],
+    options ? new Map([[normalizedId, options]]) : undefined,
+  );
+  return results.get(normalizedId) ?? null;
 }
 
 /**
