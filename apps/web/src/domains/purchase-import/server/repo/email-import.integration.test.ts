@@ -12,11 +12,12 @@ import { eq } from "drizzle-orm";
  * must still launch; overlapping source sets must return every owning Run; a
  * stale checksum, an Email outside the household's logins or a duplicate must
  * launch nothing; another member's Email runs as its owner, never the caller;
- * a refusal for one owner undoes the other owner's Run; a selection is one
- * shared launch; a member's import finds its
+ * a refusal for one owner undoes the other owner's Run; mixed selections in
+ * opposite orders deadlock; an Email reclassified while its lock is awaited
+ * still imports; a selection is one shared launch; a member's import finds its
  * attempts spent, or an automatic one gets new attempts.
  */
-import { withTestDb } from "tooling/test/test-setup";
+import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
@@ -24,7 +25,7 @@ import { claimMailImportWork } from "~/domains/purchase-import/server/operations
 import { markRunFailed } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   account,
   email as emailTable,
@@ -36,7 +37,7 @@ import {
 import { syntheticRetainedMail } from "../service/gmail/retained-mail.fixtures";
 import { startEmailImport } from "./email-actions";
 import { readMailAttemptBudget } from "./mail-attempts";
-import { admitMailImport, type startMailImport } from "./mail-import-run";
+import { admitMailImport, startMailImport } from "./mail-import-run";
 import { setMailImport } from "./mail-import-settings";
 
 describe("selected Email import", () => {
@@ -179,36 +180,141 @@ describe("selected Email import", () => {
     });
   });
 
-  it("launches a mixed selection once per owner, in selection order", async () => {
-    const own = await seed();
-    const sibling = await seedSibling();
-    const second = await seed(true, own.party);
-    const { launch } = await launcher(own.party.id);
-    await startEmailImport(
-      ctx.db,
-      { items: [sibling.item, own.item, second.item] },
-      ctx.actor,
-      { launch },
+  it("launches a mixed selection once per owner in party order, returning Runs in selection order", async () => {
+    const own = { ...(await seed()), userId: ctx.actor.userId };
+    const sibling = { ...(await seedSibling()), userId: siblingUserId };
+    const [low, high] =
+      own.party.id < sibling.party.id ? [own, sibling] : [sibling, own];
+    const highSecond = await seed(true, high.party);
+    const lowRun = (await launcher(low.party.id)).row;
+    const highRun = (await launcher(high.party.id)).row;
+    const launch = vi.fn(
+      async (...[, input]: Parameters<typeof startMailImport>) => [
+        {
+          runId: input.ledgerPartyId === low.party.id ? lowRun.id : highRun.id,
+          status: "running" as const,
+        },
+      ],
     );
+    expect(
+      await startEmailImport(
+        ctx.db,
+        { items: [high.item, low.item, highSecond.item] },
+        ctx.actor,
+        { launch },
+      ),
+    ).toEqual({ runIds: [highRun.shortcode, lowRun.shortcode] });
     expect(launch.mock.calls.map(([, input]) => input)).toEqual([
       {
-        ledgerPartyId: sibling.party.id,
-        userId: siblingUserId,
-        messageIds: [sibling.mail.id],
+        ledgerPartyId: low.party.id,
+        userId: low.userId,
+        messageIds: [low.mail.id],
         expectedChecksums: [
-          { orderMailId: sibling.mail.id, checksum: sibling.mail.rawChecksum },
+          { orderMailId: low.mail.id, checksum: low.mail.rawChecksum },
         ],
       },
       {
-        ledgerPartyId: own.party.id,
-        userId: ctx.actor.userId,
-        messageIds: [own.mail.id, second.mail.id],
-        expectedChecksums: [own, second].map(({ mail }) => ({
+        ledgerPartyId: high.party.id,
+        userId: high.userId,
+        messageIds: [high.mail.id, highSecond.mail.id],
+        expectedChecksums: [high, highSecond].map(({ mail }) => ({
           orderMailId: mail.id,
           checksum: mail.rawChecksum,
         })),
       },
     ]);
+  });
+
+  it("starts concurrent mixed selections made in opposite owner orders", async () => {
+    const own = await seed();
+    const sibling = await seedSibling();
+    const ownSecond = await seed(true, own.party);
+    const siblingSecond = await seed(true, sibling.party);
+    const { winner, loser } = await raceUniqueInsert(ctx, {
+      // Pauses holding its first owner until the other selection waits on it.
+      winner: ({ releaseSignal, markWinnerReady }) =>
+        startEmailImport(
+          ctx.db,
+          { items: [own.item, sibling.item] },
+          ctx.actor,
+          {
+            launch: async (...args) => {
+              const started = await startMailImport(...args);
+              markWinnerReady();
+              await releaseSignal;
+              return started;
+            },
+          },
+        ),
+      loser: () =>
+        startEmailImport(
+          ctx.db,
+          { items: [siblingSecond.item, ownSecond.item] },
+          ctx.actor,
+        ),
+    });
+    const runs = await getDb(ctx.db)
+      .select({ code: runTable.shortcode, owner: runTable.ledgerPartyId })
+      .from(runTable);
+    const ownersOf = (codes: readonly string[]) =>
+      codes.map((code) => runs.find((row) => row.code === code)?.owner);
+    expect(runs).toHaveLength(4);
+    expect(ownersOf(winner.runIds)).toEqual([own.party.id, sibling.party.id]);
+    expect(ownersOf(loser.runIds)).toEqual([sibling.party.id, own.party.id]);
+  });
+
+  it.each([
+    { whose: "another member's", classification: "uncertain" as const },
+    { whose: "the caller's own", classification: "unrelated" as const },
+  ])(
+    "refuses $whose Email that becomes $classification while the import waits for its lock",
+    async ({ whose, classification }) => {
+      const own = await seed();
+      const sibling = await seedSibling();
+      const target = whose === "the caller's own" ? own : sibling;
+      const launch = vi.fn(startMailImport);
+      const { loser } = await raceUniqueInsert(ctx, {
+        winner: ({ releaseSignal, markWinnerReady }) =>
+          withTransaction(ctx.db, async (tx) => {
+            await tx
+              .update(emailTable)
+              .set({ classification })
+              .where(eq(emailTable.orderMailId, target.mail.id));
+            markWinnerReady();
+            await releaseSignal;
+          }),
+        loser: () =>
+          startEmailImport(
+            ctx.db,
+            { items: [own.item, sibling.item] },
+            ctx.actor,
+            { launch },
+          ).catch((error: unknown) => error),
+      });
+      expect(loser).toMatchObject({
+        reason: "MAIL_REQUEST_REFUSED",
+        message: `${target.item.id} needs a relevance resolution before importing.`,
+      });
+      expect(launch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("lets only the owner import an uncertain Email", async () => {
+    const own = await seed();
+    const sibling = await seedSibling();
+    await getDb(ctx.db).update(emailTable).set({ classification: "uncertain" });
+    const port = await launcher(own.party.id);
+    await expect(
+      startEmailImport(
+        ctx.db,
+        { items: [own.item, sibling.item] },
+        ctx.actor,
+        port,
+      ),
+    ).rejects.toMatchObject({ reason: "MAIL_REQUEST_REFUSED" });
+    expect(port.launch).not.toHaveBeenCalled();
+    await startEmailImport(ctx.db, { items: [own.item] }, ctx.actor, port);
+    expect(port.launch).toHaveBeenCalledTimes(1);
   });
 
   it("starts no Run for one owner when another owner's Email is held", async () => {

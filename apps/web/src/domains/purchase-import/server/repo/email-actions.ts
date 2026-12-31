@@ -5,13 +5,9 @@ import {
   type EmailImportInput,
   type EmailPurchaseDecisionInput,
 } from "@cubby/schemas/email-actions";
-import {
-  parseShortcodeFor,
-  runEntityId,
-  type LedgerPartyId,
-} from "@cubby/schemas/identifiers";
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
-import { groupBy } from "es-toolkit";
+import { parseShortcodeFor, runEntityId } from "@cubby/schemas/identifiers";
+import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { groupBy, uniq } from "es-toolkit";
 
 import { decideEmailPurchase } from "~/domains/email/server/repo/email-purchase-decision";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
@@ -57,34 +53,17 @@ export async function answerEmailPurchase(
   return decided;
 }
 
+type SelectedEmail = EmailImportInput["items"][number];
+
 /**
- * A member's explicit authorization to import selected Emails, their own or
- * another household member's (ADR 0044). Every Email must belong to a member
- * with a login, be unchanged since review, not unrelated, and hold retained
- * content; one refusal launches nothing. Each owner's Emails reach the shared
- * launcher once, as that owner: the Run reads their mailbox. Overlapping source
- * sets return every owning Run a member started; an Email an automatic Run
- * holds is refused by that Run's name.
+ * The selected Emails as import sources, in selection order. Refuses the whole
+ * selection when any Email is ineligible for this caller.
  */
-export async function startEmailImport(
+async function readImportSources(
   db: Database,
-  rawInput: EmailImportInput,
+  items: readonly SelectedEmail[],
   actor: ActorContext,
-  ports: ImportPorts = {},
 ) {
-  const input = emailImportInput.parse(rawInput);
-  assertDirectMember(actor);
-  if (!(await currentMemberLedgerParty(db, actor)))
-    throw createAppError(
-      "HOUSEHOLD_MEMBER_REQUIRED",
-      "Importing an Email requires a household member.",
-    );
-  const ids = input.items.map((item) => item.id);
-  if (new Set(ids).size !== ids.length)
-    throw createAppError(
-      "MAIL_REQUEST_REFUSED",
-      "An Email was selected more than once.",
-    );
   const selected = await getDb(db)
     .select({
       email: emailTable,
@@ -107,18 +86,13 @@ export async function startEmailImport(
       and(
         inArray(
           emailTable.shortcode,
-          ids.map((id) => parseShortcodeFor("email", id)),
+          items.map((item) => parseShortcodeFor("email", item.id)),
         ),
         notDeleted(emailTable),
       ),
     );
-  const sources: {
-    ledgerPartyId: LedgerPartyId;
-    ownerUserId: string;
-    orderMailId: string;
-    checksum: string;
-  }[] = [];
-  for (const item of input.items) {
+  const sources = [];
+  for (const item of items) {
     const row = selected.find(
       (candidate) => candidate.email.shortcode === item.id,
     );
@@ -136,10 +110,13 @@ export async function startEmailImport(
         "MAIL_EVIDENCE_STALE",
         `${item.id} evidence changed; refresh before importing.`,
       );
-    if (
-      email.classification === "unrelated" ||
-      ["deleted", "excluded"].includes(email.status)
-    )
+    // Relevance review stays with the owner, so only they can import an Email
+    // that is not settled as related.
+    const isRelevant =
+      row.ownerUserId === actor.userId
+        ? email.classification !== "unrelated"
+        : email.classification === "related";
+    if (!isRelevant || ["deleted", "excluded"].includes(email.status))
       throw createAppError(
         "MAIL_REQUEST_REFUSED",
         `${item.id} needs a relevance resolution before importing.`,
@@ -157,25 +134,104 @@ export async function startEmailImport(
         `${item.id} content is unavailable; retrieve and reclassify its original first.`,
       );
     sources.push({
+      emailId: email.id,
       ledgerPartyId: email.ledgerPartyId,
       ownerUserId: row.ownerUserId,
       orderMailId: email.orderMailId,
       checksum: item.expectedChecksum,
     });
   }
-  if (!sources.length)
+  return sources;
+}
+
+type ImportSource = Awaited<ReturnType<typeof readImportSources>>[number];
+
+/**
+ * Lock every owner, then every Email, each in id order. Admission takes the
+ * same locks one owner at a time, so two mixed selections would otherwise
+ * deadlock. Admission locks no holder Run, so this inverts no Run-first writer.
+ */
+async function lockImportSources(
+  tx: Database,
+  sources: readonly ImportSource[],
+) {
+  const client = getDb(tx);
+  // The bound admission sets for itself.
+  await client.execute(sql`SELECT set_config('lock_timeout', '2000', true)`);
+  await client
+    .select({ id: ledgerParty.id })
+    .from(ledgerParty)
+    .where(
+      inArray(
+        ledgerParty.id,
+        uniq(sources.map((source) => source.ledgerPartyId)),
+      ),
+    )
+    .orderBy(asc(ledgerParty.id))
+    .for("no key update");
+  await client
+    .select({ id: emailTable.id })
+    .from(emailTable)
+    .where(
+      inArray(
+        emailTable.id,
+        sources.map((source) => source.emailId),
+      ),
+    )
+    .orderBy(asc(emailTable.id))
+    .for("update");
+}
+
+/**
+ * A member's explicit authorization to import selected Emails, their own or
+ * another household member's (ADR 0044). Every Email must belong to a member
+ * with a login, be unchanged since review, not unrelated (another member's must
+ * be related), and hold retained content; one refusal launches nothing. Each
+ * owner's Emails reach the shared launcher once, as that owner: the Run reads
+ * their mailbox. Overlapping source sets return every owning Run a member
+ * started; an Email an automatic Run holds is refused by that Run's name.
+ */
+export async function startEmailImport(
+  db: Database,
+  rawInput: EmailImportInput,
+  actor: ActorContext,
+  ports: ImportPorts = {},
+) {
+  const input = emailImportInput.parse(rawInput);
+  assertDirectMember(actor);
+  if (!(await currentMemberLedgerParty(db, actor)))
+    throw createAppError(
+      "HOUSEHOLD_MEMBER_REQUIRED",
+      "Importing an Email requires a household member.",
+    );
+  const ids = input.items.map((item) => item.id);
+  if (new Set(ids).size !== ids.length)
+    throw createAppError(
+      "MAIL_REQUEST_REFUSED",
+      "An Email was selected more than once.",
+    );
+  const reviewed = await readImportSources(db, input.items, actor);
+  if (!reviewed.length)
     throw createAppError("MAIL_REQUEST_REFUSED", "Select at least one Email.");
   const launch = ports.launch ?? startMailImport;
   // One transaction: a refusal for one owner's Emails starts no other owner's Run.
   const admitted = await withTransactionDatabase(db, async (tx) => {
-    const started: Awaited<ReturnType<typeof startMailImport>> = [];
-    for (const owned of Object.values(
-      groupBy(sources, (source) => source.ledgerPartyId),
+    await lockImportSources(tx, reviewed);
+    // An Email can be reclassified, changed or removed until its lock is held.
+    const sources = await readImportSources(tx, input.items, actor);
+    const byOwner = groupBy(sources, (source) => source.ledgerPartyId);
+    const started = new Map<
+      string,
+      Awaited<ReturnType<typeof startMailImport>>
+    >();
+    for (const [ledgerPartyId, owned] of Object.entries(byOwner).sort(
+      ([left], [right]) => left.localeCompare(right),
     )) {
       const [head] = owned;
       if (!head) continue;
-      started.push(
-        ...(await launch(tx, {
+      started.set(
+        ledgerPartyId,
+        await launch(tx, {
           ledgerPartyId: head.ledgerPartyId,
           userId: head.ownerUserId,
           messageIds: owned.map((source) => source.orderMailId),
@@ -183,25 +239,22 @@ export async function startEmailImport(
             orderMailId,
             checksum,
           })),
-        })),
+        }),
       );
     }
-    return started;
+    // Launch order is a lock order; the caller sees its own selection order.
+    return Object.keys(byOwner).flatMap((owner) => started.get(owner) ?? []);
   });
-  const runs = admitted.length
+  const runIds = uniq(admitted.map((item) => runEntityId.parse(item.runId)));
+  const runs = runIds.length
     ? await getDb(db)
         .select({ id: run.id, shortcode: run.shortcode })
         .from(run)
-        .where(
-          inArray(
-            run.id,
-            admitted.map((item) => runEntityId.parse(item.runId)),
-          ),
-        )
+        .where(inArray(run.id, runIds))
     : [];
   return emailImportOut.parse({
-    runIds: admitted.map((item) => {
-      const code = runs.find((row) => row.id === item.runId)?.shortcode;
+    runIds: runIds.map((id) => {
+      const code = runs.find((row) => row.id === id)?.shortcode;
       if (!code) throw new Error("Email import Run was not persisted.");
       return code;
     }),
