@@ -408,6 +408,9 @@ describe("Email review report", () => {
     // Another member's Email reads as metadata: no pipeline, no review.
     const foreignBlocks = await report(foreign.email.shortcode);
     expect(rows(foreignBlocks, "Email pipeline")).toEqual([]);
+    expect(rows(foreignBlocks, "Import")).toEqual([
+      expect.objectContaining({ title: "Import outcome" }),
+    ]);
     expect(
       foreignBlocks.flatMap((block) =>
         block.kind === "records"
