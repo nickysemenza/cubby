@@ -8,6 +8,7 @@ import { formatCurrency, formatUnits } from "~/lib/number-format";
 import { NoneValue } from "~/ui/primitives/none-value";
 
 import type { PricePosition } from "./product-comparison-model";
+import { SizeLabel } from "./size-label";
 
 export function ComparisonGroupBand({
   title,
@@ -33,7 +34,7 @@ export function ComparisonGroupBand({
   );
 }
 
-/** One stated value; a Color is drawn as the server resolved it. */
+/** One stated value; Color and Size are drawn with their dedicated Quiet Tag chips. */
 export function ComparisonFact({
   label,
   value,
@@ -45,6 +46,9 @@ export function ComparisonFact({
   color: ProductColorFact | null;
   size?: "sm" | "md";
 }) {
+  if (/^sizes?$/iu.test(label)) {
+    return <SizeLabel value={value} size={size} />;
+  }
   if (!color || !/^colou?rs?$/iu.test(label)) return value;
   // The small one sits inside a chip, where a second target would not fit.
   return size === "sm" ? (

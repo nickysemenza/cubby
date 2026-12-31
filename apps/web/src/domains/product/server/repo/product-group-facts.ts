@@ -9,6 +9,11 @@ import {
   type ProductGroupFacts,
   type ProductGroupUnitPrice,
 } from "@cubby/schemas/product-group";
+import {
+  compareSizeLabels,
+  isApparelShoeSizeText,
+  parseSizeSortKey,
+} from "@cubby/schemas/size";
 
 import { extractNetQuantities } from "~/domains/product/server/repo/product-identity-variant-guards";
 import { declaredSize } from "~/domains/product/server/repo/separate-package";
@@ -148,18 +153,25 @@ export function sharedMeasures<T extends FactColumns>(
 }
 
 /** Notation aside, what one stated value says: "16 oz" is "16 Ounce". */
-function statedValue(value: string): string {
+function statedValue(value: string, key?: ProductGroupFactKey): string {
   const { quantities } = declaredSize({
     name: value,
     size: null,
     aliases: null,
   });
-  return quantities.size
-    ? JSON.stringify([...quantities].sort(([a], [b]) => a.localeCompare(b)))
-    : plain(value)
-        .replace(/[”"″]/gu, " in")
-        .replace(/[^\p{L}\p{N}/]+/gu, " ")
-        .trim();
+  if (quantities.size) {
+    return JSON.stringify(
+      [...quantities].sort(([a], [b]) => a.localeCompare(b)),
+    );
+  }
+  const base =
+    key === "size"
+      ? plain(value).replace(/^(?:size|sz)\s*[:#-]?\s*/iu, "")
+      : plain(value);
+  return base
+    .replace(/[”"″]/gu, " in")
+    .replace(/[^\p{L}\p{N}/]+/gu, " ")
+    .trim();
 }
 
 /**
@@ -172,7 +184,7 @@ export const statesVersions = (members: readonly ProductGroupFacts[]) =>
       JSON.stringify(
         productGroupFactKey.options.map((key) => {
           const fact = facts[key];
-          return fact ? statedValue(fact.value) : null;
+          return fact ? statedValue(fact.value, key) : null;
         }),
       ),
     ),
@@ -363,6 +375,7 @@ const FT_IN_RE =
   /(?<![a-z\d.])(\d+(?:\.\d+)?)\s*(?:ft\.?|foot|feet|['’′])\s*(\d+(?:\.\d+)?)\s*(?:in\.?|inch(?:es)?|["”″])?(?![a-z\d])/iu;
 
 function parseLengthMm(raw: string): number | null {
+  if (isApparelShoeSizeText(raw)) return null;
   const text = expandFractions(raw);
   const comp = FT_IN_RE.exec(text);
   if (comp) return Number(comp[1]) * 304.8 + Number(comp[2]) * 25.4;
@@ -561,6 +574,7 @@ export function readProductGroupFacts(
 }
 
 function inferSingleLength(name: string | null): string | undefined {
+  if (isApparelShoeSizeText(name)) return undefined;
   const [only, ...more] = new Set(measureText(name, LENGTH_TEXT));
   return more.length ? undefined : only;
 }
@@ -597,7 +611,7 @@ export function parseSortableNumber(
 
 function sortableScalar(
   member: FactColumns & { facts: ProductGroupFacts },
-): { dimension: string; value: number } | null {
+): { dimension: string; value: number; rawSize?: string } | null {
   const { amount, count, size } = member.facts;
   const text = amount?.value ?? count?.value ?? size?.value ?? member.size;
   if (!text) return null;
@@ -628,7 +642,22 @@ function sortableScalar(
   if (lengthMm !== null) return { dimension: "length", value: lengthMm };
   const normalized = plain(text);
   const apparel = APPAREL_ORDER.get(normalized);
-  if (apparel !== undefined) return { dimension: "apparel", value: apparel };
+  if (apparel !== undefined) {
+    return { dimension: "apparel", value: apparel, rawSize: text };
+  }
+  const sizeKey = parseSizeSortKey(text);
+  if (sizeKey) {
+    return {
+      dimension: sizeKey.group === "numeric" ? "number" : "apparel",
+      value:
+        sizeKey.group === "numeric"
+          ? sizeKey.primary
+          : sizeKey.groupOrder * 10_000 +
+            sizeKey.primary * 10 +
+            sizeKey.secondary * 0.01,
+      rawSize: text,
+    };
+  }
   const bareNum = Number(normalized);
   if (Number.isFinite(bareNum) && normalized !== "") {
     return { dimension: "number", value: bareNum };
@@ -677,6 +706,16 @@ export function sortProductGroupMembers<
     scalar?.dimension === main && scalar ? scalar.value : Infinity;
   return parsed
     .sort((a, b) => {
+      if (
+        main === "apparel" &&
+        a.scalar?.dimension === "apparel" &&
+        b.scalar?.dimension === "apparel" &&
+        a.scalar.rawSize &&
+        b.scalar.rawSize
+      ) {
+        const cmp = compareSizeLabels(a.scalar.rawSize, b.scalar.rawSize);
+        if (cmp !== 0) return cmp;
+      }
       const [x, y] = [rank(a), rank(b)];
       return x === y ? compareByName(a.member, b.member) : x - y;
     })

@@ -23,6 +23,7 @@ import {
   UnitPriceCell,
 } from "~/domains/product/ui/product-comparison-cells";
 import { ProductPurchasedCell } from "~/domains/product/ui/product-purchased";
+import { SizeLabel } from "~/domains/product/ui/size-label";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
@@ -51,6 +52,7 @@ import {
   type CatalogSortState,
   type CatalogTablesProps,
   COLOR_FILTER_KEY,
+  SIZE_FILTER_KEY,
   allotCatalogRows,
   canGroupByColor,
   countActiveFilters,
@@ -123,7 +125,12 @@ function catalogPhoneRow(
       ),
     },
     { id: "finish", node: showFinishColumn && row.finish },
-    { id: "size", node: row.size?.trim() },
+    {
+      id: "size",
+      node: row.size?.trim() ? (
+        <SizeLabel value={row.size.trim()} size="sm" />
+      ) : null,
+    },
     {
       id: "onHand",
       node:
@@ -179,15 +186,27 @@ function CatalogTableBlock({
   const mobile = useIsMobile();
   const [asTable, setAsTable] = useState(false);
   const [byColor, setByColor] = useState(false);
+  const [showAllSizes, setShowAllSizes] = useState(false);
 
   const {
     showSizeColumn,
     showColorColumn,
     showFinishColumn,
     colorFilter,
+    sizeFilter,
     specColumns,
     filterColumns,
   } = table;
+  const selectedSizes = filters[SIZE_FILTER_KEY] ?? EMPTY_FILTER_SET;
+  const SIZE_FILTER_PREVIEW_LIMIT = 12;
+  const hasSizeOverflow = sizeFilter.length > SIZE_FILTER_PREVIEW_LIMIT;
+  const visibleSizeOptions =
+    !hasSizeOverflow || showAllSizes
+      ? sizeFilter
+      : sizeFilter.filter(
+          (option, index) =>
+            index < SIZE_FILTER_PREVIEW_LIMIT || selectedSizes.has(option),
+        );
   const shades = new Map<string, string[]>(
     colorFilter.map(({ family, hex }) => [family, [hex]]),
   );
@@ -433,7 +452,7 @@ function CatalogTableBlock({
             cellProps: plainRowCellProps("text-foreground-secondary"),
             cell: (entry: CatalogDisplayEntry) =>
               entry.kind === "row" && entry.row.size?.trim() ? (
-                entry.row.size
+                <SizeLabel value={entry.row.size.trim()} />
               ) : (
                 <UnknownCell />
               ),
@@ -545,7 +564,10 @@ function CatalogTableBlock({
       {...sectionHeadingProps}
       className="max-w-full min-w-0"
     >
-      {filterColumns.length > 0 || colorFilter.length > 0 || groupable ? (
+      {filterColumns.length > 0 ||
+      colorFilter.length > 0 ||
+      sizeFilter.length > 0 ||
+      groupable ? (
         <Stack gap="xs" className="max-w-full min-w-0">
           <Row align="start" wrap gap="md" className="max-w-full min-w-0">
             {colorFilter.length > 0 ? (
@@ -571,6 +593,35 @@ function CatalogTableBlock({
                   </>
                 )}
               />
+            ) : null}
+            {sizeFilter.length > 0 ? (
+              <Row align="center" wrap gap="sm" className="min-w-0">
+                <FilterChipGroup
+                  label="Size"
+                  options={visibleSizeOptions}
+                  selected={selectedSizes}
+                  onToggle={(value) =>
+                    setFilters((current) =>
+                      toggleCatalogFilter(current, SIZE_FILTER_KEY, value),
+                    )
+                  }
+                  formatLabel={(value) => (
+                    <span className="font-mono tabular-nums">{value}</span>
+                  )}
+                />
+                {hasSizeOverflow ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowAllSizes((current) => !current)}
+                  >
+                    {showAllSizes
+                      ? "Show fewer"
+                      : `Show all ${formatCount(sizeFilter.length)}`}
+                  </Button>
+                ) : null}
+              </Row>
             ) : null}
             {filterColumns.map((column) => (
               <FilterChipGroup

@@ -269,7 +269,6 @@ export async function ensureReceiptLineProducts(
     strongKeys: Set<string>;
     variants: {
       size: string | null;
-      sizeSystem: string | null;
       color: string | null;
       fit: string | null;
       model: string | null;
@@ -282,9 +281,6 @@ export async function ensureReceiptLineProducts(
     b: CreatedProductRecord["variants"],
   ) =>
     (a.size === null || b.size === null || a.size === b.size) &&
-    (a.sizeSystem === null ||
-      b.sizeSystem === null ||
-      a.sizeSystem === b.sizeSystem) &&
     (a.color === null || b.color === null || a.color === b.color) &&
     (a.fit === null || b.fit === null || a.fit === b.fit) &&
     (a.model === null || b.model === null || a.model === b.model);
@@ -332,7 +328,6 @@ export async function ensureReceiptLineProducts(
     );
     const lineVariants: CreatedProductRecord["variants"] = {
       size: identityFields.size ?? null,
-      sizeSystem: identityFields.sizeSystem ?? null,
       color: identityFields.color ?? null,
       fit: identityFields.fit ?? null,
       model: identityFields.model ?? null,
@@ -356,7 +351,6 @@ export async function ensureReceiptLineProducts(
         // Accumulate newly observed variant facets onto the reused Product so a
         // subsequent conflicting variant (e.g. unsized -> S -> L) is caught.
         earlier!.variants.size ??= lineVariants.size;
-        earlier!.variants.sizeSystem ??= lineVariants.sizeSystem;
         earlier!.variants.color ??= lineVariants.color;
         earlier!.variants.fit ??= lineVariants.fit;
         earlier!.variants.model ??= lineVariants.model;

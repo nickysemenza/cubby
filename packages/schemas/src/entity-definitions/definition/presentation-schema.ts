@@ -17,11 +17,14 @@ import type { ResolvedRecordPage } from "../../record-page";
 
 const inventoryPresentationSchema = z.strictObject({
   layout: z.enum(["grid", "rows"]),
-  facets: z.array(z.enum(["maker", "color", "type", "tag", "category"])),
+  facets: z.array(
+    z.enum(["maker", "color", "type", "size", "tag", "category"]),
+  ),
   cardFields: z.array(
     z.enum([
       "maker",
       "color",
+      "size",
       "category",
       "location",
       "quantity",

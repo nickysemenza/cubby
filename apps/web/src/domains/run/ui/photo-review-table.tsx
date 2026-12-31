@@ -1,6 +1,7 @@
 import { type LocationShortcode } from "@cubby/schemas/identifiers";
 import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import type { PhotoGroupProposal } from "@cubby/schemas/photo-import-run";
+import { combineLegacySize } from "@cubby/schemas/size";
 import {
   functionalUpdate,
   type RowSelectionState,
@@ -327,19 +328,18 @@ export function PhotoReviewTable({
                 cell: ({ getValue, row }) => {
                   const proposal = row.original.proposal;
                   const value = getValue();
-                  const system =
+                  const formatted =
                     field === "size"
-                      ? proposalApparelFields(proposal).sizeSystem
+                      ? combineLegacySize(
+                          value,
+                          proposalApparelFields(proposal).sizeSystem,
+                        )
                       : null;
                   return editable(
                     proposal,
                     field,
                     value,
-                    system &&
-                      value &&
-                      !value.toLowerCase().includes(system.toLowerCase())
-                      ? `${system} ${value}`
-                      : undefined,
+                    formatted && formatted !== value ? formatted : undefined,
                   );
                 },
               },
@@ -443,7 +443,6 @@ export function PhotoReviewTable({
         );
         for (const [key, label, size] of [
           ["model", "Model", 155],
-          ["sizeSystem", "Size system", 115],
           ["fit", "Fit", 115],
           ["materialComposition", "Material", 190],
           ["careInstructions", "Care", 190],

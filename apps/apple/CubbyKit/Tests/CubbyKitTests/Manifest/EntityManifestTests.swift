@@ -50,7 +50,7 @@ struct EntityManifestTests {
                 "unconfirmed-owner", "needs-a-home", "owner-unknown", "never-verified",
             ])
         let wardrobe = try #require(views.first { $0.id == "wardrobe" }?.inventoryPresentation)
-        #expect(wardrobe.facets == ["maker", "color", "type", "tag"])
+        #expect(wardrobe.facets == ["maker", "color", "type", "size", "tag"])
         #expect(wardrobe.features == ["outfits", "garment"])
         let records = try #require(views.first { $0.id == "records" }?.inventoryPresentation)
         #expect(records.cardFields.first == "artists")

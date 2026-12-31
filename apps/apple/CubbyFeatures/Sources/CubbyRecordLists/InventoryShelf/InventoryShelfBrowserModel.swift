@@ -9,12 +9,13 @@ struct InventoryShelfQuery: Hashable {
     var maker: String?
     var color: String?
     var type: String?
+    var size: String?
     var tag: String?
     var category: String?
     var includeNearbyColors = false
 
     var hasFilters: Bool {
-        maker != nil || color != nil || type != nil || tag != nil || category != nil
+        maker != nil || color != nil || type != nil || size != nil || tag != nil || category != nil
     }
 
     mutating func clearFilters() {
@@ -30,6 +31,7 @@ struct InventoryShelfQuery: Hashable {
             color: color,
             includeNearbyColors: includeNearbyColors,
             type: type,
+            size: size,
             tag: tag,
             category: category,
             offset: offset,
@@ -84,6 +86,7 @@ struct InventoryShelfQuery: Hashable {
         if maker != nil { omitted.append("maker") }
         if color != nil || includeNearbyColors { omitted.append("color") }
         if type != nil { omitted.append("type") }
+        if size != nil { omitted.append("size") }
         if tag != nil { omitted.append("stock tag") }
         return InventoryShelfFullList(filters: filters, omitted: omitted)
     }
@@ -95,7 +98,7 @@ struct InventoryShelfFullList {
 }
 
 enum InventoryShelfFacet: String, CaseIterable, Identifiable {
-    case category, maker, color, type, tag
+    case category, maker, color, type, size, tag
 
     var id: String { rawValue }
 
@@ -105,6 +108,7 @@ enum InventoryShelfFacet: String, CaseIterable, Identifiable {
         case .maker: "Maker"
         case .color: "Color"
         case .type: "Type"
+        case .size: "Size"
         case .tag: "Stock tag"
         }
     }
@@ -115,6 +119,7 @@ enum InventoryShelfFacet: String, CaseIterable, Identifiable {
         case .maker: \.maker
         case .color: \.color
         case .type: \.type
+        case .size: \.size
         case .tag: \.tag
         }
     }
@@ -125,6 +130,7 @@ enum InventoryShelfFacet: String, CaseIterable, Identifiable {
         case .maker: summary.facets.makers
         case .color: summary.facets.colors
         case .type: summary.facets.types
+        case .size: summary.facets.sizes
         case .tag: summary.facets.tags
         }
     }

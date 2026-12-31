@@ -2082,7 +2082,6 @@ const KERNEL_ATTRIBUTE_ICON: Readonly<Record<string, CrossPlatformIconName>> = {
   // Physical / wardrobe attributes
   color: "appearance",
   size: "length",
-  sizeSystem: "length",
   fit: "length",
   materialComposition: "apparel",
   careInstructions: "apparel",

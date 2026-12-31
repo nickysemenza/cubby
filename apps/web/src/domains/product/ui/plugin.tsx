@@ -51,12 +51,16 @@ import {
   rowCategoryFeature,
   useRowCategoryFeature,
 } from "./product-row-feature";
+import { SizeLabel } from "./size-label";
 
 const ProductExternalIdsField = lazy(() =>
   named(import("./product-editor-fields"), "ProductExternalIdsField"),
 );
 const ProductLabelNutritionField = lazy(() =>
   named(import("./product-editor-fields"), "ProductLabelNutritionField"),
+);
+const ProductSizeField = lazy(() =>
+  named(import("./size-label"), "ProductSizeField"),
 );
 const ProductTagsField = lazy(() =>
   named(import("./product-editor-fields"), "ProductTagsField"),
@@ -381,6 +385,15 @@ export const plugin = defineEntityWebPlugin("product")({
     "product-cost": implemented(productDetailFields["product-cost"]),
     "product-id": implemented(productDetailFields["product-id"]),
     "product-category": implemented(productDetailFields["product-category"]),
+    "product-size": implemented((product) => {
+      const trimmed = product.size?.trim();
+      return trimmed
+        ? {
+            filterAction: null,
+            value: <SizeLabel value={trimmed} />,
+          }
+        : { value: undefined };
+    }),
     // A product can keep its own shade without naming a color.
     "product-color": implemented((product) =>
       product.color ||
@@ -434,6 +447,7 @@ export const plugin = defineEntityWebPlugin("product")({
   controlRenderers: {
     "label-nutrition": implemented(ProductLabelNutritionField),
     "external-ids": implemented(ProductExternalIdsField),
+    "product-size": implemented(ProductSizeField),
     "upc-lookup": implemented(ProductBarcodeField),
     "usda-food": implemented(ProductUsdaFoodField),
     "product-tags": implemented(ProductTagsField),

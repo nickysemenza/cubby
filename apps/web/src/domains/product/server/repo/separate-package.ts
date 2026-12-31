@@ -32,7 +32,7 @@ export type PhotoVariantFields = Pick<
 const uncertain =
   /\?|\b(?:or|unknown|none|unclear|unreadable|unconfirmed|estimated|maybe|likely|approx(?:imate(?:ly)?)?|n\/a|not (?:visible|available|identified))\b/i;
 const numericApparelSize =
-  /^(?:(?:size|sz)\s*[:#-]?\s*)?(?:(?:us|usa|eu|eur|uk|jp|jpn|cm)\s*[:#-]?\s*)?\d{1,3}(?:\.\d+|[½¼¾]|\s+(?:1\/[24]|3\/4))?(?:\s*[md])?$/i;
+  /^(?:(?:size|sz)\s*[:#-]?\s*)?(?:(?:us\s+(?:w(?:omen'?s?)?|m(?:en'?s?)?)|usa|us|eu|eur|it|ita|fr|fra|au|aus|de|uk|jp|jpn|cm)\s*[:#-]?\s*)?\d{1,3}(?:\.\d+|[½¼¾]|\s+(?:1\/[24]|3\/4))?(?:\s*(?:extra\s+wide|x-?wide|wide|narrow|regular|2e|4e|eeee|ee|[mdbwnc]|e))?$/i;
 
 function declaredApparelSize(fields: PhotoVariantFields) {
   const { size, sizeSystem } = fields;
@@ -50,8 +50,14 @@ function declaredApparelSize(fields: PhotoVariantFields) {
     case "waist":
       return /^\d{2}x\d{2}$/.test(declared.size) ? declared : null;
     case "us":
+    case "us_w":
+    case "us_m":
     case "uk":
     case "eu":
+    case "it":
+    case "fr":
+    case "au":
+    case "de":
     case "jp":
     case "cm":
     case "numeric":

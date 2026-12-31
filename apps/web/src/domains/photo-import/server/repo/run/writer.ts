@@ -26,6 +26,7 @@ import {
   type CommitPhotoGroupInput,
   type CommitPhotoGroupOutput,
 } from "@cubby/schemas/photo-import-run";
+import { combineLegacySize } from "@cubby/schemas/size";
 import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -378,11 +379,17 @@ function normalizeOptionalApparelFields<
     materialComposition?: string | null;
     careInstructions?: string | null;
   },
->(fields: T): T {
-  const next = { ...fields };
+>(fields: T): Omit<T, "sizeSystem"> {
+  const { sizeSystem, ...rest } = fields;
+  const next = { ...rest } as Omit<T, "sizeSystem"> & {
+    size?: string | null;
+    color?: string | null;
+    fit?: string | null;
+    materialComposition?: string | null;
+    careInstructions?: string | null;
+  };
   for (const key of [
     "size",
-    "sizeSystem",
     "color",
     "fit",
     "materialComposition",
@@ -392,6 +399,15 @@ function normalizeOptionalApparelFields<
       const trimmed = next[key]?.trim();
       next[key] = trimmed ? trimmed : null;
     }
+  }
+  if (
+    sizeSystem !== undefined &&
+    sizeSystem !== null &&
+    sizeSystem.trim() &&
+    typeof next.size === "string" &&
+    next.size.trim()
+  ) {
+    next.size = combineLegacySize(next.size, sizeSystem);
   }
   return next;
 }
@@ -691,7 +707,6 @@ async function assertPhotoSizeAgrees(
     .select({
       name: product.name,
       size: product.size,
-      sizeSystem: product.sizeSystem,
     })
     .from(product)
     .where(eq(product.id, productId));

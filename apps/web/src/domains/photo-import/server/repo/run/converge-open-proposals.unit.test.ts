@@ -60,7 +60,6 @@ const target = (
   brandId: brandUuid,
   model: "RT-200",
   size: "M",
-  sizeSystem: null,
   color: "Navy",
   fit: null,
   materialComposition: null,
@@ -85,11 +84,18 @@ describe("open photo proposal convergence", () => {
       target(),
     );
     expect(changes).toEqual({
-      sizeSystem: "alpha",
       fit: "Relaxed",
       materialComposition: "100% cotton",
       externalIds: [{ source: "gtin", kind: "gtin_14", externalId: newGtin }],
     });
+  });
+
+  it("folds legacy sizeSystem into size when the proven target lacks size", () => {
+    const changes = missingOnlyProductChanges(
+      observedIdentityFromCreate({ ...create, size: "38", sizeSystem: "IT" }),
+      target({ size: null }),
+    );
+    expect(changes.size).toBe("IT 38");
   });
 
   it("never overwrites a held value, a held field, or another Product's barcode", () => {

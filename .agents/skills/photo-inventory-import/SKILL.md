@@ -95,7 +95,7 @@ group, or type; report unlisted types as gaps):
 - **Clothes**: Tops, Shirts, Pants, Shorts, Jackets, Skirts, Sweaters, Dresses, Vests, Activewear, Underwear, Socks, Sleepwear, Swimwear, Hoodies & sweatshirts.
 - **Accessories**: Bags, Jewelry, Scarves, Sunglasses, Belts, Hats.
 
-Populate structured fields on `product.create` (`brandId`, `model`, `color`, `size`, `sizeSystem`, `fit`, `materialComposition`, `careInstructions`) from legible tags/labels alongside verified `externalIds` so zero-LLM convergence matches purchase lines in either order. Exact model, size, fabric and care need a label or proven catalog match, never appearance alone; leave unsupported values empty.
+Populate structured fields on `product.create` (`brandId`, `model`, `color`, `size` with scale when printed like `US 7.5` or `IT 38`, `fit`, `materialComposition`, `careInstructions`) from legible tags/labels alongside verified `externalIds` so zero-LLM convergence matches purchase lines in either order. Exact model, size, fabric and care need a label or proven catalog match, never appearance alone; leave unsupported values empty.
 
 In `notes`, describe visible features such as pattern, neckline and sleeve length in plain words the member can edit, then transcribe legible tag text verbatim. Keep both out of the name (`Brand Model — Color, Size`, or `Gray crew-neck t-shirt — M` when the tag shows only a size). Product notes apply to every copy, so never put one copy's condition there; Inventory has no notes field. One Product per exact variant; identical copies share one Product with quantity >= 2.
 

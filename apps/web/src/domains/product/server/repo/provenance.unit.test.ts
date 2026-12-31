@@ -98,7 +98,7 @@ describe("product provenance", () => {
     const facts = buildProductApparelFacts(
       product.entityId,
       product,
-      { sizeSystem: "US", size: "10", color: "Blue", fit: "Regular" },
+      { size: "US 10", color: "Blue", fit: "Regular" },
       decisions,
     );
     expect(
@@ -112,14 +112,7 @@ describe("product provenance", () => {
     ).toEqual([
       {
         field: "size",
-        value: "10",
-        layer: "policy",
-        ref: product,
-        evidence: null,
-      },
-      {
-        field: "sizeSystem",
-        value: "US",
+        value: "US 10",
         layer: "policy",
         ref: product,
         evidence: null,

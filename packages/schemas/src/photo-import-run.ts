@@ -17,6 +17,7 @@ import {
 } from "./device-fields";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
+import { SIZE_LABEL_MAX } from "./size";
 import {
   gtin,
   GTIN_KIND,
@@ -134,8 +135,17 @@ const photoGroupProductFields = z.object({
       "Verified barcodes read from the photographed item. Approval adds them to the Product.",
     ),
   model: z.string().trim().max(200).nullable().optional(),
-  size: z.string().trim().max(100).nullable().optional(),
-  sizeSystem: z.string().trim().max(100).nullable().optional(),
+  size: z
+    .string()
+    .trim()
+    .max(SIZE_LABEL_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "Complete printed size label including any scale prefix (e.g. 'US 7.5', 'IT 38', 'UK 6', 'M', '32x30').",
+    ),
+  /** Legacy split scale accepted only for compatibility with older drafts; folded into `size`. */
+  sizeSystem: z.string().trim().max(SIZE_LABEL_MAX).nullable().optional(),
   color: z.string().trim().max(200).nullable().optional(),
   fit: z.string().trim().max(100).nullable().optional(),
   materialComposition: z.string().trim().max(500).nullable().optional(),
@@ -891,7 +901,8 @@ const rawPhotoProductEvidence = photoProductCandidate
     notes: rawProductDetail.shape.notes,
     tags: rawProductDetail.shape.tags,
     size: rawProductDetail.shape.size.optional(),
-    sizeSystem: rawProductDetail.shape.sizeSystem.optional(),
+    /** Legacy retained scale from pre-unified photo evidence. */
+    sizeSystem: z.string().nullable().optional(),
     color: rawProductDetail.shape.color.optional(),
     fit: rawProductDetail.shape.fit.optional(),
     materialComposition: rawProductDetail.shape.materialComposition.optional(),

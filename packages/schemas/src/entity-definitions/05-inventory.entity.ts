@@ -187,8 +187,8 @@ const { definition, readSchemas } = defineEntityModel(
             view: "shelf",
             inventoryPresentation: {
               layout: "grid",
-              facets: ["maker", "color", "type", "tag"],
-              cardFields: ["maker", "color", "location", "quantity"],
+              facets: ["maker", "color", "type", "size", "tag"],
+              cardFields: ["maker", "color", "size", "location", "quantity"],
               features: ["outfits", "garment"],
             },
             // Apparel is a taxonomy root, so its clothing types (Tops,

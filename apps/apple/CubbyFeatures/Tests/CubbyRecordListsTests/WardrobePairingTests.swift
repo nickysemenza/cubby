@@ -144,6 +144,12 @@ struct WardrobePairingTests {
         #expect(looks.first?.gaps == ["Choose pants, shorts or a skirt to go with this."])
     }
 
+    @Test func recognizesExpandedFootwearTypesInShoesSlot() {
+        for garmentType in ["Pump", "Clog", "Mule", "Dress shoe"] {
+            #expect(piece("shoe-\(garmentType)", garmentType).slot == .shoes)
+        }
+    }
+
     private func piece(
         _ id: String, _ type: String, title: String? = nil, variant: String? = nil, color: String? = nil,
         stock: Double = 1

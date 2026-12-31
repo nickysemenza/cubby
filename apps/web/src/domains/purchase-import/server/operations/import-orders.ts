@@ -668,7 +668,6 @@ type CandidateIdentityRow = {
   categoryId: string | null;
   model: string | null;
   size: string | null;
-  sizeSystem: string | null;
   color: string | null;
   fit: string | null;
 } & Pick<ProductIdentityInput, "attributes" | "ratingProfile">;
@@ -791,7 +790,6 @@ export async function prepareProductCandidates(
       categoryId: product.categoryId,
       model: product.model,
       size: product.size,
-      sizeSystem: product.sizeSystem,
       color: product.color,
       fit: product.fit,
       ...productVariantColumns,
@@ -869,7 +867,6 @@ export async function prepareProductCandidates(
         categoryId: product.categoryId,
         model: product.model,
         size: product.size,
-        sizeSystem: product.sizeSystem,
         color: product.color,
         fit: product.fit,
         ...productVariantColumns,
@@ -959,7 +956,6 @@ function candidateConvergenceIdentity(candidate: {
     categoryId: row?.categoryId ?? null,
     model: row?.model ?? candidate.model,
     size: row?.size ?? null,
-    sizeSystem: row?.sizeSystem ?? null,
     color: row?.color ?? null,
     fit: row?.fit ?? null,
     attributes: row?.attributes,

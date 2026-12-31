@@ -3,6 +3,7 @@ import type {
   PhotoGroupProposal,
   PhotoGroupProposalGroup,
 } from "@cubby/schemas/photo-import-run";
+import { SIZE_LABEL_MAX } from "@cubby/schemas/size";
 import { z } from "zod";
 
 import { toGroupInput } from "./photo-review-model";
@@ -33,7 +34,7 @@ export const receivePhotoEditor: PhotoTableEditor = {
 };
 
 export const photoTablePatch = z.strictObject({
-  size: z.string().trim().max(100).nullable().optional(),
+  size: z.string().trim().max(SIZE_LABEL_MAX).nullable().optional(),
   color: z.string().trim().max(200).nullable().optional(),
   brandId: vendorShortcode.nullable().optional(),
   locationId: locationShortcode.optional(),
@@ -101,6 +102,7 @@ export function editPhotoTableGroup(
 
   const create = { ...proposal.product.create, ...product };
   if ("brandId" in product) delete create.brandCreate;
+  if ("size" in product) delete create.sizeSystem;
   return {
     ...group,
     product: { kind: "create", create },

@@ -13,6 +13,12 @@ import {
   productColorFamily,
   familySwatch,
 } from "@cubby/schemas/product-color";
+import {
+  compareSizeLabels,
+  decodeSizeFacetValue,
+  encodeSizeFacetValue,
+  SIZE_SCALE_CHIPS,
+} from "@cubby/schemas/size";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 
 import { sumStockQuantities } from "./stock-quantity";
@@ -22,7 +28,7 @@ const ALL = "@all";
 
 type FacetItem = Pick<
   InventoryShelfItem,
-  "maker" | "type" | "quantity" | "unit"
+  "maker" | "type" | "size" | "quantity" | "unit"
 > & {
   color: Pick<InventoryShelfItem["color"], "families">;
   categoryPath: NonNullable<InventoryShelfItem["category"]>[];
@@ -48,6 +54,7 @@ const facetSpecs = [
   { field: "maker", key: "makers", label: "makers", unknown: "Unknown maker" },
   { field: "color", key: "colors", label: "colors", unknown: "Unknown color" },
   { field: "type", key: "types", label: "types", unknown: "Unknown type" },
+  { field: "size", key: "sizes", label: "sizes", unknown: "No size" },
   { field: "tag", key: "tags", label: "tags", unknown: null },
   { field: "category", key: "categories", label: "categories", unknown: null },
 ] as const;
@@ -69,6 +76,7 @@ export function selectInventoryShelfRows<Row extends FacetItem>(
   }));
   const matching: Row[] = [];
   const total = { unit: "", count: 0, quantity: 0 };
+  let selectedSizeDisplay: string | undefined;
   const colorChoices = productColorFamily.options.map((value) => ({
     value,
     matches: new Set([
@@ -88,6 +96,11 @@ export function selectInventoryShelfRows<Row extends FacetItem>(
       for (const tag of new Set(group.tags))
         tags.set(tag, sumStockQuantities(tags.get(tag) ?? 0, group.quantity));
     }
+    const cleanSize = row.size?.trim().replace(/\s+/gu, " ") ?? "";
+    const encodedSize = encodeSizeFacetValue(cleanSize);
+    if (encodedSize && input.size === encodedSize && !selectedSizeDisplay) {
+      selectedSizeDisplay = cleanSize;
+    }
     const options: Record<(typeof facetSpecs)[number]["field"], ChoiceValue[]> =
       {
         maker: row.maker
@@ -96,6 +109,9 @@ export function selectInventoryShelfRows<Row extends FacetItem>(
         type: row.type
           ? [{ value: row.type, label: row.type }]
           : [{ value: UNKNOWN, label: "Unknown type" }],
+        size: encodedSize
+          ? [{ value: encodedSize, label: cleanSize }]
+          : [{ value: UNKNOWN, label: "No size" }],
         color: colors.length
           ? colors
           : [{ value: UNKNOWN, label: "Unknown color" }],
@@ -146,7 +162,11 @@ export function selectInventoryShelfRows<Row extends FacetItem>(
           ? unknown
           : field === "maker" || field === "category"
             ? selectedLabels[field]
-            : selected;
+            : field === "size" && selected !== undefined
+              ? (selectedSizeDisplay ??
+                decodeSizeFacetValue(selected) ??
+                selected)
+              : selected;
       if (selected !== undefined && !options.has(selected)) {
         options.set(selected, {
           value: selected,
@@ -168,7 +188,14 @@ export function selectInventoryShelfRows<Row extends FacetItem>(
             hex: null,
           },
           ...[...options.values()]
-            .sort((a, b) => a.label.localeCompare(b.label))
+            .sort((a, b) => {
+              if (field === "size") {
+                if (a.value === UNKNOWN && b.value !== UNKNOWN) return 1;
+                if (b.value === UNKNOWN && a.value !== UNKNOWN) return -1;
+                return compareSizeLabels(a.label, b.label);
+              }
+              return a.label.localeCompare(b.label);
+            })
             .map(({ unit: _unit, ...choice }) => ({
               ...choice,
               hex: field === "color" ? familySwatch(choice.value) : null,
@@ -189,12 +216,14 @@ export function selectInventoryShelfRows<Row extends FacetItem>(
       makers: byKey.makers,
       colors: byKey.colors,
       types: byKey.types,
+      sizes: byKey.sizes,
       tags: byKey.tags,
       categories: byKey.categories,
     },
     choices: {
       colors: [...productColorFamily.options],
       types: [...garmentType.options],
+      sizeScales: [...SIZE_SCALE_CHIPS],
     },
   };
 }

@@ -103,6 +103,13 @@ export async function assignmentsInForceByRecord(
   const idBySubject = new Map(
     recordIds.map((id) => [recordScopeKey(entity, id), id]),
   );
+  // Project any still-active legacy `product.sizeSystem` hold onto `size`
+  // unless a newer `size` decision (including a release) superseded it.
+  const projectLegacySizeSystem =
+    entity === "product" && fields.includes("size");
+  const queryFields = projectLegacySizeSystem
+    ? [...new Set([...fields, "sizeSystem"])]
+    : fields;
   const rows = z
     .array(
       z.object({
@@ -110,24 +117,64 @@ export async function assignmentsInForceByRecord(
         slot: z.string(),
         kind: decisionKind,
         value: z.unknown(),
+        at: z.union([z.date(), z.string()]),
+        id: z.string(),
       }),
     )
     .parse(
       (
         await repositoryQueries(db).execute<FieldsRow>(sql`
-          SELECT DISTINCT ON (d.subject, d.slot) d.subject, d.slot, d.kind, d.value
+          SELECT DISTINCT ON (d.subject, d.slot) d.subject, d.slot, d.kind, d.value, d.at, d.id
           FROM "Decision" d
           WHERE d.channel = ${"assignment"}
             AND d.subject = ANY(${textArrayParam([...idBySubject.keys()])})
-            AND d.slot = ANY(${textArrayParam(fields)})
+            AND d.slot = ANY(${textArrayParam(queryFields)})
           ORDER BY d.subject, d.slot, d.at DESC, d.id DESC`)
       ).rows,
     );
+  const bySubjectAndSlot = new Map<
+    string,
+    Map<string, (typeof rows)[number]>
+  >();
+  for (const row of rows) {
+    const slots = bySubjectAndSlot.get(row.subject) ?? new Map();
+    slots.set(row.slot, row);
+    bySubjectAndSlot.set(row.subject, slots);
+  }
+  const isNewer = (
+    a: (typeof rows)[number],
+    b: (typeof rows)[number],
+  ): boolean => {
+    const ta = new Date(a.at).getTime();
+    const tb = new Date(b.at).getTime();
+    return ta !== tb ? ta > tb : a.id > b.id;
+  };
   for (const { subject, slot, kind, value } of rows) {
+    if (slot === "sizeSystem" && !fields.includes("sizeSystem")) continue;
     if (assignmentKind(entity, slot, kind) === "release") continue;
     const id = idBySubject.get(subject)!;
     const byField: AssignmentsByField = held.get(id) ?? new Map();
     held.set(id, byField.set(slot, { kind, value }));
+  }
+  if (projectLegacySizeSystem) {
+    for (const [subject, slots] of bySubjectAndSlot) {
+      const legacy = slots.get("sizeSystem");
+      if (
+        !legacy ||
+        assignmentKind(entity, "sizeSystem", legacy.kind) === "release"
+      )
+        continue;
+      const modern = slots.get("size");
+      if (modern && isNewer(modern, legacy)) continue;
+      const id = idBySubject.get(subject)!;
+      const byField: AssignmentsByField = held.get(id) ?? new Map();
+      if (!byField.has("size")) {
+        held.set(
+          id,
+          byField.set("size", { kind: legacy.kind, value: legacy.value }),
+        );
+      }
+    }
   }
   return held;
 }

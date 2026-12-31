@@ -15,7 +15,6 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 export const PHOTO_APPAREL_FIELDS = [
   "color",
   "size",
-  "sizeSystem",
   "fit",
   "materialComposition",
   "careInstructions",
@@ -649,7 +648,6 @@ const FIELD_LABELS: Record<PhotoApparelFieldKey | "model", string> = {
   model: "Model",
   color: "Color",
   size: "Size",
-  sizeSystem: "Size system",
   fit: "Fit",
   materialComposition: "Material",
   careInstructions: "Care",

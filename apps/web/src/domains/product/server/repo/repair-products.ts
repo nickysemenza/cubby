@@ -1,5 +1,6 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
+import { combineLegacySize } from "@cubby/schemas/size";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -58,6 +59,24 @@ export const madeProducts = z.array(
   }),
 );
 type MadeProducts = z.infer<typeof madeProducts>;
+
+/**
+ * Project a saved Product snapshot row forward past the retired `sizeSystem`
+ * column so historical undo receipts created before that migration still match
+ * unchanged migrated rows (and still detect genuine subsequent edits).
+ */
+export function normalizeProductSnapshotRow<
+  T extends { id: string; row: Record<string, unknown> },
+>(entry: T): T {
+  if (!Object.hasOwn(entry.row, "sizeSystem")) return entry;
+  const { sizeSystem, ...rest } = entry.row;
+  const rawSystem = typeof sizeSystem === "string" ? sizeSystem : null;
+  if (rawSystem?.trim()) {
+    const rawSize = typeof rest.size === "string" ? rest.size : null;
+    rest.size = combineLegacySize(rawSize, rawSystem);
+  }
+  return { ...entry, row: rest };
+}
 
 /** The Products that the writes behind these audit entries created, as they
  * left them. */
@@ -127,7 +146,9 @@ export async function removeMadeProducts(
     );
     if (
       now.size !== rows.length ||
-      !rows.every((row) => now.has(digestValue(row)))
+      !rows.every((row) =>
+        now.has(digestValue(normalizeProductSnapshotRow(row))),
+      )
     )
       continue;
     const [photo] = await q

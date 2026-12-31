@@ -353,7 +353,6 @@ async function loadTargetProfiles(
       model: product.model,
       color: product.color,
       size: product.size,
-      sizeSystem: product.sizeSystem,
       fit: product.fit,
       ...productVariantColumns,
     })

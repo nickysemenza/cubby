@@ -39,6 +39,7 @@ import {
   type PhotoGroupReview,
   type PhotoGroupStoredInventory,
 } from "@cubby/schemas/photo-import-run";
+import { combineLegacySize } from "@cubby/schemas/size";
 import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import {
@@ -379,7 +380,6 @@ export type LiveProductIdentity = {
   brandId: string | null;
   model: string | null;
   size: string | null;
-  sizeSystem: string | null;
   color: string | null;
   fit: string | null;
   materialComposition: string | null;
@@ -395,7 +395,6 @@ const blank = (value: unknown) =>
 const MISSING_ONLY_FIELDS = [
   "model",
   "size",
-  "sizeSystem",
   "color",
   "fit",
   "materialComposition",
@@ -420,7 +419,10 @@ export function missingOnlyProductChanges(
   if (observed.brandId && blank(target.brandId) && !held.has("brandId"))
     changes.brandId = observed.brandId;
   for (const field of MISSING_ONLY_FIELDS) {
-    const value = observed[field];
+    const value =
+      field === "size"
+        ? combineLegacySize(observed.size, observed.sizeSystem)
+        : observed[field];
     if (!blank(value) && blank(target[field]) && !held.has(field))
       changes[field] = value;
   }
@@ -482,7 +484,6 @@ async function loadLiveProductIdentity(
       brandId: product.brandId,
       model: product.model,
       size: product.size,
-      sizeSystem: product.sizeSystem,
       color: product.color,
       fit: product.fit,
       materialComposition: product.materialComposition,
@@ -499,7 +500,6 @@ const STAGED_PRODUCT_FIELDS = [
   "brandId",
   "model",
   "size",
-  "sizeSystem",
   "color",
   "fit",
   "materialComposition",
@@ -1119,7 +1119,6 @@ async function loadTargetIdentities(
       model: product.model,
       color: product.color,
       size: product.size,
-      sizeSystem: product.sizeSystem,
       fit: product.fit,
       ...productVariantColumns,
     })
