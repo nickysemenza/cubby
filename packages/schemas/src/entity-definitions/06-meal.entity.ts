@@ -208,7 +208,14 @@ const { definition, readSchemas } = defineEntityModel(
           kind: "facts",
           id: "about",
           title: "Meal",
-          fields: ["mealType", "mealKind"],
+          fields: [
+            "mealType",
+            "mealKind",
+            "placeId",
+            "sourceTransactionRecordId",
+            "chargeAmount",
+            "chargeDate",
+          ],
         },
       ],
       sameOutput: [["relation:recipes", "report:meal.composition"]],
@@ -673,6 +680,14 @@ Rules:
       audit: true,
       schema: { module: "@cubby/schemas/meal", export: "mealFilterFields" },
       descriptors: [
+        {
+          columnId: "placeId",
+          kind: "idMulti",
+          placeholder: "Filter by restaurant...",
+          optionsKey: "place",
+          brandRef: { entity: "place" },
+          deriveSchema: true,
+        },
         {
           columnId: "date",
           urlKey: "mealDate",

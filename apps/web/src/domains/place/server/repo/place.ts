@@ -16,6 +16,10 @@ import {
   placeKindSchema,
   type PlaceKind,
 } from "@cubby/schemas/outing-fields";
+import {
+  MEAL_RESTAURANT_MATCH_RADIUS_METERS,
+  type restaurantPlaceInput,
+} from "@cubby/schemas/values/meal-restaurant";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { z } from "zod";
@@ -25,11 +29,16 @@ import {
   placeSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.place.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  unwrapDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  meal,
   outing,
   outingSet,
   place,
@@ -393,6 +402,114 @@ export const createPlace = defineMutationWriter({
   },
 });
 
+type GeoPoint = { lat: number; lng: number };
+
+export function distanceMeters(a: GeoPoint, b: GeoPoint): number {
+  const radians = Math.PI / 180;
+  const h =
+    Math.sin(((a.lat - b.lat) * radians) / 2) ** 2 +
+    Math.cos(a.lat * radians) *
+      Math.cos(b.lat * radians) *
+      Math.sin(((a.lng - b.lng) * radians) / 2) ** 2;
+  return 12_742_008 * Math.asin(Math.sqrt(Math.min(1, h)));
+}
+
+const normalizePlaceText = (text: string | null | undefined) =>
+  (text ?? "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+
+type RestaurantPlace = z.output<typeof restaurantPlaceInput>;
+type PlaceAddress = Pick<
+  RestaurantPlace,
+  "address" | "city" | "region" | "country"
+>;
+
+function fullAddress(place: PlaceAddress) {
+  const parts = [place.address, place.city, place.region, place.country].map(
+    normalizePlaceText,
+  );
+  return parts[0] && parts[1] ? parts.join("|") : null;
+}
+
+/** Match within the caller's transaction, without changing the saved Place. */
+export async function resolveOrCreateRestaurantPlace(
+  tx: DrizzleTransaction,
+  input: RestaurantPlace,
+  actor: ActorContext,
+) {
+  await lockPlaceHierarchy(tx);
+  const normalizedName = normalizePlaceText(input.name);
+  if (!normalizedName)
+    throw createAppError("INVALID_INPUT", "Enter a restaurant name.");
+  const address = fullAddress(input);
+  const latitudeDelta = MEAL_RESTAURANT_MATCH_RADIUS_METERS / 110_000;
+  const nearby = (row: { latitude: number | null; longitude: number | null }) =>
+    row.latitude !== null &&
+    row.longitude !== null &&
+    distanceMeters(
+      { lat: input.latitude, lng: input.longitude },
+      { lat: row.latitude, lng: row.longitude },
+    ) <= MEAL_RESTAURANT_MATCH_RADIUS_METERS;
+  const rows = await tx
+    .select()
+    .from(place)
+    .where(
+      and(
+        notDeleted(place),
+        sql`(
+      (${place.latitude} BETWEEN ${input.latitude - latitudeDelta} AND ${input.latitude + latitudeDelta}
+       AND ${place.longitude} IS NOT NULL)
+      OR (${Boolean(address)} AND ${place.address} IS NOT NULL)
+    )`,
+      ),
+    );
+  const matches = rows.filter((row) => {
+    if (
+      ![row.name, ...row.aliases].some(
+        (name) => normalizePlaceText(name) === normalizedName,
+      )
+    )
+      return false;
+    const savedAddress = fullAddress(row);
+    return address && savedAddress ? address === savedAddress : nearby(row);
+  });
+  if (matches.length > 1) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "More than one saved place matches this restaurant. Choose a saved place.",
+    );
+  }
+  if (matches[0]) {
+    await lockMealPlace(tx, matches[0].id);
+    return { id: matches[0].id, created: false };
+  }
+  const id = await createPlace.withOutput(
+    async (receipt) => receipt,
+    databaseForTransaction(tx),
+    placeSchemaBindings.createInput.parse({ ...input, kind: "restaurant" }),
+    actor,
+  );
+  return { id: id.entityId, created: true };
+}
+
+/** Serialize new Meal references with generic Place removal. */
+export async function lockMealPlace(tx: DrizzleTransaction, id: PlaceId) {
+  const [row] = await tx
+    .select({ id: place.id })
+    .from(place)
+    .where(and(eq(place.id, id), notDeleted(place)))
+    .for("update");
+  if (!row)
+    throw createAppError(
+      "PLACE_NOT_FOUND",
+      "The selected restaurant is no longer available.",
+    );
+  return id;
+}
+
 type PlaceUpdateData = PlaceUpdateInput["data"];
 
 export const updatePlace = defineMutationWriter({
@@ -519,6 +636,13 @@ export const placeMergeEdgeHandlers = (context: PlaceMergeEdgeContext) => {
         .update(outing)
         .set({ placeId: keepId, updatedAt: now })
         .where(and(inArray(outing.placeId, loserIds), notDeleted(outing)));
+    },
+    repointMeals: async () => {
+      if (loserIds.length === 0) return;
+      await tx
+        .update(meal)
+        .set({ placeId: keepId, updatedAt: now })
+        .where(inArray(meal.placeId, loserIds));
     },
     repointProductExperiences: async () => {
       if (loserIds.length === 0) return;

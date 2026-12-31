@@ -218,6 +218,14 @@ const { definition, readSchemas } = defineEntityModel({
         whenEmpty: "create:outing",
       },
       {
+        kind: "relation",
+        id: "meals",
+        title: "Meals",
+        relation: "meals",
+        filter: { descriptor: "placeId" },
+        columns: ["date", "mealType", "mealKind"],
+      },
+      {
         kind: "facts",
         id: "location",
         title: "Location",
@@ -245,7 +253,10 @@ const { definition, readSchemas } = defineEntityModel({
         fields: ["aliases"],
       },
     ],
-    detail: { hero: { breadcrumb: "parentPlaceId" } },
+    detail: {
+      activityRelations: [{ relation: "meals", dateField: "date" }],
+      hero: { breadcrumb: "parentPlaceId" },
+    },
     list: {
       embeddedColumns: ["kind", "effectiveLocality", "outingCount"],
       rail: [{ field: "outingCount" }],

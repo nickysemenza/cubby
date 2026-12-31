@@ -11,6 +11,7 @@ import { sourceTransactionRecord } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 
 import { auditEvidenceRows } from "./intake-audit";
+import { statementRowIsHold } from "./source-observation-state";
 
 /** Retained replacement decisions and accepted owners protect their observation evidence. */
 export async function assertSourceTransactionRecordDeletionAllowed(
@@ -18,6 +19,39 @@ export async function assertSourceTransactionRecordDeletionAllowed(
   ids: readonly string[],
 ): Promise<void> {
   if (!ids.length) return;
+  const [linked] = await unwrapDb(db).execute<{ protected: boolean }>(
+    sql`
+    WITH RECURSIVE affected(id) AS (
+      SELECT DISTINCT r."eventId" FROM "SourceTransactionRecord" r
+      WHERE r.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("r")}
+    ), protected_heads(id) AS (
+      SELECT o.id FROM "SourceTransactionRecord" o JOIN affected ON affected.id = o.id
+      WHERE o.id = o."eventId" AND o."retiredAt" IS NULL AND ${notDeleted("o")}
+        AND (o.id = ANY(${uuidArrayParam(ids)}) OR NOT EXISTS (
+          SELECT 1 FROM "SourceTransactionRecord" r WHERE r."eventId" = o.id
+            AND ${notDeleted("r")} AND r.id <> ALL(${uuidArrayParam(ids)})
+            AND r."statementDate" IS NOT NULL AND r."amountMinor" > 0 AND NOT ${statementRowIsHold}
+        ))
+    ), linked_anchors(id) AS (
+      SELECT id FROM protected_heads
+      UNION
+      -- includes-deleted: a retained predecessor can still be the handle saved on a meal.
+      SELECT predecessor.id FROM "SourceTransactionRecord" predecessor
+      JOIN linked_anchors ON predecessor."supersededByEventId" = linked_anchors.id
+    )
+    SELECT EXISTS(
+      SELECT 1 FROM "Meal" m JOIN linked_anchors ON linked_anchors.id = m."sourceTransactionRecordId"
+      WHERE ${notDeleted("m")}
+    ) AS protected
+  `,
+    "objects",
+  );
+  if (linked?.protected) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Unlink live meals before deleting their card charge or its last usable observation.",
+    );
+  }
   const rows = await unwrapDb(db).execute<{ protected: boolean }>(
     sql`
     -- includes-deleted: retained source evidence protects its accepted and replacement history.

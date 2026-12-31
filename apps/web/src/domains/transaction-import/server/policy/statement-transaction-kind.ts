@@ -331,6 +331,16 @@ function statementP2PRail(
   );
 }
 
+/** Explicit payment wording is sufficient to withhold a merchant suggestion. */
+export function statementNamesPayment(descriptor: StatementDescriptor) {
+  const text = `${descriptor.rawDescription ?? ""} ${descriptor.merchant ?? ""}`;
+  return (
+    statementP2PRail(descriptor, { storedValue: false }) ||
+    CREDIT_CARD_PAYMENT.test(text) ||
+    BANK_SELF_TRANSFER.test(text)
+  );
+}
+
 /**
  * The kind a create records, from the sources' votes. An own-account move is
  * a transfer; a confident person label makes an outflow your share of a

@@ -27,6 +27,7 @@ import {
   financialAccount,
   financialEvidenceAlias,
   financialTransaction,
+  meal,
   sourceTransactionRecord,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
@@ -335,6 +336,10 @@ export async function applySourceIdentity(
         break;
       }
       case "move_evidence": {
+        await db
+          .update(meal)
+          .set({ sourceTransactionRecordId: write.to, updatedAt: new Date() })
+          .where(eq(meal.sourceTransactionRecordId, write.from));
         await db
           .update(sourceTransactionRecord)
           .set({ eventId: write.to })

@@ -53,6 +53,8 @@ import {
   resolveUsdaSources,
   setMealFoodIntakeIntent,
 } from "~/domains/meal/server/repo/food";
+import { linkMealRestaurant } from "~/domains/meal/server/repo/link-restaurant";
+import { readMealPhotoShelfContext } from "~/domains/meal/server/repo/photo-shelf-context";
 import {
   getMealPreparations,
   saveMealRecipePreparation,
@@ -380,12 +382,10 @@ async function readMeals(db: Database, rows: MealRows) {
 }
 
 export const mealHandlers = implementOperationDomain(mealContract, {
-  photoShelfContext: async () => {
-    throw new Error("Meal shelf implementation is pending.");
-  },
-  linkRestaurant: async () => {
-    throw new Error("Meal restaurant implementation is pending.");
-  },
+  photoShelfContext: (context, input) =>
+    readMealPhotoShelfContext(context.db, input),
+  linkRestaurant: (context, input) =>
+    linkMealRestaurant(context.db, context.actorContext, input),
   getNutrition: (context, input) =>
     getMealNutrition(
       context.db,
