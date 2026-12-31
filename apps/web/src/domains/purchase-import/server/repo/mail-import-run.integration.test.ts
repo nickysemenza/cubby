@@ -3833,7 +3833,7 @@ describe("newest-first pending admission", () => {
       [
         "a sweep page",
         () => importPendingEmails(ctx.db, { pending: drained }),
-        { capacityReached: true, prioritySendersDone: true },
+        { capacityReached: true, prioritySenders: { done: true } },
       ],
       [
         "a mail wake",
@@ -4004,7 +4004,7 @@ describe("newest-first pending admission", () => {
         ),
       ).toMatchObject({
         errors: [],
-        prioritySendersDone: false,
+        prioritySenders: { done: false },
         sweepDone: true,
         capacityReached: false,
       });
@@ -4028,6 +4028,133 @@ describe("newest-first pending admission", () => {
         ),
       );
       expect(page.cursor).not.toMatchObject({ phase: "unsettled_emails" });
+    });
+
+    const sweepStart = () => ({
+      phase: "unsettled_emails",
+      pending: drained,
+      sweepStartedAt: new Date().toISOString(),
+    });
+
+    // Failure: time ran out as the sender lookup found nothing, and reading
+    // the sweep's own page then threw away the whole sweep.
+    it("reads the sweep on the next page when finding no sender uses up this one", async () => {
+      const { older, shop } = await backlog();
+      await confirm({ shop, seller: "receipts@no-mail.example" });
+      let expired = false;
+      const deadline = new Date();
+      deadline.getTime = () => (expired ? 0 : Date.now() + 25_000);
+      onStatement = (text) => {
+        if (text.includes("sender_identity")) expired = true;
+      };
+      let cut: Awaited<ReturnType<typeof sweepPage>>;
+      try {
+        cut = await sweepPage({ ...sweepStart(), phaseFirst: true }, deadline);
+      } finally {
+        onStatement = undefined;
+      }
+      expect(expired).toBe(true);
+      expect(cut.itemError).toBeUndefined();
+      expect(cut).toMatchObject({
+        done: false,
+        cursor: {
+          phase: "unsettled_emails",
+          emailAfter: null,
+          retained: null,
+          prioritySenders: { done: true },
+        },
+      });
+      expect(await researching()).toEqual([]);
+      const next = await sweepPage(cut.cursor);
+      expect(next.cursor).not.toMatchObject({ phase: "unsettled_emails" });
+      expect((await researching()).sort()).toEqual(
+        older.map(({ emailId }) => emailId).sort(),
+      );
+    });
+
+    describe("whose first Email cannot be admitted", () => {
+      /** Two confirmed senders; the first one's admission uses up its page. */
+      async function stuck(fails: boolean) {
+        const { waiting, older, shop, seller } = await backlog();
+        await confirm({ shop, seller });
+        const first = older[0]!;
+        const newest = await createRepoEntity(ctx, "vendor", {
+          name: "Synthetic newest shop",
+        });
+        await confirm({ shop: newest, seller: first.sender! });
+        let attempts = 0;
+        const page = async (cursor: Parameters<typeof sweepPage>[0]) => {
+          let expired = false;
+          const deadline = new Date();
+          deadline.getTime = () => (expired ? 0 : Date.now() + 25_000);
+          onStatement = (_, values) => {
+            if (expired || !JSON.stringify(values ?? []).includes(first.id))
+              return;
+            expired = true;
+            attempts++;
+            if (fails) return Promise.reject(new Error("Synthetic failure"));
+          };
+          try {
+            return await sweepPage(cursor, deadline);
+          } finally {
+            onStatement = undefined;
+          }
+        };
+        return { first, waiting, page, attempts: () => attempts };
+      }
+
+      // Failure: every page tried the same first Email again, so the next
+      // confirmed sender was never reached and the wake never ended.
+      it("goes on to the next sender after it fails", async () => {
+        const { first, waiting, page, attempts } = await stuck(true);
+        const cut = await page({ phase: "pending_emails", mailOnly: true });
+        expect(cut).toMatchObject({
+          done: false,
+          cursor: {
+            mailOnly: true,
+            prioritySenders: { skipped: [first.emailId], done: false },
+          },
+          itemError: { errors: [expect.any(Error)] },
+        });
+        expect(await researching()).toEqual([]);
+        expect(await page(cut.cursor)).toEqual({ cursor: null, done: true });
+        expect(await researching()).toEqual([waiting.emailId]);
+        expect(attempts()).toBe(1);
+
+        // A later wake tries it again.
+        expect(
+          await sweepPage({ phase: "pending_emails", mailOnly: true }),
+        ).toMatchObject({ done: true });
+        expect(await researching()).toContain(first.emailId);
+      });
+
+      it("goes on to the next sender after it uses up two pages", async () => {
+        const { first, waiting, page, attempts } = await stuck(false);
+        const cut = await page({ phase: "pending_emails", mailOnly: true });
+        expect(cut).toMatchObject({
+          cursor: { prioritySenders: { skipped: [], alone: [first.emailId] } },
+        });
+        const again = await page(cut.cursor);
+        expect(again).toMatchObject({
+          cursor: { prioritySenders: { skipped: [first.emailId] } },
+        });
+        expect(await page(again.cursor)).toEqual({ cursor: null, done: true });
+        expect(await researching()).toEqual([waiting.emailId]);
+        expect(attempts()).toBe(2);
+      });
+
+      it("keeps its place between the pages of a sweep", async () => {
+        const { first, page } = await stuck(true);
+        const cut = await page({ ...sweepStart(), mailWanted: true });
+        expect(cut).toMatchObject({
+          done: false,
+          cursor: {
+            phase: "unsettled_emails",
+            mailWanted: true,
+            prioritySenders: { skipped: [first.emailId], done: false },
+          },
+        });
+      });
     });
 
     // Failure: another import took the last slot, admission returned nothing,
@@ -4063,7 +4190,7 @@ describe("newest-first pending admission", () => {
         expect(reached()).toBe(true);
         expect(blocked).toMatchObject({
           errors: [],
-          prioritySendersDone: false,
+          prioritySenders: { done: false },
           capacityReached: true,
         });
         expect(await researching()).toEqual([]);
@@ -4074,7 +4201,10 @@ describe("newest-first pending admission", () => {
             pending: blocked.pending,
             claim: { deadline: Date.now() + 25_000 },
           }),
-        ).toMatchObject({ prioritySendersDone: true, capacityReached: false });
+        ).toMatchObject({
+          prioritySenders: { done: true },
+          capacityReached: false,
+        });
         expect(await researching()).toEqual([waiting.emailId]);
       },
     );
