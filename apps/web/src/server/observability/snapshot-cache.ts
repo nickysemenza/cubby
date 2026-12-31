@@ -295,6 +295,7 @@ export async function readWithNightSnapshot<T>(
     await afterResponse(async () => {
       try {
         await persistSnapshot(data, computedDate);
+        refreshedAt.set(key, Date.now());
       } catch (error) {
         log.warn("Observability snapshot write failed", { key, error });
       }
