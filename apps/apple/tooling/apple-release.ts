@@ -200,7 +200,9 @@ async function main(command: string | undefined) {
       "usage: node apps/apple/tooling/apple-release.ts plan|guard|hash-generated|generated-outputs",
     );
 
-  const local = !process.env.GITHUB_ACTIONS;
+  const local = process.env.GITHUB_ACTIONS !== "true";
+  if (local && command === "guard")
+    throw new Error("TestFlight uploads require GitHub Actions.");
   let build = "";
   if (!local) {
     refuseUnsafeRun({
