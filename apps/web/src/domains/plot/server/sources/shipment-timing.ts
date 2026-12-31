@@ -20,8 +20,6 @@ import { plotSeries, round2, type PlotSourceContext } from "../types";
 
 export const UNKNOWN_CARRIER_LABEL = "Unknown carrier";
 
-export type { ShipmentTimingBasis };
-
 export interface ShipmentTimingObservationRecord {
   id: string;
   event: ShipmentObservationInput;

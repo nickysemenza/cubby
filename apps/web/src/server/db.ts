@@ -2,7 +2,6 @@ import {
   drizzle as drizzleNodePostgres,
   nodePgRawTextTypes,
 } from "drizzle-orm/node-postgres";
-// oxlint-disable-next-line no-restricted-imports -- the request-scoped database runtime owns the Worker's pg Pool.
 import { Pool } from "pg";
 
 import { Database } from "./db/database";

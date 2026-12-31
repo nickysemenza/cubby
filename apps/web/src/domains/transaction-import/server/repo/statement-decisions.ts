@@ -228,7 +228,7 @@ export async function decideStatement(
   raw: StatementDecisionInput,
 ): Promise<StatementDecisionOut> {
   const input = statementDecisionInput.parse(raw);
-  // oxlint-disable-next-line complexity -- rejection, reviewed attachment and booking share one atomic money command.
+  // fallow-override-threshold-next-line maxCyclomatic=193 -- rejection, reviewed attachment and booking share one atomic money command.
   return withMoneyLock(db, async (tx) => {
     const q = repositoryQueries(tx);
     const [observation] = await q

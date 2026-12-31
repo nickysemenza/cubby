@@ -770,7 +770,6 @@ export async function loadPurchaseAgentProtocolHooks() {
     insertOperation,
     readOperation,
     loadResolveMail: async () =>
-      // oxlint-disable-next-line cubby/domain-layers -- The kernel composes this lazy operation. Remove with the legacy layer rule.
       (await import("~/domains/purchase-import/server/operations/mail-tool"))
         .resolveMail,
     loadPrepareShipmentEvidenceCapture: async () =>

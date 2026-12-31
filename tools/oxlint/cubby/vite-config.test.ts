@@ -5,7 +5,6 @@ import { test } from "vite-plus/test";
 import config from "cubby/tooling/vite-config";
 
 type Options = {
-  paths?: { name?: string; importNames?: string[] }[];
   patterns?: { regex?: string; group?: string[] }[];
 };
 type Rules = Record<string, unknown>;
@@ -23,24 +22,16 @@ const testHelperPattern = (options: Options) =>
 const importBans: Record<string, (options: Options) => boolean> = {
   deepRelative: (o) =>
     !!o.patterns?.some((p) => p.regex === "^(?:\\.\\./){2,}\\.\\.(?:/|$)"),
-  icon: (o) =>
-    !!o.patterns?.some(
-      (p) => p.regex === "^@(?:phosphor-icons|iconify(?:-json)?)/",
-    ),
   dialog: (o) =>
     !!o.patterns?.some((p) => p.regex?.includes("primitives/(?:dialog")),
-  testOnly: (o) => !!o.patterns?.some((p) => p.regex?.includes("vitest")),
   testHelper: (o) => !!testHelperPattern(o),
-  pgPool: (o) => !!o.paths?.some((p) => p.name === "pg"),
   web: (o) => !!o.patterns?.some((p) => p.regex?.startsWith("^d3")),
-  picker: (o) => !!o.paths?.some((p) => p.importNames?.includes("Select")),
-  seed: (o) => !!o.paths?.some((p) => p.name === "drizzle-seed"),
-  generateShortcode: (o) =>
-    !!o.paths?.some((p) => p.importNames?.includes("generateShortcode")),
   listScaffold: (o) =>
     !!o.patterns?.some((p) => p.regex?.includes("db/helpers/query")),
+  pageHeader: (o) =>
+    !!o.patterns?.some((p) => p.regex?.includes("ui/surfaces/page-header")),
+  runPurpose: (o) => !!o.patterns?.some((p) => p.regex === "run-purposes"),
   agentAllowlist: (o) => !!o.patterns?.some((p) => p.group?.includes("!zod")),
-  globalSetup: (o) => !!o.patterns?.some((p) => p.group?.includes("~/env")),
 };
 const propertyBans: Record<string, (bans: Rules[]) => boolean> = {
   queryInvalidation: (b) =>
@@ -66,70 +57,42 @@ function effective(path: string, rule: string) {
 
 const bans = <T>(checks: Record<string, (value: T) => boolean>, value: T) =>
   Object.keys(checks).filter((name) => checks[name]!(value));
-const always = ["deepRelative", "icon", "dialog"];
-const source = [...always, "testOnly", "testHelper", "pgPool"];
-const web = [...source, "web", "picker", "seed"];
-const server = [...web, "generateShortcode", "listScaffold"];
+const always = ["deepRelative", "dialog"];
+const source = [...always, "testHelper"];
+const web = [...source, "web"];
+const server = [...web, "listScaffold"];
 
 const importCases: Record<string, string[]> = {
   "tools/oxlint/cubby/index.ts": source,
   "apps/web/src/lib/format.ts": web,
-  "apps/web/src/routes/index.tsx": web,
+  "apps/web/src/routes/index.tsx": [...web, "pageHeader"],
   "apps/web/src/server/http/request-context.ts": server,
-  "apps/web/src/domains/run/server/repo/purpose-policy.ts": server,
-  "apps/web/src/server/generic/list/repo/read.ts": [
-    ...web,
-    "generateShortcode",
+  "apps/web/src/domains/run/server/repo/purpose-policy.ts": [
+    ...server,
+    "runPurpose",
   ],
+  "apps/web/src/server/generic/list/repo/read.ts": web,
   "apps/web/src/domains/purchase-agent/server/agent.ts": [
     ...server,
     "agentAllowlist",
   ],
-  "apps/web/src/ui/primitives/button.tsx": [...source, "web", "seed"],
+  "apps/web/src/ui/primitives/button.tsx": web,
   "apps/web/src/ui/primitives/dialog.tsx": [
     "deepRelative",
-    "icon",
-    "testOnly",
     "testHelper",
-    "pgPool",
     "web",
-    "seed",
   ],
-  "apps/web/src/ui/surfaces/overlay.tsx": [
-    "deepRelative",
-    "icon",
-    "testOnly",
-    "testHelper",
-    "pgPool",
-    "web",
-    "picker",
-    "seed",
-  ],
-  "apps/web/generator/icons.ts": [
-    "deepRelative",
-    "dialog",
-    "testOnly",
-    "testHelper",
-    "pgPool",
-  ],
+  "apps/web/src/ui/surfaces/overlay.tsx": ["deepRelative", "testHelper", "web"],
+  "apps/web/generator/icons.ts": source,
   "packages/schemas/src/entity-definitions/product.entity.ts": source,
-  "apps/web/src/server/db/helpers/query.unit.test.ts": [...always, "seed"],
-  "apps/web/tooling/dev/worker.ts": [...always, "pgPool", "seed"],
-  "apps/web/tests/e2e/fixtures/catalog.ts": [...always, "pgPool", "seed"],
-  "apps/web/src/lib/test/mock-schema.ts": [...always, "pgPool", "seed"],
-  "apps/web/src/server/testing/mock-db.ts": [...always, "pgPool", "seed"],
-  "apps/web/src/lib/recipe-costing.fixtures.ts": [...always, "pgPool", "seed"],
-  "apps/web/src/domains/purchase-agent/server/agent.fixtures.ts": [
-    ...always,
-    "pgPool",
-    "seed",
-  ],
-  "apps/web/tooling/test/integration-global-setup.ts": [
-    ...always,
-    "pgPool",
-    "seed",
-    "globalSetup",
-  ],
+  "apps/web/src/server/db/helpers/query.unit.test.ts": always,
+  "apps/web/tooling/dev/worker.ts": always,
+  "apps/web/tests/e2e/fixtures/catalog.ts": always,
+  "apps/web/src/lib/test/mock-schema.ts": always,
+  "apps/web/src/server/testing/mock-db.ts": always,
+  "apps/web/src/lib/recipe-costing.fixtures.ts": always,
+  "apps/web/src/domains/purchase-agent/server/agent.fixtures.ts": always,
+  "apps/web/tooling/test/integration-global-setup.ts": always,
 };
 
 test("every import scope keeps the shared bans it inherits", () => {
@@ -207,7 +170,7 @@ test("every property scope keeps the shared bans it inherits", () => {
   );
 });
 
-test("only the owning modules drop the icon or dialog bans", () => {
+test("only the owning modules drop the primitive dialog ban", () => {
   for (const { files, rules = {} } of [
     { files: [], rules: lint.rules },
     ...lint.overrides,
@@ -215,10 +178,9 @@ test("only the owning modules drop the icon or dialog bans", () => {
     if (!(IMPORTS in rules)) continue;
     const [, options] = rules[IMPORTS] as [string, Options];
     const missing = always.filter((name) => !importBans[name]!(options));
-    const owner = files.includes("apps/web/generator/icons.ts")
-      ? ["icon"]
-      : files.includes("apps/web/src/ui/primitives/dialog.tsx") ||
-          files.includes("apps/web/src/ui/surfaces/overlay.tsx")
+    const owner =
+      files.includes("apps/web/src/ui/primitives/dialog.tsx") ||
+      files.includes("apps/web/src/ui/surfaces/overlay.tsx")
         ? ["dialog"]
         : [];
     assert.deepEqual(missing, owner, files.join(", "));

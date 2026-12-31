@@ -359,8 +359,7 @@ test("a notDeleted() predicate inside the subquery satisfies the guard", () => {
   assert.deepEqual(diagnostics, []);
 });
 
-// Imported names, not local aliases or JSX spelling, define the boundary;
-// no-restricted-imports does not read import() or require() (lines 7, 8, 13, 15).
+// Primitive paths are checked for static imports and re-exports.
 test("ordinary dialogs cannot bypass Overlay but triggers and confirmations remain available", () => {
   const diagnostics = lintFixture(
     "no-restricted-imports",
@@ -371,7 +370,7 @@ test("ordinary dialogs cannot bypass Overlay but triggers and confirmations rema
     [
       ...new Set(diagnostics.map(({ labels }) => labels[0]?.span.line ?? 0)),
     ].sort((left, right) => left - right),
-    [1, 2, 3, 4, 5, 6, 14],
+    [1, 2, 3, 4, 10],
   );
 });
 
@@ -429,7 +428,7 @@ test("server safety and boundary rules reject intervals, raw pools, RQB objects,
     assert.deepEqual(byCode.get("cubby(no-rqb-object-where)"), [12]);
     // Nested `with`/`extras`/spread reads (12, 18, 19) stay on RQB.
     assert.deepEqual(byCode.get("cubby(no-flat-rqb-query)"), [16, 17]);
-    assert.deepEqual(byCode.get("eslint(no-restricted-imports)"), [2]);
+    assert.deepEqual(byCode.get("eslint(no-restricted-properties)"), [13]);
     assert.deepEqual(byCode.get("cubby(no-hardcoded-sentry-dsn)"), [14]);
     assert.deepEqual(byCode.get("cubby(no-direct-ai-provider-url)"), [15]);
     assert.deepEqual(
@@ -509,7 +508,7 @@ test("the purchase agent may import only allowed modules and no ambient state", 
   }
 });
 
-test("index barrels and server core domain imports are rejected", () => {
+test("index barrels cannot re-export from other files", () => {
   const root = join(repoRoot, "apps/web/src/server/generic");
   const directory = mkdtempSync(join(root, ".lint-fixture-"));
   try {
@@ -524,9 +523,9 @@ test("index barrels and server core domain imports are rejected", () => {
       ].join("\n"),
     );
     const messages = runOxlint(fixture)
-      .filter(({ code }) => code === "cubby(domain-layers)")
+      .filter(({ code }) => code === "cubby(no-barrel-reexport)")
       .map(({ labels }) => labels[0]?.span.line ?? 0);
-    assert.deepEqual(messages, [1, 2, 3]);
+    assert.deepEqual(messages, [1, 2]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

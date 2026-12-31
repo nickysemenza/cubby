@@ -40,7 +40,7 @@ const sameSet = (left: readonly string[], right: readonly string[]) =>
   JSON.stringify([...new Set(left)].sort()) ===
   JSON.stringify([...new Set(right)].sort());
 
-// oxlint-disable-next-line complexity -- Ordered locks fence the distinct reviewed closure checks.
+// fallow-override-threshold-next-line maxCyclomatic=57 -- Ordered locks fence the distinct reviewed closure checks.
 export async function lockAndLoadSourceIdentity(
   tx: DrizzleTransaction,
   observationId: SourceTransactionRecordId,

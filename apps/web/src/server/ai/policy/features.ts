@@ -174,7 +174,6 @@ import { buildWardrobeStylingRequest } from "./prompts/wardrobe-styling";
 export type {
   AiChatFeature,
   AiDecisionFeature,
-  AiEmbeddingFeature,
   AiExtractionFeature,
   AiFeature,
   AiStructuredFeature,

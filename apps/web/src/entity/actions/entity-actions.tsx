@@ -67,7 +67,6 @@ export {
   type EntityActionSubject,
   type EntityActionsEntry,
   EntityActionsProvider,
-  type UseEntityActionsReturn,
 };
 
 const leadingGenericEntityActions: readonly EntityActionDefinition[] = [

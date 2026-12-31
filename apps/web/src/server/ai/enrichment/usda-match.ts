@@ -25,8 +25,6 @@ import {
   type UsdaQueryProfile,
 } from "./usda-shortlist";
 
-export type { UsdaIngredientHint, UsdaLookupPort } from "./usda-shortlist";
-
 interface UsdaFoodSuggestion {
   food: UsdaFoodListRow | null;
   confidence: Confidence;

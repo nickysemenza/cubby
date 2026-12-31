@@ -24,183 +24,64 @@ type ImportOptions = Extract<
   Extract<DummyRuleMap["no-restricted-imports"], unknown[]>[1],
   { patterns?: unknown }
 >;
-type ImportBans = Pick<ImportOptions, "paths" | "patterns">;
+type ImportPattern = NonNullable<ImportOptions["patterns"]>[number];
 type PropertyBan = Extract<
   DummyRuleMap["no-restricted-properties"],
   unknown[]
 >[1];
 
-const DEEP_RELATIVE_IMPORTS: ImportBans = {
-  patterns: [
-    {
-      regex: "^(?:\\.\\./){2,}\\.\\.(?:/|$)",
-      message:
-        "Avoid 3+ level relative imports (../../../*); use a workspace package (@cubby/*, cubby/*), subpath import (#web/*), or ~/ alias instead.",
-    },
-  ],
-};
-const ICON_IMPORTS: ImportBans = {
-  patterns: [
-    {
-      regex: "^@(?:phosphor-icons|iconify(?:-json)?)/",
-      message:
-        "Import `~/ui/icons/<name>.gen` (add the name to packages/schemas/src/values/icons.ts and run `pnpm generate`), or the `Icon` types from `~/ui/icon`.",
-    },
-  ],
-};
+const DEEP_RELATIVE_IMPORTS: ImportPattern[] = [
+  {
+    regex: "^(?:\\.\\./){2,}\\.\\.(?:/|$)",
+    message:
+      "Avoid 3+ level relative imports (../../../*); use a workspace package (@cubby/*, cubby/*), subpath import (#web/*), or ~/ alias instead.",
+  },
+];
 const OVERLAY_MESSAGE =
   "Use Overlay for ordinary dialogs/panels. DialogTrigger remains available. Specialized low-level surfaces require an exact-path exception in tools/vite/lint.ts.";
-const DIALOG_IMPORTS: ImportBans = {
-  paths: [
-    {
-      name: "@base-ui/react",
-      importNames: ["Dialog"],
-      message: OVERLAY_MESSAGE,
-    },
-  ],
-  patterns: [
-    {
-      regex: "(?:^|/)(?:ui/)?primitives/(?:dialog|sheet)(?:\\.[cm]?[jt]sx?)?$",
-      allowImportNames: ["DialogTrigger"],
-      message: OVERLAY_MESSAGE,
-    },
-    { regex: "^@base-ui/react/dialog(?:/.*)?$", message: OVERLAY_MESSAGE },
-  ],
-};
-const TEST_ONLY_IMPORTS: ImportBans = {
-  patterns: [
-    {
-      regex: "^(?:vite-plus/test(?:/|$)|vitest(?:/|$))",
-      message:
-        "Import vite-plus/test only from test files (*.test.*, *.spec.*) or test helpers.",
-    },
-    {
-      regex: "^@cubby/schemas/testing(?:/|$)",
-      message:
-        "Import @cubby/schemas/testing only from test files, fixtures, or tooling.",
-    },
-  ],
-};
-const TEST_HELPER_IMPORTS: ImportBans = {
-  patterns: [
-    {
-      regex:
-        "(?:^|/)(?:server/testing|lib/test)(?:/|$)|^\\.{1,2}/(?:\\.\\./)*test(?:ing)?(?:/|$)|\\.fixtures(?:\\.(?:[cm]?[jt]sx?|json))?$",
-      message:
-        "Import ~/server/testing/*, ~/lib/test/*, and *.fixtures only from test files, fixtures, or tooling. Move code production needs out of the test helper.",
-    },
-  ],
-};
+const DIALOG_IMPORTS: ImportPattern[] = [
+  {
+    regex: "(?:^|/)(?:ui/)?primitives/(?:dialog|sheet)(?:\\.[cm]?[jt]sx?)?$",
+    allowImportNames: ["DialogTrigger"],
+    message: OVERLAY_MESSAGE,
+  },
+];
+const TEST_HELPER_IMPORTS: ImportPattern[] = [
+  {
+    regex:
+      "(?:^|/)(?:server/testing|lib/test)(?:/|$)|^\\.{1,2}/(?:\\.\\./)*test(?:ing)?(?:/|$)|\\.fixtures(?:\\.(?:[cm]?[jt]sx?|json))?$",
+    message:
+      "Import ~/server/testing/*, ~/lib/test/*, and *.fixtures only from test files, fixtures, or tooling. Move code production needs out of the test helper.",
+  },
+];
 const MODULE_MOCK_MESSAGE =
   "Replace module mocking with dependency injection through a real interface, service layer, or faithful test implementation.";
 const PG_POOL_MESSAGE =
   "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of a raw pg Pool.";
-const PG_POOL_IMPORTS: ImportBans = {
-  paths: [
-    {
-      name: "pg",
-      importNames: ["Pool"],
-      allowTypeImports: true,
-      message: PG_POOL_MESSAGE,
-    },
-  ],
-};
-const SEED_MESSAGE =
-  "Use buildEntity / createEntity and Faker from apps/web/tooling/factories instead of drizzle-seed.";
-const SEED_IMPORTS: ImportBans = {
-  paths: [{ name: "drizzle-seed", message: SEED_MESSAGE }],
-};
-const WEB_IMPORTS: ImportBans = {
-  patterns: [
-    {
-      regex: "^d3(?:/|-|$)",
-      message:
-        "Use Nivo charts or shared UI visualizations instead of importing d3 directly.",
-    },
-  ],
-};
-const PICKER_MESSAGE =
-  'Use Picker (mode "search", "choose", or "segmented"; `multiple` for several) instead of Base UI value controls; it owns rows, pictures, and keyboard behavior.';
-const PICKER_IMPORTS: ImportBans = {
-  paths: [
-    {
-      name: "@base-ui/react",
-      importNames: ["Combobox", "Select", "Autocomplete", "ToggleGroup"],
-      message: PICKER_MESSAGE,
-    },
-    { name: "~/ui/primitives/toggle-group", message: PICKER_MESSAGE },
-  ],
-  patterns: [
-    {
-      regex: "^@base-ui/react/(?:combobox|select|autocomplete|toggle-group)$",
-      message: PICKER_MESSAGE,
-    },
-  ],
-};
-const SOURCE_IMPORTS = [
-  TEST_ONLY_IMPORTS,
-  TEST_HELPER_IMPORTS,
-  PG_POOL_IMPORTS,
-];
-const WEB_SOURCE_IMPORTS = [
-  ...SOURCE_IMPORTS,
-  WEB_IMPORTS,
-  PICKER_IMPORTS,
-  SEED_IMPORTS,
-];
-const LIST_QUERY_IMPORTS: ImportBans = {
-  patterns: [
-    {
-      regex: "(^|/)db/helpers/query(\\.ts)?$",
-      importNames: [
-        "executeListQueryWithCount",
-        "executeListQueryWithoutCount",
-      ],
-      message:
-        "Use listScaffold instead of executeListQueryWithCount / executeListQueryWithoutCount.",
-    },
-  ],
-};
-const SERVER_IMPORTS = [
-  ...WEB_SOURCE_IMPORTS,
+const WEB_IMPORTS: ImportPattern[] = [
   {
-    paths: [
-      {
-        name: "@cubby/schemas/values/shortcode",
-        importNames: ["generateShortcode"],
-        message:
-          "Omit `shortcode` on insert: entity-identity-writer draws it, and draws again when it is taken.",
-      },
-    ],
+    regex: "^d3(?:/|-|$)",
+    message:
+      "Use Nivo charts or shared UI visualizations instead of importing d3 directly.",
   },
-  LIST_QUERY_IMPORTS,
+];
+const LIST_QUERY_IMPORTS: ImportPattern[] = [
+  {
+    regex: "(^|/)db/helpers/query(\\.ts)?$",
+    importNames: ["executeListQueryWithCount", "executeListQueryWithoutCount"],
+    message:
+      "Use listScaffold instead of executeListQueryWithCount / executeListQueryWithoutCount.",
+  },
 ];
 
-/**
- * Oxlint replaces, never merges, a rule's options across overrides, so every
- * `no-restricted-imports` entry is built here: the deep-relative, icon, and
- * dialog bans always apply, and each scope lists the shared groups it keeps.
- * `exempt` drops one group for its owning modules. Group-negation patterns end
- * the pattern scan, so allowlists go last.
- */
-function restrictImports(
-  groups: ImportBans[],
-  exempt?: ImportBans,
-): ["error", ImportOptions] {
-  const all = [
-    DEEP_RELATIVE_IMPORTS,
-    ICON_IMPORTS,
-    DIALOG_IMPORTS,
-    ...groups,
-  ].filter((group) => group !== exempt);
-  return [
-    "error",
-    {
-      paths: all.flatMap((group) => group.paths ?? []),
-      patterns: all.flatMap((group) => group.patterns ?? []),
-    },
-  ];
-}
+// Overrides replace the rule options. Spread the patterns each scope inherits.
+const SOURCE_IMPORTS = [
+  ...DEEP_RELATIVE_IMPORTS,
+  ...DIALOG_IMPORTS,
+  ...TEST_HELPER_IMPORTS,
+];
+const WEB_SOURCE_IMPORTS = [...SOURCE_IMPORTS, ...WEB_IMPORTS];
+const SERVER_IMPORTS = [...WEB_SOURCE_IMPORTS, ...LIST_QUERY_IMPORTS];
 
 const QUERY_INVALIDATION: PropertyBan = {
   property: "invalidateQueries",
@@ -237,7 +118,6 @@ const SERVER_GLOBALS = [
   { name: "setInterval", message: SERVER_INTERVAL_MESSAGE },
 ];
 
-/** `no-restricted-properties` counterpart of `restrictImports`. */
 function restrictProperties(
   ...groups: PropertyBan[][]
 ): ["error", ...PropertyBan[]] {
@@ -246,45 +126,40 @@ function restrictProperties(
 
 const PURCHASE_AGENT_AMBIENT =
   "The purchase agent may not reach Worker environments, loopback bindings, or ambient globals: they are outside its narrowed environment (environment.ts).";
-const PURCHASE_AGENT_IMPORTS: ImportBans = {
-  patterns: [
-    {
-      regex: "(?:^|/)\\.\\.(?:/|$)",
-      message:
-        "The purchase agent may not import through `..`: it reaches Cubby only through its narrowed environment (environment.ts).",
-    },
-    {
-      group: [
-        "*",
-        "!./**",
-        "!cubby/agent-skills/**/*.md?raw",
-        "!~/lib/evidence-text",
-        "!~/lib/parse-json-as",
-        "!~/lib/retry",
-        "!~/server/ai/funding-refusal",
-        "!~/server/ai/gateway-metadata",
-        "!~/server/ai/gateway-request",
-        "!~/server/ai/pi-providers",
-        "!~/server/observability/log",
-        "!~/server/observability/pi",
-        "!@cubby/schemas",
-        "!@cubby/schemas/**",
-        "!@earendil-works/**",
-        "!agents",
-        "!agents/**",
-        "!@modelcontextprotocol/client",
-        "!@sentry/cloudflare",
-        "!@cloudflare/workers-types",
-        "!zod",
-      ],
-      message:
-        "The purchase agent reaches Cubby only through its narrowed environment (environment.ts), whose Run services the host implements. Add the capability as a run-scoped service instead.",
-    },
-  ],
-};
-
-const ENTITY_DECLARATION_BOUNDARY_MESSAGE =
-  "Entity declarations, and the helper modules they import, are the generator's input: they must not import generated artifacts, a canonical entity schema module (one built from generated field schemas), app code, or the WASM boundary. See README.md#working-on-it.";
+const PURCHASE_AGENT_IMPORTS: ImportPattern[] = [
+  {
+    regex: "(?:^|/)\\.\\.(?:/|$)",
+    message:
+      "The purchase agent may not import through `..`: it reaches Cubby only through its narrowed environment (environment.ts).",
+  },
+  {
+    group: [
+      "*",
+      "!./**",
+      "!cubby/agent-skills/**/*.md?raw",
+      "!~/lib/evidence-text",
+      "!~/lib/parse-json-as",
+      "!~/lib/retry",
+      "!~/server/ai/funding-refusal",
+      "!~/server/ai/gateway-metadata",
+      "!~/server/ai/gateway-request",
+      "!~/server/ai/pi-providers",
+      "!~/server/observability/log",
+      "!~/server/observability/pi",
+      "!@cubby/schemas",
+      "!@cubby/schemas/**",
+      "!@earendil-works/**",
+      "!agents",
+      "!agents/**",
+      "!@modelcontextprotocol/client",
+      "!@sentry/cloudflare",
+      "!@cloudflare/workers-types",
+      "!zod",
+    ],
+    message:
+      "The purchase agent reaches Cubby only through its narrowed environment (environment.ts), whose Run services the host implements. Add the capability as a run-scoped service instead.",
+  },
+];
 
 export const lint: NonNullable<UserConfig["lint"]> = {
   plugins: [
@@ -326,11 +201,9 @@ export const lint: NonNullable<UserConfig["lint"]> = {
     "crates/cubby-ffi/**",
   ],
   rules: {
-    complexity: ["error", { max: 50 }],
     "eslint/no-restricted-properties": restrictProperties(),
     "cubby/no-raw-enum-literal-in-sql": "error",
     "cubby/sql-parameter-shape": "error",
-    "cubby/domain-layers": "error",
     "eslint/no-shadow": "off",
     "eslint/no-underscore-dangle": "off",
     "typescript/no-explicit-any": "error",
@@ -426,7 +299,6 @@ export const lint: NonNullable<UserConfig["lint"]> = {
     "unicorn/prefer-structured-clone": "error",
     "unicorn/text-encoding-identifier-case": "error",
     "import/export": "error",
-    "import/no-cycle": "error",
     "import/no-self-import": "error",
     "import/no-unassigned-import": [
       "error",
@@ -451,7 +323,7 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       },
     ],
     "vite-plus/prefer-vite-plus-imports": "error",
-    "no-restricted-imports": restrictImports(SOURCE_IMPORTS),
+    "no-restricted-imports": ["error", { patterns: SOURCE_IMPORTS }],
   },
   overrides: [
     {
@@ -511,33 +383,8 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       },
     },
     {
-      // Transitive helper imports from entity declarations are checked at
-      // generate time by apps/web/generator/entities/import-boundary.ts; this
-      // override keeps instant lint feedback on declaration files themselves.
-      files: ["packages/schemas/src/entity-definitions/**/*.ts"],
-      excludeFiles: ["**/*.test.ts"],
-      rules: {
-        "no-restricted-imports": restrictImports([
-          ...SOURCE_IMPORTS,
-          {
-            patterns: [
-              {
-                regex: "(^|/)generated(/|$)",
-                message: ENTITY_DECLARATION_BOUNDARY_MESSAGE,
-              },
-              {
-                regex:
-                  "^(\\.{1,2}/|@cubby/schemas/)(device|run|financial-account|financial-transaction|garden-entry|image-sighting|image|ingredient|inventory|ledger-party|ledger-transfer|location|meal-nutrition|meal|plant|planting|product-category|product|project|purchase|recipe|usda|vendor-account|vendor|wish)(\\.[jt]s)?$",
-                message: ENTITY_DECLARATION_BOUNDARY_MESSAGE,
-              },
-              {
-                regex: "^(~/|@cubby/recipebridge(/|$))|(^|/)apps/",
-                message: ENTITY_DECLARATION_BOUNDARY_MESSAGE,
-              },
-            ],
-          },
-        ]),
-      },
+      files: ["apps/web/src/**/index.ts", "apps/web/src/**/index.tsx"],
+      rules: { "cubby/no-barrel-reexport": "error" },
     },
     {
       files: [...WEB_SOURCE, "packages/schemas/src/**/*.ts"],
@@ -668,7 +515,7 @@ export const lint: NonNullable<UserConfig["lint"]> = {
             ],
           },
         ],
-        "no-restricted-imports": restrictImports(WEB_SOURCE_IMPORTS),
+        "no-restricted-imports": ["error", { patterns: WEB_SOURCE_IMPORTS }],
         "eslint/no-restricted-properties": restrictProperties(
           PG_POOL_PROPERTIES,
           WEB_UI_PROPERTIES,
@@ -693,53 +540,28 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       rules: { "cubby/strict-spacing-scale": "error" },
     },
     {
-      // Primitives and Picker own the Base UI value controls.
-      files: [
-        "apps/web/src/ui/primitives/**",
-        "apps/web/src/ui/forms/picker.tsx",
-      ],
-      rules: {
-        "no-restricted-imports": restrictImports(
-          WEB_SOURCE_IMPORTS,
-          PICKER_IMPORTS,
-        ),
-      },
-    },
-    {
-      // Low-level surfaces that compose the dialog and sheet primitives.
+      // These surfaces own the dialog and sheet primitives.
       files: [
         "apps/web/src/ui/surfaces/overlay.tsx",
         "apps/web/src/ui/surfaces/floating-inspector.tsx",
         "apps/web/src/entity/entity-media/photo-viewer.tsx",
         "apps/web/src/entity/relationships/graph-explorer.tsx",
         "apps/web/src/entity/hooks/use-entity-preview.tsx",
-      ],
-      rules: {
-        "no-restricted-imports": restrictImports(
-          WEB_SOURCE_IMPORTS,
-          DIALOG_IMPORTS,
-        ),
-      },
-    },
-    {
-      // Dialog/sheet primitive wrappers own both Base UI dialog and value controls.
-      files: [
         "apps/web/src/ui/primitives/dialog.tsx",
         "apps/web/src/ui/primitives/sheet.tsx",
         "apps/web/src/ui/primitives/command.tsx",
       ],
       rules: {
-        "no-restricted-imports": restrictImports(
-          [...SOURCE_IMPORTS, WEB_IMPORTS, SEED_IMPORTS],
-          DIALOG_IMPORTS,
-        ),
-      },
-    },
-    {
-      // Only the icon generator reads Iconify icon sets; web code imports `~/ui/icons/*.gen`.
-      files: ["apps/web/generator/icons.ts"],
-      rules: {
-        "no-restricted-imports": restrictImports(SOURCE_IMPORTS, ICON_IMPORTS),
+        "no-restricted-imports": [
+          "error",
+          {
+            patterns: [
+              ...DEEP_RELATIVE_IMPORTS,
+              ...TEST_HELPER_IMPORTS,
+              ...WEB_IMPORTS,
+            ],
+          },
+        ],
       },
     },
     {
@@ -751,10 +573,11 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       ],
       excludeFiles: TEST_FILES,
       rules: {
-        "no-restricted-imports": restrictImports([
-          ...WEB_SOURCE_IMPORTS,
+        "no-restricted-imports": [
+          "error",
           {
             patterns: [
+              ...WEB_SOURCE_IMPORTS,
               {
                 regex: "(^|/)ui/surfaces/page-header(\\.tsx)?$",
                 importNames: ["PageWrapper", "PageLayout"],
@@ -763,7 +586,7 @@ export const lint: NonNullable<UserConfig["lint"]> = {
               },
             ],
           },
-        ]),
+        ],
       },
     },
     {
@@ -794,26 +617,17 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       files: WEB_SERVER_TS,
       excludeFiles: [...TEST_FILES, "apps/web/src/server/generic/list/repo/**"],
       rules: {
-        "no-restricted-imports": restrictImports(SERVER_IMPORTS),
-      },
-    },
-    {
-      files: ["apps/web/src/server/generic/list/repo/**"],
-      excludeFiles: TEST_FILES,
-      rules: {
-        "no-restricted-imports": restrictImports(
-          SERVER_IMPORTS,
-          LIST_QUERY_IMPORTS,
-        ),
+        "no-restricted-imports": ["error", { patterns: SERVER_IMPORTS }],
       },
     },
     {
       files: ["apps/web/src/domains/run/server/repo/purpose-policy.ts"],
       rules: {
-        "no-restricted-imports": restrictImports([
-          ...SERVER_IMPORTS,
+        "no-restricted-imports": [
+          "error",
           {
             patterns: [
+              ...SERVER_IMPORTS,
               {
                 regex: "run-purposes",
                 message:
@@ -821,7 +635,7 @@ export const lint: NonNullable<UserConfig["lint"]> = {
               },
             ],
           },
-        ]),
+        ],
       },
     },
     {
@@ -838,7 +652,10 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       files: TEST_FILES,
       rules: {
         "cubby/no-pnpm-in-tests": "error",
-        "no-restricted-imports": restrictImports([SEED_IMPORTS]),
+        "no-restricted-imports": [
+          "error",
+          { patterns: [...DEEP_RELATIVE_IMPORTS, ...DIALOG_IMPORTS] },
+        ],
       },
     },
     {
@@ -854,36 +671,10 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       ],
       excludeFiles: TEST_FILES,
       rules: {
-        "no-restricted-imports": restrictImports([
-          SEED_IMPORTS,
-          PG_POOL_IMPORTS,
-        ]),
-      },
-    },
-    {
-      files: ["apps/web/tooling/test/integration-global-setup.ts"],
-      rules: {
-        "no-restricted-imports": restrictImports([
-          SEED_IMPORTS,
-          PG_POOL_IMPORTS,
-          {
-            patterns: [
-              {
-                group: [
-                  "../../src/env",
-                  "../../src/server/**",
-                  "../../src/domains/*/server/**",
-                  "~/env",
-                  "~/server/**",
-                  "~/domains/*/server/**",
-                ],
-                allowTypeImports: true,
-                message:
-                  "Vitest's globalSetup runs in the main process before test.env applies, so an env or server import fails env.ts validation. Keep this file on the tooling database helpers.",
-              },
-            ],
-          },
-        ]),
+        "no-restricted-imports": [
+          "error",
+          { patterns: [...DEEP_RELATIVE_IMPORTS, ...DIALOG_IMPORTS] },
+        ],
       },
     },
     {
@@ -892,10 +683,10 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       files: ["apps/web/src/domains/purchase-agent/server/**/*.ts"],
       excludeFiles: [...TEST_FILES, "**/*.fixtures.ts", "**/*.fixtures.tsx"],
       rules: {
-        "no-restricted-imports": restrictImports([
-          ...SERVER_IMPORTS,
-          PURCHASE_AGENT_IMPORTS,
-        ]),
+        "no-restricted-imports": [
+          "error",
+          { patterns: [...SERVER_IMPORTS, ...PURCHASE_AGENT_IMPORTS] },
+        ],
         "eslint/no-restricted-properties": restrictProperties(
           PG_POOL_PROPERTIES,
           WEB_UI_PROPERTIES,

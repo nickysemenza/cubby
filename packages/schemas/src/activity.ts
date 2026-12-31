@@ -9,7 +9,6 @@ import { imageUrlSummary } from "./image-summary";
 import { runTrigger } from "./run-fields";
 import { activityKind, type ActivityKind } from "./activity-fields";
 export { ACTIVITY_KIND_LABEL, imageProcessingJobKind } from "./activity-fields";
-export type { ActivityKind } from "./activity-fields";
 
 const activityRunId = z.string().regex(/^(?:IPR|RUN)-[A-Z0-9]+$/u);
 export const activitySubmissionId = z.string().regex(/^IPS-[A-Z0-9]+$/u);

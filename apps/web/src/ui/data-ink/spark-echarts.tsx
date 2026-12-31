@@ -23,8 +23,6 @@ import {
   type ValuePolarity,
 } from "./spark-options";
 
-export type { ValuePolarity };
-
 type Size = number | string;
 
 function box(width: Size, height: Size): CSSProperties {

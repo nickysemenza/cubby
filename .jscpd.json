@@ -1,0 +1,15 @@
+{
+  "path": ["apps/apple", "crates"],
+  "format": ["swift", "rust"],
+  "minTokens": 50,
+  "minLines": 5,
+  "ignore": [
+    "**/*Tests/**",
+    "**/*Test.swift",
+    "**/Generated/**",
+    "**/DerivedData/**",
+    "**/build/**",
+    "**/target/**",
+    "**/fixtures/**"
+  ]
+}

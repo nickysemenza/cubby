@@ -1,5 +1,4 @@
 import {
-  // oxlint-disable-next-line no-restricted-imports -- The one place that draws codes.
   generateShortcode,
   type ShortcodeType,
 } from "@cubby/schemas/values/shortcode";

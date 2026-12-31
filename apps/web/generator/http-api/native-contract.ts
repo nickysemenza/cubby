@@ -16,8 +16,6 @@ import type {
   NativeWorkflowCommand,
 } from "./native-ir.ts";
 
-export type { NativeContract } from "./native-ir.ts";
-
 const hasNoInput = (schema: z.ZodType): boolean => {
   let current = schema;
   while (

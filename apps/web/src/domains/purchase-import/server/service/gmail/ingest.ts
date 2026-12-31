@@ -903,7 +903,7 @@ function serializeGmailPublication() {
   };
 }
 
-// oxlint-disable-next-line eslint/complexity -- Routing and publication share the prepared original and its stale-evidence fence.
+// fallow-override-threshold-next-line maxCyclomatic=74 -- Routing and publication share the prepared original and its stale-evidence fence.
 async function acquireEligible(
   db: Database,
   provider: GmailProvider,

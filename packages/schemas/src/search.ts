@@ -22,7 +22,7 @@ export {
   embeddableEntities,
   searchableEntities,
 } from "./generated/entity-roster.gen";
-export type { EmbeddableEntity, SearchableEntity } from "./entity-manifest";
+export type { SearchableEntity } from "./entity-manifest";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import type { SearchableEntity } from "./entity-manifest";
 

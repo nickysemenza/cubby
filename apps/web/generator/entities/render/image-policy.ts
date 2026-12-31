@@ -284,8 +284,6 @@ export const renderImagePolicyArtifacts = (
           "ImageDisplayBinding",
           "ImageIngressBinding",
           "ImageIngressRoute",
-          "ImagePolicy",
-          "PhotoCategory",
         ],
       },
     ],

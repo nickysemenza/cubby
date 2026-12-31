@@ -175,12 +175,7 @@ export function moneyLockStatement(locks: SQL) {
     END END FROM prior`;
 }
 
-export {
-  MoneyLockUpgradeError,
-  type MoneyLockEntry,
-  type MoneyLockHold,
-  type MoneyLockReservation,
-};
+export { MoneyLockUpgradeError, type MoneyLockEntry, type MoneyLockHold };
 
 type MoneyLockHandle =
   | RepositoryQueryInput

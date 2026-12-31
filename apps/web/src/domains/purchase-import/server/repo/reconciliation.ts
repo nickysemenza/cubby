@@ -520,7 +520,7 @@ function computeRecordedBeforeCents(
 }
 
 // The review policy keeps money, settlement and Product admission gates together.
-// eslint-disable-next-line complexity
+// fallow-override-threshold-next-line maxCyclomatic=93 -- Money, settlement and Product admission share one transaction snapshot.
 async function reviewResolution(
   tx: DrizzleTransaction,
   state: ReconciliationState,
@@ -1295,7 +1295,7 @@ export async function commitSourceOrderReconciliation(
   await applySourceOrderReconciliation(tx, state, approved, actor, current);
 }
 
-// oxlint-disable-next-line complexity -- exact Decisions and money read-back share one atomic publication.
+// fallow-override-threshold-next-line maxCyclomatic=61 -- exact Decisions and money read-back share one atomic publication.
 async function applySourceOrderReconciliation(
   tx: DrizzleTransaction,
   state: ReconciliationState,

@@ -84,7 +84,7 @@ import {
 import { constraintViolation } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 
-export { purchaseOwnerMatchesPartySql, type PurchaseOwnerMatchMode };
+export { purchaseOwnerMatchesPartySql };
 
 /** Pure TS companion to {@link purchaseOwnerMatchesPartySql}. */
 export function purchaseOwnerMatchesParty(input: {

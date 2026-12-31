@@ -31,7 +31,6 @@ import type {
 import { mapRecord } from "@cubby/schemas/values/record";
 export {
   photoCategories,
-  type ImageDisplayBinding,
   type ImageIngressBinding,
   type ImageIngressRoute,
 } from "./generated/image-policy.gen";

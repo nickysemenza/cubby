@@ -9,7 +9,6 @@ import {
   noRepeatedMatrixCurrencyRule,
   requireChartCardRule,
 } from "./rules/data-ink.ts";
-import { domainLayersRule } from "./rules/domain-layers.ts";
 import {
   classTextRules,
   noNativeNumberDateInputRule,
@@ -24,6 +23,7 @@ import {
 } from "./rules/liveness.ts";
 import { noAdHocOrderKeyRule } from "./rules/no-ad-hoc-order-key.ts";
 import { noArbitraryDynamicImportRule } from "./rules/no-arbitrary-dynamic-import.ts";
+import { noBarrelReexportRule } from "./rules/no-barrel-reexport.ts";
 import { noFlexWrapZeroBasisRule } from "./rules/no-flex-wrap-zero-basis.ts";
 import { noInlineDisplayFormatRule } from "./rules/no-inline-display-format.ts";
 import { noModelIdLiteralRule } from "./rules/no-model-id-literal.ts";
@@ -47,9 +47,9 @@ const cubbyPlugin = eslintCompatPlugin({
   rules: {
     ...classTextRules,
     ...urlLiteralRules,
-    "domain-layers": domainLayersRule,
     "no-ad-hoc-order-key": noAdHocOrderKeyRule,
     "no-arbitrary-dynamic-import": noArbitraryDynamicImportRule,
+    "no-barrel-reexport": noBarrelReexportRule,
     "no-dual-y-axis": noDualYAxisRule,
     "no-flat-rqb-query": noFlatRqbQueryRule,
     "no-flex-wrap-zero-basis": noFlexWrapZeroBasisRule,

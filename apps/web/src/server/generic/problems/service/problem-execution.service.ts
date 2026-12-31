@@ -10,11 +10,6 @@ import {
 } from "~/server/generic/problems/service/problem-types";
 import { executeEntityProblem } from "~/server/generic/problems/service/problem-views.service";
 
-export {
-  type ProblemRunOptions,
-  type ProblemRunResult,
-} from "~/server/generic/problems/service/problem-types";
-
 /**
  * Run a registered Problem through its one canonical source declaration.
  * Entity membership compiles to the ordinary list path; derived membership is

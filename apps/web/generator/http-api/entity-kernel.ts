@@ -368,13 +368,6 @@ export const renderEntityKernelArtifacts = (
             satisfies: "Record<Entity, NativeCoverage>",
           },
         ],
-        exports: [
-          {
-            from: "../native-coverage",
-            typeOnly: true,
-            names: ["NativeCoverage"],
-          },
-        ],
       }),
     },
   ];

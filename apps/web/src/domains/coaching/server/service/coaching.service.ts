@@ -51,17 +51,20 @@ import { z } from "zod";
 import {
   createPostgresCoachingRepository,
   listDirtyCoachingMembers,
-  type CoachingCheckInRow,
-  type CoachingDailyStateRow,
-  type CoachingDayReviewRow,
-  type CoachingHistoryRecordRow,
-  type CoachingProgramRow,
-  type CoachingRepository,
-  type DiaryDayCacheWrite,
-  type HistoryRecordIdentity,
-  type HistoryBatchInsertInput,
-  type ResolvedCoachingMember,
-  type UpsertHistoryRowInput,
+} from "~/domains/coaching/server/repo/coaching";
+import type {
+  // fallow-ignore-next-line boundary-violation -- The repo re-exports these erased row types as part of its interface.
+  CoachingCheckInRow,
+  CoachingDailyStateRow,
+  CoachingDayReviewRow,
+  CoachingHistoryRecordRow,
+  CoachingProgramRow,
+  CoachingRepository,
+  DiaryDayCacheWrite,
+  HistoryRecordIdentity,
+  HistoryBatchInsertInput,
+  ResolvedCoachingMember,
+  UpsertHistoryRowInput,
 } from "~/domains/coaching/server/repo/coaching";
 import {
   getDiaryAndWeightEvidenceStart,

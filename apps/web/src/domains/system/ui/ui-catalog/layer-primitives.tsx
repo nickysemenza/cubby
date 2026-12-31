@@ -133,7 +133,6 @@ import {
 } from "~/ui/primitives/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 import { Textarea } from "~/ui/primitives/textarea";
-// oxlint-disable-next-line no-restricted-imports -- catalog specimen demonstrating toggleVariants
 import { toggleVariants } from "~/ui/primitives/toggle-group";
 import {
   LazyTooltip,

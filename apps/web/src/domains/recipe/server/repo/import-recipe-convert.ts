@@ -414,7 +414,7 @@ export function indexCookbookRecipeSources(
 /**
  * Optional batch resolver injected by service/operation callers to run the full
  * 4-stage AI ingredient & sub-recipe resolver while keeping this repo module
- * free of upward `service/` imports.
+ * free of upward `service/` imports (Fallow boundaries).
  */
 type BatchIngredientLineResolver = (
   lines: readonly ResolvableIngredientLine[],
@@ -907,7 +907,7 @@ export type CookbookImportContext = {
 /**
  * Optional batch ingredient line parser injected by service/operation callers
  * (e.g. `parseIngredientLinesHybrid`) while keeping this repo module free of
- * upward `service/` imports.
+ * upward `service/` imports (Fallow boundaries).
  */
 type BatchIngredientLineParser = (
   rawLines: readonly string[],

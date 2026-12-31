@@ -85,7 +85,7 @@ import {
 } from "./plot-legend";
 import { resolveSeriesStyles, type PlotSeriesStyle } from "./plot-options";
 
-export { type PlotLedgerSortColumn, type PlotLedgerState };
+export { type PlotLedgerState };
 
 const DEFAULT_PAGE_SIZE = 50;
 const DEFAULT_FLIPPED_COLUMN_PAGE_SIZE = 12;

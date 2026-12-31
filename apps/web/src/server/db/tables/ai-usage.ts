@@ -21,7 +21,6 @@ import {
 
 import { entityRef, entityRefFk, pkUuid } from "~/server/db/schema-primitives";
 import { sqlEnumList } from "~/server/db/sql-enum";
-// oxlint-disable-next-line import/no-cycle -- Drizzle FK thunks between generated entity tables and hand-written tables
 import { run } from "~/server/generated/entity-table-definitions.gen";
 
 export const aiUsage = pgTable(

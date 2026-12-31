@@ -71,8 +71,6 @@ import { liveAliasSql, liveColumnSql } from "~/server/lib/live-row";
 
 import { searchLocationPathCtes } from "./search-location-path";
 
-export type { SearchableEntityText } from "~/server/generic/search/repo/search-read-port";
-
 /**
  * One loader call per entity type for a whole set of ids.
  */

@@ -1,0 +1,4 @@
+*.gen.ts
+*.gen.tsx
+*.gen.json
+/apps/web/src/routes/_authenticated/(generated)/

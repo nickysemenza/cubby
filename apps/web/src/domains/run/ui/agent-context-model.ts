@@ -4,8 +4,6 @@ import {
   type ContextCall,
 } from "@cubby/schemas/context-breakdown";
 
-export type { ContextCall };
-
 type MessageWithMetadata = Pick<AgentConversationMessage, "id" | "metadata">;
 
 /**

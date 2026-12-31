@@ -20,6 +20,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   type PgTableExtraConfigValue,
   boolean,
   check,
@@ -47,7 +48,6 @@ const emailClassificationApplication = z.enum([
   "unverified",
 ]);
 import { baseTimestamps, namedFk, pkUuid } from "~/server/db/schema-primitives";
-/* oxlint-disable import/no-cycle -- Drizzle FK thunks between generated entity tables and hand-written tables */
 import {
   email,
   image,
@@ -57,7 +57,11 @@ import {
 } from "~/server/generated/entity-table-definitions.gen";
 
 import { aiUsage } from "./ai-usage";
-/* oxlint-enable import/no-cycle */
+
+const mailObservationFks = (table: {
+  emailId: AnyPgColumn;
+  runId: AnyPgColumn;
+}) => [namedFk(table.emailId, email.id), namedFk(table.runId, run.id)];
 
 export const emailCandidateObservation = pgTable(
   "EmailCandidateObservation",
@@ -69,8 +73,7 @@ export const emailCandidateObservation = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    namedFk(table.emailId, email.id),
-    namedFk(table.runId, run.id),
+    ...mailObservationFks(table),
     // The latest candidate observation per Email; also serves emailId-only probes.
     index("EmailCandidateObservation_email_created_idx").on(
       table.emailId,
@@ -108,8 +111,7 @@ export const emailClassificationObservation = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    namedFk(table.emailId, email.id),
-    namedFk(table.runId, run.id),
+    ...mailObservationFks(table),
     namedFk(table.usageId, aiUsage.id).onDelete("set null"),
     index("EmailClassificationObservation_email_idx").on(table.emailId),
     // A Run's classification observations in creation order.
@@ -156,8 +158,7 @@ export const emailRetrievalFailure = pgTable(
     createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
   },
   (table): PgTableExtraConfigValue[] => [
-    namedFk(table.emailId, email.id),
-    namedFk(table.runId, run.id),
+    ...mailObservationFks(table),
     index("EmailRetrievalFailure_email_idx").on(table.emailId),
     check(
       "EmailRetrievalFailure_httpStatus_check",
