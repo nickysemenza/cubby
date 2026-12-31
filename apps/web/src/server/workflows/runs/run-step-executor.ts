@@ -2809,13 +2809,21 @@ export async function executeRunStepJob(
     // A completed Run owes its summary (ADR 0036): one `record_analysis` job.
     if (completed) await queueRunSummary(db, runId, { requireDelivery: true });
     // A freed Mail import slot takes the next ready Email or confirmed sender now.
-    if (
-      purpose === "mail_import" &&
-      freesImportSlot(outcome) &&
-      ((await hasEmailReadyForMailImport(db)) ||
-        (await hasPrioritySenderRecheckCandidates(db)))
-    )
-      await wakePurchaseDiscovery("mail_import_settled");
+    // The Run has ended, so a redelivery repeats nothing here: a failed look
+    // must not cost the receipts below, and the next sweep finds that mail.
+    if (purpose === "mail_import" && freesImportSlot(outcome))
+      try {
+        if (
+          (await hasEmailReadyForMailImport(db)) ||
+          (await hasPrioritySenderRecheckCandidates(db))
+        )
+          await wakePurchaseDiscovery("mail_import_settled");
+      } catch (error) {
+        log.warn("mail_import_settled_wake_check_failed", {
+          runId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     // An import may have linked a receipt, and a repair that ended leaves room to
     // read the next.
     if (

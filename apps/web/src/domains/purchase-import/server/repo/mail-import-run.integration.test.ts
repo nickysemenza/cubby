@@ -10,6 +10,7 @@ import {
   FAST_MODEL,
   QUALITY_MODEL,
 } from "@cubby/schemas/values/ai/models";
+import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 import { GENERIC_SENDER_ADDRESSES } from "@cubby/schemas/vendor-import-fields";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
@@ -17,7 +18,7 @@ import { Client } from "pg";
 import { createRepoEntity } from "tooling/factories/repo";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { emailReviewsRead as emailReview } from "~/domains/email/server/repo/email-decision-sql";
@@ -106,6 +107,7 @@ import {
   startMailImport,
 } from "./mail-import-run";
 import { readMailImportSettings, setMailImport } from "./mail-import-settings";
+import { collectPlanNodes } from "./mail-plan.fixtures";
 import {
   MAIL_IMPORT_ATTEMPTS_PER_REVISION,
   MAIL_SOURCE_TRANSFER_OPERATION,
@@ -114,13 +116,18 @@ import {
 import { setSenderAttribution } from "./sender-attribution";
 
 // A client binds `query` when it connects, so watch before the pool opens.
-let onStatement: ((text: string) => void) | undefined;
+let onStatement:
+  | ((text: string, values: unknown) => void | Promise<unknown>)
+  | undefined;
 const query = Client.prototype.query;
 Object.assign(Client.prototype, {
   query(this: Client, ...args: unknown[]) {
     const statement = z.object({ text: z.string() }).safeParse(args[0]).data;
-    if (statement) onStatement?.(statement.text);
-    return Reflect.apply(query, this, args);
+    const ready = statement && onStatement?.(statement.text, args[1]);
+    // A returned promise holds the statement back until it settles.
+    return ready
+      ? ready.then(() => Reflect.apply(query, this, args))
+      : Reflect.apply(query, this, args);
   },
 });
 
@@ -3920,6 +3927,245 @@ describe("newest-first pending admission", () => {
       expect((await researching()).sort()).toEqual(
         [fresh.emailId, waiting.emailId].sort(),
       );
+    });
+
+    /** Runs `at` just before the nth read of how many Runs hold a slot. */
+    const atSlotCheck = (nth: number, at: () => void | Promise<unknown>) => {
+      let seen = 0;
+      onStatement = (text) => {
+        if (!text.includes("count(*)::int") || !text.includes('from "Run"'))
+          return;
+        if (++seen === nth) return at();
+      };
+      return () => seen >= nth;
+    };
+
+    // Failure: time ran out inside the first admission, the pass read as done,
+    // and the wake ended with the confirmed sender's Email still waiting.
+    it("comes back when the page ends inside its admission", async () => {
+      const { waiting, shop, seller } = await backlog();
+      await confirm({ shop, seller });
+      let expired = false;
+      const deadline = new Date();
+      deadline.getTime = () => (expired ? 0 : Date.now() + 25_000);
+      // Slot checks: the page, then this candidate's own, before its preflight.
+      const reached = atSlotCheck(2, () => {
+        expired = true;
+      });
+      let cut: Awaited<ReturnType<typeof sweepPage>>;
+      try {
+        cut = await sweepPage(
+          { phase: "pending_emails", mailOnly: true },
+          deadline,
+        );
+      } finally {
+        onStatement = undefined;
+      }
+      expect(reached()).toBe(true);
+      expect(cut).toMatchObject({
+        done: false,
+        cursor: { mailOnly: true, pending: { done: true }, capacityWaits: 0 },
+      });
+      expect(await researching()).toEqual([]);
+      expect(await sweepPage(cut.cursor)).toMatchObject({ done: true });
+      expect(await researching()).toEqual([waiting.emailId]);
+    });
+
+    /** A page whose first sender admission outlasts that pass's half of it. */
+    async function cutAtHalf<T>(work: (deadline: Date) => Promise<T>) {
+      const now = Date.now.bind(Date);
+      let ahead = 0;
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockImplementation(() => now() + ahead);
+      const reached = atSlotCheck(2, () => {
+        ahead = 60_000;
+      });
+      try {
+        const page = await work(new Date(now() + 100_000));
+        expect(reached()).toBe(true);
+        return page;
+      } finally {
+        onStatement = undefined;
+        clock.mockRestore();
+      }
+    }
+
+    // Failure: a sender pass that always uses up its half restarts the walk.
+    it("leaves the sweep its half when the sender pass uses up its own", async () => {
+      const { older, shop, seller } = await backlog();
+      await confirm({ shop, seller });
+      expect(
+        await cutAtHalf((deadline) =>
+          importPendingEmails(ctx.db, {
+            pending: drained,
+            claim: { deadline },
+          }),
+        ),
+      ).toMatchObject({
+        errors: [],
+        prioritySendersDone: false,
+        sweepDone: true,
+        capacityReached: false,
+      });
+      expect(await researching()).toEqual(
+        expect.arrayContaining(older.map(({ emailId }) => emailId)),
+      );
+    });
+
+    it("goes on past the sweep while confirmed senders still wait", async () => {
+      const { shop, seller } = await backlog();
+      await confirm({ shop, seller });
+      const page = await cutAtHalf((deadline) =>
+        sweepPage(
+          {
+            phase: "unsettled_emails",
+            pending: drained,
+            phaseFirst: true,
+            sweepStartedAt: new Date().toISOString(),
+          },
+          deadline,
+        ),
+      );
+      expect(page.cursor).not.toMatchObject({ phase: "unsettled_emails" });
+    });
+
+    // Failure: another import took the last slot, admission returned nothing,
+    // and the pass read that as a refusal instead of a wait for a slot.
+    it.each([
+      ["before its preflight", 3],
+      ["before its locked check", 4],
+      ["before its Run starts", 5],
+    ])(
+      "waits for a slot when another import takes the last one %s",
+      async (_, check) => {
+        const { party, waiting, shop, seller } = await backlog();
+        const busy = await holdSlots(party, 4);
+        const rival = busy.slice(0, 1);
+        await freeSlots(rival);
+        await confirm({ shop, seller });
+        const reached = atSlotCheck(check, () =>
+          getDb(ctx.db)
+            .update(run)
+            .set({ status: "running", endedAt: null })
+            .where(eq(run.id, rival[0]!.id)),
+        );
+        let blocked: Awaited<ReturnType<typeof importPendingEmails>>;
+        try {
+          blocked = await importPendingEmails(ctx.db, {
+            newestOnly: true,
+            pending: drained,
+            claim: { deadline: Date.now() + 25_000 },
+          });
+        } finally {
+          onStatement = undefined;
+        }
+        expect(reached()).toBe(true);
+        expect(blocked).toMatchObject({
+          errors: [],
+          prioritySendersDone: false,
+          capacityReached: true,
+        });
+        expect(await researching()).toEqual([]);
+        await freeSlots(rival);
+        expect(
+          await importPendingEmails(ctx.db, {
+            newestOnly: true,
+            pending: blocked.pending,
+            claim: { deadline: Date.now() + 25_000 },
+          }),
+        ).toMatchObject({ prioritySendersDone: true, capacityReached: false });
+        expect(await researching()).toEqual([waiting.emailId]);
+      },
+    );
+
+    // Failure: each disputed sender cost another pair of reads, or the lookup
+    // scanned every Email, inside one eight-second transaction.
+    it("finds a proven sender behind disputed ones in one indexed read", async () => {
+      const { party, waiting, older, shop, seller } = await backlog();
+      await confirm({ shop, seller });
+      // Vendors changed later claim the other senders, each claimed twice.
+      for (const name of ["first", "second"]) {
+        const rival = await createRepoEntity(ctx, "vendor", {
+          name: `Synthetic ${name} claimant`,
+        });
+        await getDb(ctx.db)
+          .update(vendor)
+          .set({ orderEmailSenders: older.map((mail) => mail.sender!) })
+          .where(eq(vendor.id, rival.entityId));
+      }
+      await getDb(ctx.db).execute(sql`
+        WITH seeded AS (
+          SELECT gen_random_uuid() AS id,
+            ${SHORTCODE_PREFIX.email} || lpad(g::text, 7, '0') AS shortcode, g
+          FROM generate_series(1, 4000) AS g
+        ), identities AS (
+          INSERT INTO "Entity" (id, kind, shortcode)
+          SELECT id, ${"email"}, shortcode FROM seeded
+        )
+        INSERT INTO "Email" (
+          id, shortcode, "ledgerPartyId", provider, "mailboxId", "messageId",
+          sender, subject, checksum, status, classification, "receivedAt"
+        )
+        SELECT id, shortcode, ${party.id}::uuid, ${"gmail"}, ${mailbox},
+          'synthetic-bulk-' || g::text,
+          'Bulk <orders-' || (g % 500)::text || '@example.test>',
+          repeat('x', 300), md5(g::text) || md5(g::text),
+          ${"unsettled"}, ${"related"}, now()
+        FROM seeded
+      `);
+      await getDb(ctx.db).execute(sql`ANALYZE "Email"`);
+
+      const lookups: { text: string; values: unknown }[] = [];
+      const attributed: string[] = [];
+      onStatement = (text, values) => {
+        if (/^\s*select/iu.test(text) && text.includes("sender_identity"))
+          lookups.push({ text, values });
+        if (text.includes("scoped_emails"))
+          attributed.push(JSON.stringify(values));
+      };
+      try {
+        expect(await hasPrioritySenderRecheckCandidates(ctx.db)).toBe(true);
+        expect(lookups).toHaveLength(1);
+        expect(attributed).toHaveLength(1);
+        for (const sender of [seller, ...older.map((mail) => mail.sender!)])
+          expect(attributed[0]).toContain(sender);
+        // Admission reads its page once more, for the proven sender alone.
+        await importPendingEmails(ctx.db, {
+          newestOnly: true,
+          pending: drained,
+        });
+      } finally {
+        onStatement = undefined;
+      }
+      expect(lookups).toHaveLength(3);
+      expect(await researching()).toEqual([waiting.emailId]);
+
+      for (const { text, values } of lookups) {
+        const given = z.array(z.unknown()).parse(values);
+        // The statement as it ran, with its own parameters.
+        const statement = sql.join(
+          text
+            .split(/\$(\d+)/u)
+            .map((part, index) =>
+              index % 2 ? sql.param(given[Number(part) - 1]) : sql.raw(part),
+            ),
+        );
+        const explained = await getDb(ctx.db).execute<{
+          "QUERY PLAN": unknown;
+        }>(sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement}`);
+        const nodes = collectPlanNodes(explained.rows);
+        expect(
+          nodes.filter(
+            (node) =>
+              node["Node Type"] === "Seq Scan" &&
+              node["Relation Name"] === "Email",
+          ),
+        ).toEqual([]);
+        expect(nodes.map((node) => node["Index Name"])).toContain(
+          "Email_sender_address_idx",
+        );
+      }
     });
 
     it("leaves out a sender two Vendors claim, a closed mailbox and an old mapping", async () => {

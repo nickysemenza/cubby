@@ -859,8 +859,10 @@ export async function discoverPurchases(
     };
     if (mail.capacityReached)
       return waitForMailCapacity(next, position.capacityWaits);
-    if (mail.after || mail.resume || !frontOfQueueDone(mail))
-      return { kind: "return", next };
+    if (!mail.sweepDone) return { kind: "return", next };
+    // Confirmed senders the sweep's last page had no time for stay owed to the
+    // mail pass each later page starts with, so they never restart the walk.
+    if (!mail.prioritySendersDone) sweep.mailWanted = true;
     return { kind: "continue", next: startPhase("shipments", false, sweep) };
   };
   let pageSteps = 0;

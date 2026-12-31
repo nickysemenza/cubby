@@ -59,8 +59,8 @@ import {
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
 import { hasRetainedEmailImportContent } from "~/domains/purchase-import/server/repo/email-content";
+import { memberSelectionStartsImport } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { mailImportEnabled } from "~/domains/purchase-import/server/repo/mail-import-settings";
-import { mailHolderColumns } from "~/domains/purchase-import/server/repo/mail-run-membership";
 import { formatCalendarDay } from "~/lib/date-format";
 import {
   formatAiCost,
@@ -1042,13 +1042,13 @@ export async function householdEmailImport(
   const client = getDb(db);
   const [row] = await client
     .select({
+      id: emailTable.id,
       shortcode: emailTable.shortcode,
       checksum: emailTable.checksum,
       orderMailId: emailTable.orderMailId,
       hasRetainedText: orderMail.hasRetainedText,
       ownerName: ledgerParty.name,
       holderPurpose: run.purpose,
-      isHeld: mailHolderColumns.live,
       isBooked: sql<boolean>`EXISTS (
         SELECT FROM (${emailAcceptedEvidenceSql()}) accepted
         WHERE accepted."evidenceChecksum" = ${emailTable.checksum}
@@ -1084,13 +1084,13 @@ export async function householdEmailImport(
     .limit(1);
   if (
     !row ||
-    row.isHeld ||
     (row.status === "completed" && row.isBooked) ||
     !(await hasRetainedEmailImportContent(
       client,
       row.orderMailId,
       row.hasRetainedText,
-    ))
+    )) ||
+    !(await memberSelectionStartsImport(db, row.id))
   )
     return { blocks: [] };
   const isRepeat = row.holderPurpose === "mail_import";

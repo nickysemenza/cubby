@@ -15,7 +15,9 @@ import { emailOperatorReport } from "~/domains/email/server/repo/report-email-op
 import { expenseScaffold } from "~/domains/expense/server/repo/lookup";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { productScaffold } from "~/domains/product/server/repo/crud";
+import { settleMail } from "~/domains/purchase-import/server/operations/mail-tool";
 import { queueSearchClassification } from "~/domains/purchase-import/server/repo/gmail/reclassify-state";
+import { startMailImport } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
 import {
   retainAcceptedSourceFixture,
@@ -684,6 +686,72 @@ describe("Email review report", () => {
       .where(eq(run.id, holder.id));
     await update({ status: "unsettled" });
     expect(await labels()).toEqual([["Reprocess email"], ["Reprocess email"]]);
+
+    // What the report offers is what the launcher starts. An ended holder that
+    // recorded nothing keeps a pending Email, whoever started it.
+    const start = () =>
+      startMailImport(ctx.db, {
+        ledgerPartyId: owner.id,
+        userId: ownerUserId,
+        messageIds: [original.id],
+        expectedChecksums: [{ orderMailId: original.id, checksum }],
+      });
+    await update({ status: "pending" });
+    const setHolder = (values: Partial<typeof run.$inferInsert>) =>
+      getDb(ctx.db).update(run).set(values).where(eq(run.id, holder.id));
+    await setHolder({ trigger: "discovery", cause: "source_discovered" });
+    expect(await labels()).toEqual([[], []]);
+    await expect(start()).rejects.toMatchObject({
+      reason: "MAIL_SOURCE_HELD_BY_RUN",
+    });
+    await setHolder({ trigger: "foreground", cause: "member_request" });
+    expect(await labels()).toEqual([[], []]);
+    expect(await start()).toMatchObject([{ runId: holder.id }]);
+
+    // Its unresolved outcome leaves the Email for a member to import again.
+    await update({ status: "researching" });
+    await setHolder({ status: "running", endedAt: null });
+    await settleMail(ctx.db, {
+      mail: original,
+      importRunId: holder.id,
+      status: "unsettled",
+      detail: "Synthetic gap.",
+      judgment: {
+        kind: "unresolved",
+        reason: "Synthetic gap.",
+        category: "identity_ambiguity",
+      },
+    });
+    await setHolder({ status: "completed", endedAt: new Date() });
+    await update({ status: "pending" });
+    expect(await labels()).toEqual([["Reprocess email"], ["Reprocess email"]]);
+    // So does a completed import that booked nothing.
+    await update({ status: "completed" });
+    expect(await labels()).toEqual([["Reprocess email"], ["Reprocess email"]]);
+    const [fresh] = await start();
+    expect(fresh?.runId).not.toBe(holder.id);
+    expect(await labels()).toEqual([[], []]);
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "failed", endedAt: new Date() })
+      .where(eq(run.id, fresh!.runId));
+    await update({ status: "unsettled" });
+    expect(await labels()).toEqual([["Reprocess email"], ["Reprocess email"]]);
+
+    // An Email no Run holds starts once; the same bytes then replay that Run.
+    await update({ runId: null, status: "pending" });
+    expect(await labels()).toEqual([
+      ["Import this Email"],
+      ["Import this Email"],
+    ]);
+    const [once] = await start();
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "failed", endedAt: new Date() })
+      .where(eq(run.id, once!.runId));
+    await update({ runId: null, status: "pending" });
+    expect(await labels()).toEqual([[], []]);
+    expect(await start()).toMatchObject([{ runId: once!.runId }]);
 
     await retained({ hasRetainedText: false, hasRetainedBody: false });
     expect(await labels()).toEqual([[], []]);
