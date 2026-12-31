@@ -156,10 +156,7 @@ export function CalendarAgenda({
                   end: shiftPlainDate(today, -1),
                 })}
               </span>
-              <EarlierTotals
-                days={earlier.map(({ day }) => day)}
-                summaries={summaries}
-              />
+              <EarlierTotals days={earlier} summaries={summaries} />
             </span>
           </DisclosureTrigger>
           <DisclosureBody className="pb-1">
@@ -174,24 +171,36 @@ export function CalendarAgenda({
   );
 }
 
+/** Tasks done on a run of days. One that covers several days counts once. */
+export const completedTaskCount = (
+  days: readonly { items: readonly CalendarItem[] }[],
+): number =>
+  new Set(
+    days.flatMap(({ items }) =>
+      items
+        .filter((item) => item.kind === "task" && item.status === "done")
+        .map(calendarItemKey),
+    ),
+  ).size;
+
 /** What the folded days hold: tasks done and money spent. */
 function EarlierTotals({
   days,
   summaries,
 }: {
-  days: readonly string[];
+  days: readonly { day: string; items: readonly CalendarItem[] }[];
   summaries: Readonly<Record<string, CalendarDaySummary>>;
 }) {
-  const total = sumCalendarDays(
-    days.flatMap((day) => {
+  const { actualSpend } = sumCalendarDays(
+    days.flatMap(({ day }) => {
       const summary = summaries[day];
       return summary ? [summary] : [];
     }),
   );
-  const done = total.taskCount - total.openTaskCount;
+  const done = completedTaskCount(days);
   const parts = [
     done > 0 ? `${done} done` : null,
-    total.actualSpend ? formatCurrency(total.actualSpend) : null,
+    actualSpend ? formatCurrency(actualSpend) : null,
   ].filter(Boolean);
   if (parts.length === 0) return null;
   return (

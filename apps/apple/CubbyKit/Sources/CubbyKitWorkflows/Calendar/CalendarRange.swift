@@ -523,6 +523,18 @@ public struct CalendarWindow: Hashable, Sendable {
         self.day(day).itemKeys.compactMap { entries[$0] }.filter(visible)
     }
 
+    /// Tasks done on a run of days, keeping only `visible` ones. One that covers several days counts
+    /// once, where summing the days' own counts would repeat it.
+    public func completedTaskCount(
+        _ range: DayRange, where visible: (CalendarEntry) -> Bool = { _ in true }
+    ) -> Int {
+        Set(
+            (range.start..<range.end).flatMap { day in
+                entries(on: day) { $0.kind == .task && $0.isDone && visible($0) }.map(\.key)
+            }
+        ).count
+    }
+
     public func totals(_ range: DayRange) -> CalendarTotals {
         CalendarTotals.sum((range.start..<range.end).map { day($0) })
     }
