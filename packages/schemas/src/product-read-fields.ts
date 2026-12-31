@@ -142,6 +142,8 @@ export const productQuantityFields = {
   primaryPlacement: productPrimaryPlacement.nullable(),
   stockStatus: z.string().nullish(),
   stockStatusItems: displayItems,
+  /** Purchases less exits, in words; null when none are recorded. */
+  totalBought: z.string().nullish(),
   quantityLedger: productQuantityLedgerOut,
   ledgerExpectedQuantity: z.number().nullish(),
   onHandUnits: z.number().nullable(),

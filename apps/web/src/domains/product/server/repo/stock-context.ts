@@ -9,6 +9,7 @@ import {
   deriveProductQuantitySummary,
   hasComparableQuantityHistory,
 } from "~/domains/product/server/repo/quantity-summary";
+import { expectedQuantityLabel } from "~/server/generic/list/repo/list-display-labels";
 
 type StockContextInput = Pick<RawProductList, "quantityLedger"> & {
   inventoryEntry: readonly Pick<
@@ -27,7 +28,7 @@ export function productStockContext({
   category,
 }: StockContextInput) {
   if (isServiceProductCategory(category))
-    return { stockStatus: null, stockStatusItems: [] };
+    return { stockStatus: null, stockStatusItems: [], totalBought: null };
   const details: DisplayItem[] = [];
   const fact = (title: string, subtitle: string | null = null) =>
     details.push({ entity: null, id: null, title, subtitle, trailing: null });
@@ -124,5 +125,10 @@ export function productStockContext({
       stockStatus,
       "Based on recorded quantities; review inventory and movement history.",
     );
-  return { stockStatus, stockStatusItems: details };
+  return {
+    stockStatus,
+    stockStatusItems: details,
+    totalBought:
+      incomplete || hasKnownHistory ? expectedQuantityLabel(ledger) : null,
+  };
 }

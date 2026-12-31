@@ -17,7 +17,7 @@ import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server
 import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
 import { productScaffold } from "~/domains/product/server/repo/crud";
 import { getDb } from "~/server/db/helpers/core";
-import { inventoryEntry } from "~/server/db/schema";
+import { inventoryEntry, product as productTable } from "~/server/db/schema";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import {
   createInventoryFixture,
@@ -43,6 +43,7 @@ import {
   quantityVarianceSql,
   unknownQuantityLinesSql,
 } from "./quantity-ledger";
+import { loadProductStockFacts } from "./stock-facts";
 
 /**
  * The ledger rule, exercised against a real database.
@@ -178,6 +179,17 @@ describe("loadProductQuantityLedgers", () => {
       (await loadProductPurchased(ctx.db, [product.id])).get(product.id)
         ?.quantityLabel,
     ).toBe("3.92 oz");
+    // The total belongs to the purchases, so it stands without stock tracking.
+    await getDb(ctx.db)
+      .update(productTable)
+      .set({ stockTracked: false })
+      .where(eq(productTable.id, product.id));
+    expect(
+      (await loadProductStockFacts(ctx.db, [product.id])).get(product.id),
+    ).toMatchObject({
+      stockStatus: "Stock not tracked",
+      totalBought: "3.92 oz",
+    });
     // The weighed line still has no pack count, so nothing may conclude
     // from the balance that the Product is gone.
     const [comparable] = await getDb(ctx.db).execute(
