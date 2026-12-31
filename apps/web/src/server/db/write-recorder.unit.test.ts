@@ -126,6 +126,7 @@ describe("write recorder classification, single table roster, DDL, and capabilit
   it("declares mergeUndo capability once in entityRoster", () => {
     expect(entityRoster.vendor.mergeUndo).toBe(true);
     expect(entityRoster.product.mergeUndo).toBe(true);
+    expect(entityRoster.purchase.mergeUndo).toBe(true);
     expect(entityRoster.financialTransaction.mergeUndo).toBe(true);
     expect(entityRoster.ingredient.merge).toBe(true);
     expect(entityRoster.ingredient.mergeUndo).toBe(false);

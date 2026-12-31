@@ -90,14 +90,22 @@ export async function applySettlementAdjustment(
     await q
       .insert(decision)
       .values({ ...slot, kind: "set", value: created.id });
+    // Audit on the surviving Purchase rather than the newly-minted Expense so
+    // generic merge undo can hard-delete the created Expense/Entity without
+    // violating AuditLog_entity_fk.
     await logAuditEntry(tx, internalStep(actor), {
-      entityKind: "expense",
-      entityId: created.id,
-      action: "create",
+      entityKind: "purchase",
+      entityId: keeperId,
+      action: "update",
       changes: {
-        purchaseId: { from: null, to: keeperId },
-        cost: { from: null, to: adjustment.deltaMinor.toString() },
-        lineKind: { from: null, to: "other_adjustment" },
+        settlementAdjustmentAdded: {
+          from: null,
+          to: {
+            expenseId: created.id,
+            cost: adjustment.deltaMinor.toString(),
+            lineKind: "other_adjustment",
+          },
+        },
       },
     });
     return;

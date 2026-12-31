@@ -19,6 +19,7 @@ import type {
 } from "~/server/db/write-recorder-schema";
 import {
   type RecordedWriteTable,
+  tableNameForEntityKind,
   writeRecorderTableRoster,
 } from "~/server/db/write-recorder-tables";
 
@@ -169,6 +170,20 @@ export async function computeReferenceDigest(
   for (const [kind, ids] of [...idsByKind.entries()].sort(([a], [b]) =>
     a.localeCompare(b),
   )) {
+    // Hash each target entity's own payload row (stripping ignored/freshness
+    // columns) so post-merge edits to columns the merge itself didn't change
+    // (e.g. survivor notes when the merge only touched updatedAt) refuse undo.
+    const ownTable = tableNameForEntityKind(kind);
+    if (ownTable) {
+      const ownSpec = roster.get(ownTable);
+      if (ownSpec && ownSpec.mode === "recorded") {
+        plans.push({
+          tableName: ownTable,
+          spec: ownSpec,
+          whereSql: sql`t.id = ANY(${uuidArrayParam(ids)})`,
+        });
+      }
+    }
     if (kind in INCOMING_EDGES) {
       for (const edge of Object.values(INCOMING_EDGES[kind as Entity])) {
         const col = edge.column as PgColumn;

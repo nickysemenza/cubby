@@ -124,6 +124,7 @@ import {
   collectForeignPurchaseFxSnaps,
   snapForeignPurchasesFxAfterCommit,
   snapForeignPurchasesFxInTransaction,
+  withInTransactionForeignPurchaseFx,
 } from "~/domains/fx/server/repo/fx-snap";
 import { syncEntityImages } from "~/domains/image/server/repo/entity-image-sync";
 import {
@@ -152,8 +153,10 @@ import {
   vendorOrderOwners,
 } from "~/domains/purchase-money/server/repo/order-identity";
 import {
-  preparePurchasePairMerge,
+  planPurchasePairMerge,
+  type preparePurchasePairMerge,
   retireMatchingBankLumpBeforeFold,
+  retireMatchingBankLumpFromLoaded,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import {
   assertBookingFolds,
@@ -263,6 +266,10 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
+import {
+  currentWriteReceiptId,
+  withWriteReceipt,
+} from "~/server/db/write-recorder";
 import {
   readMutationById,
   savedAuthoredColumns,
@@ -3230,18 +3237,42 @@ export async function foldPurchasePair(
   input: Parameters<typeof preparePurchasePairMerge>[1],
   observationId?: string,
 ) {
-  const pair = await preparePurchasePairMerge(tx, input);
-  await mergePurchases(
-    tx,
-    {
-      keepId: parseShortcodeFor("purchase", pair.keeper.shortcode),
-      mergeIds: [parseShortcodeFor("purchase", pair.loser.shortcode)],
-      sameOrder: true,
-    },
-    input.actor,
-    observationId,
-  );
-  return pair;
+  return withTransaction(tx, async (innerTx) => {
+    await acquireMoneyLock(innerTx);
+    const database = databaseForTransaction(innerTx);
+    const plan = await planPurchasePairMerge(database, input);
+    await withWriteReceipt(
+      innerTx,
+      {
+        section: "fold-purchase-pair",
+        entityKind: "purchase",
+        survivorId: plan.keeper.id,
+        donorIds: [plan.loser.id],
+        actor: input.actor,
+      },
+      async () => {
+        if (plan.sameVendor) {
+          await retireMatchingBankLumpFromLoaded(
+            database,
+            plan.keeperExpenses,
+            plan.loserExpenses,
+            input.actor,
+          );
+        }
+        await mergePurchases(
+          database,
+          {
+            keepId: parseShortcodeFor("purchase", plan.keeper.shortcode),
+            mergeIds: [parseShortcodeFor("purchase", plan.loser.shortcode)],
+            sameOrder: true,
+          },
+          input.actor,
+          observationId,
+        );
+      },
+    );
+    return { keeper: plan.keeper, loser: plan.loser };
+  });
 }
 
 async function applyPurchaseMergeFolds(
@@ -3316,11 +3347,15 @@ async function applyPurchaseMergeFolds(
       actor,
     );
   }
+  const receiptId = currentWriteReceiptId(tx);
   await logAuditEntry(tx, actor, {
     entityKind: "purchase",
     entityId: keepId,
     action: "update",
-    changes: { mergedFrom: { from: null, to: losers } },
+    changes: {
+      mergedFrom: { from: null, to: losers },
+      ...(receiptId ? { mergeReceiptId: { from: null, to: receiptId } } : {}),
+    },
   });
   // Folded lines and carried currency can move the survivor's FX figures.
   const [survivor] = await tx
@@ -3519,24 +3554,49 @@ export const mergePurchases = async (
       survivingOrderId,
       actor,
     };
-    if (verifiedCrossStore) {
-      await prepareCrossStoreMergePreFold(database, verifiedCrossStore, actor);
-      const { purchaseIds: fxPurchaseIds } =
-        await collectForeignPurchaseFxSnaps(() =>
-          applyPurchaseMergeFolds(tx, database, foldInput),
-        );
-      if (fxPurchaseIds.length > 0) {
-        await snapForeignPurchasesFxInTransaction(
-          database,
-          fxPurchaseIds,
-          actor,
-        );
-      }
-      await settleMergedPurchase(tx, database, keepId, actor);
-    } else {
-      await applyPurchaseMergeFolds(tx, database, foldInput);
-    }
-    await settleFoldSources(database, sources, actor, keepId);
+    await withWriteReceipt(
+      tx,
+      {
+        entityKind: "purchase",
+        survivorId: keepId,
+        donorIds: losers,
+        actor,
+      },
+      async () => {
+        if (verifiedCrossStore) {
+          await prepareCrossStoreMergePreFold(
+            database,
+            verifiedCrossStore,
+            actor,
+          );
+          const { purchaseIds: fxPurchaseIds } =
+            await collectForeignPurchaseFxSnaps(
+              () => applyPurchaseMergeFolds(tx, database, foldInput),
+              currentWriteReceiptId(tx),
+            );
+          if (fxPurchaseIds.length > 0) {
+            await snapForeignPurchasesFxInTransaction(
+              database,
+              fxPurchaseIds,
+              actor,
+            );
+          }
+          await settleMergedPurchase(tx, database, keepId, actor);
+          await withInTransactionForeignPurchaseFx(database, actor, () =>
+            settleFoldSources(database, sources, actor, keepId),
+          );
+        } else {
+          await withInTransactionForeignPurchaseFx(
+            database,
+            actor,
+            async () => {
+              await applyPurchaseMergeFolds(tx, database, foldInput);
+              await settleFoldSources(database, sources, actor, keepId);
+            },
+          );
+        }
+      },
+    );
     await refreshPurchaseReadSnapshots(tx, [keepId, ...losers]);
     const codesById = new Map(rows.map((row) => [row.id, row.shortcode]));
     return losers.map((id) =>
