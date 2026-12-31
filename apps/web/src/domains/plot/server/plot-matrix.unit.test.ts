@@ -215,8 +215,12 @@ function createSyntheticPlotContext(options: SyntheticDbOptions = {}): {
           return { rows: [["stream-qty-1", true]], rowCount: 1 };
         }
 
-        // 3b. Health archive locators (unit matrix uses hot readings only)
-        if (sqlText.includes('from "HealthReadingLocator"')) {
+        // 3b. Health archive segments / tombstones (unit matrix uses hot readings only)
+        if (
+          sqlText.includes('from "HealthArchiveSegment"') ||
+          sqlText.includes('from "HealthReadingTombstone"') ||
+          sqlText.includes('from "HealthReadingLocator"')
+        ) {
           return { rows: [], rowCount: 0 };
         }
 

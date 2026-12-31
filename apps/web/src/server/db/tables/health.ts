@@ -217,6 +217,7 @@ export const healthArchiveSegment = pgTable(
     maxEnd: timestamp("maxEnd").notNull(),
     sha256: text("sha256").notNull(),
     archivedAt: timestamp("archivedAt").notNull().defaultNow(),
+    supersededAt: timestamp("supersededAt", { mode: "date" }),
     erasedAt: timestamp("erasedAt"),
   },
   (t) => [
@@ -226,15 +227,41 @@ export const healthArchiveSegment = pgTable(
       t.minStart,
       t.maxStart,
     ),
+    uniqueIndex("HealthArchiveSegment_stream_month_live_uidx")
+      .on(t.streamId, t.monthKey)
+      .where(sql`${t.supersededAt} IS NULL AND ${t.erasedAt} IS NULL`),
   ],
 );
 
 export type HealthArchiveSegmentRow = typeof healthArchiveSegment.$inferSelect;
 
 /**
- * Compact per-UUID locator and durable tombstone registry so archived readings
- * resolve directly to their R2 segment and deleted UUIDs can never resurface
- * from older immutable segments or stale device replays.
+ * Compact tombstones-only registry for deleted or cross-month-moved health
+ * sample UUIDs. Normal live samples have zero rows here:
+ * - `activeMonthKey IS NULL`: permanently deleted/tombstoned across all R2
+ *   segments and stale device replays.
+ * - `activeMonthKey = 'YYYY-MM'`: cold sample was re-uploaded/moved into that
+ *   UTC month so older/other month segments mask any stale copy.
+ */
+export const healthReadingTombstone = pgTable(
+  "HealthReadingTombstone",
+  {
+    streamId: integer("streamId")
+      .notNull()
+      .references(() => healthStream.id, { onDelete: "cascade" }),
+    uuid: uuid("uuid").notNull(),
+    activeMonthKey: text("activeMonthKey"),
+    updatedAt: timestamp("updatedAt", { mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.streamId, t.uuid] })],
+);
+
+export type HealthReadingTombstoneRow =
+  typeof healthReadingTombstone.$inferSelect;
+
+/**
+ * Deprecated legacy per-UUID locator table retained temporarily for zero-downtime
+ * rollout (0 rows in production; unused by new code).
  */
 export const healthReadingLocator = pgTable(
   "HealthReadingLocator",

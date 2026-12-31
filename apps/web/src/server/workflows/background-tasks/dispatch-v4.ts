@@ -1817,7 +1817,7 @@ async function runBackgroundJobV4(
           { USDAClient },
           { requestUsdaRelease },
           { backfillPendingHealthDays },
-          { drainPendingHealthArchiveDeletions },
+          { archivePendingHealthReadings, drainPendingHealthArchiveDeletions },
           { getArchiveBucket },
         ] = await Promise.all([
           import("~/domains/coaching/server/service/coaching.service"),
@@ -1832,13 +1832,21 @@ async function runBackgroundJobV4(
           new USDAClient(requestUsdaRelease()),
         );
         const healthBackfill = await backfillPendingHealthDays(db);
-        // Drain any orphaned or previously failed R2 PHI erasure rows older than
-        // 2 minutes so crashed uploads/erasures converge without waiting for a new erase.
-        await drainPendingHealthArchiveDeletions(db, getArchiveBucket(), {
+        const archiveBucket = getArchiveBucket();
+        const healthArchive = archiveBucket
+          ? await archivePendingHealthReadings(db, archiveBucket, {
+              maxMonths: 6,
+              pruneAfterArchive: true,
+            })
+          : { more: false };
+        // Drain any orphaned, superseded, or previously failed R2 PHI erasure rows
+        // older than 2 minutes so crashed uploads/erasures and superseded generations
+        // converge without waiting for a new erase.
+        await drainPendingHealthArchiveDeletions(db, archiveBucket, {
           minAgeMs: 120_000,
           limit: 100,
         });
-        if (healthBackfill.more) {
+        if (healthBackfill.more || healthArchive.more) {
           await enqueueBackgroundJob({
             version: 4,
             kind: "derived_catch_up",

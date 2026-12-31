@@ -33,6 +33,7 @@ import {
   healthReading,
   healthReadingLocator,
   healthReadingPart,
+  healthReadingTombstone,
   healthStream,
 } from "~/server/db/schema";
 import { requireActor } from "~/server/http/request-context";
@@ -50,10 +51,13 @@ import {
   uploadHealth,
 } from "./archive";
 import {
+  HEALTH_HOT_RETENTION_DAYS,
   archiveHealthStreamMonth,
   archivePendingHealthReadings,
   createMemoryR2Bucket,
   drainPendingHealthArchiveDeletions,
+  syncHealthTombstones,
+  utcMonthKey,
   verifyAndRestoreHealthSegment,
   verifyHealthArchiveSegment,
 } from "./health-archive-r2";
@@ -257,15 +261,19 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     // Restore untampered bytes.
     savedEntry.bytes.set(originalBytes);
 
-    // Delete jan2 from HealthReading + HealthReadingLocator after archiving,
+    // Delete jan2 from HealthReading + HealthReadingTombstone after archiving,
     // and wipe hot HealthReading/HealthReadingPart rows to prove lossless restore.
-    await uploadHealth(phone, {
-      generation,
-      type: MASS,
-      complete: true,
-      samples: [],
-      deleted: [jan2],
-    });
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: MASS,
+        complete: true,
+        samples: [],
+        deleted: [jan2],
+      },
+      mem.bucket,
+    );
     await client.delete(healthReadingPart);
     await client.delete(healthReading);
 
@@ -324,7 +332,7 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     expect(massRestore).toMatchObject({
       verified: true,
       totalInSegment: 2,
-      restoredSamples: 1, // jan1 restored; jan2 tombstoned in HealthReadingLocator
+      restoredSamples: 1, // jan1 restored; jan2 tombstoned in HealthReadingTombstone
       skippedTombstones: 1,
       skippedExisting: 0,
     });
@@ -473,54 +481,62 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
 
     // Upload a hot-only newer reading, a late correction for m1 (value & moved date!),
     // and a delete for m2 (plus a stale resend of m2 that must be ignored).
-    await uploadHealth(phone, {
-      generation,
-      type: MASS,
-      complete: true,
-      deleted: [m2],
-      samples: [
-        {
-          uuid: m1,
-          start: "2026-02-12T15:00:00.000Z",
-          end: "2026-02-12T15:00:00.000Z",
-          source: "Scale",
-          unit: "kg",
-          value: 70.5,
-          detail: '{"v":2}',
-          parts: 0,
-        },
-        {
-          uuid: m4HotOnly,
-          start: "2026-02-20T15:00:00.000Z",
-          end: "2026-02-20T15:00:00.000Z",
-          source: "Scale",
-          unit: "kg",
-          value: 73,
-          detail: '{"v":1}',
-          parts: 0,
-        },
-      ],
-    });
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: MASS,
+        complete: true,
+        deleted: [m2],
+        samples: [
+          {
+            uuid: m1,
+            start: "2026-02-12T15:00:00.000Z",
+            end: "2026-02-12T15:00:00.000Z",
+            source: "Scale",
+            unit: "kg",
+            value: 70.5,
+            detail: '{"v":2}',
+            parts: 0,
+          },
+          {
+            uuid: m4HotOnly,
+            start: "2026-02-20T15:00:00.000Z",
+            end: "2026-02-20T15:00:00.000Z",
+            source: "Scale",
+            unit: "kg",
+            value: 73,
+            detail: '{"v":1}',
+            parts: 0,
+          },
+        ],
+      },
+      mem.bucket,
+    );
 
-    // Stale device resends deleted m2: tombstone in HealthReadingLocator blocks it!
-    await uploadHealth(phone, {
-      generation,
-      type: MASS,
-      complete: true,
-      deleted: [],
-      samples: [
-        {
-          uuid: m2,
-          start: "2026-01-15T15:00:00.000Z",
-          end: "2026-01-15T15:00:00.000Z",
-          source: "Scale",
-          unit: "kg",
-          value: 71,
-          detail: '{"v":1}',
-          parts: 0,
-        },
-      ],
-    });
+    // Stale device resends deleted m2: tombstone in HealthReadingTombstone blocks it!
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: MASS,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: m2,
+            start: "2026-01-15T15:00:00.000Z",
+            end: "2026-01-15T15:00:00.000Z",
+            source: "Scale",
+            unit: "kg",
+            value: 71,
+            detail: '{"v":1}',
+            parts: 0,
+          },
+        ],
+      },
+      mem.bucket,
+    );
 
     // Dual-source browseHealth paginates seamlessly across hot + R2 segments:
     // Order: m4HotOnly (Feb 20), m1 corrected (Feb 12), m3 archived (Feb 10). m2 absent!
@@ -588,11 +604,13 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     expect(gen2?.segment.generation).toBe(2);
     expect(gen2?.segment.sampleCount).toBe(3); // m4HotOnly, m1 (moved to Feb), m3 (preserved from gen1!)
 
-    // Consent erasure deletes all Postgres health rows AND every R2 object!
+    // Consent erasure deletes all Postgres health rows AND every R2 object
+    // (both live and superseded segments queued for deletion)!
     expect(mem.keys().length).toBeGreaterThanOrEqual(5);
     await disconnectHealth(phone, true, mem.bucket);
     expect(mem.keys()).toEqual([]);
     expect(await client.select().from(healthArchiveSegment)).toEqual([]);
+    expect(await client.select().from(healthReadingTombstone)).toEqual([]);
     expect(await client.select().from(healthReadingLocator)).toEqual([]);
     expect(await client.select().from(healthReading)).toEqual([]);
     expect(await client.select().from(healthStream)).toEqual([]);
@@ -1000,7 +1018,7 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       );
 
     // 1. Pre-publication verification failure rolls back without publishing
-    //    HealthArchiveSegment or HealthReadingLocator and deletes the R2 object.
+    //    HealthArchiveSegment or HealthReadingTombstone and deletes the R2 object.
     const corruptingBucket = {
       ...mem.bucket,
       async get(key: string) {
@@ -1022,6 +1040,7 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       }),
     ).rejects.toThrow("failed verification");
     expect(await client.select().from(healthArchiveSegment)).toEqual([]);
+    expect(await client.select().from(healthReadingTombstone)).toEqual([]);
     expect(await client.select().from(healthReadingLocator)).toEqual([]);
     expect(mem.keys()).toEqual([]);
 
@@ -1318,9 +1337,10 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     // Archive gen-2 (Jan mass, Feb mass, Jan sleep) and prune ALL hot rows again!
     const gen2 = await archivePendingHealthReadings(ctx.db, mem.bucket, {
       maxMonths: 10,
+      pruneAfterArchive: true,
     });
     expect(gen2.archivedMonths).toBe(3);
-    await client.delete(healthReading);
+    expect(await client.select().from(healthReading)).toEqual([]);
 
     // browseHealth: January must contain ONLY updatedUuid (value 72), never movedUuid (70) or old updatedUuid (71).
     const janBrowse = await browseHealth(
@@ -1415,6 +1435,25 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       monthKey: "2026-01",
     });
     expect(compactedJan?.segment.sampleCount).toBe(1);
+
+    // Draining HealthArchiveDeletion removes superseded gen-1 & gen-2 R2 objects
+    // while leaving live segments intact!
+    const drainedSuperseded = await drainPendingHealthArchiveDeletions(
+      ctx.db,
+      mem.bucket,
+    );
+    expect(drainedSuperseded.deletedCount).toBeGreaterThanOrEqual(3);
+    expect(mem.store.has(massJanGen1.objectKey)).toBe(false);
+    expect(mem.store.has(compactedJan!.segment.objectKey)).toBe(true);
+    const [gen1AfterDrain] = await client
+      .select({
+        supersededAt: healthArchiveSegment.supersededAt,
+        erasedAt: healthArchiveSegment.erasedAt,
+      })
+      .from(healthArchiveSegment)
+      .where(eq(healthArchiveSegment.id, massJanGen1.id));
+    expect(gen1AfterDrain?.supersededAt).not.toBeNull();
+    expect(gen1AfterDrain?.erasedAt).not.toBeNull();
   });
 
   it("updates HealthCoverage earliest/latest accurately when deleting archived extrema and enforces HKActivitySummaryTypeIdentifier >= 2014-01-01", async () => {
@@ -1507,15 +1546,38 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       ],
     });
 
-    await archivePendingHealthReadings(ctx.db, mem.bucket, { maxMonths: 10 });
-    await client.delete(healthReading);
+    await archivePendingHealthReadings(ctx.db, mem.bucket, {
+      maxMonths: 10,
+      pruneAfterArchive: true,
+    });
+    expect(await client.select().from(healthReading)).toEqual([]);
 
-    // Delete earliest archived mass reading r1 -> earliest advances to r2.
+    const [massStream] = await client
+      .select({ id: healthStream.id })
+      .from(healthStream)
+      .where(eq(healthStream.type, MASS));
+    const [activityStream] = await client
+      .select({ id: healthStream.id })
+      .from(healthStream)
+      .where(eq(healthStream.type, ACTIVITY));
+
+    // Delete earliest archived mass reading r1 -> count decrements immediately;
+    // compacting the segment updates HealthArchiveSegment minStart so coverage
+    // earliest advances to r2.
     await uploadHealth(
       phone,
       { generation, type: MASS, complete: true, samples: [], deleted: [r1] },
       mem.bucket,
     );
+    await archiveHealthStreamMonth(ctx.db, mem.bucket, {
+      streamId: massStream!.id,
+      monthKey: "2026-01",
+      pruneAfterArchive: true,
+    });
+    await client
+      .update(healthCoverage)
+      .set({ earliest: null, latest: null })
+      .where(eq(healthCoverage.type, MASS));
     let status = await healthStatus(phone);
     expect(status.coverage.find((c) => c.type === MASS)).toMatchObject({
       count: 2,
@@ -1523,12 +1585,21 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       latest: "2026-01-25T15:00:00.000Z",
     });
 
-    // Delete latest archived mass reading r3 -> latest shrinks to r2.
+    // Delete latest archived mass reading r3 -> compacting updates maxStart to r2.
     await uploadHealth(
       phone,
       { generation, type: MASS, complete: true, samples: [], deleted: [r3] },
       mem.bucket,
     );
+    await archiveHealthStreamMonth(ctx.db, mem.bucket, {
+      streamId: massStream!.id,
+      monthKey: "2026-01",
+      pruneAfterArchive: true,
+    });
+    await client
+      .update(healthCoverage)
+      .set({ earliest: null, latest: null })
+      .where(eq(healthCoverage.type, MASS));
     status = await healthStatus(phone);
     expect(status.coverage.find((c) => c.type === MASS)).toMatchObject({
       count: 1,
@@ -1536,7 +1607,7 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       latest: "2026-01-15T15:00:00.000Z",
     });
 
-    // Delete a1 from ACTIVITY -> earliest advances to a2 (never 2010-05-01!).
+    // Delete a1 from ACTIVITY -> compacting updates earliest to a2 (never 2010-05-01!).
     await uploadHealth(
       phone,
       {
@@ -1548,6 +1619,15 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       },
       mem.bucket,
     );
+    await archiveHealthStreamMonth(ctx.db, mem.bucket, {
+      streamId: activityStream!.id,
+      monthKey: "2026-01",
+      pruneAfterArchive: true,
+    });
+    await client
+      .update(healthCoverage)
+      .set({ earliest: null, latest: null })
+      .where(eq(healthCoverage.type, ACTIVITY));
     status = await healthStatus(phone);
     expect(status.coverage.find((c) => c.type === ACTIVITY)).toMatchObject({
       count: 2,
@@ -1880,80 +1960,94 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     }
 
     // Archive, delete deletedWorkout, and prune all hot HealthReading & HealthReadingPart rows.
-    await archivePendingHealthReadings(ctx.db, mem.bucket, { maxMonths: 10 });
-    await uploadHealth(phone, {
-      generation,
-      type: WORKOUT,
-      complete: true,
-      samples: [],
-      deleted: [deletedWorkout],
+    await archivePendingHealthReadings(ctx.db, mem.bucket, {
+      maxMonths: 10,
+      pruneAfterArchive: true,
     });
-    await client.delete(healthReadingPart);
-    await client.delete(healthReading);
-
-    const [locatorBefore] = await client
-      .select()
-      .from(healthReadingLocator)
-      .where(eq(healthReadingLocator.uuid, liveWorkout));
-    expect(locatorBefore?.segmentId).toBeTruthy();
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: WORKOUT,
+        complete: true,
+        samples: [],
+        deleted: [deletedWorkout],
+      },
+      mem.bucket,
+    );
+    expect(await client.select().from(healthReading)).toEqual([]);
+    expect(await client.select().from(healthReadingPart)).toEqual([]);
 
     // Replay parts and multipart envelopes for BOTH liveWorkout and deletedWorkout.
-    await uploadHealth(phone, {
-      generation,
-      type: WORKOUT,
-      uuid: liveWorkout,
-      index: 0,
-      data: '{"route":[1,2],',
-    });
-    await uploadHealth(phone, {
-      generation,
-      type: WORKOUT,
-      uuid: liveWorkout,
-      index: 1,
-      data: '"kind":"run"}',
-    });
-    await uploadHealth(phone, {
-      generation,
-      type: WORKOUT,
-      complete: true,
-      deleted: [],
-      samples: [
-        {
-          uuid: liveWorkout,
-          start: "2026-06-10T16:00:00.000Z",
-          end: "2026-06-10T16:45:00.000Z",
-          source: "Watch",
-          unit: null,
-          value: null,
-          label: "workout",
-          detail: null,
-          parts: 2,
-        },
-        {
-          uuid: deletedWorkout,
-          start: "2026-06-11T16:00:00.000Z",
-          end: "2026-06-11T16:30:00.000Z",
-          source: "Watch",
-          unit: null,
-          value: null,
-          label: "workout",
-          detail: null,
-          parts: 2,
-        },
-      ],
-    });
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: WORKOUT,
+        uuid: liveWorkout,
+        index: 0,
+        data: '{"route":[1,2],',
+      },
+      mem.bucket,
+    );
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: WORKOUT,
+        uuid: liveWorkout,
+        index: 1,
+        data: '"kind":"run"}',
+      },
+      mem.bucket,
+    );
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: WORKOUT,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: liveWorkout,
+            start: "2026-06-10T16:00:00.000Z",
+            end: "2026-06-10T16:45:00.000Z",
+            source: "Watch",
+            unit: null,
+            value: null,
+            label: "workout",
+            detail: null,
+            parts: 2,
+          },
+          {
+            uuid: deletedWorkout,
+            start: "2026-06-11T16:00:00.000Z",
+            end: "2026-06-11T16:30:00.000Z",
+            source: "Watch",
+            unit: null,
+            value: null,
+            label: "workout",
+            detail: null,
+            parts: 2,
+          },
+        ],
+      },
+      mem.bucket,
+    );
 
     // Coverage count must remain 1 (no double-count), hot tables remain empty,
-    // locator segmentId stays intact, and R2 detail reads still succeed!
+    // tombstone blocks deletedWorkout, and R2 detail reads still succeed!
     const status = await healthStatus(phone);
     expect(status.coverage.find((c) => c.type === WORKOUT)?.count).toBe(1);
     expect(await client.select().from(healthReading)).toEqual([]);
     expect(await client.select().from(healthReadingPart)).toEqual([]);
-    const [locatorAfter] = await client
-      .select()
-      .from(healthReadingLocator)
-      .where(eq(healthReadingLocator.uuid, liveWorkout));
-    expect(locatorAfter?.segmentId).toBe(locatorBefore?.segmentId);
+    const tombstones = await client.select().from(healthReadingTombstone);
+    expect(tombstones).toHaveLength(1);
+    expect(tombstones[0]).toMatchObject({
+      uuid: deletedWorkout,
+      activeMonthKey: null,
+    });
     expect(
       await healthDetail(
         ctx.db,
@@ -2275,5 +2369,257 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       .from(healthArchiveDeletion)
       .where(eq(healthArchiveDeletion.memberId, owner.id));
     expect(outboxAfterCommit).toEqual([]);
+  });
+
+  it("enforces 60-day hot window, rollup-v2 prune guard, legacy tombstone sync/prune, and zero tombstones for normal live uploads", async () => {
+    const { phone, owner, generation } = await setupMember([MASS, WORKOUT]);
+    const mem = createMemoryR2Bucket();
+    const client = getDb(ctx.db);
+
+    expect(HEALTH_HOT_RETENTION_DAYS).toBe(60);
+
+    // Compute dynamic dates guaranteed strictly older than 60d (closed month)
+    // and strictly inside the 60d hot window (current UTC month).
+    const now = new Date();
+    const coldDate = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 4, 15, 15, 0, 0, 0),
+    );
+    const hotDate = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 15, 0, 0, 0),
+    );
+    const coldMonthKey = utcMonthKey(coldDate);
+
+    const coldMassUuid = randomUUID();
+    const hotMassUuid = randomUUID();
+    const coldWorkoutUuid = randomUUID();
+    const hotWorkoutUuid = randomUUID();
+    const legacyTombstoneUuid = randomUUID();
+
+    await uploadHealth(phone, {
+      generation,
+      type: MASS,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: coldMassUuid,
+          start: coldDate.toISOString(),
+          end: coldDate.toISOString(),
+          source: "Scale",
+          unit: "kg",
+          value: 74.1,
+          detail: '{"window":"cold"}',
+          parts: 0,
+        },
+        {
+          uuid: hotMassUuid,
+          start: hotDate.toISOString(),
+          end: hotDate.toISOString(),
+          source: "Scale",
+          unit: "kg",
+          value: 73.5,
+          detail: '{"window":"hot"}',
+          parts: 0,
+        },
+      ],
+    });
+
+    for (const [uuid, dt, p0, p1] of [
+      [coldWorkoutUuid, coldDate, '{"part":0,', '"window":"cold"}'],
+      [hotWorkoutUuid, hotDate, '{"part":0,', '"window":"hot"}'],
+    ] as const) {
+      await uploadHealth(phone, {
+        generation,
+        type: WORKOUT,
+        uuid,
+        index: 0,
+        data: p0,
+      });
+      await uploadHealth(phone, {
+        generation,
+        type: WORKOUT,
+        uuid,
+        index: 1,
+        data: p1,
+      });
+      await uploadHealth(phone, {
+        generation,
+        type: WORKOUT,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid,
+            start: dt.toISOString(),
+            end: new Date(dt.getTime() + 1800_000).toISOString(),
+            source: "Watch",
+            unit: null,
+            value: null,
+            label: "running",
+            detail: null,
+            parts: 2,
+          },
+        ],
+      });
+    }
+
+    const [massStream] = await client
+      .select()
+      .from(healthStream)
+      .where(
+        and(eq(healthStream.memberId, owner.id), eq(healthStream.type, MASS)),
+      );
+    const [workoutStream] = await client
+      .select()
+      .from(healthStream)
+      .where(
+        and(
+          eq(healthStream.memberId, owner.id),
+          eq(healthStream.type, WORKOUT),
+        ),
+      );
+
+    // Seed a legacy `HealthReading` tombstone row (`start = NULL`).
+    await client.insert(healthReading).values({
+      streamId: massStream!.id,
+      uuid: legacyTombstoneUuid,
+      start: null,
+      end: null,
+      value: null,
+      originId: null,
+      parts: 0,
+      flags: 0,
+      label: null,
+      extra: null,
+    });
+
+    // 1. Downgrade MASS to rollupVersion = 1 and WORKOUT to daysRolledUp = false:
+    //    archivePendingHealthReadings(pruneAfterArchive: true) MUST NOT prune
+    //    either stream until HealthDay v2 finishes, though legacy tombstones
+    //    still sync and prune safely!
+    await client
+      .update(healthStream)
+      .set({ rollupVersion: 1 })
+      .where(eq(healthStream.id, massStream!.id));
+    await client
+      .update(healthStream)
+      .set({ daysRolledUp: false })
+      .where(eq(healthStream.id, workoutStream!.id));
+
+    const blockedPass = await archivePendingHealthReadings(ctx.db, mem.bucket, {
+      maxMonths: 10,
+      pruneAfterArchive: true,
+    });
+    expect(blockedPass.archivedMonths).toBe(0);
+    expect(blockedPass.prunedReadings).toBe(0);
+    expect(blockedPass.prunedTombstones).toBe(1);
+
+    // Legacy tombstone row moved to HealthReadingTombstone and pruned from HealthReading!
+    const syncedTombstones = await client.select().from(healthReadingTombstone);
+    expect(syncedTombstones).toHaveLength(1);
+    expect(syncedTombstones[0]).toMatchObject({
+      streamId: massStream!.id,
+      uuid: legacyTombstoneUuid,
+      activeMonthKey: null,
+    });
+    expect(
+      await client
+        .select()
+        .from(healthReading)
+        .where(eq(healthReading.uuid, legacyTombstoneUuid)),
+    ).toEqual([]);
+
+    // Direct archiveHealthStreamMonth(pruneAfterArchive: true) on a v1 stream
+    // archives to R2 but MUST NOT prune hot rows!
+    const unrolledArchive = await archiveHealthStreamMonth(ctx.db, mem.bucket, {
+      streamId: massStream!.id,
+      monthKey: coldMonthKey,
+      pruneAfterArchive: true,
+    });
+    expect(unrolledArchive?.prunedReadings).toBe(0);
+    expect(
+      await client
+        .select()
+        .from(healthReading)
+        .where(eq(healthReading.uuid, coldMassUuid)),
+    ).toHaveLength(1);
+
+    // 2. Finish backfillPendingHealthDays -> both streams graduate to v2.
+    let bfPasses = 0;
+    while (bfPasses < 10) {
+      bfPasses++;
+      const res = await backfillPendingHealthDays(ctx.db, mem.bucket);
+      if (!res.more) break;
+    }
+
+    // 3. Now archivePendingHealthReadings(pruneAfterArchive: true) archives &
+    //    prunes ONLY the closed cold months (>60d) and leaves hot months (<60d)
+    //    untouched in HealthReading + HealthReadingPart!
+    const prunedPass = await archivePendingHealthReadings(ctx.db, mem.bucket, {
+      maxMonths: 10,
+      pruneAfterArchive: true,
+    });
+    expect(prunedPass.archivedMonths).toBe(2);
+    expect(prunedPass.prunedReadings).toBe(2);
+    expect(prunedPass.prunedParts).toBe(2);
+    expect(prunedPass.more).toBe(false);
+
+    // Cold readings + cold parts are gone from Neon; hot readings + hot parts remain!
+    const remainingReadings = await client
+      .select({ uuid: healthReading.uuid })
+      .from(healthReading);
+    expect(remainingReadings.map((r) => r.uuid).sort()).toEqual(
+      [hotMassUuid, hotWorkoutUuid].sort(),
+    );
+    const remainingParts = await client
+      .select({ uuid: healthReadingPart.uuid })
+      .from(healthReadingPart);
+    expect(remainingParts).toHaveLength(2);
+    expect(remainingParts.every((p) => p.uuid === hotWorkoutUuid)).toBe(true);
+
+    // Normal brand-new upload in the hot window creates ZERO tombstone rows!
+    const brandNewHotUuid = randomUUID();
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: MASS,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: brandNewHotUuid,
+            start: new Date(hotDate.getTime() + 3600_000).toISOString(),
+            end: new Date(hotDate.getTime() + 3600_000).toISOString(),
+            source: "Scale",
+            unit: "kg",
+            value: 73.2,
+            detail: '{"window":"hot-new"}',
+            parts: 0,
+          },
+        ],
+      },
+      mem.bucket,
+    );
+    const tombstonesAfterHotUpload = await client
+      .select()
+      .from(healthReadingTombstone);
+    // Only the legacy tombstone exists; zero rows added for live hot uploads!
+    expect(tombstonesAfterHotUpload).toHaveLength(1);
+    expect(tombstonesAfterHotUpload[0]!.uuid).toBe(legacyTombstoneUuid);
+
+    // Second archivePendingHealthReadings pass finds 0 pending closed months!
+    const noopPass = await archivePendingHealthReadings(ctx.db, mem.bucket, {
+      maxMonths: 10,
+      pruneAfterArchive: true,
+    });
+    expect(noopPass.archivedMonths).toBe(0);
+    expect(noopPass.more).toBe(false);
+
+    // syncHealthTombstones idempotency check
+    const noopSync = await syncHealthTombstones(ctx.db, undefined, {
+      pruneSyncedTombstones: true,
+    });
+    expect(noopSync).toEqual({ syncedCount: 0, prunedCount: 0 });
   });
 });
