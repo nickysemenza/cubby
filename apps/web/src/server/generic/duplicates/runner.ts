@@ -619,6 +619,13 @@ export async function sweepRegisteredDuplicatesPage(
   }
 
   const nextEntry = active[index + 1];
+  // A type with nothing to report shares its page with the next type, so
+  // listing another type costs no extra background step.
+  if (nextEntry && page.scannedCandidates === 0 && page.closed === 0)
+    return sweepRegisteredDuplicatesPage(db, registry, {
+      ...options,
+      cursor: { entity: nextEntry.entity, afterId: null, budgetWarned: false },
+    });
   return {
     page,
     nextCursor: nextEntry

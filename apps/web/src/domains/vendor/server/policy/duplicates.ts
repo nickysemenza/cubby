@@ -1,5 +1,6 @@
 import type { VendorId } from "@cubby/schemas/identifiers";
 
+import { WALLET_PREFIX } from "~/domains/financial-transaction/server/policy/bipartite-dedup";
 import type { DuplicateCandidateBase } from "~/server/generic/duplicates/core";
 import type { KnownDuplicateEvidenceItem } from "~/server/generic/duplicates/wording";
 
@@ -165,8 +166,9 @@ const letterCount = (word: string): number =>
   word.replace(/\P{L}/gu, "").length;
 
 function areStoreLabelsRelated(leftLabel: string, rightLabel: string): boolean {
-  const leftWords = storeNameWords(leftLabel);
-  const rightWords = storeNameWords(rightLabel);
+  // An alias can be a card descriptor; two stores don't match on the wallet name.
+  const leftWords = storeNameWords(leftLabel.replace(WALLET_PREFIX, ""));
+  const rightWords = storeNameWords(rightLabel.replace(WALLET_PREFIX, ""));
   if (leftWords.length === 0 || rightWords.length === 0) return false;
 
   // Same first word of 4+ letters.

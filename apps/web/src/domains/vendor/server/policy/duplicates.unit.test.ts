@@ -168,6 +168,22 @@ describe("Store (Vendor) duplicate policy", () => {
     expect(aliasToAlias.codes).toEqual(["store_likely_purchase_pair"]);
     expect(aliasToAlias.evidence[0]?.weight).toBe("weak");
 
+    // A marketplace and its seller share only the wallet marker on their aliases.
+    const walletOnly = evalVendorPair(
+      makeVendor({
+        id: VENDOR_1,
+        name: "Synthetic Marketplace",
+        aliases: ["aplpay synthetic shop"],
+      }),
+      makeVendor({
+        id: VENDOR_2,
+        name: "Lumo Candy",
+        aliases: ["aplpay lumo candy"],
+      }),
+      { likelyPurchasePairCount: 1 },
+    );
+    expect(walletOnly.rank).toBe("none");
+
     // Same normalized own name stays strong (`likely`) regardless of aliases.
     const sameNormalizedWithAlias = evalVendorPair(
       makeVendor({
