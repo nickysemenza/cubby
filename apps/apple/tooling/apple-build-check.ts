@@ -177,7 +177,14 @@ function build(
     ],
     ci,
   );
-  runSyncChecked(command, args, ROOT);
+  // xcodebuild hides its own environment from the test process and forwards only
+  // TEST_RUNNER_* names, without the prefix. Tests read CI to pick time budgets.
+  runSyncChecked(
+    command,
+    args,
+    ROOT,
+    ci ? { ...process.env, TEST_RUNNER_CI: "true" } : undefined,
+  );
 }
 
 if (
