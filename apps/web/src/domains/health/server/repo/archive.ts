@@ -1973,10 +1973,11 @@ export async function reconcilePendingHealthTombstones(
     }
   }
 
+  // Suppress immediate requeue when no stream made progress so permanently
+  // damaged streams never spin in an infinite queue loop (failed streams have
+  // already rotated to the back via updatedAt for the next scheduled tick).
   const more =
-    anyStreamHasMore ||
-    (hasUnvisitedPendingStreams &&
-      (reconciledStreams > 0 || attemptedStreamIds.size >= maxScannedStreams));
+    anyStreamHasMore || (hasUnvisitedPendingStreams && reconciledStreams > 0);
 
   return { reconciledStreams, reconciledTombstones, failedStreams, more };
 }

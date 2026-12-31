@@ -874,7 +874,9 @@ export async function streamMergeAndUploadHealthArchiveSegment(
       "gzip",
     ) as unknown as TransformStream<Uint8Array, Uint8Array>;
     writer = compression.writable.getWriter();
+    const activeWriter = writer;
     const activeReader = compression.readable.getReader();
+    const consumerState: { error: Error | null } = { error: null };
 
     consumePromise = (async () => {
       try {
@@ -890,60 +892,94 @@ export async function streamMergeAndUploadHealthArchiveSegment(
             await flushMultipartParts(false);
           }
         }
+      } catch (err) {
+        consumerState.error =
+          err instanceof Error ? err : new Error(String(err));
+        // Cancel the readable side immediately so backpressure unblocks any
+        // in-flight `writer.write(...)` instead of hanging on a full buffer.
+        await activeReader.cancel(err).catch(() => {
+          // SILENT: best-effort stream cancel before rethrowing consumer error.
+        });
+        throw err;
       } finally {
         activeReader.releaseLock();
       }
     })();
 
-    while (!pNext.done || !sNext.done) {
-      let sample: ArchivedHealthSample;
-      if (pNext.done) {
-        sample = sNext.value;
-        sNext = await secondaryIt!.next();
-      } else if (sNext.done) {
-        sample = pNext.value;
-        pNext = await primaryIt.next();
-      } else {
-        const cmp = compareSamplesDesc(pNext.value, sNext.value);
-        if (cmp < 0) {
-          sample = pNext.value;
-          pNext = await primaryIt.next();
-        } else if (cmp > 0) {
-          sample = sNext.value;
-          sNext = await secondaryIt!.next();
-        } else {
-          // Identical (start, uuid): primary (hot) wins over secondary (cold).
-          sample = pNext.value;
-          pNext = await primaryIt.next();
-          sNext = await secondaryIt!.next();
+    const producePromise = (async () => {
+      try {
+        while (!pNext.done || !sNext.done) {
+          if (consumerState.error !== null) throw consumerState.error;
+          let sample: ArchivedHealthSample;
+          if (pNext.done) {
+            sample = sNext.value;
+            sNext = await secondaryIt!.next();
+          } else if (sNext.done) {
+            sample = pNext.value;
+            pNext = await primaryIt.next();
+          } else {
+            const cmp = compareSamplesDesc(pNext.value, sNext.value);
+            if (cmp < 0) {
+              sample = pNext.value;
+              pNext = await primaryIt.next();
+            } else if (cmp > 0) {
+              sample = sNext.value;
+              sNext = await secondaryIt!.next();
+            } else {
+              // Identical (start, uuid): primary (hot) wins over secondary (cold).
+              sample = pNext.value;
+              pNext = await primaryIt.next();
+              sNext = await secondaryIt!.next();
+            }
+          }
+
+          sampleCount++;
+          const sMs = Date.parse(sample.start);
+          const eMs = Date.parse(sample.end);
+          if (sMs < minStartMs) minStartMs = sMs;
+          if (sMs > maxStartMs) maxStartMs = sMs;
+          if (eMs < minEndMs) minEndMs = eMs;
+          if (eMs > maxEndMs) maxEndMs = eMs;
+          addUuidToBloomFilter(uuidBloom, sample.uuid);
+
+          chunk += `${JSON.stringify(sample)}\n`;
+          chunkCount++;
+          if (chunkCount >= ENCODE_RECORD_CHUNK_SIZE) {
+            await activeWriter.write(encoder.encode(chunk));
+            chunk = "";
+            chunkCount = 0;
+          }
         }
+
+        if (consumerState.error !== null) throw consumerState.error;
+        if (chunkCount > 0) {
+          await activeWriter.write(encoder.encode(chunk));
+          chunk = "";
+          chunkCount = 0;
+        }
+        await activeWriter.close();
+      } catch (err) {
+        // Abort writable immediately so `consumePromise` unblocks instead of
+        // waiting on `activeReader.read()` inside `Promise.allSettled`.
+        await activeWriter.abort(err).catch(() => {
+          // SILENT: best-effort writer abort before rethrowing producer error.
+        });
+        throw err;
       }
+    })();
 
-      sampleCount++;
-      const sMs = Date.parse(sample.start);
-      const eMs = Date.parse(sample.end);
-      if (sMs < minStartMs) minStartMs = sMs;
-      if (sMs > maxStartMs) maxStartMs = sMs;
-      if (eMs < minEndMs) minEndMs = eMs;
-      if (eMs > maxEndMs) maxEndMs = eMs;
-      addUuidToBloomFilter(uuidBloom, sample.uuid);
-
-      chunk += `${JSON.stringify(sample)}\n`;
-      chunkCount++;
-      if (chunkCount >= ENCODE_RECORD_CHUNK_SIZE) {
-        await writer.write(encoder.encode(chunk));
-        chunk = "";
-        chunkCount = 0;
-      }
+    // Await producer and consumer concurrently so neither can leave an
+    // unhandled rejection when the other aborts early.
+    const [produceOutcome, consumeOutcome] = await Promise.allSettled([
+      producePromise,
+      consumePromise,
+    ]);
+    if (consumeOutcome.status === "rejected") {
+      throw consumeOutcome.reason;
     }
-
-    if (chunkCount > 0) {
-      await writer.write(encoder.encode(chunk));
-      chunk = "";
-      chunkCount = 0;
+    if (produceOutcome.status === "rejected") {
+      throw produceOutcome.reason;
     }
-    await writer.close();
-    await consumePromise;
 
     const sha256 = sha256Hash.digest("hex");
     const activeMultipart = multipartUpload as R2MultipartUpload | null;

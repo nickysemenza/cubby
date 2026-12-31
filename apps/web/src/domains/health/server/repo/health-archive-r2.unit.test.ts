@@ -194,4 +194,48 @@ describe("health-archive-r2 streaming merge & Bloom invariants", () => {
     const peakHeapDeltaMiB = (peakHeap - baselineHeap) / (1024 * 1024);
     expect(peakHeapDeltaMiB).toBeLessThan(100);
   });
+
+  it("propagates uploadPart rejection immediately without hanging and aborts the multipart upload", async () => {
+    let abortCalls = 0;
+    let uploadPartCalls = 0;
+    const failingBucket = fromPartial<R2Bucket>({
+      async createMultipartUpload(key: string) {
+        return fromPartial({
+          key,
+          uploadId: "fail-mpu-1",
+          async uploadPart() {
+            uploadPartCalls++;
+            throw new Error("Simulated R2 uploadPart failure");
+          },
+          async abort() {
+            abortCalls++;
+          },
+          async complete() {
+            throw new Error(
+              "complete() must not be called after uploadPart fails",
+            );
+          },
+        });
+      },
+    });
+
+    await expect(
+      streamMergeAndUploadHealthArchiveSegment(
+        yieldSyntheticSamplesDesc(50_000, 0, 1),
+        null,
+        50_000,
+        {
+          bucket: failingBucket,
+          objectKey: "health/synth/1/2025-01/failing-mpu.ndjson.gz",
+          streamId: 1,
+          monthKey: "2025-01",
+          generation: 1,
+          multipartPartBytes: 64 * 1024,
+          onBeforeR2Write: async () => {},
+        },
+      ),
+    ).rejects.toThrow("Simulated R2 uploadPart failure");
+    expect(uploadPartCalls).toBe(1);
+    expect(abortCalls).toBe(1);
+  });
 });
