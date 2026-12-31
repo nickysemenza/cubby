@@ -676,7 +676,7 @@ struct SearchModelTests {
         }
         #expect(groups.map { $0.heading ?? $0.key.rawValue } == ["product", "Documents"])
         #expect(model.partialFailures.map(\.lane) == [.photos])
-        #expect(model.partialFailures.first?.diagnostic.message == "Embeddings offline")
+        #expect(model.partialFailures.first?.diagnostic.summary == "Embeddings offline")
 
         // Batch-level error surfaces `.photosAndDocuments` while preserving lexical results.
         mode.withLock { $0 = "batchError" }

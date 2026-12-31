@@ -336,7 +336,9 @@ final class SearchModel {
                 partialFailures = []
                 phase = .failed(error.userMessage)
             } else {
-                partialFailures = [PartialFailure(lane: .records, diagnostic: .from(error))] + extraFailures
+                partialFailures =
+                    [PartialFailure(lane: .records, diagnostic: ErrorDiagnostic(error: error))]
+                    + extraFailures
                 phase = .results(extra)
             }
         }
@@ -493,7 +495,7 @@ final class SearchModel {
             case .failure(let error):
                 if !Task.isCancelled {
                     Diagnostics.report(error, context: "search.media")
-                    failures.append(PartialFailure(lane: .photos, diagnostic: .from(error)))
+                    failures.append(PartialFailure(lane: .photos, diagnostic: ErrorDiagnostic(error: error)))
                 }
             }
             switch CubbyClient.decodeBatchOutcome(outcomes[1], as: DocumentSearchOut.self) {
@@ -521,14 +523,17 @@ final class SearchModel {
             case .failure(let error):
                 if !Task.isCancelled {
                     Diagnostics.report(error, context: "search.media")
-                    failures.append(PartialFailure(lane: .documents, diagnostic: .from(error)))
+                    failures.append(
+                        PartialFailure(lane: .documents, diagnostic: ErrorDiagnostic(error: error)))
                 }
             }
             return (groups, failures)
         } catch {
             if !Task.isCancelled, !(error is CancellationError) {
                 Diagnostics.report(error, context: "search.media")
-                return ([], [PartialFailure(lane: .photosAndDocuments, diagnostic: .from(error))])
+                return (
+                    [], [PartialFailure(lane: .photosAndDocuments, diagnostic: ErrorDiagnostic(error: error))]
+                )
             }
             return ([], [])
         }
