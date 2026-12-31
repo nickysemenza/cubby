@@ -5,12 +5,19 @@ import {
   type EmailImportInput,
   type EmailPurchaseDecisionInput,
 } from "@cubby/schemas/email-actions";
-import { parseShortcodeFor, runEntityId } from "@cubby/schemas/identifiers";
+import {
+  parseShortcodeFor,
+  runEntityId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { groupBy, uniq } from "es-toolkit";
 
 import { decideEmailPurchase } from "~/domains/email/server/repo/email-purchase-decision";
-import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
+import {
+  currentMemberLedgerParty,
+  type CurrentParty,
+} from "~/domains/ledger-party/server/repo/current-member-party";
 import { assertDirectMember } from "~/domains/ledger-party/server/repo/target-member";
 import { hasRetainedEmailImportContent } from "~/domains/purchase-import/server/repo/email-content";
 import type { Database } from "~/server/db";
@@ -146,14 +153,24 @@ async function readImportSources(
 
 type ImportSource = Awaited<ReturnType<typeof readImportSources>>[number];
 
+const callerIsNotMember = () =>
+  createAppError(
+    "HOUSEHOLD_MEMBER_REQUIRED",
+    "Importing an Email requires a household member.",
+  );
+
 /**
- * Lock every owner, then every Email, each in id order. Admission takes the
- * same locks one owner at a time, so two mixed selections would otherwise
- * deadlock. Admission locks no holder Run, so this inverts no Run-first writer.
+ * Lock the caller and every owner, then every Email, each in id order.
+ * Admission takes the owner and Email locks one owner at a time, so two mixed
+ * selections would otherwise deadlock. Admission locks no holder Run, so this
+ * inverts no Run-first writer. A caller whose login was unlinked while this
+ * waited is refused.
  */
 async function lockImportSources(
   tx: Database,
   sources: readonly ImportSource[],
+  actor: ActorContext,
+  caller: CurrentParty,
 ) {
   const client = getDb(tx);
   // The bound admission sets for itself.
@@ -164,11 +181,14 @@ async function lockImportSources(
     .where(
       inArray(
         ledgerParty.id,
-        uniq(sources.map((source) => source.ledgerPartyId)),
+        uniq([caller.id, ...sources.map((source) => source.ledgerPartyId)]),
       ),
     )
     .orderBy(asc(ledgerParty.id))
     .for("no key update");
+  // A login moved to another party is refused too: that party is not locked.
+  if ((await currentMemberLedgerParty(tx, actor))?.id !== caller.id)
+    throw callerIsNotMember();
   await client
     .select({ id: emailTable.id })
     .from(emailTable)
@@ -180,6 +200,37 @@ async function lockImportSources(
     )
     .orderBy(asc(emailTable.id))
     .for("update");
+}
+
+/**
+ * The launched Runs in the caller's selection order: each Email's own Run, or
+ * for an Email that names none, its owner's launched Runs no selected Email
+ * holds. Remaining launched Runs follow.
+ */
+async function runsInSelectionOrder(
+  tx: Database,
+  sources: readonly ImportSource[],
+  launched: ReadonlyMap<string, readonly RunId[]>,
+) {
+  const rows = await getDb(tx)
+    .select({ id: emailTable.id, runId: emailTable.runId })
+    .from(emailTable)
+    .where(
+      inArray(
+        emailTable.id,
+        sources.map((source) => source.emailId),
+      ),
+    );
+  const runOf = new Map(rows.map((row) => [row.id, row.runId]));
+  const held = new Set(runOf.values());
+  return uniq([
+    ...sources.flatMap((source) => {
+      const runs = launched.get(source.ledgerPartyId) ?? [];
+      const own = runs.filter((id) => id === runOf.get(source.emailId));
+      return own.length ? own : runs.filter((id) => !held.has(id));
+    }),
+    ...[...launched.values()].flat(),
+  ]);
 }
 
 /**
@@ -199,11 +250,8 @@ export async function startEmailImport(
 ) {
   const input = emailImportInput.parse(rawInput);
   assertDirectMember(actor);
-  if (!(await currentMemberLedgerParty(db, actor)))
-    throw createAppError(
-      "HOUSEHOLD_MEMBER_REQUIRED",
-      "Importing an Email requires a household member.",
-    );
+  const caller = await currentMemberLedgerParty(db, actor);
+  if (!caller) throw callerIsNotMember();
   const ids = input.items.map((item) => item.id);
   if (new Set(ids).size !== ids.length)
     throw createAppError(
@@ -215,37 +263,34 @@ export async function startEmailImport(
     throw createAppError("MAIL_REQUEST_REFUSED", "Select at least one Email.");
   const launch = ports.launch ?? startMailImport;
   // One transaction: a refusal for one owner's Emails starts no other owner's Run.
-  const admitted = await withTransactionDatabase(db, async (tx) => {
-    await lockImportSources(tx, reviewed);
+  const runIds = await withTransactionDatabase(db, async (tx) => {
+    await lockImportSources(tx, reviewed, actor, caller);
     // An Email can be reclassified, changed or removed until its lock is held.
     const sources = await readImportSources(tx, input.items, actor);
     const byOwner = groupBy(sources, (source) => source.ledgerPartyId);
-    const started = new Map<
-      string,
-      Awaited<ReturnType<typeof startMailImport>>
-    >();
+    const launched = new Map<string, RunId[]>();
     for (const [ledgerPartyId, owned] of Object.entries(byOwner).sort(
       ([left], [right]) => left.localeCompare(right),
     )) {
       const [head] = owned;
       if (!head) continue;
-      started.set(
+      const started = await launch(tx, {
+        ledgerPartyId: head.ledgerPartyId,
+        userId: head.ownerUserId,
+        messageIds: owned.map((source) => source.orderMailId),
+        expectedChecksums: owned.map(({ orderMailId, checksum }) => ({
+          orderMailId,
+          checksum,
+        })),
+      });
+      launched.set(
         ledgerPartyId,
-        await launch(tx, {
-          ledgerPartyId: head.ledgerPartyId,
-          userId: head.ownerUserId,
-          messageIds: owned.map((source) => source.orderMailId),
-          expectedChecksums: owned.map(({ orderMailId, checksum }) => ({
-            orderMailId,
-            checksum,
-          })),
-        }),
+        started.map((item) => runEntityId.parse(item.runId)),
       );
     }
     // Launch order is a lock order; the caller sees its own selection order.
-    return Object.keys(byOwner).flatMap((owner) => started.get(owner) ?? []);
+    return runsInSelectionOrder(tx, sources, launched);
   });
-  const runIds = uniq(admitted.map((item) => runEntityId.parse(item.runId)));
   const runs = runIds.length
     ? await getDb(db)
         .select({ id: run.id, shortcode: run.shortcode })

@@ -4,7 +4,7 @@ import type { UserId } from "@cubby/schemas/identifiers";
 import type { investigationReceiptQuery } from "@cubby/schemas/purchase-agent-services";
 import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
 import { shipmentTrackingComparisonKey } from "@cubby/schemas/shipment-fields";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, or } from "drizzle-orm";
 import type { z } from "zod";
 
 import {
@@ -28,6 +28,7 @@ import { trackingNumbersInUrl } from "~/domains/shipment/server/repo/tracking-po
 import { normalizeEvidenceText } from "~/lib/evidence-text";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
+import { account } from "~/server/db/auth.schema";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
@@ -163,6 +164,46 @@ type MailboxReference = Pick<
   "mailboxId" | "connectionId" | "anchor"
 >;
 
+/**
+ * Lock the caller and every owner this lookup may reach in one id-ordered
+ * statement, the order Email admission takes them. A transaction can check
+ * several mailboxes, so locking only one owner per check would still invert.
+ */
+async function lockInvestigationParties(
+  { db, userId }: InvestigationGmailContext,
+  mailboxId: string,
+  grants: readonly string[],
+) {
+  const client = getDb(db);
+  const parties = await client
+    .select({ id: ledgerParty.id, userId: ledgerParty.userId })
+    .from(ledgerParty)
+    .where(
+      and(
+        eq(ledgerParty.kind, "member"),
+        notDeleted(ledgerParty),
+        or(
+          eq(ledgerParty.userId, userId),
+          inArray(
+            ledgerParty.userId,
+            client
+              .select({ userId: account.userId })
+              .from(account)
+              .where(inArray(account.id, [...grants])),
+          ),
+        ),
+      ),
+    )
+    .orderBy(asc(ledgerParty.id))
+    .for("share");
+  if (!parties.some((party) => party.userId === userId)) return false;
+  // Locking the connection also locks its owner: refuse one not held already.
+  const held = new Set<string>(parties.map((party) => party.id));
+  return (await receiptLookupConnections(db, mailboxId)).every((connection) =>
+    held.has(connection.ledgerPartyId),
+  );
+}
+
 export async function findInvestigationConnection(
   ctx: InvestigationGmailContext,
   { mailboxId, connectionId, anchor }: MailboxReference,
@@ -170,9 +211,19 @@ export async function findInvestigationConnection(
 ) {
   const { db, userId } = ctx;
   const sharedQuery = searchQuery(anchor, true);
-  // Consent updates lock settings before the mailbox connection.
-  const settings =
-    lock && sharedQuery ? await readMailImportSettings(db, true) : null;
+  // Consent updates lock settings before the mailbox connection. Holding them
+  // also keeps the parties locked below the same for every check in this
+  // transaction.
+  const settings = lock ? await readMailImportSettings(db, true) : null;
+  if (
+    settings &&
+    !(await lockInvestigationParties(
+      ctx,
+      mailboxId,
+      settings.householdReceiptLookupConnections,
+    ))
+  )
+    return null;
   const [connection, duplicate] = await receiptLookupConnections(
     db,
     mailboxId,
@@ -186,7 +237,7 @@ export async function findInvestigationConnection(
   )
     return null;
   if (connection.userId === userId) return connection;
-  if (!sharedQuery || !(await isInvestigationMember(ctx, lock))) return null;
+  if (!sharedQuery || !(await isInvestigationMember(ctx))) return null;
   const grants = (settings ?? (await readMailImportSettings(db)))
     .householdReceiptLookupConnections;
   return grants.includes(connectionId) ? connection : null;
@@ -425,11 +476,8 @@ function fitPreview(
   };
 }
 
-async function isInvestigationMember(
-  ctx: InvestigationGmailContext,
-  lock = false,
-) {
-  const query = getDb(ctx.db)
+async function isInvestigationMember(ctx: InvestigationGmailContext) {
+  const [member] = await getDb(ctx.db)
     .select({ id: ledgerParty.id })
     .from(ledgerParty)
     .where(
@@ -440,7 +488,6 @@ async function isInvestigationMember(
       ),
     )
     .limit(1);
-  const [member] = lock ? await query.for("share") : await query;
   return !!member;
 }
 

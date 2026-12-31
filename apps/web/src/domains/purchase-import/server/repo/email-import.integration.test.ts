@@ -1,12 +1,13 @@
 import {
   parseEntityId,
   parseShortcodeFor,
+  type LedgerPartyId,
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 /**
  * Selected-Email import failure modes: a shipment with no order id or vendor
  * must still launch; overlapping source sets must return every owning Run; a
@@ -14,18 +15,27 @@ import { eq } from "drizzle-orm";
  * launch nothing; another member's Email runs as its owner, never the caller;
  * a refusal for one owner undoes the other owner's Run; mixed selections in
  * opposite orders deadlock; an Email reclassified while its lock is awaited
- * still imports; a selection is one shared launch; a member's import finds its
- * attempts spent, or an automatic one gets new attempts.
+ * still imports; a caller unlinked while waiting still launches; a household
+ * receipt lookup deadlocks with a mixed selection; Runs come back grouped by
+ * owner instead of in selection order; a selection is one shared launch; a
+ * member's import finds its attempts spent, or an automatic one gets new
+ * attempts.
  */
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
+import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login-write";
 import { claimMailImportWork } from "~/domains/purchase-import/server/operations/mail-import-claim";
 import { markRunFailed } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  getDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import {
   account,
   email as emailTable,
@@ -36,9 +46,13 @@ import {
 
 import { syntheticRetainedMail } from "../service/gmail/retained-mail.fixtures";
 import { startEmailImport } from "./email-actions";
+import { currentInvestigationConnection } from "./gmail/investigation";
 import { readMailAttemptBudget } from "./mail-attempts";
 import { admitMailImport, startMailImport } from "./mail-import-run";
-import { setMailImport } from "./mail-import-settings";
+import {
+  setHouseholdReceiptLookup,
+  setMailImport,
+} from "./mail-import-settings";
 
 describe("selected Email import", () => {
   const ctx = withTestDb();
@@ -87,7 +101,7 @@ describe("selected Email import", () => {
     };
   };
   const siblingUserId = testUserId("synthetic-import-sibling");
-  const seedSibling = async () => {
+  const seedSibling = async (id?: LedgerPartyId) => {
     await getDb(ctx.db).insert(user).values({
       id: siblingUserId,
       name: "Synthetic sibling",
@@ -99,11 +113,63 @@ describe("selected Email import", () => {
     return seed(
       true,
       await insertWithShortcode(ctx.db, "ledgerParty", {
+        ...(id && { id }),
         name: "Synthetic sibling",
         kind: "member",
         userId: siblingUserId,
       }),
     );
+  };
+  const lowId = parseEntityId(
+    "ledgerParty",
+    "11111111-1111-4111-8111-111111111111",
+  );
+  const highId = parseEntityId(
+    "ledgerParty",
+    "99999999-9999-4999-8999-999999999999",
+  );
+  /** Both members' Emails and Gmail connections, the sibling's shared for lookup. */
+  const seedLookup = async (
+    callerId: LedgerPartyId,
+    siblingId: LedgerPartyId,
+  ) => {
+    const own = await seed(
+      true,
+      await insertWithShortcode(ctx.db, "ledgerParty", {
+        id: callerId,
+        name: "Synthetic source member",
+        kind: "member",
+        userId: ctx.actor.userId,
+      }),
+    );
+    const sibling = await seedSibling(siblingId);
+    const mailbox = async (userId: typeof siblingUserId, mailboxId: string) => {
+      const connectionId = crypto.randomUUID();
+      await getDb(ctx.db).insert(account).values({
+        id: connectionId,
+        accountId: mailboxId,
+        providerId: "google",
+        userId,
+        scope: GMAIL_READONLY_SCOPE,
+        updatedAt: new Date(),
+      });
+      return {
+        mailboxId,
+        connectionId,
+        anchor: { kind: "tracking" as const, value: "1Z1234567891234567" },
+      };
+    };
+    const ownMailbox = await mailbox(ctx.actor.userId, "synthetic-own");
+    const siblingMailbox = await mailbox(siblingUserId, "synthetic-sibling");
+    await setHouseholdReceiptLookup(
+      ctx.db,
+      { mailboxId: siblingMailbox.mailboxId, enabled: true },
+      {
+        userId: siblingUserId,
+        ledgerPartyId: parseEntityId("ledgerParty", sibling.party.id),
+      },
+    );
+    return { own, sibling, ownMailbox, siblingMailbox };
   };
   const launcher = async (rawLedgerPartyId: string) => {
     const ledgerPartyId = parseEntityId("ledgerParty", rawLedgerPartyId);
@@ -261,6 +327,131 @@ describe("selected Email import", () => {
     expect(runs).toHaveLength(4);
     expect(ownersOf(winner.runIds)).toEqual([own.party.id, sibling.party.id]);
     expect(ownersOf(loser.runIds)).toEqual([sibling.party.id, own.party.id]);
+  });
+
+  it("returns Runs in the order their Emails were selected, not grouped by owner", async () => {
+    const fresh = await seed();
+    const sibling = await seedSibling();
+    const joined = await seed(true, fresh.party);
+    const existing = await startEmailImport(
+      ctx.db,
+      { items: [joined.item] },
+      ctx.actor,
+    );
+    const { runIds } = await startEmailImport(
+      ctx.db,
+      { items: [fresh.item, sibling.item, joined.item] },
+      ctx.actor,
+    );
+    const held = await getDb(ctx.db)
+      .select({ mailId: emailTable.orderMailId, code: runTable.shortcode })
+      .from(emailTable)
+      .innerJoin(runTable, eq(runTable.id, emailTable.runId));
+    const runOf = (mailId: string) =>
+      held.find((row) => row.mailId === mailId)?.code;
+    expect(new Set(runIds).size).toBe(3);
+    expect(runIds).toEqual([
+      runOf(fresh.mail.id),
+      runOf(sibling.mail.id),
+      existing.runIds[0],
+    ]);
+  });
+
+  it("refuses a caller whose login is unlinked while another member's import waits for its lock", async () => {
+    await seed();
+    const sibling = await seedSibling();
+    const launch = vi.fn(startMailImport);
+    const { loser } = await raceUniqueInsert(ctx, {
+      winner: ({ releaseSignal, markWinnerReady }) =>
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await setMemberLoginParty(tx, ctx.actor.userId, null, ctx.actor);
+          markWinnerReady();
+          await releaseSignal;
+        }),
+      loser: () =>
+        startEmailImport(ctx.db, { items: [sibling.item] }, ctx.actor, {
+          launch,
+        }).catch((error: unknown) => error),
+    });
+    expect(loser).toMatchObject({ reason: "HOUSEHOLD_MEMBER_REQUIRED" });
+    expect(launch).not.toHaveBeenCalled();
+    expect(await getDb(ctx.db).select().from(runTable)).toHaveLength(0);
+  });
+
+  it("completes a mixed selection racing a receipt lookup in a later member's mailbox", async () => {
+    const { own, sibling, siblingMailbox } = await seedLookup(lowId, highId);
+    const waiters = (count: number) =>
+      vi.waitFor(
+        async () => {
+          const { rows } = await getDb(ctx.db).execute<{ count: number }>(sql`
+            SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+          expect(rows[0]?.count).toBe(count);
+        },
+        { timeout: 1_500, interval: 20 },
+      );
+    // Holding the caller's row queues the import on it first, then the lookup.
+    // A lookup already holding the later member would deadlock on release.
+    const { imported, found } = await withTransaction(ctx.db, async (tx) => {
+      await tx
+        .select({ id: ledgerParty.id })
+        .from(ledgerParty)
+        .where(eq(ledgerParty.id, parseEntityId("ledgerParty", own.party.id)))
+        .for("update");
+      const importing = Promise.allSettled([
+        startEmailImport(
+          ctx.db,
+          { items: [own.item, sibling.item] },
+          ctx.actor,
+        ),
+      ]);
+      await waiters(1);
+      const looking = Promise.allSettled([
+        withTransactionDatabase(ctx.db, (lookup) =>
+          currentInvestigationConnection(
+            { db: lookup, userId: ctx.actor.userId },
+            siblingMailbox,
+            true,
+          ),
+        ),
+      ]);
+      await waiters(2);
+      return { imported: importing, found: looking };
+    }).then(async (pending) => ({
+      imported: (await pending.imported)[0],
+      found: (await pending.found)[0],
+    }));
+    expect(imported).toMatchObject({ status: "fulfilled" });
+    expect(found).toMatchObject({
+      status: "fulfilled",
+      value: { ledgerPartyId: sibling.party.id },
+    });
+    expect(await getDb(ctx.db).select().from(runTable)).toHaveLength(2);
+  });
+
+  it("completes a mixed selection racing one lookup that checks both members' mailboxes", async () => {
+    const { own, sibling, ownMailbox, siblingMailbox } = await seedLookup(
+      highId,
+      lowId,
+    );
+    const { winner, loser } = await raceUniqueInsert(ctx, {
+      winner: ({ releaseSignal, markWinnerReady }) =>
+        withTransactionDatabase(ctx.db, async (tx) => {
+          const lookup = { db: tx, userId: ctx.actor.userId };
+          await currentInvestigationConnection(lookup, ownMailbox, true);
+          markWinnerReady();
+          await releaseSignal;
+          return currentInvestigationConnection(lookup, siblingMailbox, true);
+        }),
+      loser: () =>
+        startEmailImport(
+          ctx.db,
+          { items: [own.item, sibling.item] },
+          ctx.actor,
+        ),
+    });
+    expect(winner.ledgerPartyId).toBe(sibling.party.id);
+    expect(loser.runIds).toHaveLength(2);
   });
 
   it.each([
