@@ -7,6 +7,7 @@ import {
   mailCoverageStatePresentation,
   senderAttribution as senderAttributionSchema,
 } from "@cubby/schemas/mail-coverage";
+import { CONTROLLED_MAIL_MAX_VENDORS } from "@cubby/schemas/mail-coverage-control";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import type { ReactNode } from "react";
 
@@ -30,7 +31,6 @@ import {
 } from "./controlled-import";
 import {
   accountLabel,
-  CONTROLLED_MAIL_MAX_VENDORS,
   coverageVendors,
   formatChargeCurrency,
   type ControlledMailDraft,
@@ -449,6 +449,7 @@ export function buildMailCoverageInspector({
   onBatchDraftChange,
   onRemoveVendor,
   onClearVendorSelection,
+  onBatchPendingChange,
 }: {
   selection: Selection | null;
   coverage: MailCoverage;
@@ -465,6 +466,7 @@ export function buildMailCoverageInspector({
   onBatchDraftChange: (draft: ControlledMailDraft) => void;
   onRemoveVendor: (vendorId: MailCoverageRow["vendorId"]) => void;
   onClearVendorSelection: () => void;
+  onBatchPendingChange?: (pending: boolean) => void;
 }): { title: string; content: ReactNode } {
   if (!selection) return { title: "Mail coverage", content: null };
 
@@ -561,6 +563,7 @@ export function buildMailCoverageInspector({
               onDraftChange={onBatchDraftChange}
               onRemoveVendor={onRemoveVendor}
               onClearSelection={onClearVendorSelection}
+              onPendingChange={onBatchPendingChange}
             />
           ) : selection.kind === "sender" && selectedSender ? (
             <SenderCoverageDetails

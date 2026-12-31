@@ -163,6 +163,7 @@ function MailCoverageWorkspace({
   // Responsive inspectors move between containers; the selection owner retains its draft.
   const [draft, setDraft] = useState(initialControlledMailDraft);
   const [batchDraft, setBatchDraft] = useState(initialBatchControlledMailDraft);
+  const [batchImportPending, setBatchImportPending] = useState(false);
   const [vendorSelection, setVendorSelection] = useState<RowSelectionState>({});
   const appliedDeepLinkRef = useRef<string | null>(null);
 
@@ -447,6 +448,7 @@ function MailCoverageWorkspace({
     OnChangeFn<RowSelectionState>
   >(
     (updater) => {
+      if (batchImportPending) return;
       setVendorSelection((previous) => {
         const currentEffective = normalizeVendorRowSelection(
           previous,
@@ -469,11 +471,12 @@ function MailCoverageWorkspace({
         );
       });
     },
-    [mailboxById, selectableViewRows],
+    [batchImportPending, mailboxById, selectableViewRows],
   );
 
   const handleRemoveVendor = useCallback(
     (targetVendorId: MailCoverageRow["vendorId"]) => {
+      if (batchImportPending) return;
       setVendorSelection((previous) => {
         const next: RowSelectionState = {};
         const byKey = new Map(selectableViewRows.map((row) => [row.key, row]));
@@ -487,13 +490,14 @@ function MailCoverageWorkspace({
         return next;
       });
     },
-    [selectableViewRows],
+    [batchImportPending, selectableViewRows],
   );
 
   const handleClearVendorSelection = useCallback(() => {
+    if (batchImportPending) return;
     setVendorSelection({});
     setSelection((current) => (current?.kind === "batch" ? null : current));
-  }, []);
+  }, [batchImportPending]);
 
   const handleOpenBatchImport = useCallback(() => {
     if (!anchoredMailboxId || selectedVendorRows.length === 0) return;
@@ -581,6 +585,7 @@ function MailCoverageWorkspace({
     onBatchDraftChange: setBatchDraft,
     onRemoveVendor: handleRemoveVendor,
     onClearVendorSelection: handleClearVendorSelection,
+    onBatchPendingChange: setBatchImportPending,
   });
 
   const inspector = useMemo(
@@ -613,6 +618,7 @@ function MailCoverageWorkspace({
             anchoredMailbox,
             selectedVendorRows,
             selectedVendorIds,
+            selectionLocked: batchImportPending,
             showBulkBar: effectiveSelection?.kind !== "batch",
             onOpenBatchImport: handleOpenBatchImport,
             onClearSelection: handleClearVendorSelection,
@@ -621,6 +627,7 @@ function MailCoverageWorkspace({
     [
       activeView,
       anchoredMailbox,
+      batchImportPending,
       effectiveSelection?.kind,
       effectiveVendorSelection,
       handleClearVendorSelection,

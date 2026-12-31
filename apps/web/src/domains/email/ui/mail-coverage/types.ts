@@ -4,13 +4,11 @@ import type {
   MailCoverageRow,
   MailCoverageView,
 } from "@cubby/schemas/mail-coverage";
+import { CONTROLLED_MAIL_MAX_VENDORS } from "@cubby/schemas/mail-coverage-control";
 import type { RowSelectionState } from "@tanstack/react-table";
 
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCount, formatCurrency } from "~/lib/number-format";
-
-/** Matches `CONTROLLED_MAIL_MAX_VENDORS` in `@cubby/schemas/mail-coverage-control`. */
-export const CONTROLLED_MAIL_MAX_VENDORS = 20;
 
 export type MailCoverageMailbox = MailCoverage["mailboxes"][number];
 export type MailCoverageDiscovery = MailCoverage["discovery"][number];
@@ -149,7 +147,7 @@ export function initialBatchControlledMailDraft(): ControlledMailDraft {
   };
 }
 
-export function isSelectableCoverageRow(
+function isSelectableCoverageRow(
   row: MailCoverageRow,
   mailboxById: ReadonlyMap<string, MailCoverageMailbox>,
 ): boolean {
@@ -284,11 +282,14 @@ export function selectTargetMailboxRows(
   current: RowSelectionState,
   mailboxById: ReadonlyMap<string, MailCoverageMailbox>,
   anchoredMailboxId: string | null,
+  selectedVendorIds: ReadonlySet<string>,
 ): {
   targetMailboxId: string | null;
-  targetSelection: RowSelectionState;
-  targetVendorCount: number;
-  selectedInTargetCount: number;
+  selectAllSelection: RowSelectionState;
+  deselectVisibleSelection: RowSelectionState;
+  visibleTargetVendorCount: number;
+  visibleSelectedCount: number;
+  addableVisibleCount: number;
 } {
   const targetMailboxId =
     anchoredMailboxId ??
@@ -296,47 +297,67 @@ export function selectTargetMailboxRows(
       ?.mailboxId ??
     null;
 
+  const currentSelected: RowSelectionState = {};
+  for (const [key, selected] of Object.entries(current)) {
+    if (selected) currentSelected[key] = true;
+  }
+
   if (!targetMailboxId) {
     return {
       targetMailboxId: null,
-      targetSelection: {},
-      targetVendorCount: 0,
-      selectedInTargetCount: 0,
+      selectAllSelection: currentSelected,
+      deselectVisibleSelection: currentSelected,
+      visibleTargetVendorCount: 0,
+      visibleSelectedCount: 0,
+      addableVisibleCount: 0,
     };
   }
 
-  const seenVendors = new Set<string>();
-  const targetSelection: RowSelectionState = {};
-  const selectedInTargetVendors = new Set<string>();
+  const visibleRowKeys = new Set<string>();
+  const visibleTargetVendors = new Set<string>();
+  const visibleSelectedVendors = new Set<string>();
 
   for (const row of visibleRows) {
+    visibleRowKeys.add(row.key);
     if (row.mailboxId !== targetMailboxId) continue;
     if (!isSelectableCoverageRow(row, mailboxById)) continue;
-    if (current[row.key]) {
-      selectedInTargetVendors.add(row.vendorId);
-      if (
-        !seenVendors.has(row.vendorId) &&
-        seenVendors.size < CONTROLLED_MAIL_MAX_VENDORS
-      ) {
-        seenVendors.add(row.vendorId);
-        targetSelection[row.key] = true;
-      }
+    visibleTargetVendors.add(row.vendorId);
+    if (currentSelected[row.key]) {
+      visibleSelectedVendors.add(row.vendorId);
     }
   }
+
+  const selectAllSelection: RowSelectionState = { ...currentSelected };
+  const seenVendors = new Set<string>(selectedVendorIds);
+  for (const vendorId of visibleSelectedVendors) {
+    seenVendors.add(vendorId);
+  }
+
+  let addableVisibleCount = 0;
   for (const row of visibleRows) {
     if (row.mailboxId !== targetMailboxId) continue;
     if (!isSelectableCoverageRow(row, mailboxById)) continue;
     if (seenVendors.has(row.vendorId)) continue;
     if (seenVendors.size >= CONTROLLED_MAIL_MAX_VENDORS) break;
     seenVendors.add(row.vendorId);
-    targetSelection[row.key] = true;
+    selectAllSelection[row.key] = true;
+    addableVisibleCount += 1;
+  }
+
+  const deselectVisibleSelection: RowSelectionState = {};
+  for (const key of Object.keys(currentSelected)) {
+    if (!visibleRowKeys.has(key)) {
+      deselectVisibleSelection[key] = true;
+    }
   }
 
   return {
     targetMailboxId,
-    targetSelection,
-    targetVendorCount: seenVendors.size,
-    selectedInTargetCount: selectedInTargetVendors.size,
+    selectAllSelection,
+    deselectVisibleSelection,
+    visibleTargetVendorCount: visibleTargetVendors.size,
+    visibleSelectedCount: visibleSelectedVendors.size,
+    addableVisibleCount,
   };
 }
 

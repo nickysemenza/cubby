@@ -2,7 +2,7 @@ import type { MailCoverageRow } from "@cubby/schemas/mail-coverage";
 import { mailCoverageLabel } from "@cubby/schemas/mail-coverage";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useRef, type FormEvent } from "react";
+import { useEffect, useId, useMemo, type FormEvent } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { firstNameOf } from "~/entity/components/member-full-name";
@@ -478,6 +478,20 @@ export function ControlledMailImport({
   );
 }
 
+function batchRequestKey(input: {
+  mailboxId: string;
+  vendorIds: readonly string[];
+  from?: string;
+  to?: string;
+}): string {
+  return JSON.stringify({
+    mailboxId: input.mailboxId,
+    vendorIds: [...input.vendorIds].sort(),
+    from: input.from ?? "",
+    to: input.to ?? "",
+  });
+}
+
 export function BatchControlledMailImport({
   rows,
   mailbox,
@@ -485,6 +499,7 @@ export function BatchControlledMailImport({
   onDraftChange,
   onRemoveVendor,
   onClearSelection,
+  onPendingChange,
 }: {
   rows: readonly MailCoverageRow[];
   mailbox: MailCoverageMailbox;
@@ -492,6 +507,7 @@ export function BatchControlledMailImport({
   onDraftChange: (draft: ControlledMailDraft) => void;
   onRemoveVendor: (vendorId: MailCoverageRow["vendorId"]) => void;
   onClearSelection: () => void;
+  onPendingChange?: (pending: boolean) => void;
 }) {
   const formId = useId();
   const { from, to, previewEnabled } = draft;
@@ -513,7 +529,16 @@ export function BatchControlledMailImport({
     () => selectedVendors.map((row) => row.vendorId),
     [selectedVendors],
   );
-  const vendorIdsKey = vendorIds.join(",");
+  const currentRequestKey = useMemo(
+    () =>
+      batchRequestKey({
+        mailboxId: mailbox.mailboxId,
+        vendorIds,
+        from,
+        to,
+      }),
+    [from, mailbox.mailboxId, to, vendorIds],
+  );
   const datesValid = !from || !to || from <= to;
   const canPreview = mailbox.canControl && vendorIds.length > 0;
   const canStart = canPreview && datesValid;
@@ -535,14 +560,34 @@ export function BatchControlledMailImport({
     error: "Couldn't start controlled import",
   });
 
-  const { reset } = control;
-  const lastVendorIdsKeyRef = useRef(vendorIdsKey);
+  const submittedRequestKey = control.variables
+    ? batchRequestKey({
+        mailboxId: control.variables.mailboxId,
+        vendorIds: control.variables.vendorIds ?? [],
+        from: control.variables.from,
+        to: control.variables.to,
+      })
+    : null;
+  const matchesCurrentRequest =
+    submittedRequestKey !== null && submittedRequestKey === currentRequestKey;
+
+  const { isPending, reset } = control;
   useEffect(() => {
-    if (lastVendorIdsKeyRef.current !== vendorIdsKey) {
-      lastVendorIdsKeyRef.current = vendorIdsKey;
+    onPendingChange?.(isPending);
+    return () => {
+      onPendingChange?.(false);
+    };
+  }, [isPending, onPendingChange]);
+
+  useEffect(() => {
+    if (
+      !isPending &&
+      submittedRequestKey !== null &&
+      submittedRequestKey !== currentRequestKey
+    ) {
       reset();
     }
-  }, [reset, vendorIdsKey]);
+  }, [currentRequestKey, isPending, reset, submittedRequestKey]);
 
   const vendorCountLabel = countLabel(vendorIds.length, "Vendor", {
     formatted: true,
@@ -582,6 +627,7 @@ export function BatchControlledMailImport({
             type="button"
             variant="ghost"
             size="xs"
+            disabled={control.isPending}
             onClick={onClearSelection}
           >
             Clear selection
@@ -605,6 +651,7 @@ export function BatchControlledMailImport({
                 variant="ghost"
                 size="icon-xs"
                 mobileSize="touch"
+                disabled={control.isPending}
                 aria-label={`Remove ${row.vendorName}`}
                 onClick={() => onRemoveVendor(row.vendorId)}
               >
@@ -651,7 +698,12 @@ export function BatchControlledMailImport({
               type="button"
               form={`${formId}-range`}
               variant="outline"
-              disabled={!canPreview || !datesValid || preview.isFetching}
+              disabled={
+                !canPreview ||
+                !datesValid ||
+                preview.isFetching ||
+                control.isPending
+              }
               onClick={(event) => {
                 if (!event.currentTarget.form?.reportValidity()) return;
                 if (previewEnabled) void preview.refetch();
@@ -662,10 +714,10 @@ export function BatchControlledMailImport({
             </Button>
           </div>
 
-          {control.error ? (
+          {matchesCurrentRequest && control.error ? (
             <ErrorDisplay error={control.error} live="alert" />
           ) : null}
-          {control.data ? (
+          {matchesCurrentRequest && control.data ? (
             <ControlledImportConfirmation
               run={control.data.run}
               state={control.data.state}

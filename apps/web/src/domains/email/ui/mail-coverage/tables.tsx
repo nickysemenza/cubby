@@ -9,6 +9,7 @@ import {
   mailCoverageState,
   mailCoverageStatePresentation,
 } from "@cubby/schemas/mail-coverage";
+import { CONTROLLED_MAIL_MAX_VENDORS } from "@cubby/schemas/mail-coverage-control";
 import type { OnChangeFn, RowSelectionState } from "@tanstack/react-table";
 import { cn } from "cn";
 import {
@@ -56,7 +57,6 @@ import {
   StateCell,
 } from "./cells";
 import {
-  CONTROLLED_MAIL_MAX_VENDORS,
   formatChargeCurrency,
   selectionDisabledReason,
   selectTargetMailboxRows,
@@ -307,6 +307,7 @@ type VendorSelectionContextValue = {
   rowSelection: RowSelectionState;
   anchoredMailboxId: string | null;
   selectedVendorIds: ReadonlySet<string>;
+  selectionLocked: boolean;
   onRowSelectionChange: OnChangeFn<RowSelectionState>;
 };
 
@@ -321,28 +322,42 @@ function VendorSelectHeader({
   const visibleRows = table.getRowModel().rows.map((entry) => entry.original);
   const {
     targetMailboxId,
-    targetSelection,
-    targetVendorCount,
-    selectedInTargetCount,
+    selectAllSelection,
+    deselectVisibleSelection,
+    visibleTargetVendorCount,
+    visibleSelectedCount,
+    addableVisibleCount,
   } = selectTargetMailboxRows(
     visibleRows,
     ctx.rowSelection,
     ctx.mailboxById,
     ctx.anchoredMailboxId,
+    ctx.selectedVendorIds,
   );
-  const allSelected =
-    targetVendorCount > 0 && selectedInTargetCount >= targetVendorCount;
-  const indeterminate = selectedInTargetCount > 0 && !allSelected;
+  const allSelected = visibleSelectedCount > 0 && addableVisibleCount === 0;
+  const indeterminate = visibleSelectedCount > 0 && !allSelected;
   const disabled =
-    targetVendorCount === 0 || Boolean(table.options.meta?.previousRows);
+    ctx.selectionLocked ||
+    visibleTargetVendorCount === 0 ||
+    Boolean(table.options.meta?.previousRows);
   const targetLabel = targetMailboxId
     ? (ctx.mailboxById.get(targetMailboxId)?.label ?? "current mailbox")
     : null;
-  const title = disabled
-    ? "No searchable Vendors in this view"
-    : allSelected
-      ? "Clear selection"
-      : `Select up to ${formatCount(CONTROLLED_MAIL_MAX_VENDORS)} searchable Vendors in ${targetLabel}`;
+  const hasOffFilterSelection =
+    Object.keys(deselectVisibleSelection).length > 0;
+  const title = ctx.selectionLocked
+    ? "Starting batch import"
+    : disabled
+      ? "No searchable Vendors in this view"
+      : allSelected
+        ? hasOffFilterSelection
+          ? "Deselect visible Vendors"
+          : "Clear selection"
+        : addableVisibleCount === 0
+          ? ctx.selectedVendorIds.size >= CONTROLLED_MAIL_MAX_VENDORS
+            ? `Limit of ${formatCount(CONTROLLED_MAIL_MAX_VENDORS)} Vendors per batch reached`
+            : "Visible Vendors are already selected"
+          : `Select up to ${formatCount(CONTROLLED_MAIL_MAX_VENDORS)} searchable Vendors in ${targetLabel}`;
 
   return (
     <div
@@ -355,7 +370,9 @@ function VendorSelectHeader({
         indeterminate={indeterminate}
         disabled={disabled}
         onCheckedChange={() =>
-          ctx.onRowSelectionChange(allSelected ? {} : targetSelection)
+          ctx.onRowSelectionChange(
+            allSelected ? deselectVisibleSelection : selectAllSelection,
+          )
         }
         aria-label="Select all"
         className={TABLE_CHECKBOX_CLASS}
@@ -370,12 +387,14 @@ function VendorSelectCell({
   const ctx = useContext(VendorSelectionContext);
   if (!ctx) return null;
   const selected = Boolean(ctx.rowSelection[row.id]);
-  const disabledReason = selectionDisabledReason(row.original, {
-    isSelected: selected,
-    mailboxById: ctx.mailboxById,
-    anchoredMailboxId: ctx.anchoredMailboxId,
-    selectedVendorIds: ctx.selectedVendorIds,
-  });
+  const disabledReason = ctx.selectionLocked
+    ? "Starting batch import"
+    : selectionDisabledReason(row.original, {
+        isSelected: selected,
+        mailboxById: ctx.mailboxById,
+        anchoredMailboxId: ctx.anchoredMailboxId,
+        selectedVendorIds: ctx.selectedVendorIds,
+      });
   const disabled = disabledReason !== null;
 
   return (
@@ -428,6 +447,7 @@ export type VendorBatchSelectionProps = {
   anchoredMailbox: MailCoverageMailbox | undefined;
   selectedVendorRows: readonly MailCoverageRow[];
   selectedVendorIds: ReadonlySet<string>;
+  selectionLocked: boolean;
   showBulkBar: boolean;
   onOpenBatchImport: () => void;
   onClearSelection: () => void;
@@ -707,7 +727,7 @@ export function VendorCoverageTable({
   const anchoredMailboxId = batchSelection?.anchoredMailbox?.mailboxId ?? null;
   const canSelect = useCallback(
     (row: MailCoverageRow) => {
-      if (!batchSelection) return false;
+      if (!batchSelection || batchSelection.selectionLocked) return false;
       return (
         selectionDisabledReason(row, {
           isSelected: Boolean(batchSelection.rowSelection[row.key]),
@@ -745,6 +765,7 @@ export function VendorCoverageTable({
             rowSelection: batchSelection.rowSelection,
             anchoredMailboxId,
             selectedVendorIds: batchSelection.selectedVendorIds,
+            selectionLocked: batchSelection.selectionLocked,
             onRowSelectionChange: batchSelection.onRowSelectionChange,
           }
         : null,
