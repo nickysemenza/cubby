@@ -7,7 +7,11 @@ import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
 import { TZDate } from "@date-fns/tz";
 import { z } from "zod";
 
-import { parcelAmazonPackageKey } from "~/domains/shipment/server/repo/carrier-recognition";
+import {
+  affirmsRecipientPickup,
+  parcelAmazonPackageKey,
+  RECIPIENT_PICKUP,
+} from "~/domains/shipment/server/repo/carrier-recognition";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 
 /**
@@ -221,11 +225,21 @@ const NOT_AFFIRMED_DELIVERY = [
   /\b(?:will be|expected|estimated|scheduled|by end of day)\b/iu,
 ];
 
-/** Wording that affirms a completed delivery. */
+/** Wording that affirms a completed delivery, including a counter or locker pickup. */
 const AFFIRMED_DELIVERY: Pick<RegExp, "test"> = {
   test: (text: string) =>
-    /\bdelivered\b/iu.test(text) &&
-    !NOT_AFFIRMED_DELIVERY.some((pattern) => pattern.test(text)),
+    affirmsRecipientPickup(text) ||
+    (/\bdelivered\b/iu.test(text) &&
+      !NOT_AFFIRMED_DELIVERY.some((pattern) => pattern.test(text))),
+};
+
+/** The carrier took the parcel from the sender; a recipient's pickup never counts. */
+const CARRIER_POSSESSION: Pick<RegExp, "test"> = {
+  test: (text: string) =>
+    !RECIPIENT_PICKUP.test(text) &&
+    /\bpicked up\b|\bpickup scan\b|\borigin scan\b|\baccepted\b|\bacceptance\b|\bdropped off\b|\btendered\b|\breceived by (?:the )?carrier\b/iu.test(
+      text,
+    ),
 };
 
 /**
@@ -257,10 +271,7 @@ const KIND_RULES: readonly [Pick<RegExp, "test">, EventKind][] = [
     /\blabel (?:created|printed)\b|\bcreated a (?:shipping )?label\b|\bshipping label\b|\binformation (?:received|sent)\b|\bpre-?shipment\b|\bawaiting item\b|\bshipment created\b/iu,
     "label_created",
   ],
-  [
-    /\bpicked up\b|\bpickup scan\b|\borigin scan\b|\baccepted\b|\bacceptance\b|\bdropped off\b|\btendered\b|\breceived by (?:the )?carrier\b/iu,
-    "carrier_possession",
-  ],
+  [CARRIER_POSSESSION, "carrier_possession"],
   [/\bshipped\b/iu, "vendor_shipped"],
 ];
 

@@ -364,6 +364,15 @@ it.each(["not delivered", "has not been delivered", "hasn't been delivered"])(
   (text) => expect(carrierWordingStatus(text)).not.toBe("delivered"),
 );
 
+it("reads a customer pickup as delivery, but not one still waiting", () => {
+  expect(carrierWordingStatus("Package picked up by customer")).toBe(
+    "delivered",
+  );
+  expect(
+    carrierWordingStatus("Package ready to be picked up by customer"),
+  ).not.toBe("delivered");
+});
+
 it("takes a single UPS package's delivery date from its subject", () => {
   expect(
     parseCarrierEmail({
