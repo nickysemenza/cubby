@@ -33,7 +33,7 @@ struct ProductMatchRows: View {
         SheetCard(padding: 0, spacing: 0) {
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 if index > 0 {
-                    SheetCardDivider(inset: CubbyTokens.Space.md + RecordRowMetrics.thumbnail)
+                    Separator(inset: CubbyTokens.Space.md + RecordRowMetrics.thumbnail)
                 }
                 Button {
                     onSelect(row)

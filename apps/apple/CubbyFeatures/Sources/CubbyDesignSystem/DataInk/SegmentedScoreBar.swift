@@ -8,11 +8,11 @@ package struct ScoreSegment: Identifiable, Hashable, Sendable {
 
         package var label: String {
             switch self {
-            case .pass: "Passed"
-            case .gap: "Missing"
-            case .essentialGap: "Missing (essential)"
-            case .defect: "Problem"
-            case .exempt: "Exempt"
+            case .pass: SharedCopy.QualityCheck.passed
+            case .gap: SharedCopy.QualityCheck.missing
+            case .essentialGap: SharedCopy.QualityCheck.missingEssential
+            case .defect: SharedCopy.QualityCheck.problem
+            case .exempt: SharedCopy.QualityCheck.exempt
             }
         }
     }
@@ -72,7 +72,7 @@ package enum ScorePoints {
         totalWeight > 0 && weight > 0 ? (100 * weight) / totalWeight : 0
     }
 
-    /// `25`, `14.3`, `8.3`: whole when it is whole, else one decimal.
+    /// `25`, `14.3`, `8.3`: at most one decimal (golden vector `score-points.json`).
     package nonisolated static func text(_ points: Double) -> String {
         ValueFormat.count(points, maxFractionDigits: 1)
     }
@@ -84,9 +84,9 @@ package enum ScorePoints {
         switch state {
         case .pass: return "+\(points)"
         case .gap, .essentialGap: return "0/\(points)"
-        case .defect: return weight > 0 ? "0/\(points)" : "Problem"
-        case .exempt: return "Exempt"
-        case nil: return weight == 0 ? "Clean" : "—"
+        case .defect: return weight > 0 ? "0/\(points)" : SharedCopy.QualityCheck.problem
+        case .exempt: return SharedCopy.QualityCheck.exempt
+        case nil: return weight == 0 ? SharedCopy.QualityCheck.clean : "—"
         }
     }
 
@@ -95,11 +95,11 @@ package enum ScorePoints {
     ) -> String {
         let points = text(share(weight: weight, totalWeight: totalWeight))
         switch state {
-        case .pass: return "earns \(points) points"
-        case .gap, .essentialGap: return "holds back \(points) points"
-        case .defect: return "forces Problem band"
-        case .exempt: return "exempt from the score"
-        case nil: return "outside the score"
+        case .pass: return SharedCopy.QualityCheck.earns(points: points)
+        case .gap, .essentialGap: return SharedCopy.QualityCheck.holdsBack(points: points)
+        case .defect: return SharedCopy.QualityCheck.forcesProblem
+        case .exempt: return SharedCopy.QualityCheck.exemptFromScore
+        case nil: return SharedCopy.QualityCheck.outsideScore
         }
     }
 }
@@ -200,7 +200,7 @@ package struct SegmentedScoreBar: View {
 
     /// Exceptions first: what is missing by name, then how much passed.
     private var summary: String {
-        guard !segments.isEmpty else { return "No counted checks" }
+        guard !segments.isEmpty else { return SharedCopy.QualityCheck.noCountedChecks }
         let open = segments.filter {
             $0.state == .gap || $0.state == .essentialGap || $0.state == .defect
         }

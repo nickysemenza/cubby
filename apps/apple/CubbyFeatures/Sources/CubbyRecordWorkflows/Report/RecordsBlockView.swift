@@ -98,14 +98,17 @@ struct RecordRowView: View {
                         Task { await model.run(leading.command, confirmed: false) }
                     }
                 }
-                if let destination = links.destination {
-                    NavigationLink(value: destination) { content(linked: true) }
-                        // Several rows share one list cell: each link takes only its own tap.
-                        .buttonStyle(.plain)
-                        .navigationLinkIndicatorVisibility(.hidden)
-                        .contextMenu { menu(links, leading: leading) }
-                } else {
-                    content(linked: false)
+                VStack(alignment: .leading, spacing: 0) {
+                    if let destination = links.destination {
+                        NavigationLink(value: destination) { content(linked: true) }
+                            // Several rows share one list cell: each link takes only its own tap.
+                            .buttonStyle(.plain)
+                            .navigationLinkIndicatorVisibility(.hidden)
+                            .contextMenu { menu(links, leading: leading) }
+                    } else {
+                        content(linked: false)
+                    }
+                    if row.badges.count > 1 { badges }
                 }
             }
             let trailing = row.commands.filter { $0.id != leading?.command.id }
@@ -173,7 +176,7 @@ struct RecordRowView: View {
             title: row.title,
             imageURL: row.imageURL,
             symbol: row.entity.map { EntityCatalog[$0].icon } ?? row.sources.first?.symbol ?? .emptySlot,
-            thumbnailSize: large ? 112 : RecordRowMetrics.thumbnail,
+            thumbnailSize: thumbnailSize,
             // The leading command already supplies the row's glyph; real images still show.
             showsFallbackImage: leadingCommand == nil
         ) {
@@ -244,7 +247,10 @@ struct RecordRowView: View {
         _ badge: ReportPresentation.Status?, linked: Bool
     ) -> some View {
         if let badge { statusPill(badge) }
-        EventSourceLine(sources: row.sources, linked: linked)
+        EventSourceLine(
+            sources: row.sources, linked: linked,
+            // Without an image or an entity of its own, the tile already draws the first source.
+            tileDrawsFirst: row.entity == nil && row.imageURL == nil && leadingCommand == nil)
     }
 
     @ViewBuilder private func lineView(_ line: ReportPresentation.Line, linked: Bool) -> some View {
@@ -256,16 +262,19 @@ struct RecordRowView: View {
         }
     }
 
-    /// Toned badges, the raw block and an external link a row carries beyond its title and lines.
+    private var thumbnailSize: CGFloat { large ? 112 : RecordRowMetrics.thumbnail }
+    private var showsTile: Bool { row.imageURL != nil || leadingCommand == nil }
+
+    /// Several badges on one line under the text, outside the row's link so "+N more" opens the
+    /// rest instead of the record.
+    private var badges: some View {
+        ChipCluster(row.badges.stableKeyed(by: \.label), label: \.value.label) { statusPill($0.value) }
+            .padding(.leading, showsTile ? thumbnailSize + RecordRowMetrics.columnSpacing : 0)
+            .padding(.bottom, RecordRowMetrics.verticalPadding)
+    }
+
+    /// The raw block and an external link a row carries beyond its title and lines.
     @ViewBuilder private func extras(linked: Bool) -> some View {
-        if row.badges.count > 1 {
-            // One line, then "+N more" naming the rest, as web's badge clusters.
-            ChipCluster(
-                row.badges.stableKeyed(by: \.label), label: \.value.label
-            ) { entry in
-                StatusPill(text: entry.value.label, tone: entry.value.tone?.chipTone ?? .neutral)
-            }
-        }
         if !informational, let label = row.detailLabel, let text = row.detailText {
             VStack(alignment: .leading) {
                 Text(label).font(.caption.weight(.medium))

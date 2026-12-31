@@ -145,6 +145,7 @@ function monogramLetters(label: string): string {
   return letters || "·";
 }
 
+/** A record's initials in the app font: flat domain color, or neutral without one. */
 export function MonogramTile({
   label,
   domain,
@@ -164,7 +165,7 @@ export function MonogramTile({
       aria-hidden="true"
       data-slot="monogram-tile"
       className={cn(
-        "inline-flex shrink-0 items-center justify-center rounded-well border font-mono font-semibold tracking-[-0.02em] select-none",
+        "inline-flex shrink-0 items-center justify-center rounded-well border font-semibold select-none",
         size === "xs" && "size-6 text-2xs",
         size === "sm" && "size-7 text-xs",
         size === "md" && "size-9 text-sm",

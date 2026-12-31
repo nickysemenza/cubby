@@ -203,7 +203,7 @@ struct RecordPageFiguresView: View {
                 } else {
                     ForEach(Array(figures.enumerated()), id: \.element.outputKey) { index, figure in
                         if index > 0 {
-                            SheetCardDivider(inset: 0)
+                            Separator()
                                 .padding(.vertical, CubbyTokens.Space.sm)
                         }
                         figureRow(figure)
@@ -896,7 +896,7 @@ struct RecordPageSectionView: View {
                     }
                     relationRows(model: model)
                     if isReceipt {
-                        SheetCardDivider(inset: 0)
+                        Separator()
                         PurchaseReceiptTotals(row: row)
                             .id("totals")
                     }
@@ -925,7 +925,7 @@ struct RecordPageSectionView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(shownRows.enumerated()), id: \.element.id) { index, item in
                     if index > 0 {
-                        SheetCardDivider(inset: 0)
+                        Separator()
                     }
                     if descriptor.key == .planting && model.target.key == .gardenEntry {
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -2141,7 +2141,7 @@ struct SimilarRecordsCard: View {
                         let shown = Array(items.prefix(visibleCount))
                         ForEach(Array(shown.enumerated()), id: \.element.shortcode) { index, proposal in
                             if index > 0 {
-                                SheetCardDivider(inset: 0)
+                                Separator()
                             }
                             NavigationLink(
                                 value: Route.entityDetail(proposal.entity, id: proposal.shortcode)

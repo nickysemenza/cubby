@@ -1446,7 +1446,7 @@ private struct TodayGroup<Content: View>: View {
                 Group(subviews: content) { rows in
                     let firstID = rows.first?.id
                     ForEach(rows) { row in
-                        if row.id != firstID { SheetCardDivider() }
+                        if row.id != firstID { Separator(inset: CubbyTokens.Space.md) }
                         row
                             .padding(.horizontal, CubbyTokens.Space.md)
                             .padding(.vertical, CubbyTokens.Space.xs)

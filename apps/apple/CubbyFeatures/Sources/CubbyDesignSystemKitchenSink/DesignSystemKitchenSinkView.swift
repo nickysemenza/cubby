@@ -316,7 +316,7 @@ package struct DesignSystemKitchenSinkView: View {
 
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(filteredEntries.enumerated()), id: \.element.id) { index, entry in
-                    if index > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
+                    if index > 0 { Separator(inset: CubbyTokens.Space.md) }
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                             Text(entry.files.joined(separator: ", "))

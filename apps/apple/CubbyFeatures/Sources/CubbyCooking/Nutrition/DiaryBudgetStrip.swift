@@ -31,7 +31,7 @@ struct DiaryBudgetStrip: View {
                 case .both:
                     householdBudgets
                 }
-                SheetCardDivider(inset: 0)
+                Separator()
                 detailsRow
             }
         }

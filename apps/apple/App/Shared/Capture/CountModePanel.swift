@@ -117,7 +117,7 @@ private struct SweepPanel: View {
         } else {
             SheetCard(padding: 0, spacing: 0) {
                 ForEach(Array(capture.session.chips.enumerated()), id: \.element.id) { index, chip in
-                    if index > 0 { SheetCardDivider(inset: CubbyTokens.Space.md + iconSlotWidth) }
+                    if index > 0 { Separator(inset: CubbyTokens.Space.md + iconSlotWidth) }
                     ScanChipRow(chip: chip)
                 }
             }

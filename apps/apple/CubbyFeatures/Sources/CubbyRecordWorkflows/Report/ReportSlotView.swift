@@ -330,7 +330,7 @@ private struct ReportChartView: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if let title = chart.title { Text(title).cubbyEyebrow() }
             if chart.bars.isEmpty {
-                Text("No data").font(.footnote).foregroundStyle(.secondary)
+                Text(SharedCopy.ReportChart.noData).font(.footnote).foregroundStyle(.secondary)
             } else {
                 switch chart.mark {
                 case .stack: stack
@@ -354,13 +354,13 @@ private struct ReportChartView: View {
             },
             label: label, marker: chart.marker, selection: $selection)
         if chart.marker != nil {
-            Text("The dark rule marks the estimate.").font(.caption2).foregroundStyle(.secondary)
+            Text(SharedCopy.ReportChart.markerNote).font(.caption2).foregroundStyle(.secondary)
         }
         VStack(spacing: 0) {
             ForEach(items) { item in
                 linked(item) {
                     HStack(spacing: CubbyTokens.Space.sm) {
-                        SummarySwatch(color: item.tone.color)
+                        ChartSwatch(color: item.tone.color)
                         Text(item.bar.label)
                             .foregroundStyle(
                                 item.bar.ref == nil ? CubbyTokens.foreground : CubbyTokens.interaction)
@@ -384,7 +384,7 @@ private struct ReportChartView: View {
         }
         SparkStrip(
             points: points, mark: .line, label: label, resting: extent, selection: $selection, height: 120)
-        DisclosureGroup("Values", isExpanded: $expanded) {
+        DisclosureGroup(SharedCopy.ReportChart.values, isExpanded: $expanded) {
             ForEach(items) { item in
                 linked(item) {
                     LabeledContent(item.bar.label) { Text(item.bar.text).font(.cubbyData) }
@@ -399,7 +399,7 @@ private struct ReportChartView: View {
         guard let low = sorted.first, let high = sorted.last, low.value < high.value else {
             return chart.bars.last?.text ?? ""
         }
-        return "Low \(low.text) · High \(high.text)"
+        return SharedCopy.ReportChart.extent(low: low.text, high: high.text)
     }
 
     /// Ranked rows from one shared zero; the row itself opens the record it names.

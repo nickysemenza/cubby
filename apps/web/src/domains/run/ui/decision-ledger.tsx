@@ -17,10 +17,11 @@ import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
 import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { EnumPill } from "~/ui/primitives/enum-pill";
 import { SidePanel, useTableRowStep } from "~/ui/surfaces/side-panel";
 
 import type { DecisionPresenter } from "./decision-presenters";
-import { StatusPill } from "./work-status";
+import { STATUS_TONE_COLOR } from "./work-status";
 
 const helper = createCubbyColumnHelper<RunDecision>();
 const decisionId = (row: RunDecision) => row.id;
@@ -39,9 +40,12 @@ function DecisionEvidence({
     <SidePanel
       label="Decision evidence"
       eyebrow={
-        <StatusPill tone={presenter.facetOf(row).tone}>
+        <EnumPill
+          optionRole="status"
+          color={STATUS_TONE_COLOR[presenter.facetOf(row).tone]}
+        >
           {presenter.facetOf(row).label}
-        </StatusPill>
+        </EnumPill>
       }
       title={presenter.title(row)}
       onClose={onClose}
@@ -126,7 +130,12 @@ export function DecisionLedger({
               const def = presenter.facetOf(row.original);
               return (
                 <span title={presenter.explanation(row.original)}>
-                  <StatusPill tone={def.tone}>{def.label}</StatusPill>
+                  <EnumPill
+                    optionRole="status"
+                    color={STATUS_TONE_COLOR[def.tone]}
+                  >
+                    {def.label}
+                  </EnumPill>
                 </span>
               );
             },

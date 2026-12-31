@@ -13,6 +13,7 @@ struct MonogramTileTests {
         ("co-op", "CO"),
         ("東京 タワー", "東タ"),
         ("Flour", "F"),
+        ("Job #3", "J3"),
         ("  leading space", "LS"),
         ("— Dash first word", "DF"),
     ])

@@ -14,30 +14,58 @@ extension EventSource {
     package var link: URL? { url.flatMap(URL.init(string:)) }
 }
 
-/// Who told Cubby about an event, by name. The row's leading tile draws the first source's icon.
+/// Who told Cubby about an event: each source's icon and name, as web's `EventSources`. A source
+/// the row's leading tile already draws keeps its name alone.
 package struct EventSourceLine: View {
     let sources: [EventSource]
     /// The row is already a link, so its sources only read.
     let linked: Bool
+    /// The row's leading tile already draws the first source's icon.
+    let tileDrawsFirst: Bool
 
-    package init(sources: [EventSource], linked: Bool) {
+    package init(sources: [EventSource], linked: Bool, tileDrawsFirst: Bool) {
         self.sources = sources
         self.linked = linked
+        self.tileDrawsFirst = tileDrawsFirst
     }
 
     package var body: some View {
         ForEach(sources, id: \.self) { source in
             Group {
+                // A record's own pill already draws its icon.
                 if !linked, let record = source.record {
                     RecordReferenceLink(
-                        ref: RecordReference(entity: record.key, id: record.id, title: source.label))
+                        ref: RecordReference(entity: record.key, id: record.id, title: source.label),
+                        showsMark: !drawnByTile(source))
                 } else if !linked, let url = source.link {
-                    Link(source.label, destination: url).buttonStyle(.borderless)
+                    Link(destination: url) {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            named(source)
+                            Image(.externalLink).imageScale(.small).accessibilityHidden(true)
+                        }
+                    }
+                    .buttonStyle(.borderless)
                 } else {
-                    Text(source.label).foregroundStyle(CubbyTokens.foreground)
+                    named(source).foregroundStyle(CubbyTokens.foreground)
                 }
             }
             .accessibilityLabel("Source: \(source.label)")
+        }
+    }
+
+    private func drawnByTile(_ source: EventSource) -> Bool {
+        tileDrawsFirst && source == sources.first
+    }
+
+    @ViewBuilder private func named(_ source: EventSource) -> some View {
+        if drawnByTile(source) {
+            Text(source.label)
+        } else {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Image(source.symbol).imageScale(.small).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(source.label)
+            }
         }
     }
 }

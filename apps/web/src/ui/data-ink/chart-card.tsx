@@ -47,20 +47,41 @@ export function patternFill(
   return { backgroundColor: color };
 }
 
+/** The chart mark a legend key stands for: a filled area, or a line series. */
+export type ChartSwatchMark = "fill" | "line" | "dashed-line";
+
+/** A legend key drawn like its series: a filled square, or a short line. */
 export function ChartSwatch({
   color,
+  mark = "fill",
   pattern,
   className,
 }: {
   color: string;
+  mark?: ChartSwatchMark;
+  /** The texture of a filled mark. */
   pattern?: SunroomPattern;
   className?: string;
 }) {
+  if (mark === "fill")
+    return (
+      <span
+        aria-hidden="true"
+        className={cn(
+          "inline-block size-2.5 shrink-0 rounded-[3px]",
+          className,
+        )}
+        style={patternFill(color, pattern)}
+      />
+    );
   return (
     <span
       aria-hidden="true"
-      className={cn("inline-block size-2.5 shrink-0 rounded-[3px]", className)}
-      style={patternFill(color, pattern)}
+      className={cn("inline-block h-0 w-3.5 shrink-0 border-t-2", className)}
+      style={{
+        borderTopColor: color,
+        borderTopStyle: mark === "dashed-line" ? "dashed" : "solid",
+      }}
     />
   );
 }
@@ -70,9 +91,8 @@ export interface ChartInlineLegendItem {
   label: ReactNode;
   value?: ReactNode;
   color: string;
+  mark?: ChartSwatchMark;
   pattern?: SunroomPattern;
-  swatch?: "square" | "line";
-  dashed?: boolean;
 }
 
 /** Compact inline swatch + muted label + regular tabular value legend strip. */
@@ -94,11 +114,11 @@ export function ChartInlineLegend({
     >
       {items.map((item) => (
         <li key={item.key} className="inline-flex items-center gap-1.5">
-          {item.swatch === "line" ? (
-            <LineSwatch color={item.color} dashed={item.dashed} />
-          ) : (
-            <ChartSwatch color={item.color} pattern={item.pattern} />
-          )}
+          <ChartSwatch
+            color={item.color}
+            mark={item.mark}
+            pattern={item.pattern}
+          />
           <span className="text-muted-foreground">{item.label}</span>
           {item.value != null ? (
             <span className="font-mono font-normal text-foreground-strong tabular-nums">
@@ -108,28 +128,6 @@ export function ChartInlineLegend({
         </li>
       ))}
     </ul>
-  );
-}
-
-/** A horizontal line swatch (solid or dashed) matching an ECharts line series. */
-export function LineSwatch({
-  color,
-  dashed = false,
-  className,
-}: {
-  color: string;
-  dashed?: boolean;
-  className?: string;
-}) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cn("inline-block h-0 w-3.5 shrink-0 border-t-2", className)}
-      style={{
-        borderTopColor: color,
-        borderTopStyle: dashed ? "dashed" : "solid",
-      }}
-    />
   );
 }
 

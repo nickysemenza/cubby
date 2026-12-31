@@ -6,11 +6,7 @@ import {
   SuggestedSpendNote,
 } from "~/domains/expense/ui/suggested-spend";
 import { formatCalendarDay } from "~/lib/date-format";
-import {
-  ChartSwatch,
-  LineSwatch,
-  type ChartRowsDatum,
-} from "~/ui/data-ink/chart-card";
+import { ChartSwatch, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -274,7 +270,7 @@ export function PlotLegend({
         breakdownMode === "amount" &&
         showNetTotal ? (
           <span className="inline-flex items-center gap-1.5">
-            <LineSwatch color="var(--foreground-strong)" />
+            <ChartSwatch color="var(--foreground-strong)" mark="line" />
             <span>Net total</span>
           </span>
         ) : null}
@@ -283,7 +279,7 @@ export function PlotLegend({
         breakdownMode === "amount" &&
         showCompareTotal ? (
           <span className="inline-flex items-center gap-1.5">
-            <LineSwatch color="var(--muted-foreground)" dashed />
+            <ChartSwatch color="var(--muted-foreground)" mark="dashed-line" />
             <span>
               {compareMode === "prior_year"
                 ? "Prior year total"
@@ -296,7 +292,7 @@ export function PlotLegend({
         showOverlayCompare &&
         compareMode !== "none" ? (
           <span className="inline-flex items-center gap-1.5">
-            <LineSwatch color="var(--muted-foreground)" dashed />
+            <ChartSwatch color="var(--muted-foreground)" mark="dashed-line" />
             <span>
               {compareMode === "prior_year" ? "Prior year" : "Prior period"}
             </span>
@@ -306,9 +302,9 @@ export function PlotLegend({
         {layout === "overlay"
           ? overlayTrendlines.map((mode) => (
               <span key={mode} className="inline-flex items-center gap-1.5">
-                <LineSwatch
+                <ChartSwatch
                   color="var(--foreground-secondary)"
-                  dashed={mode === "linear"}
+                  mark={mode === "linear" ? "dashed-line" : "line"}
                 />
                 <span>{mode === "linear" ? "Linear trend" : rollingLabel}</span>
               </span>

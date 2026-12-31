@@ -47,7 +47,7 @@ struct RecentExperiencesView: View {
                 CubbySectionHeader("Earlier")
                 SheetCard(padding: 0, spacing: 0) {
                     ForEach(rows) { experience in
-                        if experience.id != rows.first?.id { SheetCardDivider() }
+                        if experience.id != rows.first?.id { Separator(inset: CubbyTokens.Space.md) }
                         Button {
                             opened = OpenedExperience(id: experience.id)
                         } label: {

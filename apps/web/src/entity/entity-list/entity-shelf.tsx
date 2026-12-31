@@ -6,9 +6,9 @@ import {
   isDisplayableImageFile,
 } from "@cubby/schemas/image";
 import {
-  preferredImageUrl,
   publicImageUrl,
   publicImageUrlSummary,
+  selectImageRepresentationUrl,
 } from "@cubby/schemas/image-summary";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
@@ -54,15 +54,23 @@ const imageBrowserMedia = publicImageUrlSummary.extend({
   renderStatus: ImageRenderStatus.nullable().optional(),
   storageStatus: ImageStorageStatus.nullable().optional(),
 });
-// A card shows the server-preferred representation: the background-removed
-// cutout when one is ready and the image is not pinned to its original.
+// A card picks the same representation as `MediaCover`: the cutout for catalog
+// items and logos when one is ready, the original for scenes.
 function shelfCover(
   entity: BrowserRoutedEntity,
   row: ShelfRow,
 ): { url: string | null; count: number } {
   if (entity !== "image") {
     const { image, count } = rowDisplayCover(row);
-    return { url: image ? preferredImageUrl(image) : null, count };
+    return {
+      url: image
+        ? selectImageRepresentationUrl(image, {
+            surface: "hero",
+            entityKind: entity,
+          })
+        : null,
+      count,
+    };
   }
   const image = imageBrowserMedia.safeParse(row);
   if (

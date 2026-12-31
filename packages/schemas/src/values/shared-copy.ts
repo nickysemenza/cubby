@@ -36,6 +36,26 @@ export const SHARED_COPY = {
     personalNormal:
       "Latest {latest}. Middle half over {days} days: {low}–{high}. Median {median}.",
   },
+  qualityCheck: {
+    passed: "Passed",
+    missing: "Missing",
+    missingEssential: "Missing (essential)",
+    problem: "Problem",
+    exempt: "Exempt",
+    clean: "Clean",
+    noCountedChecks: "No counted checks",
+    earns: "earns {points} points",
+    holdsBack: "holds back {points} points",
+    forcesProblem: "forces the Problem band",
+    exemptFromScore: "exempt from the score",
+    outsideScore: "outside the score",
+  },
+  reportChart: {
+    noData: "No data",
+    markerNote: "The upright line marks the estimate.",
+    values: "Values",
+    extent: "Low {low} · High {high}",
+  },
   cooking: {
     kitchenMode: "Kitchen mode",
   },

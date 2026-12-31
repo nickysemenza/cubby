@@ -190,7 +190,7 @@ package struct ProductGroupDetailSlot: View {
 
             SheetCard(padding: 0, spacing: 0) {
                 ForEach(Array(group.members.enumerated()), id: \.element.id) { index, member in
-                    if index > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
+                    if index > 0 { Separator(inset: CubbyTokens.Space.md) }
                     memberRow(member, in: group)
                 }
             }

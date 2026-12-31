@@ -1,7 +1,8 @@
+import { fillCopy, SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { cn } from "cn";
 import { type CSSProperties, type ReactNode, useId } from "react";
 
-import { formatDecimal } from "~/lib/number-format";
+import { formatCount } from "~/lib/number-format";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 
 import { PRECEDENCE_LAYERS, type PrecedenceLayer } from "./precedence-layers";
@@ -27,9 +28,12 @@ export type ScoreSegment = {
   weight?: number;
 };
 
+const COPY = SHARED_COPY.qualityCheck;
+
 const SEGMENT_FILL: Record<ScoreSegment["state"], string> = {
   pass: "bg-positive",
-  gap: "bg-warning",
+  // Hollow always means something is still owed (`ProgressMeter`).
+  gap: "bg-warning/22 ring-[1.5px] ring-warning ring-inset",
   essential_gap: "bg-urgency",
   defect: "bg-destructive",
   exempt: "bg-muted",
@@ -37,11 +41,11 @@ const SEGMENT_FILL: Record<ScoreSegment["state"], string> = {
 };
 
 const SEGMENT_STATE_LABEL: Record<ScoreSegment["state"], string> = {
-  pass: "Passed",
-  gap: "Missing",
-  essential_gap: "Missing (essential)",
-  defect: "Problem",
-  exempt: "Exempt",
+  pass: COPY.passed,
+  gap: COPY.missing,
+  essential_gap: COPY.missingEssential,
+  defect: COPY.problem,
+  exempt: COPY.exempt,
   unassessed: "Unassessed",
 };
 
@@ -59,10 +63,8 @@ export const pointsPerCheck = (counted: number): number =>
 export const pointsForWeight = (weight: number, totalWeight: number): number =>
   totalWeight > 0 && weight > 0 ? (100 * weight) / totalWeight : 0;
 
-export const formatPoints = (points: number): string =>
-  points >= 10 || Number.isInteger(points)
-    ? String(Math.round(points))
-    : formatDecimal(points, 1);
+/** `25`, `14.3`, `8.3`: at most one decimal (golden vector `score-points.json`). */
+export const formatPoints = (points: number): string => formatCount(points, 1);
 
 /**
  * The proportional strip of a record's checks: one segment per check (or per
@@ -96,7 +98,9 @@ export function SegmentedScoreBar({
           className,
         )}
       >
-        <span className="sr-only">{label}: no counted checks</span>
+        <span className="sr-only">
+          {label}: {COPY.noCountedChecks}
+        </span>
       </span>
     );
   const frame = cn(
@@ -158,7 +162,7 @@ export function SegmentedScoreBar({
   );
 }
 
-/** `+pts` earned, `0/pts` held back, `exempt`, or a dash outside the score. */
+/** `+pts` earned, `0/pts` held back, or the check's state in words. */
 export function ContributionPoints({
   state,
   points,
@@ -174,20 +178,20 @@ export function ContributionPoints({
         : state === "defect"
           ? points > 0
             ? `0/${formatPoints(points)}`
-            : "defect"
+            : COPY.problem
           : state === "exempt"
-            ? "exempt"
-            : "clean";
+            ? COPY.exempt
+            : COPY.clean;
   const spoken =
     state === "pass"
-      ? `earns ${formatPoints(points)} points`
+      ? fillCopy(COPY.earns, { points: formatPoints(points) })
       : state === "gap" || state === "essential_gap"
-        ? `holds back ${formatPoints(points)} points`
+        ? fillCopy(COPY.holdsBack, { points: formatPoints(points) })
         : state === "defect"
-          ? "forces defect band"
+          ? COPY.forcesProblem
           : state === "exempt"
-            ? "exempt from the score"
-            : "outside the score";
+            ? COPY.exemptFromScore
+            : COPY.outsideScore;
   return (
     <span
       data-contribution={state}

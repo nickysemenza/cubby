@@ -179,7 +179,7 @@ struct NutritionInsightsView: View {
         NutrientTrendChart(trend: trend, dates: insights.dates, onSelectDay: onSelectDay)
             .id("\(insights.span)|\(insights.anchor)|\(nutrient.manualKey)")
         if insights.span == .month {
-            SheetCardDivider(inset: 0)
+            Separator()
             Text("By week").cubbyEyebrow().accessibilityAddTraits(.isHeader)
             ForEach(trend.weeks(startingOn: insights.weekStarts)) { week in
                 averageLine(
@@ -300,7 +300,7 @@ private struct NutritionDayDetails: View {
             nutrient.goal(in: progress.target).map { (nutrient: nutrient, goal: $0) }
         }
         if !goals.isEmpty {
-            SheetCardDivider(inset: 0)
+            Separator()
             ForEach(goals, id: \.nutrient) { item in
                 DiaryMacroBarRow(
                     nutrient: item.nutrient, shown: shown[item.nutrient], goal: item.goal,

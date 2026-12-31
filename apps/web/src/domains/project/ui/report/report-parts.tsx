@@ -107,7 +107,7 @@ export function ReportSection({
 }
 
 /** A zero-based horizontal bar on a positive scale; non-positive values omit the bar. */
-export function Bar({
+export function ReportBar({
   value,
   scale,
   color,

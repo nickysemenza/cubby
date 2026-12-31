@@ -569,7 +569,7 @@ struct FieldsSectionView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.key) { index, field in
                         if index > 0 {
-                            SheetCardDivider(inset: 0)
+                            Separator()
                         }
                         fieldRowWithResolutionActions(field)
                             .font(.subheadline)

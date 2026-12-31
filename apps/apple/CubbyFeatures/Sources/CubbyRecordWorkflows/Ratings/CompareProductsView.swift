@@ -244,7 +244,7 @@ struct ProductRankingView: View {
     private func card(_ entries: [(rank: Int, target: RankingTargetSummary, detail: String)]) -> some View {
         SheetCard(padding: 0, spacing: 0) {
             ForEach(entries, id: \.target.id) { entry in
-                if entry.target.id != entries.first?.target.id { SheetCardDivider() }
+                if entry.target.id != entries.first?.target.id { Separator(inset: CubbyTokens.Space.md) }
                 NavigationLink(value: Route.entityDetail(.product, id: entry.target.id)) {
                     HStack(spacing: CubbyTokens.Space.md) {
                         Text("\(entry.rank)").font(.cubbyData.weight(.semibold)).cubbyIconSlot(width: 28)

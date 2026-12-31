@@ -36,7 +36,7 @@ struct DiaryCompletenessSection: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(dates, id: \.self) { date in
                         dayRow(date)
-                        if date != dates.last { SheetCardDivider(inset: 0) }
+                        if date != dates.last { Separator() }
                     }
                 }
             }

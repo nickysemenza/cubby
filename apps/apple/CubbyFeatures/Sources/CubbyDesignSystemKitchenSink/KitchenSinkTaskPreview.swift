@@ -36,7 +36,7 @@ struct KitchenSinkTaskPreview: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach($tasks) { $task in
                     if task.id != tasks.first?.id {
-                        SheetCardDivider(inset: 0)
+                        Separator()
                     }
                     taskRow(task) { task.isDone.toggle() }
                 }
