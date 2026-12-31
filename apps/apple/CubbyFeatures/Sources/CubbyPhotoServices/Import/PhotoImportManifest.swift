@@ -794,7 +794,7 @@ package final class PhotoImportManifest {
             suggestedSourceTypes[decision.photoID] = candidate.option.route.source
             suggestedSourceRecords[decision.photoID] = candidate.row
             await stageAutomaticSuggestion(
-                candidate, photoID: decision.photoID, explanation: decision.explanation,
+                candidate, photoID: decision.photoID,
                 generation: generation, client: client)
         }
         guard analysisGeneration == generation, !Task.isCancelled else { return }
@@ -802,7 +802,7 @@ package final class PhotoImportManifest {
     }
 
     private func stageAutomaticSuggestion(
-        _ candidate: Candidate, photoID: String, explanation: String,
+        _ candidate: Candidate, photoID: String,
         generation: UUID, client: CubbyClient
     ) async {
         guard let type = sourceTypeOptions.first(where: { $0.source == candidate.option.route.source }),
@@ -863,11 +863,12 @@ package final class PhotoImportManifest {
                 option.route.append
                     || !isTaken(option.route, recordID: destination.id, besides: [photoID])
             else { return }
+            let reason = publishedScores[photoID]?[candidate.routing.id]?.reason
             assignments[photoID] = PhotoDestinationAssignment(
                 route: option.route, source: EntityRef(entity: option.route.source, id: row.id),
                 sourceRow: row, recordID: destination.id, title: destination.title,
                 replaceConfirmed: false,
-                evidence: "Suggested · \(explanation)", decision: decision)
+                evidence: reason?.label ?? "Suggested", decision: decision)
         case .createSelf:
             break
         }
