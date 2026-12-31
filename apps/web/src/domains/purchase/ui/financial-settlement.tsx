@@ -1,5 +1,6 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useState } from "react";
 
 import { FieldEnumValue } from "~/domains/fields/ui/field-enum-value";
@@ -60,7 +61,7 @@ function FinancialSettlement({
       <Row align="center" justify="between">
         <FinancialSettlementStatus purchase={purchase} />
         <span className="font-mono text-sm tabular-nums">
-          {settlement.transactionCount} entries
+          {countLabel(settlement.transactionCount, "entry")}
         </span>
       </Row>
       {mismatch ? <p className="text-sm text-warning-ink">{mismatch}</p> : null}
