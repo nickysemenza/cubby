@@ -68,6 +68,15 @@ nonisolated package struct PhotoMealCard: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// The name the meal already has, before any suggestion.
+    var givenName: String? {
+        switch destination {
+        case .recorded(_, let title): title
+        case .linked(_, _, let storedName, _, _): storedName
+        case .new: nil
+        }
+    }
+
     package var homeTitle: String? {
         restaurant.isHome ? "\(slotLabel ?? "Meal") at home" : nil
     }
