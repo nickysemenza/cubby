@@ -25,13 +25,13 @@ import { SleepIcon } from "~/ui/icons/sleep.gen";
 import { StepsIcon } from "~/ui/icons/steps.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { QueryError } from "~/ui/primitives/error-display";
 import {
   buildEventBandsLayout,
   type EventBandCluster,

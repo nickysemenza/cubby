@@ -254,7 +254,9 @@ export function RecordImageChain({
     }),
   );
   if (result.isError)
-    return <InlineLoadFailure error={result.error} title="display image chain" />;
+    return (
+      <InlineLoadFailure error={result.error} title="display image chain" />
+    );
   if (result.isPending)
     return <Description size="xs">Loading image sources…</Description>;
   return <ImageChain chain={result.data} entity={entity} id={id} />;

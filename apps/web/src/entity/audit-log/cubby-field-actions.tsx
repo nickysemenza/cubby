@@ -83,7 +83,10 @@ export function CubbyFieldActions({
           : null}
       </output>
       {write.error ? (
-        <ActionFailureNotice title="Couldn't apply change" error={write.error} />
+        <ActionFailureNotice
+          title="Couldn't apply change"
+          error={write.error}
+        />
       ) : null}
     </div>
   );

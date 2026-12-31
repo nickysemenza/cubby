@@ -221,11 +221,7 @@ export function FormWrapper<TFieldValues extends FieldValues = FieldValues>({
   const submitting = useRef(false);
   const [submitError, setSubmitError] = useState<unknown>();
   const propMessages =
-    typeof error === "string"
-      ? [error]
-      : Array.isArray(error)
-        ? error
-        : [];
+    typeof error === "string" ? [error] : Array.isArray(error) ? error : [];
   const effectiveCause =
     errorCause ?? (error instanceof Error ? error : undefined) ?? submitError;
   const effectiveMessages = Array.from(

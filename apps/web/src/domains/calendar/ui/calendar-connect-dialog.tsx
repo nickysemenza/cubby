@@ -91,7 +91,11 @@ function CalendarAccessError({
   onRetry: () => void;
 }) {
   return (
-    <InlineLoadFailure error={error} title="calendar access" onRetry={onRetry} />
+    <InlineLoadFailure
+      error={error}
+      title="calendar access"
+      onRetry={onRetry}
+    />
   );
 }
 
@@ -112,7 +116,9 @@ function CalendarConnectionStatus({
 }) {
   if (isPending) return <StatusText>Checking Calendar connection…</StatusText>;
   if (error !== null && error !== undefined) {
-    return <InlineLoadFailure error={error} title="calendar connection status" />;
+    return (
+      <InlineLoadFailure error={error} title="calendar connection status" />
+    );
   }
   if (caldav?.refreshFailedAt) {
     return (

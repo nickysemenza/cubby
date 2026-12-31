@@ -49,6 +49,7 @@ import { UndoIcon } from "~/ui/icons/undo.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
@@ -60,7 +61,6 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { AnalyticsRangeControls } from "./analytics-chrome";
 import { ExploreInspector } from "./explore-inspector";
 import { validateReportFilterAddition } from "./explore-link";

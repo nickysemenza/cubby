@@ -15,7 +15,6 @@ import {
   AnalyticsRangeControls,
   AnalyticsToolbar,
 } from "~/domains/plot/ui/analytics-chrome";
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import {
   PlotCanvas,
   type BreakdownDisplayMode,
@@ -40,6 +39,7 @@ import { CopyIcon } from "~/ui/icons/copy.gen";
 import { InfoIcon } from "~/ui/icons/info.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";

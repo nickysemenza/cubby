@@ -89,7 +89,10 @@ type StandardPreviewPresentation = Required<
 > &
   Pick<
     CompactPreviewPresentation,
-    "excludeRelationTargets" | "seedName" | "onNameResolved" | "onRecordResolved"
+    | "excludeRelationTargets"
+    | "seedName"
+    | "onNameResolved"
+    | "onRecordResolved"
   >;
 
 function ResolvedManifestCard({

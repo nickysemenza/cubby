@@ -39,7 +39,7 @@ import {
 
 export type DiaryFoodStatus = "logged" | "assumed" | "planned" | "skipped";
 
-export type DiaryMacroKey = "kcal" | "protein" | "carbs" | "fat" | "fiber";
+type DiaryMacroKey = "kcal" | "protein" | "carbs" | "fat" | "fiber";
 
 const DIARY_MACRO_META = [
   { key: "kcal", label: "Calories", shortLabel: "Cal", unit: "kcal" },

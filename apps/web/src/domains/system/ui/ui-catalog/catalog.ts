@@ -168,7 +168,10 @@ const SPECIMEN_SPECS = {
     ["loading-skeletons", "Loading skeletons"],
     ["progress-meter", undefined, { compact: true }],
     "empty-state",
-    ["error-display", "InlineLoadFailure, LoadFailureView and ActionFailureNotice"],
+    [
+      "error-display",
+      "InlineLoadFailure, LoadFailureView and ActionFailureNotice",
+    ],
     [
       "error-details",
       undefined,
@@ -465,7 +468,11 @@ const SPECIMEN_SPECS = {
     "facts",
     "key-numbers",
     ["chip-cluster", "ChipCluster and FilterChipGroup", { compact: true }],
-    ["option-glyph", "OptionGlyph, KindTag and KindExplanation", { compact: true }],
+    [
+      "option-glyph",
+      "OptionGlyph, KindTag and KindExplanation",
+      { compact: true },
+    ],
     ["attribute-icon", undefined, { compact: true }],
     ["icon-tile", "IconTile, DomainDot and MonogramTile", { compact: true }],
     ["person-avatar", undefined, { compact: true }],

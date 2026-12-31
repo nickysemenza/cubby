@@ -8,7 +8,6 @@ import { humanize } from "@cubby/schemas/values/text-case";
 import { cn } from "cn";
 import { useState } from "react";
 
-import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import {
   formatHumanDateRange,
   formatPlotValue,
@@ -30,6 +29,7 @@ import { ShipmentIcon } from "~/ui/icons/shipment.gen";
 import { UnknownIcon } from "~/ui/icons/unknown.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { SortableHead } from "~/ui/primitives/sortable-head";

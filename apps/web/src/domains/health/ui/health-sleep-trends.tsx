@@ -18,7 +18,6 @@ import {
   AnalyticsRangeControls,
   AnalyticsToolbar,
 } from "~/domains/plot/ui/analytics-chrome";
-import { QueryError } from "~/ui/primitives/error-display";
 import { PlotCanvas } from "~/domains/plot/ui/plot-canvas";
 import {
   buildExploreSearch,
@@ -41,6 +40,7 @@ import { HeartRateIcon } from "~/ui/icons/heart-rate.gen";
 import { SleepIcon } from "~/ui/icons/sleep.gen";
 import { StepsIcon } from "~/ui/icons/steps.gen";
 import { buttonVariants } from "~/ui/primitives/button";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";

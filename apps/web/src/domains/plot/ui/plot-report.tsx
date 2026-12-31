@@ -13,13 +13,13 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { Picker } from "~/ui/forms/picker";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Switch } from "~/ui/primitives/switch";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { QueryError } from "~/ui/primitives/error-display";
 import { wellnessQueryWindow } from "./event-wellness";
 import type { ExploreHighlight, ExploreReportFilter } from "./explore-state";
 import {

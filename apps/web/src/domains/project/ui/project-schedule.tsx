@@ -64,7 +64,11 @@ function ScheduleError({
   retry: () => void;
 }) {
   return (
-    <InlineLoadFailure error={error} title="the project schedule" onRetry={retry} />
+    <InlineLoadFailure
+      error={error}
+      title="the project schedule"
+      onRetry={retry}
+    />
   );
 }
 

@@ -1942,7 +1942,11 @@ function SearchResultsFeedback({
   if (state === "error") {
     return (
       <div className="flex justify-center py-8">
-        <InlineLoadFailure error={error} title="search results" onRetry={onRetry} />
+        <InlineLoadFailure
+          error={error}
+          title="search results"
+          onRetry={onRetry}
+        />
       </div>
     );
   }

@@ -721,7 +721,11 @@ function PathsTab({
           ) : null}
 
           {error ? (
-            <InlineLoadFailure error={error} title="path search" onRetry={onRetry} />
+            <InlineLoadFailure
+              error={error}
+              title="path search"
+              onRetry={onRetry}
+            />
           ) : null}
 
           {data?.paths.map((candidate, index) => {

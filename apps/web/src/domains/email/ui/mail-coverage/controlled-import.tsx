@@ -323,12 +323,6 @@ function ControlledImportActions({
           error={control.error}
         />
       ) : null}
-      {resume.error ? (
-        <ActionFailureNotice
-          title="Couldn't resume import"
-          error={resume.error}
-        />
-      ) : null}
       {control.data && row.controlledRun?.id !== control.data.run ? (
         <output className="flex flex-wrap items-center gap-2 text-sm">
           <EntityRefLink entity="run" id={control.data.run} />

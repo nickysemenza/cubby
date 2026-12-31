@@ -5,7 +5,6 @@ import {
   AnalyticsRangeControls,
   AnalyticsToolbar,
 } from "~/domains/plot/ui/analytics-chrome";
-import { QueryError } from "~/ui/primitives/error-display";
 import { PlotCanvas } from "~/domains/plot/ui/plot-canvas";
 import {
   buildExploreSearch,
@@ -24,6 +23,7 @@ import { EmbeddedEntityList } from "~/entity/entity-list/generic-entity-list";
 import { plot } from "~/integrations/tanstack-query/generated/domains/plot.gen";
 import { resolvePlotSeriesStyle, useChartTokens } from "~/lib/chart-theme";
 import { ChartCard, ChartRows } from "~/ui/data-ink/chart-card";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
