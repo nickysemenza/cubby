@@ -1,6 +1,9 @@
+import { testShortcode } from "@cubby/schemas/testing";
 import { manualUnitMapping } from "@cubby/schemas/unitmapping";
 import { buildNutrients } from "@cubby/schemas/usda-food";
 import { describe, expect, it } from "vite-plus/test";
+
+import { quoteProducts } from "~/lib/unit-mapping-utils";
 
 import {
   computeNutrientDensityFigures,
@@ -44,27 +47,21 @@ describe("resolveBasisAmountPerEach", () => {
 });
 
 describe("computeNutrientDensityFigures", () => {
-  it("computes protein density and cost-per-gram-protein from a resolvable each-to-grams basis", () => {
+  it("computes protein density and cost-per-gram-protein from costPer100Basis", () => {
     const nutrients = buildNutrients({ protein: 30, kcal: 200 });
 
-    const figures = computeNutrientDensityFigures(
-      nutrients,
-      [weightMapping],
-      10,
-    );
+    // $10 / 500 g = $2 / 100 g; 30 g protein / 100 g => $2 / 30 = $10 / 150 / g protein
+    const figures = computeNutrientDensityFigures(nutrients, 10, "g", 2);
 
-    // proteinPer100Kcal: 30 / 200 * 100 = 15
     expect(figures.proteinDensity).toBeCloseTo(15);
-    // 30 g protein / 100 g * 500 g/each = 150 g protein per each;
-    // $10 / 150 g protein ≈ $0.0667 / g protein
     expect(figures.costPerGramProtein).toBeCloseTo(10 / 150);
     expect(figures.needsWeightMapping).toBe(false);
   });
 
-  it("reports needsWeightMapping instead of a wrong number when a price exists but no weight basis resolves", () => {
+  it("reports needsWeightMapping instead of a wrong number when a price exists but costPer100Basis is null", () => {
     const nutrients = buildNutrients({ protein: 30, kcal: 200 });
 
-    const figures = computeNutrientDensityFigures(nutrients, [], 10);
+    const figures = computeNutrientDensityFigures(nutrients, 10, "g", null);
 
     expect(figures.proteinDensity).toBeCloseTo(15);
     expect(figures.costPerGramProtein).toBeNull();
@@ -74,23 +71,17 @@ describe("computeNutrientDensityFigures", () => {
   it("does not report needsWeightMapping when there is no price to convert", () => {
     const nutrients = buildNutrients({ protein: 30, kcal: 200 });
 
-    const figures = computeNutrientDensityFigures(nutrients, [], null);
+    const figures = computeNutrientDensityFigures(nutrients, null, "g", null);
 
     expect(figures.costPerGramProtein).toBeNull();
     expect(figures.needsWeightMapping).toBe(false);
   });
 
-  it("honors nutrition-intel's zero-denominator guard for a resolvable basis with zero protein", () => {
+  it("honors nutrition-intel's zero-denominator guard when protein is zero", () => {
     const nutrients = buildNutrients({ protein: 0, kcal: 200 });
 
-    const figures = computeNutrientDensityFigures(
-      nutrients,
-      [weightMapping],
-      10,
-    );
+    const figures = computeNutrientDensityFigures(nutrients, 10, "g", 2);
 
-    // gramsPerEach resolves, but 0 g protein/each -> costPerNutrient's
-    // <= 0 denominator guard must still null it out, not divide by zero.
     expect(figures.costPerGramProtein).toBeNull();
     expect(figures.needsWeightMapping).toBe(false);
   });
@@ -98,8 +89,49 @@ describe("computeNutrientDensityFigures", () => {
   it("returns a null protein density when kcal is absent", () => {
     const nutrients = buildNutrients({ protein: 30 });
 
-    const figures = computeNutrientDensityFigures(nutrients, [], null);
+    const figures = computeNutrientDensityFigures(nutrients, null, "g", null);
 
     expect(figures.proteinDensity).toBeNull();
+  });
+
+  it("never falls back to a calories-only size when quoteProducts returns null for costPer100Basis", () => {
+    const nutrients = buildNutrients({ protein: 10, kcal: 100 });
+    const costPer100Basis =
+      quoteProducts([
+        {
+          product: {
+            id: testShortcode("product", "PRD-CAL-DENSITY"),
+            name: null,
+            packageForm: null,
+            price: 4,
+            unitMappings: [
+              manualUnitMapping(
+                { value: 1, unit: "each" },
+                { value: 200, unit: "kcal" },
+              ),
+              manualUnitMapping(
+                { value: 100, unit: "g" },
+                { value: 100, unit: "kcal" },
+              ),
+            ],
+            food: null,
+            labelNutrition: null,
+            measuredPrices: [],
+          },
+          amounts: [{ value: 100, unit: "g" }],
+        },
+      ])[0]?.[0]?.price.value ?? null;
+
+    expect(costPer100Basis).toBeNull();
+
+    const figures = computeNutrientDensityFigures(
+      nutrients,
+      4,
+      "g",
+      costPer100Basis,
+    );
+
+    expect(figures.costPerGramProtein).toBeNull();
+    expect(figures.needsWeightMapping).toBe(true);
   });
 });

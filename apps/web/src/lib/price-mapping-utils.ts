@@ -25,6 +25,23 @@ export const isMoneyMapping = (mapping: {
   b: Pick<Amount, "unit">;
 }): boolean => isMoneyUnit(mapping.a.unit) || isMoneyUnit(mapping.b.unit);
 
+/**
+ * True for the synthetic valuation edge (`1 each = $price`) emitted by Rust's
+ * `price_mapping`, which stamps `syntheticPrice: true` in product metadata.
+ * Genuine stored money rows never carry that marker and stay visible in
+ * conversion tables and graphs regardless of their `source` label.
+ */
+const isSyntheticPriceMapping = (
+  mapping: Pick<UnitMapping, "sourceMetadata">,
+): boolean =>
+  mapping.sourceMetadata?.type === "product" &&
+  mapping.sourceMetadata.syntheticPrice === true;
+
+/** Strip the synthetic valuation edge at table and graph display boundaries. */
+export const filterDisplayMappings = (
+  mappings: readonly UnitMapping[],
+): UnitMapping[] => mappings.filter((m) => !isSyntheticPriceMapping(m));
+
 type MappingPair = Pick<UnitMapping, "a" | "b"> & { id?: string };
 
 const sameAmount = (left: Amount, right: Amount): boolean =>

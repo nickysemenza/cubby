@@ -5,7 +5,7 @@ import {
   type ConversionCoverage,
   gradedKinds,
 } from "~/lib/conversion-coverage";
-import type { ProductMappingInput } from "~/lib/unit-mapping-utils";
+import type { ProductQuoteInput } from "~/lib/unit-mapping-utils";
 import type { CubbyColumnHelper as ColumnHelper } from "~/ui/data-ink/table/table-features";
 const UnitMappingDisplay = lazy(() =>
   import("./unit-mapping-display").then((m) => ({
@@ -22,7 +22,7 @@ export type UnitMappingsCellValue =
   | {
       mappings: UnitMapping[];
       coverage?: ConversionCoverage;
-      products?: readonly ProductMappingInput[];
+      products?: readonly ProductQuoteInput[];
     };
 
 export function createUnitMappingsColumn<

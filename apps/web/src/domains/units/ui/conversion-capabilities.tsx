@@ -2,7 +2,7 @@ import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { memo } from "react";
 
 import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
-import type { ProductMappingInput } from "~/lib/unit-mapping-utils";
+import type { ProductQuoteInput } from "~/lib/unit-mapping-utils";
 
 import { ConversionCapabilitiesSummary } from "./conversion-capabilities-summary";
 import { ConversionDialog } from "./conversion-dialog";
@@ -10,8 +10,8 @@ import { ConversionDialog } from "./conversion-dialog";
 interface ConversionCapabilitiesProps {
   mappings: UnitMapping[];
   coverage?: ConversionCoverage;
-  product?: ProductMappingInput;
-  products?: readonly ProductMappingInput[];
+  product?: ProductQuoteInput;
+  products?: readonly ProductQuoteInput[];
   hideConvertButton?: boolean;
   compact?: boolean;
   showCoverage?: boolean;

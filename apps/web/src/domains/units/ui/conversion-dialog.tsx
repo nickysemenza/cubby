@@ -1,9 +1,4 @@
-import type {
-  AmountKind,
-  WAmount,
-  WAmountExplainedKind,
-  WConversionStep,
-} from "@cubby/recipebridge";
+import type { AmountKind, WAmount, WAveragedPrices } from "@cubby/recipebridge";
 import { type Amount, amount } from "@cubby/schemas/codec";
 import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -15,13 +10,14 @@ import { z } from "zod";
 
 import { AmountFieldGroup } from "~/domains/inventory/ui/amount-field-group";
 import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
-import { isMoneyMapping, isMoneyUnit } from "~/lib/price-mapping-utils";
-import type { Result } from "~/lib/result-types";
 import {
-  priceProductAmounts,
-  type ProductMappingInput,
-} from "~/lib/unit-mapping-utils";
-import { wasm } from "~/lib/wasm";
+  type AmountKindExplanation,
+  explainAmountConversion,
+  formatConvertedAmount,
+} from "~/lib/conversion-explain";
+import { filterDisplayMappings } from "~/lib/price-mapping-utils";
+import type { Result } from "~/lib/result-types";
+import type { ProductQuoteInput } from "~/lib/unit-mapping-utils";
 import { FormWrapper } from "~/ui/forms/form-utils";
 import { ConvertIcon } from "~/ui/icons/convert.gen";
 import { Button } from "~/ui/primitives/button";
@@ -52,9 +48,9 @@ type FormValues = z.infer<typeof formSchema>;
 interface ConversionDialogProps {
   mappings: UnitMapping[];
   coverage?: ConversionCoverage;
-  product?: ProductMappingInput;
+  product?: ProductQuoteInput;
   /** Linked products (e.g. for an ingredient or recipe row); priced individually so prices never pool. */
-  products?: readonly ProductMappingInput[];
+  products?: readonly ProductQuoteInput[];
   /** Icon-only, no label — for dense table cells where the coverage icons lead. */
   compact?: boolean;
   /** Restrict the kinds shown (USDA passes USDA_KINDS to drop money). */
@@ -74,87 +70,32 @@ const amountKinds: AmountKind[] = [
 
 const isNutrientMapping = (m: UnitMapping) => m.source === "USDA nutrition";
 
-/**
- * Render an explained conversion path compactly, e.g. `g ×0.0226→ scoop ×19.995→ cent`.
- * Units are the normalized graph nodes (cup enters at tsp, money at cent) —
- * showing the real traversal is the point.
- */
-const formatConversionPath = (path: readonly WConversionStep[]): string => {
-  const fmtFactor = (f: number) =>
-    Number.parseFloat(f.toPrecision(4)).toString();
-  const first = path[0];
-  if (!first) return "";
-  return [
-    first.from_unit,
-    ...path.map((s) => `×${fmtFactor(s.factor)}→ ${s.to_unit}`),
-  ].join(" ");
-};
-
-/** One canonical unit to price per target. Other targets go through weight or volume. */
-const PRICED_UNITS: Partial<Record<AmountKind, string>> = {
-  weight: "g",
-  volume: "ml",
-  calories: "kcal",
-  time: "second",
-  length: "inch",
-};
-
-const cheapestPrice = (
-  products: readonly ProductMappingInput[],
-  amount: Amount,
-): number | null => {
-  const prices = products
-    .flatMap((product) => priceProductAmounts(product, [amount]))
-    .filter((price) => price !== null);
-  return prices.length > 0 ? Math.min(...prices) : null;
-};
-
-/**
- * Convert one amount to each kind. Linked products supply every price, through
- * the same resolver as Unit price and recipe costs, so money mappings only
- * count when there are no products. Physical mappings pool across products.
- */
-export const explainDialogAmount = (
-  mappings: UnitMapping[],
-  products: readonly ProductMappingInput[],
-  kinds: readonly AmountKind[],
-  amount: Amount,
-): WAmountExplainedKind[] => {
-  if (products.length === 0) {
-    return wasm.conv_amount_explain_kinds(mappings, [...kinds], amount);
+const formatAveragedPrices = (averaged: WAveragedPrices): string => {
+  const allEstimated =
+    averaged.groups.length > 0 && averaged.groups.every((g) => g.estimated);
+  if (averaged.count === 1) {
+    return allEstimated ? "1 estimated price" : "1 price";
   }
-  const physical = mappings.filter((mapping) => !isMoneyMapping(mapping));
-
-  if (!isMoneyUnit(amount.unit)) {
-    const price = cheapestPrice(products, amount);
-    return wasm
-      .conv_amount_explain_kinds(physical, [...kinds], amount)
-      .map((entry) =>
-        entry.kind === "money" && price !== null
-          ? { kind: entry.kind, result: { value: price, unit: "dollar" } }
-          : entry,
-      );
+  const base = allEstimated
+    ? `Average of ${averaged.count} estimated prices`
+    : `Average of ${averaged.count} prices`;
+  if (averaged.groups.length > 1) {
+    const breakdown = averaged.groups
+      .map((g) => `${g.count} per ${g.unit}`)
+      .join(", ");
+    return `${base} (${breakdown})`;
   }
+  return base;
+};
 
-  const dollars = wasm.conv_amount_to_kind([], "money", amount);
-  const buy = (kind: AmountKind): WAmount | undefined => {
-    for (const unit of new Set([PRICED_UNITS[kind] ?? "g", "g", "ml"])) {
-      const price = cheapestPrice(products, { value: 1, unit });
-      if (price === null) continue;
-      // Any amount of a free product costs $0, so money has no single answer.
-      if (price <= 0) return undefined;
-      const [bought] = wasm.conv_amount_explain_kinds(physical, [kind], {
-        value: dollars.value / price,
-        unit,
-      });
-      if (bought?.result) return bought.result;
-    }
-    return undefined;
-  };
-  return kinds.map((kind) => ({
-    kind,
-    result: kind === "money" ? dollars : buy(kind),
-  }));
+const formatMoneyMeta = (
+  entry: Pick<AmountKindExplanation, "averaged" | "productName">,
+  multipleProducts: boolean,
+): string | null => {
+  const parts: string[] = [];
+  if (multipleProducts && entry.productName) parts.push(entry.productName);
+  if (entry.averaged) parts.push(formatAveragedPrices(entry.averaged));
+  return parts.length > 0 ? parts.join(" · ") : null;
 };
 
 function ConversionDialogContent({
@@ -168,8 +109,8 @@ function ConversionDialogContent({
 }: {
   mappings: UnitMapping[];
   coverage?: ConversionCoverage;
-  product?: ProductMappingInput;
-  products?: readonly ProductMappingInput[];
+  product?: ProductQuoteInput;
+  products?: readonly ProductQuoteInput[];
   onClose: () => void;
   formId: string;
   kinds?: readonly BaseKind[];
@@ -181,14 +122,21 @@ function ConversionDialogContent({
   const [conversions, setConversions] = useState<
     Partial<Record<AmountKind, Result<WAmount>>>
   >({});
-  const [paths, setPaths] = useState<
-    Partial<Record<AmountKind, readonly WConversionStep[]>>
+  const [explanations, setExplanations] = useState<
+    Partial<Record<AmountKind, AmountKindExplanation>>
   >({});
 
+  const displayMappings = React.useMemo(
+    () => filterDisplayMappings(mappings),
+    [mappings],
+  );
   const filteredMappings = showNutrients
+    ? displayMappings
+    : displayMappings.filter((m) => !isNutrientMapping(m));
+  const summaryMappings = showNutrients
     ? mappings
     : mappings.filter((m) => !isNutrientMapping(m));
-  const nutrientCount = mappings.filter(isNutrientMapping).length;
+  const nutrientCount = displayMappings.filter(isNutrientMapping).length;
 
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
@@ -204,17 +152,18 @@ function ConversionDialogContent({
     () => products ?? (product ? [product] : []),
     [products, product],
   );
+  const multipleProducts = pricingProducts.length > 1;
 
   // Function to perform conversions using useCallback for memoization
   const performConversions = React.useCallback(
     (currentAmount: Amount) => {
       const results: Partial<Record<AmountKind, Result<WAmount>>> = {};
-      const resultPaths: Partial<
-        Record<AmountKind, readonly WConversionStep[]>
+      const nextExplanations: Partial<
+        Record<AmountKind, AmountKindExplanation>
       > = {};
 
       try {
-        const explained = explainDialogAmount(
+        const explained = explainAmountConversion(
           mappings,
           pricingProducts,
           effectiveKinds,
@@ -223,15 +172,14 @@ function ConversionDialogContent({
         for (const entry of explained) {
           const kind = effectiveKinds.find((k) => k === entry.kind);
           if (!kind) continue;
+          nextExplanations[kind] = entry;
           if (entry.result) {
             results[kind] = ok(entry.result);
           } else {
             results[kind] = err(
-              `Failed to convert '${currentAmount.value} ${currentAmount.unit}' to '${kind}'`,
+              entry.unavailableReason ??
+                `Failed to convert '${currentAmount.value} ${currentAmount.unit}' to '${kind}'`,
             );
-          }
-          if (entry.path && entry.path.length > 0) {
-            resultPaths[kind] = entry.path;
           }
         }
       } catch (error) {
@@ -242,7 +190,7 @@ function ConversionDialogContent({
       }
 
       setConversions(results);
-      setPaths(resultPaths);
+      setExplanations(nextExplanations);
     },
     [mappings, effectiveKinds, pricingProducts],
   );
@@ -259,7 +207,7 @@ function ConversionDialogContent({
       performConversions({ value: watchedValue, unit: watchedUnit });
     } else {
       setConversions({});
-      setPaths({});
+      setExplanations({});
     }
   }, [watchedValue, watchedUnit, performConversions]);
 
@@ -281,7 +229,7 @@ function ConversionDialogContent({
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <ConversionCapabilitiesSummary
-            mappings={filteredMappings}
+            mappings={summaryMappings}
             coverage={coverage}
             kinds={kinds}
           />
@@ -289,7 +237,7 @@ function ConversionDialogContent({
           <Stack gap="sm">
             <h4 className="text-sm font-medium">Conversion Graph</h4>
             <UnitMappingGraph
-              mappings={mappings}
+              mappings={displayMappings}
               includeNutrients={showNutrients}
               height={220}
             />
@@ -298,7 +246,11 @@ function ConversionDialogContent({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <Stack gap="sm">
             <h4 className="text-sm font-medium">Available Unit Mappings</h4>
-            <UnitMappingsTable mappings={filteredMappings} kinds={kinds} />
+            <UnitMappingsTable
+              mappings={filteredMappings}
+              kinds={kinds}
+              covered={coverage?.covered}
+            />
           </Stack>
           <div>
             <FormWrapper
@@ -326,30 +278,54 @@ function ConversionDialogContent({
                 <Stack gap="sm">
                   {effectiveKinds.map((kind) => {
                     const result = conversions[kind];
-                    const path = paths[kind];
+                    const explanation = explanations[kind];
+                    const pathText = explanation?.pathText;
+                    const metaNote = explanation
+                      ? formatMoneyMeta(explanation, multipleProducts)
+                      : null;
                     const Meta = kindIconFor(kind);
                     return (
                       <div key={kind} className="border-b py-1">
-                        <Row align="center" justify="between">
+                        <Row align="center" justify="between" gap="sm">
                           <Row as="span" align="center" gap="sm">
-                            <Meta.Icon className="size-4" aria-hidden />
+                            <Meta.Icon
+                              className="size-4 shrink-0"
+                              aria-hidden
+                            />
                             <span className="font-medium">{Meta.label}</span>
                           </Row>
-                          <span>
+                          <span
+                            className={
+                              result?.isOk()
+                                ? "tabular-nums"
+                                : "text-right text-muted-foreground"
+                            }
+                          >
                             {result?.isOk()
-                              ? wasm.format_amount(result.value)
-                              : "Not convertible"}
+                              ? formatConvertedAmount(result.value)
+                              : (explanation?.unavailableReason ??
+                                "Not convertible")}
                           </span>
                         </Row>
-                        {result?.isOk() && path && (
+                        {result?.isOk() && pathText && (
                           <Description
                             as="div"
                             size="2xs"
                             className="text-right font-mono"
                           >
-                            {formatConversionPath(path)}
+                            {pathText}
                           </Description>
                         )}
+                        {(result?.isOk() || explanation?.unavailableReason) &&
+                          metaNote && (
+                            <Description
+                              as="div"
+                              size="2xs"
+                              className="text-right"
+                            >
+                              {metaNote}
+                            </Description>
+                          )}
                       </div>
                     );
                   })}

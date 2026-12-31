@@ -5,8 +5,8 @@ import type { UnitMapping } from "@cubby/schemas/unitmapping";
 import { isMoneyMapping } from "~/lib/price-mapping-utils";
 import {
   getAllUnitMappingsFromProduct,
-  priceProductAmounts,
-  type ProductMappingInput,
+  type ProductQuoteInput,
+  quoteProducts,
 } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
 
@@ -161,56 +161,78 @@ const canConvertToCalories = (
 };
 
 /**
- * Conversion coverage for a single product, including its measured prices via
- * `price_product_amounts` (never by inserting measured prices into mappings).
+ * Conversion coverage for a single product, with `quoteProducts` authoritative
+ * for every physical↔money pair in both directions (never letting raw mapping
+ * graph bridges contradict the quote engine, and never inserting measured
+ * prices into mappings).
  */
 export function productConversionCoverage(
-  product: ProductMappingInput,
+  product: ProductQuoteInput,
   kinds: readonly BaseKind[] = BASE_KINDS,
   effectiveMappings?: UnitMapping[],
 ): ConversionCoverage {
   const mappings = effectiveMappings ?? getAllUnitMappingsFromProduct(product);
   const base = conversionCoverage(mappings, kinds);
-  if (
-    !kinds.includes("money") ||
-    (product.measuredPrices.length === 0 &&
-      (product.averagePrices?.length ?? 0) === 0)
-  ) {
+  if (!kinds.includes("money")) {
     return base;
   }
-  const [perGram, perMl] = priceProductAmounts(product, [
-    { value: 1, unit: "g" },
-    { value: 1, unit: "ml" },
-  ]);
+  const [perGram, perMl, perKcal] =
+    quoteProducts([
+      {
+        product,
+        amounts: [
+          { value: 1, unit: "g" },
+          { value: 1, unit: "ml" },
+          { value: 1, unit: "kcal" },
+        ],
+      },
+    ])[0] ?? [];
   const weightToMoney = perGram != null;
   const volumeToMoney = perMl != null;
-  if (!weightToMoney && !volumeToMoney) return base;
+  const caloriesToMoney = perKcal != null;
+
+  // Money-in requires a strictly positive lower rate (free / possibly-free items
+  // have no single amount that $X buys), while money-out still works at $0.
+  const moneyToWeight = perGram != null && perGram.price.value > 0;
+  const moneyToVolume = perMl != null && perMl.price.value > 0;
+  const directMoneyToCalories = perKcal != null && perKcal.price.value > 0;
 
   const hasPair = (from: BaseKind, to: BaseKind) =>
     base.pairs.some((p) => p.from === from && p.to === to && p.success);
   const weightToCalories =
     hasPair("weight", "calories") ||
-    (weightToMoney &&
+    (moneyToWeight &&
       !kinds.includes("weight") &&
       canConvertToCalories("g", mappings));
   const volumeToCalories =
     hasPair("volume", "calories") ||
-    (volumeToMoney &&
+    (moneyToVolume &&
       !kinds.includes("volume") &&
       canConvertToCalories("ml", mappings));
   const moneyToCalories =
-    (weightToMoney && weightToCalories) || (volumeToMoney && volumeToCalories);
+    directMoneyToCalories ||
+    (moneyToWeight && weightToCalories) ||
+    (moneyToVolume && volumeToCalories);
+
+  const moneyOutSuccess = (from: BaseKind): boolean => {
+    if (from === "weight") return weightToMoney;
+    if (from === "volume") return volumeToMoney;
+    if (from === "calories") return caloriesToMoney;
+    return false;
+  };
+  const moneyInSuccess = (to: BaseKind): boolean => {
+    if (to === "weight") return moneyToWeight;
+    if (to === "volume") return moneyToVolume;
+    if (to === "calories") return moneyToCalories;
+    return false;
+  };
 
   const pairs = base.pairs.map((pair) => {
-    if (pair.success) return pair;
-    if (pair.from === "weight" && pair.to === "money" && weightToMoney) {
-      return { ...pair, success: true };
+    if (pair.to === "money") {
+      return { ...pair, success: moneyOutSuccess(pair.from) };
     }
-    if (pair.from === "volume" && pair.to === "money" && volumeToMoney) {
-      return { ...pair, success: true };
-    }
-    if (pair.from === "money" && pair.to === "calories" && moneyToCalories) {
-      return { ...pair, success: true };
+    if (pair.from === "money") {
+      return { ...pair, success: moneyInSuccess(pair.to) };
     }
     return pair;
   });
@@ -224,15 +246,20 @@ export function productConversionCoverage(
  * unioned by pair capability.
  */
 export function ingredientConversionCoverage(
-  products: readonly ProductMappingInput[],
+  products: readonly ProductQuoteInput[],
   kinds: readonly BaseKind[] = BASE_KINDS,
+  mappingsByProduct?: readonly (UnitMapping[] | undefined)[],
 ): ConversionCoverage {
   if (products.length === 0) return conversionCoverage([], kinds);
   if (products.length === 1) {
-    return productConversionCoverage(products[0]!, kinds);
+    return productConversionCoverage(
+      products[0]!,
+      kinds,
+      mappingsByProduct?.[0],
+    );
   }
-  const perProduct = products.map((product) =>
-    productConversionCoverage(product, kinds),
+  const perProduct = products.map((product, index) =>
+    productConversionCoverage(product, kinds, mappingsByProduct?.[index]),
   );
   const first = perProduct[0]!;
   const pairs = first.pairs.map((pair, index) => ({

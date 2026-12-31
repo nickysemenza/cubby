@@ -154,7 +154,7 @@ describe("productWasmInputs precedence (label > fdc_id/USDA > none)", () => {
       measuredPrices: [],
     });
 
-    expect(unit_mappings).toBe(stored);
+    expect(unit_mappings).toEqual(stored);
     expect(food?.nutrients_per_100).toHaveLength(2);
     expect(food?.portions).toHaveLength(1);
   });

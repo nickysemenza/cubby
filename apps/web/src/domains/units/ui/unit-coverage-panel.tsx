@@ -3,8 +3,11 @@ import type { UnitMapping, UnitMappingInput } from "@cubby/schemas/unitmapping";
 import { lazy, Suspense, useId, useMemo, useState } from "react";
 
 import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
-import type { PerUnitPrices } from "~/lib/price-mapping-utils";
-import type { ProductMappingInput } from "~/lib/unit-mapping-utils";
+import {
+  filterDisplayMappings,
+  type PerUnitPrices,
+} from "~/lib/price-mapping-utils";
+import type { ProductQuoteInput } from "~/lib/unit-mapping-utils";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Label } from "~/ui/primitives/label";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -49,7 +52,7 @@ export function UnitCoveragePanel({
   /** Pre-computed product coverage (honors measured prices). */
   coverage?: ConversionCoverage;
   /** Single-product input for Convert dialog money resolution. */
-  product?: ProductMappingInput;
+  product?: ProductQuoteInput;
   /** Measurement-kind universe to grade against (USDA passes USDA_KINDS). */
   kinds?: readonly BaseKind[];
   hideConvertButton?: boolean;
@@ -76,12 +79,17 @@ export function UnitCoveragePanel({
   const [showNutrients, setShowNutrients] = useState(false);
   const showNutrientsId = useId();
 
+  const displayMappings = useMemo(
+    () => filterDisplayMappings(mappings),
+    [mappings],
+  );
+
   // Nutrient edges (USDA per-nutrient `100 g = X g protein`, macro labels, …) are
   // hidden from the graph by default — they explode the node count and aren't
   // about convertibility — so offer a toggle when there are any to reveal.
   const nutrientCount = useMemo(
-    () => mappings.filter(isNutrientUnitMapping).length,
-    [mappings],
+    () => displayMappings.filter(isNutrientUnitMapping).length,
+    [displayMappings],
   );
 
   return (
@@ -116,7 +124,7 @@ export function UnitCoveragePanel({
             fallback={<Skeleton className="h-[260px] w-full rounded-sheet" />}
           >
             <UnitMappingGraph
-              mappings={mappings}
+              mappings={displayMappings}
               includeNutrients={showNutrients}
             />
           </Suspense>
@@ -132,8 +140,9 @@ export function UnitCoveragePanel({
       )}
 
       <UnitMappingsTable
-        mappings={mappings}
+        mappings={displayMappings}
         kinds={kinds}
+        covered={coverage?.covered}
         recordId={servingAlias?.productId}
       />
     </Stack>

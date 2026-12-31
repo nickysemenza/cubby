@@ -504,12 +504,20 @@ export const RecipeIngredientList: React.FC<{
   const mappingInfoMap = useMemo(() => {
     if (!ingMap) return {};
     return mapValues(ingMap, (entry) => {
-      const products = entry.product ?? [];
+      const products = (entry.product ?? []).map((product) => ({
+        ...product,
+        name: product.name ?? null,
+        packageForm: product.packageForm ?? null,
+      }));
+      const mappingsByProduct = products.map((p) =>
+        getAllUnitMappingsFromProduct(p),
+      );
       return {
-        mappings: products.flatMap((p) => getAllUnitMappingsFromProduct(p)),
+        mappings: mappingsByProduct.flat(),
         coverage: ingredientConversionCoverage(
           products,
           gradedKinds(entry.naKinds),
+          mappingsByProduct,
         ),
         prices: ingredientUnitPrices(products),
         products,

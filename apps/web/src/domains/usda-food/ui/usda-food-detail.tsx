@@ -16,13 +16,16 @@ import { Page, usePageDetailContext } from "~/entity/page/page";
 import { USDA_KINDS } from "~/lib/conversion-coverage";
 import { sourceNutritionEstimate } from "~/lib/nutrition-format";
 import {
-  getAllUnitMappingsFromProduct,
-  priceProductAmounts,
+  quoteProducts,
   servingBasisUnit,
   unitMappingsFromFood,
   usdaServing,
 } from "~/lib/unit-mapping-utils";
-import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
+import {
+  averagePricesOf,
+  measuredPricesOf,
+  productPriceInputs,
+} from "~/lib/unit-price-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import {
   AttributeIcon,
@@ -61,11 +64,20 @@ const COOK_WAYFINDING = {
 
 const BY_NAME = { field: "name", direction: "asc" } as const;
 
+const priceInputsForLinkedProduct = (
+  product: FoodSummaryWithLinkedProducts["linkedProducts"][number],
+) =>
+  productPriceInputs({
+    price: fieldValueOf(product.fields.price),
+    measuredPrices: measuredPricesOf(product.fields),
+    averagePrices: averagePricesOf(product.fields),
+  });
+
 function FoodNutrientDensity({
   food,
   linkedProducts,
   pricedProduct,
-  mappings,
+  basis,
   costPer100Basis,
 }: {
   food: FoodSummaryWithLinkedProducts;
@@ -73,7 +85,7 @@ function FoodNutrientDensity({
   pricedProduct:
     | FoodSummaryWithLinkedProducts["linkedProducts"][number]
     | undefined;
-  mappings: ReturnType<typeof getAllUnitMappingsFromProduct>;
+  basis: "g" | "ml";
   costPer100Basis: number | null;
 }) {
   if (linkedProducts.length === 0) return null;
@@ -82,9 +94,11 @@ function FoodNutrientDensity({
   return (
     <NutrientDensityStats
       canSeeStoredMappings={false}
+      basis={basis}
       nutrients={food.nutritionInfo.nutrientsPer100}
-      mappings={mappings}
-      price={pricedProduct ? fieldValueOf(pricedProduct.fields.price) : null}
+      price={
+        pricedProduct ? priceInputsForLinkedProduct(pricedProduct).price : null
+      }
       costPer100Basis={costPer100Basis}
       mappingProduct={{
         id: mappingProduct.id,
@@ -194,19 +208,19 @@ export const USDAFoodDetail: React.FC<{
   // nothing is priced yet — that branch never renders a $ figure regardless.
   const pricedProduct = useMemo(
     () =>
-      linkedProducts.find(
-        (p) =>
-          fieldValueOf(p.fields.price) != null ||
-          measuredPricesOf(p.fields).length > 0 ||
-          (averagePricesOf(p.fields)?.length ?? 0) > 0,
-      ),
+      linkedProducts.find((p) => {
+        const inputs = priceInputsForLinkedProduct(p);
+        return (
+          inputs.price != null ||
+          inputs.measuredPrices.length > 0 ||
+          (inputs.averagePrices?.length ?? 0) > 0
+        );
+      }),
     [linkedProducts],
   );
   const nutrientBasis = servingBasisUnit(food);
-  const { nutrientDensityMappings, costPer100Basis } = useMemo(() => {
-    if (!pricedProduct) {
-      return { nutrientDensityMappings: [], costPer100Basis: null };
-    }
+  const costPer100Basis = useMemo(() => {
+    if (!pricedProduct) return null;
     const productInput = {
       id: pricedProduct.id,
       // This product's own stored conversions aren't available on the
@@ -220,17 +234,16 @@ export const USDAFoodDetail: React.FC<{
       // product's own label override; the food's own nutrients are
       // what's being inspected here regardless.
       labelNutrition: null,
-      price: fieldValueOf(pricedProduct.fields.price),
-      measuredPrices: measuredPricesOf(pricedProduct.fields),
-      averagePrices: averagePricesOf(pricedProduct.fields),
+      ...priceInputsForLinkedProduct(pricedProduct),
     };
-    return {
-      nutrientDensityMappings: getAllUnitMappingsFromProduct(productInput),
-      costPer100Basis:
-        priceProductAmounts(productInput, [
-          { value: 100, unit: nutrientBasis },
-        ])[0] ?? null,
-    };
+    return (
+      quoteProducts([
+        {
+          product: { ...productInput, name: null, packageForm: null },
+          amounts: [{ value: 100, unit: nutrientBasis }],
+        },
+      ])[0]?.[0]?.price.value ?? null
+    );
   }, [pricedProduct, food, nutrientBasis]);
 
   const identityFacts: Fact[] = [
@@ -359,7 +372,7 @@ export const USDAFoodDetail: React.FC<{
           food={food}
           linkedProducts={linkedProducts}
           pricedProduct={pricedProduct}
-          mappings={nutrientDensityMappings}
+          basis={nutrientBasis}
           costPer100Basis={costPer100Basis}
         />
         <FullNutrientBreakdown nutritionInfo={nutritionInfo} />

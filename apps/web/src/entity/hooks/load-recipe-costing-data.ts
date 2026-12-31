@@ -13,7 +13,11 @@ import {
   collectSubRecipeIds,
   type RecipeGraphRecipe,
 } from "~/lib/recipe-graph";
-import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
+import {
+  averagePricesOf,
+  measuredPricesOf,
+  productPriceInputs,
+} from "~/lib/unit-price-format";
 
 type RecipeCostingData = {
   ingMap: Record<string, RecipeCostingIngredient>;
@@ -75,24 +79,21 @@ export async function loadRecipeCostingData(
       id: ing.id,
       name: ing.name,
       naKinds: ing.naKinds,
-      product: ing.product.map((product) => {
-        const price = fieldValueOf(product.fields.price) ?? null;
-        const measuredPrices = measuredPricesOf(product.fields);
-        const averagePrices = averagePricesOf(product.fields);
-        return {
-          id: product.id,
-          name: product.name,
-          packageForm: product.packageForm,
-          unitMappings: product.unitMappings,
-          labelNutrition: product.labelNutrition,
-          fdc_id: product.fdc_id,
-          primaryGtin: fieldValueOf(product.fields.primaryGtin) ?? null,
-          food: fieldValueOf(product.fields.food) ?? null,
-          price,
-          measuredPrices,
-          ...(averagePrices !== undefined ? { averagePrices } : {}),
-        };
-      }),
+      product: ing.product.map((product) => ({
+        id: product.id,
+        name: product.name,
+        packageForm: product.packageForm,
+        unitMappings: product.unitMappings,
+        labelNutrition: product.labelNutrition,
+        fdc_id: product.fdc_id,
+        primaryGtin: fieldValueOf(product.fields.primaryGtin) ?? null,
+        food: fieldValueOf(product.fields.food) ?? null,
+        ...productPriceInputs({
+          price: fieldValueOf(product.fields.price) ?? null,
+          measuredPrices: measuredPricesOf(product.fields),
+          averagePrices: averagePricesOf(product.fields),
+        }),
+      })),
     })),
     (ing) => ing.id,
   );

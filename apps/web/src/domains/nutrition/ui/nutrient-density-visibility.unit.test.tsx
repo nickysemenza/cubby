@@ -27,8 +27,8 @@ it("renders no empty stats row and requests a product image only for a visible m
   const { container, rerender } = render(
     <NutrientDensityStats
       nutrients={buildNutrients({ kcal: 100 })}
-      mappings={[]}
       price={4}
+      costPer100Basis={null}
       mappingProduct={product}
     />,
     { wrapper: harness.wrapper },
@@ -40,8 +40,8 @@ it("renders no empty stats row and requests a product image only for a visible m
   rerender(
     <NutrientDensityStats
       nutrients={buildNutrients({ protein: 4 })}
-      mappings={[]}
       price={4}
+      costPer100Basis={null}
       mappingProduct={product}
       canSeeStoredMappings={false}
     />,
@@ -53,8 +53,8 @@ it("renders no empty stats row and requests a product image only for a visible m
   rerender(
     <NutrientDensityStats
       nutrients={buildNutrients({ protein: 4 })}
-      mappings={[]}
       price={0}
+      costPer100Basis={null}
       mappingProduct={product}
       basis="ml"
     />,
@@ -69,8 +69,8 @@ it("renders no empty stats row and requests a product image only for a visible m
   rerender(
     <NutrientDensityStats
       nutrients={buildNutrients({ protein: 0 })}
-      mappings={[]}
       price={4}
+      costPer100Basis={null}
       mappingProduct={{ id: "PRD-AAA3", name: "Zero-protein product" }}
     />,
   );

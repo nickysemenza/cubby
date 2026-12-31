@@ -23,7 +23,7 @@ use tsify_next::Tsify;
 use wasm_bindgen::prelude::*;
 
 use crate::costing::{ProductGraphs, ProductMoney};
-use crate::{WAmount, WAmounts, WUnitMapping, WUnitMappings};
+use crate::{WAmount, WUnitMapping, WUnitMappings};
 
 /// One USDA food portion row (the mapping-relevant subset of `FoodPortion`).
 #[derive(Serialize, Deserialize)]
@@ -236,10 +236,18 @@ pub enum WSourceMetadata {
             rename = "inferredZero",
             default,
             skip_serializing_if = "is_false",
-            deserialize_with = "deserialize_inferred_zero"
+            deserialize_with = "deserialize_optional_bool"
         )]
         #[cfg_attr(feature = "wasm", tsify(optional))]
         inferred_zero: bool,
+        #[serde(
+            rename = "syntheticPrice",
+            default,
+            skip_serializing_if = "is_false",
+            deserialize_with = "deserialize_optional_bool"
+        )]
+        #[cfg_attr(feature = "wasm", tsify(optional))]
+        synthetic_price: bool,
     },
     Food {
         #[serde(rename = "fdcId")]
@@ -248,7 +256,7 @@ pub enum WSourceMetadata {
     Manual,
 }
 
-fn deserialize_inferred_zero<'de, D: serde::Deserializer<'de>>(
+fn deserialize_optional_bool<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<bool, D::Error> {
     Option::<bool>::deserialize(deserializer).map(|value| value.unwrap_or(false))
@@ -552,6 +560,7 @@ fn single_item_whole_each_mapping(product: &WProductInput) -> Option<WUnitMappin
         source_metadata: Some(WSourceMetadata::Product {
             product_id: product.id.clone(),
             inferred_zero: false,
+            synthetic_price: false,
         }),
     })
 }
@@ -707,6 +716,7 @@ fn price_mapping(price: Option<f64>, product_id: &str) -> Option<WUnitMapping> {
         source_metadata: Some(WSourceMetadata::Product {
             product_id: product_id.to_string(),
             inferred_zero: false,
+            synthetic_price: true,
         }),
     })
 }
@@ -718,6 +728,15 @@ pub fn product_mappings(product: &WProductInput) -> Vec<WUnitMapping> {
         .unit_mappings
         .iter()
         .cloned()
+        .map(|mut mapping| {
+            if let Some(WSourceMetadata::Product {
+                synthetic_price, ..
+            }) = &mut mapping.source_metadata
+            {
+                *synthetic_price = false;
+            }
+            mapping
+        })
         .chain(single_item_whole_each_mapping(product))
         .chain(
             product.food.iter().flat_map(|food| {
@@ -1040,6 +1059,7 @@ pub fn label_nutrition_mappings(product_id: &str, label: WLabelNutritionInput) -
             source_metadata: Some(WSourceMetadata::Product {
                 product_id: product_id.to_owned(),
                 inferred_zero: entry.inferred_zero,
+                synthetic_price: false,
             }),
         });
     }
@@ -1075,41 +1095,12 @@ pub struct WProductDisplay {
 #[serde(transparent)]
 pub struct WProductDisplays(pub Vec<WProductDisplay>);
 
-/// `(number | undefined)[]` (`transparent` → `type WOptionalPrices = (number | undefined)[]`),
-/// the batched output of [`price_product_amounts`].
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
-#[serde(transparent)]
-pub struct WOptionalPrices(pub Vec<Option<f64>>);
-
 /// A finite, non-negative amount, which is all a price can be asked for.
 pub(crate) fn priceable_measure(amount: &WAmount) -> Option<Measure> {
     std::iter::once(amount.value)
         .chain(amount.upper_value)
         .all(|bound| bound.is_finite() && bound >= 0.0)
         .then(|| amount.to_measure())
-}
-
-/// Price each amount for one product using the shared costing money resolver
-/// (convertible average-price groups when supplied, else first convertible
-/// measured price or stored money conversion compared against per-each).
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
-pub fn price_product_amounts(product: WProductInput, amounts: WAmounts) -> WOptionalPrices {
-    let graphs = ProductGraphs::new([&product]);
-    let prices = [product.price];
-    WOptionalPrices(
-        amounts
-            .0
-            .iter()
-            .map(|amount| {
-                let measure = priceable_measure(amount)?;
-                graphs
-                    .cheapest_money(&prices, std::slice::from_ref(&measure), None)
-                    .map(|resolved| resolved.measure.value())
-                    .filter(|value| value.is_finite())
-            })
-            .collect(),
-    )
 }
 
 /// Synthesize mappings and comparable prices with one graph per Product.
@@ -1658,6 +1649,7 @@ mod tests {
             Some(WSourceMetadata::Product {
                 product_id: "prod-1".to_string(),
                 inferred_zero: false,
+                synthetic_price: true,
             })
         );
     }
@@ -1824,6 +1816,7 @@ mod tests {
             legacy,
             WSourceMetadata::Product {
                 inferred_zero: false,
+                synthetic_price: false,
                 ..
             }
         );
@@ -1831,9 +1824,19 @@ mod tests {
             serde_json::to_value(WSourceMetadata::Product {
                 product_id: "p1".to_string(),
                 inferred_zero: false,
+                synthetic_price: false,
             })
             .unwrap(),
             serde_json::json!({"type": "product", "productId": "p1"})
+        );
+        assert_eq!(
+            serde_json::to_value(WSourceMetadata::Product {
+                product_id: "p1".to_string(),
+                inferred_zero: false,
+                synthetic_price: true,
+            })
+            .unwrap(),
+            serde_json::json!({"type": "product", "productId": "p1", "syntheticPrice": true})
         );
         assert_eq!(
             serde_json::to_value(WSourceMetadata::Food { fdc_id: 42 }).unwrap(),
@@ -2117,7 +2120,9 @@ mod tests {
     }
 
     #[test]
-    fn price_product_amounts_resolves_measured_stored_and_each_routes() {
+    fn quote_products_resolves_measured_stored_and_each_routes() {
+        use crate::{WQuoteRequest, WQuoteRequests, quote_products};
+
         let product = WProductInput {
             id: "prod-mix".to_string(),
             price: Some(12.0),
@@ -2149,9 +2154,9 @@ mod tests {
             ..Default::default()
         };
 
-        let out = price_product_amounts(
+        let out: Vec<Option<f64>> = quote_products(WQuoteRequests(vec![WQuoteRequest {
             product,
-            WAmounts(vec![
+            amounts: vec![
                 amount(8.0, "oz"),
                 amount(1.0, "bunch"),
                 amount(1.0, "each"),
@@ -2160,9 +2165,13 @@ mod tests {
                 amount(0.0, "g"),
                 amount(-1.0, "g"),
                 amount(f64::NAN, "g"),
-            ]),
-        )
-        .0;
+            ],
+        }]))
+        .0
+        .remove(0)
+        .into_iter()
+        .map(|quote| quote.map(|q| q.price.value))
+        .collect();
 
         assert_eq!(out.len(), 8);
         // 8 oz -> $2.50 via measured $5/lb (beats stored $1/lb and cheaper than $6/lb per-each)

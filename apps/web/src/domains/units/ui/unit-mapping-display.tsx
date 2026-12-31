@@ -2,7 +2,7 @@ import type { UnitMapping } from "@cubby/schemas/unitmapping";
 
 import type { BaseKind, ConversionCoverage } from "~/lib/conversion-coverage";
 import type { PerUnitPrices } from "~/lib/price-mapping-utils";
-import type { ProductMappingInput } from "~/lib/unit-mapping-utils";
+import type { ProductQuoteInput } from "~/lib/unit-mapping-utils";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { ConversionCapabilities } from "./conversion-capabilities";
@@ -13,7 +13,7 @@ interface UnitMappingDisplayProps {
   /** Pre-computed coverage (honors measured prices and avoids pooling multi-product prices). */
   coverage?: ConversionCoverage;
   /** Linked products for average-aware, isolated money conversions in the dialog. */
-  products?: readonly ProductMappingInput[];
+  products?: readonly ProductQuoteInput[];
   /** Pre-computed unit prices from `product_display_batch` (never pooled across products). */
   prices?: PerUnitPrices | null;
   title?: string;
