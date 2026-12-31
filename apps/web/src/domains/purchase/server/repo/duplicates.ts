@@ -17,16 +17,20 @@ import { loadDistinctFinancePairs } from "~/domains/financial-transaction/server
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import {
   evaluatePurchaseDuplicateEvidence,
+  PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS,
   PURCHASE_CROSS_STORE_EXACT_WEAK_WINDOW_DAYS,
+  PURCHASE_FOREIGN_TOTAL_TOLERANCE_BPS,
   PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR,
   PURCHASE_SAME_STORE_EXACT_WINDOW_DAYS,
   PURCHASE_SPLIT_CHARGE_AFTER_DAYS,
   PURCHASE_SPLIT_CHARGE_BEFORE_DAYS,
+  PURCHASE_TOLERANCE_BPS_DENOMINATOR,
   purchaseDuplicateCause,
   type PurchaseDuplicateCandidate,
   type PurchaseDuplicateEvidence,
   type PurchaseDuplicateItem,
   type PurchaseDuplicateRecord,
+  type PurchaseLinkedMail,
   type PurchasePairCandidate,
   type PurchaseSplitGroupCandidate,
 } from "~/domains/purchase/server/policy/duplicates";
@@ -78,6 +82,57 @@ type SplitGroupIdRow = {
 };
 
 /**
+ * SQL predicate matching hydration's order-evidence definition: own non-empty
+ * order number, a `SourceOrderObservation`, or a linked email carrying at
+ * least one extracted order key (support/chat mail with no order keys does not
+ * count).
+ */
+export function hasPurchaseOrderEvidenceSql(alias: string): SQL {
+  const t = sql.identifier(alias);
+  return sql`(
+    (${t}."orderId" IS NOT NULL AND ${normalizedOrderIdSql(sql`${t}."orderId"`)} <> '')
+    OR EXISTS (
+      SELECT 1 FROM "SourceOrderObservation" obs
+      WHERE obs."purchaseId" = ${t}.id
+    )
+    OR EXISTS (
+      SELECT 1 FROM "EmailPurchaseLink" epl
+      JOIN "Email" e ON e.id = epl."emailId" AND ${notDeleted("e")}
+      WHERE epl."purchaseId" = ${t}.id
+        AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
+        AND jsonb_typeof(e."orderKeys") = 'array'
+        AND jsonb_array_length(e."orderKeys") > 0
+    )
+  )`;
+}
+
+/** SQL twin of `effectivePurchaseTotalMinor`, consistent with `isBankOnly` order evidence. */
+export function effectivePurchaseTotalSql(alias: string): SQL {
+  const t = sql.identifier(alias);
+  return sql`CASE
+    WHEN EXISTS (
+      SELECT 1 FROM "FinancialTransactionAllocation" fa
+      WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}
+    ) AND NOT EXISTS (
+      SELECT 1 FROM "Expense" ex
+      WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
+        AND ex."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
+    ) AND NOT ${hasPurchaseOrderEvidenceSql(alias)} THEN COALESCE(
+      (SELECT sum(fa."amountMinor") FROM "FinancialTransactionAllocation" fa
+       WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}),
+      ${t}."statedTotalMinor"
+    )
+    ELSE COALESCE(
+      ${t}."statedTotalMinor",
+      (SELECT sum(ex."costMinor") FROM "Expense" ex
+       WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
+         AND NOT ex.future AND ex."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
+         AND ex."costMinor" IS NOT NULL)
+    )
+  END`;
+}
+
+/**
  * Bounded set-based candidate pair query for Purchases.
  *
  * When `enforceOrdered` is true (`sweep` mode), every returned pair satisfies
@@ -100,31 +155,7 @@ export function buildPurchaseCandidatePairsSql(
     enforceOrdered
       ? sql`${left} AS left_id, ${right} AS right_id`
       : sql`LEAST(${left}, ${right}) AS left_id, GREATEST(${left}, ${right}) AS right_id`;
-
-  const effectiveTotalFor = (alias: string) => {
-    const t = sql.identifier(alias);
-    return sql`CASE
-      WHEN EXISTS (
-        SELECT 1 FROM "FinancialTransactionAllocation" fa
-        WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}
-      ) AND NOT EXISTS (
-        SELECT 1 FROM "Expense" ex
-        WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
-          AND ex."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
-      ) THEN COALESCE(
-        (SELECT sum(fa."amountMinor") FROM "FinancialTransactionAllocation" fa
-         WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}),
-        ${t}."statedTotalMinor"
-      )
-      ELSE COALESCE(
-        ${t}."statedTotalMinor",
-        (SELECT sum(ex."costMinor") FROM "Expense" ex
-         WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
-           AND NOT ex.future AND ex."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
-           AND ex."costMinor" IS NOT NULL)
-      )
-    END`;
-  };
+  const effB = effectivePurchaseTotalSql("b");
 
   return sql`
     WITH anchors AS MATERIALIZED (
@@ -133,8 +164,9 @@ export function buildPurchaseCandidatePairsSql(
         p."vendorId",
         p.date,
         p."orderId",
+        (p."sourceCurrency" IS NOT NULL) AS is_foreign,
         CASE WHEN p."orderId" IS NOT NULL THEN ${normP} ELSE '' END AS norm_order_id,
-        ${effectiveTotalFor("p")} AS eff_total,
+        ${effectivePurchaseTotalSql("p")} AS eff_total,
         EXISTS (
           SELECT 1 FROM "FinancialTransactionAllocation" fa
           WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
@@ -306,7 +338,19 @@ export function buildPurchaseCandidatePairsSql(
               SELECT 1 FROM "FinancialTransactionAllocation" fa
               WHERE fa."purchaseId" = b.id AND ${notDeleted("fa")}
             ))
-            AND ${effectiveTotalFor("b")} = a.eff_total
+            AND ${effB} = a.eff_total
+          )
+          OR (
+            (a.is_foreign OR b."sourceCurrency" IS NOT NULL)
+            AND b.date BETWEEN a.date - ${PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS}::int
+                           AND a.date + ${PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS}::int
+            AND ${effB} IS NOT NULL
+            AND ${effB} > 0
+            AND (
+              abs(${effB} - a.eff_total) <= ${PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR}::bigint
+              OR abs(${effB} - a.eff_total) * ${PURCHASE_TOLERANCE_BPS_DENOMINATOR}::bigint
+                <= greatest(a.eff_total, ${effB}) * ${PURCHASE_FOREIGN_TOTAL_TOLERANCE_BPS}::bigint
+            )
           )
         )
     )
@@ -370,7 +414,13 @@ export function buildPurchaseSplitChargeGroupsSql(
         p.id,
         p."vendorId",
         p.date,
-        ${orderTotal("p")} AS target_total
+        ${orderTotal("p")} AS target_total,
+        COALESCE(
+          (SELECT sum(ppe."amountMinor") FROM "PurchasePaymentEvidence" ppe
+           WHERE ppe."purchaseId" = p.id
+             AND ppe.tender = ${paymentTender.enum.stored_value}),
+          0
+        ) AS stored_value_minor
       FROM "Purchase" p
       WHERE ${activeGuard("p")}
         AND p.date IS NOT NULL
@@ -381,14 +431,17 @@ export function buildPurchaseSplitChargeGroupsSql(
         )
     ),
     eligible_targets AS MATERIALIZED (
-      SELECT id, "vendorId", date, target_total
+      SELECT id, "vendorId", date, target_total, stored_value_minor
       FROM target_orders
-      WHERE target_total IS NOT NULL AND target_total > 0
+      WHERE target_total IS NOT NULL
+        AND target_total > 0
+        AND stored_value_minor < target_total
     ),
     candidate_donors AS MATERIALIZED (
       SELECT
         o.id AS target_id,
         o.target_total,
+        o.stored_value_minor,
         d.id AS donor_id,
         (SELECT sum(fa."amountMinor") FROM "FinancialTransactionAllocation" fa
          WHERE fa."purchaseId" = d.id AND ${notDeleted("fa")}) AS donor_total
@@ -408,6 +461,7 @@ export function buildPurchaseSplitChargeGroupsSql(
           WHERE ex."purchaseId" = d.id AND ${notDeleted("ex")}
             AND ex."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
         )
+        AND NOT ${hasPurchaseOrderEvidenceSql("d")}
     )
     SELECT DISTINCT
       d1.target_id::text AS target_id,
@@ -419,7 +473,13 @@ export function buildPurchaseSplitChargeGroupsSql(
       AND d1.donor_id < d2.donor_id
     WHERE d1.donor_total IS NOT NULL AND d1.donor_total > 0 AND d1.donor_total < d1.target_total
       AND d2.donor_total IS NOT NULL AND d2.donor_total > 0 AND d2.donor_total < d2.target_total
-      AND abs((d1.donor_total + d2.donor_total) - d1.target_total) <= ${PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR}::bigint
+      AND (
+        abs((d1.donor_total + d2.donor_total) - d1.target_total) <= ${PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR}::bigint
+        OR (
+          d1.stored_value_minor > 0
+          AND abs((d1.donor_total + d2.donor_total) - (d1.target_total - d1.stored_value_minor)) <= ${PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR}::bigint
+        )
+      )
     ORDER BY target_id, donor_a_id, donor_b_id
   `;
 }
@@ -544,6 +604,7 @@ async function hydratePurchaseRecords(
       ),
     q.execute<{
       purchase_id: string;
+      email_id: string;
       ledger_party_id: string;
       order_keys: string[] | null;
       tracking_numbers: string[] | null;
@@ -561,6 +622,7 @@ async function hydratePurchaseRecords(
       )
       SELECT
         l.purchase_id::text AS purchase_id,
+        e.id::text AS email_id,
         e."ledgerPartyId"::text AS ledger_party_id,
         CASE WHEN jsonb_typeof(e."orderKeys") = 'array'
           THEN ARRAY(SELECT jsonb_array_elements_text(e."orderKeys"))
@@ -655,26 +717,30 @@ async function hydratePurchaseRecords(
     );
   }
 
-  const mailOrderKeysByPurchase = new Map<string, Set<string>>();
+  const linkedMailsByPurchase = new Map<string, PurchaseLinkedMail[]>();
   const trackingByPurchase = new Map<string, Set<string>>();
   const mailPartiesByPurchase = new Map<string, Set<string>>();
-  const linkedEmailCountByPurchase = new Map<string, number>();
 
   for (const row of linkedEmailRows.rows) {
-    linkedEmailCountByPurchase.set(
-      row.purchase_id,
-      (linkedEmailCountByPurchase.get(row.purchase_id) ?? 0) + 1,
-    );
     addToMapSet(mailPartiesByPurchase, row.purchase_id, row.ledger_party_id);
-    for (const key of row.order_keys ?? []) {
-      const normalized = normalizeOrderKey(key);
-      if (normalized)
-        addToMapSet(mailOrderKeysByPurchase, row.purchase_id, normalized);
-    }
-    for (const num of row.tracking_numbers ?? []) {
-      const key = shipmentTrackingComparisonKey(num);
-      if (key) addToMapSet(trackingByPurchase, row.purchase_id, key);
-    }
+    const normalizedKeys = [
+      ...new Set((row.order_keys ?? []).map(normalizeOrderKey).filter(Boolean)),
+    ].sort();
+    const normalizedTracking = [
+      ...new Set(
+        (row.tracking_numbers ?? [])
+          .map(shipmentTrackingComparisonKey)
+          .filter(Boolean),
+      ),
+    ].sort();
+    const list = linkedMailsByPurchase.get(row.purchase_id);
+    const entry: PurchaseLinkedMail = {
+      emailId: row.email_id,
+      orderKeys: normalizedKeys,
+      trackingNumbers: normalizedTracking,
+    };
+    if (list) list.push(entry);
+    else linkedMailsByPurchase.set(row.purchase_id, [entry]);
   }
 
   for (const row of shipmentRows) {
@@ -719,9 +785,10 @@ async function hydratePurchaseRecords(
 
     const alloc = allocationsByPurchase.get(row.id) ?? { count: 0, total: 0n };
     const obs = observationByPurchase.get(row.id);
+    const linkedMails = linkedMailsByPurchase.get(row.id) ?? [];
     const hasOrderEvidence =
       normalizeOrderKey(row.orderId ?? "") !== "" ||
-      (linkedEmailCountByPurchase.get(row.id) ?? 0) > 0 ||
+      linkedMails.some((mail) => mail.orderKeys.length > 0) ||
       obs !== undefined;
     const mailParties = mailPartiesByPurchase.get(row.id);
     const soleMailParty =
@@ -749,7 +816,7 @@ async function hydratePurchaseRecords(
       vendorName: row.vendorName,
       date: row.date,
       orderId: row.orderId,
-      currency: row.sourceCurrency ?? "USD",
+      isForeignPriced: row.sourceCurrency !== null,
       effectivePurchaserId:
         row.purchaserOverrideId ?? row.vendorAccountPartyId ?? soleMailParty,
       lifecycleDisposition: row.lifecycleDisposition,
@@ -761,9 +828,7 @@ async function hydratePurchaseRecords(
       hasItemizedLines,
       isBankOnly: alloc.count > 0 && !hasItemizedLines && !hasOrderEvidence,
       storedValueMinor: storedValueByPurchase.get(row.id) ?? 0n,
-      linkedMailOrderKeys: [
-        ...(mailOrderKeysByPurchase.get(row.id) ?? []),
-      ].sort(),
+      linkedMails,
       trackingNumbers: [...(trackingByPurchase.get(row.id) ?? [])].sort(),
       items,
     });
@@ -1027,11 +1092,7 @@ export async function loadPurchaseDuplicateCandidates(
     loadDistinctFinancePairs(db),
   ]);
 
-  // Build split-charge group candidates first so valid split-charge groups
-  // suppress their two constituent standalone pairs (represented as one group,
-  // not two independent pairs).
   const splitCandidates: PurchaseSplitGroupCandidate[] = [];
-  const pairsCoveredBySplitGroup = new Set<string>();
   for (const raw of rawGroups) {
     const target = recordsById.get(raw.targetId);
     const donorA = recordsById.get(raw.donorAId);
@@ -1040,30 +1101,16 @@ export async function loadPurchaseDuplicateCandidates(
     const markedDistinct =
       distinctPairs.has(identityPairKey("purchase", target.id, donorA.id)) ||
       distinctPairs.has(identityPairKey("purchase", target.id, donorB.id));
-    const groupCandidate: PurchaseSplitGroupCandidate = {
+    splitCandidates.push({
       kind: "group",
       targetId: target.id,
       donorIds: [donorA.id, donorB.id],
       target,
       donors: [donorA, donorB],
       markedDistinct,
-    };
-    const rank = rankEvidence(
-      evaluatePurchaseDuplicateEvidence(groupCandidate),
-    );
-    if (rank !== "none") {
-      splitCandidates.push(groupCandidate);
-      pairsCoveredBySplitGroup.add(
-        identityPairKey("purchase", target.id, donorA.id),
-      );
-      pairsCoveredBySplitGroup.add(
-        identityPairKey("purchase", target.id, donorB.id),
-      );
-    }
+    });
   }
 
-  // Assemble pair candidates, filtering out pairs already represented inside a
-  // qualifying split-charge group unless they carry independent proof.
   const preliminaryPairs: PurchasePairCandidate[] = [];
   const crossStoreEvidenceInfo: {
     readonly leftVendorId: VendorId;
@@ -1085,18 +1132,18 @@ export async function loadPurchaseDuplicateCandidates(
       markedDistinct: distinctPairs.has(pairKey),
       vendorPairCause: null,
     };
-    const evidence = evaluatePurchaseDuplicateEvidence(pairCandidate);
-    const rank = rankEvidence(evidence);
-    if (pairsCoveredBySplitGroup.has(pairKey) && rank !== "proof") {
-      continue;
-    }
     preliminaryPairs.push(pairCandidate);
-    if (left.vendorId !== right.vendorId && rank !== "none") {
-      crossStoreEvidenceInfo.push({
-        leftVendorId: left.vendorId,
-        rightVendorId: right.vendorId,
-        purchaseRankIsLikelyOrProof: rank === "likely" || rank === "proof",
-      });
+    if (left.vendorId !== right.vendorId) {
+      const rank = rankEvidence(
+        evaluatePurchaseDuplicateEvidence(pairCandidate),
+      );
+      if (rank !== "none") {
+        crossStoreEvidenceInfo.push({
+          leftVendorId: left.vendorId,
+          rightVendorId: right.vendorId,
+          purchaseRankIsLikelyOrProof: rank === "likely" || rank === "proof",
+        });
+      }
     }
   }
 
@@ -1145,30 +1192,6 @@ export async function countLikelyCrossStorePurchasePairs(
     sql`${notDeleted(alias)} AND ${sql.identifier(alias)}."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}`;
 
   const q = repositoryQueries(db);
-  const effectiveTotalFor = (alias: string) => {
-    const t = sql.identifier(alias);
-    return sql`CASE
-      WHEN EXISTS (
-        SELECT 1 FROM "FinancialTransactionAllocation" fa
-        WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}
-      ) AND NOT EXISTS (
-        SELECT 1 FROM "Expense" ex
-        WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
-          AND ex."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
-      ) THEN COALESCE(
-        (SELECT sum(fa."amountMinor") FROM "FinancialTransactionAllocation" fa
-         WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}),
-        ${t}."statedTotalMinor"
-      )
-      ELSE COALESCE(
-        ${t}."statedTotalMinor",
-        (SELECT sum(ex."costMinor") FROM "Expense" ex
-         WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
-           AND NOT ex.future AND ex."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
-           AND ex."costMinor" IS NOT NULL)
-      )
-    END`;
-  };
 
   const { rows: pairRows } = await q.execute<PairIdRow>(sql`
     WITH scoped AS MATERIALIZED (
@@ -1178,7 +1201,7 @@ export async function countLikelyCrossStorePurchasePairs(
         p.date,
         p."orderId",
         CASE WHEN p."orderId" IS NOT NULL THEN ${normP} ELSE '' END AS norm_order_id,
-        ${effectiveTotalFor("p")} AS eff_total,
+        ${effectivePurchaseTotalSql("p")} AS eff_total,
         EXISTS (
           SELECT 1 FROM "FinancialTransactionAllocation" fa
           WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
@@ -1198,6 +1221,17 @@ export async function countLikelyCrossStorePurchasePairs(
         AND a.eff_total IS NOT NULL AND a.eff_total > 0
         AND a.eff_total = b.eff_total
         AND (NOT a.has_alloc OR NOT b.has_alloc)
+    ),
+    same_order_equal_total AS (
+      SELECT LEAST(a.id, b.id) AS left_id, GREATEST(a.id, b.id) AS right_id
+      FROM scoped a
+      JOIN scoped b
+        ON a.id < b.id
+        AND a."vendorId" <> b."vendorId"
+        AND a.norm_order_id <> ''
+        AND a.norm_order_id = b.norm_order_id
+        AND a.eff_total IS NOT NULL AND a.eff_total > 0
+        AND a.eff_total = b.eff_total
     ),
     mail_cross_ref AS (
       SELECT LEAST(a.id, b.id) AS left_id, GREATEST(a.id, b.id) AS right_id
@@ -1222,6 +1256,8 @@ export async function countLikelyCrossStorePurchasePairs(
     SELECT left_id::text AS left_id, right_id::text AS right_id
     FROM (
       SELECT left_id, right_id FROM exact_close
+      UNION
+      SELECT left_id, right_id FROM same_order_equal_total
       UNION
       SELECT left_id, right_id FROM mail_cross_ref
     ) pairs
@@ -1281,4 +1317,5 @@ export const purchaseDuplicateDetector = defineDuplicateDetector<
   candidates: (db, scope) => loadPurchaseDuplicateCandidates(db, scope),
   evidence: evaluatePurchaseDuplicateEvidence,
   cause: purchaseDuplicateCause,
+  supportsGroups: true,
 });

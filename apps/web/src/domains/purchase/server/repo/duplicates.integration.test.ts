@@ -158,6 +158,8 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
     });
 
     // 4. Same-store 2 split charges summing to order within 5 cents (-3..+14d) -> ONE group.
+    // Place both donors inside -1..+4d so standalone pairs WOULD rank `possible`
+    // without the core's group-member pair subsumption.
     const splitOrder = await insertFieldsFixture(ctx.db, "purchase", {
       vendorId: storeSplit.id,
       date: "2026-06-10",
@@ -167,13 +169,13 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
     const splitDonor1 = await makeBankOnlyPurchase({
       accountId: account.entityId,
       vendorId: storeSplit.id,
-      date: "2026-06-08",
+      date: "2026-06-11",
       amountMinor: 4_000n,
     });
     const splitDonor2 = await makeBankOnlyPurchase({
       accountId: account.entityId,
       vendorId: storeSplit.id,
-      date: "2026-06-20",
+      date: "2026-06-13",
       amountMinor: 5_998n,
     });
 
@@ -332,13 +334,17 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
       byKey.has(canonicalPairKey("purchase", distinctA.id, distinctB.id)),
     ).toBe(false);
 
-    // Targeted `ids` scope returns the same split group when queried by a donor id, and stays bounded.
+    // Targeted `ids` scope returns the same split group when queried by a donor id,
+    // drops the standalone lower-ranked donor pair, and stays bounded.
     const targeted = await purchaseDuplicateDetector.detect(ctx.db, {
       kind: "ids",
       ids: [splitDonor1.id],
     });
     expect(targeted.nextCursor).toBeNull();
     expect(targeted.results.map((item) => item.key)).toContain(splitGroupKey);
+    expect(targeted.results.map((item) => item.key)).not.toContain(
+      canonicalPairKey("purchase", splitOrder.id, splitDonor1.id),
+    );
 
     // Oversized limit stays bounded and EXPLAIN succeeds cleanly.
     const bounded = await purchaseDuplicateDetector.candidates(ctx.db, {
@@ -420,5 +426,268 @@ describe("Purchase duplicate detector (Postgres integration)", () => {
     const contestedPair = seen.find((item) => item.key === proofKey);
     expect(contestedPair).toBeDefined();
     expect(contestedPair?.rank).toBe("likely");
+  });
+
+  it("handles foreign FX tolerance, support-email bank-only records, store credit suppression/splits, shared multi-order emails, cross-store order numbers, and paid itemized matches", async () => {
+    const account = await makeBankAccount();
+    const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Member Two",
+      kind: "member",
+    });
+
+    const storeFxA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Foreign Shop",
+    });
+    const storeFxB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Foreign Gateway",
+    });
+    const storeSupport = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Support Merchant",
+    });
+    const storeCredit = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Credit Merchant",
+    });
+    const storeSharedMail = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic MultiOrder Merchant",
+    });
+    const storeCrossA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Cross A",
+    });
+    const storeCrossB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Cross B",
+    });
+
+    // 1. Foreign-priced order ($100 EUR->USD estimate) vs bank charge ($100.80, <=1%) at same store (likely) and cross-store (possible).
+    const fxSameOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeFxA.id,
+      date: "2026-01-10",
+      orderId: "FX-1",
+      sourceCurrency: "EUR",
+      statedTotal: 10_000n,
+    });
+    const fxSameBank = await makeBankOnlyPurchase({
+      accountId: account.entityId,
+      vendorId: storeFxA.id,
+      date: "2026-01-11",
+      amountMinor: 10_080n,
+    });
+    const fxCrossOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeFxA.id,
+      date: "2026-02-10",
+      orderId: "FX-2",
+      sourceCurrency: "EUR",
+      statedTotal: 20_000n,
+    });
+    const fxCrossBank = await makeBankOnlyPurchase({
+      accountId: account.entityId,
+      vendorId: storeFxB.id,
+      date: "2026-02-11",
+      amountMinor: 20_150n,
+    });
+
+    // 2. Bank-only Purchase with a linked support email (no orderKeys) still counts as bank-only.
+    const supportOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeSupport.id,
+      date: "2026-03-10",
+      orderId: "SUP-1",
+      statedTotal: 4_200n,
+    });
+    const supportBank = await makeBankOnlyPurchase({
+      accountId: account.entityId,
+      vendorId: storeSupport.id,
+      date: "2026-03-11",
+      amountMinor: 4_200n,
+    });
+    const chatEmail = await insert(ctx.db, "email", {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic@example.test",
+      messageId: "msg-syn-support-chat",
+      checksum: "b".repeat(64),
+      status: "completed",
+      orderKeys: [],
+    });
+    await getDb(ctx.db).insert(emailPurchaseLink).values({
+      emailId: chatEmail.id,
+      purchaseId: supportBank.id,
+      kind: "linked",
+    });
+
+    // 3a. Full store credit suppresses bank-charge match and split group.
+    const fullCreditOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeCredit.id,
+      date: "2026-04-10",
+      orderId: "CRED-FULL",
+      statedTotal: 8_000n,
+    });
+    await getDb(ctx.db).insert(purchasePaymentEvidence).values({
+      purchaseId: fullCreditOrder.id,
+      amountMinor: 8_000n,
+      tender: "stored_value",
+      evidenceIndex: 0,
+    });
+    const fullCreditBank = await makeBankOnlyPurchase({
+      accountId: account.entityId,
+      vendorId: storeCredit.id,
+      date: "2026-04-10",
+      amountMinor: 8_000n,
+    });
+
+    // 3b. Partial store credit ($25 on $100) split-charge group summing to $75 -> ONE likely group.
+    const partCreditOrder = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeCredit.id,
+      date: "2026-05-10",
+      orderId: "CRED-PART",
+      statedTotal: 10_000n,
+    });
+    await getDb(ctx.db).insert(purchasePaymentEvidence).values({
+      purchaseId: partCreditOrder.id,
+      amountMinor: 2_500n,
+      tender: "stored_value",
+      evidenceIndex: 0,
+    });
+    const partDonor1 = await makeBankOnlyPurchase({
+      accountId: account.entityId,
+      vendorId: storeCredit.id,
+      date: "2026-05-11",
+      amountMinor: 3_500n,
+    });
+    const partDonor2 = await makeBankOnlyPurchase({
+      accountId: account.entityId,
+      vendorId: storeCredit.id,
+      date: "2026-05-12",
+      amountMinor: 4_000n,
+    });
+
+    // 4. Two Purchases with different own order numbers linked to the same email -> no match.
+    const multiA = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeSharedMail.id,
+      date: "2026-06-01",
+      orderId: "DIFF-1",
+      statedTotal: 3_100n,
+    });
+    const multiB = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeSharedMail.id,
+      date: "2026-06-01",
+      orderId: "DIFF-2",
+      statedTotal: 4_100n,
+    });
+    const sharedEmail = await insert(ctx.db, "email", {
+      ledgerPartyId: party.id,
+      mailboxId: "synthetic@example.test",
+      messageId: "msg-syn-multi-order",
+      checksum: "c".repeat(64),
+      status: "completed",
+      orderKeys: ["DIFF-1", "DIFF-2"],
+    });
+    await getDb(ctx.db)
+      .insert(emailPurchaseLink)
+      .values([
+        { emailId: sharedEmail.id, purchaseId: multiA.id, kind: "linked" },
+        { emailId: sharedEmail.id, purchaseId: multiB.id, kind: "linked" },
+      ]);
+
+    // 5. Same own order number across two stores with equal totals -> likely.
+    const sameOrderCrossA = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeCrossA.id,
+      date: "2026-07-01",
+      orderId: "SAME-CROSS-9",
+      statedTotal: 5_200n,
+    });
+    const sameOrderCrossB = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeCrossB.id,
+      date: "2026-07-01",
+      orderId: "SAME-CROSS-9",
+      statedTotal: 5_200n,
+    });
+
+    // 6. Unpaid order vs already paid itemized Purchase across stores within 1 day (not both numbered) -> possible.
+    const unpaidCross = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeCrossA.id,
+      date: "2026-08-10",
+      orderId: "ITEM-CROSS-1",
+      statedTotal: 6_300n,
+    });
+    const paidItemizedCross = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: storeCrossB.id,
+      date: "2026-08-11",
+      orderId: null,
+      statedTotal: 6_300n,
+    });
+    const paidTx = await insert(ctx.db, "financialTransaction", {
+      accountId: account.entityId,
+      kind: "purchase",
+      status: "posted",
+      postedDate: "2026-08-11",
+      amount: 6_300n,
+      merchant: "Synthetic Cross B",
+    });
+    await getDb(ctx.db).insert(financialTransactionAllocation).values({
+      transactionId: paidTx.id,
+      purchaseId: paidItemizedCross.id,
+      amountMinor: 6_300n,
+      confirmsMerchant: true,
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      purchaseId: paidItemizedCross.id,
+      name: "Synthetic Item Line",
+      cost: 6_300n,
+      date: "2026-08-11",
+      costType: "materials",
+      lineBasis: "item_line",
+      lineKind: "principal",
+      economicRole: "vendor",
+    });
+
+    const detected = await purchaseDuplicateDetector.detect(ctx.db, {
+      kind: "sweep",
+      limit: 100,
+    });
+    const byKey = new Map(detected.results.map((item) => [item.key, item]));
+
+    expect(
+      byKey.get(canonicalPairKey("purchase", fxSameOrder.id, fxSameBank.id)),
+    ).toMatchObject({ rank: "likely" });
+    expect(
+      byKey.get(canonicalPairKey("purchase", fxCrossOrder.id, fxCrossBank.id)),
+    ).toMatchObject({ rank: "possible" });
+    expect(
+      byKey.get(canonicalPairKey("purchase", supportOrder.id, supportBank.id)),
+    ).toMatchObject({ rank: "likely" });
+    expect(
+      byKey.has(
+        canonicalPairKey("purchase", fullCreditOrder.id, fullCreditBank.id),
+      ),
+    ).toBe(false);
+
+    const partCreditGroupKey = canonicalCandidateKey("purchase", {
+      kind: "group",
+      targetId: partCreditOrder.id,
+      donorIds: [partDonor1.id, partDonor2.id],
+    });
+    expect(byKey.get(partCreditGroupKey)).toMatchObject({ rank: "likely" });
+    expect(
+      byKey.has(
+        canonicalPairKey("purchase", partCreditOrder.id, partDonor1.id),
+      ),
+    ).toBe(false);
+    expect(
+      byKey.has(
+        canonicalPairKey("purchase", partCreditOrder.id, partDonor2.id),
+      ),
+    ).toBe(false);
+
+    expect(byKey.has(canonicalPairKey("purchase", multiA.id, multiB.id))).toBe(
+      false,
+    );
+    expect(
+      byKey.get(
+        canonicalPairKey("purchase", sameOrderCrossA.id, sameOrderCrossB.id),
+      ),
+    ).toMatchObject({ rank: "likely" });
+    expect(
+      byKey.get(
+        canonicalPairKey("purchase", unpaidCross.id, paidItemizedCross.id),
+      ),
+    ).toMatchObject({ rank: "possible" });
   });
 });

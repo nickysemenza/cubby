@@ -121,6 +121,12 @@ export type DuplicateDetectorDefinition<
   ) => Promise<DuplicateCandidateBatch<Candidate, Id>>;
   readonly evidence: (candidate: Candidate) => readonly Evidence[];
   readonly cause?: (candidate: Candidate) => DuplicateCause | null;
+  /**
+   * Set true when `candidates()` can emit multi-record `group` candidates so
+   * `detect()` checks whether standalone lower-ranked pairs on a sweep page
+   * are subsumed by a `likely`/`proof` group anchored on another page.
+   */
+  readonly supportsGroups?: boolean;
 };
 
 export type DuplicateDetector<
@@ -256,6 +262,13 @@ const RANK_BY_LEVEL: readonly DuplicateRank[] = [
   "proof",
 ];
 
+const RANK_LEVEL: Readonly<Record<DuplicateRank, number>> = {
+  none: 0,
+  possible: 1,
+  likely: 2,
+  proof: 3,
+};
+
 /**
  * Shared, pure ranking of a single candidate's evidence before applying the
  * single-match rule:
@@ -327,6 +340,47 @@ export function applySingleMatchRule<
 }
 
 /**
+ * Drops standalone `pair` candidates that are strictly lower-ranked than a
+ * `likely` or `proof` `group` candidate containing both members of the pair.
+ * Keeps pairs that rank equal to or higher than the covering group.
+ */
+export function dropSubsumedGroupMemberPairs<
+  T extends {
+    readonly candidate: DuplicateCandidateBase<string>;
+    readonly memberIds: readonly string[];
+    readonly rank: DuplicateRank;
+  },
+>(items: readonly T[], externalGroups: readonly T[] = []): T[] {
+  const activeGroups: {
+    readonly members: ReadonlySet<string>;
+    readonly level: number;
+  }[] = [];
+
+  for (const item of [...items, ...externalGroups]) {
+    if (
+      item.candidate.kind === "group" &&
+      (item.rank === "likely" || item.rank === "proof")
+    ) {
+      activeGroups.push({
+        members: new Set(item.memberIds),
+        level: RANK_LEVEL[item.rank],
+      });
+    }
+  }
+  if (activeGroups.length === 0) return [...items];
+
+  return items.filter((item) => {
+    if (item.candidate.kind !== "pair") return true;
+    const pairLevel = RANK_LEVEL[item.rank];
+    return !activeGroups.some(
+      (group) =>
+        pairLevel < group.level &&
+        item.memberIds.every((id) => group.members.has(id)),
+    );
+  });
+}
+
+/**
  * Declare a read-only duplicate detector for an entity type.
  * The core owns canonical keys, ranking, single-match proof enforcement,
  * evidence digests, and optional cause propagation with zero type branches.
@@ -368,7 +422,7 @@ export function defineDuplicateDetector<
   const evaluate = (
     candidates: readonly Candidate[],
   ): readonly DetectedDuplicate<Candidate, Evidence, Id>[] =>
-    applySingleMatchRule(evaluateRaw(candidates));
+    dropSubsumedGroupMemberPairs(applySingleMatchRule(evaluateRaw(candidates)));
 
   const detect = async (
     db: Database,
@@ -378,30 +432,43 @@ export function defineDuplicateDetector<
     const batch = await definition.candidates(db, scope);
     let evaluated = applySingleMatchRule(evaluateRaw(batch.candidates));
 
-    // A sweep page (or partial id lookup) may not include every candidate pair
-    // touching the endpoints of a `proof` match. Run one bounded `ids` query
-    // for those endpoints so the single-match rule checks the full graph on
-    // both sides without emitting out-of-page pairs.
-    const proofCandidates = evaluated.filter((item) => item.rank === "proof");
-    if (proofCandidates.length > 0) {
-      const requestedIdSet =
-        scope.kind === "ids" ? new Set<string>(scope.ids) : null;
-      const memberIdsToVerify = [
-        ...new Set(
-          proofCandidates.flatMap((item) =>
-            requestedIdSet
-              ? item.memberIds.filter((id) => !requestedIdSet.has(id))
-              : [...item.memberIds],
-          ),
-        ),
-      ];
-      if (memberIdsToVerify.length > 0) {
-        const peerBatch = await definition.candidates(db, {
-          kind: "ids",
-          ids: memberIdsToVerify,
-        });
+    // A sweep page (or partial id lookup) may not include every candidate
+    // touching the endpoints of a `proof` match or a `possible` pair that
+    // belongs to a multi-member `group` anchored on another page. Run at most
+    // one bounded `ids` lookup to verify both without emitting out-of-page rows.
+    const requestedIdSet =
+      scope.kind === "ids" ? new Set<string>(scope.ids) : null;
+    const proofMemberIds = evaluated
+      .filter((item) => item.rank === "proof")
+      .flatMap((item) =>
+        requestedIdSet
+          ? item.memberIds.filter((id) => !requestedIdSet.has(id))
+          : [...item.memberIds],
+      );
+    const sweepSubsumablePairIds =
+      scope.kind === "sweep" && definition.supportsGroups
+        ? evaluated
+            .filter(
+              (item) =>
+                item.candidate.kind === "pair" &&
+                (item.rank === "possible" || item.rank === "likely"),
+            )
+            .flatMap((item) => [...item.memberIds])
+        : [];
+    const memberIdsToVerify = [
+      ...new Set([...proofMemberIds, ...sweepSubsumablePairIds]),
+    ];
+
+    let externalGroups: DetectedDuplicate<Candidate, Evidence, Id>[] = [];
+    if (memberIdsToVerify.length > 0) {
+      const peerBatch = await definition.candidates(db, {
+        kind: "ids",
+        ids: memberIdsToVerify,
+      });
+      const evaluatedPeers = evaluateRaw(peerBatch.candidates);
+      if (proofMemberIds.length > 0) {
         const externalMatches = new Map<string, Set<string>>();
-        for (const peer of evaluateRaw(peerBatch.candidates)) {
+        for (const peer of evaluatedPeers) {
           if (peer.rank === "none") continue;
           for (const memberId of peer.memberIds) {
             let set = externalMatches.get(memberId);
@@ -414,7 +481,14 @@ export function defineDuplicateDetector<
         }
         evaluated = applySingleMatchRule(evaluated, externalMatches);
       }
+      externalGroups = applySingleMatchRule(evaluatedPeers).filter(
+        (peer) =>
+          peer.candidate.kind === "group" &&
+          (peer.rank === "likely" || peer.rank === "proof"),
+      );
     }
+
+    evaluated = dropSubsumedGroupMemberPairs(evaluated, externalGroups);
 
     const results = options?.includeNone
       ? evaluated

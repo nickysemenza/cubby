@@ -14,16 +14,22 @@ import type { KnownDuplicateEvidenceItem } from "~/server/generic/duplicates/wor
 /** Small rounding or estimated-tax gap (5 cents) between an order total and its card charge. */
 export const PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR = 5n;
 
-/** Same-store unpaid order to bank-only charge exact-amount window (18/19 live precision). */
+/** Maximum FX drift (100 bps = 1%) allowed between a foreign-priced order's estimated USD total and the posted card charge. */
+export const PURCHASE_FOREIGN_TOTAL_TOLERANCE_BPS = 100n;
+
+/** Basis-point denominator for percentage tolerance checks. */
+export const PURCHASE_TOLERANCE_BPS_DENOMINATOR = 10_000n;
+
+/** Same-store bank charges normally post within 5 days of an unpaid order. */
 export const PURCHASE_SAME_STORE_EXACT_WINDOW_DAYS = 5;
 
-/** Cross-store exact-amount window with ~15:1 true-to-chance ratio in live data. */
+/** Across different store names, an exact-amount match within 1 day strongly indicates the same purchase. */
 export const PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS = 1;
 
-/** Cross-store exact-amount window with ~1:1 true-to-chance ratio; 6+ days is coincidence. */
+/** Across different store names, an exact-amount match 2–5 days away is weak; wider gaps are coincidence. */
 export const PURCHASE_CROSS_STORE_EXACT_WEAK_WINDOW_DAYS = 5;
 
-/** Same-store near-total (within 5 cents) match window. */
+/** Same-store near-total (within 5 cents or FX tolerance) match window. */
 export const PURCHASE_SAME_STORE_NEAR_TOTAL_WINDOW_DAYS = 2;
 
 /** Same-store gap fully explained by recorded gift card or store credit match window. */
@@ -52,6 +58,12 @@ export type PurchaseDuplicateItem = {
   readonly title: string | null;
 };
 
+export type PurchaseLinkedMail = {
+  readonly emailId: string;
+  readonly orderKeys: readonly string[];
+  readonly trackingNumbers?: readonly string[];
+};
+
 export type PurchaseDuplicateRecord = {
   readonly id: PurchaseId;
   readonly shortcode: string;
@@ -59,7 +71,8 @@ export type PurchaseDuplicateRecord = {
   readonly vendorName: string;
   readonly date: string | null;
   readonly orderId: string | null;
-  readonly currency: string;
+  /** True when the paperwork was stated in a foreign currency (`sourceCurrency` is set); stored amounts are always USD. */
+  readonly isForeignPriced: boolean;
   readonly effectivePurchaserId: string | null;
   readonly lifecycleDisposition: "active" | "cancelled" | "refunded";
   readonly isReplacementOrder: boolean;
@@ -70,10 +83,10 @@ export type PurchaseDuplicateRecord = {
   readonly hasItemizedLines: boolean;
   /** True when the Purchase is a bank-only record with no order evidence or itemization. */
   readonly isBankOnly: boolean;
-  /** Sum of recorded gift card or store credit (`stored_value`) payment evidence in minor units. */
+  /** Sum of recorded gift card or store credit (`stored_value`) payment evidence in USD minor units. */
   readonly storedValueMinor: bigint;
-  /** Order keys extracted from Emails linked to this Purchase (raw or normalized). */
-  readonly linkedMailOrderKeys: readonly string[];
+  /** Emails linked to this Purchase with their extracted order keys. */
+  readonly linkedMails: readonly PurchaseLinkedMail[];
   /** Normalized tracking numbers from Shipments or linked Emails on this Purchase. */
   readonly trackingNumbers: readonly string[];
   /** Item-level evidence (Product ids and item titles) for same-item comparison. */
@@ -93,6 +106,7 @@ export type PurchasePairCandidate = Extract<
   readonly vendorPairCause: DuplicateCause | null;
 };
 
+/** Split-charge duplicate group; limited to exactly two same-store donors. */
 export type PurchaseSplitGroupCandidate = Extract<
   DuplicateCandidateBase<PurchaseId>,
   { kind: "group" }
@@ -108,11 +122,11 @@ export type PurchaseDuplicateCandidate =
 
 export type PurchaseDuplicateEvidence = KnownDuplicateEvidenceItem<
   | "marked_distinct"
-  | "different_currency"
   | "different_purchaser"
   | "cancelled_purchase"
   | "replacement_order"
   | "same_order_number_same_store"
+  | "same_order_number_cross_store_equal_total"
   | "own_order_number_in_other_linked_mail"
   | "shared_order_number_both_numbered"
   | "shared_linked_mail_order_number"
@@ -121,6 +135,7 @@ export type PurchaseDuplicateEvidence = KnownDuplicateEvidenceItem<
   | "same_store_exact_total_bank_match"
   | "cross_store_exact_total_close_date"
   | "cross_store_exact_total_near_date"
+  | "cross_store_foreign_near_total"
   | "same_store_near_total"
   | "same_store_stored_value_gap"
   | "same_store_smaller_charge_unexplained"
@@ -131,7 +146,19 @@ export type PurchaseDuplicateEvidence = KnownDuplicateEvidenceItem<
 
 const absBigInt = (value: bigint): bigint => (value < 0n ? -value : value);
 
-/** Effective minor-unit total used for duplicate comparison. */
+/** Whether `absDiff` falls within the foreign-priced tolerance (at least 5 cents, up to 1% of the order). */
+export function isWithinForeignTolerance(
+  absDiffMinor: bigint,
+  orderTotalMinor: bigint,
+): boolean {
+  return (
+    absDiffMinor <= PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR ||
+    absDiffMinor * PURCHASE_TOLERANCE_BPS_DENOMINATOR <=
+      orderTotalMinor * PURCHASE_FOREIGN_TOTAL_TOLERANCE_BPS
+  );
+}
+
+/** Effective USD minor-unit total used for duplicate comparison. */
 export function effectivePurchaseTotalMinor(
   record: PurchaseDuplicateRecord,
 ): bigint | null {
@@ -157,15 +184,37 @@ const isEmptyNumberedOrder = (record: PurchaseDuplicateRecord): boolean => {
   return total === null || total === 0n;
 };
 
-const normalizedMailKeys = (record: PurchaseDuplicateRecord): Set<string> =>
-  new Set(record.linkedMailOrderKeys.map(normalizeOrderKey).filter(Boolean));
+const normalizedMailKeys = (
+  record: PurchaseDuplicateRecord,
+  excludeEmailIds?: ReadonlySet<string>,
+): Set<string> => {
+  const keys = new Set<string>();
+  for (const mail of record.linkedMails) {
+    if (excludeEmailIds?.has(mail.emailId)) continue;
+    for (const raw of mail.orderKeys) {
+      const normalized = normalizeOrderKey(raw);
+      if (normalized) keys.add(normalized);
+    }
+  }
+  return keys;
+};
 
 const normalizedTrackingNumbers = (
   record: PurchaseDuplicateRecord,
-): Set<string> =>
-  new Set(
+  excludeEmailIds?: ReadonlySet<string>,
+): Set<string> => {
+  const numbers = new Set(
     record.trackingNumbers.map(shipmentTrackingComparisonKey).filter(Boolean),
   );
+  for (const mail of record.linkedMails) {
+    if (excludeEmailIds?.has(mail.emailId)) continue;
+    for (const raw of mail.trackingNumbers ?? []) {
+      const key = shipmentTrackingComparisonKey(raw);
+      if (key) numbers.add(key);
+    }
+  }
+  return numbers;
+};
 
 function findSharedItem(
   left: PurchaseDuplicateRecord,
@@ -207,19 +256,6 @@ function collectCommonVetoes(
     });
   }
   const first = records[0]!;
-  for (const other of records.slice(1)) {
-    if (other.currency !== first.currency) {
-      items.push({
-        code: "different_currency",
-        weight: "veto",
-        facts: {
-          leftCurrency: first.currency,
-          rightCurrency: other.currency,
-        },
-      });
-      break;
-    }
-  }
   for (const other of records.slice(1)) {
     if (
       !arePurchasersCompatible(
@@ -300,6 +336,8 @@ function evaluateSplitGroupEvidence(
   ) {
     return items;
   }
+  // Orders covered entirely by store credit expect no card charges.
+  if (target.storedValueMinor >= targetTotal) return items;
 
   const offsetA = plainDateDaysBetween(target.date, donorA.date);
   const offsetB = plainDateDaysBetween(target.date, donorB.date);
@@ -308,16 +346,27 @@ function evaluateSplitGroupEvidence(
     offset <= PURCHASE_SPLIT_CHARGE_AFTER_DAYS;
   if (!withinWindow(offsetA) || !withinWindow(offsetB)) return items;
 
-  const diff = absBigInt(targetTotal - (totalA + totalB));
-  if (diff <= PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR) {
+  const donorSum = totalA + totalB;
+  const plainDiff = absBigInt(targetTotal - donorSum);
+  const netTarget =
+    target.storedValueMinor > 0n ? targetTotal - target.storedValueMinor : null;
+  const netDiff = netTarget !== null ? absBigInt(netTarget - donorSum) : null;
+
+  const matchedDiff =
+    netDiff !== null && netDiff <= PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR
+      ? netDiff
+      : plainDiff <= PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR
+        ? plainDiff
+        : null;
+
+  if (matchedDiff !== null) {
     items.push({
       code: "same_store_split_charges",
       weight: "strong",
       facts: {
         orderTotalMinor: targetTotal,
         donorTotalsMinor: [totalA, totalB],
-        differenceMinor: diff,
-        currency: target.currency,
+        differenceMinor: matchedDiff,
         dayOffsets: [offsetA, offsetB],
       },
     });
@@ -329,12 +378,17 @@ function evaluateOrderAndTrackingEvidence(
   left: PurchaseDuplicateRecord,
   right: PurchaseDuplicateRecord,
   sameStore: boolean,
+  leftTotal: bigint | null,
+  rightTotal: bigint | null,
 ): PurchaseDuplicateEvidence[] {
   const items: PurchaseDuplicateEvidence[] = [];
   const leftKey = ownOrderKey(left);
   const rightKey = ownOrderKey(right);
   const leftMail = normalizedMailKeys(left);
   const rightMail = normalizedMailKeys(right);
+  const differentOwnNumbers =
+    leftKey !== "" && rightKey !== "" && leftKey !== rightKey;
+  let sharedEmailIds: ReadonlySet<string> | undefined;
 
   if (leftKey !== "" && rightKey !== "") {
     if (leftKey === rightKey) {
@@ -343,6 +397,18 @@ function evaluateOrderAndTrackingEvidence(
           code: "same_order_number_same_store",
           weight: "proof",
           facts: { orderNumber: leftKey },
+        });
+      } else if (
+        !sameStore &&
+        leftTotal !== null &&
+        rightTotal !== null &&
+        leftTotal > 0n &&
+        leftTotal === rightTotal
+      ) {
+        items.push({
+          code: "same_order_number_cross_store_equal_total",
+          weight: "strong",
+          facts: { orderNumber: leftKey, amountMinor: leftTotal },
         });
       } else {
         items.push({
@@ -366,11 +432,22 @@ function evaluateOrderAndTrackingEvidence(
           },
         });
       }
-      const crossRefKey = rightMail.has(leftKey)
+      // Two Purchases with different own order numbers mentioned only in the
+      // same email are separate orders: ignore order keys and tracking refs
+      // that come only from shared emails.
+      const leftEmailIds = new Set(left.linkedMails.map((m) => m.emailId));
+      sharedEmailIds = new Set(
+        right.linkedMails
+          .filter((m) => leftEmailIds.has(m.emailId))
+          .map((m) => m.emailId),
+      );
+      const rightOwnMail = normalizedMailKeys(right, sharedEmailIds);
+      const leftOwnMail = normalizedMailKeys(left, sharedEmailIds);
+      const crossRefKey = rightOwnMail.has(leftKey)
         ? leftKey
-        : leftMail.has(rightKey)
+        : leftOwnMail.has(rightKey)
           ? rightKey
-          : [...leftMail].find((key) => rightMail.has(key));
+          : null;
       if (crossRefKey) {
         items.push({
           code: "shared_order_number_both_numbered",
@@ -413,8 +490,14 @@ function evaluateOrderAndTrackingEvidence(
     }
   }
 
-  const leftTracking = normalizedTrackingNumbers(left);
-  const rightTracking = normalizedTrackingNumbers(right);
+  const leftTracking = normalizedTrackingNumbers(
+    left,
+    differentOwnNumbers ? sharedEmailIds : undefined,
+  );
+  const rightTracking = normalizedTrackingNumbers(
+    right,
+    differentOwnNumbers ? sharedEmailIds : undefined,
+  );
   const sharedTracking = [...leftTracking].find((num) =>
     rightTracking.has(num),
   );
@@ -440,6 +523,9 @@ function evaluateUnpaidVsBankEvidence(
   sameStore: boolean,
   daysApart: number,
 ): PurchaseDuplicateEvidence | null {
+  // Fully covered by store credit -> no card charge is expected.
+  if (order.storedValueMinor >= orderTotal) return null;
+
   const dayOffset = plainDateDaysBetween(order.date!, bank.date!);
   const signedDiff = orderTotal - bankTotal;
   const absDiff = absBigInt(signedDiff);
@@ -450,11 +536,7 @@ function evaluateUnpaidVsBankEvidence(
         ? {
             code: "same_store_exact_total_bank_match",
             weight: "strong",
-            facts: {
-              amountMinor: orderTotal,
-              currency: order.currency,
-              daysApart,
-            },
+            facts: { amountMinor: orderTotal, daysApart },
           }
         : null;
     }
@@ -462,23 +544,44 @@ function evaluateUnpaidVsBankEvidence(
       return {
         code: "cross_store_exact_total_close_date",
         weight: "strong",
-        facts: { amountMinor: orderTotal, currency: order.currency, daysApart },
+        facts: { amountMinor: orderTotal, daysApart },
       };
     }
     if (daysApart <= PURCHASE_CROSS_STORE_EXACT_WEAK_WINDOW_DAYS) {
       return {
         code: "cross_store_exact_total_near_date",
         weight: "weak",
-        facts: { amountMinor: orderTotal, currency: order.currency, daysApart },
+        facts: { amountMinor: orderTotal, daysApart },
       };
     }
     return null;
   }
 
-  if (!sameStore) return null;
+  if (!sameStore) {
+    if (
+      order.isForeignPriced &&
+      daysApart <= PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS &&
+      isWithinForeignTolerance(absDiff, orderTotal)
+    ) {
+      return {
+        code: "cross_store_foreign_near_total",
+        weight: "weak",
+        facts: {
+          orderTotalMinor: orderTotal,
+          chargeTotalMinor: bankTotal,
+          differenceMinor: absDiff,
+          daysApart,
+        },
+      };
+    }
+    return null;
+  }
 
+  const withinSameStoreNearTotal =
+    absDiff <= PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR ||
+    (order.isForeignPriced && isWithinForeignTolerance(absDiff, orderTotal));
   if (
-    absDiff <= PURCHASE_NEAR_TOTAL_TOLERANCE_MINOR &&
+    withinSameStoreNearTotal &&
     daysApart <= PURCHASE_SAME_STORE_NEAR_TOTAL_WINDOW_DAYS
   ) {
     return {
@@ -488,7 +591,6 @@ function evaluateUnpaidVsBankEvidence(
         orderTotalMinor: orderTotal,
         chargeTotalMinor: bankTotal,
         differenceMinor: absDiff,
-        currency: order.currency,
         daysApart,
       },
     };
@@ -507,7 +609,6 @@ function evaluateUnpaidVsBankEvidence(
         orderTotalMinor: orderTotal,
         chargeTotalMinor: bankTotal,
         storedValueMinor: order.storedValueMinor,
-        currency: order.currency,
         daysApart,
       },
     };
@@ -524,7 +625,6 @@ function evaluateUnpaidVsBankEvidence(
         orderTotalMinor: orderTotal,
         chargeTotalMinor: bankTotal,
         differenceMinor: signedDiff,
-        currency: order.currency,
         dayOffset,
       },
     };
@@ -536,46 +636,62 @@ function evaluateAmountAndDateEvidence(
   left: PurchaseDuplicateRecord,
   right: PurchaseDuplicateRecord,
   sameStore: boolean,
+  leftTotal: bigint | null,
+  rightTotal: bigint | null,
 ): PurchaseDuplicateEvidence[] {
   if (left.date === null || right.date === null) return [];
   const items: PurchaseDuplicateEvidence[] = [];
-  const leftTotal = effectivePurchaseTotalMinor(left);
-  const rightTotal = effectivePurchaseTotalMinor(right);
   const daysApart = Math.abs(plainDateDaysBetween(left.date, right.date));
 
-  const unpaidAndBank =
-    left.allocationCount === 0 && isBankOnlyWithoutNumber(right)
+  const unpaidAndPaid =
+    left.allocationCount === 0 && right.allocationCount > 0
       ? {
           order: left,
           orderTotal: leftTotal,
-          bank: right,
-          bankTotal: rightTotal,
+          paid: right,
+          paidTotal: rightTotal,
         }
-      : right.allocationCount === 0 && isBankOnlyWithoutNumber(left)
+      : right.allocationCount === 0 && left.allocationCount > 0
         ? {
             order: right,
             orderTotal: rightTotal,
-            bank: left,
-            bankTotal: leftTotal,
+            paid: left,
+            paidTotal: leftTotal,
           }
         : null;
 
   if (
-    unpaidAndBank &&
-    unpaidAndBank.orderTotal !== null &&
-    unpaidAndBank.bankTotal !== null &&
-    unpaidAndBank.orderTotal > 0n &&
-    unpaidAndBank.bankTotal > 0n
+    unpaidAndPaid &&
+    unpaidAndPaid.orderTotal !== null &&
+    unpaidAndPaid.paidTotal !== null &&
+    unpaidAndPaid.orderTotal > 0n &&
+    unpaidAndPaid.paidTotal > 0n
   ) {
-    const bankMatch = evaluateUnpaidVsBankEvidence(
-      unpaidAndBank.order,
-      unpaidAndBank.orderTotal,
-      unpaidAndBank.bank,
-      unpaidAndBank.bankTotal,
-      sameStore,
-      daysApart,
-    );
-    if (bankMatch) items.push(bankMatch);
+    const { order, orderTotal, paid, paidTotal } = unpaidAndPaid;
+    if (isBankOnlyWithoutNumber(paid)) {
+      const bankMatch = evaluateUnpaidVsBankEvidence(
+        order,
+        orderTotal,
+        paid,
+        paidTotal,
+        sameStore,
+        daysApart,
+      );
+      if (bankMatch) items.push(bankMatch);
+    } else if (
+      !sameStore &&
+      paid.hasItemizedLines &&
+      order.storedValueMinor < orderTotal &&
+      orderTotal === paidTotal &&
+      daysApart <= PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS &&
+      !(ownOrderKey(order) !== "" && ownOrderKey(paid) !== "")
+    ) {
+      items.push({
+        code: "cross_store_exact_total_near_date",
+        weight: "weak",
+        facts: { amountMinor: orderTotal, daysApart },
+      });
+    }
   }
 
   if (
@@ -594,7 +710,6 @@ function evaluateAmountAndDateEvidence(
         weight: "strong",
         facts: {
           amountMinor: leftTotal,
-          currency: left.currency,
           date: left.date,
           itemTitle: sharedItem.title,
           productId: sharedItem.productId,
@@ -633,14 +748,28 @@ function evaluatePairEvidence(
 ): PurchaseDuplicateEvidence[] {
   const { left, right } = candidate;
   const sameStore = left.vendorId === right.vendorId;
+  const leftTotal = effectivePurchaseTotalMinor(left);
+  const rightTotal = effectivePurchaseTotalMinor(right);
   return [
     ...collectCommonVetoes(
       [left, right],
       candidate.markedDistinct,
       candidate.replacementLinked ?? false,
     ),
-    ...evaluateOrderAndTrackingEvidence(left, right, sameStore),
-    ...evaluateAmountAndDateEvidence(left, right, sameStore),
+    ...evaluateOrderAndTrackingEvidence(
+      left,
+      right,
+      sameStore,
+      leftTotal,
+      rightTotal,
+    ),
+    ...evaluateAmountAndDateEvidence(
+      left,
+      right,
+      sameStore,
+      leftTotal,
+      rightTotal,
+    ),
   ];
 }
 

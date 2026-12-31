@@ -1,6 +1,4 @@
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
-import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
-import { expenseLineBasisSchema } from "@cubby/schemas/expense-line-kind";
 import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { MIN_COMPACT_MERCHANT_KEY_LENGTH } from "@cubby/schemas/statement-answers";
@@ -9,7 +7,10 @@ import { and, asc, gt, inArray, sql, type SQL } from "drizzle-orm";
 import { identityPairKey } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { PURCHASE_CROSS_STORE_EXACT_STRONG_WINDOW_DAYS } from "~/domains/purchase/server/policy/duplicates";
-import { countLikelyCrossStorePurchasePairs } from "~/domains/purchase/server/repo/duplicates";
+import {
+  countLikelyCrossStorePurchasePairs,
+  effectivePurchaseTotalSql,
+} from "~/domains/purchase/server/repo/duplicates";
 import {
   evaluateVendorDuplicateEvidence,
   STORE_SPELLING_LONG_MAX_EDIT_DISTANCE,
@@ -74,31 +75,7 @@ export function buildVendorCandidatePairsSql(
 
   const activePurchase = (alias: string) =>
     sql`${notDeleted(alias)} AND ${sql.identifier(alias)}."lifecycleDisposition" <> ${purchaseLifecycleDisposition.enum.cancelled}`;
-
-  const effectiveTotalFor = (alias: string) => {
-    const t = sql.identifier(alias);
-    return sql`CASE
-      WHEN EXISTS (
-        SELECT 1 FROM "FinancialTransactionAllocation" fa
-        WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}
-      ) AND NOT EXISTS (
-        SELECT 1 FROM "Expense" ex
-        WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
-          AND ex."lineBasis" = ${expenseLineBasisSchema.enum.item_line}
-      ) THEN COALESCE(
-        (SELECT sum(fa."amountMinor") FROM "FinancialTransactionAllocation" fa
-         WHERE fa."purchaseId" = ${t}.id AND ${notDeleted("fa")}),
-        ${t}."statedTotalMinor"
-      )
-      ELSE COALESCE(
-        ${t}."statedTotalMinor",
-        (SELECT sum(ex."costMinor") FROM "Expense" ex
-         WHERE ex."purchaseId" = ${t}.id AND ${notDeleted("ex")}
-           AND NOT ex.future AND ex."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
-           AND ex."costMinor" IS NOT NULL)
-      )
-    END`;
-  };
+  const effBp = effectivePurchaseTotalSql("bp");
 
   return sql`
     WITH live_vendors AS MATERIALIZED (
@@ -254,7 +231,7 @@ export function buildVendorCandidatePairsSql(
         v."systemKey",
         p.date,
         CASE WHEN p."orderId" IS NOT NULL THEN ${normP} ELSE '' END AS norm_order_id,
-        ${effectiveTotalFor("p")} AS eff_total,
+        ${effectivePurchaseTotalSql("p")} AS eff_total,
         EXISTS (
           SELECT 1 FROM "FinancialTransactionAllocation" fa
           WHERE fa."purchaseId" = p.id AND ${notDeleted("fa")}
@@ -292,8 +269,29 @@ export function buildVendorCandidatePairsSql(
               SELECT 1 FROM "FinancialTransactionAllocation" fa
               WHERE fa."purchaseId" = bp.id AND ${notDeleted("fa")}
             ))
-            AND ${effectiveTotalFor("bp")} = ap.eff_total
+            AND ${effBp} = ap.eff_total
           )
+        )
+    ),
+    cross_purchase_same_order AS (
+      SELECT ${emitPair(sql`ap."vendorId"`, sql`bp."vendorId"`)}
+      FROM anchor_purchases ap
+      JOIN "Purchase" bp
+        ON ${activePurchase("bp")}
+        AND bp."vendorId" <> ap."vendorId"
+        AND bp."orderId" IS NOT NULL
+        AND md5(${normalizedOrderIdSql(sql`bp."orderId"`)}) = md5(ap.norm_order_id)
+        AND ${normalizedOrderIdSql(sql`bp."orderId"`)} = ap.norm_order_id
+      JOIN live_vendors bv
+        ON bv.id = bp."vendorId"
+        AND ${pairOrder(sql`ap."vendorId"`, sql`bv.id`)}
+        AND NOT (ap."systemKey" IS NOT NULL AND bv."systemKey" IS NOT NULL)
+      WHERE ap.norm_order_id <> ''
+        AND ap.eff_total IS NOT NULL
+        AND ap.eff_total > 0
+        AND (
+          bp."statedTotalMinor" = ap.eff_total
+          OR ${effBp} = ap.eff_total
         )
     ),
     cross_purchase_mail AS (
@@ -358,6 +356,8 @@ export function buildVendorCandidatePairsSql(
       SELECT left_id, right_id FROM domain_matches
       UNION
       SELECT left_id, right_id FROM cross_purchase_exact
+      UNION
+      SELECT left_id, right_id FROM cross_purchase_same_order
       UNION
       SELECT left_id, right_id FROM cross_purchase_mail
     ) pairs

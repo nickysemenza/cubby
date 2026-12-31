@@ -9,6 +9,7 @@ import {
   canonicalCandidateKey,
   canonicalPairKey,
   defineDuplicateDetector,
+  dropSubsumedGroupMemberPairs,
   evidenceDigest,
   rankEvidence,
   type DuplicateCandidateBase,
@@ -61,7 +62,6 @@ describe("duplicate detector core", () => {
         orderTotalMinor: 8_001n,
         chargeTotalMinor: 8_000n,
         differenceMinor: 1n,
-        currency: "USD",
         daysApart: 1,
       },
     };
@@ -205,17 +205,120 @@ describe("duplicate detector core", () => {
     expect(res.nextCursor).toEqual({ afterId: "a" });
   });
 
+  it("drops lower-ranked member pairs subsumed by a likely/proof group in pure helper, evaluate(), ids detect(), and cross-page sweep detect()", async () => {
+    const groupABC: MockCandidate = {
+      kind: "group",
+      targetId: "a",
+      donorIds: ["b", "c"],
+      evidence: [{ code: "split_sum", weight: "strong", facts: {} }],
+    };
+    const weakPairAB: MockCandidate = {
+      kind: "pair",
+      leftId: "a",
+      rightId: "b",
+      evidence: [{ code: "undercharge", weight: "weak", facts: {} }],
+    };
+    const weakPairAC: MockCandidate = {
+      kind: "pair",
+      leftId: "a",
+      rightId: "c",
+      evidence: [{ code: "undercharge", weight: "weak", facts: {} }],
+    };
+    const strongPairAB: MockCandidate = {
+      kind: "pair",
+      leftId: "a",
+      rightId: "b",
+      evidence: [{ code: "exact_total", weight: "strong", facts: {} }],
+    };
+    const unrelatedPairAD: MockCandidate = {
+      kind: "pair",
+      leftId: "a",
+      rightId: "d",
+      evidence: [{ code: "undercharge", weight: "weak", facts: {} }],
+    };
+
+    // Pure helper: likely group drops possible member pairs, keeps >= likely member pairs and unrelated pairs.
+    const pureFiltered = dropSubsumedGroupMemberPairs([
+      { candidate: groupABC, memberIds: ["a", "b", "c"], rank: "likely" },
+      { candidate: weakPairAC, memberIds: ["a", "c"], rank: "possible" },
+      { candidate: strongPairAB, memberIds: ["a", "b"], rank: "likely" },
+      {
+        candidate: unrelatedPairAD,
+        memberIds: ["a", "d"],
+        rank: "possible",
+      },
+    ]);
+    expect(pureFiltered.map((row) => row.candidate)).toEqual([
+      groupABC,
+      strongPairAB,
+      unrelatedPairAD,
+    ]);
+
+    // A `possible` group never drops member pairs.
+    const possibleGroup = dropSubsumedGroupMemberPairs([
+      { candidate: groupABC, memberIds: ["a", "b", "c"], rank: "possible" },
+      { candidate: weakPairAB, memberIds: ["a", "b"], rank: "possible" },
+    ]);
+    expect(possibleGroup).toHaveLength(2);
+
+    // `evaluate()` drops subsumed member pairs automatically.
+    const detector = defineDuplicateDetector<"purchase", MockCandidate>({
+      entity: "purchase",
+      supportsGroups: true,
+      candidates: async (_db, scope) => {
+        if (scope.kind === "sweep") {
+          // Simulate a sweep page anchored on `b` that sees `pair(a, b)` but not `group(a, [b, c])`.
+          return {
+            candidates: [weakPairAB, unrelatedPairAD],
+            nextCursor: { afterId: "b" },
+          };
+        }
+        // `ids` lookup returns both the group and any touching pairs.
+        return {
+          candidates: [weakPairAB, weakPairAC, groupABC, unrelatedPairAD],
+          nextCursor: null,
+        };
+      },
+      evidence: (candidate) => candidate.evidence,
+    });
+
+    const evalResults = detector.evaluate([
+      weakPairAB,
+      weakPairAC,
+      groupABC,
+      unrelatedPairAD,
+    ]);
+    expect(evalResults.map((row) => row.key)).toEqual([
+      canonicalCandidateKey("purchase", groupABC),
+      canonicalPairKey("purchase", "a", "d"),
+    ]);
+
+    // `detect()` with `ids` scope drops member pairs subsumed by the group.
+    const idsResults = await detector.detect({} as Database, {
+      kind: "ids",
+      ids: ["b"],
+    });
+    expect(idsResults.results.map((row) => row.key)).toEqual([
+      canonicalCandidateKey("purchase", groupABC),
+      canonicalPairKey("purchase", "a", "d"),
+    ]);
+
+    // `detect()` with `sweep` scope drops a member pair even when the covering group lives on another page.
+    const sweepResults = await detector.detect({} as Database, {
+      kind: "sweep",
+    });
+    expect(sweepResults.results.map((row) => row.key)).toEqual([
+      canonicalPairKey("purchase", "a", "d"),
+    ]);
+    expect(sweepResults.nextCursor).toEqual({ afterId: "b" });
+  });
+
   it("formats every declared Purchase and Store evidence code from the single wording catalog", () => {
     const purchaseSamples: PurchaseDuplicateEvidence[] = [
       {
         code: "marked_distinct",
         weight: "veto",
         facts: { entity: "purchase" },
-      },
-      {
-        code: "different_currency",
-        weight: "veto",
-        facts: { leftCurrency: "USD", rightCurrency: "EUR" },
       },
       {
         code: "different_purchaser",
@@ -236,6 +339,11 @@ describe("duplicate detector core", () => {
         code: "same_order_number_same_store",
         weight: "proof",
         facts: { orderNumber: "ORD-100" },
+      },
+      {
+        code: "same_order_number_cross_store_equal_total",
+        weight: "strong",
+        facts: { orderNumber: "ORD-100", amountMinor: 3_500n },
       },
       {
         code: "own_order_number_in_other_linked_mail",
@@ -265,17 +373,27 @@ describe("duplicate detector core", () => {
       {
         code: "same_store_exact_total_bank_match",
         weight: "strong",
-        facts: { amountMinor: 3_500n, currency: "USD", daysApart: 2 },
+        facts: { amountMinor: 3_500n, daysApart: 2 },
       },
       {
         code: "cross_store_exact_total_close_date",
         weight: "strong",
-        facts: { amountMinor: 3_500n, currency: "USD", daysApart: 1 },
+        facts: { amountMinor: 3_500n, daysApart: 1 },
       },
       {
         code: "cross_store_exact_total_near_date",
         weight: "weak",
-        facts: { amountMinor: 3_500n, currency: "USD", daysApart: 4 },
+        facts: { amountMinor: 3_500n, daysApart: 4 },
+      },
+      {
+        code: "cross_store_foreign_near_total",
+        weight: "weak",
+        facts: {
+          orderTotalMinor: 10_000n,
+          chargeTotalMinor: 10_080n,
+          differenceMinor: 80n,
+          daysApart: 1,
+        },
       },
       {
         code: "same_store_near_total",
@@ -284,7 +402,6 @@ describe("duplicate detector core", () => {
           orderTotalMinor: 8_001n,
           chargeTotalMinor: 8_000n,
           differenceMinor: 1n,
-          currency: "USD",
           daysApart: 1,
         },
       },
@@ -295,7 +412,6 @@ describe("duplicate detector core", () => {
           orderTotalMinor: 10_000n,
           chargeTotalMinor: 7_500n,
           storedValueMinor: 2_500n,
-          currency: "USD",
           daysApart: 0,
         },
       },
@@ -306,7 +422,6 @@ describe("duplicate detector core", () => {
           orderTotalMinor: 10_000n,
           chargeTotalMinor: 6_000n,
           differenceMinor: 4_000n,
-          currency: "USD",
           dayOffset: 2,
         },
       },
@@ -317,7 +432,6 @@ describe("duplicate detector core", () => {
           orderTotalMinor: 10_000n,
           donorTotalsMinor: [4_000n, 6_000n],
           differenceMinor: 0n,
-          currency: "USD",
           dayOffsets: [1, 5],
         },
       },
@@ -326,7 +440,6 @@ describe("duplicate detector core", () => {
         weight: "strong",
         facts: {
           amountMinor: 3_500n,
-          currency: "USD",
           date: "2026-03-01",
           itemTitle: "Ceramic Mug",
           productId: null,
@@ -401,9 +514,13 @@ describe("duplicate detector core", () => {
       const text = formatDuplicateEvidence(sample);
       expect(text.length).toBeGreaterThan(5);
     }
-    expect(formatDuplicateEvidence(purchaseSamples[14]!)).toContain("$0.01");
-    expect(formatDuplicateEvidence(purchaseSamples[17]!)).toContain(
-      "$40.00 + $60.00",
-    );
+    const nearTotalSample = purchaseSamples.find(
+      (sample) => sample.code === "same_store_near_total",
+    )!;
+    const splitSample = purchaseSamples.find(
+      (sample) => sample.code === "same_store_split_charges",
+    )!;
+    expect(formatDuplicateEvidence(nearTotalSample)).toContain("$0.01");
+    expect(formatDuplicateEvidence(splitSample)).toContain("$40 + $60");
   });
 });

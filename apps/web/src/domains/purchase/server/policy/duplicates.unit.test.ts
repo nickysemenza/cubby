@@ -36,7 +36,7 @@ function makeRecord(
     vendorName: "Example Store",
     date: "2026-03-10",
     orderId: null,
-    currency: "USD",
+    isForeignPriced: false,
     effectivePurchaserId: null,
     lifecycleDisposition: "active",
     isReplacementOrder: false,
@@ -47,7 +47,7 @@ function makeRecord(
     hasItemizedLines: false,
     isBankOnly: false,
     storedValueMinor: 0n,
-    linkedMailOrderKeys: [],
+    linkedMails: [],
     trackingNumbers: [],
     items: [],
     ...overrides,
@@ -114,12 +114,12 @@ describe("Purchase duplicate policy — vetoes", () => {
     expect(res.codes).toContain("marked_distinct");
   });
 
-  it("vetoes different currencies", () => {
+  it("does not veto when one side is foreign-priced (stored amounts are always USD)", () => {
     const res = evalRank(
-      pair(baseLeft, makeRecord({ ...baseRight, currency: "EUR" })),
+      pair(baseLeft, makeRecord({ ...baseRight, isForeignPriced: true })),
     );
-    expect(res.rank).toBe("none");
-    expect(res.codes).toContain("different_currency");
+    expect(res.rank).toBe("proof");
+    expect(res.codes).toContain("same_order_number_same_store");
   });
 
   it("vetoes different known purchasers while allowing unknown purchaser on either side", () => {
@@ -218,7 +218,7 @@ describe("Purchase duplicate policy — order numbers and tracking numbers", () 
           id: PUR_2,
           vendorId: VENDOR_B,
           orderId: null,
-          linkedMailOrderKeys: ["Order #a-100"],
+          linkedMails: [{ emailId: "mail-1", orderKeys: ["Order #a-100"] }],
         }),
       ),
     );
@@ -226,7 +226,53 @@ describe("Purchase duplicate policy — order numbers and tracking numbers", () 
     expect(res.codes).toContain("own_order_number_in_other_linked_mail");
   });
 
-  it("caps shared order or tracking number at weak when both Purchases have their own numbers", () => {
+  it("ranks same own order number across different stores strong when totals match and weak when totals differ", () => {
+    const equalTotals = evalRank(
+      pair(
+        makeRecord({
+          id: PUR_1,
+          vendorId: VENDOR_A,
+          orderId: "Order #CROSS-1",
+          statedTotalMinor: 4_500n,
+          expenseTotalMinor: 4_500n,
+        }),
+        makeRecord({
+          id: PUR_2,
+          vendorId: VENDOR_B,
+          orderId: "cross-1",
+          statedTotalMinor: 4_500n,
+          expenseTotalMinor: 4_500n,
+        }),
+      ),
+    );
+    expect(equalTotals.rank).toBe("likely");
+    expect(equalTotals.codes).toContain(
+      "same_order_number_cross_store_equal_total",
+    );
+
+    const diffTotals = evalRank(
+      pair(
+        makeRecord({
+          id: PUR_1,
+          vendorId: VENDOR_A,
+          orderId: "CROSS-1",
+          statedTotalMinor: 4_500n,
+          expenseTotalMinor: 4_500n,
+        }),
+        makeRecord({
+          id: PUR_2,
+          vendorId: VENDOR_B,
+          orderId: "CROSS-1",
+          statedTotalMinor: 5_000n,
+          expenseTotalMinor: 5_000n,
+        }),
+      ),
+    );
+    expect(diffTotals.rank).toBe("possible");
+    expect(diffTotals.codes).toContain("shared_order_number_both_numbered");
+  });
+
+  it("caps shared order or tracking number at weak when both Purchases have their own numbers via separate emails", () => {
     const sharedOrderCrossStore = evalRank(
       pair(
         makeRecord({
@@ -235,6 +281,7 @@ describe("Purchase duplicate policy — order numbers and tracking numbers", () 
           orderId: "A-100",
           statedTotalMinor: 3_500n,
           expenseTotalMinor: 3_500n,
+          linkedMails: [{ emailId: "mail-a", orderKeys: ["A-100"] }],
         }),
         makeRecord({
           id: PUR_2,
@@ -242,7 +289,7 @@ describe("Purchase duplicate policy — order numbers and tracking numbers", () 
           orderId: "P-900",
           statedTotalMinor: 4_500n,
           expenseTotalMinor: 4_500n,
-          linkedMailOrderKeys: ["A-100"],
+          linkedMails: [{ emailId: "mail-b", orderKeys: ["A-100"] }],
         }),
       ),
     );
@@ -269,6 +316,55 @@ describe("Purchase duplicate policy — order numbers and tracking numbers", () 
     );
     expect(sharedTrackingCrossStore.rank).toBe("possible");
     expect(sharedTrackingCrossStore.codes).toContain("shared_tracking_number");
+  });
+
+  it("emits no positive evidence when two Purchases with different own order numbers are only mentioned in the same email (keeps against at same store)", () => {
+    const sharedMail = {
+      emailId: "mail-shared",
+      orderKeys: ["ORD-1", "ORD-2"],
+      trackingNumbers: ["1Z999AA101"],
+    };
+    const sameStore = evalRank(
+      pair(
+        makeRecord({
+          id: PUR_1,
+          vendorId: VENDOR_A,
+          orderId: "ORD-1",
+          statedTotalMinor: 3_000n,
+          linkedMails: [sharedMail],
+        }),
+        makeRecord({
+          id: PUR_2,
+          vendorId: VENDOR_A,
+          orderId: "ORD-2",
+          statedTotalMinor: 4_000n,
+          linkedMails: [sharedMail],
+        }),
+      ),
+    );
+    expect(sameStore.codes).toEqual(["different_own_order_numbers_same_store"]);
+    expect(sameStore.rank).toBe("none");
+
+    const diffStore = evalRank(
+      pair(
+        makeRecord({
+          id: PUR_1,
+          vendorId: VENDOR_A,
+          orderId: "ORD-1",
+          statedTotalMinor: 3_000n,
+          linkedMails: [sharedMail],
+        }),
+        makeRecord({
+          id: PUR_2,
+          vendorId: VENDOR_B,
+          orderId: "ORD-2",
+          statedTotalMinor: 4_000n,
+          linkedMails: [sharedMail],
+        }),
+      ),
+    );
+    expect(diffStore.codes).toEqual([]);
+    expect(diffStore.rank).toBe("none");
   });
 
   it("treats two different own numbers as against at the same store and neutral across different stores", () => {
@@ -449,6 +545,257 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
     ).toBe("none");
   });
 
+  it("foreign-priced unpaid order vs bank charge allows max(5 cents, 1%) tolerance: same-store 2d strong, cross-store 1d weak", () => {
+    const fxOrder = makeRecord({
+      id: PUR_1,
+      vendorId: VENDOR_A,
+      date: "2026-03-10",
+      isForeignPriced: true,
+      statedTotalMinor: 10_000n, // $100 -> 1% = $1.00
+    });
+
+    // Same store: 1% higher/lower within 2 days -> strong (likely).
+    expect(
+      evalRank(
+        pair(
+          fxOrder,
+          makeBankRecord({
+            vendorId: VENDOR_A,
+            date: "2026-03-12",
+            bankAllocationTotalMinor: 10_100n,
+          }),
+        ),
+      ),
+    ).toMatchObject({ rank: "likely", codes: ["same_store_near_total"] });
+    expect(
+      evalRank(
+        pair(
+          fxOrder,
+          makeBankRecord({
+            vendorId: VENDOR_A,
+            date: "2026-03-08",
+            bankAllocationTotalMinor: 9_900n,
+          }),
+        ),
+      ),
+    ).toMatchObject({ rank: "likely", codes: ["same_store_near_total"] });
+    // Same store: > 1% higher ($101.01) -> none; 3 days apart -> none.
+    expect(
+      evalRank(
+        pair(
+          fxOrder,
+          makeBankRecord({
+            vendorId: VENDOR_A,
+            date: "2026-03-10",
+            bankAllocationTotalMinor: 10_101n,
+          }),
+        ),
+      ).rank,
+    ).toBe("none");
+    expect(
+      evalRank(
+        pair(
+          fxOrder,
+          makeBankRecord({
+            vendorId: VENDOR_A,
+            date: "2026-03-13",
+            bankAllocationTotalMinor: 10_100n,
+          }),
+        ),
+      ).rank,
+    ).toBe("none");
+
+    // Cross store: <= 1% within 1 day -> weak (possible); 2 days or > 1% -> none.
+    expect(
+      evalRank(
+        pair(
+          fxOrder,
+          makeBankRecord({
+            vendorId: VENDOR_B,
+            date: "2026-03-11",
+            bankAllocationTotalMinor: 10_100n,
+          }),
+        ),
+      ),
+    ).toMatchObject({
+      rank: "possible",
+      codes: ["cross_store_foreign_near_total"],
+    });
+    expect(
+      evalRank(
+        pair(
+          fxOrder,
+          makeBankRecord({
+            vendorId: VENDOR_B,
+            date: "2026-03-12",
+            bankAllocationTotalMinor: 10_100n,
+          }),
+        ),
+      ).rank,
+    ).toBe("none");
+    expect(
+      evalRank(
+        pair(
+          fxOrder,
+          makeBankRecord({
+            vendorId: VENDOR_B,
+            date: "2026-03-10",
+            bankAllocationTotalMinor: 10_101n,
+          }),
+        ),
+      ).rank,
+    ).toBe("none");
+
+    // Small foreign order ($3.00 -> 1% = 3c) still gets the 5-cent floor.
+    const smallFxOrder = makeRecord({
+      id: PUR_1,
+      vendorId: VENDOR_A,
+      date: "2026-03-10",
+      isForeignPriced: true,
+      statedTotalMinor: 300n,
+    });
+    expect(
+      evalRank(
+        pair(
+          smallFxOrder,
+          makeBankRecord({
+            vendorId: VENDOR_B,
+            date: "2026-03-10",
+            bankAllocationTotalMinor: 305n,
+          }),
+        ),
+      ).rank,
+    ).toBe("possible");
+  });
+
+  it("suppresses unpaid-vs-bank amount rules and split-charge groups when storedValueMinor covers the whole order", () => {
+    const fullCreditOrder = makeRecord({
+      id: PUR_1,
+      vendorId: VENDOR_A,
+      date: "2026-03-10",
+      isForeignPriced: true,
+      statedTotalMinor: 10_000n,
+      storedValueMinor: 10_000n,
+    });
+    // Exact, near/FX, smaller charge, cross-store exact -> all suppressed.
+    expect(
+      evalRank(
+        pair(
+          fullCreditOrder,
+          makeBankRecord({
+            vendorId: VENDOR_A,
+            date: "2026-03-10",
+            bankAllocationTotalMinor: 10_000n,
+          }),
+        ),
+      ).rank,
+    ).toBe("none");
+    expect(
+      evalRank(
+        pair(
+          fullCreditOrder,
+          makeBankRecord({
+            vendorId: VENDOR_A,
+            date: "2026-03-10",
+            bankAllocationTotalMinor: 9_950n,
+          }),
+        ),
+      ).rank,
+    ).toBe("none");
+    expect(
+      evalRank(
+        pair(
+          fullCreditOrder,
+          makeBankRecord({
+            vendorId: VENDOR_A,
+            date: "2026-03-11",
+            bankAllocationTotalMinor: 6_000n,
+          }),
+        ),
+      ).rank,
+    ).toBe("none");
+    expect(
+      evalRank(
+        pair(
+          fullCreditOrder,
+          makeBankRecord({
+            vendorId: VENDOR_B,
+            date: "2026-03-10",
+            bankAllocationTotalMinor: 10_000n,
+          }),
+        ),
+      ).rank,
+    ).toBe("none");
+
+    // Split-charge group is also suppressed when fully covered by store credit.
+    const donorA = makeBankRecord({
+      id: PUR_2,
+      date: "2026-03-11",
+      bankAllocationTotalMinor: 4_000n,
+    });
+    const donorB = makeBankRecord({
+      id: PUR_3,
+      shortcode: "PUR-SYN3",
+      date: "2026-03-12",
+      bankAllocationTotalMinor: 6_000n,
+    });
+    expect(
+      evalRank({
+        kind: "group",
+        targetId: fullCreditOrder.id,
+        donorIds: [donorA.id, donorB.id],
+        target: fullCreditOrder,
+        donors: [donorA, donorB],
+        markedDistinct: false,
+      }).rank,
+    ).toBe("none");
+  });
+
+  it("matches unpaid order vs already paid itemized Purchase across stores within 1 day as weak unless both have own order numbers", () => {
+    const unpaid = makeRecord({
+      id: PUR_1,
+      vendorId: VENDOR_A,
+      date: "2026-03-10",
+      orderId: "ORD-1",
+      statedTotalMinor: 7_500n,
+      expenseTotalMinor: 7_500n,
+    });
+    const paidItemized = makeRecord({
+      id: PUR_2,
+      vendorId: VENDOR_B,
+      date: "2026-03-11",
+      orderId: null,
+      statedTotalMinor: 7_500n,
+      expenseTotalMinor: 7_500n,
+      bankAllocationTotalMinor: 7_500n,
+      allocationCount: 1,
+      hasItemizedLines: true,
+      isBankOnly: false,
+    });
+
+    expect(evalRank(pair(unpaid, paidItemized))).toMatchObject({
+      rank: "possible",
+      codes: ["cross_store_exact_total_near_date"],
+    });
+    // 2 days apart -> none.
+    expect(
+      evalRank(pair(unpaid, { ...paidItemized, date: "2026-03-12" })).rank,
+    ).toBe("none");
+    // Both have own order numbers -> none.
+    expect(
+      evalRank(pair(unpaid, { ...paidItemized, orderId: "ORD-2" })).rank,
+    ).toBe("none");
+    // Same store -> none.
+    expect(
+      evalRank(pair(unpaid, { ...paidItemized, vendorId: VENDOR_A })).rank,
+    ).toBe("none");
+    // Order fully covered by store credit -> none.
+    expect(
+      evalRank(pair({ ...unpaid, storedValueMinor: 7_500n }, paidItemized))
+        .rank,
+    ).toBe("none");
+  });
+
   it("same-store larger gap explained by gift card / store credit strong (<=5d), else unexplained undercharge (-1..+4d weak)", () => {
     const orderWithGiftCard = makeRecord({
       id: PUR_1,
@@ -583,6 +930,45 @@ describe("Purchase duplicate policy — amount and date windows (both boundaries
     expect(
       evalRank(makeGroup("2026-03-10", 4_000n, "2026-03-25", 6_000n)).rank,
     ).toBe("none");
+
+    // Partial store credit ($25 on $100 order): accepts donors summing to $75 OR $100 (within 5 cents).
+    const partialCreditTarget = makeRecord({
+      ...target,
+      storedValueMinor: 2_500n,
+    });
+    const makePartialCreditGroup = (
+      amountA: bigint,
+      amountB: bigint,
+    ): PurchaseSplitGroupCandidate => {
+      const donorA = makeBankRecord({
+        id: PUR_2,
+        date: "2026-03-11",
+        bankAllocationTotalMinor: amountA,
+      });
+      const donorB = makeBankRecord({
+        id: PUR_3,
+        shortcode: "PUR-SYN3",
+        date: "2026-03-12",
+        bankAllocationTotalMinor: amountB,
+      });
+      return {
+        kind: "group",
+        targetId: partialCreditTarget.id,
+        donorIds: [donorA.id, donorB.id],
+        target: partialCreditTarget,
+        donors: [donorA, donorB],
+        markedDistinct: false,
+      };
+    };
+    expect(evalRank(makePartialCreditGroup(3_500n, 4_000n))).toMatchObject({
+      rank: "likely",
+      codes: ["same_store_split_charges"],
+    });
+    expect(evalRank(makePartialCreditGroup(4_000n, 6_000n))).toMatchObject({
+      rank: "likely",
+      codes: ["same_store_split_charges"],
+    });
+    expect(evalRank(makePartialCreditGroup(3_000n, 4_000n)).rank).toBe("none");
   });
 
   it("neither paid + same item + same total + same day is strong; shared Product alone is nothing", () => {
@@ -697,7 +1083,7 @@ describe("Issue #6325 examples and acceptance criteria", () => {
       orderId: "P-900",
       date: "2026-03-10",
       statedTotalMinor: 3_500n,
-      linkedMailOrderKeys: ["A-100"],
+      linkedMails: [{ emailId: "mail-ship", orderKeys: ["A-100"] }],
       items: [{ productId: PROD_1, title: "Linen Napkin Set" }],
     });
     const bothNumbered = evalRank(pair(marketplace, numberedOlder));
