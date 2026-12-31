@@ -855,7 +855,7 @@ describe("cross-store purchase merge", () => {
     }
   });
 
-  it("leaves nothing changed when the last of three donors conflicts", async () => {
+  it("a refusal on the last donor leaves every row unchanged", async () => {
     const world = await seedWorld();
     const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
       name: "Second Member",

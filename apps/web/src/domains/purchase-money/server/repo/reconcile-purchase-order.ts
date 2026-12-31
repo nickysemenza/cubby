@@ -84,7 +84,6 @@ import { effectiveExpenseOutingSql } from "~/domains/expense/server/repo/expense
 import { expenseReceiptRow } from "~/domains/expense/server/repo/helpers";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import { memberHoldsProductLink } from "~/domains/expense/server/repo/product-link-hold";
-import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
 import {
   financialAccountPurchaser,
   soleCardAccess,
@@ -272,6 +271,10 @@ import {
 } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import { PAYMENT_REVIEW_QUESTIONS } from "~/domains/purchase-money/server/repo/payment-match";
 import { hasProtectedRefundExpenseDate } from "~/domains/purchase-money/server/repo/protected-expense-date";
+import {
+  internalStep,
+  softDeleteEntityRows,
+} from "~/domains/purchase-money/server/repo/purchase-event-helpers";
 import { resolveSiblingDomainFromOrderMails } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { readSettlementAdjustmentExpenseId } from "~/domains/purchase-money/server/repo/settlement-adjustment";
 import {
@@ -378,10 +381,8 @@ import {
 } from "~/server/entity-kernel/repo/entity-identity";
 import {
   insertPayloadWithIdentity,
-  redirectAndTombstoneEntityIdentities,
   repointEntityMergeRedirects,
   restoreEntityIdentities,
-  tombstoneEntityIdentities,
 } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
   AppError,
@@ -389,7 +390,6 @@ import {
   createAppError,
 } from "~/server/errors/app-error";
 import {
-  auditedInRun,
   computeChanges,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
@@ -767,14 +767,7 @@ export type ReconcilePurchaseOrderResult =
       observationId?: string;
     };
 
-/**
- * Cubby's own step inside another actor's write: never a member's edit, but
- * part of the same Run.
- */
-function internalStep({ runId, receiptRunId }: ActorContext): ActorContext {
-  const within = runId ?? receiptRunId;
-  return within ? auditedInRun(systemActor(), within) : systemActor();
-}
+export { softDeleteEntityRows };
 
 function txEffectiveDate(
   row: Pick<
@@ -7907,35 +7900,6 @@ async function reconcileBankTransactionTarget(
     actor,
     bookingDecisions,
   });
-}
-
-export async function softDeleteEntityRows(
-  tx: Database,
-  entityKind: "purchase" | "expense",
-  ids: readonly string[],
-  now: Date,
-  mergedIntoId?: string,
-): Promise<void> {
-  if (ids.length === 0) return;
-  const q = repositoryQueries(tx);
-  if (entityKind === "expense")
-    // SAFETY: every "expense" caller passes Expense row ids.
-    await removeExpenseChildren(tx, ids as readonly ExpenseId[]);
-  if (mergedIntoId) {
-    await redirectAndTombstoneEntityIdentities(tx, mergedIntoId, ids, now);
-  } else {
-    await tombstoneEntityIdentities(tx, ids, now, { pruneSnapshots: false });
-  }
-  await q
-    .update(searchDocument)
-    .set({ deletedAt: now })
-    .where(
-      and(
-        eq(searchDocument.entityKind, entityKind),
-        inArray(searchDocument.entityId, [...ids]),
-        notDeleted(searchDocument),
-      ),
-    );
 }
 
 type OrderLineDecisionChoice = {

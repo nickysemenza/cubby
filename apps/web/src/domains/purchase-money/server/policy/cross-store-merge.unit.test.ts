@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  checkCrossStoreMetadataPreflight,
   planCrossStoreSettlement,
   PURCHASE_MERGE_ADJUSTMENT_TOLERANCE_MINOR,
   verifyBankOnlyDonor,
   verifyCrossStoreKeeper,
-  type MergeMetadataRow,
   type VerifyBankOnlyDonorInput,
 } from "./cross-store-merge";
 
@@ -55,23 +53,6 @@ const baseDonor = (): VerifyBankOnlyDonorInput => ({
     },
   ],
   protectedExpenseIds: new Set(),
-});
-
-const metaRow = (
-  overrides: Partial<MergeMetadataRow> = {},
-): MergeMetadataRow => ({
-  id: "p-1",
-  vendorId: "v-order",
-  vendorAccountId: null,
-  accountPartyId: null,
-  purchaserOverrideId: null,
-  itemizationExpectation: null,
-  spendingCategoryId: null,
-  sourceCurrency: null,
-  pointsAccountId: null,
-  pointsUsed: null,
-  lifecycleDisposition: "active",
-  ...overrides,
 });
 
 const settle = (
@@ -193,46 +174,6 @@ describe("verifyCrossStoreKeeper", () => {
   });
 });
 
-describe("checkCrossStoreMetadataPreflight", () => {
-  it("allows different vendorAccountId across stores when buyer party agrees", () => {
-    expect(
-      checkCrossStoreMetadataPreflight(
-        metaRow({ vendorAccountId: "va-order", accountPartyId: "party-a" }),
-        [
-          metaRow({
-            id: "p-2",
-            vendorId: "v-bank",
-            vendorAccountId: "va-bank",
-            accountPartyId: "party-a",
-          }),
-        ],
-        [],
-      ),
-    ).toEqual({ ok: true });
-  });
-
-  it("refuses conflicting purchaser overrides across later donors", () => {
-    expect(
-      checkCrossStoreMetadataPreflight(
-        metaRow(),
-        [
-          metaRow({
-            id: "p-2",
-            vendorId: "v-bank",
-            purchaserOverrideId: "party-a",
-          }),
-          metaRow({
-            id: "p-3",
-            vendorId: "v-bank",
-            purchaserOverrideId: "party-b",
-          }),
-        ],
-        [],
-      ).ok,
-    ).toBe(false);
-  });
-});
-
 describe("planCrossStoreSettlement", () => {
   it("uses RECONCILIATION_TOLERANCE ($0.01) for USD orders", () => {
     expect(PURCHASE_MERGE_ADJUSTMENT_TOLERANCE_MINOR).toBe(1n);
@@ -244,7 +185,19 @@ describe("planCrossStoreSettlement", () => {
     expect(settle({ totalBankAllocatedMinor: 5002n }).ok).toBe(false);
   });
 
-  it("delegates non-manual foreign orders to fx_snap without creating an adjustment line", () => {
+  it("accepts balanced post-snap non-manual foreign orders without adjustment and refuses mismatched totals", () => {
+    expect(
+      settle({
+        sourceCurrency: "EUR",
+        fxStatus: "settled",
+        retainedSpendMinor: 5620n,
+        totalBankAllocatedMinor: 5620n,
+      }),
+    ).toMatchObject({
+      ok: true,
+      mode: "fx_snap",
+      adjustment: { action: "none", deltaMinor: 0n },
+    });
     expect(
       settle({
         sourceCurrency: "EUR",
@@ -252,10 +205,9 @@ describe("planCrossStoreSettlement", () => {
         retainedSpendMinor: 5500n,
         totalBankAllocatedMinor: 5620n,
       }),
-    ).toMatchObject({
-      ok: true,
-      mode: "fx_snap",
-      adjustment: { action: "none", deltaMinor: 0n },
+    ).toEqual({
+      ok: false,
+      reason: expect.stringMatching(/final spending.*does not match payments/i),
     });
   });
 

@@ -1,4 +1,4 @@
-import { type ActorContext, systemActor } from "@cubby/schemas/context";
+import type { ActorContext } from "@cubby/schemas/context";
 import {
   type ExpenseId,
   type PurchaseId,
@@ -12,6 +12,10 @@ import {
   type SettlementAdjustmentPlan,
 } from "~/domains/purchase-money/server/policy/cross-store-merge";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
+import {
+  internalStep,
+  softDeleteEntityRows,
+} from "~/domains/purchase-money/server/repo/purchase-event-helpers";
 import type { Database } from "~/server/db";
 import {
   repositoryQueries,
@@ -24,12 +28,6 @@ import {
 } from "~/server/db/tables/field-provenance";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
-
-const internalStep = ({ runId, receiptRunId }: ActorContext): ActorContext => ({
-  ...systemActor(),
-  ...(runId ? { runId } : {}),
-  ...(receiptRunId ? { receiptRunId } : {}),
-});
 
 /** Reads the Expense id owned by this Purchase's `settlement-adjustment` slot, if active. */
 export async function readSettlementAdjustmentExpenseId(
@@ -60,14 +58,19 @@ export async function applySettlementAdjustment(
     defaultTrade: (typeof purchase.$inferSelect)["defaultTrade"];
     adjustment: SettlementAdjustmentPlan;
     actor: ActorContext;
-    softDeleteExpenses: (ids: readonly ExpenseId[], now: Date) => Promise<void>;
   },
 ): Promise<void> {
-  const { keeperId, defaultTrade, adjustment, actor, softDeleteExpenses } =
-    input;
+  const { keeperId, defaultTrade, adjustment, actor } = input;
   if (adjustment.action === "none") return;
   const q = repositoryQueries(tx);
   const now = new Date();
+  const slot = {
+    channel: "assignment" as const,
+    subject: `purchase:${keeperId}`,
+    slot: SETTLEMENT_ADJUSTMENT_FIELD,
+    field: SETTLEMENT_ADJUSTMENT_FIELD,
+    ...decisionActor(actor),
+  };
 
   if (adjustment.action === "create") {
     const created = await repositoryTransaction(tx, (innerTx) =>
@@ -81,24 +84,12 @@ export async function applySettlementAdjustment(
         economicRole: "vendor",
         costType: "services",
         trade: defaultTrade ?? "other",
-        productId: null,
-        productQuantity: null,
-        productQuantityUnit: null,
-        projectId: null,
-        spendingCategoryId: null,
-        bookingTransactionCode: null,
         future: false,
       }),
     );
-    await q.insert(decision).values({
-      channel: "assignment",
-      subject: `purchase:${keeperId}`,
-      slot: SETTLEMENT_ADJUSTMENT_FIELD,
-      field: SETTLEMENT_ADJUSTMENT_FIELD,
-      kind: "set",
-      value: created.id,
-      ...decisionActor(actor),
-    });
+    await q
+      .insert(decision)
+      .values({ ...slot, kind: "set", value: created.id });
     await logAuditEntry(tx, internalStep(actor), {
       entityKind: "expense",
       entityId: created.id,
@@ -144,16 +135,8 @@ export async function applySettlementAdjustment(
     .update(expense)
     .set({ deletedAt: now, updatedAt: now })
     .where(eq(expense.id, existingId));
-  await softDeleteExpenses([existingId], now);
-  await q.insert(decision).values({
-    channel: "assignment",
-    subject: `purchase:${keeperId}`,
-    slot: SETTLEMENT_ADJUSTMENT_FIELD,
-    field: SETTLEMENT_ADJUSTMENT_FIELD,
-    kind: "release",
-    value: null,
-    ...decisionActor(actor),
-  });
+  await softDeleteEntityRows(tx, "expense", [existingId], now);
+  await q.insert(decision).values({ ...slot, kind: "release", value: null });
   await logAuditEntry(tx, internalStep(actor), {
     entityKind: "expense",
     entityId: existingId,
