@@ -39,7 +39,10 @@ import { KeyNumbers } from "~/ui/domain/key-numbers";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 
-import { expenseSummaryMetrics } from "./expense-summary-metrics";
+import {
+  expenseSummaryMetrics,
+  unpricedExpensesText,
+} from "./expense-summary-metrics";
 
 const columnHelper = createCubbyColumnHelper<ExpenseOut>();
 
@@ -194,25 +197,31 @@ export function ExpenseLedgerSummary({
     ) : (
       "—"
     );
+  const unpricedText = unpricedExpensesText(summary);
   return (
-    <div
-      className={
-        wrap
-          ? "[&_dl]:text-xs"
-          : "whitespace-nowrap [&_dl]:flex-nowrap [&_dl]:text-xs"
-      }
-    >
-      <KeyNumbers
-        layout="inline"
-        label="Spend summary"
-        items={metrics.map(({ id, label, amount, tone }) => ({
-          id,
-          label,
-          value: money(amount),
-          tone,
-        }))}
-      />
-    </div>
+    <>
+      <div
+        className={
+          wrap
+            ? "[&_dl]:text-xs"
+            : "whitespace-nowrap [&_dl]:flex-nowrap [&_dl]:text-xs"
+        }
+      >
+        <KeyNumbers
+          layout="inline"
+          label="Spend summary"
+          items={metrics.map(({ id, label, amount, missing, tone }) => ({
+            id,
+            label,
+            value: missing ?? money(amount),
+            tone,
+          }))}
+        />
+      </div>
+      {unpricedText && (
+        <p className="my-0 text-xs text-muted-foreground">{unpricedText}</p>
+      )}
+    </>
   );
 }
 

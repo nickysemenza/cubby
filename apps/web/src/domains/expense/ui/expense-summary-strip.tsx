@@ -27,11 +27,13 @@ export function ExpenseSummaryStrip({
         loading
           ? []
           : [
-              ...metrics.map(({ id, label, amount, tone }) => ({
+              ...metrics.map(({ id, label, amount, missing, tone }) => ({
                 id,
                 label,
                 value:
-                  amount === undefined ? "Unavailable" : formatCurrency(amount),
+                  amount === undefined
+                    ? (missing ?? "Unavailable")
+                    : formatCurrency(amount),
                 money: amount !== undefined,
                 tone,
               })),
