@@ -29,14 +29,18 @@ const enumPresentation = (
         quiet?: string;
         columnGroup?: string;
         mobile?: { slot: "meta"; priority: number };
+        listHidden?: boolean;
+        listOrder?: number;
       },
 ) => {
-  const { quiet, columnGroup, mobile } =
+  const { quiet, columnGroup, mobile, listHidden, listOrder } =
     typeof options === "string" ? { quiet: options } : (options ?? {});
   return {
     display: {
       ...(mobile ? { mobile } : {}),
       ...(columnGroup ? { columnGroup } : {}),
+      ...(listHidden ? { listHidden } : {}),
+      ...(listOrder !== undefined ? { listOrder } : {}),
       optionRole: "status" as const,
       optionColor: "neutral-status" as const,
       optionGlyph: "info" as const,
@@ -558,7 +562,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         label: "First import",
         reference: { entity: "transactionImport" },
-        display: { columnGroup: "Source" },
+        display: { columnGroup: "Source", listHidden: true },
         validation: readOnly(shortcodeSchema("transactionImport")),
       },
       readField("source", "text", z.string(), {
@@ -571,6 +575,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Source",
           labelPath: "sourceLabel",
           detailLabelPath: "sourceLabel",
+          listHidden: true,
         },
       }),
       labelField("sourceLabel", "The source's registered name"),
@@ -583,7 +588,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         kind: "text",
         label: "Source reference",
-        display: { columnGroup: "Source" },
+        display: { columnGroup: "Source", listHidden: true },
         validation: readOnly(z.string()),
       },
       {
@@ -653,7 +658,7 @@ const { definition, readSchemas } = defineEntityModel({
           ],
         },
         kind: "boolean",
-        display: { columnGroup: "Disposition" },
+        display: { columnGroup: "Disposition", listHidden: true },
         validation: readOnly(z.boolean()),
       },
       {
@@ -671,7 +676,11 @@ const { definition, readSchemas } = defineEntityModel({
         },
         kind: "timestamp",
         nullable: true,
-        display: { columnGroup: "Disposition", format: "timestamp" },
+        display: {
+          columnGroup: "Disposition",
+          format: "timestamp",
+          listHidden: true,
+        },
         validation: readOnly(dateTime.nullable()),
       },
       {
@@ -682,7 +691,7 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         label: "Withdrawal proof",
         reference: { entity: "transactionImport" },
-        display: { columnGroup: "Disposition" },
+        display: { columnGroup: "Disposition", listHidden: true },
         validation: readOnly(shortcodeSchema("transactionImport").nullable()),
       },
       {
@@ -725,7 +734,7 @@ const { definition, readSchemas } = defineEntityModel({
       readField("accountDescriptor", "text", z.string(), {
         column: {},
         audit: true,
-        display: { columnGroup: "Source" },
+        display: { columnGroup: "Source", listHidden: true },
       }),
       {
         audit: true,
@@ -733,7 +742,7 @@ const { definition, readSchemas } = defineEntityModel({
         column: {},
         kind: "date",
         label: "Source date",
-        display: { columnGroup: "Source" },
+        display: { columnGroup: "Source", listOrder: 1 },
         validation: readOnly(plainDate),
       },
       readField("amount", "number", z.number(), {
@@ -744,6 +753,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnBar: true,
           format: "currency",
           summary: "none",
+          listOrder: 3,
         },
       }),
       {
@@ -756,6 +766,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Source",
           format: "currency",
           summary: "none",
+          listHidden: true,
         },
         validation: readOnly(z.number()),
       },
@@ -769,13 +780,14 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Source",
+          listHidden: true,
         },
         validation: readOnly(z.string().nullable()),
       },
       readField("rawDescription", "text", z.string(), {
         column: {},
         audit: true,
-        display: { columnGroup: "Source" },
+        display: { columnGroup: "Source", listOrder: 2 },
       }),
       {
         audit: true,
@@ -795,6 +807,7 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         ...enumPresentation(sourceTransactionRecordProviderStatus.options, {
           columnGroup: "Source",
+          listHidden: true,
         }),
         validation: readOnly(sourceTransactionRecordProviderStatus.nullable()),
       },
@@ -817,6 +830,7 @@ const { definition, readSchemas } = defineEntityModel({
           mobile: { slot: "meta", priority: 20 },
           columnGroup: "Reconciliation",
           labelPath: "accountName",
+          listOrder: 4,
         },
         validation: {
           read: shortcodeSchema("financialAccount").nullable(),
@@ -838,6 +852,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "enum",
         ...enumPresentation(sourceTransactionRecordDisposition.options, {
           columnGroup: "Disposition",
+          listHidden: true,
         }),
         validation: {
           read: sourceTransactionRecordDisposition,
@@ -860,6 +875,7 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         ...enumPresentation(sourceTransactionRecordDispositionReason.options, {
           columnGroup: "Disposition",
+          listHidden: true,
         }),
         validation: {
           read: sourceTransactionRecordDispositionReason.nullable(),
@@ -896,7 +912,7 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         label: "Superseded by",
         reference: { entity: "sourceTransactionRecord" },
-        display: { columnGroup: "Disposition" },
+        display: { columnGroup: "Disposition", listHidden: true },
         validation: {
           read: shortcodeSchema("sourceTransactionRecord").nullable(),
           create: null,
@@ -925,7 +941,7 @@ const { definition, readSchemas } = defineEntityModel({
           update: z.string().nullable().optional(),
         },
       },
-      timestampField("createdAt", { format: "timestamp" }),
+      timestampField("createdAt", { format: "timestamp", listHidden: true }),
       {
         ...timestampField("updatedAt", { list: false, format: "timestamp" }),
         provenance: {
@@ -956,7 +972,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         kind: "text",
         nullable: true,
-        display: { columnGroup: "Reconciliation" },
+        display: { columnGroup: "Reconciliation", listHidden: true },
         validation: readOnly(z.string().nullable()),
       },
       {
@@ -983,6 +999,7 @@ const { definition, readSchemas } = defineEntityModel({
           quiet: "matched",
           columnGroup: "Reconciliation",
           mobile: { slot: "meta", priority: 30 },
+          listOrder: 5,
         }),
         validation: readOnly(sourceTransactionRecordMatchState),
       },
@@ -1007,7 +1024,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "financialTransaction" },
-        display: { columnGroup: "Reconciliation" },
+        display: { columnGroup: "Reconciliation", listOrder: 6 },
         validation: readOnly(
           shortcodeSchema("financialTransaction").nullable(),
         ),
@@ -1022,7 +1039,9 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         display: {
           columnGroup: "Reconciliation",
+          labelPath: "vendorInference.candidates[].vendorName",
           detailLabelPath: "vendorInference.candidates[].vendorName",
+          listHidden: true,
         },
         validation: readOnly(merchantVendorInference.nullable()),
       },

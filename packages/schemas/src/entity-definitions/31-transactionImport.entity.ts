@@ -218,6 +218,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Source",
           labelPath: "sourceLabel",
           detailLabelPath: "sourceLabel",
+          listOrder: 1,
         },
       }),
       labelField("sourceLabel", "The source's registered name"),
@@ -242,6 +243,7 @@ const { definition, readSchemas } = defineEntityModel({
           optionRole: "status",
           optionColor: "neutral-status",
           optionGlyph: "info",
+          listHidden: true,
         },
         control: {
           kind: "select",
@@ -261,13 +263,17 @@ const { definition, readSchemas } = defineEntityModel({
         column: {},
         kind: "number",
         nullable: true,
-        display: { columnGroup: "Rows", columnBar: true },
+        display: { columnGroup: "Rows", columnBar: true, listHidden: true },
         validation: readOnly(z.number().int().nullable()),
       },
       readField("observedAt", "timestamp", dateTime, {
         column: { defaultOverride: "now" },
         audit: true,
-        display: { columnGroup: "Source", format: "timestamp" },
+        display: {
+          columnGroup: "Source",
+          format: "timestamp",
+          listOrder: 2,
+        },
       }),
       {
         audit: true,
@@ -284,7 +290,11 @@ const { definition, readSchemas } = defineEntityModel({
         column: {},
         kind: "timestamp",
         nullable: true,
-        display: { columnGroup: "Execution", format: "timestamp" },
+        display: {
+          columnGroup: "Execution",
+          format: "timestamp",
+          listOrder: 3,
+        },
         validation: readOnly(dateTime.nullable()),
       },
       {
@@ -296,7 +306,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: { list: false },
         validation: readOnly(z.string().nullable()),
       },
-      timestampField("createdAt", { format: "timestamp" }),
+      timestampField("createdAt", { format: "timestamp", listHidden: true }),
       timestampField("updatedAt", { list: false, format: "timestamp" }),
       readField("deletedAt", "timestamp", dateTime.nullable(), {
         output: false,
@@ -311,7 +321,7 @@ const { definition, readSchemas } = defineEntityModel({
           sources: [{ label: "Retained import membership" }],
         },
         kind: "number",
-        display: { columnGroup: "Rows", columnBar: true },
+        display: { columnGroup: "Rows", columnBar: true, listOrder: 4 },
         validation: readOnly(z.number().int().nonnegative()),
       },
     ],

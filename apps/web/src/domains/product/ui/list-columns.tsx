@@ -127,6 +127,8 @@ const productInitialColumnVisibility = (queryClient: QueryClient) => ({
   components: false,
   primaryGtin: false,
   ingredient: false,
+  paidPrices: false,
+  location: false,
   ...entityListHiddenColumns(queryClient, "product"),
 });
 
@@ -386,6 +388,14 @@ export const productListOverride = defineListOverride<
           // field model; they interleave among the declared columns, whose
           // order this keeps.
           place("categoryId");
+          place("brandId");
+          place("owners");
+          place("cost");
+          place("expenseTotal");
+          place("purchaseDate");
+          place("primaryPlacement");
+          place("onHandUnits");
+          place("dataQuality");
           add(
             createSingleEntityInlineLinkColumn(
               queryClient,
@@ -416,7 +426,6 @@ export const productListOverride = defineListOverride<
             ),
           );
           place("categoryFeature");
-          place("brandName");
           place("primaryGtin");
           place("fdc_id");
           place("model");
@@ -425,10 +434,8 @@ export const productListOverride = defineListOverride<
           place("upcPresence");
           place("notesPresence");
           place("stockTracked");
-          place("dataQuality");
           place("dataGaps");
           place("externalIds");
-          place("cost");
           place("price");
           place("unitPrice");
           add(
@@ -453,12 +460,10 @@ export const productListOverride = defineListOverride<
               cell: ({ row }) => <PaidPriceCell id={row.original.id} />,
             }),
           );
-          place("expenseTotal");
           place("servingAsLocations");
           place("componentCount");
           place("ledgerExpectedQuantity");
           place("quantityVariance");
-          place("purchaseDate");
           place("food");
           add(
             createInventoryEntriesColumn(
@@ -513,7 +518,6 @@ export const productListOverride = defineListOverride<
               },
             ),
           );
-          place("owners");
           place("tags");
           place("expenseCount");
           rest();

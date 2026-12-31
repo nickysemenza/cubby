@@ -197,7 +197,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
-        display: { columnGroup: "Evidence", width: "xl" },
+        display: { columnGroup: "Evidence", listHidden: true, width: "xl" },
         validation: defaultVal(z.string().nullable(), null),
       },
       {

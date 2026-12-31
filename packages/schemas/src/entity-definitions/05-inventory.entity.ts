@@ -458,8 +458,6 @@ const { definition, readSchemas } = defineEntityModel(
           },
           display: {
             columnGroup: "Stock",
-            // "Stock" on most rows.
-            listHidden: true,
             optionRole: "category",
             optionColor: "domain-pantry",
           },

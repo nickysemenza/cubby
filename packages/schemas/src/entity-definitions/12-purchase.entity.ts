@@ -550,7 +550,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Order",
           columnLabel: "Purchaser",
-          listOrder: 3,
+          listOrder: 4,
           mobile: { slot: "meta", priority: 25 },
           preview: true,
         },
@@ -586,6 +586,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Booking",
           columnLabel: "Categories",
+          listHidden: true,
           renderer: {
             detail: "spending-category-summary",
             list: "spending-category-summary",
@@ -838,6 +839,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         display: {
           columnGroup: "Order",
+          listHidden: true,
           labelPath: "orderId",
           renderer: { list: "order-link" },
           preview: true,
@@ -865,6 +867,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         display: {
           columnLabel: "Label",
+          listHidden: true,
           width: "lg",
           mobile: { slot: "subtitle", priority: 5, interactive: true },
         },
@@ -910,7 +913,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         display: {
           columnGroup: "Booking",
-          listOrder: 7,
+          listHidden: true,
           format: "currency",
           summary: "none",
           mobile: { slot: "trailing", priority: 1 },
@@ -1025,7 +1028,7 @@ const { definition, readSchemas } = defineEntityModel({
           kind: "textarea",
           placeholder: "Anything worth remembering",
         },
-        display: { columnGroup: "Order", width: "xl" },
+        display: { columnGroup: "Order", listHidden: true, width: "xl" },
         validation: defaultVal(z.string().nullable(), null),
       },
       ...galleryWriteFields({
@@ -1046,7 +1049,7 @@ const { definition, readSchemas } = defineEntityModel({
             detail: false,
             columnGroup: "Booking",
             columnLabel: "Products",
-            listOrder: 4,
+            listOrder: 5,
             width: "lg",
             referencePreviewLimit: 3,
           },
@@ -1138,6 +1141,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Booking",
           columnBar: true,
           detail: false,
+          listHidden: true,
           labelPath: "expenseCountLabel",
           width: "sm",
           mobile: { slot: "meta", priority: 50 },
@@ -1186,8 +1190,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnBar: true,
           detail: false,
           columnLabel: "Total",
-          // Beside Vendor and Date, so the amount is on screen at 1280px.
-          listOrder: 2,
+          listOrder: 3,
           width: "sm",
           format: "signedCurrency",
           mobile: { slot: "trailing", priority: 5 },
@@ -1215,6 +1218,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Booking",
           detail: false,
+          listOrder: 6,
           labelPath: "reconciliationLabel",
           renderer: { list: "reconciliation-status" },
           valueOptions: [
@@ -1279,6 +1283,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           columnGroup: "Settlement",
           detail: false,
+          listOrder: 7,
           columnLabel: "Financial",
           labelPath: "financialReconciliationLabel",
           renderer: { list: "financial-settlement" },
@@ -2485,7 +2490,6 @@ export default defineEntity(
           key: "transactions",
           columnGroup: "Settlement",
           order: "newest",
-          defaultVisible: true,
         },
       }),
     r
@@ -2496,7 +2500,6 @@ export default defineEntity(
         view: {
           columnGroup: "Booking",
           order: "newest",
-          defaultVisible: true,
         },
       }),
     r

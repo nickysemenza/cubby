@@ -136,6 +136,7 @@ const { definition, readSchemas } = defineEntityModel({
           format: "plainDate",
           width: "sm",
           mobile: { slot: "subtitle", priority: 20 },
+          listOrder: 5,
         },
         validation: requiredVal(plainDate),
       },
@@ -149,6 +150,7 @@ const { definition, readSchemas } = defineEntityModel({
           format: "currency",
           summary: "avg",
           mobile: { slot: "trailing", priority: 0 },
+          listOrder: 3,
         },
         validation: requiredVal(
           settledMoney
@@ -164,7 +166,12 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "json",
         label: "For",
         control: { kind: "specialized", renderer: "amount" },
-        display: { columnGroup: "Price", format: "amount", width: "sm" },
+        display: {
+          columnGroup: "Price",
+          format: "amount",
+          width: "sm",
+          listOrder: 6,
+        },
         validation: {
           read: amount.describe("What the price buys."),
           create: positiveAmount.describe(
@@ -181,7 +188,7 @@ const { definition, readSchemas } = defineEntityModel({
         description:
           "Worked out from something similar because no seller lists this Product alone. The note says how.",
         control: { kind: "checkbox" },
-        display: { columnGroup: "Price", width: "sm" },
+        display: { columnGroup: "Price", width: "sm", listHidden: true },
         validation: {
           read: z.boolean(),
           create: z.boolean().optional().default(false),
@@ -199,6 +206,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Evidence",
           format: "external-link",
           width: "md",
+          listHidden: true,
         },
         validation: defaultVal(sourceUrl.nullable(), null),
       },
@@ -211,7 +219,7 @@ const { definition, readSchemas } = defineEntityModel({
           kind: "textarea",
           placeholder: "Shelf tag, or how an estimate was worked out…",
         },
-        display: { columnGroup: "Evidence" },
+        display: { columnGroup: "Evidence", listHidden: true },
         validation: optionalVal(z.string().trim().max(500).nullable()),
       },
       {
@@ -262,7 +270,7 @@ const { definition, readSchemas } = defineEntityModel({
           ruleId: "price.unitPrice",
           description: "The price divided by the amount it buys.",
         },
-        display: { columnGroup: "Price", width: "sm" },
+        display: { columnGroup: "Price", width: "sm", listOrder: 4 },
         validation: readOnly(z.string()),
       },
       borrowedImagesField([{ entity: "product", relation: "product" }]),

@@ -128,6 +128,13 @@ export const expenseAllocationScope = (
   };
 };
 
+const expensePurchaser = recordPartyField("expense", sql`${expense.id}`);
+const expensePurchaserNameSql = sql<string | null>`(
+  SELECT party.name FROM "LedgerParty" party
+  WHERE party.shortcode = (${expensePurchaser.value})
+  LIMIT 1
+)`;
+
 /** The SQL of every declared filter outside the allocation shares, by derived key. */
 const rowDerived = {
   // The page binding owns the allocated identity. Its names-only sort SQL
@@ -142,7 +149,7 @@ const rowDerived = {
   costSign: sql`CASE WHEN ${expense.cost} < 0 THEN ${expenseCostSign.enum.negative}::text
     WHEN ${expense.cost} > 0 THEN ${expenseCostSign.enum.positive}::text END`,
   disposalPurchase: inArray(expense.purchaseId, disposalPurchaseIds()),
-  purchaserId: recordPartyField("expense", sql`${expense.id}`),
+  purchaserId: expensePurchaser,
 } satisfies DerivedSqlArg<"expense">;
 
 const shareKeys = new Set(rowSetFilterKeys("expense", "allocationShares"));
@@ -246,6 +253,8 @@ export const expenseScaffold = listScaffold("expense", expense, {
             and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
           )})`,
       ),
+      purchaserId: expensePurchaser.value,
+      purchaserName: expensePurchaserNameSql,
     },
     bindings: (bind) => {
       const joined = bind.ids(({ db, ids }) =>

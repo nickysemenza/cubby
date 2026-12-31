@@ -204,7 +204,13 @@ export const timestampField = <
   const Key extends keyof typeof timestampedFields,
 >(
   key: Key,
-  display: { list?: false; detail?: false; format?: "timestamp" } = {
+  display: {
+    list?: false;
+    detail?: false;
+    format?: "timestamp";
+    listHidden?: boolean;
+    listOrder?: number;
+  } = {
     list: false,
   },
 ) => ({

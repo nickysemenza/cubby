@@ -495,6 +495,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           mobile: { slot: "subtitle", priority: 10 },
           columnGroup: "Message",
+          listOrder: 1,
         },
       }),
       readField("subject", "text", z.string().nullable(), {
@@ -508,7 +509,7 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "timestamp",
         nullable: true,
         label: "Received",
-        display: { columnGroup: "Message", format: "timestamp" },
+        display: { columnGroup: "Message", listOrder: 3, format: "timestamp" },
         validation: readOnly(dateTime.nullable()),
       },
       {
@@ -522,6 +523,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           mobile: { slot: "meta", priority: 30 },
           columnGroup: "Review",
+          listOrder: 4,
           labelPath: "relevanceLabel",
           optionRole: "status",
           optionColor: "neutral-status",
@@ -610,6 +612,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           mobile: { slot: "meta", priority: 20 },
           columnGroup: "Import",
+          listHidden: true,
           optionRole: "status",
           optionColor: "neutral-status",
         },
@@ -625,7 +628,11 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         reference: { entity: "ledgerParty" },
         label: "Owner",
-        display: { columnGroup: "Message", labelPath: "ledgerPartyName" },
+        display: {
+          columnGroup: "Message",
+          listOrder: 2,
+          labelPath: "ledgerPartyName",
+        },
         validation: readOnly(ledgerPartyShortcode),
       },
       {
@@ -761,7 +768,7 @@ const { definition, readSchemas } = defineEntityModel({
         // glance and facts read each pair's label, never the raw rows.
         display: {
           columnGroup: "Import",
-          listHidden: true,
+          listOrder: 35,
           labelPath: "purchaseLinks[].label",
           detailLabelPath: "purchaseLinks[].label",
           renderer: { list: "purchase-links" },

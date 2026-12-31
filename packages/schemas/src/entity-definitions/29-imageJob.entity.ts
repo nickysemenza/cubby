@@ -232,7 +232,13 @@ const { definition, readSchemas } = defineEntityModel({
           description:
             "Image jobs an attempt holds a live lease on, with the device and when the lease lapses",
           filters: [{ id: "state", value: ["leased"] }],
-          layout: { columnVisibility: { completedAt: false } },
+          layout: {
+            columnVisibility: {
+              completedAt: false,
+              leaseDeviceId: true,
+              leaseExpiresAt: true,
+            },
+          },
         },
       ],
     },
@@ -258,6 +264,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Execution",
           optionRole: "category",
           optionColor: "neutral-status",
+          listOrder: 2,
         },
       }),
       {
@@ -274,6 +281,7 @@ const { definition, readSchemas } = defineEntityModel({
           width: "sm",
           optionRole: "status",
           optionColor: "neutral-status",
+          listOrder: 1,
         },
         validation: readOnly(imageProcessingJobState),
         explanation: {
@@ -285,7 +293,7 @@ const { definition, readSchemas } = defineEntityModel({
       readField("imageId", "identifier", imageShortcode, {
         column: true,
         reference: { entity: "image" },
-        display: { columnGroup: "Scope" },
+        display: { columnGroup: "Scope", listOrder: 3 },
       }),
       {
         key: "runId",
@@ -294,7 +302,7 @@ const { definition, readSchemas } = defineEntityModel({
         nullable: true,
         // Background maintenance schedules jobs without a requesting Run.
         reference: { entity: "run" },
-        display: { columnGroup: "Scope" },
+        display: { columnGroup: "Scope", listHidden: true },
         validation: readOnly(runShortcode.nullable()),
       },
       readField("attempts", "number", z.int().nonnegative(), {
@@ -305,7 +313,11 @@ const { definition, readSchemas } = defineEntityModel({
         key: "lastExecutor",
         kind: "text",
         nullable: true,
-        display: { columnGroup: "Execution", columnLabel: "Executor" },
+        display: {
+          columnGroup: "Execution",
+          columnLabel: "Executor",
+          listHidden: true,
+        },
         provenance: {
           kind: "derived",
           sources: [{ label: "Latest attempt" }],
@@ -320,7 +332,11 @@ const { definition, readSchemas } = defineEntityModel({
       readField("lastError", "text", z.string().nullable(), {
         column: true,
         nullable: true,
-        display: { columnGroup: "Execution", columnLabel: "Last error" },
+        display: {
+          columnGroup: "Execution",
+          columnLabel: "Last error",
+          listHidden: true,
+        },
       }),
       {
         key: "waitingOn",
@@ -329,6 +345,7 @@ const { definition, readSchemas } = defineEntityModel({
         display: {
           mobile: { slot: "meta", priority: 30 },
           columnGroup: "Execution",
+          listHidden: true,
         },
         provenance: {
           kind: "derived",
@@ -346,7 +363,11 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "identifier",
         nullable: true,
         reference: { entity: "device" },
-        display: { columnGroup: "Execution", columnLabel: "Device" },
+        display: {
+          columnGroup: "Execution",
+          columnLabel: "Device",
+          listHidden: true,
+        },
         explanation: {
           ruleId: "image-job.lease-device",
           description:
@@ -362,6 +383,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnGroup: "Execution",
           columnLabel: "Lease ends",
           format: "timestamp",
+          listHidden: true,
         },
         provenance: {
           kind: "derived",
@@ -398,6 +420,7 @@ const { definition, readSchemas } = defineEntityModel({
           columnBar: true,
           columnLabel: "Recorded",
           format: "currency",
+          listOrder: 4,
         },
         provenance: {
           kind: "derived",
@@ -441,9 +464,13 @@ const { definition, readSchemas } = defineEntityModel({
       readField("completedAt", "timestamp", dateTime.nullable(), {
         column: true,
         nullable: true,
-        display: { columnGroup: "Execution", format: "timestamp" },
+        display: {
+          columnGroup: "Execution",
+          format: "timestamp",
+          listOrder: 6,
+        },
       }),
-      timestampField("createdAt", { format: "timestamp" }),
+      timestampField("createdAt", { format: "timestamp", listOrder: 5 }),
       timestampField("updatedAt"),
       { output: false, key: "shortcode", kind: "text" },
       { output: false, key: "deletedAt", kind: "timestamp", nullable: true },

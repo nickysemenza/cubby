@@ -306,7 +306,10 @@ const { definition, readSchemas } = defineEntityModel({
           description:
             "The most recent time any live install on this device was seen.",
         },
-        display: { columnGroup: "Background work", format: "timestamp" },
+        display: {
+          columnGroup: "Background work",
+          format: "timestamp",
+        },
         validation: readOnly(dateTime.nullable()),
       },
       {
@@ -321,7 +324,11 @@ const { definition, readSchemas } = defineEntityModel({
           ruleId: "device.install-count",
           description: "Live app and CLI installs registered on this device.",
         },
-        display: { columnGroup: "Installs", columnLabel: "Installs" },
+        display: {
+          columnGroup: "Installs",
+          columnLabel: "Installs",
+          listHidden: true,
+        },
         validation: readOnly(z.number().int().nonnegative().default(0)),
       },
       {
@@ -342,7 +349,11 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "updateRequired",
         kind: "boolean",
-        display: { columnGroup: "Background work", columnLabel: "Update" },
+        display: {
+          columnGroup: "Background work",
+          columnLabel: "Update",
+          listHidden: true,
+        },
         provenance: {
           kind: "derived",
           sources: [{ label: "Installs" }],
@@ -357,7 +368,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         key: "inactive",
         kind: "boolean",
-        display: { columnGroup: "Background work" },
+        display: { columnGroup: "Background work", listOrder: 4 },
         provenance: {
           kind: "derived",
           sources: [{ label: "Last seen" }],
@@ -380,6 +391,7 @@ const { definition, readSchemas } = defineEntityModel({
           mobile: { slot: "meta", priority: 20 },
           columnGroup: "Device",
           labelPath: "ledgerPartyName",
+          listOrder: 1,
         },
         validation: optionalVal(ledgerPartyShortcode.nullable()),
       },

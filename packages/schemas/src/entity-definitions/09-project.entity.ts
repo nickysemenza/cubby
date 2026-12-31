@@ -701,6 +701,7 @@ const { definition, readSchemas } = defineEntityModel({
         },
         display: {
           columnGroup: "Plan",
+          listOrder: 1,
           mobile: { slot: "subtitle", priority: 10 },
         },
         validation: defaultVal(projectStatusSchema, "planning"),
@@ -729,7 +730,7 @@ Rules:
             ],
           },
         },
-        display: { columnGroup: "Plan" },
+        display: { columnGroup: "Plan", listHidden: true },
         validation: defaultVal(projectKindSchema.nullable(), null),
       },
       {
@@ -778,6 +779,7 @@ Rules:
         display: {
           columnGroup: "Responsibility",
           columnLabel: "Assignee",
+          listOrder: 2,
           width: "md",
           mobile: { slot: "meta", priority: 40, interactive: true },
         },
@@ -846,6 +848,7 @@ Rules:
         display: {
           columnGroup: "Plan",
           columnBar: true,
+          listOrder: 4,
           format: "currency",
           mobile: { slot: "trailing", priority: 10 },
           columnLabel: "Estimate",
@@ -922,7 +925,11 @@ Rules:
         nullable: true,
         reference: { entity: "project" },
         control: entitySelect(),
-        display: { columnGroup: "Dependencies", columnLabel: "Parent" },
+        display: {
+          columnGroup: "Dependencies",
+          columnLabel: "Parent",
+          listHidden: true,
+        },
         validation: defaultVal(projectShortcode.nullable(), null),
       },
       {
@@ -935,7 +942,11 @@ Rules:
           semantics: "period",
         },
         control: { kind: "dateRange" },
-        display: { columnGroup: "Plan", columnId: "startDate" },
+        display: {
+          columnGroup: "Plan",
+          columnId: "startDate",
+          listOrder: 6,
+        },
         validation: {
           read: storedDateRangeSchema.nullable(),
           create: dateRangeSchema.nullable().default(null),
@@ -963,7 +974,7 @@ Rules:
         kind: "text",
         nullable: true,
         control: { kind: "textarea" },
-        display: { columnGroup: "Plan", width: "xl" },
+        display: { columnGroup: "Plan", listHidden: true, width: "xl" },
         validation: {
           read: z.string().describe("Freeform markdown").nullable(),
           create: z.string().nullable().default(null),
@@ -980,7 +991,11 @@ Rules:
           sources: [{ label: "Google Drive folder identifier" }],
         },
         control: { kind: "text", renderer: "url" },
-        display: { columnGroup: "References", columnLabel: "Drive folder" },
+        display: {
+          columnGroup: "References",
+          columnLabel: "Drive folder",
+          listHidden: true,
+        },
         validation: defaultVal(googleDriveFolderUrl, null),
       },
       {
@@ -989,7 +1004,11 @@ Rules:
         kind: "text",
         nullable: true,
         control: { kind: "text", renderer: "url" },
-        display: { columnGroup: "References", columnLabel: "Portfolio" },
+        display: {
+          columnGroup: "References",
+          columnLabel: "Portfolio",
+          listHidden: true,
+        },
         validation: defaultVal(portfolioUrl, null),
       },
       {
@@ -997,7 +1016,11 @@ Rules:
         kind: "identifier",
         reference: { entity: "project", multiple: true },
         control: { kind: "specialized", renderer: "entity-multi-select" },
-        display: { columnGroup: "Dependencies", columnLabel: "Blocked by" },
+        display: {
+          columnGroup: "Dependencies",
+          columnLabel: "Blocked by",
+          listHidden: true,
+        },
         validation: {
           read: z.array(projectShortcode),
           create: null,
@@ -1012,7 +1035,11 @@ Rules:
         key: "parentProjectName",
         kind: "text",
         nullable: true,
-        display: { columnGroup: "Dependencies", detail: false },
+        display: {
+          columnGroup: "Dependencies",
+          detail: false,
+          listHidden: true,
+        },
         provenance: {
           kind: "derived",
           sources: [{ entity: "project", relation: "parent" }],
@@ -1034,11 +1061,12 @@ Rules:
           columnGroup: "Dependencies",
           detail: false,
           columnLabel: "Subprojects",
+          listHidden: true,
         },
       }),
       readField("blockingIds", "identifier", z.array(projectShortcode), {
         reference: { entity: "project", multiple: true },
-        display: { columnGroup: "Dependencies" },
+        display: { columnGroup: "Dependencies", listHidden: true },
       }),
       timestampField("createdAt", { detail: false, list: false }),
       timestampField("updatedAt"),
@@ -1061,6 +1089,7 @@ Rules:
         display: {
           detail: false,
           columnGroup: "Cost",
+          listOrder: 3,
           preview: true,
           format: "currency",
         },
@@ -1082,6 +1111,7 @@ Rules:
         display: {
           columnGroup: "Work",
           detail: false,
+          listOrder: 5,
           preview: true,
           labelPath: "taskProgress",
           readFields: ["rollup"],
@@ -1874,7 +1904,6 @@ export default defineEntity(
         columnGroup: "Work",
         filterPrefix: "usedTool",
         inverseKey: "product.usedOnProjects",
-        defaultVisible: true,
       },
       sourceKey: "explicit",
       mutation: {
