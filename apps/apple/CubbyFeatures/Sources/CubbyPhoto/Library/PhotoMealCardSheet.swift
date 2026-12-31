@@ -122,28 +122,30 @@ private struct PhotoMealCardSheet: View {
 
     private var canConfirm: Bool {
         if card.isLinked { return ready && reviewedCard.canLink }
-        return !chosen.isEmpty && (!card.isNew || chosenPhotos.first?.creationDate != nil)
+        return !chosen.isEmpty && !reviewedCard.needsOtherPick
+            && (!card.isNew || chosenPhotos.first?.creationDate != nil)
     }
 
     private var restaurantFacts: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("Restaurant").font(.cubbyTitle)
-                Text("The photos were taken nearby.").font(.cubbyLabel)
+                Text(
+                    reviewedCard.needsOtherPick && venue == nil
+                        ? "Choose the restaurant to link." : "The photos were taken nearby."
+                )
+                .font(.cubbyLabel)
                     .foregroundStyle(CubbyTokens.foregroundSecondary)
                 ForEach(card.restaurant.venues, id: \.self) { option in
                     choice(option.name, detail: option.address, selected: option == venue) {
-                        venue = option == venue ? nil : option
-                        if let venue, let charge, !card.restaurant.agrees(venue, with: charge) {
-                            self.charge = nil
-                        }
+                        pick { $0.toggle(option) }
                     }
                 }
             }
             Separator(inset: CubbyTokens.Space.sm)
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("Card charge").font(.cubbyTitle)
-                Text(card.hasSavedCharge ? "Already linked." : "The merchant name and date fit this meal.")
+                Text(chargeNote)
                     .font(.cubbyLabel)
                     .foregroundStyle(CubbyTokens.foregroundSecondary)
                 ForEach(card.restaurant.charges, id: \.sourceTransactionRecordId) { option in
@@ -167,14 +169,26 @@ private struct PhotoMealCardSheet: View {
         }
     }
 
+    private var chargeNote: String {
+        if card.hasSavedCharge { return "Already linked." }
+        return reviewedCard.needsOtherPick && charge == nil
+            ? "Choose the charge to link." : "The merchant name and date fit this meal."
+    }
+
+    private func pick(_ change: (inout PhotoMealCard) -> Void) {
+        var result = reviewedCard
+        change(&result)
+        venue = result.venue
+        charge = result.charge
+    }
+
     private func chargeChoice(_ option: PhotoMealRestaurantMatcher.Charge, label: String) -> some View {
         choice(
             label,
             detail: [option.displayMerchant, option.accountLabel].compactMap { $0 }.joined(separator: " · "),
             selected: option == charge
         ) {
-            charge = option == charge ? nil : option
-            if let venue, let charge, !card.restaurant.agrees(venue, with: charge) { self.venue = nil }
+            pick { $0.toggle(option) }
         }
     }
 

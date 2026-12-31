@@ -117,6 +117,29 @@ struct PhotoMealRestaurantMatcherTests {
         }
     }
 
+    @Test func pickingOneOfThePairNeverDropsTheOther() async throws {
+        let suggestion = try await match(
+            venues: [venue()], context: try context([charge(), charge("STR-other")]))
+        var recorded = PhotoMealCard(
+            destination: .recorded(mealID: "MEA-fixture", title: "Dinner"), day: day, slot: "dinner",
+            photos: []
+        ).suggesting(suggestion)
+        let onlyVenue = try #require(suggestion.venues.first)
+        recorded.toggle(suggestion.charges[1])
+        #expect(recorded.venue == onlyVenue)
+        #expect(recorded.linkInput(mealID: "MEA-fixture")?.sourceTransactionRecordId == "STR-other")
+        recorded.toggle(suggestion.charges[1])
+        #expect(recorded.venue == nil && recorded.charge == nil && !recorded.needsOtherPick)
+        recorded.toggle(onlyVenue)
+        #expect(recorded.charge == nil && recorded.needsOtherPick)
+
+        var new = PhotoMealCard(destination: .new, day: day, slot: "dinner", photos: [])
+            .suggesting(suggestion)
+        new.toggle(suggestion.charges[0])
+        new.toggle(suggestion.charges[0])
+        #expect(new.venue == onlyVenue && new.charge == nil)
+    }
+
     @Test func dayAfterMatchesAndTravelUsesTheSittingDay() async throws {
         let capture = try #require(ISO8601DateFormatter().date(from: "2026-10-12T02:00:00Z"))
         let zone = try #require(TimeZone(identifier: "Asia/Tokyo"))

@@ -80,6 +80,36 @@ nonisolated package struct PhotoMealCard: Identifiable, Equatable, Sendable {
         return card
     }
 
+    /// One of the pair is picked and the other still needs a choice.
+    package var needsOtherPick: Bool {
+        guard case .recorded = destination else { return false }
+        return (venue == nil) != (charge == nil)
+    }
+
+    /// A recorded meal saves its restaurant and charge as a pair, so picking one brings its only
+    /// match along and clearing one clears both. A new meal can keep either.
+    package mutating func toggle(_ option: PhotoMealRestaurantMatcher.Venue) {
+        venue = option == venue ? nil : option
+        guard let venue else {
+            if !isNew { charge = nil }
+            return
+        }
+        if let charge, restaurant.agrees(venue, with: charge) { return }
+        let matches = restaurant.charges.filter { restaurant.agrees(venue, with: $0) }
+        charge = matches.count == 1 && matches[0].ambiguousGroupKey == nil ? matches[0] : nil
+    }
+
+    package mutating func toggle(_ option: PhotoMealRestaurantMatcher.Charge) {
+        charge = option == charge ? nil : option
+        guard let charge else {
+            if !isNew { venue = nil }
+            return
+        }
+        if let venue, restaurant.agrees(venue, with: charge) { return }
+        let matches = restaurant.venues.filter { restaurant.agrees($0, with: charge) }
+        venue = matches.count == 1 ? matches[0] : nil
+    }
+
     /// What saving does to a meal that already has photos.
     package var linkActionTitle: String? {
         guard case .linked(_, _, let storedName, _, let chargeID) = destination else { return nil }
