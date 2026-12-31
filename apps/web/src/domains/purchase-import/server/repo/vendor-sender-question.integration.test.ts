@@ -3213,10 +3213,12 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
 
     // Run concurrent rounds covering BOTH direct `answerNeedsYouQuestion` and
     // idempotent `machinery.decide` (`insideOuterTransaction === true`) against
-    // `reconcilePrimaryVendorSenderQuestion`. Only explicitly expected business
-    // refusals (`CONSTRAINT_VIOLATION` / `JOB_NOT_FOUND`) are tolerated — any
-    // translated or raw Postgres deadlock (`40P01`) or unexpected DB failure
-    // fails the test immediately.
+    // `reconcilePrimaryVendorSenderQuestion`. Reset sender attribution between
+    // rounds and assert BOTH paths actually succeed through ordered locking +
+    // attribution + sender-wide dismissal (no silent refusal masking a bug or
+    // wrapped PostgreSQL deadlock `40P01`).
+    let directSuccesses = 0;
+    let idempotentSuccesses = 0;
     for (let round = 0; round < 6; round++) {
       const useIdempotentPath = round % 2 === 1;
       const confirmTask = useIdempotentPath
@@ -3241,10 +3243,13 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
                 headers,
               },
             });
+            if (decided.ok) {
+              idempotentSuccesses += 1;
+              return;
+            }
             if (
-              !decided.ok &&
-              decided.error.reason !== "CONSTRAINT_VIOLATION" &&
-              decided.error.reason !== "JOB_NOT_FOUND"
+              decided.error.reason !== "JOB_NOT_FOUND" ||
+              /deadlock|40P01|serialize/i.test(decided.error.message)
             ) {
               throw new Error(
                 `Unexpected decide failure: ${decided.error.reason}: ${decided.error.message}`,
@@ -3259,16 +3264,20 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
               actionId: `confirm_vendor_sender:${sellerB.entityId}`,
             },
             { memberPartyId: party.id },
-          ).catch((error: unknown) => {
-            if (
-              error instanceof AppError &&
-              (error.reason === "CONSTRAINT_VIOLATION" ||
-                error.reason === "JOB_NOT_FOUND")
-            ) {
-              return;
-            }
-            throw error;
-          });
+          )
+            .then(() => {
+              directSuccesses += 1;
+            })
+            .catch((error: unknown) => {
+              if (
+                error instanceof AppError &&
+                error.reason === "JOB_NOT_FOUND" &&
+                !/deadlock|40P01|serialize/i.test(error.message)
+              ) {
+                return;
+              }
+              throw error;
+            });
 
       await Promise.all([
         confirmTask,
@@ -3282,9 +3291,13 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
         }),
       ]);
 
-      // Reopen the two seeded questions for the next round if the prior round
-      // answered or dismissed them. Lets subsequent rounds still exercise the
-      // concurrent lock paths against two live sibling questions.
+      // Reset sender attribution and reopen both questions so every round
+      // genuinely exercises confirmation + ordered locking + sender dismissal
+      // instead of failing early on `sender_already_verified`.
+      await getDb(ctx.db)
+        .update(vendorTable)
+        .set({ orderEmailSenders: [] })
+        .where(inArray(vendorTable.id, [sellerA.entityId, sellerB.entityId]));
       await getDb(ctx.db)
         .update(needsYouQuestion)
         .set({
@@ -3296,6 +3309,8 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
         })
         .where(inArray(needsYouQuestion.id, [qA!.id, qB!.id]));
     }
+    expect(directSuccesses).toBeGreaterThan(0);
+    expect(idempotentSuccesses).toBeGreaterThan(0);
   });
 
   it("reconciles a candidate-ambiguous primary Email to a still-unique sibling and confirms cleanly instead of dismissing the deduped question", async () => {

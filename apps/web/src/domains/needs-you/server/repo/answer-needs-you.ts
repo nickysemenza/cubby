@@ -1433,6 +1433,21 @@ async function applyConfirmVendorSenderAction(
     );
   } catch (error) {
     if (error instanceof AppError) throw error;
+    // Never mask raw PostgreSQL errors (e.g. `40P01` deadlock, `40001`
+    // serialization failure, connection resets) as business `CONSTRAINT_VIOLATION`.
+    const pgCode =
+      (typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        typeof error.code === "string" &&
+        error.code) ||
+      (error instanceof Error &&
+        typeof error.cause === "object" &&
+        error.cause !== null &&
+        "code" in error.cause &&
+        typeof error.cause.code === "string" &&
+        error.cause.code);
+    if (pgCode) throw error;
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       error instanceof Error
