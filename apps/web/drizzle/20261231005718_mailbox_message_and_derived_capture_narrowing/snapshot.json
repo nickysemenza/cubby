@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "b6cfcef0-50eb-492f-8eca-39b61948619a",
+  "id": "3188b4a2-fffd-4558-98e4-4982358bf8a3",
   "prevIds": [
     "7f1d9f54-1c9e-43e1-bf94-25bdb931efa8"
   ],
@@ -75,6 +75,26 @@
         "index",
         "public",
         "MailboxMessage",
+        "MailboxMessage_discoveryRunId_idx"
+      ],
+      "writes": [
+        "s|idx|public.MailboxMessage_discoveryRunId_idx",
+        "n|idx|public.MailboxMessage_discoveryRunId_idx",
+        "e|idx|public.MailboxMessage_discoveryRunId_idx",
+        "n|rel|public.MailboxMessage_discoveryRunId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.MailboxMessage",
+        "n|sch|public",
+        "n|col|public.MailboxMessage.discoveryRunId"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "MailboxMessage",
         "MailboxMessage_party_provider_mailbox_internalDate_idx"
       ],
       "writes": [
@@ -136,6 +156,29 @@
         "n|col|public.MailboxMessage.emailId",
         "n|col|public.Email.id",
         "e|uniqueness|public.Email.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "MailboxMessage"
+      ],
+      "writes": [
+        "s|fk|public.MailboxMessage.MailboxMessage_discoveryRunId_Run_id_fk",
+        "n|fk|public.MailboxMessage.MailboxMessage_discoveryRunId_Run_id_fk",
+        "e|fk|public.MailboxMessage.MailboxMessage_discoveryRunId_Run_id_fk",
+        "n|con|public.MailboxMessage.MailboxMessage_discoveryRunId_Run_id_fk"
+      ],
+      "reads": [
+        "n|tbl|public.MailboxMessage",
+        "n|sch|public",
+        "n|tbl|public.Run",
+        "n|sch|public",
+        "n|col|public.MailboxMessage.discoveryRunId",
+        "n|col|public.Run.id",
+        "e|uniqueness|public.Run.id"
       ]
     }
   ],
@@ -362,6 +405,22 @@
       "row": {
         "schema": "public",
         "table": "MailboxMessage",
+        "name": "discoveryRunId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MailboxMessage",
         "name": "firstSeenAt",
         "type": "timestamp",
         "typeSchema": null,
@@ -395,6 +454,22 @@
         "schema": "public",
         "table": "MailboxMessage",
         "name": "compactedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MailboxMessage",
+        "name": "providerRemovedAt",
         "type": "timestamp",
         "typeSchema": null,
         "notNull": false,
@@ -477,6 +552,29 @@
       "row": {
         "schema": "public",
         "table": "MailboxMessage",
+        "name": "MailboxMessage_discoveryRunId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "discoveryRunId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"discoveryRunId\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MailboxMessage",
         "name": "MailboxMessage_party_provider_mailbox_internalDate_idx",
         "nameExplicit": true,
         "columns": [
@@ -548,6 +646,26 @@
         ],
         "schemaTo": "public",
         "tableTo": "Email",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "MailboxMessage",
+        "name": "MailboxMessage_discoveryRunId_Run_id_fk",
+        "nameExplicit": true,
+        "columns": [
+          "discoveryRunId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Run",
         "columnsTo": [
           "id"
         ],

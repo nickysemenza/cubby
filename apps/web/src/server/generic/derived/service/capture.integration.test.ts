@@ -662,6 +662,16 @@ describe("derived write capture", () => {
 
     await drainAll();
 
+    // Email.importAttempts is semantic (drives reconcile-email unresolved_exhausted)
+    // and MUST capture a DerivedDirtyTarget row when updated.
+    await db
+      .update(email)
+      .set({ importAttempts: { revision: "a".repeat(64), count: 2 } })
+      .where(sql`${email.id} = ${mailRow.id}::uuid`);
+    expect(await captured("Email")).toHaveLength(1);
+
+    await drainAll();
+
     const { rows: installSnap } = await db.execute<{
       checks: Record<string, string>;
     }>(sql`

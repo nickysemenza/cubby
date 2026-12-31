@@ -54,6 +54,7 @@ import {
   shipmentSourceCapture,
   vendor,
 } from "~/server/db/schema";
+import { entityKindLiveCountsSql } from "~/server/entity-kernel/repo/entity-identity-writer";
 import {
   decodeGzipJson,
   productionBlobStorage,
@@ -3184,8 +3185,9 @@ describe("machinery retention", () => {
       status: "excluded",
     });
 
-    // Attach dependent QualitySnapshot, SearchDocument, and non-referenced observation
-    // to eligibleCompleted so we prove they are cleaned up cleanly in the same txn.
+    // Attach dependent QualitySnapshot, SearchDocument, and an unprotected old
+    // `observed` observation (stage: null, no publication evidence) to
+    // eligibleCompleted so we prove they are cleaned up cleanly in the same txn.
     await db.insert(qualitySnapshot).values({
       entityId: eligibleCompleted.id,
       kind: "email",
@@ -3210,11 +3212,97 @@ describe("machinery retention", () => {
       runId: endedRun!.id,
       checksum: eligibleCompleted.checksum,
       classification: "unrelated",
-      stage: "rule",
+      stage: null,
       classificationVersion: "v1",
-      application: "applied",
+      application: "observed",
       createdAt: oldAt,
     });
+
+    // Protected classification observations (Blocker 1): latest applied, latest
+    // automated, and publication-evidence rows MUST NOT be deleted and MUST
+    // block compaction of their parent Email.
+    const withLatestAppliedObs = await makeEmail("keep-latest-applied-obs");
+    const [latestAppliedObs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: withLatestAppliedObs.id,
+        runId: endedRun!.id,
+        checksum: withLatestAppliedObs.checksum,
+        classification: "unrelated",
+        stage: null,
+        classificationVersion: "v1",
+        application: "applied",
+        createdAt: oldAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
+    const withLatestAutomatedObs = await makeEmail("keep-latest-automated-obs");
+    const [latestAutomatedObs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: withLatestAutomatedObs.id,
+        runId: endedRun!.id,
+        checksum: withLatestAutomatedObs.checksum,
+        classification: "unrelated",
+        stage: "rule",
+        classificationVersion: "v1",
+        application: "observed",
+        createdAt: oldAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
+    const withPublicationEvidenceObs = await makeEmail(
+      "keep-publication-evidence-obs",
+    );
+    const [publicationEvidenceObs] = await db
+      .insert(emailClassificationObservation)
+      .values({
+        emailId: withPublicationEvidenceObs.id,
+        runId: endedRun!.id,
+        checksum: withPublicationEvidenceObs.checksum,
+        classification: "unrelated",
+        stage: null,
+        classificationVersion: "v1",
+        application: "observed",
+        publication: {
+          logicalInputCapture: {
+            version: "gmail-logical-inputs-v1",
+            inputs: [],
+          },
+        } as never,
+        createdAt: oldAt,
+      })
+      .returning({ id: emailClassificationObservation.id });
+
+    // Protected active reclassification target (Blocker 4): Run.input->'emails'
+    // on a non-terminal Run MUST block compaction.
+    const withActiveReclassifyTarget = await makeEmail(
+      "keep-active-reclassify-target",
+    );
+    await insertEntityFixtures(ctx.db, run, "run", [
+      {
+        shortcode: generateShortcode("run"),
+        purpose: "mail_reclassify",
+        trigger: "manual",
+        status: "running",
+        ledgerPartyId: party.id,
+        actorUserId: ctx.actor.userId,
+        actorName: "Synthetic Member",
+        actorEmail: "syn@example.test",
+        actorLedgerPartyShortcode: party.shortcode,
+        input: {
+          kind: "mail_reclassify",
+          mode: "relevance",
+          mailboxId,
+          emails: [
+            {
+              emailId: withActiveReclassifyTarget.id,
+              checksum: withActiveReclassifyTarget.checksum,
+            },
+          ],
+        },
+        startedAt: recentAt,
+        createdAt: recentAt,
+      },
+    ]);
 
     // Protected rows (NONE of these may be compacted):
     const tooRecent = await makeEmail("keep-recent", {
@@ -3331,14 +3419,28 @@ describe("machinery retention", () => {
       createdAt: oldAt,
     });
 
+    const readLiveEmailEntityCount = async () => {
+      const { rows } = await db.execute<{ kind: string; n: number }>(
+        entityKindLiveCountsSql,
+      );
+      return rows.find((row) => row.kind === "email")?.n ?? 0;
+    };
+    const liveCountBefore = await readLiveEmailEntityCount();
+    const totalEmailsBefore = (await db.select({ id: email.id }).from(email))
+      .length;
+    expect(liveCountBefore).toBe(totalEmailsBefore);
+
     const outcome = await compactOldUnrelatedEmails(ctx.db, { now });
     expect(outcome).toEqual({ affected: 2, more: false });
 
-    // Eligible emails are gone from Email, QualitySnapshot, SearchDocument, and observations,
-    // tombstoned in Entity, and backfilled into MailboxMessage with emailId = NULL & compactedAt set.
+    // Eligible emails are gone from Email, QualitySnapshot, SearchDocument, and unprotected observations,
+    // tombstoned in Entity via tombstoneEntityIdentities (keeping EntityKindCount + Delta exact),
+    // and backfilled into MailboxMessage with emailId = NULL & compactedAt set.
     const remainingIds = new Set(
       (await db.select({ id: email.id }).from(email)).map((r) => r.id),
     );
+    expect(await readLiveEmailEntityCount()).toBe(liveCountBefore - 2);
+    expect(await readLiveEmailEntityCount()).toBe(remainingIds.size);
     expect(remainingIds.has(eligibleCompleted.id)).toBe(false);
     expect(remainingIds.has(eligibleExcluded.id)).toBe(false);
     for (const kept of [
@@ -3357,11 +3459,27 @@ describe("machinery retention", () => {
       withActiveRun,
       withUnverifiedDecision,
       withConflict,
+      withLatestAppliedObs,
+      withLatestAutomatedObs,
+      withPublicationEvidenceObs,
+      withActiveReclassifyTarget,
     ]) {
       expect(remainingIds.has(kept.id), `Expected ${kept.messageId} kept`).toBe(
         true,
       );
     }
+
+    // Protected observations MUST still exist untouched.
+    const remainingObsIds = new Set(
+      (
+        await db
+          .select({ id: emailClassificationObservation.id })
+          .from(emailClassificationObservation)
+      ).map((r) => r.id),
+    );
+    expect(remainingObsIds.has(latestAppliedObs!.id)).toBe(true);
+    expect(remainingObsIds.has(latestAutomatedObs!.id)).toBe(true);
+    expect(remainingObsIds.has(publicationEvidenceObs!.id)).toBe(true);
 
     const { rows: compactedSnapshots } = await db.execute<{ cnt: number }>(sql`
       SELECT count(*)::int AS cnt FROM "QualitySnapshot"

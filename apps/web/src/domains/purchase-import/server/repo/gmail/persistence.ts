@@ -52,6 +52,7 @@ import {
   readRetainedMailIdentity,
   retainedMailJoin,
 } from "~/domains/mail/server/repo/retained-mail";
+import { withEmailEvidenceWrite } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
 import type {
   GmailOrderMail,
   GmailOrderMailAttachment,
@@ -65,6 +66,7 @@ import {
 import { appendEmailIdentity } from "~/domains/purchase-money/server/repo/order-evidence";
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { account } from "~/server/db/auth.schema";
 import {
   boundTransaction,
@@ -96,12 +98,15 @@ import {
   type OrderMailAttachmentStorage,
 } from "./attachment-storage";
 import {
-  mailboxMessageWhere,
+  lockMailboxMessagesInCanonicalOrder,
   readExistingGmailMessageIds,
   readMailboxMessage,
   recordMailboxMessage,
 } from "./mailbox-message";
-import { joinGmailPublication } from "./publication-context";
+import {
+  gmailPublicationTransaction,
+  joinGmailPublication,
+} from "./publication-context";
 import type { GmailAccountTokenRecord, GmailAccountTokenStore } from "./tokens";
 
 export { readExistingGmailMessageIds, readMailboxMessage };
@@ -240,10 +245,34 @@ const messageWhere = (input: {
     eq(emailTable.mailboxId, input.mailboxId),
     eq(emailTable.messageId, input.messageId),
   );
+async function runInMailEvidenceWrite<T>(
+  db: Database,
+  work: (tx: DrizzleTransaction) => Promise<T>,
+): Promise<T> {
+  if (
+    gmailPublicationTransaction(db) ||
+    boundTransaction(db) ||
+    isTransaction(db)
+  ) {
+    return joinGmailPublication(db, work);
+  }
+  return withEmailEvidenceWrite(db, (transactionDb) => {
+    const tx = boundTransaction(transactionDb);
+    if (!tx) throw new Error("Email evidence scope has no open transaction");
+    return work(tx);
+  });
+}
+
 /**
  * Atomically promote a canonical `MailboxMessage` (whether unpromoted or
  * previously compacted) into a live `Email` entity and link `MailboxMessage.emailId`
  * in the same transaction, preserving recorded header/checksum provenance.
+ *
+ * Canonical lock order (shared with `compactOldUnrelatedEmails` and `reconcileEmail`):
+ * 1. `withEmailEvidenceWrite` (`"mail"` lane)
+ * 2. `advisoryXactLock("email-reconcile", emailId)` when an existing Email is present
+ * 3. `"MailboxMessage"` row locked in canonical `(ledgerPartyId, provider, mailboxId, messageId)` order
+ * 4. `"Email"` row locked in `id` order
  */
 export async function promoteMailboxMessageToEmail(
   db: Database,
@@ -260,6 +289,8 @@ export async function promoteMailboxMessageToEmail(
     historyId?: string | null;
     labelIds?: readonly string[];
     executionPolicy?: EmailExecutionPolicy;
+    searchOrigin?: "discovery" | "member_search" | null;
+    searchExpiresAt?: Date | null;
     classification?: MailboxClassification;
     classificationStage?: MailboxClassificationStage;
     classificationReason?: string | null;
@@ -274,20 +305,43 @@ export async function promoteMailboxMessageToEmail(
 }> {
   const provider = input.provider ?? "gmail";
   const partyId = parseEntityId("ledgerParty", input.ledgerPartyId);
-  return joinGmailPublication(db, async (tx) => {
-    const [existingIdentity] = await tx
+  const emailMatchWhere = and(
+    eq(emailTable.ledgerPartyId, partyId),
+    eq(emailTable.provider, provider),
+    eq(emailTable.mailboxId, input.mailboxId),
+    eq(emailTable.messageId, input.messageId),
+  );
+  return runInMailEvidenceWrite(db, async (tx) => {
+    // Level 1: if an Email row already exists, take the email-reconcile lock
+    // before locking MailboxMessage / Email to match reconcileEmail & compaction.
+    const [preExistingEmail] = await tx
+      .select({ id: emailTable.id })
+      .from(emailTable)
+      .where(emailMatchWhere)
+      .limit(1);
+    if (preExistingEmail) {
+      await advisoryXactLock(tx, "email-reconcile", preExistingEmail.id);
+    }
+
+    // Level 2: lock MailboxMessage FIRST in canonical key order.
+    const [existingIdentity] = await lockMailboxMessagesInCanonicalOrder(tx, [
+      {
+        ledgerPartyId: input.ledgerPartyId,
+        provider,
+        mailboxId: input.mailboxId,
+        messageId: input.messageId,
+      },
+    ]);
+
+    // Level 3: lock existing Email SECOND in id order.
+    const [lockedEmail] = await tx
       .select()
-      .from(mailboxMessage)
-      .where(
-        mailboxMessageWhere({
-          ledgerPartyId: input.ledgerPartyId,
-          provider,
-          mailboxId: input.mailboxId,
-          messageId: input.messageId,
-        }),
-      )
+      .from(emailTable)
+      .where(emailMatchWhere)
+      .orderBy(asc(emailTable.id))
       .for("update")
       .limit(1);
+
     const resolvedChecksum =
       input.checksum ?? existingIdentity?.checksum ?? "promoted";
     const resolvedSender =
@@ -309,37 +363,37 @@ export async function promoteMailboxMessageToEmail(
     const resolvedStatus: EmailStatus =
       input.status ??
       (input.classification === "unrelated" ? "completed" : "pending");
-    const { row, created } = await appendEmailIdentity(
-      databaseForTransaction(tx),
-      {
-        where: and(
-          eq(emailTable.ledgerPartyId, partyId),
-          eq(emailTable.provider, provider),
-          eq(emailTable.mailboxId, input.mailboxId),
-          eq(emailTable.messageId, input.messageId),
-        ),
-        values: () => ({
-          ledgerPartyId: partyId,
-          provider,
-          mailboxId: input.mailboxId,
-          messageId: input.messageId,
-          checksum: resolvedChecksum,
-          sender: resolvedSender,
-          subject: resolvedSubject,
-          receivedAt: resolvedReceivedAt,
-          threadId: resolvedThreadId,
-          historyId: input.historyId ?? null,
-          ...(input.labelIds ? { labelIds: [...input.labelIds] } : {}),
-          ...(input.executionPolicy
-            ? { executionPolicy: input.executionPolicy }
-            : {}),
-          status: resolvedStatus,
-          ...(input.orderMailId !== undefined
-            ? { orderMailId: input.orderMailId }
-            : {}),
-        }),
-      },
-    );
+    const { row, created } = lockedEmail
+      ? { row: lockedEmail, created: false }
+      : await appendEmailIdentity(databaseForTransaction(tx), {
+          where: emailMatchWhere,
+          values: () => ({
+            ledgerPartyId: partyId,
+            provider,
+            mailboxId: input.mailboxId,
+            messageId: input.messageId,
+            checksum: resolvedChecksum,
+            sender: resolvedSender,
+            subject: resolvedSubject,
+            receivedAt: resolvedReceivedAt,
+            threadId: resolvedThreadId,
+            historyId: input.historyId ?? null,
+            ...(input.labelIds ? { labelIds: [...input.labelIds] } : {}),
+            ...(input.executionPolicy
+              ? { executionPolicy: input.executionPolicy }
+              : {}),
+            ...(input.searchOrigin !== undefined
+              ? { searchOrigin: input.searchOrigin }
+              : {}),
+            ...(input.searchExpiresAt !== undefined
+              ? { searchExpiresAt: input.searchExpiresAt }
+              : {}),
+            status: resolvedStatus,
+            ...(input.orderMailId !== undefined
+              ? { orderMailId: input.orderMailId }
+              : {}),
+          }),
+        });
     const stateUpdates: Partial<typeof emailTable.$inferInsert> = {
       ...(input.classification !== undefined
         ? { classification: input.classification }
@@ -361,6 +415,18 @@ export async function promoteMailboxMessageToEmail(
         : {}),
       ...(input.executionPolicy !== undefined
         ? { executionPolicy: input.executionPolicy }
+        : {}),
+      ...(!created && input.historyId !== undefined
+        ? { historyId: input.historyId }
+        : {}),
+      ...(!created && input.labelIds !== undefined
+        ? { labelIds: [...input.labelIds] }
+        : {}),
+      ...(!created && input.searchOrigin !== undefined
+        ? { searchOrigin: input.searchOrigin }
+        : {}),
+      ...(!created && input.searchExpiresAt !== undefined
+        ? { searchExpiresAt: input.searchExpiresAt }
         : {}),
     };
     if (Object.keys(stateUpdates).length > 0) {
@@ -436,6 +502,14 @@ export async function saveEmail(
     orderMailId: input.orderMailId,
   };
   return joinGmailPublication(db, async (tx) => {
+    await lockMailboxMessagesInCanonicalOrder(tx, [
+      {
+        ledgerPartyId: input.ledgerPartyId,
+        provider: "gmail",
+        mailboxId: input.mailboxId,
+        messageId: input.messageId,
+      },
+    ]);
     const { row, created } = await appendEmailIdentity(
       databaseForTransaction(tx),
       {
@@ -540,18 +614,52 @@ export async function markEmailRemoved(
     status: "deleted" | "excluded";
   },
 ) {
-  await joinGmailPublication(db, async (tx) => {
-    const { row } = await appendEmailIdentity(databaseForTransaction(tx), {
-      where: messageWhere(input),
-      values: () => ({
-        ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
+  await runInMailEvidenceWrite(db, async (tx) => {
+    const now = new Date();
+    // Canonical lock order: MailboxMessage FIRST, then Email SECOND.
+    const [existingIdentity] = await lockMailboxMessagesInCanonicalOrder(tx, [
+      {
+        ledgerPartyId: input.ledgerPartyId,
         provider: "gmail",
         mailboxId: input.mailboxId,
         messageId: input.messageId,
-        checksum: input.status,
-        status: input.status,
-      }),
-    });
+      },
+    ]);
+    const [existingEmail] = await tx
+      .select()
+      .from(emailTable)
+      .where(messageWhere(input))
+      .orderBy(asc(emailTable.id))
+      .for("update")
+      .limit(1);
+
+    // Identity-only MailboxMessage (unpromoted or compacted): record
+    // providerRemovedAt directly on MailboxMessage without creating a
+    // replacement Email or overwriting canonical checksum provenance.
+    if (!existingEmail && existingIdentity) {
+      await tx
+        .update(mailboxMessage)
+        .set({
+          providerRemovedAt: sql`COALESCE(${mailboxMessage.providerRemovedAt}, ${now})`,
+          lastSeenAt: now,
+        })
+        .where(eq(mailboxMessage.id, existingIdentity.id));
+      return;
+    }
+
+    const { row } = existingEmail
+      ? { row: existingEmail }
+      : await appendEmailIdentity(databaseForTransaction(tx), {
+          where: messageWhere(input),
+          values: () => ({
+            ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
+            provider: "gmail",
+            mailboxId: input.mailboxId,
+            messageId: input.messageId,
+            checksum: input.status,
+            status: input.status,
+          }),
+        });
     await recordChange(tx, { kind: "source", categories: ["email"] });
     await recordMailboxMessage(tx, {
       ledgerPartyId: input.ledgerPartyId,
@@ -564,6 +672,7 @@ export async function markEmailRemoved(
       checksum: row.checksum,
       emailId: row.id,
       compactedAt: null,
+      providerRemovedAt: now,
     });
     if (
       row.classificationVersion === HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION ||
@@ -594,26 +703,76 @@ export async function saveMailboxMetadata(
     messageId: input.mail.messageId,
   };
   return joinGmailPublication(db, async (tx) => {
-    const { row, created } = await appendEmailIdentity(
-      databaseForTransaction(tx),
-      {
-        where: messageWhere(identity),
-        values: () =>
-          ({
-            ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
-            provider: "gmail",
-            mailboxId: identity.mailboxId,
-            messageId: identity.messageId,
-            checksum: input.checksum,
-            sender: input.mail.headers.from?.trim() || null,
-            subject: input.mail.headers.subject?.trim() || null,
-            receivedAt: dateFromInternalDate(input.mail.internalDate),
-            threadId: input.mail.threadId ?? null,
-            labelIds: [...input.mail.labelIds],
-            status: "pending",
-          }) satisfies Omit<typeof emailTable.$inferInsert, "shortcode">,
-      },
-    );
+    const [existingIdentity] = await lockMailboxMessagesInCanonicalOrder(tx, [
+      { ...identity, provider: "gmail" },
+    ]);
+    const [existingEmail] = await tx
+      .select()
+      .from(emailTable)
+      .where(messageWhere(identity))
+      .orderBy(asc(emailTable.id))
+      .for("update")
+      .limit(1);
+
+    // Promote an identity-only (unpromoted or compacted) MailboxMessage through
+    // the canonical atomic promotion path instead of bypassing it.
+    if (
+      !existingEmail &&
+      existingIdentity &&
+      existingIdentity.emailId === null
+    ) {
+      const promoted = await promoteMailboxMessageToEmail(
+        databaseForTransaction(tx),
+        {
+          ledgerPartyId: input.ledgerPartyId,
+          mailboxId: identity.mailboxId,
+          messageId: identity.messageId,
+          checksum: input.checksum,
+          sender:
+            input.mail.headers.from?.trim() ||
+            existingIdentity.senderAddress ||
+            null,
+          subject:
+            input.mail.headers.subject?.trim() ||
+            existingIdentity.subject ||
+            null,
+          receivedAt:
+            dateFromInternalDate(input.mail.internalDate) ??
+            existingIdentity.internalDate ??
+            null,
+          threadId: input.mail.threadId ?? existingIdentity.threadId ?? null,
+          historyId: input.mail.historyId ?? null,
+          labelIds: [...input.mail.labelIds],
+          executionPolicy: input.executionPolicy,
+          searchOrigin: input.memberSearch ? "member_search" : "discovery",
+          searchExpiresAt: input.memberSearch
+            ? new Date(Date.now() + 7 * 86_400_000)
+            : null,
+          status: "pending",
+        },
+      );
+      return promoted.email;
+    }
+
+    const { row, created } = existingEmail
+      ? { row: existingEmail, created: false }
+      : await appendEmailIdentity(databaseForTransaction(tx), {
+          where: messageWhere(identity),
+          values: () =>
+            ({
+              ledgerPartyId: parseEntityId("ledgerParty", input.ledgerPartyId),
+              provider: "gmail",
+              mailboxId: identity.mailboxId,
+              messageId: identity.messageId,
+              checksum: input.checksum,
+              sender: input.mail.headers.from?.trim() || null,
+              subject: input.mail.headers.subject?.trim() || null,
+              receivedAt: dateFromInternalDate(input.mail.internalDate),
+              threadId: input.mail.threadId ?? null,
+              labelIds: [...input.mail.labelIds],
+              status: "pending",
+            }) satisfies Omit<typeof emailTable.$inferInsert, "shortcode">,
+        });
     // Keep the first observed headers, including absent headers, on re-fetch.
     const fields = mailboxMetadataFields(input, row);
     const labelsChanged =

@@ -35,6 +35,10 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import {
+  isSentinelMailboxChecksum,
+  lockMailboxMessagesInCanonicalOrder,
+} from "./mailbox-message";
+import {
   gmailPublicationTransaction,
   isRunLockedInGmailPublication,
   joinGmailPublication,
@@ -365,6 +369,19 @@ export async function recordEmailRetrievalFailure(
   },
 ) {
   await joinGmailPublication(db, async (tx) => {
+    const [existingIdentity] = await lockMailboxMessagesInCanonicalOrder(tx, [
+      {
+        ledgerPartyId: input.ledgerPartyId,
+        provider: "gmail",
+        mailboxId: input.mailboxId,
+        messageId: input.messageId,
+      },
+    ]);
+    const preservedChecksum =
+      existingIdentity?.checksum &&
+      !isSentinelMailboxChecksum(existingIdentity.checksum)
+        ? existingIdentity.checksum
+        : "unavailable";
     const { row } = await findOrCreateWithShortcode(tx, "email", {
       where: and(
         eq(
@@ -380,7 +397,7 @@ export async function recordEmailRetrievalFailure(
         provider: "gmail",
         mailboxId: input.mailboxId,
         messageId: input.messageId,
-        checksum: "unavailable",
+        checksum: preservedChecksum,
         status: "pending" as const,
         executionPolicy: "classification_only" as const,
       }),

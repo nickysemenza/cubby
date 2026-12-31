@@ -302,6 +302,7 @@ export const mailboxMessage = pgTable(
     classificationVersion: text("classificationVersion"),
     checksum: text("checksum"),
     emailId: uuid("emailId").$type<EntityId<"email">>(),
+    discoveryRunId: uuid("discoveryRunId").$type<EntityId<"run">>(),
     firstSeenAt: timestamp("firstSeenAt", { mode: "date" })
       .notNull()
       .defaultNow(),
@@ -309,6 +310,7 @@ export const mailboxMessage = pgTable(
       .notNull()
       .defaultNow(),
     compactedAt: timestamp("compactedAt", { mode: "date" }),
+    providerRemovedAt: timestamp("providerRemovedAt", { mode: "date" }),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -331,6 +333,13 @@ export const mailboxMessage = pgTable(
       columns: [table.emailId],
       foreignColumns: [email.id],
     }).onDelete("set null"),
+    foreignKey({
+      name: ["MailboxMessage", "discoveryRunId", getTableName(run), "id", "fk"]
+        .join("_")
+        .slice(0, 63),
+      columns: [table.discoveryRunId],
+      foreignColumns: [run.id],
+    }).onDelete("set null"),
     uniqueIndex("MailboxMessage_party_provider_mailbox_message_key").on(
       table.ledgerPartyId,
       table.provider,
@@ -340,6 +349,9 @@ export const mailboxMessage = pgTable(
     index("MailboxMessage_emailId_idx")
       .on(table.emailId)
       .where(sql`${table.emailId} IS NOT NULL`),
+    index("MailboxMessage_discoveryRunId_idx")
+      .on(table.discoveryRunId)
+      .where(sql`${table.discoveryRunId} IS NOT NULL`),
     index("MailboxMessage_party_provider_mailbox_internalDate_idx").on(
       table.ledgerPartyId,
       table.provider,

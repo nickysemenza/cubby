@@ -38,7 +38,6 @@ const NON_SEMANTIC_DERIVED_CAPTURE_COLUMNS: Readonly<
     "executionPolicy",
     "funnelPreviewState",
     "historyId",
-    "importAttempts",
     "labelIds",
     "latestOutcomeDetail",
     "projectionComputedAt",

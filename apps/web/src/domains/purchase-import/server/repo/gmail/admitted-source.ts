@@ -18,6 +18,7 @@ import {
   type EmailEvidenceWriteScope,
 } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
 import {
+  lockMailboxMessagesInCanonicalOrder,
   readExistingGmailMessageIds,
   recordMailboxMessagesBatch,
 } from "~/domains/purchase-import/server/repo/gmail/mailbox-message";
@@ -237,6 +238,15 @@ export async function publishGmailEvidence<T>(
       return null;
     };
     if (!party) return decline("removed");
+    // Canonical lock order: MailboxMessage FIRST, then Email SECOND.
+    await lockMailboxMessagesInCanonicalOrder(tx, [
+      {
+        ledgerPartyId: input.ledgerPartyId,
+        provider: "gmail",
+        mailboxId: input.mailboxId,
+        messageId: input.messageId,
+      },
+    ]);
     const [current] = await tx
       .select()
       .from(emailTable)
@@ -249,6 +259,7 @@ export async function publishGmailEvidence<T>(
           notDeleted(emailTable),
         ),
       )
+      .orderBy(asc(emailTable.id))
       .for("update")
       .limit(1);
     if (emailPublicationChanged(current ?? null, input.expected))
@@ -525,8 +536,8 @@ export async function publishHistoryAcquisitionBatch(
     }
     // Record canonical mailbox identity for every discovered message in this
     // batch: unrelated messages remain compact identity-only rows (emailId NULL,
-    // no Email/Entity/QualitySnapshot bloat), while uncertain/related messages
-    // link atomically to their newly promoted Email row.
+    // no Email/Entity/QualitySnapshot bloat) while preserving discoveryRunId
+    // membership, and uncertain/related messages link atomically to their Email.
     await recordMailboxMessagesBatch(tx, [
       ...unrelatedItems.map((item) => ({
         ledgerPartyId: input.ledgerPartyId,
@@ -540,6 +551,7 @@ export async function publishHistoryAcquisitionBatch(
         classificationVersion: item.classificationVersion,
         checksum: item.checksum,
         emailId: null,
+        discoveryRunId: parsedRunId,
       })),
       ...prepared.map(({ item, emailId }) => ({
         ledgerPartyId: input.ledgerPartyId,
@@ -553,6 +565,7 @@ export async function publishHistoryAcquisitionBatch(
         classificationVersion: item.classificationVersion,
         checksum: item.checksum,
         emailId,
+        discoveryRunId: parsedRunId,
       })),
     ]);
     await recordChange(tx, { kind: "source", categories: ["email"] });

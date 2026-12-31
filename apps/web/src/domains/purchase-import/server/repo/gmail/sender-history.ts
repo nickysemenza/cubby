@@ -1,5 +1,5 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, eq, ne, or, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 
 import { emailLinkedSql } from "~/domains/email/server/repo/email-sql";
 import type { Database } from "~/server/db/database";
@@ -10,9 +10,9 @@ import { email } from "~/server/db/retained-tables";
 
 /**
  * Outcomes for one exact sender address, excluding the Email being triaged:
- * other Emails seen and those that became an accepted source or accepted
- * link. Banded so the decision-model input, and the Ask keyed on it, stays
- * stable while a sender's mail accumulates.
+ * other Emails seen (including identity-only `MailboxMessage` rows) and those
+ * that became an accepted source or accepted link. Banded so the decision-model
+ * input, and the Ask keyed on it, stays stable while a sender's mail accumulates.
  */
 export type SenderHistory = {
   emailsSeen: "0" | "1-4" | "5-19" | "20+";
@@ -34,26 +34,46 @@ export async function readSenderHistory(
   db: Database,
   input: SenderHistoryLookup & { ledgerPartyId: string },
 ): Promise<SenderHistory> {
-  const [row] = await unwrapDb(db)
-    .select({
-      emailsSeen: sql<number>`count(*)::int`,
-      acceptedAsSource: sql<number>`(count(*) FILTER (WHERE ${emailLinkedSql()}))::int`,
-    })
-    .from(email)
-    .where(
-      and(
-        notDeleted(email),
-        eq(
-          email.ledgerPartyId,
-          parseEntityId("ledgerParty", input.ledgerPartyId),
-        ),
-        sql`${senderAddressSql(email.sender)} = ${input.address}`,
-        or(
-          ne(email.mailboxId, input.mailboxId),
-          ne(email.messageId, input.messageId),
-        ),
-      ),
-    );
+  const partyId = parseEntityId("ledgerParty", input.ledgerPartyId);
+  const { rows } = await unwrapDb(db).execute<{
+    emailsSeen: number;
+    acceptedAsSource: number;
+  }>(sql`
+    SELECT
+      count(*)::int AS "emailsSeen",
+      (count(*) FILTER (WHERE linked))::int AS "acceptedAsSource"
+    FROM (
+      SELECT (${emailLinkedSql()}) AS linked
+      FROM "Email"
+      WHERE ${notDeleted("Email")}
+        AND "Email"."ledgerPartyId" = ${partyId}::uuid
+        AND ${senderAddressSql(email.sender)} = ${input.address}
+        AND (
+          "Email"."mailboxId" <> ${input.mailboxId}
+          OR "Email"."messageId" <> ${input.messageId}
+        )
+      UNION ALL
+      SELECT false AS linked
+      FROM "MailboxMessage" mm
+      WHERE mm."emailId" IS NULL
+        AND mm."ledgerPartyId" = ${partyId}::uuid
+        AND mm."senderAddress" IS NOT NULL
+        AND ${senderAddressSql(sql`mm."senderAddress"`)} = ${input.address}
+        AND (
+          mm."mailboxId" <> ${input.mailboxId}
+          OR mm."messageId" <> ${input.messageId}
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "Email" live_e
+          WHERE live_e."ledgerPartyId" = mm."ledgerPartyId"
+            AND live_e.provider = mm.provider
+            AND live_e."mailboxId" = mm."mailboxId"
+            AND live_e."messageId" = mm."messageId"
+            AND ${notDeleted("live_e")}
+        )
+    ) seen
+  `);
+  const row = rows[0];
   return {
     emailsSeen: seenBand(row?.emailsSeen ?? 0),
     acceptedAsSource: (row?.acceptedAsSource ?? 0) > 0 ? "1+" : "0",

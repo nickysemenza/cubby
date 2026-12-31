@@ -18,7 +18,7 @@ const normalizeMailboxSenderAddress = (
   return trimmed || null;
 };
 
-export const mailboxMessageWhere = (input: {
+const mailboxMessageWhere = (input: {
   ledgerPartyId: string;
   mailboxId: string;
   messageId: string;
@@ -47,12 +47,97 @@ export type MailboxMessageRecordInput = {
   classificationVersion?: string | null;
   checksum?: string | null;
   emailId?: EntityId<"email"> | null;
+  discoveryRunId?: EntityId<"run"> | null;
   compactedAt?: Date | null;
+  providerRemovedAt?: Date | null;
 };
+
+const SENTINEL_MAILBOX_CHECKSUMS = [
+  "unavailable",
+  "deleted",
+  "excluded",
+] as const;
+const SENTINEL_CHECKSUMS = new Set<string>(SENTINEL_MAILBOX_CHECKSUMS);
+
+export const isSentinelMailboxChecksum = (
+  checksum: string | null | undefined,
+): boolean => Boolean(checksum && SENTINEL_CHECKSUMS.has(checksum));
+
+/** Never overwrite an existing canonical checksum with a failure or removal sentinel. */
+export const mailboxChecksumUpsertSql = sql`CASE
+  WHEN EXCLUDED.checksum IS NULL THEN "MailboxMessage".checksum
+  WHEN EXCLUDED.checksum = ANY(${textArrayParam(SENTINEL_MAILBOX_CHECKSUMS)})
+    AND "MailboxMessage".checksum IS NOT NULL
+    AND "MailboxMessage".checksum <> ALL(${textArrayParam(SENTINEL_MAILBOX_CHECKSUMS)})
+  THEN "MailboxMessage".checksum
+  ELSE EXCLUDED.checksum
+END`;
+
+/**
+ * Lock existing `MailboxMessage` rows in deterministic canonical key order
+ * `(ledgerPartyId, provider, mailboxId, messageId)` BEFORE locking any `Email`
+ * rows so promotion, compaction, removal, and publication share one lock order.
+ */
+export async function lockMailboxMessagesInCanonicalOrder(
+  tx: DrizzleTransaction,
+  keys: readonly {
+    ledgerPartyId: string;
+    provider?: string;
+    mailboxId: string;
+    messageId: string;
+  }[],
+): Promise<(typeof mailboxMessage.$inferSelect)[]> {
+  if (!keys.length) return [];
+  const unique = new Map<
+    string,
+    {
+      ledgerPartyId: string;
+      provider: string;
+      mailboxId: string;
+      messageId: string;
+    }
+  >();
+  for (const key of keys) {
+    const item = {
+      ledgerPartyId: parseEntityId("ledgerParty", key.ledgerPartyId),
+      provider: key.provider ?? "gmail",
+      mailboxId: key.mailboxId,
+      messageId: key.messageId,
+    };
+    unique.set(
+      `${item.ledgerPartyId}\u0000${item.provider}\u0000${item.mailboxId}\u0000${item.messageId}`,
+      item,
+    );
+  }
+  const payload = [...unique.values()].sort(
+    (a, b) =>
+      a.ledgerPartyId.localeCompare(b.ledgerPartyId) ||
+      a.provider.localeCompare(b.provider) ||
+      a.mailboxId.localeCompare(b.mailboxId) ||
+      a.messageId.localeCompare(b.messageId),
+  );
+  const { rows } = await tx.execute<typeof mailboxMessage.$inferSelect>(sql`
+    SELECT mm.*
+    FROM "MailboxMessage" mm
+    JOIN jsonb_to_recordset(${JSON.stringify(payload)}::jsonb) AS k(
+      "ledgerPartyId" uuid,
+      provider text,
+      "mailboxId" text,
+      "messageId" text
+    )
+      ON mm."ledgerPartyId" = k."ledgerPartyId"
+     AND mm.provider = k.provider
+     AND mm."mailboxId" = k."mailboxId"
+     AND mm."messageId" = k."messageId"
+    ORDER BY mm."ledgerPartyId" ASC, mm.provider ASC, mm."mailboxId" ASC, mm."messageId" ASC
+    FOR UPDATE OF mm
+  `);
+  return rows;
+}
 
 /**
  * Upsert canonical mailbox identity under `(ledgerPartyId, provider, mailboxId, messageId)`.
- * Preserves `firstSeenAt` and never stores body/HTML/text payloads.
+ * Preserves `firstSeenAt`, canonical `checksum`, and `discoveryRunId`, and never stores body/HTML/text payloads.
  */
 export async function recordMailboxMessage(
   db: Database | DrizzleTransaction,
@@ -76,6 +161,7 @@ export async function recordMailboxMessage(
       classificationVersion: input.classificationVersion ?? null,
       checksum: input.checksum ?? null,
       emailId: input.emailId ?? null,
+      discoveryRunId: input.discoveryRunId ?? null,
       firstSeenAt: now,
       lastSeenAt: now,
       compactedAt:
@@ -84,6 +170,7 @@ export async function recordMailboxMessage(
           : input.emailId
             ? null
             : null,
+      providerRemovedAt: input.providerRemovedAt ?? null,
     })
     .onConflictDoUpdate({
       target: [
@@ -105,9 +192,7 @@ export async function recordMailboxMessage(
           ? { classificationVersion: input.classificationVersion }
           : {}),
         ...(input.checksum !== undefined
-          ? {
-              checksum: sql`COALESCE(EXCLUDED.checksum, "MailboxMessage".checksum)`,
-            }
+          ? { checksum: mailboxChecksumUpsertSql }
           : {}),
         ...(input.emailId !== undefined
           ? {
@@ -117,8 +202,21 @@ export async function recordMailboxMessage(
                 : {}),
             }
           : {}),
+        ...(input.discoveryRunId !== undefined
+          ? {
+              discoveryRunId: sql`COALESCE("MailboxMessage"."discoveryRunId", EXCLUDED."discoveryRunId")`,
+            }
+          : {}),
         ...(input.compactedAt !== undefined
           ? { compactedAt: input.compactedAt }
+          : {}),
+        ...(input.providerRemovedAt !== undefined
+          ? {
+              providerRemovedAt:
+                input.providerRemovedAt === null
+                  ? null
+                  : sql`COALESCE("MailboxMessage"."providerRemovedAt", EXCLUDED."providerRemovedAt")`,
+            }
           : {}),
       },
     })
@@ -127,39 +225,48 @@ export async function recordMailboxMessage(
   return row;
 }
 
-/** Batch-upsert canonical mailbox identities in one statement. */
+/** Batch-upsert canonical mailbox identities in deterministic canonical key order. */
 export async function recordMailboxMessagesBatch(
   db: Database | DrizzleTransaction,
   items: readonly MailboxMessageRecordInput[],
 ): Promise<void> {
   if (!items.length) return;
   const now = new Date();
+  const sorted = items
+    .map((item) => ({
+      ledgerPartyId: parseEntityId("ledgerParty", item.ledgerPartyId),
+      provider: item.provider ?? "gmail",
+      mailboxId: item.mailboxId,
+      messageId: item.messageId,
+      threadId: item.threadId ?? null,
+      internalDate: item.internalDate ?? null,
+      senderAddress: normalizeMailboxSenderAddress(item.senderAddress),
+      subject: item.subject?.trim() || null,
+      classification: item.classification ?? null,
+      classificationVersion: item.classificationVersion ?? null,
+      checksum: item.checksum ?? null,
+      emailId: item.emailId ?? null,
+      discoveryRunId: item.discoveryRunId ?? null,
+      firstSeenAt: now,
+      lastSeenAt: now,
+      compactedAt:
+        item.compactedAt !== undefined
+          ? item.compactedAt
+          : item.emailId
+            ? null
+            : null,
+      providerRemovedAt: item.providerRemovedAt ?? null,
+    }))
+    .sort(
+      (a, b) =>
+        a.ledgerPartyId.localeCompare(b.ledgerPartyId) ||
+        a.provider.localeCompare(b.provider) ||
+        a.mailboxId.localeCompare(b.mailboxId) ||
+        a.messageId.localeCompare(b.messageId),
+    );
   await unwrapDb(db)
     .insert(mailboxMessage)
-    .values(
-      items.map((item) => ({
-        ledgerPartyId: parseEntityId("ledgerParty", item.ledgerPartyId),
-        provider: item.provider ?? "gmail",
-        mailboxId: item.mailboxId,
-        messageId: item.messageId,
-        threadId: item.threadId ?? null,
-        internalDate: item.internalDate ?? null,
-        senderAddress: normalizeMailboxSenderAddress(item.senderAddress),
-        subject: item.subject?.trim() || null,
-        classification: item.classification ?? null,
-        classificationVersion: item.classificationVersion ?? null,
-        checksum: item.checksum ?? null,
-        emailId: item.emailId ?? null,
-        firstSeenAt: now,
-        lastSeenAt: now,
-        compactedAt:
-          item.compactedAt !== undefined
-            ? item.compactedAt
-            : item.emailId
-              ? null
-              : null,
-      })),
-    )
+    .values(sorted)
     .onConflictDoUpdate({
       target: [
         mailboxMessage.ledgerPartyId,
@@ -175,9 +282,11 @@ export async function recordMailboxMessagesBatch(
         subject: sql`COALESCE(EXCLUDED."subject", "MailboxMessage"."subject")`,
         classification: sql`COALESCE(EXCLUDED.classification, "MailboxMessage".classification)`,
         classificationVersion: sql`COALESCE(EXCLUDED."classificationVersion", "MailboxMessage"."classificationVersion")`,
-        checksum: sql`COALESCE(EXCLUDED.checksum, "MailboxMessage".checksum)`,
+        checksum: mailboxChecksumUpsertSql,
         emailId: sql`COALESCE(EXCLUDED."emailId", "MailboxMessage"."emailId")`,
+        discoveryRunId: sql`COALESCE("MailboxMessage"."discoveryRunId", EXCLUDED."discoveryRunId")`,
         compactedAt: sql`CASE WHEN EXCLUDED."emailId" IS NOT NULL THEN NULL ELSE COALESCE(EXCLUDED."compactedAt", "MailboxMessage"."compactedAt") END`,
+        providerRemovedAt: sql`COALESCE("MailboxMessage"."providerRemovedAt", EXCLUDED."providerRemovedAt")`,
       },
     });
 }

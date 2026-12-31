@@ -17,11 +17,13 @@ import {
   type DerivedComputes,
 } from "~/server/generic/derived/repo/compute";
 import {
+  captureQualityTargetFence,
   contributingCaptureTables,
   enumerateOutdatedQuality,
   enumerateStaleRecipeTotals,
   enumerateUnindexedSearchEntities,
   publishSnapshotPage,
+  readQualityTargetState,
   rebuildDeclarations,
 } from "~/server/generic/derived/repo/rebuild";
 import {
@@ -54,6 +56,7 @@ const RECIPE_TOTALS_BATCH_SIZE = 20;
 const MEAL_RECIPE_DECISION_TOTALS_BATCH_SIZE = 20;
 const SEARCH_CATCH_UP_BATCH_SIZE = 50;
 const CATCH_UP_FENCE_YIELD_MS = 2_000;
+const QUALITY_CATCH_UP_MAX_FENCE_RETRIES = 2;
 const MAX_CATCH_UP_RESTARTS = 1;
 
 function recipeTotalsTables(): string[] {
@@ -147,14 +150,16 @@ async function finishSearchPhase(
   };
 }
 
-function qualityTablesForKind(kind: (typeof scoredEntities)[number]): string[] {
-  const declaration = rebuildDeclarations().find(
-    (entry) => entry.compute === `quality.${kind}`,
-  );
-  return declaration ? contributingCaptureTables(declaration) : [];
-}
-
-/** This sweep owns only the missing and outdated check publications. */
+/**
+ * This sweep owns only missing and outdated check publications.
+ *
+ * Uses per-target entity fencing (target row `xmin` + per-target
+ * `DerivedDirtyTarget` versions + `FOR KEY SHARE` liveness verification) rather
+ * than global drain `xmin` or whole-table digests across every contributing
+ * table, with bounded retries (`QUALITY_CATCH_UP_MAX_FENCE_RETRIES`) so
+ * unrelated concurrent writes can never livelock cursor advancement and
+ * compacted/deleted `Email` rows can never have a `QualitySnapshot` republished.
+ */
 export async function catchUpQualityPage(
   db: Database,
   raw: PageJson | null,
@@ -188,22 +193,74 @@ export async function catchUpQualityPage(
     done: !next,
   };
   if (!ids.length) return outcome;
-  const revisionFence = await captureSourceRevisionFence(
-    db,
-    qualityTablesForKind(kind),
-    [],
-    undefined,
-    { trackDrainXmin: true },
-  );
+  const targetFence = await captureQualityTargetFence(db, kind, ids);
   const rows = await prepareQualityPublications(db, kind, ids);
-  return fencedCatchUpResult(outcome, cursor, revisionFence, async (tx) => {
-    await publishQualitySnapshots(tx, {
-      kind,
-      ids,
-      rows,
-      outdatedOnly: true,
-    });
-  });
+  const result: DirectPageResult = {
+    ...outcome,
+    async publish(tx) {
+      await publishSnapshotPage(tx, async (publishTx) => {
+        const current = await readQualityTargetState(
+          publishTx,
+          kind,
+          ids,
+          true,
+        );
+        const broadAdvanced =
+          BigInt(current.broadVersion) > BigInt(targetFence.broadVersion);
+        const freshIds: string[] = [];
+        const staleIds: string[] = [];
+        for (const id of ids) {
+          const liveXmin = current.entityXmins.get(id);
+          // Target was deleted/compacted/tombstoned since prepare: never republish.
+          if (liveXmin === undefined) continue;
+          const capturedXmin = targetFence.entityXmins.get(id);
+          const capturedDirty = targetFence.dirtyVersions.get(id) ?? "0";
+          const currentDirty = current.dirtyVersions.get(id) ?? "0";
+          if (
+            broadAdvanced ||
+            capturedXmin === undefined ||
+            liveXmin !== capturedXmin ||
+            currentDirty !== capturedDirty
+          ) {
+            staleIds.push(id);
+          } else {
+            freshIds.push(id);
+          }
+        }
+
+        if (freshIds.length > 0) {
+          const freshSet = new Set(freshIds);
+          await publishQualitySnapshots(publishTx, {
+            kind,
+            ids: freshIds,
+            rows: rows.filter((row) => freshSet.has(row.entityId)),
+            outdatedOnly: true,
+          });
+        }
+
+        // Only rewind on zero-progress page contention, strictly bounded by
+        // QUALITY_CATCH_UP_MAX_FENCE_RETRIES so hot/concurrent writes never livelock.
+        if (
+          staleIds.length > 0 &&
+          freshIds.length === 0 &&
+          cursor.fenceRetries < QUALITY_CATCH_UP_MAX_FENCE_RETRIES
+        ) {
+          result.cursor = {
+            phase: "quality",
+            processed: cursor.processed,
+            ...(cursor.qualityKind && { qualityKind: cursor.qualityKind }),
+            ...(cursor.afterQualityId && {
+              afterQualityId: cursor.afterQualityId,
+            }),
+            fenceRetries: cursor.fenceRetries + 1,
+          };
+          result.done = false;
+          result.availableAt = new Date(Date.now() + CATCH_UP_FENCE_YIELD_MS);
+        }
+      });
+    },
+  };
+  return result;
 }
 
 function fencedCatchUpResult(

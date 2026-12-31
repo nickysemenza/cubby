@@ -2,13 +2,18 @@ import { scoredEntities, type ScoredEntity } from "@cubby/schemas/data-quality";
 import { entitySchema } from "@cubby/schemas/entity";
 import { NUTRITION_TOTALS_CALCULATION_VERSION } from "@cubby/schemas/nutrition";
 import type { SearchableEntity } from "@cubby/schemas/search";
-import { sql, type SQL } from "drizzle-orm";
+import { getTableName, sql, type SQL } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
+import { tableDirtyCompute } from "~/server/db/derived-compute-names";
 import {
   entityStoredDerivedDeclarations,
   type EntityStoredDerivedDeclaration,
 } from "~/server/db/derived-declarations";
+import {
+  DERIVED_BROAD_ENTITY_ID,
+  derivedWriteOpSchema,
+} from "~/server/db/derived-write-schema";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -18,7 +23,9 @@ import {
   repositoryTransactionDatabase,
   type RepositoryQueryInput,
 } from "~/server/db/repository-access.boundary";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { liveQualityRow } from "~/server/generic/data-quality/repo/registry";
 import {
   validateComputedResult,
   type DerivedComputed,
@@ -615,4 +622,92 @@ export function publishSnapshotPage<T>(
   return repositoryTransactionDatabase(db, (tx) =>
     withoutDerivedCapture(tx, () => publish(tx)),
   );
+}
+
+const SWEEP_OP = sqlEnumConstant(derivedWriteOpSchema, "sweep");
+
+export type QualityTargetFence = {
+  readonly kind: ScoredEntity;
+  readonly tableCompute: string;
+  readonly entityXmins: ReadonlyMap<string, string>;
+  readonly dirtyVersions: ReadonlyMap<string, string>;
+  readonly broadVersion: string;
+};
+
+/**
+ * Read live target row `xmin`s and per-target `DerivedDirtyTarget` versions
+ * for one quality catch-up page. When `lockRows` is true (inside publish TX),
+ * acquires `FOR KEY SHARE` in sorted `id` order so concurrent hard deletions
+ * (e.g. `compactOldUnrelatedEmails`) serialize cleanly without blocking
+ * ordinary updates or livelocking on unrelated rows.
+ */
+export async function readQualityTargetState(
+  db: Database,
+  kind: ScoredEntity,
+  ids: readonly string[],
+  lockRows: boolean,
+): Promise<{
+  entityXmins: Map<string, string>;
+  dirtyVersions: Map<string, string>;
+  broadVersion: string;
+}> {
+  const entry = storedEntryFor(kind);
+  const tableName = getTableName(entry.table);
+  const tableIdent = sql.identifier(tableName);
+  const tableCompute = tableDirtyCompute(tableName);
+  const sortedIds = [...new Set(ids)].sort();
+
+  const [entityRes, dirtyRes] = await Promise.all([
+    getDb(db).execute<{ id: string; xmin: string }>(sql`
+      SELECT ${tableIdent}.id::text AS id, ${tableIdent}.xmin::text AS xmin
+      FROM ${tableIdent}
+      JOIN "Entity" live
+        ON live.id = ${tableIdent}.id
+        AND live.kind = ${kind}
+        AND ${notDeleted("live")}
+        AND live."mergedIntoId" IS NULL
+      WHERE ${tableIdent}.id = ANY(${uuidArrayParam(sortedIds)})
+        AND ${liveQualityRow(entry.table)}
+      ORDER BY ${tableIdent}.id ASC
+      ${lockRows ? sql`FOR KEY SHARE OF ${tableIdent}` : sql``}
+    `),
+    getDb(db).execute<{ entityId: string; version: string }>(sql`
+      SELECT d."entityId"::text AS "entityId", d.version::text AS version
+      FROM "DerivedDirtyTarget" d
+      WHERE d.compute = ${tableCompute}
+        AND d.op <> ${SWEEP_OP}
+        AND (
+          d."entityId" = ANY(${uuidArrayParam(sortedIds)})
+          OR d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid
+        )
+    `),
+  ]);
+
+  const entityXmins = new Map<string, string>(
+    entityRes.rows.map((row) => [row.id, row.xmin]),
+  );
+  const dirtyVersions = new Map<string, string>();
+  let broadVersion = "0";
+  for (const row of dirtyRes.rows) {
+    if (row.entityId === DERIVED_BROAD_ENTITY_ID) {
+      broadVersion = row.version;
+    } else {
+      dirtyVersions.set(row.entityId, row.version);
+    }
+  }
+  return { entityXmins, dirtyVersions, broadVersion };
+}
+
+export async function captureQualityTargetFence(
+  db: Database,
+  kind: ScoredEntity,
+  ids: readonly string[],
+): Promise<QualityTargetFence> {
+  const tableName = getTableName(storedEntryFor(kind).table);
+  const state = await readQualityTargetState(db, kind, ids, false);
+  return {
+    kind,
+    tableCompute: tableDirtyCompute(tableName),
+    ...state,
+  };
 }

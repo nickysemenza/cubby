@@ -13,6 +13,11 @@ import { and, asc, eq, isNull, isNotNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { emailReviewConflictSql } from "~/domains/email/server/repo/email-sql";
+import { withEmailEvidenceWrite } from "~/domains/purchase-import/server/repo/email-evidence-write-scope";
+import {
+  lockMailboxMessagesInCanonicalOrder,
+  mailboxChecksumUpsertSql,
+} from "~/domains/purchase-import/server/repo/gmail/mailbox-message";
 import { PURCHASE_AGENT_TURN_FEATURE } from "~/domains/run/server/repo/run-work-retirement";
 import {
   buildCaptureSearchText,
@@ -26,9 +31,15 @@ import {
   aiUsageRawDay,
   aiUsageRawMetricsSql,
 } from "~/server/ai/repo/ai-usage-aggregation";
-import type { Database } from "~/server/db";
+import type { Database, DrizzleTransaction } from "~/server/db";
+import { advisoryXactLocks } from "~/server/db/advisory-lock";
 import { textArrayParam } from "~/server/db/helpers/array-param";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  boundTransaction,
+  getDb,
+  isTransaction,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -36,6 +47,7 @@ import {
   mailboxMessage,
   shipmentSourceCapture,
 } from "~/server/db/schema";
+import { tombstoneEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import type { ObjectBlobStorage } from "~/server/generic/blob-storage/repo/blob-storage";
 import { withoutDerivedCapture } from "~/server/generic/derived/repo/write-capture";
@@ -1005,12 +1017,15 @@ export async function pruneOldClassificationObservations(
   return { affected, more: affected >= batchSize };
 }
 
-type CompactableEmailRow = {
+type CompactableEmailCandidate = {
   id: string;
   ledgerPartyId: string;
   provider: string;
   mailboxId: string;
   messageId: string;
+};
+
+type CompactableEmailRow = CompactableEmailCandidate & {
   threadId: string | null;
   receivedAt: Date | null;
   sender: string | null;
@@ -1022,19 +1037,219 @@ type CompactableEmailRow = {
 };
 
 /**
+ * Shared eligibility predicate for `compactOldUnrelatedEmails`, evaluated both
+ * during the unlocked candidate scan and re-verified AFTER acquiring the
+ * canonical mail locks (`withEmailEvidenceWrite` -> `email-reconcile` ->
+ * `MailboxMessage` -> `Email`).
+ *
+ * Strictly protects:
+ * - any `Email` younger than 30 days or in non-settled / `resolution` / non-unrelated state
+ * - any `Email` with `OrderMail`, links, observations, receipts, failures, attachments,
+ *   shipment evidence, exceptions, decisions, open questions, or order/tracking keys
+ * - any `Email` targeted by an active/non-terminal `Run` (`runId` or `Run.input->'emails'`)
+ * - any `Email` that still has ANY protected `EmailClassificationObservation`
+ *   (within 14d, `applied`, `unverified`, automated `rule`/`decision`/`model`,
+ *   conflicted, carrying `publication` evidence, active-Run, or referenced by
+ *   any `Decision` or `MailHandlingReceipt`) or a review conflict (`emailReviewConflictSql`).
+ */
+function compactableUnrelatedEmailWhereSql(
+  cutoff: Date,
+  observationCutoff: Date,
+) {
+  return sql`
+    "Email".classification = ${mailboxClassification.enum.unrelated}
+    AND "Email".status = ANY(${textArrayParam(COMPACTABLE_UNRELATED_EMAIL_STATUSES)})
+    AND "Email"."classificationStage" IS DISTINCT FROM ${mailboxClassificationStage.enum.resolution}
+    AND "Email"."orderMailId" IS NULL
+    AND coalesce("Email"."receivedAt", "Email"."createdAt") < ${utcTimestamp(cutoff)}
+    AND "Email"."updatedAt" < ${utcTimestamp(cutoff)}
+    AND (
+      "Email"."orderKeys" IS NULL
+      OR jsonb_typeof("Email"."orderKeys") <> 'array'
+      OR jsonb_array_length("Email"."orderKeys") = 0
+    )
+    AND (
+      "Email"."trackingKeys" IS NULL
+      OR jsonb_typeof("Email"."trackingKeys") <> 'array'
+      OR jsonb_array_length("Email"."trackingKeys") = 0
+    )
+    -- includes-deleted: soft-deleted Runs are no longer active and soft-deleted attachments/links still block compaction for provenance safety.
+    AND (
+      "Email"."runId" IS NULL
+      OR EXISTS (
+        -- includes-deleted: a soft-deleted Run is no longer in flight.
+        SELECT 1 FROM "Run" r
+        WHERE r.id = "Email"."runId"
+          AND (
+            r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+            OR r."deletedAt" IS NOT NULL
+          )
+      )
+    )
+    -- Protect any Email targeted by an active/non-terminal Run (e.g. mail_reclassify).
+    AND NOT EXISTS (
+      SELECT 1 FROM "Run" r
+      WHERE ${notDeleted("r")}
+        AND r.status <> ALL(${textArrayParam(ENDED_RUN_STATUSES)})
+        AND jsonb_typeof(r.input) = 'object'
+        AND jsonb_typeof(r.input->'emails') = 'array'
+        AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(r.input->'emails') AS item
+          WHERE (
+            jsonb_typeof(item) = 'object'
+            AND (
+              item->>'emailId' = "Email".id::text
+              OR item->>'emailId' = "Email".shortcode
+              OR item->>'id' = "Email".id::text
+              OR item->>'id' = "Email".shortcode
+              OR item->>'shortcode' = "Email".shortcode
+            )
+          )
+          OR (
+            jsonb_typeof(item) = 'string'
+            AND item #>> '{}' IN ("Email".id::text, "Email".shortcode)
+          )
+        )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "EmailPurchaseLink" l
+      WHERE l."emailId" = "Email".id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "SourceOrderObservation" s
+      WHERE s."emailId" = "Email".id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "MailHandlingReceipt" m
+      WHERE m."emailId" = "Email".id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "EmailRetrievalFailure" f
+      WHERE f."emailId" = "Email".id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "ShipmentSourceCapture" ssc
+      WHERE ssc."emailId" = "Email".id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "ShipmentTrackingLink" stl
+      WHERE stl."emailId" = "Email".id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "DataException" de
+      WHERE de."entityId" = "Email".id
+        AND de."entityKind" = ${"email"}
+    )
+    -- includes-deleted: preserve Emails that ever held an attachment.
+    AND NOT EXISTS (
+      SELECT 1 FROM "EntityAttachment" ea
+      WHERE ea."entityId" = "Email".id
+        AND ea."entityKind" = ${"email"}
+    )
+    -- includes-deleted: preserve Emails that ever held an entity link.
+    AND NOT EXISTS (
+      SELECT 1 FROM "EntityLink" el
+      WHERE el."fromEntityId" = "Email".id
+        OR el."toEntityId" = "Email".id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "RunOperation" ro
+      WHERE ro."targetEntityId" = "Email".id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "NeedsYouQuestion" q
+      WHERE q."primaryEntityId" = "Email".id
+        AND q."primaryEntity" = ${"email"}
+        AND q.status = ${"open"}
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "Decision" d
+      WHERE d.subject = 'email:' || "Email".id::text
+        OR d.other = 'email:' || "Email".id::text
+        OR d.other = "Email".id::text
+        OR (
+          jsonb_typeof(d.value) = 'object'
+          AND d.value->>'emailId' = "Email".id::text
+        )
+    )
+    -- includes-deleted: a soft-deleted Run is no longer in flight.
+    AND NOT EXISTS (
+      SELECT 1 FROM "EmailCandidateObservation" co
+      WHERE co."emailId" = "Email".id
+        AND co."runId" IS NOT NULL
+        -- includes-deleted: a soft-deleted Run is no longer in flight.
+        AND NOT EXISTS (
+          SELECT 1 FROM "Run" r
+          WHERE r.id = co."runId"
+            AND (
+              r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+              OR r."deletedAt" IS NOT NULL
+            )
+        )
+    )
+    -- Protect EmailClassificationObservation rows (latest applied, latest automated
+    -- for emailReviewConflictSql, unverified, conflicted, publication evidence for
+    -- observations.ts dedup / ADR 0011, recent <14d, active-Run, or
+    -- Decision/MailHandlingReceipt referenced).
+    -- includes-deleted: checks both live and soft-deleted Runs for observation safety.
+    AND NOT EXISTS (
+      SELECT 1 FROM "EmailClassificationObservation" o
+      WHERE o."emailId" = "Email".id
+        AND (
+          o."createdAt" >= ${utcTimestamp(observationCutoff)}
+          OR o.application IN (${"applied"}, ${"unverified"})
+          OR (
+            o.stage IS NOT NULL
+            AND o.stage = ANY(${textArrayParam(AUTOMATED_CLASSIFICATION_STAGES)})
+          )
+          OR o.conflict IS NOT NULL
+          OR (o.publication IS NOT NULL AND o.publication <> '{}'::jsonb)
+          OR (
+            o."runId" IS NOT NULL
+            -- includes-deleted: a soft-deleted Run is no longer in flight.
+            AND NOT EXISTS (
+              SELECT 1 FROM "Run" r
+              WHERE r.id = o."runId"
+                AND (
+                  r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
+                  OR r."deletedAt" IS NOT NULL
+                )
+            )
+          )
+          OR EXISTS (
+            SELECT 1 FROM "Decision" d
+            WHERE jsonb_typeof(d.value) = 'object'
+              AND (
+                d.value->>'subjectId' = o.id::text
+                OR d.value->>'observationId' = o.id::text
+              )
+          )
+          OR EXISTS (
+            SELECT 1 FROM "MailHandlingReceipt" m
+            WHERE m."runId" = o."runId"
+              AND jsonb_typeof(m.receipt) = 'object'
+              AND m.receipt->>'observationId' = o.id::text
+          )
+        )
+    )
+    AND NOT (${emailReviewConflictSql()})
+  `;
+}
+
+/**
  * Safely compact settled unrelated `Email` rows older than 30 days into
  * compact canonical `MailboxMessage` rows (`emailId = NULL`, `compactedAt = now()`).
  *
- * Strictly preserved (never compacted):
- * - any `Email` younger than 30 days (by `coalesce(receivedAt, createdAt)` or `updatedAt`)
- * - any `related`, `uncertain`, or unclassified `Email`, or `resolution` stage
- * - any `pending`, `researching`, or `unsettled` `Email`
- * - any `Email` with an `OrderMail`, `EmailPurchaseLink`, `SourceOrderObservation`,
- *   `Decision`, `DataException`, `RunOperation`, `MailHandlingReceipt`,
- *   `EmailRetrievalFailure`, `EntityAttachment`, `EntityLink`, `ShipmentSourceCapture`,
- *   `ShipmentTrackingLink`, open `NeedsYouQuestion`, active `Run`, `orderKeys`, or `trackingKeys`
- * - any `Email` with a review conflict (`emailReviewConflictSql`), an unverified or
- *   conflicted observation, or Wave 3 carrier-feed / isolated-exception guards.
+ * Uses the canonical lock order shared with `promoteMailboxMessageToEmail` and
+ * `reconcileEmail`:
+ * 1. `withEmailEvidenceWrite` (`"mail"` lane)
+ * 2. `advisoryXactLocks("email-reconcile", candidateIds)` in sorted `id` order
+ * 3. `"MailboxMessage"` rows locked FIRST in canonical key order
+ * 4. `"Email"` rows locked SECOND in `id` order, re-verifying all eligibility predicates
+ *
+ * Tombstones `"Entity"` via `tombstoneEntityIdentities` so `EntityKindCountDelta`
+ * stays exact, and deletes `"Email"` before `"QualitySnapshot"` to fence against
+ * concurrent quality catch-up.
  */
 export async function compactOldUnrelatedEmails(
   db: Database,
@@ -1045,7 +1260,40 @@ export async function compactOldUnrelatedEmails(
   const cutoff = new Date(
     now.getTime() - UNRELATED_EMAIL_COMPACTION_RETENTION_DAYS * DAY_MS,
   );
-  const compacted = await withTransaction(db, async (tx) => {
+  const observationCutoff = new Date(
+    now.getTime() - CLASSIFICATION_OBSERVATION_RETENTION_DAYS * DAY_MS,
+  );
+
+  // Unlocked candidate scan avoids taking the mail write lane when nothing is eligible.
+  const { rows: candidates } = await getDb(
+    db,
+  ).execute<CompactableEmailCandidate>(
+    sql`
+      SELECT
+        "Email".id::text AS id,
+        "Email"."ledgerPartyId"::text AS "ledgerPartyId",
+        "Email".provider,
+        "Email"."mailboxId",
+        "Email"."messageId"
+      FROM "Email"
+      WHERE ${compactableUnrelatedEmailWhereSql(cutoff, observationCutoff)}
+      ORDER BY coalesce("Email"."receivedAt", "Email"."createdAt") ASC, "Email".id ASC
+      LIMIT ${batchSize}
+    `,
+  );
+  if (candidates.length === 0) return { affected: 0, more: false };
+
+  const executeCompaction = async (tx: DrizzleTransaction) => {
+    const candidateIds = candidates.map((row) => row.id);
+
+    // Level 1: email-reconcile advisory locks in sorted id order.
+    await advisoryXactLocks(tx, "email-reconcile", candidateIds);
+
+    // Level 2: lock existing MailboxMessage rows FIRST in canonical key order.
+    await lockMailboxMessagesInCanonicalOrder(tx, candidates);
+
+    // Level 3: lock candidate Email rows SECOND in deterministic id order and
+    // re-verify ALL eligibility predicates after acquiring all locks.
     const { rows: targets } = await tx.execute<CompactableEmailRow>(sql`
       SELECT
         "Email".id::text AS id,
@@ -1062,172 +1310,27 @@ export async function compactOldUnrelatedEmails(
         "Email".checksum,
         "Email"."createdAt"
       FROM "Email"
-      WHERE "Email".classification = ${mailboxClassification.enum.unrelated}
-        AND "Email".status = ANY(${textArrayParam(COMPACTABLE_UNRELATED_EMAIL_STATUSES)})
-        AND "Email"."classificationStage" IS DISTINCT FROM ${mailboxClassificationStage.enum.resolution}
-        AND "Email"."orderMailId" IS NULL
-        AND coalesce("Email"."receivedAt", "Email"."createdAt") < ${utcTimestamp(cutoff)}
-        AND "Email"."updatedAt" < ${utcTimestamp(cutoff)}
-        AND (
-          "Email"."orderKeys" IS NULL
-          OR jsonb_typeof("Email"."orderKeys") <> 'array'
-          OR jsonb_array_length("Email"."orderKeys") = 0
-        )
-        AND (
-          "Email"."trackingKeys" IS NULL
-          OR jsonb_typeof("Email"."trackingKeys") <> 'array'
-          OR jsonb_array_length("Email"."trackingKeys") = 0
-        )
-        -- includes-deleted: soft-deleted Runs are no longer active and soft-deleted attachments/links still block compaction for provenance safety.
-        AND (
-          "Email"."runId" IS NULL
-          OR EXISTS (
-            -- includes-deleted: a soft-deleted Run is no longer in flight.
-            SELECT 1 FROM "Run" r
-            WHERE r.id = "Email"."runId"
-              AND (
-                r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
-                OR r."deletedAt" IS NOT NULL
-              )
-          )
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "EmailPurchaseLink" l
-          WHERE l."emailId" = "Email".id
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "SourceOrderObservation" s
-          WHERE s."emailId" = "Email".id
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "MailHandlingReceipt" m
-          WHERE m."emailId" = "Email".id
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "EmailRetrievalFailure" f
-          WHERE f."emailId" = "Email".id
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "ShipmentSourceCapture" ssc
-          WHERE ssc."emailId" = "Email".id
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "ShipmentTrackingLink" stl
-          WHERE stl."emailId" = "Email".id
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "DataException" de
-          WHERE de."entityId" = "Email".id
-            AND de."entityKind" = ${"email"}
-        )
-        -- includes-deleted: preserve Emails that ever held an attachment.
-        AND NOT EXISTS (
-          SELECT 1 FROM "EntityAttachment" ea
-          WHERE ea."entityId" = "Email".id
-            AND ea."entityKind" = ${"email"}
-        )
-        -- includes-deleted: preserve Emails that ever held an entity link.
-        AND NOT EXISTS (
-          SELECT 1 FROM "EntityLink" el
-          WHERE el."fromEntityId" = "Email".id
-            OR el."toEntityId" = "Email".id
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "RunOperation" ro
-          WHERE ro."targetEntityId" = "Email".id
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "NeedsYouQuestion" q
-          WHERE q."primaryEntityId" = "Email".id
-            AND q."primaryEntity" = ${"email"}
-            AND q.status = ${"open"}
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "Decision" d
-          WHERE d.subject = 'email:' || "Email".id::text
-            OR d.other = 'email:' || "Email".id::text
-            OR d.other = "Email".id::text
-            OR (
-              jsonb_typeof(d.value) = 'object'
-              AND d.value->>'emailId' = "Email".id::text
-            )
-        )
-        -- includes-deleted: a soft-deleted Run is no longer in flight.
-        AND NOT EXISTS (
-          SELECT 1 FROM "EmailCandidateObservation" co
-          WHERE co."emailId" = "Email".id
-            AND co."runId" IS NOT NULL
-            -- includes-deleted: a soft-deleted Run is no longer in flight.
-            AND NOT EXISTS (
-              SELECT 1 FROM "Run" r
-              WHERE r.id = co."runId"
-                AND (
-                  r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
-                  OR r."deletedAt" IS NOT NULL
-                )
-            )
-        )
-        -- includes-deleted: checks both live and soft-deleted Emails and Runs for observation safety.
-        AND NOT EXISTS (
-          SELECT 1 FROM "EmailClassificationObservation" o
-          WHERE o."emailId" = "Email".id
-            AND (
-              o.application = ${"unverified"}
-              OR o.conflict IS NOT NULL
-              OR (
-                o."runId" IS NOT NULL
-                -- includes-deleted: a soft-deleted Run is no longer in flight.
-                AND NOT EXISTS (
-                  SELECT 1 FROM "Run" r
-                  WHERE r.id = o."runId"
-                    AND (
-                      r.status = ANY(${textArrayParam(ENDED_RUN_STATUSES)})
-                      OR r."deletedAt" IS NOT NULL
-                    )
-                )
-              )
-              OR EXISTS (
-                SELECT 1 FROM "Decision" d
-                WHERE jsonb_typeof(d.value) = 'object'
-                  AND (
-                    d.value->>'subjectId' = o.id::text
-                    OR d.value->>'observationId' = o.id::text
-                  )
-              )
-              OR EXISTS (
-                SELECT 1 FROM "MailHandlingReceipt" m
-                WHERE m."runId" = o."runId"
-                  AND jsonb_typeof(m.receipt) = 'object'
-                  AND m.receipt->>'observationId' = o.id::text
-              )
-              OR (
-                o.checksum IS NOT DISTINCT FROM "Email".checksum
-                AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.rule}
-                AND o.reason IS NOT DISTINCT FROM ${CARRIER_FEED_REASON}
-                AND "Email"."structuredSignals"->>'carrierFeed' IS NOT NULL
-              )
-              OR (
-                o.checksum IS NOT DISTINCT FROM "Email".checksum
-                AND o.stage IS NOT DISTINCT FROM ${mailboxClassificationStage.enum.model}
-                AND (
-                  starts_with(coalesce("Email"."classificationReason", ''), ${"Isolated classification exception: "})
-                  OR "Email"."classificationReason" IS NOT DISTINCT FROM ${retainedMailClassificationWait.invalid_evidence}
-                )
-              )
-            )
-        )
-        AND NOT (${emailReviewConflictSql()})
-      ORDER BY coalesce("Email"."receivedAt", "Email"."createdAt") ASC, "Email".id ASC
-      LIMIT ${batchSize}
-      FOR UPDATE OF "Email" SKIP LOCKED
+      WHERE "Email".id = ANY(${uuidArrayParam(candidateIds)})
+        AND ${compactableUnrelatedEmailWhereSql(cutoff, observationCutoff)}
+      ORDER BY "Email".id ASC
+      FOR UPDATE OF "Email"
     `);
     if (targets.length === 0) return 0;
 
-    // 1. Backfill / upsert canonical MailboxMessage identities before removing Email rows.
+    // 1. Backfill / upsert canonical MailboxMessage identities in canonical key
+    //    order before removing Email rows, preserving canonical checksums and
+    //    discoveryRunId/providerRemovedAt metadata.
+    const orderedTargets = [...targets].sort(
+      (a, b) =>
+        a.ledgerPartyId.localeCompare(b.ledgerPartyId) ||
+        a.provider.localeCompare(b.provider) ||
+        a.mailboxId.localeCompare(b.mailboxId) ||
+        a.messageId.localeCompare(b.messageId),
+    );
     await tx
       .insert(mailboxMessage)
       .values(
-        targets.map((row) => ({
+        orderedTargets.map((row) => ({
           ledgerPartyId:
             row.ledgerPartyId as typeof mailboxMessage.$inferInsert.ledgerPartyId,
           provider: row.provider,
@@ -1261,7 +1364,7 @@ export async function compactOldUnrelatedEmails(
           subject: sql`COALESCE(EXCLUDED."subject", "MailboxMessage"."subject")`,
           classification: sql`COALESCE(EXCLUDED.classification, "MailboxMessage".classification)`,
           classificationVersion: sql`COALESCE(EXCLUDED."classificationVersion", "MailboxMessage"."classificationVersion")`,
-          checksum: sql`COALESCE(EXCLUDED.checksum, "MailboxMessage".checksum)`,
+          checksum: mailboxChecksumUpsertSql,
           emailId: null,
           firstSeenAt: sql`LEAST("MailboxMessage"."firstSeenAt", EXCLUDED."firstSeenAt")`,
           lastSeenAt: now,
@@ -1271,18 +1374,13 @@ export async function compactOldUnrelatedEmails(
 
     const targetIds = targets.map((row) => row.id);
 
-    // 2. Remove dependent projections, non-referenced observations, and the Email row
-    //    without triggering spurious derived-capture churn for compacted unrelated rows,
-    //    then tombstone Entity per ADR 0006.
+    // 2. Remove unprotected observations, Email row, and dependent projections
+    //    without triggering spurious derived-capture churn, then tombstone
+    //    Entity via `tombstoneEntityIdentities` so EntityKindCountDelta stays exact.
+    //    Deleting "Email" BEFORE "QualitySnapshot" pairs with `FOR KEY SHARE` on
+    //    "Email" in `catchUpQualityPage` so concurrent quality catch-up can never
+    //    republish a snapshot for a newly compacted Email.
     await withoutDerivedCapture(tx, async () => {
-      await tx.execute(sql`
-        DELETE FROM "QualitySnapshot"
-        WHERE kind = ${"email"} AND "entityId" = ANY(${uuidArrayParam(targetIds)})
-      `);
-      await tx.execute(sql`
-        DELETE FROM "SearchDocument"
-        WHERE "entityKind" = ${"email"} AND "entityId" = ANY(${uuidArrayParam(targetIds)})
-      `);
       await tx.execute(sql`
         DELETE FROM "EmailCandidateObservation"
         WHERE "emailId" = ANY(${uuidArrayParam(targetIds)})
@@ -1300,15 +1398,40 @@ export async function compactOldUnrelatedEmails(
         WHERE id = ANY(${uuidArrayParam(targetIds)})
       `);
       await tx.execute(sql`
-        UPDATE "Entity"
-        SET "deletedAt" = coalesce("deletedAt", ${utcTimestamp(now)})
-        WHERE id = ANY(${uuidArrayParam(targetIds)}) AND kind = ${"email"}
+        DELETE FROM "QualitySnapshot"
+        WHERE kind = ${"email"} AND "entityId" = ANY(${uuidArrayParam(targetIds)})
       `);
+      await tx.execute(sql`
+        DELETE FROM "SearchDocument"
+        WHERE "entityKind" = ${"email"} AND "entityId" = ANY(${uuidArrayParam(targetIds)})
+      `);
+      await tombstoneEntityIdentities(tx, targetIds, now, {
+        pruneSnapshots: false,
+      });
     });
 
     return targets.length;
-  });
-  return { affected: compacted, more: compacted >= batchSize };
+  };
+
+  // Level 0: acquire the mail write lane unless already inside a transaction.
+  const compacted =
+    boundTransaction(db) || isTransaction(db)
+      ? await withTransaction(db, executeCompaction)
+      : await withEmailEvidenceWrite(
+          db,
+          (txDb) => {
+            const tx = boundTransaction(txDb);
+            if (!tx)
+              throw new Error("Email evidence scope has no open transaction");
+            return executeCompaction(tx);
+          },
+          "background",
+        );
+
+  return {
+    affected: compacted,
+    more: compacted > 0 && candidates.length >= batchSize,
+  };
 }
 
 /**

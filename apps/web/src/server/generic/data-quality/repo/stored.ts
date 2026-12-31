@@ -808,6 +808,10 @@ export async function publishQualitySnapshots(
       SELECT r."entityId", r.kind, r."rulesVersion", r.checks, coalesce(r."observedAt", clock_timestamp() AT TIME ZONE 'UTC')
       FROM input r JOIN "Entity" live ON live.id = r."entityId" AND live.kind = r.kind
         AND ${notDeleted("live")} AND live."mergedIntoId" IS NULL
+      WHERE EXISTS (
+        SELECT 1 FROM ${table}
+        WHERE ${table.id} = r."entityId" AND ${liveQualityRow(table)}
+      )
       ON CONFLICT ("entityId") DO UPDATE SET
         kind = EXCLUDED.kind, "rulesVersion" = EXCLUDED."rulesVersion",
         checks = EXCLUDED.checks, "computedAt" = EXCLUDED."computedAt"

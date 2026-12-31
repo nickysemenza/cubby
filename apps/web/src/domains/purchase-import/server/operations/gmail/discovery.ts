@@ -25,6 +25,7 @@ import {
 } from "@cubby/schemas/mailbox-research";
 import {
   and,
+  asc,
   desc,
   eq,
   gt,
@@ -88,7 +89,11 @@ import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { email as emailTable, run as runTable } from "~/server/db/schema";
+import {
+  email as emailTable,
+  mailboxMessage,
+  run as runTable,
+} from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import {
   WorkDeferredError,
@@ -111,6 +116,7 @@ import {
 } from "~/server/workflows/runs/lifecycle";
 
 import type { OrderMailAttachmentStorage } from "../../repo/gmail/attachment-storage";
+import { lockMailboxMessagesInCanonicalOrder } from "../../repo/gmail/mailbox-message";
 import {
   checkpointMailboxCoverage,
   loadGmailCursor,
@@ -153,6 +159,19 @@ export async function recordDeletedHistoryEvent(
   },
 ) {
   return withTransactionDatabase(db, async (tx) => {
+    const now = new Date();
+    // Canonical lock order: MailboxMessage FIRST, then Email SECOND.
+    const [existingIdentity] = await lockMailboxMessagesInCanonicalOrder(
+      getDb(tx) as Parameters<typeof lockMailboxMessagesInCanonicalOrder>[0],
+      [
+        {
+          ledgerPartyId: input.ledgerPartyId,
+          provider: "gmail",
+          mailboxId: input.mailboxId,
+          messageId: input.messageId,
+        },
+      ],
+    );
     const [existing] = await getDb(tx)
       .select()
       .from(emailTable)
@@ -167,12 +186,32 @@ export async function recordDeletedHistoryEvent(
           eq(emailTable.messageId, input.messageId),
         ),
       )
+      .orderBy(asc(emailTable.id))
       .for("update")
       .limit(1);
-    if (!existing) return false;
+    if (!existing) {
+      if (!existingIdentity) return false;
+      await getDb(tx)
+        .update(mailboxMessage)
+        .set({
+          providerRemovedAt: sql`COALESCE(${mailboxMessage.providerRemovedAt}, ${now})`,
+          lastSeenAt: now,
+        })
+        .where(eq(mailboxMessage.id, existingIdentity.id));
+      return true;
+    }
     const frozen =
       existing.classificationVersion ===
       HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION;
+    if (existingIdentity) {
+      await getDb(tx)
+        .update(mailboxMessage)
+        .set({
+          providerRemovedAt: sql`COALESCE(${mailboxMessage.providerRemovedAt}, ${now})`,
+          lastSeenAt: now,
+        })
+        .where(eq(mailboxMessage.id, existingIdentity.id));
+    }
     if (!frozen && existing.status !== "deleted") {
       await getDb(tx)
         .update(emailTable)
