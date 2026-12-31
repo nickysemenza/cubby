@@ -17,6 +17,7 @@ import {
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import {
+  mailboxCoverage,
   summarizeMailSearchProgress,
   type MailboxCoverage,
   type MailboxScopedQuery,
@@ -34,7 +35,8 @@ import {
   type WorkGoalId,
 } from "@cubby/schemas/values/work-goals";
 import { researchChecks } from "@cubby/schemas/work-queue-policy";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import { IMAGE_PROCESSING_NEXT_ITEM_RULE } from "~/domains/image-processing/server/repo/image-processing";
 import { NEEDS_YOU_NEXT_ITEM_RULE } from "~/domains/needs-you/server/repo/read-needs-you";
@@ -45,6 +47,11 @@ import {
   MAIL_DISCOVERY_NEW_MAIL_RULE,
 } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
 import { MAIL_SORT_NEXT_ITEM_RULE } from "~/domains/purchase-import/server/repo/gmail/retained-classification-admission";
+import {
+  listGmailSyncTargets,
+  listMemberMailboxes,
+  listUnallocatedChargeSummaries,
+} from "~/domains/purchase-import/server/repo/gmail/targets";
 import { vendorSearchTerms } from "~/domains/purchase-import/server/repo/gmail/vendor-identity";
 import { vendorMailQueries } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
 import { MAIL_IMPORT_NEXT_ITEM_RULE } from "~/domains/purchase-import/server/repo/mail-import-run";
@@ -68,6 +75,8 @@ import {
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { mailboxCursor } from "~/server/db/retained-tables";
 import { isDirectMember } from "~/server/lib/member-actor";
 import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
 
@@ -362,6 +371,77 @@ export function sumMailSearchProgress(
     completed: p.vendors.completed + p.charges.completed + p.senders.completed,
     total: p.vendors.total + p.charges.total + p.senders.total,
   };
+}
+
+/** Holds a per-member ordinal, never the raw Google account id. */
+export const mailboxSearchesSchema = z.array(
+  z.object({
+    memberShortcode: z.string(),
+    memberName: z.string(),
+    /** Opaque 1-based per-member ordinal; raw Google account ids never enter snapshots or responses. */
+    mailboxOrdinal: z.number().int().positive(),
+    lastPolledAt: z.string().nullable(),
+    searchesCompleted: z.number().int().nonnegative(),
+    searchesTotal: z.number().int().nonnegative(),
+  }),
+);
+
+/**
+ * Search progress per mailbox over the same targets discovery and Mail coverage
+ * use. Listing targets scans related mail senders, so callers cache this read.
+ */
+export async function readMailboxSearches(
+  db: Database,
+  now: Date = new Date(),
+): Promise<z.infer<typeof mailboxSearchesSchema>> {
+  const q = repositoryQueries(db);
+  const mailboxMembers = await listMemberMailboxes(db);
+  const chargeSummaries = await listUnallocatedChargeSummaries(
+    db,
+    householdLocalDate(now),
+  );
+  const cursorRows = await q
+    .select({
+      ledgerPartyId: mailboxCursor.ledgerPartyId,
+      mailboxId: mailboxCursor.mailboxId,
+      lastPolledAt: mailboxCursor.lastPolledAt,
+      coverage: mailboxCursor.coverage,
+    })
+    .from(mailboxCursor)
+    .where(eq(mailboxCursor.provider, "gmail"));
+  const cursorByKey = new Map(
+    cursorRows.map((row) => [`${row.ledgerPartyId}:${row.mailboxId}`, row]),
+  );
+  const syncTargets = await listGmailSyncTargets(db, undefined, undefined, {
+    members: mailboxMembers,
+    chargeSummaries,
+    today: householdLocalDate(now),
+  });
+  const ordinalByMember = new Map<string, number>();
+  return mailboxMembers.map((mb) => {
+    const mailboxOrdinal = (ordinalByMember.get(mb.memberShortcode) ?? 0) + 1;
+    ordinalByMember.set(mb.memberShortcode, mailboxOrdinal);
+    const cursor = cursorByKey.get(`${mb.ledgerPartyId}:${mb.mailboxId}`);
+    const target = syncTargets.find(
+      (t) =>
+        t.ledgerPartyId === mb.ledgerPartyId && t.mailboxId === mb.mailboxId,
+    );
+    const sums = sumMailSearchProgress(
+      cursor?.coverage
+        ? (mailboxCoverage.safeParse(cursor.coverage).data ?? null)
+        : null,
+      target?.scopedQueries ?? [],
+      target?.recentChargeKeys,
+    );
+    return {
+      memberShortcode: mb.memberShortcode,
+      memberName: mb.name,
+      mailboxOrdinal,
+      lastPolledAt: cursor?.lastPolledAt?.toISOString() ?? null,
+      searchesCompleted: sums.completed,
+      searchesTotal: sums.total,
+    };
+  });
 }
 
 /** Verified Gmail discovery targets for one Vendor (no browserDomains or unverified senders). */

@@ -26,7 +26,21 @@ import type { LiveScheduledJobKey } from "~/lib/schedule-descriptors";
 import type {
   AccountBucketRow,
   BackgroundOverviewSnapshot,
+  MailAccountBucketRow,
+  SnapshotOverlap,
 } from "./background-overview-inputs";
+import {
+  computeGoalTrend,
+  findOldMailFraction,
+  importOrderEmailFraction,
+  itemizePurchasesFraction,
+  matchPaymentsFraction,
+  nutritionFraction,
+  photosAndSearchFraction,
+  researchProductsFraction,
+  sortRetainedMailFraction,
+  type GoalFraction,
+} from "./goal-progress-day";
 import {
   formatClockShort as clock,
   formatDayShort as day,
@@ -45,6 +59,7 @@ import {
 
 export type GoalProjectionContext = {
   now: Date;
+  accountLimit: number;
   snapshot: BackgroundOverviewSnapshot;
   jobs: ScheduledJobs;
   activeItems: ActiveWorkRun[];
@@ -53,6 +68,17 @@ export type GoalProjectionContext = {
   providerGates: ProviderGateState[];
   jobByKey: Map<string, ScheduledJobs["jobs"][number]>;
 };
+
+const trendFor = (
+  ctx: GoalProjectionContext,
+  goalId: WorkGoalId,
+  current: GoalFraction,
+) =>
+  computeGoalTrend(
+    ctx.snapshot.goalProgressHistory?.[goalId] ?? [],
+    current,
+    householdLocalDate(ctx.now),
+  );
 
 type GoalState = BackgroundGoalEntry["state"];
 type JobEntry = ScheduledJobs["jobs"][number];
@@ -132,24 +158,30 @@ function wrapAccounts(
     blocker?: string | null;
     nextAt?: string | null;
     accountsTotal: number;
+    overlap?: SnapshotOverlap | null;
   },
 ): BackgroundGoalSource[] {
-  return accounts.length ? [makeGoalSource({ ...opts, accounts })] : [];
+  const hasOverlap = Boolean(
+    opts.overlap &&
+    (opts.overlap.inNoRow > 0 || opts.overlap.inSeveralRows > 0),
+  );
+  return accounts.length || hasOverlap
+    ? [makeGoalSource({ ...opts, accounts })]
+    : [];
 }
 
 function buildFindOldMailGoal(ctx: GoalProjectionContext): BackgroundGoalEntry {
   const on = ctx.snapshot.historyEnabledAt !== null;
-  if (on && !ctx.snapshot.mailboxes) {
+  const fraction = findOldMailFraction(ctx.snapshot.mailboxes);
+  if (on && !fraction) {
     return unknownGoal(
       "find_old_order_email",
       "Mail search progress is unavailable.",
     );
   }
-  let doneTotal = 0;
-  let allTotal = 0;
+  const doneTotal = fraction?.done ?? 0;
+  const allTotal = fraction?.total ?? 0;
   const sources = (ctx.snapshot.mailboxes ?? []).map((mb) => {
-    doneTotal += mb.searchesCompleted;
-    allTotal += mb.searchesTotal;
     const done =
       mb.searchesTotal > 0 && mb.searchesCompleted >= mb.searchesTotal;
     const state: GoalState = !on ? "off" : done ? "done" : "waiting";
@@ -197,6 +229,7 @@ function buildFindOldMailGoal(ctx: GoalProjectionContext): BackgroundGoalEntry {
           null,
           "Until turned on by a member",
         ),
+    trend: fraction ? trendFor(ctx, "find_old_order_email", fraction) : null,
     sources,
   });
 }
@@ -282,20 +315,22 @@ function buildSortRetainedMailGoal(
       },
     );
   }
-  const { known, related, disregarded } = src.globalEmailFunnel;
-  const decided = related + disregarded;
-  const undecided = Math.max(0, known - decided);
   const waiting = src.mailImportQueue.waitingClassification;
+  const fraction = sortRetainedMailFraction({
+    known: src.globalEmailFunnel.known,
+    waitingClassification: waiting,
+  })!;
   const sources = (src.mailByMember ?? []).map((e) => {
     const name =
       ctx.snapshot.memberNameByCode[e.ledgerPartyId] ?? e.ledgerPartyId;
     const w = e.queue.waitingClassification;
+    const memberSorted = Math.max(0, e.funnel.known - w);
     return makeGoalSource({
       id: `sort-mail:${e.ledgerPartyId}`,
       label: `${name} · Saved mail`,
       memberShortcode: safePartyCode(e.ledgerPartyId),
       progress: fractionProgress(
-        Math.max(0, e.funnel.known - w),
+        memberSorted,
         e.funnel.known,
         "emails sorted",
         {
@@ -311,23 +346,26 @@ function buildSortRetainedMailGoal(
           : "No unclassified messages waiting.",
       blocker: qLabel(ctx),
       nextAt: ctx.quietUntilIso,
+      measures: {
+        kind: "sort_mail",
+        sorted: memberSorted,
+        waiting: w,
+        total: e.funnel.known,
+      },
     });
   });
-  const state = workState(
-    ctx,
-    "sort_retained_mail",
-    waiting > 0 || undecided > 0,
-  );
+  const state = workState(ctx, "sort_retained_mail", waiting > 0);
   const reason =
     waiting > 0
       ? `${fc(waiting)} saved emails waiting to be classified before import.`
-      : undecided > 0
-        ? `${fc(undecided)} saved emails not yet classified.`
-        : "Saved mail classification is caught up.";
+      : "Saved mail classification is caught up.";
   return makeGoal({
     id: "sort_retained_mail",
-    progress: fractionProgress(decided, known, "emails sorted", {
-      detail: `${fc(undecided)} undecided · ${fc(waiting)} waiting for classification`,
+    progress: fractionProgress(fraction.done, fraction.total, "emails sorted", {
+      detail:
+        waiting > 0
+          ? `${fc(waiting)} waiting for classification`
+          : "All known mail sorted",
     }),
     state,
     stateLabel:
@@ -337,6 +375,7 @@ function buildSortRetainedMailGoal(
     reason,
     blocker: qBlocker(ctx),
     nextAt: ctx.quietUntilIso,
+    trend: trendFor(ctx, "sort_retained_mail", fraction),
     sources,
   });
 }
@@ -360,24 +399,77 @@ function buildImportOrderEmailGoal(
     );
   }
   const { linked, related, failed } = src.globalEmailFunnel;
+  const fraction = importOrderEmailFraction({ linked, related })!;
   const q = src.mailImportQueue;
   const activeMailKeys = new Set(ctx.snapshot.activeMailImportKeys);
-  const byMember = new Map<string, AccountBucketRow[]>();
-  let anyShared = false;
+  const byMember = new Map<string, MailAccountBucketRow[]>();
   for (const row of ctx.snapshot.mailAccountRows) {
-    if (row.countsShared) anyShared = true;
     const list = byMember.get(row.memberShortcode) ?? [];
     list.push(row);
     byMember.set(row.memberShortcode, list);
   }
+  const memberSummaries = ctx.snapshot.mailMemberSummary ?? {};
+  const hasBucketSummaries = Object.keys(memberSummaries).length > 0;
+  let totalWaiting = 0;
+  let totalTried = 0;
+  let totalNotImportable = 0;
+  if (hasBucketSummaries) {
+    for (const summary of Object.values(memberSummaries)) {
+      totalWaiting += summary.waiting;
+      totalTried += summary.triedNoOrder;
+      totalNotImportable += summary.notImportable;
+    }
+  } else {
+    totalWaiting = q.readyToImport + q.researching;
+  }
+
   const sources = (src.mailByMember ?? []).map((e) => {
     const name =
       ctx.snapshot.memberNameByCode[e.ledgerPartyId] ?? e.ledgerPartyId;
-    const acctRows = byMember.get(e.ledgerPartyId) ?? [];
+    const allAcctRows = byMember.get(e.ledgerPartyId) ?? [];
+    const accountsTotal = allAcctRows[0]?.totalAccounts ?? allAcctRows.length;
+    const acctRows = allAcctRows.slice(0, ctx.accountLimit);
+    const memberSummary = memberSummaries[e.ledgerPartyId];
+    const memberWaiting =
+      memberSummary?.waiting ?? e.queue.readyToImport + e.queue.researching;
+    const memberTried = memberSummary?.triedNoOrder ?? 0;
+    const memberFailed = memberSummary?.failed ?? e.funnel.failed;
+    const memberNotImportable = memberSummary?.notImportable ?? 0;
+
     const accounts = acctRows.map((a) => {
       const running = activeMailKeys.has(
         `${a.memberShortcode}:${a.vendorShortcode}`,
       );
+      const hasTypedBuckets = a.waiting !== undefined;
+      const acctWaiting = a.waiting ?? a.openCount;
+      const acctTried = a.triedNoOrder ?? 0;
+      const acctFailed = a.failed ?? 0;
+      const acctNotImportable = a.notImportable ?? 0;
+      const acctState: GoalState = running
+        ? "running"
+        : acctWaiting > 0
+          ? "waiting"
+          : acctFailed > 0
+            ? "failed"
+            : "done";
+      const acctStateLabel = running
+        ? "Importing"
+        : acctWaiting > 0
+          ? "Queued"
+          : acctFailed > 0
+            ? "Failed"
+            : acctTried > 0
+              ? "Tried"
+              : "Not importable";
+      const acctReason = running
+        ? "Importing saved order emails now."
+        : acctWaiting > 0
+          ? `${countLabel(acctWaiting, "email", { formatted: true })} waiting for import.`
+          : acctFailed > 0
+            ? `${countLabel(acctFailed, "failed email import", { formatted: true })}.`
+            : acctTried > 0
+              ? `${countLabel(acctTried, "email", { formatted: true })} tried with no order found.`
+              : `${countLabel(acctNotImportable, "email", { formatted: true })} cannot be imported.`;
       return bucketAccount(a, {
         progress: countProgress(
           a.openCount,
@@ -387,19 +479,54 @@ function buildImportOrderEmailGoal(
             detail: a.countsShared ? "Shared across sibling brands" : null,
           },
         ),
-        state: running ? "running" : "waiting",
-        stateLabel: running ? "Importing" : "Queued",
-        reason: a.countsShared
-          ? "Other brands use the same sender, so these emails also count there."
-          : `${countLabel(a.openCount, "related email", { formatted: true })} awaiting import.`,
+        state: acctState,
+        stateLabel: acctStateLabel,
+        reason: acctReason,
+        measures: hasTypedBuckets
+          ? {
+              kind: "import_mail",
+              waiting: acctWaiting,
+              triedNoOrder: acctTried,
+              failed: acctFailed,
+              notImportable: acctNotImportable,
+              lastImportAt: a.lastImportAt ?? null,
+            }
+          : null,
       });
     });
+
     const mState: GoalState =
       e.queue.activeRuns > 0
         ? "running"
-        : e.queue.readyToImport > 0 || e.funnel.related > e.funnel.linked
+        : memberWaiting > 0
           ? "waiting"
-          : "done";
+          : memberFailed > 0
+            ? "failed"
+            : "done";
+    const mStateLabel =
+      e.queue.activeRuns > 0
+        ? `Running (${e.queue.activeRuns})`
+        : mState === "waiting"
+          ? "Queued"
+          : mState === "failed"
+            ? "Failed"
+            : memberTried > 0
+              ? "No order found"
+              : memberNotImportable > 0
+                ? "Not importable"
+                : "Caught up";
+    const mReason =
+      e.queue.activeRuns > 0
+        ? `${countLabel(e.queue.activeRuns, "active run")} importing saved order emails.`
+        : memberWaiting > 0
+          ? `${countLabel(memberWaiting, "email", { formatted: true })} waiting for import.`
+          : memberFailed > 0
+            ? `${countLabel(memberFailed, "failed email import", { formatted: true })}; none waiting.`
+            : memberTried > 0
+              ? `${countLabel(memberTried, "email", { formatted: true })} tried with no order found; none waiting.`
+              : memberNotImportable > 0
+                ? `${countLabel(memberNotImportable, "email", { formatted: true })} cannot be imported; none waiting.`
+                : "No saved order emails waiting for import.";
     return makeGoalSource({
       id: `import-mail:${e.ledgerPartyId}`,
       label: `${name} · Retained order mail`,
@@ -409,52 +536,63 @@ function buildImportOrderEmailGoal(
         e.funnel.related,
         "emails linked",
         {
-          detail: `${fc(e.queue.readyToImport)} ready · ${fc(e.funnel.failed)} failed`,
+          detail: `${fc(memberWaiting)} waiting · ${fc(memberFailed)} failed`,
         },
       ),
       state: mState,
-      stateLabel:
-        e.queue.activeRuns > 0
-          ? `Running (${e.queue.activeRuns})`
-          : goalStateLabel(mState, { waiting: "Queued" }),
-      reason:
-        e.queue.activeRuns > 0
-          ? `${countLabel(e.queue.activeRuns, "active run")} importing saved order emails.`
-          : `${fc(e.queue.readyToImport)} emails ready for first admission.`,
+      stateLabel: mStateLabel,
+      reason: mReason,
       blocker: qLabel(ctx),
       nextAt: ctx.quietUntilIso,
       accounts,
-      accountsTotal: acctRows[0]?.totalAccounts ?? 0,
+      accountsTotal,
+      overlap: memberSummary?.overlap ?? null,
     });
   });
-  const state =
-    q.activeRuns > 0
-      ? "running"
-      : workState(
-          ctx,
-          "import_order_email",
-          q.readyToImport > 0 || related > linked,
-        );
+
+  const running = q.activeRuns > 0 || isRunning(ctx, "import_order_email");
+  const state: GoalState = running
+    ? "running"
+    : totalWaiting > 0
+      ? "waiting"
+      : failed > 0
+        ? "failed"
+        : "done";
+  const stateLabel =
+    state === "waiting"
+      ? "Queued"
+      : state === "done" && (totalTried > 0 || totalNotImportable > 0)
+        ? totalTried > 0
+          ? "No order found"
+          : "Not importable"
+        : goalStateLabel(state);
+  const reason =
+    q.lastHourCompletedRuns > 0
+      ? `${fc(q.lastHourCompletedRuns)} runs, ${fc(q.lastHourCompletedEmails)} emails in the last hour.`
+      : totalWaiting > 0
+        ? `${fc(totalWaiting)} saved order emails waiting for import.`
+        : totalTried > 0
+          ? `${fc(totalTried)} tried with no order found; none waiting for import.`
+          : totalNotImportable > 0
+            ? `${fc(totalNotImportable)} cannot be imported; none waiting for import.`
+            : "No saved order emails waiting for import.";
   return makeGoal({
     id: "import_order_email",
-    progress: fractionProgress(linked, related, "emails linked", {
-      detail: `${fc(failed)} failed · ${fc(q.readyToImport)} ready`,
+    progress: fractionProgress(fraction.done, fraction.total, "emails linked", {
+      detail: `${fc(failed)} failed · ${fc(totalWaiting)} waiting`,
     }),
     state,
-    stateLabel: goalStateLabel(state, { waiting: "Queued" }),
-    reason:
-      q.lastHourCompletedRuns > 0
-        ? `${fc(q.lastHourCompletedRuns)} runs, ${fc(q.lastHourCompletedEmails)} emails in the last hour.`
-        : `${fc(q.readyToImport)} saved order emails ready for import.`,
+    stateLabel,
+    reason,
     blocker:
       qBlocker(ctx) ??
       (failed > 0
         ? makeBlocker(`${fc(failed)} failed email imports`, "system")
         : null),
     nextAt,
-    overlapNote: anyShared
-      ? "Some brands share a sender, so an email can appear under more than one account. The total above counts each email once."
-      : null,
+    overlapNote: null,
+    oldestWaitingAt: q.oldestReadyReceivedAt,
+    trend: trendFor(ctx, "import_order_email", fraction),
     sources,
   });
 }
@@ -547,7 +685,8 @@ function buildItemizePurchasesGoal(
   card: ScorecardEntry | undefined,
 ): BackgroundGoalEntry {
   const item = card?.checkCounts?.purchase_itemization;
-  if (!card || !item) {
+  const fraction = itemizePurchasesFraction(card);
+  if (!card || !item || !fraction) {
     return unknownGoal(
       "itemize_purchases",
       "Quality snapshot is unavailable.",
@@ -557,10 +696,11 @@ function buildItemizePurchasesGoal(
       },
     );
   }
-  const done = Math.max(0, item.applicable - item.open);
   const acct = card.checkCounts?.purchase_vendor_account;
   const noChrome = ctx.snapshot.chrome.connectedBrowsers === 0;
-  const accounts = ctx.snapshot.itemizationAccountRows.map((a) =>
+  const allRows = ctx.snapshot.itemizationAccountRows;
+  const accountsTotal = allRows[0]?.totalAccounts ?? allRows.length;
+  const accounts = allRows.slice(0, ctx.accountLimit).map((a) =>
     bucketAccount(a, {
       progress: fractionProgress(a.done, a.total, "itemized", {
         detail: `${fc(a.openCount)} left`,
@@ -569,6 +709,12 @@ function buildItemizePurchasesGoal(
       stateLabel: `${fc(a.openCount)} left`,
       reason: `${countLabel(a.openCount, "checked purchase", { formatted: true })} still need line items.`,
       blocker: noChrome ? "Chrome not connected" : null,
+      measures: {
+        kind: "itemize",
+        itemized: a.done,
+        missing: a.openCount,
+        total: a.total,
+      },
     }),
   );
   const state = workState(
@@ -593,9 +739,14 @@ function buildItemizePurchasesGoal(
         : null);
   return makeGoal({
     id: "itemize_purchases",
-    progress: fractionProgress(done, item.applicable, "purchases itemized", {
-      detail: `${fc(item.open)} still need items${card.unassessed > 0 ? ` · ${fc(card.unassessed)} unassessed` : ""}`,
-    }),
+    progress: fractionProgress(
+      fraction.done,
+      fraction.total,
+      "purchases itemized",
+      {
+        detail: `${fc(item.open)} still need items${card.unassessed > 0 ? ` · ${fc(card.unassessed)} unassessed` : ""}`,
+      },
+    ),
     secondaryMeasure: acct
       ? fractionMeasure(
           "Purchases assigned to a retailer account",
@@ -614,18 +765,23 @@ function buildItemizePurchasesGoal(
           : "All checked purchases are itemized.",
     blocker,
     nextAt: ctx.quietUntilIso,
+    overlapNote: null,
+    trend: trendFor(ctx, "itemize_purchases", fraction),
     sources: wrapAccounts(accounts, {
       id: "itemize:verified-accounts",
       label: "Verified retailer accounts",
-      progress: fractionProgress(done, item.applicable, "purchases itemized"),
+      progress: fractionProgress(
+        fraction.done,
+        fraction.total,
+        "purchases itemized",
+      ),
       state: item.open > 0 ? "waiting" : "done",
       stateLabel: item.open > 0 ? `${fc(item.open)} left` : "Caught up",
       reason: "Eligible for Chrome order repair when Chrome is open and idle.",
       blocker: qLabel(ctx),
       nextAt: ctx.quietUntilIso,
-      accountsTotal:
-        ctx.snapshot.itemizationAccountRows[0]?.totalAccounts ??
-        accounts.length,
+      accountsTotal,
+      overlap: ctx.snapshot.itemizationOverlap ?? null,
     }),
   });
 }
@@ -635,8 +791,9 @@ function buildMatchPaymentsGoal(
   sourceByKey: Map<string, { lastSuccessfulCheckAt: string | null }>,
 ): BackgroundGoalEntry {
   const stats = ctx.snapshot.paymentMatchStats;
+  const fraction = matchPaymentsFraction(stats);
   const src = ctx.snapshot.sources;
-  if (!stats || !src) {
+  if (!stats || !fraction || !src) {
     return unknownGoal(
       "match_payments",
       "Payment match totals or bank status are unavailable.",
@@ -645,12 +802,41 @@ function buildMatchPaymentsGoal(
   const { heldOrReviewCount: held, unmatchedCount: unaccepted } =
     src.bankBalanceSheet;
   const monarchAt = sourceByKey.get("monarch")?.lastSuccessfulCheckAt ?? null;
-  const unallocated = (src.orderRecoveryInbox ?? []).filter(
-    (e) => e.kind === "unallocated_charge",
-  );
-  const accounts: BackgroundGoalAccount[] = unallocated
-    .slice(0, ctx.snapshot.accountLimit)
-    .map((e) => ({
+  const merchantRows = ctx.snapshot.paymentMerchantRows;
+  let accounts: BackgroundGoalAccount[];
+  let accountsTotal: number;
+  let overlap: SnapshotOverlap | null = null;
+  if (merchantRows !== null && merchantRows !== undefined) {
+    accountsTotal = ctx.snapshot.paymentMerchantsTotal ?? merchantRows.length;
+    accounts = merchantRows.slice(0, ctx.accountLimit).map((m) => ({
+      vendorAccountId: null,
+      vendorId: safeVendorCode(m.vendorShortcode),
+      label: m.vendorName ?? m.merchant ?? "Unknown merchant",
+      memberShortcode: safePartyCode(m.memberShortcode),
+      progress: countProgress(
+        m.charges,
+        m.charges === 1 ? "unmatched charge" : "unmatched charges",
+      ),
+      state: "waiting",
+      stateLabel: "Unmatched",
+      reason: "Bank charge without a linked purchase.",
+      blocker: null,
+      countsShared: false,
+      measures: {
+        kind: "charges",
+        charges: m.charges,
+        totalCents: m.totalCents,
+        merchant: m.merchant,
+      },
+    }));
+    overlap = { inSeveralRows: 0, extraRowCount: 0, inNoRow: 0 };
+  } else {
+    // Fallback for older retained snapshots written before `paymentMerchantRows` existed.
+    const unallocated = (src.orderRecoveryInbox ?? []).filter(
+      (e) => e.kind === "unallocated_charge",
+    );
+    accountsTotal = unallocated.length;
+    accounts = unallocated.slice(0, ctx.accountLimit).map((e) => ({
       vendorAccountId: null,
       vendorId: safeVendorCode(e.vendorShortcode),
       label: e.vendorName,
@@ -666,6 +852,7 @@ function buildMatchPaymentsGoal(
       countsShared: false,
       measures: null,
     }));
+  }
   const state: GoalState =
     stats.unmatchedPurchaseCharges > 0 || held > 0 ? "waiting" : "done";
   const detail = [
@@ -677,8 +864,8 @@ function buildMatchPaymentsGoal(
   return makeGoal({
     id: "match_payments",
     progress: fractionProgress(
-      stats.matchedPurchaseCharges,
-      stats.totalPurchaseCharges,
+      fraction.done,
+      fraction.total,
       "charges matched",
       { detail },
     ),
@@ -691,6 +878,7 @@ function buildMatchPaymentsGoal(
       held > 0
         ? makeBlocker(`${fc(held)} statement rows held for review`, "member")
         : null,
+    trend: trendFor(ctx, "match_payments", fraction),
     sources: wrapAccounts(accounts, {
       id: "payments:bank-imports",
       label: "Unmatched charges by merchant",
@@ -704,7 +892,8 @@ function buildMatchPaymentsGoal(
           ? `${fc(stats.unmatchedPurchaseCharges)} unmatched`
           : "Caught up",
       reason: "Updated on each Monarch or statement import.",
-      accountsTotal: unallocated.length,
+      accountsTotal,
+      overlap,
     }),
   });
 }
@@ -714,7 +903,8 @@ function buildResearchProductsGoal(
   product: ScorecardEntry | undefined,
 ): BackgroundGoalEntry {
   const coverJob = ctx.jobByKey.get("product-cover-lookup");
-  if (!product) {
+  const fraction = researchProductsFraction(product);
+  if (!product || !fraction) {
     return unknownGoal(
       "research_products",
       "Quality snapshot is unavailable.",
@@ -733,9 +923,18 @@ function buildResearchProductsGoal(
     (!laterSuccess || Date.parse(latestFailure.at) > Date.parse(laterSuccess))
       ? latestFailure
       : null;
-  let anyShared = false;
-  const accounts = ctx.snapshot.productAccountRows.map((a) => {
-    if (a.countsShared) anyShared = true;
+  const allRows = ctx.snapshot.productAccountRows;
+  const accountsTotal = allRows[0]?.totalAccounts ?? allRows.length;
+  const failedMap = ctx.snapshot.productFailedByAccount ?? null;
+  const viewerPartyCode = ctx.snapshot.viewerPartyShortcode ?? null;
+  const accounts = allRows.slice(0, ctx.accountLimit).map((a) => {
+    const failedCount =
+      ctx.snapshot.directMember &&
+      failedMap !== null &&
+      viewerPartyCode !== null &&
+      a.memberShortcode === viewerPartyCode
+        ? (failedMap[a.vendorAccountShortcode] ?? 0)
+        : null;
     return bucketAccount(a, {
       progress: fractionProgress(a.done, a.total, "products complete", {
         detail: `${fc(a.openCount)} incomplete${a.countsShared ? " · shared across accounts" : ""}`,
@@ -745,6 +944,13 @@ function buildResearchProductsGoal(
       reason: a.countsShared
         ? "Some of these products were also bought through another account."
         : `${countLabel(a.openCount, "product", { formatted: true })} incomplete, waiting, or unassessed.`,
+      measures: {
+        kind: "research",
+        researched: a.done,
+        left: a.openCount,
+        failed: failedCount,
+        total: a.total,
+      },
     });
   });
   const { researchGaps, waitingEvidence } = product.blockers;
@@ -765,6 +971,8 @@ function buildResearchProductsGoal(
       : incomplete
         ? "waiting"
         : "done";
+  // Failure text lives once on the goal blocker (spec 8), never repeated in
+  // the goal reason or source blocker.
   const blocker = activeFailure
     ? makeBlocker(
         activeFailure.outcome ?? "Recent Chrome read failed",
@@ -777,8 +985,8 @@ function buildResearchProductsGoal(
   return makeGoal({
     id: "research_products",
     progress: fractionProgress(
-      product.completeRecords,
-      product.totalRecords,
+      fraction.done,
+      fraction.total,
       "products complete",
       {
         detail: `${fc(researchGaps)} research gaps · ${fc(waitingEvidence)} waiting for evidence${product.unassessed > 0 ? ` · ${fc(product.unassessed)} unassessed` : ""}`,
@@ -788,14 +996,11 @@ function buildResearchProductsGoal(
     stateLabel: activeFailure
       ? `Failed ${clock(activeFailure.at, ctx.now)}`
       : goalStateLabel(state),
-    reason: activeFailure
-      ? `${activeFailure.subject}: ${activeFailure.outcome ?? "Failed."}`
-      : `${fc(researchGaps)} open research gaps, ${fc(waitingEvidence)} waiting for evidence, ${fc(product.unassessed)} unassessed.`,
+    reason: `${fc(researchGaps)} open research gaps, ${fc(waitingEvidence)} waiting for evidence, ${fc(product.unassessed)} unassessed.`,
     blocker,
     nextAt: coverJob?.nextRunAt ?? null,
-    overlapNote: anyShared
-      ? "A product bought through more than one account appears under each. The total above counts each product once."
-      : null,
+    overlapNote: null,
+    trend: trendFor(ctx, "research_products", fraction),
     sources: wrapAccounts(accounts, {
       id: "research:store-accounts",
       label: "Retailer store listings (Chrome)",
@@ -805,10 +1010,10 @@ function buildResearchProductsGoal(
       ),
       state: activeFailure ? "failed" : incomplete ? "waiting" : "done",
       reason: "Reads store product pages when Chrome is idle.",
-      blocker: activeFailure?.outcome ?? null,
+      blocker: qLabel(ctx),
       nextAt: coverJob?.nextRunAt ?? null,
-      accountsTotal:
-        ctx.snapshot.productAccountRows[0]?.totalAccounts ?? accounts.length,
+      accountsTotal,
+      overlap: ctx.snapshot.productOverlap ?? null,
     }),
   });
 }
@@ -818,10 +1023,12 @@ function buildNutritionGoal(
   byEntity: Map<string, ScorecardEntry>,
 ): BackgroundGoalEntry {
   const job = ctx.jobByKey.get("daily-maintenance");
-  const food = byEntity.get("product")?.checkCounts?.product_nutrition;
+  const productCard = byEntity.get("product");
+  const food = productCard?.checkCounts?.product_nutrition;
+  const fraction = nutritionFraction(productCard);
   const recipesTotal = byEntity.get("recipe")?.totalRecords ?? null;
   const recipesMissing = ctx.snapshot.recipesMissingNutritionCount;
-  if (!food || recipesTotal === null || recipesMissing === null) {
+  if (!food || !fraction || recipesTotal === null || recipesMissing === null) {
     return unknownGoal(
       "nutrition",
       "Quality or pulse nutrition counts are unavailable.",
@@ -835,14 +1042,9 @@ function buildNutritionGoal(
     food.open > 0 || recipesMissing > 0 ? "waiting" : "done";
   return makeGoal({
     id: "nutrition",
-    progress: fractionProgress(
-      Math.max(0, food.applicable - food.open),
-      food.applicable,
-      "food products",
-      {
-        detail: `${fc(food.open)} missing nutrition`,
-      },
-    ),
+    progress: fractionProgress(fraction.done, fraction.total, "food products", {
+      detail: `${fc(food.open)} missing nutrition`,
+    }),
     secondaryMeasure: fractionMeasure(
       "Recipes with complete nutrition",
       Math.max(0, recipesTotal - recipesMissing),
@@ -854,6 +1056,7 @@ function buildNutritionGoal(
     reason: `${fc(food.open)} of ${fc(food.applicable)} food products missing nutrition; ${fc(recipesMissing)} of ${fc(recipesTotal)} recipes incomplete.`,
     blocker: qBlocker(ctx),
     nextAt: job?.nextRunAt ?? null,
+    trend: trendFor(ctx, "nutrition", fraction),
   });
 }
 
@@ -933,7 +1136,8 @@ function buildPhotosAndSearchGoal(
 ): BackgroundGoalEntry {
   const job = ctx.jobByKey.get("embedding-sync");
   const att = ctx.snapshot.sources?.attachmentSearch;
-  if (!att) {
+  const fraction = photosAndSearchFraction(att);
+  if (!att || !fraction) {
     return unknownGoal(
       "photos_and_search",
       "Sources snapshot is unavailable.",
@@ -956,26 +1160,20 @@ function buildPhotosAndSearchGoal(
     : workState(ctx, "photos_and_search", !allIndexed);
   return makeGoal({
     id: "photos_and_search",
-    progress: fractionProgress(
-      att.photoVectorsReady + att.textVectorsReady,
-      att.totalImages + textTotal,
-      "indexed",
-      {
-        detail: `${fc(att.photoVectorsReady)}/${fc(att.totalImages)} images · ${fc(att.textVectorsReady)}/${fc(textTotal)} search docs`,
-      },
-    ),
+    progress: fractionProgress(fraction.done, fraction.total, "indexed", {
+      detail: `${fc(att.photoVectorsReady)}/${fc(att.totalImages)} images · ${fc(att.textVectorsReady)}/${fc(textTotal)} search docs`,
+    }),
     state,
     stateLabel: goalStateLabel(state, {
       failed: "Attention",
       waiting: "Indexing",
     }),
-    reason: stuck
-      ? `${stuck.subject} (${stuck.reason}).`
-      : `${fc(att.photoVectorsReady)} of ${fc(att.totalImages)} images embedded and ${fc(att.textVectorsReady)} of ${fc(textTotal)} search docs indexed.`,
+    reason: `${fc(att.photoVectorsReady)} of ${fc(att.totalImages)} images embedded and ${fc(att.textVectorsReady)} of ${fc(textTotal)} search docs indexed.`,
     blocker: stuck
       ? makeBlocker(`${stuck.subject}: ${stuck.reason}`, "member")
       : qBlocker(ctx),
     nextAt: job?.nextRunAt ?? null,
+    trend: trendFor(ctx, "photos_and_search", fraction),
   });
 }
 

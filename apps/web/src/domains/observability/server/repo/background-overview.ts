@@ -1,4 +1,5 @@
 import {
+  BACKGROUND_ACCOUNT_LIMIT_MAX,
   backgroundOverviewData,
   type BackgroundOverview,
   type BackgroundOverviewData,
@@ -51,8 +52,18 @@ export type { BackgroundOverviewPorts } from "./background-overview-inputs";
 
 const STUCK_ITEM_LIMIT = 25;
 
-const overviewSnapshotKey = (viewer: ActorContext, accountLimit: number) =>
-  `background-overview:${viewer.userId}:${isDirectMember(viewer) ? "direct" : "shared"}:${accountLimit}`;
+/**
+ * Viewer-scoped retained snapshot key. The snapshot always stores rows up to
+ * `BACKGROUND_ACCOUNT_LIMIT_MAX` and slices on read, so any caller limit hits
+ * the same quiet-hours copy.
+ */
+export const overviewSnapshotKey = (viewer: ActorContext) =>
+  `background-overview:${viewer.userId}:${isDirectMember(viewer) ? "direct" : "shared"}`;
+
+const legacyOverviewSnapshotKey = (
+  viewer: ActorContext,
+  accountLimit: number,
+) => `${overviewSnapshotKey(viewer)}:${accountLimit}`;
 
 function goalForProvider(provider: string): WorkGoalId {
   if (provider === "shop" || provider.startsWith("shop:"))
@@ -118,6 +129,7 @@ export function projectBackgroundOverview(
   gate: CronGateStatus | null,
   now: Date,
   retained = false,
+  accountLimit?: number,
 ): BackgroundOverviewData {
   const nowMs = now.getTime();
   const quietUntil =
@@ -200,8 +212,11 @@ export function projectBackgroundOverview(
     ...snapshot.stuckRunItems,
   ].slice(0, STUCK_ITEM_LIMIT);
 
+  const effectiveAccountLimit =
+    accountLimit ?? inputs.accountLimit ?? DEFAULT_ACCOUNT_LIMIT;
   const goals = buildOverviewGoals({
     now,
+    accountLimit: effectiveAccountLimit,
     snapshot,
     jobs,
     activeItems,
@@ -303,8 +318,8 @@ export async function readBackgroundOverview(
   const accountLimit = options.accountLimit ?? DEFAULT_ACCOUNT_LIMIT;
   const gateRead = readCronGate();
 
-  const snapshot = await readLiveWithNightSnapshot(
-    overviewSnapshotKey(viewer, accountLimit),
+  let snapshot = await readLiveWithNightSnapshot(
+    overviewSnapshotKey(viewer),
     backgroundOverviewSnapshotSchema,
     async () =>
       loadBackgroundOverviewSnapshot(
@@ -312,10 +327,35 @@ export async function readBackgroundOverview(
         viewer,
         ports,
         await gateRead,
-        accountLimit,
+        BACKGROUND_ACCOUNT_LIMIT_MAX,
         now,
       ),
   );
+
+  // During quiet hours, fall back to any pre-existing per-limit retained key
+  // for this same viewer so the first night after deploy never misses.
+  if (snapshot.meta.nightMode && !snapshot.data) {
+    const fallbackLimits = [
+      ...new Set([
+        accountLimit,
+        BACKGROUND_ACCOUNT_LIMIT_MAX,
+        DEFAULT_ACCOUNT_LIMIT,
+      ]),
+    ];
+    for (const fallbackLimit of fallbackLimits) {
+      const legacy = await readLiveWithNightSnapshot(
+        legacyOverviewSnapshotKey(viewer, fallbackLimit),
+        backgroundOverviewSnapshotSchema,
+        async () => {
+          throw new Error("Quiet-hours fallback must not query Postgres");
+        },
+      );
+      if (legacy.data) {
+        snapshot = legacy;
+        break;
+      }
+    }
+  }
 
   const gate = await gateRead;
   if (!snapshot.data) return { meta: snapshot.meta, data: null };
@@ -327,6 +367,7 @@ export async function readBackgroundOverview(
       gate,
       now,
       snapshot.meta.nightMode,
+      accountLimit,
     ),
   };
 }

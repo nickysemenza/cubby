@@ -1,4 +1,5 @@
 export {
+  goalProgressDay,
   messageIntakeReceipt,
   observabilitySnapshot,
   parcelSyncReceipt,

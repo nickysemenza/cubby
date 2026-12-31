@@ -1,17 +1,14 @@
-import type {
-  ActiveWorkRun,
-  BackgroundRecentEvent,
-  CoordinatorSlotHolder,
-  RunsByHourBucket,
-  StuckWorkItem,
+import {
+  BACKGROUND_ACCOUNT_LIMIT_MAX,
+  type ActiveWorkRun,
+  type BackgroundRecentEvent,
+  type CoordinatorSlotHolder,
+  type RunsByHourBucket,
+  type StuckWorkItem,
 } from "@cubby/schemas/background-overview";
 import type { ActorContext } from "@cubby/schemas/context";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { emailLinkState } from "@cubby/schemas/email-fields";
-import {
-  financialTransactionKind,
-  financialTransactionStatus,
-} from "@cubby/schemas/financial-transaction-fields";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
@@ -20,10 +17,7 @@ import {
   AGENT_AUTHORIZATION_REQUIRED,
   AGENT_AUTHORIZATION_WAIT,
 } from "@cubby/schemas/import-run-agent";
-import {
-  mailboxClassification,
-  mailboxCoverage,
-} from "@cubby/schemas/mailbox-research";
+import { mailboxClassification } from "@cubby/schemas/mailbox-research";
 import {
   qualityOverviewData,
   sourcesOverviewData,
@@ -50,10 +44,10 @@ import {
   openNeedsYouInScope,
 } from "~/domains/needs-you/server/repo/needs-you";
 import {
-  listGmailSyncTargets,
-  listMemberMailboxes,
-  listUnallocatedChargeSummaries,
-} from "~/domains/purchase-import/server/repo/gmail/targets";
+  loadMailImportBucketContext,
+  mailEmailImportBucketSql,
+  readyOrderMailJoin,
+} from "~/domains/purchase-import/server/repo/mail-import-run";
 import { readMailImportSettings } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { countUnattendedEnabledMembers } from "~/domains/retailer-capture/server/repo/itemization-switch";
 import { failureCodeTitle } from "~/domains/run/run-failure-label";
@@ -83,9 +77,10 @@ import { isoTimestampSql, uuidArrayParam } from "~/server/db/helpers/query";
 import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  email as emailTable,
   ledgerParty,
-  mailboxCursor,
   needsYouQuestion,
+  run as runTable,
 } from "~/server/db/retained-tables";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { waitingQualitySql } from "~/server/generic/data-quality/repo/exception-reasons";
@@ -95,17 +90,25 @@ import type { CronGateStatus } from "~/server/machinery/cron-gate/rpc";
 import { createLogger } from "~/server/observability/log";
 
 import {
+  goalProgressPointSchema,
+  readGoalProgressHistory,
+} from "./goal-progress-day";
+import {
   describeOverviewRun,
+  mailboxSearchesSchema,
   OVERVIEW_RUN_PHRASE_COLUMNS_SQL,
   OVERVIEW_RUN_PHRASE_JOINS_SQL,
   PRODUCT_COMPLETE_SQL,
+  readMailboxSearches,
   safeAccountCode,
   safePartyCode,
   safeRunCode,
   safeVendorCode,
-  sumMailSearchProgress,
   type OverviewRunPhraseRow,
 } from "./overview-shared";
+import { readPaymentMatchSummary } from "./purchases";
+
+export { mailboxSearchesSchema, readMailboxSearches };
 
 const log = createLogger("background-overview");
 
@@ -164,6 +167,13 @@ async function readOptionalPort<T>(
 const n = z.number().int().nonnegative();
 const str = z.string();
 const strNull = z.string().nullable();
+const overlapSchema = z.object({
+  inSeveralRows: n,
+  extraRowCount: n,
+  inNoRow: n,
+});
+export type SnapshotOverlap = z.infer<typeof overlapSchema>;
+
 const accountBucketSchema = z.object({
   vendorAccountShortcode: str,
   vendorShortcode: str,
@@ -177,6 +187,34 @@ const accountBucketSchema = z.object({
   totalAccounts: n,
 });
 export type AccountBucketRow = z.infer<typeof accountBucketSchema>;
+
+const mailAccountBucketSchema = accountBucketSchema.extend({
+  waiting: n.optional(),
+  triedNoOrder: n.optional(),
+  failed: n.optional(),
+  notImportable: n.optional(),
+  lastImportAt: strNull.optional(),
+});
+export type MailAccountBucketRow = z.infer<typeof mailAccountBucketSchema>;
+
+const mailMemberSummarySchema = z.object({
+  waiting: n,
+  triedNoOrder: n,
+  failed: n,
+  notImportable: n,
+  overlap: overlapSchema,
+});
+export type MailMemberSummary = z.infer<typeof mailMemberSummarySchema>;
+
+const paymentMerchantRowSchema = z.object({
+  merchant: strNull,
+  vendorShortcode: strNull,
+  vendorName: strNull,
+  memberShortcode: strNull,
+  charges: n,
+  totalCents: n,
+});
+export type PaymentMerchantRow = z.infer<typeof paymentMerchantRowSchema>;
 
 const retainedSourcesSchema = sourcesOverviewData.pick({
   sources: true,
@@ -193,23 +231,16 @@ const retainedQualitySchema = qualityOverviewData.pick({
   entityScorecard: true,
 });
 
-/** Holds a per-member ordinal, never the raw Google account id. */
-export const mailboxSearchesSchema = z.array(
-  z.object({
-    memberShortcode: str,
-    memberName: str,
-    /** Opaque 1-based per-member ordinal; raw Google account ids never enter snapshots or responses. */
-    mailboxOrdinal: z.number().int().positive(),
-    lastPolledAt: strNull,
-    searchesCompleted: n,
-    searchesTotal: n,
-  }),
-);
-
 /** Retained viewer-scoped snapshot stored in DO for live night reprojection. */
 export const backgroundOverviewSnapshotSchema = z.object({
   directMember: z.boolean(),
-  accountLimit: z.number().int().positive(),
+  viewerPartyShortcode: strNull.optional().default(null),
+  accountLimit: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .default(BACKGROUND_ACCOUNT_LIMIT_MAX),
   historyEnabledAt: strNull,
   inputComputedAt: z.object({
     sources: strNull,
@@ -242,6 +273,12 @@ export const backgroundOverviewSnapshotSchema = z.object({
       unmatchedPurchaseCharges: n,
     })
     .nullable(),
+  paymentMerchantRows: z
+    .array(paymentMerchantRowSchema)
+    .nullable()
+    .optional()
+    .default(null),
+  paymentMerchantsTotal: n.nullable().optional().default(null),
   activeTotal: n,
   activeItems: z.array(z.custom<ActiveWorkRun>()),
   activeItemRunIds: z.record(str, str),
@@ -263,8 +300,19 @@ export const backgroundOverviewSnapshotSchema = z.object({
     .object({ totalCount: n, alertCount: n, clusterCount: n })
     .nullable(),
   itemizationAccountRows: z.array(accountBucketSchema),
+  itemizationOverlap: overlapSchema.nullable().optional().default(null),
   productAccountRows: z.array(accountBucketSchema),
-  mailAccountRows: z.array(accountBucketSchema),
+  productOverlap: overlapSchema.nullable().optional().default(null),
+  productFailedByAccount: z.record(str, n).nullable().optional().default(null),
+  mailAccountRows: z.array(mailAccountBucketSchema),
+  mailMemberSummary: z
+    .record(str, mailMemberSummarySchema)
+    .optional()
+    .default({}),
+  goalProgressHistory: z
+    .record(str, z.array(goalProgressPointSchema))
+    .optional()
+    .default({}),
   runsByHour: z.array(z.custom<RunsByHourBucket>()).length(24),
 });
 export type BackgroundOverviewSnapshot = z.infer<
@@ -302,8 +350,46 @@ type FailedBrowserReadRow = OverviewRunPhraseRow & {
   vendorAccountShortcode: string | null;
 };
 
-/** Bounded unlinked-email-by-account SQL (hits `Email_linkState_receivedAt_live_idx`, never scans linked history). */
-export function buildUnlinkedMailAccountsSql(accountLimit: number) {
+type MailImportBucketContext = Awaited<
+  ReturnType<typeof loadMailImportBucketContext>
+>;
+
+type UnlinkedMailQueryRow = {
+  rowKind: "account" | "member";
+  vendorAccountShortcode: string | null;
+  vendorShortcode: string | null;
+  vendorName: string | null;
+  memberShortcode: string;
+  memberName: string | null;
+  waiting: number;
+  triedNoOrder: number;
+  failed: number;
+  notImportable: number;
+  openCount: number;
+  countsShared: boolean;
+  totalAccounts: number;
+  lastImportAt: string | null;
+  inSeveralRows: number;
+  extraRowCount: number;
+  inNoRow: number;
+};
+
+/**
+ * Bounded unlinked-email-by-account SQL (hits `Email_linkState_receivedAt_live_idx`,
+ * never scans linked history). Classifies every live, related, unlinked,
+ * non-finished Email into four disjoint, complete buckets (`waiting`, `failed`,
+ * `triedNoOrder`, `notImportable`) via `mailEmailImportBucketSql`, computes
+ * per-member distinct totals and exact overlap (`inSeveralRows`, `extraRowCount`,
+ * `inNoRow`) before truncation, and attaches `lastImportAt` to the retained rows.
+ */
+export function buildUnlinkedMailAccountsSql(
+  accountLimit: number,
+  bucketContext: MailImportBucketContext = {
+    importerRevision: "",
+    verifiedSenderIdentities: [],
+  },
+) {
+  const bucketExpr = mailEmailImportBucketSql(bucketContext);
   return sql`
     WITH vendor_senders AS (
       SELECT DISTINCT v.id AS "vendorId", lower(btrim(s)) AS sender
@@ -314,36 +400,182 @@ export function buildUnlinkedMailAccountsSql(accountLimit: number) {
       JOIN (SELECT sender FROM vendor_senders GROUP BY sender HAVING count(DISTINCT "vendorId") > 1) ss ON ss.sender = vs.sender
     ),
     unlinked_related AS MATERIALIZED (
-      SELECT e.id AS "emailId", e."ledgerPartyId", e."attributedVendorId", e.sender
-      FROM "Email" e
-      WHERE ${notDeleted("e")}
-        AND e."linkState" = ANY(${textArrayParam(UNLINKED_EMAIL_STATES)})
-        AND NOT e."funnelLinked" AND e.classification = ${mailboxClassification.enum.related}
+      SELECT
+        "Email".id AS "emailId",
+        "Email"."ledgerPartyId",
+        lp.shortcode AS "memberShortcode",
+        "Email"."attributedVendorId",
+        "Email".sender,
+        (${bucketExpr}) AS bucket,
+        CASE
+          WHEN "Run".id IS NOT NULL
+            AND ${notDeleted(runTable)}
+            AND "Run".purpose = ${runPurpose.enum.mail_import}
+            AND "Run"."endedAt" IS NOT NULL
+          THEN "Run"."endedAt"
+        END AS "endedMailImportAt"
+      FROM "Email"
+      JOIN "LedgerParty" lp ON lp.id = "Email"."ledgerPartyId" AND ${notDeleted("lp")}
+      LEFT JOIN "OrderMail" ON ${readyOrderMailJoin}
+      LEFT JOIN "Run" ON "Run".id = "Email"."runId"
+      WHERE ${notDeleted(emailTable)}
+        AND "Email"."linkState" = ANY(${textArrayParam(UNLINKED_EMAIL_STATES)})
+        AND NOT "Email"."funnelLinked"
+        AND "Email".classification = ${mailboxClassification.enum.related}
+        AND "Email".status NOT IN (${"completed"}, ${"excluded"}, ${"deleted"})
     ),
-    matched_emails AS (
-      SELECT u."emailId", u."ledgerPartyId", u."attributedVendorId" AS "vendorId" FROM unlinked_related u WHERE u."attributedVendorId" IS NOT NULL
+    matched_vendors AS (
+      SELECT u."emailId", u."ledgerPartyId", u."memberShortcode", u."attributedVendorId" AS "vendorId", u.bucket, u."endedMailImportAt"
+      FROM unlinked_related u WHERE u."attributedVendorId" IS NOT NULL
       UNION ALL
-      SELECT u."emailId", u."ledgerPartyId", vs."vendorId" FROM unlinked_related u
+      SELECT u."emailId", u."ledgerPartyId", u."memberShortcode", vs."vendorId", u.bucket, u."endedMailImportAt"
+      FROM unlinked_related u
       JOIN vendor_senders vs ON ${senderAddressSql(sql`u.sender`)} = vs.sender WHERE u."attributedVendorId" IS NULL
     ),
-    per_account AS (
-      SELECT va.shortcode AS "vendorAccountShortcode", v.shortcode AS "vendorShortcode",
-        v.name AS "vendorName", lp.shortcode AS "memberShortcode", lp.name AS "memberName",
-        count(me."emailId")::int AS "openCount", (sv."vendorId" IS NOT NULL) AS "countsShared"
-      FROM "VendorAccount" va
+    matched_accounts AS MATERIALIZED (
+      SELECT DISTINCT
+        mv."emailId",
+        va.id AS "vendorAccountId",
+        va."vendorId",
+        va."ledgerPartyId",
+        va.shortcode AS "vendorAccountShortcode",
+        v.shortcode AS "vendorShortcode",
+        v.name AS "vendorName",
+        lp.shortcode AS "memberShortcode",
+        lp.name AS "memberName",
+        mv.bucket,
+        mv."endedMailImportAt",
+        (sv."vendorId" IS NOT NULL) AS "vendorShared"
+      FROM matched_vendors mv
+      JOIN "VendorAccount" va ON va."ledgerPartyId" = mv."ledgerPartyId" AND va."vendorId" = mv."vendorId" AND ${notDeleted("va")}
       JOIN "Vendor" v ON v.id = va."vendorId" AND ${notDeleted("v")}
       JOIN "LedgerParty" lp ON lp.id = va."ledgerPartyId" AND ${notDeleted("lp")}
-      JOIN matched_emails me ON me."ledgerPartyId" = va."ledgerPartyId" AND me."vendorId" = va."vendorId"
-      LEFT JOIN shared_vendors sv ON sv."vendorId" = v.id WHERE ${notDeleted("va")}
-      GROUP BY va.id, va.shortcode, v.shortcode, v.name, lp.shortcode, lp.name, sv."vendorId"
+      LEFT JOIN shared_vendors sv ON sv."vendorId" = v.id
+    ),
+    email_row_counts AS (
+      SELECT
+        u."emailId",
+        u."memberShortcode",
+        u.bucket,
+        count(ma."vendorAccountId")::int AS "rowCount"
+      FROM unlinked_related u
+      LEFT JOIN matched_accounts ma ON ma."emailId" = u."emailId"
+      GROUP BY u."emailId", u."memberShortcode", u.bucket
+    ),
+    member_summary AS (
+      SELECT
+        erc."memberShortcode",
+        count(*) FILTER (WHERE erc.bucket = ${"waiting"})::int AS waiting,
+        count(*) FILTER (WHERE erc.bucket = ${"triedNoOrder"})::int AS "triedNoOrder",
+        count(*) FILTER (WHERE erc.bucket = ${"failed"})::int AS failed,
+        count(*) FILTER (WHERE erc.bucket = ${"notImportable"})::int AS "notImportable",
+        count(*)::int AS "openCount",
+        count(*) FILTER (WHERE erc."rowCount" > 1)::int AS "inSeveralRows",
+        coalesce(sum(greatest(erc."rowCount" - 1, 0)), 0)::int AS "extraRowCount",
+        count(*) FILTER (WHERE erc."rowCount" = 0)::int AS "inNoRow"
+      FROM email_row_counts erc
+      GROUP BY erc."memberShortcode"
+    ),
+    per_account AS (
+      SELECT
+        ma."vendorAccountId",
+        ma."vendorId",
+        ma."ledgerPartyId",
+        ma."vendorAccountShortcode",
+        ma."vendorShortcode",
+        ma."vendorName",
+        ma."memberShortcode",
+        ma."memberName",
+        count(*) FILTER (WHERE ma.bucket = ${"waiting"})::int AS waiting,
+        count(*) FILTER (WHERE ma.bucket = ${"triedNoOrder"})::int AS "triedNoOrder",
+        count(*) FILTER (WHERE ma.bucket = ${"failed"})::int AS failed,
+        count(*) FILTER (WHERE ma.bucket = ${"notImportable"})::int AS "notImportable",
+        count(*)::int AS "openCount",
+        (bool_or(ma."vendorShared") OR bool_or(erc."rowCount" > 1)) AS "countsShared",
+        max(ma."endedMailImportAt") AS "unlinkedLastImportAt"
+      FROM matched_accounts ma
+      JOIN email_row_counts erc ON erc."emailId" = ma."emailId"
+      GROUP BY ma."vendorAccountId", ma."vendorId", ma."ledgerPartyId",
+        ma."vendorAccountShortcode", ma."vendorShortcode", ma."vendorName",
+        ma."memberShortcode", ma."memberName"
     ),
     ranked AS (
-      SELECT *, row_number() OVER (PARTITION BY "memberShortcode" ORDER BY "openCount" DESC, "vendorName" ASC, "vendorAccountShortcode" ASC) AS rn,
-        count(*) OVER (PARTITION BY "memberShortcode")::int AS "totalAccounts" FROM per_account
+      SELECT *,
+        row_number() OVER (
+          PARTITION BY "memberShortcode"
+          ORDER BY waiting DESC, "triedNoOrder" DESC, failed DESC, "notImportable" DESC, "vendorName" ASC, "vendorAccountShortcode" ASC
+        ) AS rn,
+        count(*) OVER (PARTITION BY "memberShortcode")::int AS "totalAccounts"
+      FROM per_account
+    ),
+    top_accounts AS (
+      SELECT r.*,
+        greatest(
+          r."unlinkedLastImportAt",
+          (
+            SELECT max(rn."endedAt") FROM "Run" rn
+            WHERE ${notDeleted("rn")}
+              AND rn.purpose = ${runPurpose.enum.mail_import}
+              AND rn."endedAt" IS NOT NULL
+              AND rn."ledgerPartyId" = r."ledgerPartyId"
+              AND (rn."vendorAccountId" = r."vendorAccountId" OR rn."vendorId" = r."vendorId")
+          ),
+          (
+            SELECT max(rn."endedAt")
+            FROM "Email" em
+            JOIN "Run" rn ON rn.id = em."runId"
+            WHERE ${notDeleted("em")}
+              AND em."attributedVendorId" = r."vendorId"
+              AND em."ledgerPartyId" = r."ledgerPartyId"
+              AND em."runId" IS NOT NULL
+              AND ${notDeleted("rn")}
+              AND rn.purpose = ${runPurpose.enum.mail_import}
+              AND rn."endedAt" IS NOT NULL
+          )
+        ) AS "lastImportAtRaw"
+      FROM ranked r
+      WHERE r.rn <= ${accountLimit}
     )
-    SELECT "vendorAccountShortcode", "vendorShortcode", "vendorName", "memberShortcode", "memberName",
-      0::int AS done, "openCount" AS total, "openCount", "countsShared", "totalAccounts"
-    FROM ranked WHERE rn <= ${accountLimit} ORDER BY "memberShortcode", rn`;
+    SELECT
+      ${"account"}::text AS "rowKind",
+      "vendorAccountShortcode",
+      "vendorShortcode",
+      "vendorName",
+      "memberShortcode",
+      "memberName",
+      waiting,
+      "triedNoOrder",
+      failed,
+      "notImportable",
+      "openCount",
+      "countsShared",
+      "totalAccounts",
+      ${isoTimestampSql(sql`"lastImportAtRaw"`)} AS "lastImportAt",
+      0::int AS "inSeveralRows",
+      0::int AS "extraRowCount",
+      0::int AS "inNoRow"
+    FROM top_accounts
+    UNION ALL
+    SELECT
+      ${"member"}::text AS "rowKind",
+      NULL::text AS "vendorAccountShortcode",
+      NULL::text AS "vendorShortcode",
+      NULL::text AS "vendorName",
+      ms."memberShortcode",
+      NULL::text AS "memberName",
+      ms.waiting,
+      ms."triedNoOrder",
+      ms.failed,
+      ms."notImportable",
+      ms."openCount",
+      false AS "countsShared",
+      0::int AS "totalAccounts",
+      NULL::text AS "lastImportAt",
+      ms."inSeveralRows",
+      ms."extraRowCount",
+      ms."inNoRow"
+    FROM member_summary ms
+    ORDER BY "rowKind" ASC, "memberShortcode" ASC, waiting DESC, "triedNoOrder" DESC, failed DESC, "notImportable" DESC, "vendorName" ASC NULLS LAST, "vendorAccountShortcode" ASC NULLS LAST`;
 }
 
 /** Bounded indexed recent-Run selection SQL (each branch capped before union). */
@@ -451,27 +683,12 @@ async function readActiveParcelsCount(
   }
 }
 
-async function readPaymentMatchStats(db: Database) {
+async function readPaymentMatchSummarySafe(
+  db: Database,
+  merchantLimit: number,
+) {
   try {
-    const { rows } = await repositoryQueries(db).execute<{
-      total: number;
-      matched: number;
-    }>(sql`
-      SELECT count(*)::int AS total,
-        count(*) FILTER (
-          WHERE EXISTS (SELECT 1 FROM "FinancialTransactionAllocation" a JOIN "Purchase" p ON p.id = a."purchaseId" AND ${notDeleted("p")} WHERE a."transactionId" = t.id AND ${notDeleted("a")})
-             OR EXISTS (SELECT 1 FROM "Expense" e WHERE e."bookingTransactionCode" = t.shortcode AND ${notDeleted("e")})
-        )::int AS matched
-      FROM "FinancialTransaction" t
-      WHERE ${notDeleted("t")} AND t.kind = ${financialTransactionKind.enum.purchase}
-        AND t.status NOT IN (${financialTransactionStatus.enum.void}, ${financialTransactionStatus.enum.expected})`);
-    const total = rows[0]?.total ?? 0;
-    const matched = rows[0]?.matched ?? 0;
-    return {
-      totalPurchaseCharges: total,
-      matchedPurchaseCharges: matched,
-      unmatchedPurchaseCharges: Math.max(0, total - matched),
-    };
+    return await readPaymentMatchSummary(db, merchantLimit);
   } catch (error) {
     log.warn("Overview input unavailable", {
       input: "payment match totals",
@@ -701,64 +918,6 @@ function extractFrozenOrderMailIds(runs: readonly RunSummaryRow[]): string[] {
   return [...ids];
 }
 
-/**
- * Search progress per mailbox over the same targets discovery and Mail coverage
- * use. Listing targets scans related mail senders, so callers cache this read.
- */
-export async function readMailboxSearches(
-  db: Database,
-  now: Date = new Date(),
-): Promise<z.infer<typeof mailboxSearchesSchema>> {
-  const q = repositoryQueries(db);
-  const mailboxMembers = await listMemberMailboxes(db);
-  const chargeSummaries = await listUnallocatedChargeSummaries(
-    db,
-    householdLocalDate(now),
-  );
-  const cursorRows = await q
-    .select({
-      ledgerPartyId: mailboxCursor.ledgerPartyId,
-      mailboxId: mailboxCursor.mailboxId,
-      lastPolledAt: mailboxCursor.lastPolledAt,
-      coverage: mailboxCursor.coverage,
-    })
-    .from(mailboxCursor)
-    .where(eq(mailboxCursor.provider, "gmail"));
-  const cursorByKey = new Map(
-    cursorRows.map((row) => [`${row.ledgerPartyId}:${row.mailboxId}`, row]),
-  );
-  const syncTargets = await listGmailSyncTargets(db, undefined, undefined, {
-    members: mailboxMembers,
-    chargeSummaries,
-    today: householdLocalDate(now),
-  });
-  const ordinalByMember = new Map<string, number>();
-  return mailboxMembers.map((mb) => {
-    const mailboxOrdinal = (ordinalByMember.get(mb.memberShortcode) ?? 0) + 1;
-    ordinalByMember.set(mb.memberShortcode, mailboxOrdinal);
-    const cursor = cursorByKey.get(`${mb.ledgerPartyId}:${mb.mailboxId}`);
-    const target = syncTargets.find(
-      (t) =>
-        t.ledgerPartyId === mb.ledgerPartyId && t.mailboxId === mb.mailboxId,
-    );
-    const sums = sumMailSearchProgress(
-      cursor?.coverage
-        ? (mailboxCoverage.safeParse(cursor.coverage).data ?? null)
-        : null,
-      target?.scopedQueries ?? [],
-      target?.recentChargeKeys,
-    );
-    return {
-      memberShortcode: mb.memberShortcode,
-      memberName: mb.name,
-      mailboxOrdinal,
-      lastPolledAt: cursor?.lastPolledAt?.toISOString() ?? null,
-      searchesCompleted: sums.completed,
-      searchesTotal: sums.total,
-    };
-  });
-}
-
 async function loadLatestMatchingProductBrowserSuccessAt(
   db: Database,
   viewer: ActorContext,
@@ -983,9 +1142,10 @@ export async function loadBackgroundOverviewSnapshot(
   const loadBrowserReads = async () => {
     let failedBrowserReads: FailedBrowserReadRow[] = [];
     let latestProductBrowserSuccessAt: string | null = null;
+    let productFailedByAccount: Record<string, number> | null = null;
     if (direct && viewerParty) {
-      failedBrowserReads = (
-        await q.execute<FailedBrowserReadRow>(sql`
+      const [failedRes, failedCountsRes] = await Promise.all([
+        q.execute<FailedBrowserReadRow>(sql`
           SELECT cmd.id::text AS "commandId", cmd."expectedHost", cmd."errorCode", cmd."errorMessage",
             ${isoTimestampSql(sql`coalesce(cmd."completedAt", cmd."updatedAt", cmd."createdAt")`)} AS at,
             CASE WHEN cmd."completedAt" IS NOT NULL THEN greatest(0, round(extract(epoch FROM cmd."completedAt" - cmd."createdAt") * 1000))::int END AS "durationMs",
@@ -994,8 +1154,29 @@ export async function loadBackgroundOverviewSnapshot(
           JOIN "Run" r ON r.id = cmd."runId" AND ${notDeleted("r")} ${OVERVIEW_RUN_PHRASE_JOINS_SQL}
           WHERE cmd."ledgerPartyId" = ${viewerParty.id}::uuid AND cmd.status = ${"failed"} AND cmd."expiresAt" >= ${recentCutoff}::timestamp
             AND r."actorUserId" = ${viewer.userId} AND r."ledgerPartyId" = ${viewerParty.id}::uuid AND ${workRunVisibleTo(sql`r`, viewer.userId)}
-          ORDER BY coalesce(cmd."completedAt", cmd."updatedAt", cmd."createdAt") DESC, cmd.id DESC LIMIT ${RECENT_FAILED_CHROME_LIMIT}`)
-      ).rows;
+          ORDER BY coalesce(cmd."completedAt", cmd."updatedAt", cmd."createdAt") DESC, cmd.id DESC LIMIT ${RECENT_FAILED_CHROME_LIMIT}`),
+        q.execute<{ vendorAccountShortcode: string; failed: number }>(sql`
+          SELECT va.shortcode AS "vendorAccountShortcode", count(*)::int AS failed
+          FROM "BrowserAgentCommand" cmd
+          JOIN "Run" r ON r.id = cmd."runId" AND ${notDeleted("r")}
+          JOIN "VendorAccount" va ON va.id = r."vendorAccountId" AND ${notDeleted("va")}
+          WHERE cmd."ledgerPartyId" = ${viewerParty.id}::uuid
+            AND cmd.status = ${"failed"}
+            AND r."actorUserId" = ${viewer.userId}
+            AND r."ledgerPartyId" = ${viewerParty.id}::uuid
+            AND (
+              r.purpose = ${runPurpose.enum.product_enrichment}
+              OR (r.purpose = ${runPurpose.enum.purchase_repair} AND r.input->>'targetKind' = ${"product"})
+            )
+          GROUP BY va.shortcode`),
+      ]);
+      failedBrowserReads = failedRes.rows;
+      productFailedByAccount = Object.fromEntries(
+        failedCountsRes.rows.map((row) => [
+          row.vendorAccountShortcode,
+          row.failed,
+        ]),
+      );
       latestProductBrowserSuccessAt =
         await loadLatestMatchingProductBrowserSuccessAt(
           db,
@@ -1005,7 +1186,11 @@ export async function loadBackgroundOverviewSnapshot(
           failedBrowserReads,
         );
     }
-    return { failedBrowserReads, latestProductBrowserSuccessAt };
+    return {
+      failedBrowserReads,
+      latestProductBrowserSuccessAt,
+      productFailedByAccount,
+    };
   };
 
   const loadChromeGrants = async () => {
@@ -1025,89 +1210,275 @@ export async function loadBackgroundOverviewSnapshot(
   const purchaseRulesVersion = storedEntryFor("purchase").rulesVersion;
   const productRulesVersion = storedEntryFor("product").rulesVersion;
   const loadItemizationAccounts = async () => {
-    const itemizationAccountRows = (
-      await q.execute<AccountBucketRow>(sql`
-        WITH per_account AS (
-          SELECT va.shortcode AS "vendorAccountShortcode", v.shortcode AS "vendorShortcode",
-            v.name AS "vendorName", lp.shortcode AS "memberShortcode", lp.name AS "memberName",
-            count(*) FILTER (WHERE q.checks->>'purchase_itemization' IS NOT NULL AND q.checks->>'purchase_itemization' IS DISTINCT FROM ${checkState.not_applicable})::int AS total,
-            count(*) FILTER (WHERE q.checks->>'purchase_itemization' = ${checkState.gap})::int AS "openCount"
+    const res = (
+      await q.execute<{
+        rows: AccountBucketRow[];
+        inNoRow: number;
+      }>(sql`
+        WITH live_accounts AS (
+          SELECT va.id, va.shortcode AS "vendorAccountShortcode",
+            v.shortcode AS "vendorShortcode", v.name AS "vendorName",
+            lp.shortcode AS "memberShortcode", lp.name AS "memberName"
           FROM "VendorAccount" va
           JOIN "Vendor" v ON v.id = va."vendorId" AND ${notDeleted("v")}
           JOIN "LedgerParty" lp ON lp.id = va."ledgerPartyId" AND ${notDeleted("lp")}
-          JOIN "Purchase" p ON p."vendorAccountId" = va.id AND ${notDeleted("p")}
-          JOIN "QualitySnapshot" q ON q."entityId" = p.id AND q.kind = ${"purchase"} AND q."rulesVersion" = ${purchaseRulesVersion}
           WHERE ${notDeleted("va")}
-          GROUP BY va.id, va.shortcode, v.shortcode, v.name, lp.shortcode, lp.name
-          HAVING count(*) FILTER (WHERE q.checks->>'purchase_itemization' = ${checkState.gap}) > 0
+        ),
+        checked_purchases AS MATERIALIZED (
+          SELECT p.id, p."vendorAccountId", q.checks->>'purchase_itemization' AS state
+          FROM "Purchase" p
+          JOIN "QualitySnapshot" q ON q."entityId" = p.id AND q.kind = ${"purchase"} AND q."rulesVersion" = ${purchaseRulesVersion}
+          WHERE ${notDeleted("p")}
+            AND q.checks->>'purchase_itemization' IS NOT NULL
+            AND q.checks->>'purchase_itemization' IS DISTINCT FROM ${checkState.not_applicable}
+        ),
+        per_account AS (
+          SELECT la."vendorAccountShortcode", la."vendorShortcode",
+            la."vendorName", la."memberShortcode", la."memberName",
+            count(*)::int AS total,
+            count(*) FILTER (WHERE cp.state = ${checkState.gap})::int AS "openCount"
+          FROM checked_purchases cp
+          JOIN live_accounts la ON la.id = cp."vendorAccountId"
+          GROUP BY la.id, la."vendorAccountShortcode", la."vendorShortcode", la."vendorName", la."memberShortcode", la."memberName"
+          HAVING count(*) FILTER (WHERE cp.state = ${checkState.gap}) > 0
+        ),
+        ordered AS (
+          SELECT "vendorAccountShortcode", "vendorShortcode", "vendorName", "memberShortcode", "memberName",
+            greatest(0, total - "openCount")::int AS done, total, "openCount",
+            false AS "countsShared",
+            count(*) OVER ()::int AS "totalAccounts",
+            row_number() OVER (ORDER BY "openCount" DESC, "vendorName" ASC, "vendorAccountShortcode" ASC) AS rn
+          FROM per_account
         )
-        SELECT "vendorAccountShortcode", "vendorShortcode", "vendorName", "memberShortcode", "memberName",
-          greatest(0, total - "openCount")::int AS done, total, "openCount", false AS "countsShared", count(*) OVER ()::int AS "totalAccounts"
-        FROM per_account ORDER BY "openCount" DESC, "vendorName" ASC, "vendorAccountShortcode" ASC LIMIT ${accountLimit}`)
-    ).rows;
-    return itemizationAccountRows;
+        SELECT
+          coalesce((
+            SELECT jsonb_agg(
+              jsonb_build_object(
+                'vendorAccountShortcode', o."vendorAccountShortcode",
+                'vendorShortcode', o."vendorShortcode",
+                'vendorName', o."vendorName",
+                'memberShortcode', o."memberShortcode",
+                'memberName', o."memberName",
+                'done', o.done,
+                'total', o.total,
+                'openCount', o."openCount",
+                'countsShared', o."countsShared",
+                'totalAccounts', o."totalAccounts"
+              )
+              ORDER BY o.rn
+            )
+            FROM ordered o WHERE o.rn <= ${accountLimit}
+          ), '[]'::jsonb) AS rows,
+          (
+            SELECT count(*)::int
+            FROM checked_purchases cp
+            LEFT JOIN live_accounts la ON la.id = cp."vendorAccountId"
+            WHERE cp.state = ${checkState.gap} AND la.id IS NULL
+          ) AS "inNoRow"`)
+    ).rows[0];
+    return {
+      rows: res?.rows ?? [],
+      overlap: {
+        inSeveralRows: 0,
+        extraRowCount: 0,
+        inNoRow: res?.inNoRow ?? 0,
+      },
+    };
   };
 
   const incompleteProductSql = sql`NOT (${PRODUCT_COMPLETE_SQL})`;
   const loadProductAccounts = async () => {
-    const productAccountRows = (
-      await q.execute<AccountBucketRow>(sql`
-        WITH account_products AS MATERIALIZED (
-          SELECT DISTINCT p."vendorAccountId", e."productId" FROM "Expense" e
-          JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
-          JOIN "Product" pr ON pr.id = e."productId" AND ${notDeleted("pr")}
-          WHERE ${notDeleted("e")} AND p."vendorAccountId" IS NOT NULL AND e."productId" IS NOT NULL
-        ),
-        shared_products AS (SELECT "productId" FROM account_products GROUP BY "productId" HAVING count(DISTINCT "vendorAccountId") > 1),
-        waits AS MATERIALIZED (
-          SELECT w."entityId", to_jsonb(array_agg(w."check")) AS checks FROM "DataException" w
-          WHERE ${waitingQualitySql(sql`w`)} AND w."entityId" IN (SELECT DISTINCT "productId" FROM account_products) GROUP BY w."entityId"
-        ),
-        per_account AS (
-          SELECT va.shortcode AS "vendorAccountShortcode", v.shortcode AS "vendorShortcode",
-            v.name AS "vendorName", lp.shortcode AS "memberShortcode", lp.name AS "memberName",
-            count(ap."productId")::int AS total,
-            count(ap."productId") FILTER (WHERE ${PRODUCT_COMPLETE_SQL})::int AS done,
-            count(ap."productId") FILTER (WHERE ${incompleteProductSql})::int AS "openCount",
-            bool_or(sp."productId" IS NOT NULL) AS "countsShared"
-          FROM account_products ap
-          JOIN "VendorAccount" va ON va.id = ap."vendorAccountId" AND ${notDeleted("va")}
+    const res = (
+      await q.execute<{
+        rows: AccountBucketRow[];
+        inSeveralRows: number;
+        extraRowCount: number;
+        inNoRow: number;
+      }>(sql`
+        WITH live_accounts AS (
+          SELECT va.id, va.shortcode AS "vendorAccountShortcode",
+            v.shortcode AS "vendorShortcode", v.name AS "vendorName",
+            lp.shortcode AS "memberShortcode", lp.name AS "memberName"
+          FROM "VendorAccount" va
           JOIN "Vendor" v ON v.id = va."vendorId" AND ${notDeleted("v")}
           JOIN "LedgerParty" lp ON lp.id = va."ledgerPartyId" AND ${notDeleted("lp")}
-          LEFT JOIN "QualitySnapshot" q ON q."entityId" = ap."productId" AND q.kind = ${"product"} AND q."rulesVersion" = ${productRulesVersion}
-          LEFT JOIN waits w ON w."entityId" = ap."productId"
+          WHERE ${notDeleted("va")}
+        ),
+        account_products AS MATERIALIZED (
+          SELECT DISTINCT la.id AS "vendorAccountId", e."productId"
+          FROM "Expense" e
+          JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
+          JOIN live_accounts la ON la.id = p."vendorAccountId"
+          JOIN "Product" pr ON pr.id = e."productId" AND ${notDeleted("pr")}
+          WHERE ${notDeleted("e")} AND e."productId" IS NOT NULL
+        ),
+        shared_products AS (
+          SELECT "productId" FROM account_products GROUP BY "productId" HAVING count(DISTINCT "vendorAccountId") > 1
+        ),
+        waits AS MATERIALIZED (
+          SELECT w."entityId", to_jsonb(array_agg(w."check")) AS checks
+          FROM "DataException" w
+          WHERE w."entityKind" = ${"product"} AND ${waitingQualitySql(sql`w`)}
+          GROUP BY w."entityId"
+        ),
+        incomplete_products AS MATERIALIZED (
+          SELECT pr.id AS "productId"
+          FROM "Product" pr
+          LEFT JOIN "QualitySnapshot" q ON q."entityId" = pr.id AND q.kind = ${"product"} AND q."rulesVersion" = ${productRulesVersion}
+          LEFT JOIN waits w ON w."entityId" = pr.id
+          WHERE ${notDeleted("pr")} AND ${incompleteProductSql}
+        ),
+        incomplete_overlap AS (
+          SELECT
+            count(*) FILTER (WHERE c."rowCount" > 1)::int AS "inSeveralRows",
+            coalesce(sum(greatest(c."rowCount" - 1, 0)), 0)::int AS "extraRowCount",
+            count(*) FILTER (WHERE c."rowCount" = 0)::int AS "inNoRow"
+          FROM (
+            SELECT ip."productId", count(ap."vendorAccountId")::int AS "rowCount"
+            FROM incomplete_products ip
+            LEFT JOIN account_products ap ON ap."productId" = ip."productId"
+            GROUP BY ip."productId"
+          ) c
+        ),
+        per_account AS (
+          SELECT la."vendorAccountShortcode", la."vendorShortcode",
+            la."vendorName", la."memberShortcode", la."memberName",
+            count(ap."productId")::int AS total,
+            count(ap."productId") FILTER (WHERE ip."productId" IS NULL)::int AS done,
+            count(ap."productId") FILTER (WHERE ip."productId" IS NOT NULL)::int AS "openCount",
+            bool_or(sp."productId" IS NOT NULL) AS "countsShared"
+          FROM account_products ap
+          JOIN live_accounts la ON la.id = ap."vendorAccountId"
+          LEFT JOIN incomplete_products ip ON ip."productId" = ap."productId"
           LEFT JOIN shared_products sp ON sp."productId" = ap."productId"
-          GROUP BY va.id, va.shortcode, v.shortcode, v.name, lp.shortcode, lp.name
-          HAVING count(ap."productId") FILTER (WHERE ${incompleteProductSql}) > 0
+          GROUP BY la.id, la."vendorAccountShortcode", la."vendorShortcode", la."vendorName", la."memberShortcode", la."memberName"
+          HAVING count(ap."productId") FILTER (WHERE ip."productId" IS NOT NULL) > 0
+        ),
+        ordered AS (
+          SELECT "vendorAccountShortcode", "vendorShortcode", "vendorName", "memberShortcode", "memberName",
+            done, total, "openCount", coalesce("countsShared", false) AS "countsShared",
+            count(*) OVER ()::int AS "totalAccounts",
+            row_number() OVER (ORDER BY "openCount" DESC, "vendorName" ASC, "vendorAccountShortcode" ASC) AS rn
+          FROM per_account
         )
-        SELECT "vendorAccountShortcode", "vendorShortcode", "vendorName", "memberShortcode", "memberName",
-          done, total, "openCount", coalesce("countsShared", false) AS "countsShared", count(*) OVER ()::int AS "totalAccounts"
-        FROM per_account ORDER BY "openCount" DESC, "vendorName" ASC, "vendorAccountShortcode" ASC LIMIT ${accountLimit}`)
-    ).rows;
-    return productAccountRows;
+        SELECT
+          coalesce((
+            SELECT jsonb_agg(
+              jsonb_build_object(
+                'vendorAccountShortcode', o."vendorAccountShortcode",
+                'vendorShortcode', o."vendorShortcode",
+                'vendorName', o."vendorName",
+                'memberShortcode', o."memberShortcode",
+                'memberName', o."memberName",
+                'done', o.done,
+                'total', o.total,
+                'openCount', o."openCount",
+                'countsShared', o."countsShared",
+                'totalAccounts', o."totalAccounts"
+              )
+              ORDER BY o.rn
+            )
+            FROM ordered o WHERE o.rn <= ${accountLimit}
+          ), '[]'::jsonb) AS rows,
+          io."inSeveralRows",
+          io."extraRowCount",
+          io."inNoRow"
+        FROM incomplete_overlap io`)
+    ).rows[0];
+    return {
+      rows: res?.rows ?? [],
+      overlap: {
+        inSeveralRows: res?.inSeveralRows ?? 0,
+        extraRowCount: res?.extraRowCount ?? 0,
+        inNoRow: res?.inNoRow ?? 0,
+      },
+    };
   };
 
-  const loadMailAccounts = async () =>
-    (
-      await q.execute<AccountBucketRow>(
-        buildUnlinkedMailAccountsSql(accountLimit),
+  const loadMailAccounts = async () => {
+    const bucketContext = await loadMailImportBucketContext(
+      db,
+      UNLINKED_EMAIL_STATES,
+    );
+    const rawRows = (
+      await q.execute<UnlinkedMailQueryRow>(
+        buildUnlinkedMailAccountsSql(accountLimit, bucketContext),
       )
     ).rows;
+    const mailAccountRows: MailAccountBucketRow[] = [];
+    const mailMemberSummary: Record<string, MailMemberSummary> = {};
+    for (const row of rawRows) {
+      if (row.rowKind === "member") {
+        mailMemberSummary[row.memberShortcode] = {
+          waiting: row.waiting,
+          triedNoOrder: row.triedNoOrder,
+          failed: row.failed,
+          notImportable: row.notImportable,
+          overlap: {
+            inSeveralRows: row.inSeveralRows,
+            extraRowCount: row.extraRowCount,
+            inNoRow: row.inNoRow,
+          },
+        };
+      } else if (
+        row.vendorAccountShortcode &&
+        row.vendorShortcode &&
+        row.vendorName &&
+        row.memberName
+      ) {
+        mailAccountRows.push({
+          vendorAccountShortcode: row.vendorAccountShortcode,
+          vendorShortcode: row.vendorShortcode,
+          vendorName: row.vendorName,
+          memberShortcode: row.memberShortcode,
+          memberName: row.memberName,
+          done: 0,
+          total: row.openCount,
+          openCount: row.openCount,
+          waiting: row.waiting,
+          triedNoOrder: row.triedNoOrder,
+          failed: row.failed,
+          notImportable: row.notImportable,
+          lastImportAt: row.lastImportAt,
+          countsShared: row.countsShared,
+          totalAccounts: row.totalAccounts,
+        });
+      }
+    }
+    return { mailAccountRows, mailMemberSummary };
+  };
+
+  const loadGoalProgressHistorySafe = async () => {
+    try {
+      return await readGoalProgressHistory(db, now);
+    } catch (error) {
+      log.warn("Overview input unavailable", {
+        input: "goal progress history",
+        error,
+      });
+      return {};
+    }
+  };
 
   const [
     { runRows, activeMailImportKeySet },
-    productAccountRows,
-    itemizationAccountRows,
-    mailAccountRows,
-    { failedBrowserReads, latestProductBrowserSuccessAt },
+    productAccountsRes,
+    itemizationAccountsRes,
+    mailAccountsRes,
+    {
+      failedBrowserReads,
+      latestProductBrowserSuccessAt,
+      productFailedByAccount,
+    },
     totalsRow,
     shopBackfills,
     chromeGrantRow,
     unattendedEnabledMembers,
     openQuestions,
     activeParcelsCount,
-    paymentMatchStats,
+    paymentMatchSummary,
     runsByHour,
+    goalProgressHistory,
   ] = await settleAll([
     read(loadRuns),
     read(loadProductAccounts),
@@ -1120,8 +1491,9 @@ export async function loadBackgroundOverviewSnapshot(
     read(() => countUnattendedEnabledMembers(db)),
     read(() => readOpenQuestionsSummary(db, direct, viewerParty?.id ?? null)),
     read(() => readActiveParcelsCount(db, now)),
-    read(() => readPaymentMatchStats(db)),
+    read(() => readPaymentMatchSummarySafe(db, accountLimit)),
     read(() => readClockRunsByHour(db, viewer.userId, now)),
+    read(loadGoalProgressHistorySafe),
   ]);
 
   const shaped = shapeRunRows(
@@ -1133,6 +1505,7 @@ export async function loadBackgroundOverviewSnapshot(
 
   return {
     directMember: direct,
+    viewerPartyShortcode: viewerParty?.shortcode ?? null,
     accountLimit,
     historyEnabledAt: mailSettings.historyEnabledAt,
     inputComputedAt: {
@@ -1151,7 +1524,9 @@ export async function loadBackgroundOverviewSnapshot(
     recipesMissingNutritionCount:
       pulse?.vitals.recipesMissingNutritionCount ?? null,
     activeParcelsCount,
-    paymentMatchStats,
+    paymentMatchStats: paymentMatchSummary?.stats ?? null,
+    paymentMerchantRows: paymentMatchSummary?.merchants ?? null,
+    paymentMerchantsTotal: paymentMatchSummary?.merchantsTotal ?? null,
     activeTotal: totalsRow?.activeTotal ?? 0,
     activeItems: shaped.activeItems,
     activeItemRunIds: shaped.activeItemRunIds,
@@ -1170,9 +1545,14 @@ export async function loadBackgroundOverviewSnapshot(
       unattendedEnabledMembers,
     },
     openQuestions,
-    itemizationAccountRows,
-    productAccountRows,
-    mailAccountRows,
+    itemizationAccountRows: itemizationAccountsRes.rows,
+    itemizationOverlap: itemizationAccountsRes.overlap,
+    productAccountRows: productAccountsRes.rows,
+    productOverlap: productAccountsRes.overlap,
+    productFailedByAccount,
+    mailAccountRows: mailAccountsRes.mailAccountRows,
+    mailMemberSummary: mailAccountsRes.mailMemberSummary,
+    goalProgressHistory,
     runsByHour,
   };
 }

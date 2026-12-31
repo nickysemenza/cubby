@@ -6,13 +6,16 @@ import type {
   MessageIntakeStatus,
 } from "@cubby/schemas/message-intake";
 import type { ParcelSyncMode } from "@cubby/schemas/parcel";
+import type { WorkGoalId } from "@cubby/schemas/values/work-goals";
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  date,
   index,
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -136,3 +139,25 @@ export const observabilitySnapshot = pgTable("ObservabilitySnapshot", {
     .defaultNow(),
   dirty: boolean("dirty").notNull().default(false),
 });
+
+/**
+ * Daily household-wide progress snapshot for each fraction goal, keyed by
+ * `(goalId, day)` in the household time zone (`YYYY-MM-DD`). Upserted from the
+ * daytime `daily-maintenance` pass; never pruned (~8–13 rows/day).
+ */
+export const goalProgressDay = pgTable(
+  "GoalProgressDay",
+  {
+    goalId: text("goalId").$type<WorkGoalId>().notNull(),
+    day: date("day", { mode: "string" }).notNull(),
+    done: integer("done").notNull(),
+    total: integer("total").notNull(),
+    recordedAt: timestamp("recordedAt", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: "GoalProgressDay_pkey", columns: [t.goalId, t.day] }),
+    index("GoalProgressDay_day_idx").on(t.day),
+  ],
+);

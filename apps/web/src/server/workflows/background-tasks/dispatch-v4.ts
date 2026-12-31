@@ -143,6 +143,10 @@ const launchMaintenanceRun = lazyJob(
   () => import("~/domains/maintenance/server/service/maintenance.service"),
   "launchMaintenanceRun",
 );
+const recordDailyGoalProgress = lazyJob(
+  () => import("~/domains/observability/server/repo/goal-progress-day"),
+  "recordDailyGoalProgress",
+);
 const markMealRecipeDecisionTotalsStaleForWrite = lazyJob(
   () => import("~/domains/meal/server/repo/decision-totals"),
   "markMealRecipeDecisionTotalsStaleForWrite",
@@ -1315,6 +1319,11 @@ async function runScheduledJob(
           db,
           new USDAClient(requestUsdaRelease()),
         );
+        try {
+          await recordDailyGoalProgress(db);
+        } catch (error) {
+          log.warn("daily_goal_progress_failed", { error });
+        }
         if (quality.status === "rejected") throw quality.reason;
         if (conversions.status === "rejected") throw conversions.reason;
         break;
