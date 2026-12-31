@@ -16,7 +16,8 @@ import { eq, sql } from "drizzle-orm";
  * a refusal for one owner undoes the other owner's Run; mixed selections in
  * opposite orders deadlock; an Email reclassified while its lock is awaited
  * still imports; a caller unlinked while waiting still launches; a household
- * receipt lookup deadlocks with a mixed selection; Runs come back grouped by
+ * receipt lookup or acquisition deadlocks with a selection; a rolled-back
+ * savepoint leaves its released party locks cached on the outer transaction; Runs come back grouped by
  * owner instead of in selection order; a selection is one shared launch; a
  * member's import finds its attempts spent, or an automatic one gets new
  * attempts.
@@ -27,20 +28,24 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login-write";
 import { claimMailImportWork } from "~/domains/purchase-import/server/operations/mail-import-claim";
+import { acquireInvestigationGmail } from "~/domains/purchase-import/server/service/gmail/investigation";
 import { markRunFailed } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import type { Database } from "~/server/db/database";
 import {
   getDb,
   withTransaction,
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
+import { repositorySavepoint } from "~/server/db/repository-access.boundary";
 import {
   account,
   appSettings,
   email as emailTable,
   ledgerParty,
+  orderMail,
   run as runTable,
   user,
 } from "~/server/db/schema";
@@ -50,7 +55,10 @@ import { startEmailImport } from "./email-actions";
 import {
   currentInvestigationConnection,
   findInvestigationConnection,
+  searchInvestigationGmail,
+  type InvestigationGmailContext,
 } from "./gmail/investigation";
+import type { GmailMessage } from "./gmail/types";
 import { readMailAttemptBudget } from "./mail-attempts";
 import { admitMailImport, startMailImport } from "./mail-import-run";
 import {
@@ -175,6 +183,90 @@ describe("selected Email import", () => {
       },
     );
     return { own, sibling, ownMailbox, siblingMailbox };
+  };
+  /** Wait until exactly `count` sessions on this database wait for a lock. */
+  const waiters = (count: number) =>
+    vi.waitFor(
+      async () => {
+        const { rows } = await getDb(ctx.db).execute<{ count: number }>(sql`
+          SELECT count(*)::int AS count FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+        expect(rows[0]?.count).toBe(count);
+      },
+      { timeout: 1_500, interval: 20 },
+    );
+  /** Run `work` while another transaction holds a member's party `FOR UPDATE`. */
+  const withLockedParty = async <T>(
+    partyId: LedgerPartyId,
+    work: (release: () => Promise<void>) => Promise<T>,
+  ): Promise<T> => {
+    const locked = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    const holder = withTransaction(ctx.db, async (tx) => {
+      await tx
+        .select({ id: ledgerParty.id })
+        .from(ledgerParty)
+        .where(eq(ledgerParty.id, partyId))
+        .for("update");
+      locked.resolve();
+      await done.promise;
+    });
+    const release = async () => {
+      done.resolve();
+      await holder;
+    };
+    await Promise.race([locked.promise, holder]);
+    try {
+      return await work(release);
+    } finally {
+      await release();
+    }
+  };
+  /**
+   * A tracking hit in the sibling's mailbox, selected by the caller. The
+   * sibling's party sorts after the caller's.
+   */
+  const seedAcquisition = async () => {
+    const { own, sibling, siblingMailbox } = await seedLookup(lowId, highId);
+    const message: GmailMessage = {
+      id: "synthetic-acquired",
+      internalDate: String(Date.parse("2026-12-20T22:00:00Z")),
+      payload: {
+        mimeType: "text/plain",
+        headers: [
+          { name: "From", value: "receipt@retailer.example.com" },
+          { name: "Subject", value: "Synthetic shipping confirmation" },
+        ],
+        body: {
+          data: Buffer.from(
+            `Shipping confirmation ${siblingMailbox.anchor.value}`,
+          ).toString("base64url"),
+        },
+      },
+    };
+    const investigation: InvestigationGmailContext = {
+      db: ctx.db,
+      userId: ctx.actor.userId,
+      connect: async (_db, _userId, mailboxId) => ({
+        listMessages: async () => ({
+          messages: mailboxId === siblingMailbox.mailboxId ? [message] : [],
+        }),
+        getMessage: async () => message,
+        getProfile: async () => ({ historyId: "100" }),
+        listHistory: async () => ({}),
+        getAttachment: async () => ({}),
+      }),
+    };
+    const [candidate] = await searchInvestigationGmail(investigation, {
+      anchor: siblingMailbox.anchor,
+    });
+    if (!candidate) throw new Error("Expected the synthetic tracking hit");
+    return {
+      callerPartyId: parseEntityId("ledgerParty", own.party.id),
+      ownerPartyId: parseEntityId("ledgerParty", sibling.party.id),
+      acquire: () => acquireInvestigationGmail(investigation, { candidate }),
+      acquired: eq(emailTable.messageId, message.id),
+    };
   };
   const launcher = async (rawLedgerPartyId: string) => {
     const ledgerPartyId = parseEntityId("ledgerParty", rawLedgerPartyId);
@@ -385,16 +477,6 @@ describe("selected Email import", () => {
 
   it("completes a mixed selection racing a receipt lookup in a later member's mailbox", async () => {
     const { own, sibling, siblingMailbox } = await seedLookup(lowId, highId);
-    const waiters = (count: number) =>
-      vi.waitFor(
-        async () => {
-          const { rows } = await getDb(ctx.db).execute<{ count: number }>(sql`
-            SELECT count(*)::int AS count FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event_type = 'Lock'`);
-          expect(rows[0]?.count).toBe(count);
-        },
-        { timeout: 1_500, interval: 20 },
-      );
     // Holding the caller's row queues the import on it first, then the lookup.
     // A lookup already holding the later member would deadlock on release.
     const { imported, found } = await withTransaction(ctx.db, async (tx) => {
@@ -458,6 +540,122 @@ describe("selected Email import", () => {
     expect(winner.ledgerPartyId).toBe(sibling.party.id);
     expect(loser.runIds).toHaveLength(2);
   });
+
+  it("locks no mailbox owner while an acquisition waits for an earlier member", async () => {
+    const { callerPartyId, ownerPartyId, acquire, acquired } =
+      await seedAcquisition();
+    const acquireBehindCaller = () =>
+      withLockedParty(callerPartyId, async (release) => {
+        const acquiring = Promise.allSettled([acquire()]);
+        try {
+          await waiters(1);
+          // Publication's own `FOR SHARE` would refuse this.
+          await expect(
+            getDb(ctx.db)
+              .select({ id: ledgerParty.id })
+              .from(ledgerParty)
+              .where(eq(ledgerParty.id, ownerPartyId))
+              .for("no key update", { noWait: true }),
+          ).resolves.toEqual([{ id: ownerPartyId }]);
+        } finally {
+          await release();
+          await acquiring;
+        }
+        return (await acquiring)[0];
+      });
+    const pending = {
+      status: "fulfilled",
+      value: { status: "classification_pending", ledgerPartyId: ownerPartyId },
+    };
+
+    // A new original, then the same one already retained.
+    expect(await acquireBehindCaller()).toMatchObject(pending);
+    expect(await acquireBehindCaller()).toMatchObject(pending);
+
+    // The same original again after its retained body went missing.
+    const [row] = await getDb(ctx.db)
+      .select({ orderMailId: emailTable.orderMailId })
+      .from(emailTable)
+      .where(acquired);
+    const retained = eq(orderMail.id, row!.orderMailId!);
+    await getDb(ctx.db)
+      .update(orderMail)
+      .set({
+        contentObjectKey: null,
+        hasRetainedText: false,
+        hasRetainedBody: false,
+      })
+      .where(retained);
+    expect(await acquireBehindCaller()).toMatchObject(pending);
+    expect(
+      await getDb(ctx.db)
+        .select({ hasRetainedBody: orderMail.hasRetainedBody })
+        .from(orderMail)
+        .where(retained),
+    ).toEqual([{ hasRetainedBody: true }]);
+  });
+
+  it.each(["import", "acquisition"] as const)(
+    "completes an acquisition in a later member's mailbox racing the import of that Email, %s first",
+    async (first) => {
+      const { callerPartyId, ownerPartyId, acquire, acquired } =
+        await seedAcquisition();
+      await acquire();
+      const [row] = await getDb(ctx.db)
+        .update(emailTable)
+        .set({ classification: "related" })
+        .where(acquired)
+        .returning({
+          shortcode: emailTable.shortcode,
+          checksum: emailTable.checksum,
+        });
+      const importEmail = () =>
+        startEmailImport(
+          ctx.db,
+          {
+            items: [
+              {
+                id: parseShortcodeFor("email", row!.shortcode),
+                expectedChecksum: row!.checksum,
+              },
+            ],
+          },
+          ctx.actor,
+        );
+      const { importing, acquiring } = await withLockedParty(
+        callerPartyId,
+        async () => {
+          const start = {
+            import: () => Promise.allSettled([importEmail()]),
+            acquisition: () => Promise.allSettled([acquire()]),
+          };
+          if (first === "import") {
+            const importing = start.import();
+            await waiters(1);
+            const acquiring = start.acquisition();
+            await waiters(2);
+            return { importing, acquiring };
+          }
+          const acquiring = start.acquisition();
+          await waiters(1);
+          const importing = start.import();
+          await waiters(2);
+          return { importing, acquiring };
+        },
+      ).then(async (pending) => ({
+        importing: (await pending.importing)[0],
+        acquiring: (await pending.acquiring)[0],
+      }));
+      expect(importing).toMatchObject({
+        status: "fulfilled",
+        value: { runIds: [expect.any(String)] },
+      });
+      expect(acquiring).toMatchObject({
+        status: "fulfilled",
+        value: { status: "ready", ledgerPartyId: ownerPartyId },
+      });
+    },
+  );
 
   it("completes concurrent receipt lookups racing automatic mail import admission without deadlocking", async () => {
     const { sibling, siblingMailbox } = await seedLookup(lowId, highId);
@@ -1032,36 +1230,6 @@ describe("selected Email import", () => {
       };
     };
 
-    const withLockedParty = async <T>(
-      partyId: ReturnType<typeof parseEntityId<"ledgerParty">>,
-      work: () => Promise<T>,
-    ): Promise<T> => {
-      let holderLocked!: () => void;
-      const holderReady = new Promise<void>((resolve) => {
-        holderLocked = resolve;
-      });
-      let releaseHolder!: () => void;
-      const holderDone = new Promise<void>((resolve) => {
-        releaseHolder = resolve;
-      });
-      const holder = withTransaction(ctx.db, async (tx) => {
-        await tx
-          .select({ id: ledgerParty.id })
-          .from(ledgerParty)
-          .where(eq(ledgerParty.id, partyId))
-          .for("update");
-        holderLocked();
-        await holderDone;
-      });
-      await holderReady;
-      try {
-        return await work();
-      } finally {
-        releaseHolder();
-        await holder;
-      }
-    };
-
     // 1-deep: child savepoint acquires locks and releases cleanly; parent
     // reuses promoted heldParties without locking a newly inserted member.
     const oneDeep = await withTransactionDatabase(ctx.db, async (outerTx) => {
@@ -1142,7 +1310,98 @@ describe("selected Email import", () => {
     expect(twoDeep.fromGrandchild?.ledgerPartyId).toBe(sibling.party.id);
     expect(twoDeep.reused?.ledgerPartyId).toBe(sibling.party.id);
     expect(twoDeep.late).toBeNull();
+
+    // A savepoint opened through the outer handle nests in the open child, so
+    // its locks reach the outer transaction through that child.
+    const throughOuter = await withTransactionDatabase(
+      ctx.db,
+      async (outerTx) => {
+        await withTransactionDatabase(outerTx, () =>
+          withTransactionDatabase(outerTx, (grandchildTx) =>
+            findInvestigationConnection(
+              { db: grandchildTx, userId: ctx.actor.userId },
+              siblingMailbox,
+              true,
+            ),
+          ),
+        );
+        const { latePartyId } = await seedLateMember(
+          "through-outer",
+          "synthetic-promoted-late-3",
+        );
+        return withLockedParty(latePartyId, async () => {
+          await getDb(outerTx).execute(
+            sql`SELECT set_config('lock_timeout', '500', true)`,
+          );
+          return findInvestigationConnection(
+            { db: outerTx, userId: ctx.actor.userId },
+            siblingMailbox,
+            true,
+          );
+        });
+      },
+    );
+    expect(throughOuter?.ledgerPartyId).toBe(sibling.party.id);
   });
+
+  it.each([
+    {
+      route: "a grandchild opened through the outer handle",
+      nest: (outer: Database, lookup: (db: Database) => Promise<unknown>) =>
+        withTransactionDatabase(outer, async () => {
+          await withTransactionDatabase(outer, lookup);
+          throw new Error("rollback child savepoint");
+        }),
+    },
+    {
+      route: "the outer handle inside an open child",
+      nest: (outer: Database, lookup: (db: Database) => Promise<unknown>) =>
+        withTransactionDatabase(outer, async () => {
+          await lookup(outer);
+          throw new Error("rollback child savepoint");
+        }),
+    },
+    {
+      route: "the outer handle inside a repository savepoint",
+      nest: (outer: Database, lookup: (db: Database) => Promise<unknown>) =>
+        repositorySavepoint(outer, async () => {
+          await lookup(outer);
+          throw new Error("rollback child savepoint");
+        }),
+    },
+  ])(
+    "locks the parties again after a rollback released locks taken by $route",
+    async ({ nest }) => {
+      const { sibling, siblingMailbox } = await seedLookup(lowId, highId);
+      const lookup = (db: Database) =>
+        findInvestigationConnection(
+          { db, userId: ctx.actor.userId },
+          siblingMailbox,
+          true,
+        );
+      const found = await withTransactionDatabase(ctx.db, async (outer) => {
+        await expect(nest(outer, lookup)).rejects.toThrow(
+          "rollback child savepoint",
+        );
+        // Taking the row proves the rollback released it. A stale cache would
+        // let the outer lookup finish without waiting here.
+        return withLockedParty(highId, async (release) => {
+          const relocking = Promise.allSettled([lookup(outer)]);
+          try {
+            await waiters(1);
+          } finally {
+            await release();
+            await relocking;
+          }
+          return (await relocking)[0];
+        });
+      });
+      expect(found).toMatchObject({
+        status: "fulfilled",
+        value: { ledgerPartyId: sibling.party.id },
+      });
+    },
+  );
 
   it("rejects globally ambiguous duplicate mailboxes without locking another member's LedgerParty after AppSettings", async () => {
     const { sibling, siblingMailbox } = await seedLookup(lowId, highId);
@@ -1176,36 +1435,6 @@ describe("selected Email import", () => {
         updatedAt: new Date(),
       });
       return { dupUserId, dupPartyId };
-    };
-
-    const withLockedParty = async <T>(
-      partyId: ReturnType<typeof parseEntityId<"ledgerParty">>,
-      work: () => Promise<T>,
-    ): Promise<T> => {
-      let holderLocked!: () => void;
-      const holderReady = new Promise<void>((resolve) => {
-        holderLocked = resolve;
-      });
-      let releaseHolder!: () => void;
-      const holderDone = new Promise<void>((resolve) => {
-        releaseHolder = resolve;
-      });
-      const holder = withTransaction(ctx.db, async (tx) => {
-        await tx
-          .select({ id: ledgerParty.id })
-          .from(ledgerParty)
-          .where(eq(ledgerParty.id, partyId))
-          .for("update");
-        holderLocked();
-        await holderDone;
-      });
-      await holderReady;
-      try {
-        return await work();
-      } finally {
-        releaseHolder();
-        await holder;
-      }
     };
 
     // Case 1: findInvestigationConnection(..., true) rejects a late-connected

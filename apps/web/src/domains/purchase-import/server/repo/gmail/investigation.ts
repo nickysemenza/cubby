@@ -31,9 +31,10 @@ import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
-  repositoryOnSavepointRelease as onSavepointRelease,
-  repositoryParentDatabase as parentTransactionDatabase,
+  repositoryActiveSavepointOwner,
+  repositoryOnSavepointRelease,
   repositoryQueries as getDb,
+  repositorySavepointParent,
 } from "~/server/db/repository-access.boundary";
 import { ledgerParty } from "~/server/db/retained-tables";
 import { createAppError } from "~/server/errors/app-error";
@@ -171,7 +172,8 @@ type MailboxReference = Pick<
  * Live member parties already locked `FOR NO KEY UPDATE` in this transaction
  * or an enclosing transaction (across nested savepoints). Re-querying under
  * `READ COMMITTED` after `AppSettings` is locked could try to lock a newly
- * added member out of order.
+ * added member out of order. Keyed by the savepoint that owns the locks, so a
+ * rollback drops the entry with them.
  */
 const heldInvestigationParties = new WeakMap<
   object,
@@ -179,30 +181,28 @@ const heldInvestigationParties = new WeakMap<
 >();
 
 function heldPartiesFor(db: Database) {
-  let current: Database | undefined = db;
-  while (current) {
-    const client = getDb(current);
-    const held =
-      "rollback" in client ? heldInvestigationParties.get(client) : undefined;
+  let owner = repositoryActiveSavepointOwner(db);
+  while (owner) {
+    const held = heldInvestigationParties.get(owner);
     if (held) return held;
-    current = parentTransactionDatabase(current);
+    owner = repositorySavepointParent(owner);
   }
   return undefined;
 }
 
 function recordHeldInvestigationParties(
-  client: object,
+  owner: object,
   held: ReadonlyMap<LedgerPartyId, string>,
 ): void {
-  const existing = heldInvestigationParties.get(client);
+  const existing = heldInvestigationParties.get(owner);
   const merged = existing
     ? new Map<LedgerPartyId, string>([...existing, ...held])
     : held;
-  heldInvestigationParties.set(client, merged);
+  heldInvestigationParties.set(owner, merged);
   if (!existing) {
-    onSavepointRelease(client, (parentClient) => {
-      const current = heldInvestigationParties.get(client);
-      if (current) recordHeldInvestigationParties(parentClient, current);
+    repositoryOnSavepointRelease(owner, (parentOwner) => {
+      const current = heldInvestigationParties.get(owner);
+      if (current) recordHeldInvestigationParties(parentOwner, current);
     });
   }
 }
@@ -221,6 +221,8 @@ async function lockInvestigationParties({
   const client = getDb(db);
   let held = heldPartiesFor(db);
   if (!held) {
+    // Read before the query: the savepoint open now owns the locks it takes.
+    const owner = repositoryActiveSavepointOwner(db);
     const parties = await client
       .select({ id: ledgerParty.id, userId: ledgerParty.userId })
       .from(ledgerParty)
@@ -238,8 +240,7 @@ async function lockInvestigationParties({
         party.userId ? [[party.id, party.userId] as const] : [],
       ),
     );
-    if ("rollback" in client && held.size > 0)
-      recordHeldInvestigationParties(client, held);
+    if (owner && held.size > 0) recordHeldInvestigationParties(owner, held);
   }
   return [...held.values()].includes(userId) ? new Set(held.keys()) : null;
 }
