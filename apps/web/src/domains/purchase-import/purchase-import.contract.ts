@@ -103,7 +103,7 @@ export const purchaseImportContract = defineContract(
       invalidates: ["email"],
     }),
     emailImport: mutation({
-      description: `Start Luna import for up to ${EMAIL_IMPORT_LIMIT} selected Emails, each by its \`id\` (EML- code) and exact checksum as purchase_import.mail_search and purchase_import_read.mail_read return them, without a dollar allowance. An Email already linked to exactly one Purchase imports into that Purchase. Ownership, evidence and review gates still apply. An existing automatic admission retains its original authority. Automatic import admission follows the mailbox switch; selected imports do not enable it. Other paid models need their own authorization.`,
+      description: `Start Luna import for up to ${EMAIL_IMPORT_LIMIT} selected Emails, each by its \`id\` (EML- code) and exact checksum as purchase_import.mail_search and purchase_import_read.mail_read return them, without a dollar allowance. An Email already linked to exactly one Purchase imports into that Purchase. Any household member acting directly can import another member's retained related Emails; the Run belongs to the Email's owner, and its content and relevance review stay with that owner. Evidence and review gates still apply. An existing automatic admission retains its original authority. Automatic import admission follows the mailbox switch; selected imports do not enable it. Other paid models need their own authorization.`,
       command: {
         label: "Import Email",
         confirmation: null,

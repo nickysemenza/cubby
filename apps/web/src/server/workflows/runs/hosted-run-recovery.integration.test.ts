@@ -10,7 +10,9 @@ import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
+import * as mailImportRun from "~/domains/purchase-import/server/repo/mail-import-run";
 import { setHistoricalMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import * as purchaseGap from "~/domains/retailer-capture/server/operations/admit-purchase-gap";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import {
   readRunRollups,
@@ -1238,3 +1240,69 @@ it("revives stranded running and queued discoveries before older completed hando
   expect(revivedIds[1]).toBe(queuedId);
   expect(revivedIds).toHaveLength(50);
 });
+
+// Failure: the look for more mail timed out after an import had completed, so
+// no receipt was admitted, and the redelivery found the Run already ended.
+it.each([
+  "hasEmailReadyForMailImport",
+  "hasPrioritySenderRecheckCandidates",
+] as const)(
+  "still admits receipts after an import when %s fails",
+  async (probe) => {
+    await createMember();
+    await atHouseholdTime(NOON, async () => {
+      const id = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "mail_import",
+        trigger: "manual",
+        cause: "member_request",
+        execution: false,
+        status: "running",
+      });
+      await getDb(ctx.db)
+        .update(run)
+        .set({
+          dispatchEventId: crypto.randomUUID(),
+          coordinatorStartedAt: new Date(),
+        })
+        .where(eq(run.id, id));
+      vi.spyOn(coordinatorHost, "loadCoordinatorRuntime").mockResolvedValue(
+        fromPartial({
+          deliverPurchaseDispatch: async () => undefined,
+          coordinatorEnvironment: () => ({
+            coordinator: () => ({
+              work: async () => {
+                await getDb(ctx.db)
+                  .update(run)
+                  .set({ status: "completed", endedAt: new Date() })
+                  .where(eq(run.id, id));
+                return { state: "idle" };
+              },
+            }),
+          }),
+        }),
+      );
+      const look = vi
+        .spyOn(mailImportRun, probe)
+        .mockRejectedValue(new Error("synthetic statement timeout"));
+      const receipts = vi
+        .spyOn(purchaseGap, "admitReceipts")
+        .mockResolvedValue(undefined);
+      const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+      await expect(
+        withCfEnv(
+          {
+            ...makeQueue().env,
+            CRON_GATE: fromPartial({
+              idFromName: () => fromPartial({}),
+              get: () => gate,
+            }),
+          },
+          () =>
+            executeRunStepJob(ctx.db, { runId: id, purpose: "mail_import" }),
+        ),
+      ).resolves.toMatchObject({ status: "terminal", runStatus: "completed" });
+      expect(look).toHaveBeenCalledOnce();
+      expect(receipts).toHaveBeenCalledExactlyOnceWith(ctx.db, false);
+    });
+  },
+);

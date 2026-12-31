@@ -7,6 +7,7 @@ import {
   createVendor,
   decideVendorIdentity,
   previewVendorMerge,
+  wakeSenderRecheck,
 } from "~/domains/vendor/server/repo/vendor";
 import { fetchAndAttachVendorLogo } from "~/domains/vendor/server/service/vendor-logo.service";
 import { vendorContract } from "~/domains/vendor/vendor.contract";
@@ -15,7 +16,6 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { publicFieldEnvelopeRows } from "~/server/generic/derived/repo/public-read";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
-import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 
 /** The logo writer registers its change inside the attachment transaction. */
 async function fetchVendorLogoWorkflow(
@@ -41,13 +41,7 @@ export const vendorHandlers = implementOperationDomain(vendorContract, {
   setSender: async (context, input) => {
     const receipt = await withTransactionDatabase(context.db, async (db) => {
       const saved = await setSenderAttribution(db, input, context.actorContext);
-      await publishBackgroundTasks(db, [
-        {
-          kind: "maintenance.purchase-discovery",
-          wake: "repair",
-          requestedAt: new Date().toISOString(),
-        },
-      ]);
+      await wakeSenderRecheck(db);
       return saved;
     });
     return {

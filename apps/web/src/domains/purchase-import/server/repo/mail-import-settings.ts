@@ -119,11 +119,22 @@ export async function setHistoricalMailImport(db: Database, enabled: boolean) {
   });
 }
 
+export type ReceiptLookupConnectionsOptions = {
+  lock?: boolean;
+  lockParty?: boolean;
+};
+
 export async function receiptLookupConnections(
   db: RepositoryQueryInput,
   mailboxId?: string,
-  lock = false,
+  lockOrOptions: boolean | ReceiptLookupConnectionsOptions = false,
 ) {
+  const options =
+    typeof lockOrOptions === "boolean"
+      ? { lock: lockOrOptions }
+      : lockOrOptions;
+  const lock = options.lock ?? false;
+  const lockParty = options.lockParty ?? true;
   const query = getDb(db)
     .select({
       connectionId: account.id,
@@ -149,10 +160,11 @@ export async function receiptLookupConnections(
         mailboxId === undefined ? undefined : eq(account.accountId, mailboxId),
       ),
     )
-    .orderBy(ledgerParty.name, account.accountId);
-  return lock
+    .orderBy(ledgerParty.name, account.accountId, account.id);
+  if (!lock) return await query;
+  return lockParty
     ? await query.for("share", { of: [ledgerParty, account] })
-    : await query;
+    : await query.for("share", { of: account });
 }
 
 export function supportsReceiptLookup(connection: { scope: string | null }) {
@@ -167,6 +179,23 @@ export async function setHouseholdReceiptLookup(
   owner: { userId: UserId; ledgerPartyId: LedgerPartyId },
 ): Promise<void> {
   await withTransactionDatabase(db, async (tx) => {
+    // Follow the global LedgerParty -> AppSettings -> account lock order so
+    // toggling receipt lookup never inverts against mail import admission or
+    // household receipt lookups.
+    const [party] = await getDb(tx)
+      .select({ id: ledgerParty.id })
+      .from(ledgerParty)
+      .where(
+        and(
+          eq(ledgerParty.id, owner.ledgerPartyId),
+          eq(ledgerParty.userId, owner.userId),
+          eq(ledgerParty.kind, "member"),
+          notDeleted(ledgerParty),
+        ),
+      )
+      .for("share");
+    if (!party)
+      throw new Error("This Gmail mailbox is not connected to this member.");
     await getDb(tx)
       .insert(appSettings)
       .values({
@@ -178,7 +207,7 @@ export async function setHouseholdReceiptLookup(
     const [connection, duplicate] = await receiptLookupConnections(
       tx,
       input.mailboxId,
-      true,
+      { lock: true, lockParty: false },
     );
     if (
       !connection ||

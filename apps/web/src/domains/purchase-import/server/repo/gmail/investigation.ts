@@ -1,10 +1,10 @@
 import { plainDate } from "@cubby/schemas/base-entity";
 import type { investigationAnchor } from "@cubby/schemas/browser-repair";
-import type { UserId } from "@cubby/schemas/identifiers";
+import type { LedgerPartyId, UserId } from "@cubby/schemas/identifiers";
 import type { investigationReceiptQuery } from "@cubby/schemas/purchase-agent-services";
 import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
 import { shipmentTrackingComparisonKey } from "@cubby/schemas/shipment-fields";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
 
 import {
@@ -30,7 +30,12 @@ import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import { distinctSenderDomain, senderAddress } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
+import {
+  repositoryActiveSavepointOwner,
+  repositoryOnSavepointRelease,
+  repositoryQueries as getDb,
+  repositorySavepointParent,
+} from "~/server/db/repository-access.boundary";
 import { ledgerParty } from "~/server/db/retained-tables";
 import { createAppError } from "~/server/errors/app-error";
 
@@ -163,21 +168,140 @@ type MailboxReference = Pick<
   "mailboxId" | "connectionId" | "anchor"
 >;
 
+/**
+ * How a lookup locks the live members. `share` coexists with Gmail publication,
+ * which holds the mailbox owner `FOR SHARE` while it waits for a captured Run.
+ * `no key update` is only for a caller that admits a Mail import in the same
+ * transaction: admission needs that strength, and must not upgrade to it after
+ * `AppSettings` is locked.
+ */
+export type InvestigationPartyLockMode = "share" | "no key update";
+
+type HeldInvestigationParties = {
+  parties: ReadonlyMap<LedgerPartyId, string>;
+  mode: InvestigationPartyLockMode;
+};
+
+/**
+ * Live member parties already locked in this transaction or an enclosing
+ * transaction (across nested savepoints), and how strongly. Re-querying under
+ * `READ COMMITTED` after `AppSettings` is locked could try to lock a newly
+ * added member out of order. Keyed by the savepoint that owns the locks, so a
+ * rollback drops the entry with them.
+ */
+const heldInvestigationParties = new WeakMap<
+  object,
+  HeldInvestigationParties
+>();
+
+/** The strongest entry held by the open savepoint or any that encloses it. */
+function heldPartiesFor(db: Database): HeldInvestigationParties | undefined {
+  let strongest: HeldInvestigationParties | undefined;
+  let owner = repositoryActiveSavepointOwner(db);
+  while (owner) {
+    const held = heldInvestigationParties.get(owner);
+    if (held?.mode === "no key update") return held;
+    strongest ??= held;
+    owner = repositorySavepointParent(owner);
+  }
+  return strongest;
+}
+
+function recordHeldInvestigationParties(
+  owner: object,
+  held: HeldInvestigationParties,
+): void {
+  const existing = heldInvestigationParties.get(owner);
+  heldInvestigationParties.set(
+    owner,
+    existing
+      ? {
+          parties: new Map([...existing.parties, ...held.parties]),
+          mode:
+            existing.mode === "no key update" || held.mode === "no key update"
+              ? "no key update"
+              : "share",
+        }
+      : held,
+  );
+  if (!existing) {
+    repositoryOnSavepointRelease(owner, (parentOwner) => {
+      const current = heldInvestigationParties.get(owner);
+      if (current) recordHeldInvestigationParties(parentOwner, current);
+    });
+  }
+}
+
+/**
+ * Lock every live household member in one ascending id-ordered statement before
+ * locking `AppSettings`, matching the global `LedgerParty (ASC id) ->
+ * AppSettings` lock order used by Email admission.
+ */
+async function lockInvestigationParties(
+  { db, userId }: InvestigationGmailContext,
+  mode: InvestigationPartyLockMode,
+): Promise<ReadonlySet<LedgerPartyId> | null> {
+  const client = getDb(db);
+  const held = heldPartiesFor(db);
+  if (held?.mode === "share" && mode === "no key update")
+    throw new Error(
+      "Cannot upgrade held investigation party locks from share to no key update in the same transaction",
+    );
+  let parties = held?.parties;
+  if (!parties) {
+    // Read before the query: the savepoint open now owns the locks it takes.
+    const owner = repositoryActiveSavepointOwner(db);
+    const rows = await client
+      .select({ id: ledgerParty.id, userId: ledgerParty.userId })
+      .from(ledgerParty)
+      .where(
+        and(
+          eq(ledgerParty.kind, "member"),
+          isNotNull(ledgerParty.userId),
+          notDeleted(ledgerParty),
+        ),
+      )
+      .orderBy(asc(ledgerParty.id))
+      .for(mode);
+    parties = new Map(
+      rows.flatMap((party) =>
+        party.userId ? [[party.id, party.userId] as const] : [],
+      ),
+    );
+    if (owner && parties.size > 0)
+      recordHeldInvestigationParties(owner, { parties, mode });
+  }
+  return [...parties.values()].includes(userId)
+    ? new Set(parties.keys())
+    : null;
+}
+
 export async function findInvestigationConnection(
   ctx: InvestigationGmailContext,
   { mailboxId, connectionId, anchor }: MailboxReference,
-  lock = false,
+  /** `true` locks the members `share`. */
+  lock: boolean | InvestigationPartyLockMode = false,
 ) {
   const { db, userId } = ctx;
   const sharedQuery = searchQuery(anchor, true);
-  // Consent updates lock settings before the mailbox connection.
-  const settings =
-    lock && sharedQuery ? await readMailImportSettings(db, true) : null;
-  const [connection, duplicate] = await receiptLookupConnections(
-    db,
-    mailboxId,
-    lock,
-  );
+  // Lock all live member LedgerParty rows in ascending id order before
+  // locking AppSettings so receipt lookup follows the same global
+  // LedgerParty -> AppSettings hierarchy as automatic Mail import admission.
+  const heldParties = lock
+    ? await lockInvestigationParties(ctx, lock === true ? "share" : lock)
+    : null;
+  if (lock && (!heldParties || heldParties.size === 0)) return null;
+  const settings = lock ? await readMailImportSettings(db, true) : null;
+  // Lock only `account` across all live-member connections for this mailboxId
+  // so global duplicate-mailbox detection stays intact without taking any
+  // LedgerParty lock after AppSettings, then verify the matched party was
+  // already locked before AppSettings.
+  const [connection, duplicate] = heldParties
+    ? await receiptLookupConnections(db, mailboxId, {
+        lock: true,
+        lockParty: false,
+      })
+    : await receiptLookupConnections(db, mailboxId);
   if (
     !connection ||
     duplicate ||
@@ -185,8 +309,9 @@ export async function findInvestigationConnection(
     !supportsReceiptLookup(connection)
   )
     return null;
+  if (heldParties && !heldParties.has(connection.ledgerPartyId)) return null;
   if (connection.userId === userId) return connection;
-  if (!sharedQuery || !(await isInvestigationMember(ctx, lock))) return null;
+  if (!sharedQuery || !(await isInvestigationMember(ctx))) return null;
   const grants = (settings ?? (await readMailImportSettings(db)))
     .householdReceiptLookupConnections;
   return grants.includes(connectionId) ? connection : null;
@@ -195,7 +320,7 @@ export async function findInvestigationConnection(
 export async function currentInvestigationConnection(
   ctx: InvestigationGmailContext,
   candidate: MailboxReference,
-  lock = false,
+  lock: boolean | InvestigationPartyLockMode = false,
 ) {
   const connection = await findInvestigationConnection(ctx, candidate, lock);
   if (!connection) throw investigationOriginalUnavailable();
@@ -425,11 +550,8 @@ function fitPreview(
   };
 }
 
-async function isInvestigationMember(
-  ctx: InvestigationGmailContext,
-  lock = false,
-) {
-  const query = getDb(ctx.db)
+async function isInvestigationMember(ctx: InvestigationGmailContext) {
+  const [member] = await getDb(ctx.db)
     .select({ id: ledgerParty.id })
     .from(ledgerParty)
     .where(
@@ -440,7 +562,6 @@ async function isInvestigationMember(
       ),
     )
     .limit(1);
-  const [member] = lock ? await query.for("share") : await query;
   return !!member;
 }
 

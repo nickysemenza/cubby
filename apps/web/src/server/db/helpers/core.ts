@@ -236,7 +236,10 @@ export async function withBeforeCommitSavepoint<T>(
   const parentBefore =
     beforeCommitQueues.get(parent) ?? beforeCommitQueues.get(client);
   const childBefore: BeforeCommitEntry[] = [];
+  const isNested = "rollback" in client;
+  if (isNested) instrumentTransactionForMoneyLock(client);
   const result = await client.transaction(async (tx) => {
+    instrumentTransactionForMoneyLock(tx);
     beforeCommitQueues.set(tx, childBefore);
     const value = await run(tx);
     if (!parentBefore) {
@@ -457,13 +460,11 @@ export const withTransaction = async <T>(
     }, config);
     try {
       const result = await transaction;
-      // Money-lock savepoint promotion is owned exclusively by the instrumented
-      // transaction wrapper (`money-lock-state.ts`); mirror gate admission here.
-      if (isTransaction(client)) {
-        if (admission?.acquiredAt != null) {
-          transactionGateAdmissions.set(client, admission);
-          admission = undefined;
-        }
+      // Savepoint lock promotion is owned exclusively by the instrumented
+      // transaction wrapper (`money-lock-state.ts`); mirror only gate admission.
+      if (isTransaction(client) && admission?.acquiredAt != null) {
+        transactionGateAdmissions.set(client, admission);
+        admission = undefined;
       }
       return result;
     } catch (error) {

@@ -31,8 +31,10 @@ import { expireStaleRunsPage } from "~/domains/purchase-import/server/operations
 import { gmailOAuthConfigured } from "~/domains/purchase-import/server/repo/gmail/provider";
 import {
   hasEmailReadyForMailImport,
+  hasPrioritySenderRecheckCandidates,
   importPendingEmails,
   pendingAdmissionCursor,
+  prioritySenderCursor,
   retainedAdmissionCursor,
 } from "~/domains/purchase-import/server/repo/mail-import-run";
 import {
@@ -354,6 +356,8 @@ const discoveryCursor = z.object({
   shipmentLinked: z.boolean().default(false),
   shipmentWalks: z.number().int().nonnegative().default(0),
   pending: pendingAdmissionCursor.nullable().default(null),
+  /** One confirmed-sender pass, whichever mail pass runs it, in any phase. */
+  prioritySenders: prioritySenderCursor.nullable().default(null),
   emailAfter: z.uuid().nullable().default(null),
   retained: retainedAdmissionCursor.nullable().default(null),
   capacityWaits: z.number().int().nonnegative().default(0),
@@ -384,6 +388,7 @@ const startPhase = (
   shipmentLinked: false,
   shipmentWalks: 0,
   pending: null,
+  prioritySenders: sweep?.prioritySenders ?? null,
   emailAfter: null,
   retained: null,
   capacityWaits: 0,
@@ -397,7 +402,7 @@ const startPhase = (
 
 type SweepMetadata = Pick<
   DiscoveryCursor,
-  "sweepStartedAt" | "mailPassAt" | "mailWanted"
+  "sweepStartedAt" | "mailPassAt" | "mailWanted" | "prioritySenders"
 >;
 
 type ConvergencePhase =
@@ -617,9 +622,20 @@ async function retryWhenSlotsFree(wake: "mail" | "repair"): Promise<void> {
     throw new Error("Could not queue the Mail import capacity retry.");
 }
 
+/** Whether the front of the Mail import queue has an Email to admit. */
+const hasFrontOfQueueMail = async (db: Database, since?: Date) =>
+  (await hasEmailReadyForMailImport(db, since)) ||
+  (await hasPrioritySenderRecheckCandidates(db, since));
+
+/** Whether a page emptied the front of the Mail import queue. */
+const frontOfQueueDone = (
+  mail: Awaited<ReturnType<typeof importPendingEmails>>,
+) => mail.pending.done && mail.prioritySenders.done;
+
 /**
- * One page of a fresh mail wake: the newest-first pass alone, waiting a while
- * for a free Mail import slot. Every other phase is left to a full sweep.
+ * One page of a fresh mail wake: the front of the queue alone (newest Emails,
+ * then those a confirmed sender unblocks), waiting a while for a free Mail
+ * import slot. Every other phase is left to a full sweep.
  */
 async function admitFreshMail(
   db: Database,
@@ -635,7 +651,7 @@ async function admitFreshMail(
     "purchase_discovery",
     "pending_emails",
     async (report) => {
-      if (!gmailOAuthConfigured() || !(await hasEmailReadyForMailImport(db))) {
+      if (!gmailOAuthConfigured() || !(await hasFrontOfQueueMail(db))) {
         report({ outcome: "skipped" });
         return null;
       }
@@ -644,26 +660,35 @@ async function admitFreshMail(
       });
       const mail = await importPendingEmails(db, {
         pending: cursor.pending,
+        prioritySenders: cursor.prioritySenders,
         newestOnly: true,
         claim,
       });
       if (mail.errors.length) report({ outcome: "error" });
-      else if (!mail.pending.done)
+      else if (!frontOfQueueDone(mail))
         report({ outcome: mail.capacityReached ? "waiting" : "deferred" });
       return mail;
     },
   );
   if (!mail) return { next: null, errors: [] };
-  const { errors, pending } = mail;
-  if (pending.done) return { next: null, errors };
+  const { errors, pending, prioritySenders } = mail;
+  if (frontOfQueueDone(mail)) return { next: null, errors };
   if (!mail.capacityReached)
-    return { next: { ...cursor, pending, capacityWaits: 0 }, errors };
+    return {
+      next: { ...cursor, pending, prioritySenders, capacityWaits: 0 },
+      errors,
+    };
   if (cursor.capacityWaits >= MAX_MAIL_CAPACITY_WAITS) {
     await retryWhenSlotsFree("mail");
     return { next: null, errors };
   }
   return {
-    next: { ...cursor, pending, capacityWaits: cursor.capacityWaits + 1 },
+    next: {
+      ...cursor,
+      pending,
+      prioritySenders,
+      capacityWaits: cursor.capacityWaits + 1,
+    },
     availableAt: new Date(Date.now() + MAIL_CAPACITY_BACKOFF_MS),
     errors,
   };
@@ -692,6 +717,7 @@ export async function discoverPurchases(
     sweepStartedAt: cursor.sweepStartedAt,
     mailPassAt: cursor.mailPassAt ?? cursor.sweepStartedAt,
     mailWanted: cursor.mailWanted,
+    prioritySenders: cursor.prioritySenders,
   };
   const errors: unknown[] = [];
   const page = (
@@ -735,7 +761,7 @@ export async function discoverPurchases(
             ? undefined
             : new Date(Date.parse(sweep.mailPassAt) - STORED_MAIL_OVERLAP_MS);
         try {
-          if (!(await hasEmailReadyForMailImport(db, since))) {
+          if (!(await hasFrontOfQueueMail(db, since))) {
             sweep.mailWanted = false;
             report({ outcome: "skipped" });
             return;
@@ -743,16 +769,21 @@ export async function discoverPurchases(
           const startedAt = new Date().toISOString();
           report({ counts: { pages: 1 } });
           const mail = await importPendingEmails(db, {
+            // New mail starts a finished pass over; an unfinished one goes on.
+            prioritySenders: sweep.prioritySenders?.done
+              ? null
+              : sweep.prioritySenders,
             newestOnly: true,
             claim,
           });
+          sweep.prioritySenders = mail.prioritySenders;
           errors.push(...mail.errors);
           if (mail.errors.length) report({ outcome: "error" });
-          else if (!mail.pending.done)
+          else if (!frontOfQueueDone(mail))
             report({ outcome: mail.capacityReached ? "waiting" : "deferred" });
           // Without a free slot or enough time, a later page tries again.
-          sweep.mailWanted = !mail.pending.done;
-          if (mail.pending.done) sweep.mailPassAt = startedAt;
+          sweep.mailWanted = !frontOfQueueDone(mail);
+          if (!sweep.mailWanted) sweep.mailPassAt = startedAt;
           return mail;
         } catch (error) {
           // An extra pass never ends the sweep.
@@ -787,15 +818,11 @@ export async function discoverPurchases(
       sweep.mailWanted
     ) {
       const fresh = await admitStoredMail();
-      position = {
-        ...position,
-        mailWanted: sweep.mailWanted,
-        mailPassAt: sweep.mailPassAt,
-      };
+      position = { ...position, ...sweep };
       if (fresh?.capacityReached)
         return waitForMailCapacity(position, position.capacityWaits);
       if (
-        (fresh && !fresh.pending.done) ||
+        (fresh && !frontOfQueueDone(fresh)) ||
         Date.now() >= claim.deadline.getTime()
       )
         return { kind: "return", next: position };
@@ -818,6 +845,7 @@ export async function discoverPurchases(
         // Keep the combined repository call under its entry phase.
         const mail = await importPendingEmails(db, {
           pending: position.pending,
+          prioritySenders: position.prioritySenders,
           after: position.emailAfter,
           resume: position.retained,
           learnSenders: true,
@@ -825,7 +853,7 @@ export async function discoverPurchases(
         });
         if (mail.errors.length) report({ outcome: "error" });
         else if (mail.capacityReached) report({ outcome: "waiting" });
-        else if (mail.resume || !mail.pending.done)
+        else if (mail.resume || !frontOfQueueDone(mail))
           report({ outcome: "deferred" });
         return mail;
       },
@@ -835,6 +863,7 @@ export async function discoverPurchases(
       return { kind: "continue", next: startPhase("shipments", false, sweep) };
     }
     errors.push(...mail.errors);
+    sweep.prioritySenders = mail.prioritySenders;
     const next: DiscoveryCursor = {
       ...startPhase(
         mail.pending.done ? "unsettled_emails" : "pending_emails",
@@ -847,8 +876,10 @@ export async function discoverPurchases(
     };
     if (mail.capacityReached)
       return waitForMailCapacity(next, position.capacityWaits);
-    if (mail.after || mail.resume || !mail.pending.done)
-      return { kind: "return", next };
+    if (!mail.sweepDone) return { kind: "return", next };
+    // Confirmed senders the sweep's last page had no time for stay owed to the
+    // mail pass each later page starts with, so they never restart the walk.
+    if (!mail.prioritySenders.done) sweep.mailWanted = true;
     return { kind: "continue", next: startPhase("shipments", false, sweep) };
   };
   let pageSteps = 0;
@@ -856,11 +887,7 @@ export async function discoverPurchases(
     await claim.renew();
     if (cursor.phase !== "pending_emails" && !cursor.phaseFirst) {
       await admitStoredMail();
-      cursor = {
-        ...cursor,
-        mailPassAt: sweep.mailPassAt,
-        mailWanted: sweep.mailWanted,
-      };
+      cursor = { ...cursor, ...sweep };
       if (Date.now() >= claim.deadline.getTime())
         return page({ ...cursor, phaseFirst: true });
     }

@@ -57,6 +57,7 @@ import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
 import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-hold";
 import { createTask } from "~/domains/task/server/repo/crud";
 import { updateSourceObservationJudgments } from "~/domains/transaction-import/server/repo/source-occurrence";
+import { wakeSenderRecheck } from "~/domains/vendor/server/repo/vendor";
 import type { Database } from "~/server/db/database";
 import { resolveDatabaseRuntime } from "~/server/db/database-runtime";
 import {
@@ -1282,15 +1283,8 @@ async function applyConfirmVendorSenderAction(
     excludeId: row.id,
   });
 
-  // Publish after-commit wake so existing sender-revision recheck re-admits
-  // eligible waiting emails once (never synchronous nested admission).
-  await publishBackgroundTasks(tx, [
-    {
-      kind: "maintenance.purchase-discovery",
-      wake: "repair",
-      requestedAt: new Date().toISOString(),
-    },
-  ]);
+  // After commit, never synchronous nested admission.
+  await wakeSenderRecheck(tx);
 
   const [targetVendor] = await repositoryQueries(tx)
     .select({ name: vendor.name })
