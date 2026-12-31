@@ -2904,7 +2904,7 @@ function matchPurchaseEvidenceRechecks<
 export type MailImportBucketContext = {
   importerRevision: string;
   enabledMailboxKeys: readonly string[];
-  verifiedSenderIdentities: readonly SenderRecheckIdentity[];
+  verifiedSenderEmailIds: readonly string[];
   verifiedStandingPurchaserEmailIds: readonly string[];
   verifiedPurchaseEvidenceEmailIds: readonly string[];
 };
@@ -2976,13 +2976,8 @@ export function mailEmailImportBucketSql(
       })}
   )`;
   const verifiedSenderRecheck =
-    options.verifiedSenderIdentities.length > 0
-      ? sql`(${senderRecheckable()} AND EXISTS (
-          SELECT 1
-          FROM ${senderIdentityRows(options.verifiedSenderIdentities)}
-          WHERE ${senderAddressSql(emailTable.sender)} = sender_identity.sender
-            AND ${newSenderMapping()}
-        ))`
+    options.verifiedSenderEmailIds.length > 0
+      ? sql`${emailTable.id} = ANY(${uuidArrayParam(options.verifiedSenderEmailIds)})`
       : sql`false`;
   const verifiedPurchaseEvidenceSql =
     options.verifiedPurchaseEvidenceEmailIds.length > 0
@@ -3181,6 +3176,42 @@ async function resolveVerifiedStandingPurchaserEmailIds(
 }
 
 /**
+ * Stage 4 emails whose sender has a new verified mapping, matched as one set:
+ * testing every Email against the identity list inside the bucket expression
+ * took seconds at household scale.
+ */
+async function resolveVerifiedSenderEmailIds(
+  db: Database,
+  unlinkedStates: readonly string[],
+  enabledMailboxKeys: readonly string[],
+  verifiedSenderIdentities: readonly SenderRecheckIdentity[],
+  ledgerPartyId?: LedgerPartyId,
+): Promise<string[]> {
+  if (verifiedSenderIdentities.length === 0) return [];
+  const rows = await getDb(db)
+    .selectDistinct({ id: emailTable.id })
+    .from(emailTable)
+    .innerJoin(orderMail, readyOrderMailJoin)
+    .innerJoin(run, eq(run.id, emailTable.runId))
+    .innerJoin(emailSenderOnce(), sql`true`)
+    .innerJoin(
+      senderIdentityRows(verifiedSenderIdentities),
+      sql`email_sender.sender = sender_identity.sender`,
+    )
+    .where(
+      and(
+        sql`${emailTable.linkState} = ANY(${textArrayParam(unlinkedStates)})`,
+        inArray(emailTable.status, HELD_UNSETTLED_STATUSES),
+        sql`${emailMailboxKeySql} = ANY(${textArrayParam(enabledMailboxKeys)})`,
+        ledgerPartyId ? eq(emailTable.ledgerPartyId, ledgerPartyId) : undefined,
+        senderRecheckable(),
+        newSenderMapping(),
+      ),
+    );
+  return rows.map((row) => row.id);
+}
+
+/**
  * Resolve bounded Stage 4 purchase-evidence retries where `newSenderMapping()`
  * is false (e.g. previously attempted sender mapping or member-stopped holder)
  * using the exact same order-key, `importedPurchaseRechecks`, revision, and
@@ -3371,7 +3402,7 @@ export async function loadMailImportBucketContext(
     return {
       importerRevision,
       enabledMailboxKeys,
-      verifiedSenderIdentities: [],
+      verifiedSenderEmailIds: [],
       verifiedStandingPurchaserEmailIds: [],
       verifiedPurchaseEvidenceEmailIds: [],
     };
@@ -3399,7 +3430,7 @@ export async function loadMailImportBucketContext(
     return {
       importerRevision,
       enabledMailboxKeys,
-      verifiedSenderIdentities: [],
+      verifiedSenderEmailIds: [],
       verifiedStandingPurchaserEmailIds,
       verifiedPurchaseEvidenceEmailIds: [],
     };
@@ -3423,18 +3454,27 @@ export async function loadMailImportBucketContext(
         }),
       })),
   );
-  const verifiedPurchaseEvidenceEmailIds =
-    await resolveVerifiedPurchaseEvidenceEmailIds(
-      db,
-      unlinkedStates,
-      enabledMailboxKeys,
-      verifiedSenderIdentities,
-      options?.ledgerPartyId,
-    );
+  const [verifiedSenderEmailIds, verifiedPurchaseEvidenceEmailIds] =
+    await Promise.all([
+      resolveVerifiedSenderEmailIds(
+        db,
+        unlinkedStates,
+        enabledMailboxKeys,
+        verifiedSenderIdentities,
+        options?.ledgerPartyId,
+      ),
+      resolveVerifiedPurchaseEvidenceEmailIds(
+        db,
+        unlinkedStates,
+        enabledMailboxKeys,
+        verifiedSenderIdentities,
+        options?.ledgerPartyId,
+      ),
+    ]);
   return {
     importerRevision,
     enabledMailboxKeys,
-    verifiedSenderIdentities,
+    verifiedSenderEmailIds,
     verifiedStandingPurchaserEmailIds,
     verifiedPurchaseEvidenceEmailIds,
   };

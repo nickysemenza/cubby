@@ -418,7 +418,7 @@ export function buildUnlinkedMailAccountsSql(
   bucketContext: MailImportBucketContext = {
     importerRevision: "",
     enabledMailboxKeys: [],
-    verifiedSenderIdentities: [],
+    verifiedSenderEmailIds: [],
     verifiedStandingPurchaserEmailIds: [],
     verifiedPurchaseEvidenceEmailIds: [],
   },
