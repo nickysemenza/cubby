@@ -66,10 +66,22 @@ async function runArchiveIo<T>(
   return releaseDb ? withInvocationDbReleased(work) : work();
 }
 
+type ArchiveCorruptReason =
+  | "decompress"
+  | "checksum"
+  | "json"
+  | "schema"
+  | "unusable";
+
 type ReadArchiveJsonResult<T> =
   | { status: "hit"; value: T; etag: string }
   | { status: "miss" }
-  | { status: "corrupt"; etag: string; error: unknown }
+  | {
+      status: "corrupt";
+      etag: string;
+      reason: ArchiveCorruptReason;
+      error: unknown;
+    }
   | { status: "error"; error: unknown };
 
 /**
@@ -102,30 +114,57 @@ export async function readArchiveJsonBlob<T>(
   }
   if (!fetched) return { status: "miss" };
 
+  let plain: Uint8Array;
   try {
-    const plain = await decodeGzipBytes(fetched.bytes);
-    if (expectedSha256 !== undefined) {
-      const actualSha256 = await sha256Hex(plain);
-      if (actualSha256 !== expectedSha256) {
-        return {
-          status: "corrupt",
-          etag: fetched.etag,
-          error: new Error(`Checksum mismatch for archive object ${key}`),
-        };
-      }
-    }
-    const parsed = schema.parse(JSON.parse(decoder.decode(plain)));
-    if (validate && !validate(parsed)) {
+    plain = await decodeGzipBytes(fetched.bytes);
+  } catch (error) {
+    return {
+      status: "corrupt",
+      etag: fetched.etag,
+      reason: "decompress",
+      error,
+    };
+  }
+
+  if (expectedSha256 !== undefined) {
+    const actualSha256 = await sha256Hex(plain);
+    if (actualSha256 !== expectedSha256) {
       return {
         status: "corrupt",
         etag: fetched.etag,
-        error: new Error(`Archive object ${key} failed usability validation`),
+        reason: "checksum",
+        error: new Error(`Checksum mismatch for archive object ${key}`),
       };
     }
-    return { status: "hit", value: parsed, etag: fetched.etag };
-  } catch (error) {
-    return { status: "corrupt", etag: fetched.etag, error };
   }
+
+  let decodedJson: unknown;
+  try {
+    decodedJson = JSON.parse(decoder.decode(plain));
+  } catch (error) {
+    return { status: "corrupt", etag: fetched.etag, reason: "json", error };
+  }
+
+  const parsed = schema.safeParse(decodedJson);
+  if (!parsed.success) {
+    return {
+      status: "corrupt",
+      etag: fetched.etag,
+      reason: "schema",
+      error: parsed.error,
+    };
+  }
+
+  if (validate && !validate(parsed.data)) {
+    return {
+      status: "corrupt",
+      etag: fetched.etag,
+      reason: "unusable",
+      error: new Error(`Archive object ${key} failed usability validation`),
+    };
+  }
+
+  return { status: "hit", value: parsed.data, etag: fetched.etag };
 }
 
 type PutArchiveJsonResult =
@@ -266,6 +305,18 @@ export async function publishArchiveJsonOnce<T>(
         releaseDb,
       });
     } catch (error) {
+      // A competing writer to the same key can trigger R2's 1-write/sec HTTP 429
+      // (or another write exception after committing elsewhere). Read back any
+      // winning stored value before falling back to the local response.
+      const existing = await readArchiveJsonBlob(bucket, {
+        key,
+        schema,
+        validate,
+        releaseDb,
+      });
+      if (existing.status === "hit") {
+        return { status: "winner", value: existing.value };
+      }
       onWriteError?.(error);
       return { status: "write-failed", value, error };
     }

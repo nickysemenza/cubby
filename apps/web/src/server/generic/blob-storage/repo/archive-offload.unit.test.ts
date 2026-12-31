@@ -130,4 +130,36 @@ describe("archive-offload", () => {
       value: { text: "repaired", count: 3 },
     });
   });
+
+  it("converges on the stored winner when R2 put throws (e.g. HTTP 429 per-key write limit)", async () => {
+    const { bucket } = createMemoryR2Bucket();
+    const key = archiveBlobKey("test-prefix", ["throttled-race"]);
+
+    const winner = await publishArchiveJsonOnce(bucket, {
+      key,
+      schema: payloadSchema,
+      value: { text: "winner-A", count: 1 },
+    });
+    expect(winner).toEqual({
+      status: "published",
+      value: { text: "winner-A", count: 1 },
+    });
+
+    const onWriteError = vi.fn();
+    vi.spyOn(bucket, "put").mockRejectedValueOnce(
+      new Error("429 Too Many Requests: concurrent write to same key"),
+    );
+
+    const throttled = await publishArchiveJsonOnce(bucket, {
+      key,
+      schema: payloadSchema,
+      value: { text: "loser-B", count: 2 },
+      onWriteError,
+    });
+    expect(throttled).toEqual({
+      status: "winner",
+      value: { text: "winner-A", count: 1 },
+    });
+    expect(onWriteError).not.toHaveBeenCalled();
+  });
 });

@@ -1166,4 +1166,74 @@ describe("R2-backed replay cache", () => {
       expect(send).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("never leaks corrupt payload content into warning logs", async () => {
+    const runId = crypto.randomUUID();
+    const generation = "gen-redact-corrupt";
+    const request = { body: "prompt" };
+    const { bucket, store } = createMemoryR2Bucket();
+    const expectedHash = await agentTurnInputHash({
+      runId,
+      generation,
+      request,
+    });
+    const expectedKey = agentTurnCacheKey(runId, expectedHash);
+    const sensitiveBody = "SENSITIVE_PRIVATE_MODEL_TOKEN_98765";
+    store.set(expectedKey, {
+      bytes: new Uint8Array(new TextEncoder().encode(sensitiveBody)),
+      etag: "corrupt-etag-redact",
+      uploaded: new Date(),
+    });
+
+    vi.spyOn(modelAnswer, "readNewestAnswer").mockResolvedValue(undefined);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const response = await runAgentTurn(
+      {} as Database,
+      { runId, generation, request },
+      async () => new Response("fresh answer", { status: 200 }),
+      async () => {},
+      { bucket },
+    );
+    expect(await response.text()).toBe("fresh answer");
+    expect(warnSpy).toHaveBeenCalled();
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(sensitiveBody);
+    expect(JSON.stringify(warnSpy.mock.calls)).toContain('"reason":"json"');
+  });
+
+  it("rejects unusable stored answers on the legacy withDirectAnswer fallback path", async () => {
+    const runId = crypto.randomUUID();
+    const generation = "gen-legacy-accepts";
+    const request = { body: "prompt" };
+    const expectedHash = await agentTurnInputHash({
+      runId,
+      generation,
+      request,
+    });
+    vi.spyOn(modelAnswer, "readNewestAnswer").mockResolvedValue(
+      fromPartial<Awaited<ReturnType<typeof modelAnswer.readNewestAnswer>>>({
+        inputHash: expectedHash,
+        output: {
+          status: 500,
+          headers: {},
+          body: "corrupt cached error",
+        },
+      }),
+    );
+    vi.spyOn(modelAnswer, "insertAnswer").mockResolvedValue(true);
+
+    const send = vi.fn(
+      async () => new Response("fresh non-r2 answer", { status: 200 }),
+    );
+    const response = await runAgentTurn(
+      {} as Database,
+      { runId, generation, request },
+      send,
+      async () => {},
+      { bucket: null },
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("fresh non-r2 answer");
+  });
 });

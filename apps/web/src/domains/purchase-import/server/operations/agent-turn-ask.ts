@@ -490,7 +490,7 @@ export async function runAgentTurn(
           db,
           { ...agentTurnAsk, produce },
           { runId: parsedRunId, generation, requestHash },
-          { runId: parsedRunId },
+          { runId: parsedRunId, accepts: isUsableCachedTurnResponse },
         );
       }
 
@@ -524,7 +524,7 @@ export async function runAgentTurn(
           {
             runId: parsedRunId,
             generation,
-            error: readResult.error,
+            reason: readResult.reason,
           },
         );
       }
