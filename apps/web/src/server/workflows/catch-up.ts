@@ -191,6 +191,15 @@ export async function reconcileOrphanedHostedRuns(
     OR ${futureProgressTimestampSql(sql`${runTable.progress}->>'orphanRecoveryGraceUntil'`, nowIso)}
   ))`;
 
+  // Revive live stranded `running` Runs and queued discoveries before catching
+  // up historical `completed` handoffs so completed backlogs never starve
+  // active orphans.
+  const recoveryPrioritySql = sql<number>`CASE
+    WHEN ${runTable.status} = ${runStatus.enum.running} THEN 0
+    WHEN ${runTable.status} = ${runStatus.enum.paused} THEN 1
+    ELSE 2
+  END`;
+
   const candidates = await repositoryQueries(db)
     .select({
       id: runTable.id,
@@ -209,7 +218,7 @@ export async function reconcileOrphanedHostedRuns(
         or(strandedRunning, lostQueuedDiscovery, unfinishedDiscoveryHandoff),
       ),
     )
-    .orderBy(asc(runTable.updatedAt))
+    .orderBy(asc(recoveryPrioritySql), asc(runTable.updatedAt))
     .limit(ORPHAN_HOSTED_RUN_LIMIT);
 
   if (candidates.length === 0) return 0;
