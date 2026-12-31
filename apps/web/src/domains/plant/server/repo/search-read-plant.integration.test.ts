@@ -36,7 +36,7 @@ describe("plant search crop labels", () => {
     const rauRam = await insertFieldsFixture(ctx.db, "plant", {
       name: "Synthetic herb",
       gardenGuideKey: "rau-ram",
-      verdict: "grow",
+      verdict: "yes",
     });
     const snapBean = await insertFieldsFixture(ctx.db, "plant", {
       name: "Synthetic pole bean",
@@ -46,11 +46,12 @@ describe("plant search crop labels", () => {
     const chard = await insertFieldsFixture(ctx.db, "plant", {
       name: "Synthetic greens",
       gardenGuideKey: "chard",
-      verdict: "skip",
+      verdict: "no",
     });
 
     const query = plantSearch.document({
       types: sql`'plant'`,
+      requested: undefined,
       bounded: () => sql`TRUE`,
     });
     const { rows } = await getDb(ctx.db).execute<{
@@ -60,8 +61,8 @@ describe("plant search crop labels", () => {
       sql`SELECT * FROM (${query}) doc(kind, id, shortcode, name, concat_ws, verdict, aliases, keywords)`,
     );
     const byId = new Map(rows.map((row) => [row.id, row.concat_ws]));
-    expect(byId.get(rauRam.id)).toBe("Vietnamese coriander · grow");
+    expect(byId.get(rauRam.id)).toBe("Vietnamese coriander · yes");
     expect(byId.get(snapBean.id)).toBe("Snap bean");
-    expect(byId.get(chard.id)).toBe("Swiss chard · skip");
+    expect(byId.get(chard.id)).toBe("Swiss chard · no");
   });
 });
