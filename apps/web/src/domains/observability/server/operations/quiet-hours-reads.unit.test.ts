@@ -1925,5 +1925,267 @@ describe("quiet-hours zero-Postgres reads", () => {
     expect(
       failedLiveRead.goals.find((g) => g.id === "research_products")?.state,
     ).toBe("unknown");
+
+    // Consistency with saved counts: live running runs override 0-open saved counts
+    // so no goal or source renders as "done"/"Caught up" while work is actively running.
+    const liveRunOverSavedZero = projectBackgroundOverview(
+      backgroundOverviewSnapshotSchema.parse({
+        ...baseSnapshot,
+        sources: {
+          sources: [],
+          globalEmailFunnel: {
+            known: 10,
+            related: 10,
+            disregarded: 0,
+            previewReady: 0,
+            accepted: 10,
+            linked: 10,
+            failed: 0,
+            bodyDropped: 0,
+            previewSkipped: 0,
+            pending: 0,
+            unsettled: 0,
+            approximateInboxNote: "",
+          },
+          mailImportQueue: {
+            waitingClassification: 0,
+            readyToImport: 0,
+            researching: 0,
+            activeRuns: 0,
+            maxActiveRuns: 4,
+            oldestReadyReceivedAt: null,
+            newestReadyReceivedAt: null,
+            lastHourCompletedRuns: 0,
+            lastHourCompletedEmails: 0,
+            lastHourAvgEmailsPerRun: null,
+            lastHourMedianDurationSec: null,
+          },
+          mailByMember: [],
+          shopTimeline: {
+            connectedMembers: 0,
+            activeRetryAt: null,
+            totalUpstream429s: 0,
+            totalLocalDeferrals: 0,
+            recentWindows: [],
+          },
+          bankBalanceSheet: {
+            declaredRows: 0,
+            retainedMemberships: 0,
+            uniqueOccurrences: 0,
+            acceptedTransactions: 0,
+            allocatedPurchases: 0,
+            heldOrReviewCount: 0,
+            unmatchedCount: 0,
+          },
+          orderRecoveryInbox: [],
+          attachmentSearch: {
+            totalImages: 0,
+            photoVectorsReady: 0,
+            photoVectorsPending: 0,
+            photoVectorsBackingOff: 0,
+            photoVectorsParked: 0,
+            pdfTotal: 0,
+            pdfMarkdownCached: 0,
+            textVectorsReady: 0,
+            textVectorsStale: 0,
+            textVectorsMissing: 0,
+          },
+          providerGates: [],
+        },
+        itemizationTotals: { done: 10, total: 10, open: 0 },
+        productTotals: { done: 20, total: 20, open: 0 },
+        paymentMatchStats: {
+          totalPurchaseCharges: 5,
+          matchedPurchaseCharges: 5,
+          unmatchedPurchaseCharges: 0,
+        },
+        activeTotal: 3,
+        activeItems: [
+          {
+            runId: "RUN-RM222",
+            purpose: "purchase_repair",
+            goalId: "itemize_purchases",
+            goalLabel: "Itemize purchases",
+            subject: "Repairing synthetic account",
+            reason: null,
+            startedAt: "2026-12-05T06:59:00.000Z",
+            memberShortcode: "LPY-2222",
+            vendorAccountId: "VACCT-RN222",
+            vendorId: "VEN-RN222",
+            holdsCoordinatorSlot: true,
+            stalled: false,
+          },
+          {
+            runId: "RUN-RM333",
+            purpose: "product_enrichment",
+            goalId: "research_products",
+            goalLabel: "Research products",
+            subject: "Researching synthetic product",
+            reason: null,
+            startedAt: "2026-12-05T06:59:00.000Z",
+            memberShortcode: "LPY-2222",
+            vendorAccountId: null,
+            vendorId: null,
+            holdsCoordinatorSlot: true,
+            stalled: false,
+          },
+          {
+            runId: "RUN-RM444",
+            purpose: "mail_import",
+            goalId: "import_order_email",
+            goalLabel: "Import order email",
+            subject: "Importing synthetic mail",
+            reason: null,
+            startedAt: "2026-12-05T06:59:00.000Z",
+            memberShortcode: "LPY-2222",
+            vendorAccountId: null,
+            vendorId: null,
+            holdsCoordinatorSlot: true,
+            stalled: false,
+          },
+        ],
+        activeItemRunIds: {
+          "RUN-RM222": "00000000-0000-4000-8000-000000000101",
+          "RUN-RM333": "00000000-0000-4000-8000-000000000102",
+          "RUN-RM444": "00000000-0000-4000-8000-000000000103",
+        },
+        browserFailedEvents: [
+          {
+            id: "browser:old-fail",
+            kind: "browser_read_failed",
+            at: "2026-12-05T06:40:00.000Z",
+            goalId: "research_products",
+            goalLabel: "Research products",
+            subject: "Old failure",
+            reason: null,
+            outcome: "Timed out",
+            status: "failed",
+            error: "Timed out",
+            durationMs: 1000,
+            runId: "RUN-RM333",
+            predecessorRunId: null,
+            parentRunId: null,
+            vendorAccountId: null,
+            vendorId: null,
+            memberShortcode: "LPY-2222",
+            redirectOrigin: null,
+          },
+        ],
+      }),
+      gateWithUpkeepFailure,
+      NIGHT_INSTANT,
+    );
+    const liveItemize = liveRunOverSavedZero.goals.find(
+      (g) => g.id === "itemize_purchases",
+    )!;
+    expect(liveItemize.state).toBe("running");
+    expect(liveItemize.reason).not.toContain(
+      "All checked purchases are itemized",
+    );
+    expect(liveItemize.sources[0]?.state).toBe("running");
+
+    const liveResearch = liveRunOverSavedZero.goals.find(
+      (g) => g.id === "research_products",
+    )!;
+    expect(liveResearch.state).toBe("running");
+    expect(liveResearch.stateLabel).toBe("Running");
+    expect(liveResearch.reason).not.toContain("All products are complete");
+
+    const liveImport = liveRunOverSavedZero.goals.find(
+      (g) => g.id === "import_order_email",
+    )!;
+    expect(liveImport.state).toBe("running");
+    expect(liveImport.reason).not.toContain("No saved order emails waiting");
+  });
+
+  it("serves backgroundOverview during quiet hours from the retained DO snapshot even with forceRefresh and never wakes Postgres", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NIGHT_INSTANT);
+    const owner = new DatabaseFreshnessFake();
+    setCfEnv(fromPartial<Env>({ DB_FRESHNESS: owner.namespace }));
+    vi.spyOn(readCronGateModule, "readCronGate").mockResolvedValue(
+      makeCronGateStatus(),
+    );
+    const userId = testUserId("bg-night-force");
+    const actor = buildActorContext(userId, "web");
+    const req = makeRequest("bg-night-force");
+    const cachedAt = "2026-12-05T06:55:00.000Z";
+    const emptyRunsByHour = Array.from({ length: 24 }, (_, idx) => ({
+      hourStart: new Date(Date.UTC(2026, 11, 4, 8 + idx, 0, 0)).toISOString(),
+      count: 0,
+      quiet: false,
+      partial: idx === 23,
+    }));
+    await owner.writeObservabilitySnapshot(
+      overviewSnapshotKey(actor),
+      1,
+      JSON.stringify({
+        directMember: true,
+        accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+        historyEnabledAt: null,
+        inputComputedAt: {
+          sources: cachedAt,
+          quality: cachedAt,
+          pulse: cachedAt,
+          mailSearches: cachedAt,
+          mailAccounts: cachedAt,
+          itemizationAccounts: cachedAt,
+          productAccounts: cachedAt,
+          paymentMatch: cachedAt,
+          activeParcels: cachedAt,
+        },
+        memberUserToShortcode: {},
+        memberNameByCode: {},
+        mailboxes: [],
+        shopBackfills: [],
+        scheduledJobRuns: [],
+        sources: null,
+        quality: null,
+        recipesMissingNutritionCount: null,
+        activeParcelsCount: 0,
+        paymentMatchStats: {
+          totalPurchaseCharges: 4,
+          matchedPurchaseCharges: 2,
+          unmatchedPurchaseCharges: 2,
+        },
+        activeTotal: 0,
+        activeItems: [],
+        activeItemRunIds: {},
+        activeMailImportKeys: [],
+        slotHoldersById: {},
+        recentEvents: [],
+        browserFailedEvents: [],
+        latestProductBrowserSuccessAt: null,
+        stuckRunItems: [],
+        stuckRunsTotal: 0,
+        otherMemberStuckWork: false,
+        chrome: {
+          connectedBrowsers: 0,
+          activeGrants: 0,
+          lastSeenAt: null,
+          unattendedEnabledMembers: 0,
+        },
+        openQuestions: { totalCount: 0, alertCount: 0, clusterCount: 0 },
+        itemizationAccountRows: [],
+        productAccountRows: [],
+        mailAccountRows: [],
+        runsByHour: emptyRunsByHour,
+      }),
+      cachedAt,
+    );
+
+    const forcedNight = unwrapOk(
+      await observabilityHandlers.operations.backgroundOverview({
+        data: {
+          forceRefresh: true,
+          accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX,
+        },
+        request: req,
+      }),
+    );
+    expect(forcedNight.meta.nightMode).toBe(true);
+    expect(forcedNight.meta.fromCache).toBe(true);
+    expect(forcedNight.data).not.toBeNull();
+    expect(forcedNight.data!.inputComputedAt.mailAccounts).toBe(cachedAt);
   });
 });
