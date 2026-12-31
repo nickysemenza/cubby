@@ -4,6 +4,9 @@ import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { anyShortcodeSchema } from "./identifiers";
 import { shortcodeEntitySchema } from "./needs-you";
 
+/** Shared `NeedsYouQuestion.clusterKey` owned by the Likely duplicates list. */
+export const LIKELY_DUPLICATES_CLUSTER_KEY = "likelyDuplicates";
+
 /** Stored/wire rank of a candidate in the shared Likely duplicates list. */
 export const duplicateListRankSchema = z.enum(["proof", "likely", "possible"]);
 export type DuplicateListRank = z.infer<typeof duplicateListRankSchema>;

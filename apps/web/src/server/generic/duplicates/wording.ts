@@ -149,15 +149,17 @@ const formatUsdMinor = (amountMinor: bigint): string =>
   formatCurrency(minorToMoney(amountMinor));
 
 function formatDaysApart(daysApart: number): string {
-  if (daysApart === 0) return "same day";
+  if (daysApart === 0) return "on the same day";
   return daysApart === 1 ? "1 day apart" : `${daysApart} days apart`;
 }
 
-function formatDayOffset(offset: number): string {
-  if (offset === 0) return "same day";
-  const abs = Math.abs(offset);
-  const unit = abs === 1 ? "day" : "days";
-  return offset < 0 ? `${abs} ${unit} earlier` : `${abs} ${unit} later`;
+function pickSharedAlias(leftLabel: string, rightLabel: string): string | null {
+  const left = leftLabel.trim();
+  const right = rightLabel.trim();
+  if (!left && !right) return null;
+  if (!left) return right;
+  if (!right) return left;
+  return left.length <= right.length ? left : right;
 }
 
 /**
@@ -166,74 +168,79 @@ function formatDayOffset(offset: number): string {
  * lives here (ADR 0040).
  */
 const DUPLICATE_EVIDENCE_WORDING: EvidenceFormatterMap = {
-  marked_distinct: () => "Marked separate by a member",
-  different_purchaser: () => "Different purchasers",
+  marked_distinct: () => "Marked separate",
+  different_purchaser: () => "Different buyers",
   cancelled_purchase: ({ cancelledShortcodes }) =>
     cancelledShortcodes.length === 1
       ? "Order is cancelled"
       : "Cancelled orders",
   replacement_order: () => "Replacement order",
   same_order_number_same_store: ({ orderNumber }) =>
-    `Same order number ${orderNumber} at the same store`,
+    `Same store and order number, ${orderNumber}`,
   same_order_number_cross_store_equal_total: ({ orderNumber, amountMinor }) =>
-    `Same order number ${orderNumber} and total ${formatUsdMinor(amountMinor)} across stores`,
+    `Same order number, ${orderNumber}, and total, ${formatUsdMinor(amountMinor)}`,
   own_order_number_in_other_linked_mail: ({ orderNumber }) =>
-    `Order number ${orderNumber} appears in linked email`,
+    `Order number ${orderNumber} appears in a linked email`,
   shared_order_number_both_numbered: ({ orderNumber }) =>
-    `Shared order number ${orderNumber} while both records have their own numbers`,
+    `Both mention order ${orderNumber}, but each has its own number`,
   shared_linked_mail_order_number: ({ orderNumber }) =>
-    `Linked emails mention the same order number ${orderNumber}`,
+    `Linked emails mention order ${orderNumber}`,
   shared_tracking_number: ({ trackingNumber }) =>
-    `Shared tracking number ${trackingNumber}`,
+    `Same tracking number, ${trackingNumber}`,
   different_own_order_numbers_same_store: ({
     leftOrderNumber,
     rightOrderNumber,
   }) =>
-    `Different order numbers at the same store (${leftOrderNumber} vs ${rightOrderNumber})`,
+    `Different order numbers at the same store (${leftOrderNumber} and ${rightOrderNumber})`,
   same_store_exact_total_bank_match: ({ amountMinor, daysApart }) =>
-    `Exact total ${formatUsdMinor(amountMinor)} at the same store (${formatDaysApart(daysApart)})`,
+    `Same store and total, ${formatUsdMinor(amountMinor)}, ${formatDaysApart(daysApart)}`,
   cross_store_exact_total_close_date: ({ amountMinor, daysApart }) =>
-    `Exact total ${formatUsdMinor(amountMinor)} across stores (${formatDaysApart(daysApart)})`,
+    `Same total, ${formatUsdMinor(amountMinor)}, ${formatDaysApart(daysApart)}`,
   cross_store_exact_total_near_date: ({ amountMinor, daysApart }) =>
-    `Exact total ${formatUsdMinor(amountMinor)} across stores (${formatDaysApart(daysApart)})`,
+    `Same total, ${formatUsdMinor(amountMinor)}, ${formatDaysApart(daysApart)}`,
   cross_store_foreign_near_total: ({ differenceMinor, daysApart }) =>
-    `Foreign-priced total within ${formatUsdMinor(differenceMinor)} across stores (${formatDaysApart(daysApart)})`,
+    `Totals within ${formatUsdMinor(differenceMinor)} after currency conversion, ${formatDaysApart(daysApart)}`,
   unpaid_vs_paid_itemized_match: ({
     orderTotalMinor,
     differenceMinor,
     sameStore,
     daysApart,
   }) => {
-    const storeScope = sameStore ? "same store" : "across stores";
-    return differenceMinor === 0n
-      ? `Exact total ${formatUsdMinor(orderTotalMinor)} against a paid itemized purchase (${storeScope}, ${formatDaysApart(daysApart)})`
-      : `Foreign-priced total within ${formatUsdMinor(differenceMinor)} of a paid itemized purchase (${storeScope}, ${formatDaysApart(daysApart)})`;
+    if (differenceMinor === 0n) {
+      return sameStore
+        ? `Same store and total, ${formatUsdMinor(orderTotalMinor)}, one paid and one unpaid, ${formatDaysApart(daysApart)}`
+        : `Same total, ${formatUsdMinor(orderTotalMinor)}, one paid and one unpaid, ${formatDaysApart(daysApart)}`;
+    }
+    return sameStore
+      ? `Same store, totals within ${formatUsdMinor(differenceMinor)} after currency conversion, ${formatDaysApart(daysApart)}`
+      : `Totals within ${formatUsdMinor(differenceMinor)} after currency conversion, ${formatDaysApart(daysApart)}`;
   },
   same_store_near_total: ({ differenceMinor, daysApart }) =>
-    `Same store within ${formatUsdMinor(differenceMinor)} (${formatDaysApart(daysApart)})`,
-  same_store_stored_value_gap: ({ storedValueMinor, daysApart }) =>
-    `Gap explained by ${formatUsdMinor(storedValueMinor)} gift card or store credit (${formatDaysApart(daysApart)})`,
-  same_store_smaller_charge_unexplained: ({ differenceMinor, dayOffset }) =>
-    `Same-store charge is ${formatUsdMinor(differenceMinor)} smaller (${formatDayOffset(dayOffset)})`,
+    `Same store, totals within ${formatUsdMinor(differenceMinor)}, ${formatDaysApart(daysApart)}`,
+  same_store_stored_value_gap: ({ storedValueMinor }) =>
+    `${formatUsdMinor(storedValueMinor)} gift card or store credit makes up the difference`,
+  same_store_smaller_charge_unexplained: ({ differenceMinor }) =>
+    `Same store, but the charge is ${formatUsdMinor(differenceMinor)} less`,
   same_store_split_charges: ({ orderTotalMinor, donorTotalsMinor }) =>
-    `Two same-store charges (${formatUsdMinor(donorTotalsMinor[0])} + ${formatUsdMinor(donorTotalsMinor[1])}) add up to ${formatUsdMinor(orderTotalMinor)}`,
+    `Two charges add up: ${formatUsdMinor(donorTotalsMinor[0])} + ${formatUsdMinor(donorTotalsMinor[1])} = ${formatUsdMinor(orderTotalMinor)}`,
   same_item_same_total_same_day: ({ amountMinor, itemTitle }) =>
     itemTitle
-      ? `Same item (${itemTitle}), same total ${formatUsdMinor(amountMinor)}, same day`
-      : `Same item, same total ${formatUsdMinor(amountMinor)}, same day`,
+      ? `Same item (${itemTitle}) and total, ${formatUsdMinor(amountMinor)}, on the same day`
+      : `Same item and total, ${formatUsdMinor(amountMinor)}, on the same day`,
   empty_order_near_full_order: ({ orderNumber, daysApart }) =>
-    `Numbered order ${orderNumber} with no total near a full order (${formatDaysApart(daysApart)})`,
-  two_system_stores: () => "Both records are system stores",
-  store_same_normalized_name: ({ normalizedName }) =>
-    `Same normalized store name (${normalizedName})`,
+    `Order ${orderNumber} has no total, ${formatDaysApart(daysApart)} from a full order`,
+  two_system_stores: () => "Both are built-in stores",
+  store_same_normalized_name: () =>
+    "Same name, ignoring punctuation and endings like LLC",
   store_likely_purchase_pair: ({ count }) =>
     count === 1
-      ? "1 likely duplicate purchase across similarly named stores"
-      : `${count} likely duplicate purchases across similarly named stores`,
-  store_name_extends: ({ shorterLabel, longerLabel }) =>
-    `"${longerLabel}" extends "${shorterLabel}"`,
-  store_shared_alias: ({ leftLabel, rightLabel }) =>
-    `Shared store name or alias (${leftLabel} / ${rightLabel})`,
+      ? "1 purchase that looks the same"
+      : `${count} purchases that look the same`,
+  store_name_extends: () => "One name starts with the other",
+  store_shared_alias: ({ leftLabel, rightLabel }) => {
+    const shared = pickSharedAlias(leftLabel, rightLabel);
+    return shared ? `Both go by "${shared}"` : "Both go by the same name";
+  },
 };
 
 /** Format one structured evidence item using the central wording catalog. */

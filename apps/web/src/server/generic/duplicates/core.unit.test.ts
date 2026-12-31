@@ -16,6 +16,7 @@ import {
   type DuplicateCause,
   type DuplicateEvidenceItem,
 } from "~/server/generic/duplicates/core";
+import { buildLikelyDuplicatePrompt } from "~/server/generic/duplicates/storage";
 import {
   formatDuplicateEvidence,
   type KnownDuplicateEvidenceItem,
@@ -509,14 +510,73 @@ describe("duplicate detector core", () => {
     ] as KnownDuplicateEvidenceItem[]) {
       const text = formatDuplicateEvidence(sample);
       expect(text.length).toBeGreaterThan(5);
+      expect(text.toLowerCase()).not.toContain("exact total across stores");
+      expect(text.toLowerCase()).not.toContain("foreign-priced");
+      expect(text.toLowerCase()).not.toContain("itemized");
+      expect(text.toLowerCase()).not.toContain("normalized");
     }
-    const nearTotalSample = purchaseSamples.find(
-      (sample) => sample.code === "same_store_near_total",
-    )!;
-    const splitSample = purchaseSamples.find(
-      (sample) => sample.code === "same_store_split_charges",
-    )!;
-    expect(formatDuplicateEvidence(nearTotalSample)).toContain("$0.01");
-    expect(formatDuplicateEvidence(splitSample)).toContain("$40 + $60");
+    const byCode = (code: KnownDuplicateEvidenceItem["code"]) =>
+      formatDuplicateEvidence(
+        (
+          [...purchaseSamples, ...vendorSamples] as KnownDuplicateEvidenceItem[]
+        ).find((sample) => sample.code === code)!,
+      );
+    expect(byCode("store_same_normalized_name")).toBe(
+      "Same name, ignoring punctuation and endings like LLC",
+    );
+    expect(byCode("store_likely_purchase_pair")).toBe(
+      "2 purchases that look the same",
+    );
+    expect(byCode("store_name_extends")).toBe("One name starts with the other");
+    expect(byCode("store_shared_alias")).toBe('Both go by "Fern Nursery"');
+    expect(byCode("same_store_exact_total_bank_match")).toBe(
+      "Same store and total, $35, 2 days apart",
+    );
+    expect(byCode("cross_store_exact_total_close_date")).toBe(
+      "Same total, $35, 1 day apart",
+    );
+    expect(byCode("same_store_split_charges")).toBe(
+      "Two charges add up: $40 + $60 = $100",
+    );
+    expect(byCode("same_store_smaller_charge_unexplained")).toBe(
+      "Same store, but the charge is $40 less",
+    );
+    expect(byCode("same_store_stored_value_gap")).toBe(
+      "$25 gift card or store credit makes up the difference",
+    );
+  });
+
+  it("builds plain prompts naming both records or grouping equal labels", () => {
+    const pair = {
+      kind: "pair" as const,
+      memberIds: ["id-1", "id-2"] as [string, string],
+    };
+    const group = {
+      kind: "group" as const,
+      targetId: "id-1",
+      donorIds: ["id-2", "id-3"],
+    };
+
+    expect(
+      buildLikelyDuplicatePrompt("Store", "Stores", pair, [
+        "North Bakery",
+        "The North Bakery LLC",
+      ]),
+    ).toBe("Are North Bakery and The North Bakery LLC the same store?");
+
+    expect(
+      buildLikelyDuplicatePrompt("Purchase", "Purchases", pair, [
+        "Harbor Market",
+        "Harbor Market",
+      ]),
+    ).toBe("Are these two Harbor Market purchases the same?");
+
+    expect(
+      buildLikelyDuplicatePrompt("Purchase", "Purchases", group, [
+        "Split Hardware",
+        "Split Hardware",
+        "Split Hardware",
+      ]),
+    ).toBe("Are these 3 Split Hardware purchases the same?");
   });
 });

@@ -2,6 +2,7 @@ import type {
   NeedsYouDomain,
   NeedsYouQuestionWire,
 } from "@cubby/schemas/needs-you";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import {
   Fragment,
@@ -13,6 +14,7 @@ import {
 } from "react";
 
 import { entityLabel } from "~/entity/entity-identity";
+import { isLikelyDuplicatesCluster } from "~/entity/machinery/likely-duplicates-model";
 import {
   isNeedsYouAlert,
   type NeedsYouBand,
@@ -187,6 +189,7 @@ function QueueRow({
   now: number | undefined;
   onSelect: () => void;
 }) {
+  const isDuplicates = isLikelyDuplicatesCluster(item.clusterKey);
   return (
     <li className="border-b border-hairline-soft last:border-b-0">
       <button
@@ -205,22 +208,30 @@ function QueueRow({
             active && "font-medium text-foreground-strong",
           )}
         >
-          {item.prompt}
+          {isDuplicates ? "Likely duplicates" : item.prompt}
         </span>
         <span className="flex w-full min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground">
-          {isNeedsYouAlert(item) ? (
+          {!isDuplicates && isNeedsYouAlert(item) ? (
             <Badge variant="destructive" size="xs" radius="full">
               Alert
             </Badge>
           ) : null}
-          <span className="min-w-0 truncate">
-            {entityLabel(item.primaryRef.entity)}
-          </span>
-          {item.clusterCount > 1 ? (
-            <span className="shrink-0 font-mono tabular-nums">
-              ×{formatCount(item.clusterCount)}
+          {isDuplicates ? (
+            <span className="min-w-0 truncate tabular-nums">
+              {countLabel(item.clusterCount, "match", { formatted: true })}
             </span>
-          ) : null}
+          ) : (
+            <>
+              <span className="min-w-0 truncate">
+                {entityLabel(item.primaryRef.entity)}
+              </span>
+              {item.clusterCount > 1 ? (
+                <span className="shrink-0 font-mono tabular-nums">
+                  ×{formatCount(item.clusterCount)}
+                </span>
+              ) : null}
+            </>
+          )}
           <time
             dateTime={item.createdAt}
             title={formatInstant(item.createdAt, "timestampExact")}

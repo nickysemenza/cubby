@@ -80,6 +80,7 @@ import {
   RecordMetadataPillsSpecimen,
   SeededEntityQueryScope,
 } from "./layer-entity-chrome-records";
+import { LikelyDuplicatesListSpecimen } from "./likely-duplicates-specimen";
 import { SAMPLE_IMAGE_URL, useFixture } from "./sandbox-context";
 import { Demo, type SpecimenRenderers } from "./specimen-kit";
 
@@ -1183,6 +1184,7 @@ export const entityChromeSpecimens: SpecimenRenderers<"entity-chrome"> = {
   "check-outcome": CheckOutcomeSpecimen,
   "ai-proposal-card": AiProposalCardSpecimen,
   "needs-you-chrome": NeedsYouChromeSpecimen,
+  "likely-duplicates-list": LikelyDuplicatesListSpecimen,
   "entity-action-verbs": EntityActionVerbsSpecimen,
   "product-facts-nutrition": ProductFactsNutritionSpecimen,
   "record-metadata-pills": RecordMetadataPillsSpecimen,

@@ -465,7 +465,7 @@ type VendorDisplayRow = {
 
 /**
  * Set-based display facts declared for Stores in `duplicates.list`:
- * store name and number of live Purchases.
+ * number of live Purchases (the store name is already the record's pill label).
  */
 export async function loadVendorDuplicateDisplay(
   db: Database,
@@ -498,7 +498,6 @@ export async function loadVendorDuplicateDisplay(
       shortcode: row.shortcode,
       label: row.name,
       facts: [
-        { key: "name", label: "Store", value: row.name },
         {
           key: "purchaseCount",
           label: "Purchases",

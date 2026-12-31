@@ -166,8 +166,7 @@ export async function keepSeparateDuplicates(
         skipped.push({
           questionId,
           reason: "stale_evidence",
-          detail:
-            "Evidence changed since this row was loaded. Refresh before answering.",
+          detail: "The facts changed. Check this pair again.",
         });
         continue;
       }

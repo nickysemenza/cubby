@@ -390,9 +390,14 @@ async function reconcileDetectedDuplicates(
         entry.entity,
         write.meta.members,
       );
+      const memberLabels = extractMetadataMemberIds(write.meta.members).map(
+        (id) => displayById.get(id)?.label ?? null,
+      );
       const prompt = buildLikelyDuplicatePrompt(
         entry.singularLabel,
+        entry.label,
         write.meta.members,
+        memberLabels,
       );
 
       if (write.kind === "insert") {

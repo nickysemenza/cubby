@@ -1,6 +1,7 @@
 import {
   duplicateEvidenceWeightSchema,
   duplicateListRankSchema,
+  LIKELY_DUPLICATES_CLUSTER_KEY,
   type DuplicateListRank,
 } from "@cubby/schemas/duplicates";
 import { shortcodeEntitySchema } from "@cubby/schemas/needs-you";
@@ -19,7 +20,7 @@ import type {
 import { encodeEvidenceFacts } from "./wording";
 
 /** One shared `NeedsYouQuestion.clusterKey` for every type in the Likely duplicates list. */
-export const LIKELY_DUPLICATES_CLUSTER_KEY = "likelyDuplicates";
+export { LIKELY_DUPLICATES_CLUSTER_KEY };
 
 /** Stable action id offered on every row in the Likely duplicates list. */
 export const LIKELY_DUPLICATE_KEEP_SEPARATE_ACTION_ID = "keep_separate";
@@ -287,13 +288,38 @@ export function buildLikelyDuplicateActions(
   ];
 }
 
-/** Build a generic, shortcode-free question prompt using the type's declared label. */
+/** Build a plain, shortcode-free question prompt naming the compared records. */
 export function buildLikelyDuplicatePrompt(
   singularLabel: string,
+  pluralLabel: string,
   members: StoredDuplicateMembers,
+  memberLabels: readonly (string | null | undefined)[] = [],
 ): string {
-  if (members.kind === "group") {
-    return `Are these ${members.donorIds.length + 1} ${singularLabel} records the same?`;
+  const singular = singularLabel.toLowerCase();
+  const plural = pluralLabel.toLowerCase();
+  const count = members.kind === "group" ? members.donorIds.length + 1 : 2;
+  const cleanLabels = memberLabels
+    .map((label) => label?.trim() ?? "")
+    .filter((label) => label.length > 0);
+
+  if (cleanLabels.length === count) {
+    const unique = [...new Set(cleanLabels)];
+    if (unique.length === 1) {
+      return count === 2
+        ? `Are these two ${unique[0]} ${plural} the same?`
+        : `Are these ${count} ${unique[0]} ${plural} the same?`;
+    }
+    if (unique.length === 2) {
+      return count === 2
+        ? `Are ${unique[0]} and ${unique[1]} the same ${singular}?`
+        : `Are these ${count} ${plural} (${unique[0]} and ${unique[1]}) the same?`;
+    }
+    const list = `${unique.slice(0, -1).join(", ")} and ${unique.at(-1)}`;
+    return `Are ${list} the same ${singular}?`;
   }
-  return `Are these two ${singularLabel} records the same?`;
+
+  if (members.kind === "group") {
+    return `Are these ${count} ${plural} the same?`;
+  }
+  return `Are these two ${plural} the same?`;
 }

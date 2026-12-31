@@ -5,6 +5,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
 import { WorkRoutePage } from "#web/route-page/activity/ui/pages/work-route-pages";
+import { isLikelyDuplicatesCluster } from "~/entity/machinery/likely-duplicates-model";
+import { duplicates } from "~/integrations/tanstack-query/generated/domains/duplicates.gen";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { pageTitle } from "~/lib/page-title";
@@ -44,6 +46,10 @@ export const Route = createFileRoute("/_authenticated/work/")({
       (!search.tab || search.tab === "decide"),
   }),
   loader: ({ context, deps }) => {
+    if (isLikelyDuplicatesCluster(deps.cluster)) {
+      void context.queryClient.prefetchQuery(duplicates.list.queryOptions({}));
+      return;
+    }
     if (deps.cluster || deps.question) return;
     void context.queryClient.prefetchQuery(workQueue.status.queryOptions({}));
     if (deps.decide) {

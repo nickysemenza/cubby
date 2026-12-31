@@ -420,8 +420,8 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(storeGroup.rows[0]!.rank).toBe("likely");
     expect(storeGroup.rows[0]!.isMergeAvailable).toBe(false);
     expect(storeGroup.rows[0]!.aiNote).toBeNull();
-    expect(storeGroup.rows[0]!.evidence[0]!.text).toContain(
-      "Same normalized store name",
+    expect(storeGroup.rows[0]!.evidence[0]!.text).toBe(
+      "Same name, ignoring punctuation and endings like LLC",
     );
     expect(storeGroup.rows[0]!.members.map((m) => m.id).sort()).toEqual(
       [likelyA.shortcode, likelyB.shortcode].sort(),
@@ -430,7 +430,6 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       (m) => m.id === likelyA.shortcode,
     )!;
     expect(likelyMemberWithPurchase.facts).toEqual([
-      { key: "name", label: "Store", value: "Synthetic Maple Supply" },
       { key: "purchaseCount", label: "Purchases", value: "1 purchase" },
     ]);
 
@@ -652,7 +651,6 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       [donorA.shortcode, donorB.shortcode].sort(),
     );
     expect(targetMember.facts).toEqual([
-      { key: "store", label: "Store", value: "Synthetic Split Hardware" },
       { key: "date", label: "Date", value: "May 10, 2026" },
       { key: "total", label: "Total", value: "$50" },
       { key: "paymentStatus", label: "Payment", value: "Unpaid" },
@@ -669,7 +667,9 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       .where(eq(needsYouQuestion.id, groupRow.id));
     expect(storedGroup!.secondaryEntityId).toBeNull();
     expect(storedGroup!.primaryEntityId).toBe(splitTarget.id);
-    expect(storedGroup!.prompt).toBe("Are these 3 Purchase records the same?");
+    expect(storedGroup!.prompt).toBe(
+      "Are these 3 Synthetic Split Hardware purchases the same?",
+    );
 
     // Verify cross-store Purchase pair carries `cause` pointing to the open Store duplicate row.
     const crossRow = purchaseGroup.rows.find((row) => row.kind === "pair")!;

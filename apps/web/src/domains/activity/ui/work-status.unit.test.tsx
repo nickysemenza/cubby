@@ -94,6 +94,11 @@ function renderWork({
       return { ok: true, data: questions(input) };
     const results: Record<string, OperationWireValue | Error> = {
       "workQueue.status": status,
+      "duplicates.list": {
+        totalCount: 0,
+        possibleCount: 0,
+        groups: [],
+      },
       "workQueue.causes": {
         coverage: {},
         causes: [
