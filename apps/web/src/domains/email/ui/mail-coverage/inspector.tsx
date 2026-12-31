@@ -24,9 +24,13 @@ import { Panel } from "~/ui/surfaces/panel";
 import { SidePanel } from "~/ui/surfaces/side-panel";
 
 import { CoverageCountLink, QueueCell, StateGlyph } from "./cells";
-import { ControlledMailImport } from "./controlled-import";
+import {
+  BatchControlledMailImport,
+  ControlledMailImport,
+} from "./controlled-import";
 import {
   accountLabel,
+  CONTROLLED_MAIL_MAX_VENDORS,
   coverageVendors,
   formatChargeCurrency,
   type ControlledMailDraft,
@@ -440,6 +444,11 @@ export function buildMailCoverageInspector({
   onClose,
   draft,
   onDraftChange,
+  selectedVendorRows,
+  batchDraft,
+  onBatchDraftChange,
+  onRemoveVendor,
+  onClearVendorSelection,
 }: {
   selection: Selection | null;
   coverage: MailCoverage;
@@ -451,6 +460,11 @@ export function buildMailCoverageInspector({
   onClose: () => void;
   draft: ControlledMailDraft;
   onDraftChange: (draft: ControlledMailDraft) => void;
+  selectedVendorRows: readonly MailCoverageRow[];
+  batchDraft: ControlledMailDraft;
+  onBatchDraftChange: (draft: ControlledMailDraft) => void;
+  onRemoveVendor: (vendorId: MailCoverageRow["vendorId"]) => void;
+  onClearVendorSelection: () => void;
 }): { title: string; content: ReactNode } {
   if (!selection) return { title: "Mail coverage", content: null };
 
@@ -480,14 +494,17 @@ export function buildMailCoverageInspector({
     ? coverage.mailboxes.find((mailbox) => mailbox.mailboxId === mailboxId)
     : undefined;
 
-  const title =
-    selection.kind === "sender"
+  const isBatch = selection.kind === "batch";
+  const title = isBatch
+    ? `Import ${countLabel(selectedVendorRows.length, "Vendor", { formatted: true })}`
+    : selection.kind === "sender"
       ? (selectedSender?.sender ?? selection.sender)
       : selection.kind === "merchant"
         ? (selectedMerchant?.merchant ?? "Merchant without a Vendor")
         : (selection.address ?? selectedRow?.vendorName ?? "Mail coverage");
 
   const hasBody =
+    (isBatch && selectedMailbox && selectedVendorRows.length > 0) ||
     (selection.kind === "row" && selectedRow && selectedMailbox) ||
     (selection.kind === "sender" && selectedSender) ||
     (selection.kind === "merchant" && selectedMerchant);
@@ -500,7 +517,15 @@ export function buildMailCoverageInspector({
       <SidePanel
         label="Mail coverage inspector"
         title={title}
-        eyebrow={selectedMailbox?.label}
+        eyebrow={isBatch ? undefined : selectedMailbox?.label}
+        headerRow={
+          isBatch && selectedMailbox ? (
+            <p className="mt-1 font-mono text-xs text-muted-foreground tabular-nums">
+              {selectedMailbox.label} · {formatCount(selectedVendorRows.length)}{" "}
+              / {formatCount(CONTROLLED_MAIL_MAX_VENDORS)} in one search pass
+            </p>
+          ) : undefined
+        }
         onClose={onClose}
         closeLabel="Close inspector"
       >
@@ -527,7 +552,17 @@ export function buildMailCoverageInspector({
             </Panel>
           ) : null}
 
-          {selection.kind === "sender" && selectedSender ? (
+          {isBatch && selectedMailbox ? (
+            <BatchControlledMailImport
+              key={`batch:${selectedMailbox.mailboxId}`}
+              rows={selectedVendorRows}
+              mailbox={selectedMailbox}
+              draft={batchDraft}
+              onDraftChange={onBatchDraftChange}
+              onRemoveVendor={onRemoveVendor}
+              onClearSelection={onClearVendorSelection}
+            />
+          ) : selection.kind === "sender" && selectedSender ? (
             <SenderCoverageDetails
               key={`${selectedSender.mailboxId}/${selectedSender.sender}`}
               vendors={coverageVendors(coverage)}

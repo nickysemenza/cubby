@@ -4,9 +4,13 @@ import type {
   MailCoverageRow,
   MailCoverageView,
 } from "@cubby/schemas/mail-coverage";
+import type { RowSelectionState } from "@tanstack/react-table";
 
 import { householdLocalDate } from "~/lib/household-date";
 import { formatCount, formatCurrency } from "~/lib/number-format";
+
+/** Matches `CONTROLLED_MAIL_MAX_VENDORS` in `@cubby/schemas/mail-coverage-control`. */
+export const CONTROLLED_MAIL_MAX_VENDORS = 20;
 
 export type MailCoverageMailbox = MailCoverage["mailboxes"][number];
 export type MailCoverageDiscovery = MailCoverage["discovery"][number];
@@ -92,6 +96,7 @@ export function resolveActiveMailView(
 
 export type Selection =
   | { kind: "row"; key: string; address?: string }
+  | { kind: "batch"; mailboxId: string }
   | { kind: "sender"; mailboxId: string; sender: string }
   | { kind: "merchant"; mailboxId: string; merchantKey: string };
 
@@ -133,6 +138,216 @@ export function initialControlledMailDraft(): ControlledMailDraft {
     previewEnabled: false,
     revision: 0,
   };
+}
+
+export function initialBatchControlledMailDraft(): ControlledMailDraft {
+  return {
+    from: "",
+    to: householdLocalDate(),
+    previewEnabled: true,
+    revision: 0,
+  };
+}
+
+export function isSelectableCoverageRow(
+  row: MailCoverageRow,
+  mailboxById: ReadonlyMap<string, MailCoverageMailbox>,
+): boolean {
+  if (row.searchesTotal <= 0) return false;
+  const mailbox = mailboxById.get(row.mailboxId);
+  return mailbox ? mailbox.canControl : false;
+}
+
+export function selectionDisabledReason(
+  row: MailCoverageRow,
+  {
+    isSelected,
+    mailboxById,
+    anchoredMailboxId,
+    selectedVendorIds,
+  }: {
+    isSelected: boolean;
+    mailboxById: ReadonlyMap<string, MailCoverageMailbox>;
+    anchoredMailboxId: string | null;
+    selectedVendorIds: ReadonlySet<string>;
+  },
+): string | null {
+  if (isSelected) return null;
+  if (row.searchesTotal <= 0) {
+    return "No website or order sender to search";
+  }
+  const mailbox = mailboxById.get(row.mailboxId);
+  if (mailbox && !mailbox.canControl) {
+    return `Only ${mailbox.memberName} can run imports on this mailbox`;
+  }
+  if (anchoredMailboxId && row.mailboxId !== anchoredMailboxId) {
+    const anchoredLabel =
+      mailboxById.get(anchoredMailboxId)?.label ?? "current mailbox";
+    return `Clear selection to switch from ${anchoredLabel}`;
+  }
+  if (selectedVendorIds.has(row.vendorId)) {
+    return `${row.vendorName} is already selected`;
+  }
+  if (selectedVendorIds.size >= CONTROLLED_MAIL_MAX_VENDORS) {
+    return `Limit of ${formatCount(CONTROLLED_MAIL_MAX_VENDORS)} Vendors per batch reached`;
+  }
+  return null;
+}
+
+/**
+ * Enforces searchability, mailbox control, single-mailbox anchoring, distinct
+ * Vendor deduplication, and the 20-Vendor batch cap on any candidate selection.
+ */
+export function normalizeVendorRowSelection(
+  candidate: RowSelectionState,
+  orderedRows: readonly MailCoverageRow[],
+  mailboxById: ReadonlyMap<string, MailCoverageMailbox>,
+  options?: {
+    current?: RowSelectionState;
+    preferredMailboxId?: string | null;
+  },
+): RowSelectionState {
+  const rowByKey = new Map(orderedRows.map((row) => [row.key, row]));
+  const current = options?.current;
+  const preferredMailboxId = options?.preferredMailboxId ?? null;
+
+  let anchorMailboxId: string | null = null;
+  if (
+    preferredMailboxId &&
+    Object.entries(candidate).some(([key, selected]) => {
+      if (!selected) return false;
+      const row = rowByKey.get(key);
+      return (
+        row !== undefined &&
+        row.mailboxId === preferredMailboxId &&
+        isSelectableCoverageRow(row, mailboxById)
+      );
+    })
+  ) {
+    anchorMailboxId = preferredMailboxId;
+  } else {
+    for (const row of orderedRows) {
+      if (candidate[row.key] && isSelectableCoverageRow(row, mailboxById)) {
+        anchorMailboxId = row.mailboxId;
+        break;
+      }
+    }
+  }
+  if (!anchorMailboxId) return {};
+
+  const seenVendors = new Set<string>();
+  const next: RowSelectionState = {};
+
+  const tryAdd = (row: MailCoverageRow) => {
+    if (row.mailboxId !== anchorMailboxId) return;
+    if (!isSelectableCoverageRow(row, mailboxById)) return;
+    if (seenVendors.has(row.vendorId)) return;
+    if (seenVendors.size >= CONTROLLED_MAIL_MAX_VENDORS) return;
+    seenVendors.add(row.vendorId);
+    next[row.key] = true;
+  };
+
+  // Preserve already-selected rows first so adding a row higher in the table
+  // never evicts an existing selection when near the 20-Vendor cap.
+  if (current) {
+    for (const row of orderedRows) {
+      if (current[row.key] && candidate[row.key]) {
+        tryAdd(row);
+      }
+    }
+  }
+  for (const row of orderedRows) {
+    if (candidate[row.key] && !next[row.key]) {
+      tryAdd(row);
+    }
+  }
+  return next;
+}
+
+export function selectedDistinctVendorRows(
+  orderedRows: readonly MailCoverageRow[],
+  selection: RowSelectionState,
+): MailCoverageRow[] {
+  const seenVendors = new Set<string>();
+  const selected: MailCoverageRow[] = [];
+  for (const row of orderedRows) {
+    if (!selection[row.key]) continue;
+    if (seenVendors.has(row.vendorId)) continue;
+    seenVendors.add(row.vendorId);
+    selected.push(row);
+  }
+  return selected;
+}
+
+export function selectTargetMailboxRows(
+  visibleRows: readonly MailCoverageRow[],
+  current: RowSelectionState,
+  mailboxById: ReadonlyMap<string, MailCoverageMailbox>,
+  anchoredMailboxId: string | null,
+): {
+  targetMailboxId: string | null;
+  targetSelection: RowSelectionState;
+  targetVendorCount: number;
+  selectedInTargetCount: number;
+} {
+  const targetMailboxId =
+    anchoredMailboxId ??
+    visibleRows.find((row) => isSelectableCoverageRow(row, mailboxById))
+      ?.mailboxId ??
+    null;
+
+  if (!targetMailboxId) {
+    return {
+      targetMailboxId: null,
+      targetSelection: {},
+      targetVendorCount: 0,
+      selectedInTargetCount: 0,
+    };
+  }
+
+  const seenVendors = new Set<string>();
+  const targetSelection: RowSelectionState = {};
+  const selectedInTargetVendors = new Set<string>();
+
+  for (const row of visibleRows) {
+    if (row.mailboxId !== targetMailboxId) continue;
+    if (!isSelectableCoverageRow(row, mailboxById)) continue;
+    if (current[row.key]) {
+      selectedInTargetVendors.add(row.vendorId);
+      if (
+        !seenVendors.has(row.vendorId) &&
+        seenVendors.size < CONTROLLED_MAIL_MAX_VENDORS
+      ) {
+        seenVendors.add(row.vendorId);
+        targetSelection[row.key] = true;
+      }
+    }
+  }
+  for (const row of visibleRows) {
+    if (row.mailboxId !== targetMailboxId) continue;
+    if (!isSelectableCoverageRow(row, mailboxById)) continue;
+    if (seenVendors.has(row.vendorId)) continue;
+    if (seenVendors.size >= CONTROLLED_MAIL_MAX_VENDORS) break;
+    seenVendors.add(row.vendorId);
+    targetSelection[row.key] = true;
+  }
+
+  return {
+    targetMailboxId,
+    targetSelection,
+    targetVendorCount: seenVendors.size,
+    selectedInTargetCount: selectedInTargetVendors.size,
+  };
+}
+
+export function sameRowSelection(
+  a: RowSelectionState,
+  b: RowSelectionState,
+): boolean {
+  const aKeys = Object.keys(a).filter((key) => a[key]);
+  const bKeys = Object.keys(b).filter((key) => b[key]);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => Boolean(b[key]));
 }
 
 /** Days on either side of a Shop order date when searching mail for it. */

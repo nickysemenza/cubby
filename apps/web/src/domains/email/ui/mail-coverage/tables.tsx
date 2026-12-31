@@ -9,7 +9,15 @@ import {
   mailCoverageState,
   mailCoverageStatePresentation,
 } from "@cubby/schemas/mail-coverage";
-import { useMemo, type ReactNode } from "react";
+import type { OnChangeFn, RowSelectionState } from "@tanstack/react-table";
+import { cn } from "cn";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  type ReactNode,
+} from "react";
 
 import type { MemberTarget } from "~/domains/ledger-party/ui/member-scope";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -19,14 +27,24 @@ import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
 import { InlineSparkCell } from "~/ui/data-ink/inline-spark-cell";
+import type { BulkAction } from "~/ui/data-ink/table/bulk-actions.types";
+import { BulkActionBar } from "~/ui/data-ink/table/bulk/bulk-action-bar";
+import { buildSelectColumn } from "~/ui/data-ink/table/row-selection";
 import {
   createCubbyColumnCollection,
   createCubbyColumnHelper,
+  type CubbyCellContext,
 } from "~/ui/data-ink/table/table-features";
 import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { CheckIcon } from "~/ui/icons/check.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import {
+  Checkbox,
+  checkboxClassName,
+  checkboxIndicatorClassName,
+} from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { StatusText } from "~/ui/primitives/status-text";
 
@@ -38,7 +56,10 @@ import {
   StateCell,
 } from "./cells";
 import {
+  CONTROLLED_MAIL_MAX_VENDORS,
   formatChargeCurrency,
+  selectionDisabledReason,
+  selectTargetMailboxRows,
   type ChargeGapRow,
   type MailCoverageMailbox,
   type MailCoverageSenderRow,
@@ -278,6 +299,140 @@ export function ChargesTable({
 
 const vendorHelper = createCubbyColumnHelper<MailCoverageRow>();
 
+const TABLE_CHECKBOX_CLASS =
+  "size-(--table-checkbox-size) [&_svg]:size-(--table-checkbox-glyph)!";
+
+type VendorSelectionContextValue = {
+  mailboxById: ReadonlyMap<string, MailCoverageMailbox>;
+  rowSelection: RowSelectionState;
+  anchoredMailboxId: string | null;
+  selectedVendorIds: ReadonlySet<string>;
+  onRowSelectionChange: OnChangeFn<RowSelectionState>;
+};
+
+const VendorSelectionContext =
+  createContext<VendorSelectionContextValue | null>(null);
+
+function VendorSelectHeader({
+  table,
+}: Pick<CubbyCellContext<MailCoverageRow>, "table">) {
+  const ctx = useContext(VendorSelectionContext);
+  if (!ctx) return null;
+  const visibleRows = table.getRowModel().rows.map((entry) => entry.original);
+  const {
+    targetMailboxId,
+    targetSelection,
+    targetVendorCount,
+    selectedInTargetCount,
+  } = selectTargetMailboxRows(
+    visibleRows,
+    ctx.rowSelection,
+    ctx.mailboxById,
+    ctx.anchoredMailboxId,
+  );
+  const allSelected =
+    targetVendorCount > 0 && selectedInTargetCount >= targetVendorCount;
+  const indeterminate = selectedInTargetCount > 0 && !allSelected;
+  const disabled =
+    targetVendorCount === 0 || Boolean(table.options.meta?.previousRows);
+  const targetLabel = targetMailboxId
+    ? (ctx.mailboxById.get(targetMailboxId)?.label ?? "current mailbox")
+    : null;
+  const title = disabled
+    ? "No searchable Vendors in this view"
+    : allSelected
+      ? "Clear selection"
+      : `Select up to ${formatCount(CONTROLLED_MAIL_MAX_VENDORS)} searchable Vendors in ${targetLabel}`;
+
+  return (
+    <div
+      role="presentation"
+      title={title}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <Checkbox
+        checked={allSelected}
+        indeterminate={indeterminate}
+        disabled={disabled}
+        onCheckedChange={() =>
+          ctx.onRowSelectionChange(allSelected ? {} : targetSelection)
+        }
+        aria-label="Select all"
+        className={TABLE_CHECKBOX_CLASS}
+      />
+    </div>
+  );
+}
+
+function VendorSelectCell({
+  row,
+}: Pick<CubbyCellContext<MailCoverageRow>, "row">) {
+  const ctx = useContext(VendorSelectionContext);
+  if (!ctx) return null;
+  const selected = Boolean(ctx.rowSelection[row.id]);
+  const disabledReason = selectionDisabledReason(row.original, {
+    isSelected: selected,
+    mailboxById: ctx.mailboxById,
+    anchoredMailboxId: ctx.anchoredMailboxId,
+    selectedVendorIds: ctx.selectedVendorIds,
+  });
+  const disabled = disabledReason !== null;
+
+  return (
+    <div
+      role="presentation"
+      className="inline-flex items-center justify-center"
+      onClick={(event) => event.stopPropagation()}
+    >
+      <button
+        type="button"
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Matches Cubby's shared table checkbox button pattern in row-selection.tsx.
+        role="checkbox"
+        aria-checked={selected}
+        disabled={disabled}
+        title={disabledReason ?? undefined}
+        aria-label={
+          disabledReason
+            ? `${row.original.vendorName}: ${disabledReason}`
+            : `Select ${row.original.vendorName}`
+        }
+        data-slot="checkbox"
+        data-checked={selected ? "" : undefined}
+        data-unchecked={selected ? undefined : ""}
+        className={cn(checkboxClassName, TABLE_CHECKBOX_CLASS)}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (disabled) return;
+          row.getToggleSelectedHandler({ selectChildren: false })({
+            target: { checked: !selected },
+            nativeEvent: event.nativeEvent,
+          });
+        }}
+      >
+        {selected ? (
+          <span
+            data-slot="checkbox-indicator"
+            className={checkboxIndicatorClassName}
+          >
+            <CheckIcon />
+          </span>
+        ) : null}
+      </button>
+    </div>
+  );
+}
+
+export type VendorBatchSelectionProps = {
+  rowSelection: RowSelectionState;
+  onRowSelectionChange: OnChangeFn<RowSelectionState>;
+  anchoredMailbox: MailCoverageMailbox | undefined;
+  selectedVendorRows: readonly MailCoverageRow[];
+  selectedVendorIds: ReadonlySet<string>;
+  showBulkBar: boolean;
+  onOpenBatchImport: () => void;
+  onClearSelection: () => void;
+};
+
 export function VendorCoverageTable({
   view,
   rows,
@@ -286,6 +441,7 @@ export function VendorCoverageTable({
   mailboxById,
   currentRowId,
   onSelectRow,
+  batchSelection,
   inspector,
   emptyTitle,
   emptyDescription,
@@ -297,10 +453,12 @@ export function VendorCoverageTable({
   mailboxById: ReadonlyMap<string, MailCoverageMailbox>;
   currentRowId?: string;
   onSelectRow: (row: MailCoverageRow) => void;
+  batchSelection?: VendorBatchSelectionProps;
   inspector: InspectorConfig;
   emptyTitle: string;
   emptyDescription: string;
 }) {
+  const selectionEnabled = view !== "cant_search" && batchSelection != null;
   const search = useMemo(
     () => ({
       text: (row: MailCoverageRow) =>
@@ -321,6 +479,24 @@ export function VendorCoverageTable({
   const columns = useMemo(
     () =>
       createCubbyColumnCollection<MailCoverageRow>((add) => {
+        if (selectionEnabled) {
+          const baseSelect = buildSelectColumn<MailCoverageRow>();
+          add(
+            vendorHelper.display({
+              id: baseSelect.id ?? "select",
+              header: VendorSelectHeader,
+              cell: VendorSelectCell,
+              enableSorting: baseSelect.enableSorting,
+              enableHiding: baseSelect.enableHiding,
+              enablePinning: baseSelect.enablePinning,
+              enableResizing: baseSelect.enableResizing,
+              meta: baseSelect.meta,
+              size: baseSelect.size,
+              minSize: baseSelect.minSize,
+              maxSize: baseSelect.maxSize,
+            }),
+          );
+        }
         add(
           createImageColumn(vendorHelper, {
             imageRef: (row) => ({
@@ -525,7 +701,23 @@ export function VendorCoverageTable({
           }),
         );
       }),
-    [isBoth, mailboxById, members, showSparkline, view],
+    [isBoth, mailboxById, members, selectionEnabled, showSparkline, view],
+  );
+
+  const anchoredMailboxId = batchSelection?.anchoredMailbox?.mailboxId ?? null;
+  const canSelect = useCallback(
+    (row: MailCoverageRow) => {
+      if (!batchSelection) return false;
+      return (
+        selectionDisabledReason(row, {
+          isSelected: Boolean(batchSelection.rowSelection[row.key]),
+          mailboxById,
+          anchoredMailboxId,
+          selectedVendorIds: batchSelection.selectedVendorIds,
+        }) === null
+      );
+    },
+    [anchoredMailboxId, batchSelection, mailboxById],
   );
 
   const table = useLocalTable({
@@ -534,15 +726,103 @@ export function VendorCoverageTable({
     getRowId: (row) => row.key,
     search,
     rowContentVersion: rows,
+    ...(selectionEnabled
+      ? {
+          selection: {
+            rowSelection: batchSelection.rowSelection,
+            onRowSelectionChange: batchSelection.onRowSelectionChange,
+            canSelect,
+          },
+        }
+      : {}),
   });
 
-  return (
+  const selectionContextValue = useMemo<VendorSelectionContextValue | null>(
+    () =>
+      selectionEnabled
+        ? {
+            mailboxById,
+            rowSelection: batchSelection.rowSelection,
+            anchoredMailboxId,
+            selectedVendorIds: batchSelection.selectedVendorIds,
+            onRowSelectionChange: batchSelection.onRowSelectionChange,
+          }
+        : null,
+    [anchoredMailboxId, batchSelection, mailboxById, selectionEnabled],
+  );
+
+  const selectedVendorCount = batchSelection?.selectedVendorRows.length ?? 0;
+  const anchoredMailbox = batchSelection?.anchoredMailbox;
+  const onOpenBatchImport = batchSelection?.onOpenBatchImport;
+
+  const bulkActions = useMemo<BulkAction<MailCoverageRow>[]>(() => {
+    if (!anchoredMailbox || !onOpenBatchImport || selectedVendorCount === 0)
+      return [];
+    return [
+      {
+        id: "import-selected",
+        label: `Import selected · ${anchoredMailbox.label} (${formatCount(selectedVendorCount)}/${formatCount(CONTROLLED_MAIL_MAX_VENDORS)})`,
+        onExecute: async () => {
+          onOpenBatchImport();
+          return { success: true };
+        },
+      },
+    ];
+  }, [anchoredMailbox, onOpenBatchImport, selectedVendorCount]);
+
+  const selectedTableRows = useMemo(() => {
+    if (!selectionEnabled || selectedVendorCount === 0) return [];
+    return table
+      .getCoreRowModel()
+      .flatRows.filter((entry) =>
+        Boolean(batchSelection.rowSelection[entry.id]),
+      );
+  }, [batchSelection, selectedVendorCount, selectionEnabled, table]);
+
+  const bulkActionBar =
+    selectionEnabled &&
+    batchSelection.showBulkBar &&
+    selectedVendorCount > 0 &&
+    anchoredMailbox ? (
+      <BulkActionBar
+        selectedCount={selectedVendorCount}
+        selectedRows={selectedTableRows}
+        actions={bulkActions}
+        onExecute={async (action, selectedRows) => {
+          await action.onExecute(selectedRows);
+        }}
+        onClearSelection={batchSelection.onClearSelection}
+        isExecuting={false}
+        currentAction={null}
+      />
+    ) : undefined;
+
+  const additionalToolbarContent =
+    selectionEnabled && selectedVendorCount > 0 && anchoredMailbox ? (
+      <span className="inline-flex items-center gap-2 font-mono text-xs text-muted-foreground tabular-nums">
+        <span>{anchoredMailbox.label}</span>
+        <span aria-hidden="true">·</span>
+        <span>
+          {formatCount(selectedVendorCount)} /{" "}
+          {formatCount(CONTROLLED_MAIL_MAX_VENDORS)}
+        </span>
+        {selectedVendorCount >= CONTROLLED_MAIL_MAX_VENDORS ? (
+          <Badge variant="outline" size="sm">
+            Max reached
+          </Badge>
+        ) : null}
+      </span>
+    ) : undefined;
+
+  const content = (
     <RTable
       table={table}
       ariaLabel="Mail coverage by Vendor"
       embedded
       currentRowId={currentRowId}
       onRowClick={(row) => onSelectRow(row.original)}
+      additionalToolbarContent={additionalToolbarContent}
+      bulkActionBar={bulkActionBar}
       inspector={inspector}
       emptyState={
         <EmptyState size="inline" description={emptyDescription}>
@@ -550,6 +830,14 @@ export function VendorCoverageTable({
         </EmptyState>
       }
     />
+  );
+
+  return selectionContextValue ? (
+    <VendorSelectionContext value={selectionContextValue}>
+      {content}
+    </VendorSelectionContext>
+  ) : (
+    content
   );
 }
 
