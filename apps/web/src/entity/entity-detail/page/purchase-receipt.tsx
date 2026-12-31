@@ -5,13 +5,10 @@ import {
   type DataQualityGap,
 } from "@cubby/schemas/data-quality";
 import {
-  expenseLineKindSchema,
-  isPurchaseAdjustmentExpense,
-} from "@cubby/schemas/expense-line-kind";
-import {
   financialReconciliationSummary,
   type FinancialReconciliationSummary,
 } from "@cubby/schemas/financial-reconciliation";
+import { purchaseReconciliation } from "@cubby/schemas/purchase-fields";
 import {
   EFFECTIVE_DELIVERY_STATUS_OPTIONS,
   effectiveDeliveryStatus,
@@ -20,17 +17,15 @@ import {
   spendingCategoryAllocationsSchema,
   SUGGESTED_CATEGORY_LABEL,
 } from "@cubby/schemas/spending-classification";
+import type { ReactNode } from "react";
 import { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { readRecordField } from "~/entity/entity-references";
-import type { BaseListRow } from "~/entity/hooks/use-entity-list";
-import type { InfiniteScrollControls } from "~/entity/hooks/use-infinite-table-list";
 import { formatInstant } from "~/lib/date-format";
-import { formatCurrency, formatUnits } from "~/lib/number-format";
+import { formatCurrency } from "~/lib/number-format";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
-import { Button } from "~/ui/primitives/button";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { PageTargetLink } from "./page-target";
@@ -135,6 +130,11 @@ function ReceiptAmount({
   );
 }
 
+/** A line's cost, to the cent like the total beneath it. */
+export function ReceiptLineCost({ row }: { row: object }) {
+  return <ReceiptAmount value={readRecordField(row, "cost", number)} />;
+}
+
 function ProductGaps({ gaps }: { gaps: readonly DataQualityGap[] }) {
   const labels = new Set(
     gaps.map(({ check }) => {
@@ -156,7 +156,7 @@ function ProductGaps({ gaps }: { gaps: readonly DataQualityGap[] }) {
           {prefix} · {[...labels].join(", ")}
         </span>
       }
-      className="col-span-2 w-fit max-w-full rounded-sm bg-well px-2"
+      className="w-fit max-w-full rounded-sm bg-well px-2"
     >
       <ul className="list-disc space-y-0.5 ps-4 pb-2 text-xs text-muted-foreground">
         {gaps.map((gap) => (
@@ -167,113 +167,87 @@ function ProductGaps({ gaps }: { gaps: readonly DataQualityGap[] }) {
   );
 }
 
-function ReceiptLine({
-  row,
-  gaps,
-}: {
-  row: BaseListRow;
-  gaps: readonly DataQualityGap[];
-}) {
-  const productId = readRecordField(row, "productId", text);
-  const productName = readRecordField(row, "productName", text);
-  const categories = readRecordField(
+const lineAllocations = (row: object) =>
+  readRecordField(
     row,
     "spendingCategoryAllocations",
     spendingCategoryAllocationsSchema.nullish(),
+  ) ?? [];
+
+/** A line's category amounts, when its category alone would leave them out. */
+export function purchaseLineShares(row: object) {
+  const shares = lineAllocations(row);
+  return shares.length > 1 ||
+    shares.some((share) => share.incomplete && share.spendingCategoryId)
+    ? shares
+    : [];
+}
+
+/** A line whose whole cost has no category. */
+export function isUncategorizedLine(row: object) {
+  const [share, ...others] = lineAllocations(row);
+  return (
+    share !== undefined &&
+    share.spendingCategoryId === null &&
+    others.length === 0
   );
-  const categoryId = readRecordField(row, "spendingCategoryId", text);
-  const categoryName = readRecordField(row, "spendingCategoryName", text);
-  const productQuantity = readRecordField(row, "productQuantity", number);
-  const quantity =
-    productQuantity ?? readRecordField(row, "printedQuantity", number);
-  const unit =
-    productQuantity == null
-      ? null
-      : readRecordField(row, "productQuantityUnit", text);
-  const cost = readRecordField(row, "cost", number);
+}
+
+/** What a receipt line says beneath itself; null when its cells say it all. */
+export function purchaseLineDetail(row: object, record: object): ReactNode {
+  const shares = purchaseLineShares(row);
   const planned =
     readRecordField(row, "future", z.boolean().nullish()) === true;
-  const productGaps = productId
-    ? gaps.filter(
+  const productId = readRecordField(row, "productId", text);
+  const gaps = productId
+    ? (
+        readRecordField(record, "dataQuality", dataQuality.nullish())
+          ?.relatedGaps ?? []
+      ).filter(
         (gap) => gap.targetType === "product" && gap.targetId === productId,
       )
     : [];
+  if (shares.length === 0 && !planned && gaps.length === 0) return null;
   return (
-    <li className="purchase-receipt-line" data-row-cursor-target>
-      <div className="flex min-w-0 items-baseline gap-2">
-        {quantity == null ? null : (
-          <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-            {formatUnits(quantity)}
-            {unit ? ` ${unit}` : "×"}
+    <RecordPillHost host="default" wrap="words">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+        {planned ? (
+          <span className="inline-flex flex-wrap items-center gap-2 text-muted-foreground">
+            <Badge variant="secondary">Planned</Badge>
+            Excluded from expense total
           </span>
-        )}
-        <EntityRefLink
-          entity="expense"
-          id={row.id}
-          name={row.name ?? "Expense"}
-        />
-      </div>
-      <div className="justify-self-end">
-        <ReceiptAmount value={cost} />
-      </div>
-      <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 empty:hidden">
-        {productId ? (
-          <EntityRefLink
-            entity="product"
-            id={productId}
-            name={productName ?? "Linked product"}
-            shortLabel={
-              productName && productName === row.name ? "Product" : undefined
-            }
-          />
         ) : null}
-        {categories?.length ? (
-          categories.map((category) => (
-            <span
-              key={`${category.spendingCategoryId ?? "unclassified"}:${category.basis}`}
-              className="inline-flex min-w-0 items-center gap-1"
-            >
-              {category.spendingCategoryId ? (
-                <EntityRefLink
-                  entity="spendingCategory"
-                  id={category.spendingCategoryId}
-                  name={category.spendingCategoryName ?? "Spending category"}
-                />
-              ) : (
-                <span className="text-muted-foreground">Uncategorized</span>
-              )}
-              {categories.length > 1 || category.incomplete ? (
-                <ReceiptAmount
-                  value={category.amount}
-                  unknownLabel="Allocation amount unknown"
-                />
-              ) : null}
-              {category.incomplete ? (
-                <Badge variant="secondary">Incomplete allocation</Badge>
-              ) : null}
-              {category.suggested ? (
-                <Badge variant="outline" className="border-proposal-border">
-                  {SUGGESTED_CATEGORY_LABEL}
-                </Badge>
-              ) : null}
-            </span>
-          ))
-        ) : categoryId ? (
-          <EntityRefLink
-            entity="spendingCategory"
-            id={categoryId}
-            name={categoryName ?? "Spending category"}
-          />
-        ) : null}
+        {shares.map((share) => (
+          <span
+            key={`${share.spendingCategoryId ?? "unclassified"}:${share.basis}`}
+            className="inline-flex min-w-0 flex-wrap items-center gap-1"
+          >
+            {share.spendingCategoryId ? (
+              <EntityRefLink
+                entity="spendingCategory"
+                id={share.spendingCategoryId}
+                name={share.spendingCategoryName ?? "Spending category"}
+              />
+            ) : (
+              <span className="text-muted-foreground">Uncategorized</span>
+            )}
+            <ReceiptAmount
+              value={share.amount}
+              unknownLabel="Allocation amount unknown"
+            />
+            {share.incomplete ? (
+              <Badge variant="secondary">Incomplete allocation</Badge>
+            ) : null}
+            {share.suggested ? (
+              <Badge variant="outline" className="border-proposal-border">
+                {SUGGESTED_CATEGORY_LABEL}
+              </Badge>
+            ) : null}
+          </span>
+        ))}
+        {gaps.length > 0 ? <ProductGaps gaps={gaps} /> : null}
       </div>
-      {planned ? (
-        <div className="col-span-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <Badge variant="secondary">Planned</Badge>
-          <span>Excluded from expense total</span>
-        </div>
-      ) : null}
-      {productGaps.length > 0 ? <ProductGaps gaps={productGaps} /> : null}
-    </li>
+    </RecordPillHost>
   );
 }
 
@@ -304,86 +278,58 @@ export function purchaseExpensePricingNote(
   return null;
 }
 
-export function PurchaseReceiptLines({
-  rows,
-  record,
-  onShowTable,
-  paging,
-}: {
-  rows: readonly BaseListRow[];
-  record: object;
-  onShowTable: () => void;
-  paging: InfiniteScrollControls;
-}) {
-  const quality = readRecordField(record, "dataQuality", dataQuality.nullish());
+/**
+ * The purchase's own totals. They cover every line, loaded or not, and leave
+ * planned lines out, so a table must never sum its rows in their place.
+ */
+export function purchaseReceiptTotals(record: object): {
+  id: string;
+  label: string;
+  value: ReactNode;
+}[] {
   const total = readRecordField(record, "expenseTotal", number);
   const pricing = purchaseExpensePricing(record);
-  const pricingNote = purchaseExpensePricingNote(pricing);
-  const ordered = rows.map((row) => ({
-    row,
-    kind: readRecordField(row, "lineKind", expenseLineKindSchema.nullish()),
-  }));
-  const isItem = ({ kind }: (typeof ordered)[number]) =>
-    kind == null || !isPurchaseAdjustmentExpense({ lineKind: kind });
-  return (
-    <>
-      <RecordPillHost host="default" wrap="words">
-        <ul aria-label="Receipt lines" className="purchase-receipt-lines">
-          {[
-            ...ordered.filter(isItem),
-            ...ordered.filter((line) => !isItem(line)),
-          ].map(({ row }) => (
-            <ReceiptLine
-              key={row.id}
-              row={row}
-              gaps={quality?.relatedGaps ?? []}
-            />
-          ))}
-        </ul>
-      </RecordPillHost>
-      {total == null && pricingNote == null ? null : (
-        <div className="purchase-receipt-total">
-          <span>
-            {pricing === "partial"
-              ? "Priced expense subtotal"
-              : "Expense total"}
-          </span>
-          {pricingNote ? (
-            <span className="text-muted-foreground">{pricingNote}</span>
-          ) : (
-            <ReceiptAmount value={total} />
-          )}
+  const note = purchaseExpensePricingNote(pricing);
+  if (total == null && note === null) return [];
+  const stated =
+    readRecordField(
+      record,
+      "reconciliation",
+      purchaseReconciliation.nullish(),
+    ) === "mismatch"
+      ? readRecordField(record, "statedTotal", number)
+      : null;
+  return [
+    {
+      id: "expense-total",
+      label:
+        note ??
+        (pricing === "partial" ? "Priced expense subtotal" : "Expense total"),
+      value: <ReceiptAmount value={note === null ? total : null} />,
+    },
+    ...(stated == null
+      ? []
+      : [
+          {
+            id: "stated-total",
+            label: "Stated total",
+            value: <ReceiptAmount value={stated} />,
+          },
+        ]),
+  ];
+}
+
+/** The totals under a phone's rows, where there is no table footer. */
+export function PurchaseReceiptTotals({ record }: { record: object }) {
+  const totals = purchaseReceiptTotals(record);
+  return totals.length === 0 ? null : (
+    <dl className="purchase-receipt-total">
+      {totals.map(({ id, label, value }) => (
+        <div key={id}>
+          <dt>{label}</dt>
+          <dd>{value}</dd>
         </div>
-      )}
-      {paging.isFetchNextPageError || paging.hasNextPage ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="-ms-2 text-link"
-          disabled={paging.isFetchingNextPage}
-          onClick={
-            paging.isFetchNextPageError
-              ? paging.retryNextPage
-              : paging.fetchNextPage
-          }
-        >
-          {paging.isFetchingNextPage
-            ? "Loading receipt lines…"
-            : paging.isFetchNextPageError
-              ? "Retry loading receipt lines"
-              : "Load more receipt lines"}
-        </Button>
-      ) : null}
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="-ms-2 text-link"
-        onClick={onShowTable}
-      >
-        Show as table
-      </Button>
-    </>
+      ))}
+    </dl>
   );
 }

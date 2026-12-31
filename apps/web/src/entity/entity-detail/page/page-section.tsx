@@ -231,10 +231,6 @@ function RelationPageSection<E extends GenericDetailEntity>(
   } = props;
   const queryClient = useQueryClient();
   const { id, rows, count } = section;
-  const purchaseReceipt =
-    entity === "purchase" && props.surface === "page" && id === "expenses"
-      ? record
-      : undefined;
   const plan = useMemo(() => {
     const declared = planRelationSection(queryClient, entity, {
       id,
@@ -246,9 +242,6 @@ function RelationPageSection<E extends GenericDetailEntity>(
   return (
     <Frame
       {...props}
-      section={
-        purchaseReceipt ? { ...section, title: "Receipt lines" } : section
-      }
       actions={
         <>
           {plan.subtree !== null && !solo ? (
@@ -286,11 +279,11 @@ function RelationPageSection<E extends GenericDetailEntity>(
         recordId={record.id}
         title={section.title}
         overviewLimit={rows}
-        purchaseReceipt={purchaseReceipt}
+        purchaseReceipt={
+          entity === "purchase" && id === "expenses" ? record : undefined
+        }
         expectedRows={
-          count === null || rows === null
-            ? undefined
-            : (overviewRows(rows, count) ?? count)
+          count === null ? undefined : (overviewRows(rows, count) ?? count)
         }
         descendants={descendants}
         declaredOnly
