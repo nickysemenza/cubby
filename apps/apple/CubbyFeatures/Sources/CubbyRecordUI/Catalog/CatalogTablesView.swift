@@ -647,11 +647,11 @@ private struct CatalogTableSectionView: View {
                         .padding(.vertical, CubbyTokens.Space.sm)
                         .background(CubbyTokens.well)
 
-                        SheetCardDivider(inset: 0)
+                        Separator()
 
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
-                                if idx > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
+                                if idx > 0 { Separator(inset: CubbyTokens.Space.md) }
                                 stackedRow(row, inGroup: true)
                             }
                         }
@@ -660,7 +660,7 @@ private struct CatalogTableSectionView: View {
                     SheetCard(padding: 0, spacing: 0) {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
-                                if idx > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
+                                if idx > 0 { Separator(inset: CubbyTokens.Space.md) }
                                 stackedRow(row, inGroup: false)
                             }
                         }
@@ -685,7 +685,7 @@ private struct CatalogTableSectionView: View {
                     onOpenProduct(row.id)
                 } label: {
                     HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
-                        Thumb(
+                        MediaCover(
                             url: row.photoUrl.flatMap(URL.init(string:)),
                             size: photoSize.compactThumbSize,
                             symbol: .product,
@@ -936,9 +936,9 @@ private struct CatalogTableSectionView: View {
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: 0) {
                     tableHeaderRow(thumbWidth: thumb)
-                    SheetCardDivider(inset: 0)
+                    Separator()
                     ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                        if index > 0 { SheetCardDivider(inset: 0) }
+                        if index > 0 { Separator() }
                         switch entry {
                         case .group(_, let title, let rowCount):
                             HStack(spacing: CubbyTokens.Space.sm) {
@@ -1057,7 +1057,7 @@ private struct CatalogTableSectionView: View {
             onOpenProduct(row.id)
         } label: {
             HStack(spacing: CubbyTokens.Space.lg) {
-                Thumb(
+                MediaCover(
                     url: row.photoUrl.flatMap(URL.init(string:)),
                     size: thumbSize,
                     symbol: .product,

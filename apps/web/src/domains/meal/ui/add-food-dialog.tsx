@@ -8,7 +8,6 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { LedgerPartyOptionsOut } from "@cubby/schemas/ledger-party";
 import {
-  saveMealFoodInput,
   type MealNutritionFood,
   type MealFoodNutrients,
 } from "@cubby/schemas/meal";
@@ -32,11 +31,9 @@ import {
 } from "~/lib/unit-mapping-utils";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import type { PickerOption } from "~/ui/forms/picker-option";
-import type { Icon } from "~/ui/icon";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
-import { Input } from "~/ui/primitives/input";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -47,14 +44,13 @@ import {
   nutritionDisplaySource,
   productFoodDefault,
 } from "./food-amount-editor";
-import { MEAL_MEASURE_ICONS } from "./meal-measurement";
+import { existingMealFood, manualFoodEntry } from "./food-entry-save";
+import {
+  FoodNameField,
+  ManualFoodMacroFields,
+  MEAL_MACROS,
+} from "./manual-food-fields";
 
-const MACRO_FIELDS = [
-  { key: "kcal", label: "Calories (kcal)" },
-  { key: "protein", label: "Protein (g)" },
-  { key: "carbs", label: "Carbs (g)" },
-  { key: "fat", label: "Fat (g)" },
-] as const;
 const NO_SUGGESTED_UNITS: string[] = [];
 type EditableFood = Exclude<MealNutritionFood, { sourceKind: "recipe" }>;
 type FoodKind = EditableFood["sourceKind"] | "recipe";
@@ -127,6 +123,7 @@ function FoodEntryForm({
     }),
   );
   const submit = () => {
+    if (!selectedEater) return;
     if (
       !(draft.amountEdited ? draft.amountIsValid : kind === "manual" || amount)
     ) {
@@ -139,8 +136,7 @@ function FoodEntryForm({
     }
     const common = {
       id: original?.id,
-      mealId,
-      ledgerPartyId: selectedEater?.id,
+      ledgerPartyId: selectedEater.id,
       isEstimate,
     };
     const data =
@@ -159,18 +155,23 @@ function FoodEntryForm({
               amount,
             }
           : {
-              ...common,
-              sourceKind: "manual",
-              name,
-              amount,
+              ...manualFoodEntry(
+                {
+                  name,
+                  amount,
+                  isEstimate,
+                  nutrients: draftNutrients(original, draft.nutrients, amount),
+                },
+                selectedEater.id,
+              ),
+              id: common.id,
               expectedRevision:
                 original?.sourceKind === "manual" &&
-                selectedEater?.id === editing?.eaterId
+                selectedEater.id === editing?.eaterId
                   ? original.revision
                   : undefined,
-              nutrients: draftNutrients(original, draft.nutrients, amount),
             };
-    const parsed = saveMealFoodInput.safeParse(data);
+    const parsed = existingMealFood(mealId, data);
     if (!parsed.success) {
       setError(
         parsed.error.issues[0]?.message ?? "Check the food amount and person.",
@@ -408,7 +409,7 @@ function useFoodDraft(editing: Parameters<typeof AddFoodDialog>[0]["editing"]) {
   );
   const [name, setName] = useState(original?.name ?? "");
   const [nutrients, setNutrients] = useState<
-    Partial<Record<(typeof MACRO_FIELDS)[number]["key"], string>>
+    Partial<Record<(typeof MEAL_MACROS)[number]["key"], string>>
   >({});
   const [isEstimate, setIsEstimate] = useState(original?.isEstimate ?? false);
   const [estimateTouched, setEstimateTouched] = useState(original != null);
@@ -568,54 +569,12 @@ function draftNutrients(
         : 1;
     result = { ...scaleFoodNutrients(original.nutrients, scale) };
   }
-  for (const { key } of MACRO_FIELDS) {
+  for (const { key } of MEAL_MACROS) {
     const text = values[key];
     if (text?.trim()) result[key] = Number(text);
     else if (text != null) delete result[key];
   }
   return result;
-}
-function FoodField({
-  label,
-  icon: FieldIcon,
-  value,
-  onChange,
-  numeric = true,
-  placeholder,
-}: {
-  label: string;
-  /** A macro field's glyph, muted before the label. */
-  icon?: Icon;
-  value: string;
-  onChange: (value: string) => void;
-  numeric?: boolean;
-  placeholder?: string;
-}) {
-  const id = useId();
-  return (
-    <div className="grid gap-2 text-sm">
-      <label htmlFor={id} className="flex items-center gap-1.5">
-        {FieldIcon ? (
-          <FieldIcon
-            className="size-3.5 shrink-0 text-muted-foreground"
-            aria-hidden
-          />
-        ) : null}
-        {label}
-      </label>
-      <Input
-        id={id}
-        className="min-h-11"
-        type={numeric ? "number" : "text"}
-        inputMode={numeric ? "decimal" : "text"}
-        min={numeric ? "0" : undefined}
-        step={numeric ? "any" : undefined}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={placeholder}
-      />
-    </div>
-  );
 }
 function ProductFields({
   draft,
@@ -739,9 +698,8 @@ function ManualFields({
 }) {
   return (
     <>
-      <FoodField
+      <FoodNameField
         label="Food name"
-        numeric={false}
         value={draft.name}
         onChange={draft.setName}
         placeholder="e.g. Yogurt with fruit"
@@ -775,25 +733,25 @@ function ManualFields({
         Macros for this entered serving. Leave unknown values blank.
       </Description>
       <div className="grid grid-cols-2 gap-4">
-        {MACRO_FIELDS.map(({ key, label }) => (
-          <FoodField
-            key={key}
-            label={label}
-            icon={MEAL_MEASURE_ICONS[key]}
-            value={
-              draft.nutrients[key] ??
-              draftNutrients(
-                draft.original,
-                draft.nutrients,
-                calculation.amount,
-              )[key]?.toString() ??
-              ""
-            }
-            onChange={(value) =>
-              draft.setNutrients((current) => ({ ...current, [key]: value }))
-            }
-          />
-        ))}
+        <ManualFoodMacroFields
+          variant="meal"
+          fields={MEAL_MACROS}
+          values={{
+            ...Object.fromEntries(
+              Object.entries(
+                draftNutrients(
+                  draft.original,
+                  draft.nutrients,
+                  calculation.amount,
+                ),
+              ).map(([key, value]) => [key, String(value)]),
+            ),
+            ...draft.nutrients,
+          }}
+          onChange={(patch) =>
+            draft.setNutrients((current) => ({ ...current, ...patch }))
+          }
+        />
       </div>
     </>
   );

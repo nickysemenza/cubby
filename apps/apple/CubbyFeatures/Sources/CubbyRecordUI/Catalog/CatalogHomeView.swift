@@ -137,7 +137,7 @@ package struct CatalogHomeView: View {
                             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                                 sectionHeader(section.category)
                                 if !section.tiles.isEmpty {
-                                    CatalogCategoryTilesGrid(
+                                    CatalogCategoryTiles(
                                         categories: section.tiles,
                                         onSelectCategory: handleSelect
                                     )
@@ -145,7 +145,7 @@ package struct CatalogHomeView: View {
                                 ForEach(section.subgroups) { subgroup in
                                     VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                                         subgroupHeader(subgroup.category)
-                                        CatalogCategoryTilesGrid(
+                                        CatalogCategoryTiles(
                                             categories: subgroup.tiles,
                                             onSelectCategory: handleSelect
                                         )
@@ -162,7 +162,7 @@ package struct CatalogHomeView: View {
                                         .foregroundStyle(CubbyTokens.foreground)
                                         .accessibilityAddTraits(.isHeader)
                                 }
-                                CatalogCategoryTilesGrid(
+                                CatalogCategoryTiles(
                                     categories: layout.standalone,
                                     onSelectCategory: handleSelect
                                 )
@@ -172,7 +172,7 @@ package struct CatalogHomeView: View {
                 }
             }
         } else if let message = load.failure, preloadedCategories == nil {
-            LoadFailureView(title: "Couldn't load catalog", message: message) {
+            LoadFailureView(title: "catalog", message: message) {
                 await reload()
             }
         } else {
@@ -244,7 +244,7 @@ package struct CatalogHomeView: View {
 
 /// Reusable responsive grid of category collage tiles, shared by Catalog Home, Products Catalog,
 /// and Category page subcategories.
-package struct CatalogCategoryTilesGrid: View {
+package struct CatalogCategoryTiles: View {
     package let categories: [CatalogHomeNode]
     package let onSelectCategory: (CatalogHomeNode) -> Void
 
@@ -400,29 +400,29 @@ private struct CatalogCoverCollage: View {
     private var collageContent: some View {
         switch urls.count {
         case 1:
-            Thumb(url: urls[0], width: 96, height: 96, symbol: .product, contentMode: .fit)
+            MediaCover(url: urls[0], width: 96, height: 96, symbol: .product, contentMode: .fit)
         case 2:
             HStack(spacing: CubbyTokens.Space.sm) {
-                Thumb(url: urls[0], width: 72, height: 92, symbol: .product, contentMode: .fit)
-                Thumb(url: urls[1], width: 72, height: 92, symbol: .product, contentMode: .fit)
+                MediaCover(url: urls[0], width: 72, height: 92, symbol: .product, contentMode: .fit)
+                MediaCover(url: urls[1], width: 72, height: 92, symbol: .product, contentMode: .fit)
             }
         case 3:
             HStack(spacing: CubbyTokens.Space.sm) {
-                Thumb(url: urls[0], width: 72, height: 92, symbol: .product, contentMode: .fit)
+                MediaCover(url: urls[0], width: 72, height: 92, symbol: .product, contentMode: .fit)
                 VStack(spacing: CubbyTokens.Space.sm) {
-                    Thumb(url: urls[1], width: 56, height: 43, symbol: .product, contentMode: .fit)
-                    Thumb(url: urls[2], width: 56, height: 43, symbol: .product, contentMode: .fit)
+                    MediaCover(url: urls[1], width: 56, height: 43, symbol: .product, contentMode: .fit)
+                    MediaCover(url: urls[2], width: 56, height: 43, symbol: .product, contentMode: .fit)
                 }
             }
         default:
             VStack(spacing: CubbyTokens.Space.sm) {
                 HStack(spacing: CubbyTokens.Space.sm) {
-                    Thumb(url: urls[0], width: 64, height: 46, symbol: .product, contentMode: .fit)
-                    Thumb(url: urls[1], width: 64, height: 46, symbol: .product, contentMode: .fit)
+                    MediaCover(url: urls[0], width: 64, height: 46, symbol: .product, contentMode: .fit)
+                    MediaCover(url: urls[1], width: 64, height: 46, symbol: .product, contentMode: .fit)
                 }
                 HStack(spacing: CubbyTokens.Space.sm) {
-                    Thumb(url: urls[2], width: 64, height: 46, symbol: .product, contentMode: .fit)
-                    Thumb(url: urls[3], width: 64, height: 46, symbol: .product, contentMode: .fit)
+                    MediaCover(url: urls[2], width: 64, height: 46, symbol: .product, contentMode: .fit)
+                    MediaCover(url: urls[3], width: 64, height: 46, symbol: .product, contentMode: .fit)
                 }
             }
         }

@@ -18,7 +18,7 @@ import { formatCount } from "~/lib/number-format";
 import { Image } from "~/ui/domain/image";
 import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 
 import type { parseProjectNotes } from "../project-notes-parser";
 import { CostStatement } from "./cost-statement";
@@ -516,7 +516,7 @@ function CopyForClaude({ projectId }: { projectId: ProjectShortcode }) {
       >
         Copy for Claude
       </Button>
-      {error ? <ErrorDisplay error={error} /> : null}
+      {error ? <InlineLoadFailure error={error} /> : null}
     </>
   );
 }

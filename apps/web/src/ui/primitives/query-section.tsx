@@ -15,7 +15,7 @@ import {
   useState,
 } from "react";
 
-import { ErrorDisplay } from "./error-display";
+import { InlineLoadFailure } from "./error-display";
 
 const SectionErrorContext = createContext<{
   title: string;
@@ -30,7 +30,7 @@ function SectionError({ error, reset }: ErrorComponentProps) {
   const { title, resetQueries, errorFallback } =
     useContext(SectionErrorContext);
   const display = (
-    <ErrorDisplay
+    <InlineLoadFailure
       error={error}
       title={title}
       onRetry={() => {

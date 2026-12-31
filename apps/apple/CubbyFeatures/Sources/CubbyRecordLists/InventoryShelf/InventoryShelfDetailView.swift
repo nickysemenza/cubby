@@ -100,7 +100,7 @@
                         attributes
                         stock
                     } else {
-                        CubbyEmptyState("This item is no longer in this inventory view", icon: .inventory)
+                        EmptyState("This item is no longer in this inventory view", icon: .inventory)
                     }
                     linkedRecords
                 }

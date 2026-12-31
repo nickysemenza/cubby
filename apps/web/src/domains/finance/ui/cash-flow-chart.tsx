@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 
 import { monthLabel } from "~/domains/project/ui/project-formatting";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { RecordBucketLabel } from "~/entity/components/record-mark";
+import { RecordBucketLabel } from "~/entity/components/record-labels";
 import {
   patternedItemStyle,
   type SunroomPattern,
@@ -15,7 +15,7 @@ import { formatCurrency } from "~/lib/number-format";
 import {
   ChartCard,
   ChartInlineLegend,
-  LineSwatch,
+  ChartSwatch,
 } from "~/ui/data-ink/chart-card";
 import type { WaterfallStep } from "~/ui/data-ink/comparison-options";
 import { Picker } from "~/ui/forms/picker";
@@ -673,7 +673,7 @@ export function CashFlowChart({
       />
       {showNet ? (
         <span className="inline-flex items-center gap-1.5 text-xs">
-          <LineSwatch color={CASH_FLOW_NET_COLOR} />
+          <ChartSwatch color={CASH_FLOW_NET_COLOR} mark="line" />
           <span className="text-muted-foreground">Modeled net</span>
           <span className="font-mono font-normal text-foreground-strong tabular-nums">
             {formatCurrency(data.totals.netAfterScenarios)}

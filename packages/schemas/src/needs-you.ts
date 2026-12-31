@@ -118,6 +118,15 @@ export const NEEDS_YOU_ANOMALY_LABELS: Record<NeedsYouAnomaly["code"], string> =
     large_assumed_charge: "Large unexplained charge",
   };
 
+export const NEEDS_YOU_SUPPLIER_LABELS: Record<
+  NeedsYouMissingFact["supplier"],
+  string
+> = {
+  member: "you",
+  connector: "a connected account",
+  document: "a document",
+};
+
 const questionBase = {
   id: z.uuid(),
   clusterKey: z.string().min(1),

@@ -102,7 +102,7 @@ struct RecordReferenceLabel: View {
 
     var body: some View {
         let face = HStack(spacing: CubbyTokens.Space.xs) {
-            if chrome != .inline { RecordMark(ref: ref) }
+            if chrome != .inline { EntityIdentityMark(ref: ref) }
             title
         }
         .accessibilityElement(children: .ignore)
@@ -181,7 +181,9 @@ package struct RecordReferenceMenu: ViewModifier {
                     if ref.opens { Button("Preview") { previewing = true } }
                     RecordReferenceMenuItems(ref: ref, openAction: openAction)
                 }
-                .popover(isPresented: $previewing) { RecordPeek(ref: ref).environment(appModel) }
+                .popover(isPresented: $previewing) {
+                    RecordPeek(ref: ref, interactive: true).environment(appModel)
+                }
         #endif
     }
 }

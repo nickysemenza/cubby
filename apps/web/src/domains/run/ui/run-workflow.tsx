@@ -46,7 +46,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import {
   ActionFailureNotice,
-  ErrorDisplay,
+  InlineLoadFailure,
 } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
@@ -932,7 +932,7 @@ function RunWorkflowBody({
 
   if (!run) {
     return (
-      <ErrorDisplay
+      <InlineLoadFailure
         error={data.runQuery.error ?? new Error("Run data unavailable")}
         title="this Run"
         onRetry={() => void data.runQuery.refetch()}

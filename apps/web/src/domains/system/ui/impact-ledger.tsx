@@ -11,7 +11,7 @@ import { Facts } from "~/ui/domain/facts";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import type { RecordStage } from "~/ui/primitives/record-stage";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
 import { Panel } from "~/ui/surfaces/panel";
@@ -553,7 +553,7 @@ export function ImpactLedger({
       >
         {isError ? (
           <Stack gap="xs">
-            <ErrorDisplay
+            <InlineLoadFailure
               error={error}
               title="impact ledger refresh"
               onRetry={onRefetch}

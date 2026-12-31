@@ -5,7 +5,7 @@ import CubbyKit
 import CubbyRecordUI
 import SwiftUI
 
-package struct ExpenseSpendingCategoryView: View {
+package struct ExpenseCategoryField: View {
     let row: EntityRow
 
     private var allocations: Result<SpendingCategoryAllocations, any Error> {
@@ -19,6 +19,12 @@ package struct ExpenseSpendingCategoryView: View {
             }
             return try value.decoded(SpendingCategoryAllocations.self)
         }
+    }
+
+    /// A line whose receipt role nobody confirmed is unclassified; any other line only lacks a category.
+    private var missingLabel: String {
+        row.raw.recordValue("lineKind")?.stringValue == "unclassified"
+            ? "Unclassified" : SharedCopy.Spending.uncategorized
     }
 
     package init(row: EntityRow) {
@@ -52,7 +58,7 @@ package struct ExpenseSpendingCategoryView: View {
 
     @ViewBuilder private func allocationRows(_ allocations: SpendingCategoryAllocations) -> some View {
         if allocations.isEmpty {
-            Text("Unclassified")
+            Text(missingLabel)
         } else {
             VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
                 ForEach(
@@ -68,12 +74,12 @@ package struct ExpenseSpendingCategoryView: View {
                                     entity: .spendingCategory, id: id, title: allocation.spendingCategoryName),
                                 hasMenu: false)
                         } else {
-                            Text("Unclassified")
+                            Text(missingLabel)
                         }
                         if let amount = allocation.amount {
                             Text(amount.usdColumn).monospacedDigit()
                         } else {
-                            Text("Unpriced").foregroundStyle(.secondary)
+                            Text(SharedCopy.Spending.unpriced).foregroundStyle(.secondary)
                         }
                     }
                     if allocation.suggested == true {

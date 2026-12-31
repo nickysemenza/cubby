@@ -25,8 +25,10 @@ package struct ShipmentReceiveSlot: View {
         Group {
             if !lines.isEmpty {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    Text("Delivered. Receive the units that actually arrived.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Label(SharedCopy.Receiving.deliveredNotPutAway, icon: .warning)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.warningInk)
+                        .fixedSize(horizontal: false, vertical: true)
                     ForEach(lines, id: \.expenseShortcode) { line in
                         HStack {
                             VStack(alignment: .leading) {
@@ -42,6 +44,8 @@ package struct ShipmentReceiveSlot: View {
                         }
                     }
                 }
+                .noticeSurface(ink: CubbyTokens.warningInk, fill: CubbyTokens.warningSurface)
+                .accessibilityElement(children: .contain)
             }
         }
         .task(id: shipmentID) { await load() }

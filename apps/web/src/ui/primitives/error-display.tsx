@@ -1,3 +1,4 @@
+import { fillCopy, SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
@@ -6,87 +7,107 @@ import { ErrorIcon } from "~/ui/icons/error.gen";
 import { RefreshIcon } from "~/ui/icons/refresh.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Button } from "~/ui/primitives/button";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 
 import { ErrorDetails } from "./error-details";
 
-interface ErrorDisplayProps {
+export interface InlineLoadFailureProps {
   error: unknown;
   className?: string;
   /**
    * Names what failed to load: the headline reads "Couldn't load <title>."
    * and the raw error message becomes the secondary reason line. Omitted,
-   * the raw message is the headline itself (a bare failed page/mutation,
-   * where there is no narrower "this section" to name).
+   * the raw message is the headline itself.
    */
   title?: string;
-  /** Renders an outline `sm` Retry button wired to this handler. */
+  /** Renders a plain green Retry button with a refresh icon. */
   onRetry?: () => void;
+  /** Keeps the failure visible while a retry runs. */
+  isRetrying?: boolean;
   /**
-   * `alert` for a failure that follows a member action (a save, a run). A
-   * read that fails on mount is a polite `status`, so a page whose sections
-   * fail together does not interrupt with one alert per section.
+   * `status` by default so sections failing on mount do not interrupt with
+   * one alert each; pass `alert` when a user-triggered read fails.
    */
   live?: "status" | "alert";
 }
 
+function SignInRecoveryLink() {
+  return (
+    <Button
+      variant="link"
+      size="sm"
+      className="px-0"
+      render={<Link to="/auth/$authView" params={{ authView: "sign-in" }} />}
+      nativeButton={false}
+    >
+      Sign in
+    </Button>
+  );
+}
+
 /**
- * A destructive dot, a plain-language line, and the error's own code/reason
- * in mono — the ledger's quiet way of marking a failed read. Callers that
- * already render their own retry control alongside this (most of the app)
- * simply omit `onRetry`.
+ * A read failure inside one section or slot whose siblings stay visible.
+ * Matches Apple's `InlineLoadFailure`: amber warning triangle, amber message,
+ * small mono technical IDs with Details / Copy / Sentry actions, then a plain
+ * green Retry with a refresh icon and a Retrying state. No box.
  */
-export function ErrorDisplay({
+export function InlineLoadFailure({
   error,
   className,
   title,
   onRetry,
+  isRetrying = false,
   live = "status",
-}: ErrorDisplayProps) {
-  const { code, reason, message } = getAppErrorDetails(error);
-
-  const headline = title ? `Couldn't load ${title}.` : message;
+}: InlineLoadFailureProps) {
+  const { code, message } = getAppErrorDetails(error);
+  const headline = title
+    ? fillCopy(SHARED_COPY.failure.couldNotLoad, { title })
+    : message;
   const reasonText = title ? message : undefined;
-  const opId = reason || code;
 
   return (
-    <div role={live} className={cn("flex items-start gap-2", className)}>
-      <span
+    <div
+      role={live}
+      data-slot="inline-load-failure"
+      className={cn("flex min-w-0 items-start gap-2", className)}
+    >
+      <WarningIcon
         aria-hidden
-        className="mt-1 size-2 shrink-0 rounded-full bg-destructive"
+        className="mt-1 size-4 shrink-0 text-warning-ink"
       />
-      <div className="flex min-w-0 flex-col items-start gap-1">
-        <span className="text-sm text-foreground">{headline}</span>
-        {reasonText || opId ? (
-          <span className="text-xs text-muted-foreground">
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
+        <span
+          className={cn(
+            "text-sm break-words text-warning-ink select-text",
+            title && "font-medium",
+          )}
+        >
+          {headline}
+        </span>
+        {reasonText ? (
+          <span className="text-xs break-words text-warning-ink select-text">
             {reasonText}
-            {reasonText && opId ? " " : null}
-            {opId ? <span className="font-mono">{opId}</span> : null}
           </span>
         ) : null}
         <ErrorDetails error={error} />
         {code === "UNAUTHORIZED" || onRetry ? (
-          <div className="flex items-center gap-2">
-            {code === "UNAUTHORIZED" ? (
-              <Button
-                variant="link"
-                size="sm"
-                render={
-                  <Link to="/auth/$authView" params={{ authView: "sign-in" }} />
-                }
-                nativeButton={false}
-              >
-                Sign in
-              </Button>
-            ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {code === "UNAUTHORIZED" ? <SignInRecoveryLink /> : null}
             {onRetry ? (
               <Button
-                variant="outline"
+                type="button"
+                variant="link"
                 size="sm"
-                className="max-md:min-h-11"
+                className="px-0"
+                disabled={isRetrying}
                 onClick={onRetry}
               >
-                Retry
+                <RefreshIcon aria-hidden className="size-3" />
+                {SHARED_COPY.failure.retry}
               </Button>
+            ) : null}
+            {isRetrying ? (
+              <LoadingLine label={SHARED_COPY.loading.retrying} />
             ) : null}
           </div>
         ) : null}
@@ -99,13 +120,14 @@ export function ErrorDisplay({
 export function QueryError({
   query,
   ...props
-}: Omit<ErrorDisplayProps, "error" | "onRetry"> & {
-  query: { error?: unknown; refetch: () => unknown };
+}: Omit<InlineLoadFailureProps, "error" | "onRetry" | "isRetrying"> & {
+  query: { error?: unknown; refetch: () => unknown; isFetching?: boolean };
 }) {
   return (
-    <ErrorDisplay
+    <InlineLoadFailure
       {...props}
       error={query.error}
+      isRetrying={Boolean(query.isFetching)}
       onRetry={() => void query.refetch()}
     />
   );
@@ -121,14 +143,15 @@ export function LoadFailureView({
   title,
   error,
   onRetry,
+  isRetrying = false,
   className,
 }: FailureProps & {
   /** What failed to load: "Couldn't load <title>." */
   title: string;
   onRetry: () => void;
+  isRetrying?: boolean;
 }) {
-  const { message, code, reason } = getAppErrorDetails(error);
-  const opId = reason || code;
+  const { message, code } = getAppErrorDetails(error);
   return (
     <output
       data-slot="load-failure"
@@ -139,86 +162,97 @@ export function LoadFailureView({
     >
       <WarningIcon aria-hidden className="mb-1 size-5 text-warning-ink" />
       <span className="block max-w-md font-medium text-foreground">
-        Couldn't load {title}.
+        {fillCopy(SHARED_COPY.failure.couldNotLoad, { title })}
       </span>
-      <span className="block max-w-md text-xs break-words text-muted-foreground">
+      <span className="block max-w-md text-xs break-words text-muted-foreground select-text">
         {message}
-        {opId ? <span className="ml-1 font-mono">{opId}</span> : null}
       </span>
-      <ErrorDetails error={error} />
-      <Button
-        variant="outline"
-        size="sm"
-        className="mt-2 max-md:min-h-11"
-        onClick={onRetry}
-      >
-        <RefreshIcon aria-hidden />
-        Retry
-      </Button>
+      <ErrorDetails error={error} align="center" />
+      <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+        {code === "UNAUTHORIZED" ? <SignInRecoveryLink /> : null}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={isRetrying}
+          onClick={onRetry}
+        >
+          <RefreshIcon aria-hidden />
+          {SHARED_COPY.failure.retry}
+        </Button>
+        {isRetrying ? (
+          <LoadingLine label={SHARED_COPY.loading.retrying} />
+        ) : null}
+      </div>
     </output>
-  );
-}
-
-/** A read failure inside one section; its siblings stay visible. */
-export function InlineLoadFailure({
-  title,
-  error,
-  onRetry,
-  className,
-}: FailureProps & {
-  /** What failed to load, when the section heading does not already say. */
-  title?: string;
-  onRetry: () => void;
-}) {
-  return (
-    <ErrorDisplay
-      error={error}
-      title={title}
-      onRetry={onRetry}
-      live="status"
-      className={className}
-    />
   );
 }
 
 /** A failed member action: an alert answering what they just did. */
 export function ActionFailureNotice({
-  title = "Couldn't save",
+  title = SHARED_COPY.failure.couldNotSave,
   error,
+  messages,
   onRetry,
   className,
-}: FailureProps & {
+}: {
   /** What the action was: "Couldn't sync", "Couldn't disconnect". */
   title?: string;
+  /** Structured failure (carries message and optional technical diagnostics). */
+  error?: unknown;
+  /**
+   * Explicit refusal reasons (e.g. a form's lifecycle blockers) shown in full
+   * rather than reduced to one message line.
+   */
+  messages?: readonly string[];
   /** Offered only when repeating the action is safe. */
   onRetry?: () => void;
+  className?: string;
 }) {
-  const { message } = getAppErrorDetails(error);
+  const detail = error != null ? getAppErrorDetails(error) : null;
+  const explicitLines = messages
+    ? Array.from(new Set(messages.filter(Boolean)))
+    : [];
+  const lines =
+    explicitLines.length > 0 ? explicitLines : detail ? [detail.message] : [];
+
+  if (lines.length === 0 && error == null) return null;
+
   return (
     <div
       role="alert"
       data-slot="action-failure"
       className={cn("flex min-w-0 items-start gap-2", className)}
     >
-      <ErrorIcon
-        aria-hidden
-        className="mt-0.5 size-3.5 shrink-0 text-destructive"
-      />
-      <div className="flex min-w-0 flex-col items-start gap-1">
+      <ErrorIcon aria-hidden className="mt-1 size-4 shrink-0 text-destructive" />
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
         <span className="text-sm font-medium text-destructive">{title}</span>
-        <span className="text-xs break-words text-muted-foreground select-text">
-          {message}
-        </span>
-        <ErrorDetails error={error} />
-        {onRetry ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="max-md:min-h-11"
-            onClick={onRetry}
-          >
-            Retry
-          </Button>
+        {lines.length === 1 ? (
+          <span className="text-xs break-words text-foreground select-text">
+            {lines[0]}
+          </span>
+        ) : lines.length > 1 ? (
+          <ul className="list-disc space-y-1 pl-4 text-xs break-words text-foreground select-text">
+            {lines.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        ) : null}
+        {error != null ? <ErrorDetails error={error} /> : null}
+        {detail?.code === "UNAUTHORIZED" || onRetry ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {detail?.code === "UNAUTHORIZED" ? <SignInRecoveryLink /> : null}
+            {onRetry ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onRetry}
+              >
+                {SHARED_COPY.failure.retry}
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </div>
     </div>

@@ -6,7 +6,7 @@ import CubbyRecordUI
 import SwiftUI
 
 /// One selected group bounds native reads to a summary page and one card page.
-struct EntityBoardListView: View {
+struct EntityBoardView: View {
     let descriptor: EntityDescriptor
     let spec: BoardListSpec
     let client: CubbyClient

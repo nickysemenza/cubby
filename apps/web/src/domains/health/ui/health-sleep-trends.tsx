@@ -7,6 +7,8 @@ import type {
   PlotSeriesRequest,
   PlotUnit,
 } from "@cubby/schemas/plot";
+import { HEALTH_NORMAL_DAYS } from "@cubby/schemas/values/client-constants";
+import { fillCopy, SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -15,7 +17,6 @@ import { useMemo, useState, type ReactNode } from "react";
 import {
   AnalyticsRangeControls,
   AnalyticsToolbar,
-  QueryErrorSheet,
 } from "~/domains/plot/ui/analytics-chrome";
 import { PlotCanvas } from "~/domains/plot/ui/plot-canvas";
 import {
@@ -39,13 +40,14 @@ import { HeartRateIcon } from "~/ui/icons/heart-rate.gen";
 import { SleepIcon } from "~/ui/icons/sleep.gen";
 import { StepsIcon } from "~/ui/icons/steps.gen";
 import { buttonVariants } from "~/ui/primitives/button";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { NORMAL_DAYS, personalNormal, weekVsMonth } from "./health-normals";
+import { weekVsMonth } from "../health-normals";
 
 function signed(delta: number, unit: PlotUnit): string {
   const text = formatPlotValue(Math.abs(delta), unit, true);
@@ -56,21 +58,13 @@ function signed(delta: number, unit: PlotUnit): string {
 function VitalSpark({
   series,
   buckets,
-  normal,
-  granularity,
 }: {
   series: PlotSeriesOut | undefined;
   buckets: readonly PlotBucket[];
-  /** Draw the 30-day personal normal pill under the spark (vitals). */
-  normal?: boolean;
-  granularity?: PlotGranularity;
 }): ReactNode {
   if (!series || !series.values.some((v) => v != null)) return null;
   const periods = buckets.map((b) => b.key);
-  const range =
-    normal && granularity === "day"
-      ? personalNormal(series.values, buckets)
-      : null;
+  const range = series.personalNormal;
   const format = (v: number) => formatPlotValue(v, series.unit);
   return (
     <span className="flex flex-col items-start gap-1">
@@ -98,7 +92,13 @@ function VitalSpark({
           value={range.latest}
           width={64}
           height={14}
-          label={`Latest ${format(range.latest)}; last ${NORMAL_DAYS} days' middle half ${format(range.low)}–${format(range.high)}, median ${format(range.p50)}`}
+          label={fillCopy(SHARED_COPY.health.personalNormal, {
+            latest: format(range.latest),
+            days: HEALTH_NORMAL_DAYS,
+            low: format(range.low),
+            high: format(range.high),
+            median: format(range.p50),
+          })}
         />
       ) : null}
     </span>
@@ -271,14 +271,7 @@ export function HealthSleepTrends({
         label: "Resting HR",
         icon: HeartRateIcon,
         value: formatPlotValue(rhrSeries?.total, "bpm"),
-        spark: (
-          <VitalSpark
-            series={rhrSeries}
-            buckets={buckets}
-            granularity={granularity}
-            normal
-          />
-        ),
+        spark: <VitalSpark series={rhrSeries} buckets={buckets} />,
         context: weekContext(rhrSeries, buckets, granularity, "Daily mean"),
       },
       {
@@ -286,14 +279,7 @@ export function HealthSleepTrends({
         label: "HRV (SDNN)",
         icon: HeartRateVariabilityIcon,
         value: formatPlotValue(hrvSeries?.total, "ms"),
-        spark: (
-          <VitalSpark
-            series={hrvSeries}
-            buckets={buckets}
-            granularity={granularity}
-            normal
-          />
-        ),
+        spark: <VitalSpark series={hrvSeries} buckets={buckets} />,
         context: weekContext(hrvSeries, buckets, granularity, "Daily mean"),
       },
     ];
@@ -464,7 +450,7 @@ export function HealthSleepTrends({
 
         {/* Sleep duration & stages: asleep stages above 0, Awake below 0 */}
         {lanesQuery.error ? (
-          <QueryErrorSheet label="sleep data" error={lanesQuery.error} />
+          <QueryError query={lanesQuery} title="sleep data" />
         ) : lanesQuery.isLoading && !stages ? (
           <Skeleton className="h-[320px] w-full rounded-sheet" />
         ) : stages ? (
@@ -540,10 +526,7 @@ export function HealthSleepTrends({
 
         {/* Body composition (Scale weight, Lean body mass, Body fat %, BMI) */}
         {bodyCompQuery.error ? (
-          <QueryErrorSheet
-            label="body composition data"
-            error={bodyCompQuery.error}
-          />
+          <QueryError query={bodyCompQuery} title="body composition data" />
         ) : bodyCompQuery.isLoading && !bodyCompQuery.data ? (
           <Skeleton className="h-[380px] w-full rounded-sheet" />
         ) : bodyCompQuery.data ? (

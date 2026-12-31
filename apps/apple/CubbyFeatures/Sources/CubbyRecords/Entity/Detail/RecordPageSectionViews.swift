@@ -203,7 +203,7 @@ struct RecordPageFiguresView: View {
                 } else {
                     ForEach(Array(figures.enumerated()), id: \.element.outputKey) { index, figure in
                         if index > 0 {
-                            SheetCardDivider(inset: 0)
+                            Separator()
                                 .padding(.vertical, CubbyTokens.Space.sm)
                         }
                         figureRow(figure)
@@ -440,8 +440,7 @@ struct RecordPageFiguresView: View {
                     figureHeading(figure, subtext: figure.qualifier)
                     Spacer(minLength: CubbyTokens.Space.sm)
                     if let points = chart?.value {
-                        let total = points.reduce(0.0) { $0 + ($1.value ?? 0) }
-                        Text(ValueFormat.currency(total))
+                        Text(ValueFormat.currency(PeriodSeries.total(points)))
                             .font(.headline.monospacedDigit())
                             .foregroundStyle(CubbyTokens.foreground)
                     } else if chart?.error != nil {
@@ -452,12 +451,16 @@ struct RecordPageFiguresView: View {
                         LoadingIndicator(label: "Loading \(figure.title)")
                     }
                 }
+                if let note = PlotAdapter.suggestedNote(chart?.value ?? []) {
+                    Text(note).font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
                 if let points = chart?.value, !points.isEmpty {
                     let avg = PeriodSeries.settledAverage(points, excludeLast: true)
                     let peak = PeriodSeries.peak(points)
                     let resting =
                         avg.map { "\(ValueFormat.currency($0)) a month" } ?? "\(points.count) months"
-                    PeriodSeriesStrip(
+                    SparkStrip(
                         points: points,
                         mark: .bar,
                         label: figure.title,
@@ -760,10 +763,19 @@ struct RecordPageSectionView: View {
                 EmptyView()
             } content: {
                 if let timeline = loads.timeline.value {
-                    if timeline.groups.isEmpty && (timeline.rows ?? []).isEmpty {
+                    if timeline.groups.isEmpty && (timeline.rows ?? []).isEmpty
+                        && loads.timelineQuery.from == nil && loads.timelineQuery.to == nil
+                        && loads.timelineQuery.pageIndex == 0
+                    {
                         if loads.timeline.error == nil { emptyLine("No timeline events yet.") }
                     } else {
-                        EntityTimelineView(timeline: timeline)
+                        EntityTimelineView(
+                            timeline: timeline,
+                            query: loads.timelineQuery,
+                            isLoading: loads.isLoadingTimeline
+                        ) { next in
+                            Task { await loads.updateTimelineQuery(next, client: appModel.client) }
+                        }
                     }
                 } else if loads.timeline.error == nil {
                     LoadingIndicator(label: "Loading timeline")
@@ -884,7 +896,7 @@ struct RecordPageSectionView: View {
                     }
                     relationRows(model: model)
                     if isReceipt {
-                        SheetCardDivider(inset: 0)
+                        Separator()
                         PurchaseReceiptTotals(row: row)
                             .id("totals")
                     }
@@ -913,7 +925,7 @@ struct RecordPageSectionView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(shownRows.enumerated()), id: \.element.id) { index, item in
                     if index > 0 {
-                        SheetCardDivider(inset: 0)
+                        Separator()
                     }
                     if descriptor.key == .planting && model.target.key == .gardenEntry {
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -1721,7 +1733,7 @@ struct RecordPageSectionView: View {
                     }
                 }
                 .photoPreviewPresentation(item: $selectedPhoto) { selection in
-                    PhotoPreview(photos: allPhotos, selectedID: selection.id)
+                    PhotoViewer(photos: allPhotos, selectedID: selection.id)
                 }
             }
         }
@@ -2015,7 +2027,7 @@ struct RecordPhotosSheet: View {
                 }
             }
             .photoPreviewPresentation(item: $selectedPhoto) { selection in
-                PhotoPreview(photos: gallery, selectedID: selection.id, initialCutout: selection.cutout)
+                PhotoViewer(photos: gallery, selectedID: selection.id, initialCutout: selection.cutout)
             }
             .sheet(isPresented: $showingImageChain) {
                 NavigationStack {
@@ -2129,7 +2141,7 @@ struct SimilarRecordsCard: View {
                         let shown = Array(items.prefix(visibleCount))
                         ForEach(Array(shown.enumerated()), id: \.element.shortcode) { index, proposal in
                             if index > 0 {
-                                SheetCardDivider(inset: 0)
+                                Separator()
                             }
                             NavigationLink(
                                 value: Route.entityDetail(proposal.entity, id: proposal.shortcode)

@@ -376,7 +376,7 @@
                     pagination
                 }
             } else if !model.isLoading, model.failedQuery == query, let error = model.loadError {
-                LoadFailureView(title: "Couldn’t load \(title.lowercased())", message: error) {
+                LoadFailureView(title: title.lowercased(), message: error) {
                     await loadQuery(query, debounce: false)
                 }
             } else {
@@ -523,7 +523,7 @@
 
         private var emptyState: some View {
             let filtered = query.hasFilters || !query.text.isEmpty || query.scope != nil
-            return CubbyEmptyState(
+            return EmptyState(
                 filtered ? "No matching items" : "No items in this view",
                 icon: filtered ? .search : .inventory,
                 style: .page

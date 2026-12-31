@@ -5,7 +5,7 @@ import SwiftUI
 /// - `.inline` draws one quiet muted line (matching web's `EmptyState(size: "inline")`), never a
 ///   dashed box, with optional trailing/stacked actions.
 /// - `.page` wraps `ContentUnavailableView` with a registry icon, optional description and actions.
-package struct CubbyEmptyState<Actions: View>: View {
+package struct EmptyState<Actions: View>: View {
     package enum Style {
         case inline
         case page
@@ -68,7 +68,7 @@ package struct CubbyEmptyState<Actions: View>: View {
     }
 }
 
-package extension CubbyEmptyState where Actions == EmptyView {
+package extension EmptyState where Actions == EmptyView {
     init(
         _ title: String,
         icon: CubbyIcon? = nil,

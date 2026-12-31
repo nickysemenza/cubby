@@ -168,7 +168,10 @@ const SPECIMEN_SPECS = {
     ["loading-skeletons", "Loading skeletons"],
     ["progress-meter", undefined, { compact: true }],
     "empty-state",
-    ["error-display", "ErrorDisplay and failure notices"],
+    [
+      "error-display",
+      "InlineLoadFailure, LoadFailureView and ActionFailureNotice",
+    ],
     [
       "error-details",
       undefined,
@@ -327,7 +330,7 @@ const SPECIMEN_SPECS = {
       undefined,
       { files: ["ui/data-ink/table/indexed-sections.tsx"] },
     ],
-    ["chart-card", "ChartCard, ChartRows, ChartSwatch and LineSwatch"],
+    ["chart-card", "ChartCard, ChartRows and ChartSwatch"],
     ["chart-kit", "Chart kit", { files: ["ui/data-ink/kit.tsx"] }],
     ["waffle-chart", "WaffleChart (10×10 unit grid)", { compact: true }],
     [
@@ -370,6 +373,7 @@ const SPECIMEN_SPECS = {
       },
     ],
     "meter-bar",
+    "allocation-bar",
     "nutrition-bars",
     [
       "hierarchical-sheet",
@@ -464,7 +468,11 @@ const SPECIMEN_SPECS = {
     "facts",
     "key-numbers",
     ["chip-cluster", "ChipCluster and FilterChipGroup", { compact: true }],
-    ["option-glyph", "OptionGlyph and KindTag", { compact: true }],
+    [
+      "option-glyph",
+      "OptionGlyph, KindTag and KindExplanation",
+      { compact: true },
+    ],
     ["attribute-icon", undefined, { compact: true }],
     ["icon-tile", "IconTile, DomainDot and MonogramTile", { compact: true }],
     ["person-avatar", undefined, { compact: true }],
@@ -482,7 +490,7 @@ const SPECIMEN_SPECS = {
     ["number-input", undefined, { compact: true }],
     ["quantity-input", undefined, { compact: true }],
     ["foreign-amount-field", "ForeignAmountInput", { compact: true }],
-    ["chips-input", "ChipsInput and AliasesField"],
+    ["chips-input", "ChipsInput and ChipsField"],
     "form-field-group",
     ["form-utils", "FormWrapper and form fields"],
     ["date-span-field", "DateRangeField", { compact: true }],
@@ -525,7 +533,7 @@ const SPECIMEN_SPECS = {
       "Identity marks (EntityIdentityMark, RecordEmoji, EntityIcon, LocationIcon, …)",
       {
         sourceFiles: [
-          "entity/components/record-mark.tsx",
+          "entity/components/record-labels.tsx",
           "entity/components/entity-pill.tsx",
           "entity/components/vendor-cell.tsx",
           "entity/components/member-avatar.tsx",
@@ -845,6 +853,13 @@ const SPECIMEN_SPECS = {
       "ReportChart and ReportList",
       {
         sourceFiles: ["domains/plot/ui/outings/report-kit.tsx"],
+      },
+    ],
+    [
+      "nutrient-week",
+      "Daily nutrient evidence",
+      {
+        sourceFiles: ["domains/meal/ui/diary-nutrient-week.tsx"],
       },
     ],
     [

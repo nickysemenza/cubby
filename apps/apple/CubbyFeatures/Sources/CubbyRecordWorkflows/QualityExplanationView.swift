@@ -474,7 +474,11 @@ private struct QualityExceptionControl: View {
                 } else {
                     HStack(spacing: CubbyTokens.Space.md) {
                         if !permitted.isEmpty, check.state == .gap || check.exception != nil {
-                            Button(check.exception == nil ? "Record exception" : "Edit exception") {
+                            Button(
+                                check.exception == nil
+                                    ? SharedCopy.QualityException.exempt
+                                    : SharedCopy.QualityException.editException
+                            ) {
                                 inspection.exceptionDrafts[check.check] = .init(
                                     reason: check.exception.map(\.reason).flatMap {
                                         permitted.contains($0) ? $0 : nil
@@ -483,7 +487,11 @@ private struct QualityExceptionControl: View {
                             }
                         }
                         if check.exception != nil {
-                            Button("Clear exception") {
+                            Button(
+                                check.state == .excepted
+                                    ? SharedCopy.QualityException.reopenCheck
+                                    : SharedCopy.QualityException.clear
+                            ) {
                                 Task { await inspection.clearException(check.check, appModel) }
                             }
                         }
@@ -522,14 +530,19 @@ private struct QualityExceptionControl: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
-        Picker("Exception reason", selection: draft.reason) {
+        Picker(SharedCopy.QualityException.reason, selection: draft.reason) {
             Text("Choose a reason").tag(DataExceptionReason?.none)
             ForEach(permitted, id: \.self) { Text(label($0)).tag(Optional($0)) }
         }
-        TextField("Exception note", text: draft.note, axis: .vertical)
-            .textFieldStyle(.roundedBorder)
+        TextField(
+            SharedCopy.QualityException.note,
+            text: draft.note,
+            prompt: Text(SharedCopy.QualityException.notePlaceholder),
+            axis: .vertical
+        )
+        .textFieldStyle(.roundedBorder)
         HStack(spacing: CubbyTokens.Space.md) {
-            Button("Save exception") {
+            Button(SharedCopy.QualityException.accept) {
                 Task {
                     await inspection.saveException(check.check, permitted: permitted, appModel)
                 }

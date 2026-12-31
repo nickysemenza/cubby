@@ -23,7 +23,7 @@ import { monthLabel } from "~/domains/project/ui/project-formatting";
 import {
   RecordChartLabel,
   useRecordEmojiById,
-} from "~/entity/components/record-mark";
+} from "~/entity/components/record-labels";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { useEntityMetadata } from "~/entity/metadata";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
@@ -66,6 +66,7 @@ const expenseAnalyzeSearchSchema = z.object(expenseAnalyzeSearchFields);
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 
 import { AllocationShareNote } from "./allocation-share-note";
+import { unpricedExpensesText } from "./expense-summary-metrics";
 import { ExpenseSummaryStrip } from "./expense-summary-strip";
 import { ExpenseTimeline } from "./expense-timeline";
 
@@ -334,6 +335,7 @@ function ExpenseAnalytics({
     byProject,
     byVendor,
   } = data;
+  const unpricedText = unpricedExpensesText(summary);
 
   return (
     <Visualization state={visualization}>
@@ -348,12 +350,8 @@ function ExpenseAnalytics({
             summary={summary}
           />
         )}
-        {summary.unpricedCount > 0 && (
-          <p className="my-0 text-sm text-muted-foreground">
-            {countLabel(summary.unpricedCount, "expense")} without a recorded
-            amount. Dollar totals reflect priced entries, including recorded
-            credits.
-          </p>
+        {unpricedText && (
+          <p className="my-0 text-sm text-muted-foreground">{unpricedText}</p>
         )}
         {!embedded && <ExpenseTimeline data={data} />}
         <AllocationShareNote

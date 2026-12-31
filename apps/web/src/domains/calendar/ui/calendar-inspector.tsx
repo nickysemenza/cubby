@@ -6,6 +6,7 @@ import {
   type CalendarRangeInput,
 } from "@cubby/schemas/calendar";
 import { countLabel } from "@cubby/schemas/values/pluralize";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -121,7 +122,7 @@ function EventDetail({
         )}
         {item.recurring && (
           <Badge size="sm" variant="secondary">
-            Recurring event
+            {SHARED_COPY.calendar.recurringEvent}
           </Badge>
         )}
         <ul aria-label="Calendars" className="flex flex-wrap gap-1.5">
@@ -138,7 +139,7 @@ function EventDetail({
                   ? (members.find(
                       (member) => member.shortcode === source.memberId,
                     )?.label ?? "Member")
-                  : "Shared"}
+                  : SHARED_COPY.calendar.sharedCalendar}
               </span>
             </Badge>
           ))}

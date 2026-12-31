@@ -208,7 +208,7 @@ struct NeedsYouQuestionWireTests {
         #expect(fact.fact == "Payee of a memo-less transfer")
         #expect(fact.searchesTried == ["email", "orders"])
         #expect(fact.supplier == .document)
-        #expect(fact.supplierLabel == "A document")
+        #expect(fact.supplierLabel == "a document")
         #expect(fact.unblocksCount == 7)
         #expect(fact.materialityMinor == 62000)
         #expect(fact.suggestedDropText == "Payment-app CSV export")
@@ -226,7 +226,7 @@ struct NeedsYouQuestionWireTests {
              "actions":[]}
             """)
         #expect(question.missingFact?.suggestedDropText == nil)
-        #expect(question.missingFact?.supplierLabel == "You")
+        #expect(question.missingFact?.supplierLabel == "you")
     }
 
     @Test func listResponseSplitsBandsAndBadgesOnlyAlerts() throws {

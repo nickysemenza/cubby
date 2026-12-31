@@ -12,7 +12,10 @@ import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/
 import { formatCurrency } from "~/lib/number-format";
 import { RecordPillHost } from "~/ui/domain/record-pill";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+} from "~/ui/primitives/error-display";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 
@@ -45,7 +48,7 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
   }));
   const pending = preview.isPending || resolve.isPending;
   const review = preview.data;
-  const error = details.error ?? preview.error ?? resolve.error;
+  const readError = details.error ?? preview.error;
   return (
     <Overlay
       open
@@ -54,7 +57,11 @@ function OrderReview({ id, close }: { id: string; close: () => void }) {
       size="lg"
       cancelLabel="Close"
     >
-      {error && <ErrorDisplay error={error} />}
+      {resolve.error ? (
+        <ActionFailureNotice error={resolve.error} />
+      ) : readError ? (
+        <InlineLoadFailure error={readError} />
+      ) : null}
       {data && recordedExpenses && (
         <>
           <fieldset disabled={pending}>

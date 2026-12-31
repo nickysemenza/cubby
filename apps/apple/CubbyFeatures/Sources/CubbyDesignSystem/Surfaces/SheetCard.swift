@@ -31,23 +31,6 @@ package struct SheetCard<Content: View>: View {
     }
 }
 
-/// The hairline between two rows inside a zero-padding `SheetCard`.
-package struct SheetCardDivider: View {
-    package var inset: CGFloat = CubbyTokens.Space.md
-
-    package init(inset: CGFloat = CubbyTokens.Space.md) {
-        self.inset = inset
-    }
-
-    package var body: some View {
-        Rectangle()
-            .fill(CubbyTokens.hairline)
-            .frame(height: CubbyTokens.hairlineWidth)
-            .padding(.leading, inset)
-            .accessibilityHidden(true)
-    }
-}
-
 /// One step of the flat surface ladder: Tray (10pt, sidebar/edge only), Sheet (8pt, hairline) and
 /// Well (6pt, recessed fill without a stroke).
 package enum SunroomSurface {

@@ -52,6 +52,9 @@ final class RecordPageLoadStore {
     /// What a section that reads for itself last reported (`relation:products` from the catalog).
     private(set) var customLoads: [String: ReadLoad] = [:]
     private(set) var timeline = RecordPageRead<EntityTimelineOut>()
+    private(set) var timelineQuery = EntityTimelineQuery()
+    private(set) var isLoadingTimeline = false
+    private var timelineGeneration = 0
     private(set) var activity = RecordPageRead<[DetailActivityEvent]>()
     private(set) var activityCursor: String?
     private(set) var olderActivityError: String?
@@ -588,10 +591,24 @@ final class RecordPageLoadStore {
 
     func loadTimeline(client: CubbyClient) async {
         guard descriptor.key.nativeActions.contains(.timeline) else { return }
-        timeline.settle(
-            await attempt("timeline") {
-                try await client.timeline(descriptor, filters: EntityFilterState(["ids": [recordID]]))
-            })
+        timelineGeneration += 1
+        let generation = timelineGeneration
+        isLoadingTimeline = true
+        let query = timelineQuery
+        let result = await attempt("timeline") {
+            try await client.timeline(
+                descriptor,
+                filters: EntityFilterState(["ids": [recordID]]),
+                query: query)
+        }
+        guard generation == timelineGeneration else { return }
+        timeline.settle(result)
+        isLoadingTimeline = false
+    }
+
+    func updateTimelineQuery(_ next: EntityTimelineQuery, client: CubbyClient) async {
+        timelineQuery = next
+        await loadTimeline(client: client)
     }
 
     func loadActivity(client: CubbyClient) async {
@@ -847,8 +864,13 @@ final class RecordPageLoadStore {
                 .load { .ready(count: $0.totalCount) } ?? .pending
         }
         if output.hasPrefix("chart:") {
+            // As on web: months that all come to $0 are nothing to draw, unless suggested spend
+            // cancelled out, which the chart still says.
             return charts[String(output.dropFirst("chart:".count))]?
-                .load { $0.isEmpty ? .empty : .ready() } ?? .pending
+                .load { points in
+                    points.contains { ($0.value ?? 0) != 0 || $0.suggestedCents != nil }
+                        ? .ready() : .empty
+                } ?? .pending
         }
         if output.hasPrefix("report:") {
             let rawSlot = String(output.dropFirst("report:".count))

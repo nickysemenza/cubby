@@ -39,6 +39,11 @@ extension CubbyClient {
                 domain: domain?.rawValue))
     }
 
+    /// One record's open Needs you questions (`workQueue.forRecord`).
+    public func recordNeedsYou(id: String) async throws -> [NeedsYouQuestionWire] {
+        try await native_workQueue_forRecord(body: WorkQueueRecordInput(id: id)).items
+    }
+
     /// Answers one question with one of its offered actions.
     public func decideNeedsYou(questionId: String, actionId: String) async throws
         -> MachineryDecideOutput
@@ -348,14 +353,9 @@ extension NeedsYouMissingFact {
         return drop
     }
 
-    /// Who can supply the fact, in words.
+    /// Who can supply the fact, in words (`NEEDS_YOU_SUPPLIER_LABELS`).
     public var supplierLabel: String {
-        switch supplier {
-        case .member: "You"
-        case .connector: "A connected account"
-        case .document: "A document"
-        case .unrecognized(let raw): raw
-        }
+        SharedConstants.needsYouSupplierLabels[supplier.rawValue] ?? supplier.rawValue
     }
 }
 

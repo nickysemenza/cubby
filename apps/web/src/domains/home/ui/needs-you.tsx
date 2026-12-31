@@ -10,7 +10,7 @@ import {
   useNeedsYouDecision,
 } from "~/entity/machinery/needs-you-triage";
 import { Badge } from "~/ui/primitives/badge";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
@@ -88,10 +88,16 @@ function NeedsYouRows() {
   const remaining = data.items.filter(
     (item) => !decision.answered.has(item.id),
   );
-  const priority = remaining
-    .filter(isNeedsYouAlert)
-    .slice(0, TODAY_PRIORITY_ROWS);
-  const laterGroups = Math.max(0, data.clusterCount - priority.length);
+  const priority: typeof remaining = [];
+  const visibleClusters = new Set<string>();
+  for (const item of remaining) {
+    if (!isNeedsYouAlert(item)) continue;
+    if (visibleClusters.has(item.clusterKey)) continue;
+    if (visibleClusters.size >= TODAY_PRIORITY_ROWS) break;
+    visibleClusters.add(item.clusterKey);
+    priority.push(item);
+  }
+  const laterGroups = Math.max(0, data.clusterCount - visibleClusters.size);
   const clear = data.totalCount === 0 && !summary.isError;
   const optionalOnly =
     data.alertCount === 0 && data.missingFactCount > 0 && !summary.isError;
@@ -99,7 +105,7 @@ function NeedsYouRows() {
   return (
     <NeedsYouSection alertCount={data.alertCount}>
       {summary.isError ? (
-        <ErrorDisplay
+        <InlineLoadFailure
           title="Needs you refresh"
           error={summary.error}
           onRetry={() => void summary.refetch()}

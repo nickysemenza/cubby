@@ -1,4 +1,7 @@
-import { NEEDS_YOU_ANOMALY_LABELS } from "@cubby/schemas/needs-you";
+import {
+  NEEDS_YOU_ANOMALY_LABELS,
+  NEEDS_YOU_SUPPLIER_LABELS,
+} from "@cubby/schemas/needs-you";
 import type {
   NeedsYouActionWire,
   NeedsYouAiSuggestion,
@@ -9,6 +12,7 @@ import type {
   NeedsYouUrgency,
 } from "@cubby/schemas/needs-you";
 import { countLabel } from "@cubby/schemas/values/pluralize";
+import { fillCopy, SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { cn } from "cn";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -131,7 +135,7 @@ export function UrgencyBadge({ item }: { item: NeedsYouQuestionWire }) {
         className="inline-flex items-center gap-1"
       >
         <Badge variant="signal" size="sm" radius="full">
-          Alert
+          {SHARED_COPY.needsYou.alert}
         </Badge>
         {item.anomaly ? (
           <Badge variant="urgency" size="sm" radius="full">
@@ -148,7 +152,7 @@ export function UrgencyBadge({ item }: { item: NeedsYouQuestionWire }) {
       size="sm"
       radius="full"
     >
-      Missing fact
+      {SHARED_COPY.needsYou.missingFact}
     </Badge>
   );
 }
@@ -177,16 +181,10 @@ function AnomalyNote({
   );
 }
 
-const SUPPLIER_LABELS: Record<NeedsYouMissingFact["supplier"], string> = {
-  member: "you",
-  connector: "a connector",
-  document: "a document",
-};
-
 /**
  * The one fact automation could not find: what it is, the money at stake,
  * how many records it unblocks, who can supply it, where Cubby already
- * looked and, when one file would clear many rows, the bulk drop to make.
+ * looked and, when one file would clear many records, the bulk drop to make.
  */
 function MissingFactNote({
   missingFact,
@@ -196,6 +194,12 @@ function MissingFactNote({
   className?: string;
 }) {
   const drop = missingFact.suggestedDrop?.trim();
+  const unblocksText =
+    missingFact.unblocksCount === 1
+      ? SHARED_COPY.needsYou.unblocksOne
+      : fillCopy(SHARED_COPY.needsYou.unblocksMany, {
+          count: formatCount(missingFact.unblocksCount),
+        });
   return (
     <div
       data-testid="needs-you-missing-fact"
@@ -203,18 +207,21 @@ function MissingFactNote({
     >
       <p className="min-w-0 text-foreground">{missingFact.fact}</p>
       <p className="flex min-w-0 flex-wrap gap-x-2 gap-y-0.5 text-muted-foreground">
-        <span className="font-mono tabular-nums">
-          {formatCurrency(missingFact.materialityMinor / 100)}
-        </span>
+        {missingFact.materialityMinor > 0 ? (
+          <span className="font-mono tabular-nums">
+            {formatCurrency(missingFact.materialityMinor / 100)}
+          </span>
+        ) : null}
+        {missingFact.unblocksCount > 0 ? <span>{unblocksText}</span> : null}
         <span>
-          unblocks{" "}
-          {countLabel(missingFact.unblocksCount, "row", { formatted: true })}
+          {fillCopy(SHARED_COPY.needsYou.fromSupplier, {
+            supplier: NEEDS_YOU_SUPPLIER_LABELS[missingFact.supplier],
+          })}
         </span>
-        <span>from {SUPPLIER_LABELS[missingFact.supplier]}</span>
       </p>
       {missingFact.searchesTried.length ? (
         <div className="min-w-0 text-muted-foreground">
-          <span>Already searched:</span>
+          <span>{SHARED_COPY.needsYou.alreadySearched}</span>
           <ul className="mt-0.5 list-disc pl-4">
             {missingFact.searchesTried.map((search) => (
               <li key={search} className="min-w-0">
@@ -230,7 +237,9 @@ function MissingFactNote({
           data-testid="needs-you-suggested-drop"
           className="px-2.5 py-2 text-xs"
         >
-          <AlertTitle className="text-xs">Fastest fix</AlertTitle>
+          <AlertTitle className="text-xs">
+            {SHARED_COPY.needsYou.fastestFix}
+          </AlertTitle>
           <AlertDescription className="text-xs">{drop}</AlertDescription>
         </Alert>
       ) : null}
@@ -311,7 +320,9 @@ export function AiSuggestionNote({
       <AiConfidenceBadge confidence={suggestion.confidence} />
       {action ? (
         <span className="font-medium text-foreground">
-          Suggests {labelFor(action)}
+          {fillCopy(SHARED_COPY.needsYou.suggests, {
+            action: labelFor(action),
+          })}
         </span>
       ) : null}
       <span className="min-w-0 basis-full sm:basis-auto">

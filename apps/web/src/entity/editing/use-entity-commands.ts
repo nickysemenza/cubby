@@ -179,6 +179,7 @@ const kernelOptionsFor = (entity: string) => {
 export interface EntityCommands<E extends EditableEntity> {
   readonly isPending: boolean;
   readonly issues: readonly EntityEditIssue[];
+  readonly error: unknown;
   /** Execute a semantic command already built by an entity definition. */
   commit(build: EntityEditBuildResult<E>): Promise<EntityEditResult<E>>;
   /** Submit a complete payload from a rich form adapter. Semantic field forms
@@ -238,6 +239,7 @@ export function useEntityCommands<E extends EditableEntity>(
   const [buildingCount, setBuildingCount] = useState(0);
   const port = options?.mutationPort ?? productionPort;
   const [issues, setIssues] = useState<readonly EntityEditIssue[]>([]);
+  const [lastError, setLastError] = useState<unknown>(null);
   // Spreading the descriptor's options is what carries `meta` — and with it the
   // operation id the root MutationCache resolves the fan-out from. The kernel
   // descriptor's policy reads the COMMAND's `entity`, which is exactly what
@@ -267,6 +269,7 @@ export function useEntityCommands<E extends EditableEntity>(
   const executeResult = useCallback(
     async (command: EntityEditCommand<E>): Promise<EntityEditResult<E>> => {
       setIssues([]);
+      setLastError(null);
       try {
         const execution = await executeCommand(command);
         if (execution.operation === "delete") {
@@ -293,6 +296,7 @@ export function useEntityCommands<E extends EditableEntity>(
       } catch (error) {
         const nextIssues = issuesFromRefusal(error);
         setIssues(nextIssues);
+        setLastError(error);
         return { ok: false, issues: nextIssues };
       }
     },
@@ -441,6 +445,7 @@ export function useEntityCommands<E extends EditableEntity>(
     isPending:
       buildingCount > 0 || mutation.isPending || bulkMutation.isPending,
     issues,
+    error: lastError,
     commit,
     submit,
     create,

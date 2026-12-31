@@ -2,12 +2,11 @@ import type { ProjectReportOut } from "@cubby/schemas/project-report";
 import { cn } from "cn";
 import type { ReactNode } from "react";
 
-import type { SunroomPattern } from "~/lib/chart-theme";
 import {
-  ChartInlineLegend,
-  LineSwatch,
-  patternFill,
-} from "~/ui/data-ink/chart-card";
+  AllocationBar,
+  type AllocationSegment,
+} from "~/ui/data-ink/allocation-bar";
+import { ChartInlineLegend, ChartSwatch } from "~/ui/data-ink/chart-card";
 
 import { hireOutRows, uncoveredSpend } from "./report-figures";
 import {
@@ -18,61 +17,23 @@ import {
   roundedRange,
 } from "./report-parts";
 
-interface Segment {
-  value: number;
-  color: string;
-  pattern?: SunroomPattern;
-}
-
-const paidPart = (value: number): Segment => ({ value, color: PAID_COLOR });
-const extraPart = (value: number): Segment => ({
+const paidPart = (value: number): AllocationSegment => ({
+  id: "paid",
+  value,
+  color: PAID_COLOR,
+});
+const extraPart = (value: number): AllocationSegment => ({
+  id: "extra",
   value,
   color: ESTIMATE_COLOR,
   pattern: "dots",
 });
-const markupPart = (value: number): Segment => ({
+const markupPart = (value: number): AllocationSegment => ({
+  id: "markup",
   value,
   color: ESTIMATE_COLOR,
   pattern: "hatch",
 });
-
-/** Segments laid end to end from one shared zero line. */
-function StackedBar({
-  segments,
-  scale,
-  marker,
-}: {
-  segments: readonly Segment[];
-  scale: number;
-  /** A line across the bar, where the hired price falls short of it. */
-  marker?: number;
-}) {
-  const share = (value: number) => `${(Math.max(0, value) / scale) * 100}%`;
-  return (
-    <span aria-hidden className="relative flex h-5 min-w-0">
-      {segments.map(({ value, color, pattern }) =>
-        value > 0 ? (
-          <span
-            key={`${color}-${pattern ?? "solid"}`}
-            className="min-w-0.5 rounded-[3px] border-r-2 border-transparent bg-clip-padding [print-color-adjust:exact]"
-            style={{ width: share(value) }}
-          >
-            <span
-              className="block h-full rounded-[3px] [print-color-adjust:exact]"
-              style={patternFill(color, pattern)}
-            />
-          </span>
-        ) : null,
-      )}
-      {marker === undefined ? null : (
-        <span
-          className="absolute -inset-y-1 w-0.5 bg-foreground [print-color-adjust:exact]"
-          style={{ left: share(marker) }}
-        />
-      )}
-    </span>
-  );
-}
 
 function TotalRow({
   label,
@@ -147,21 +108,33 @@ export function HireOutCost({
         />
         <ol className="m-0 flex list-none flex-col gap-4 p-0">
           <TotalRow label="You paid" value={money(paid)}>
-            <StackedBar scale={totalScale} segments={[paidPart(paid)]} />
+            <AllocationBar
+              track={false}
+              className="h-5"
+              scale={totalScale}
+              segments={[paidPart(paid)]}
+            />
           </TotalRow>
           <TotalRow
             label="Hiring each trade"
             detail={roundedRange(direct)}
             value={roundedMoney(direct.likely)}
           >
-            <StackedBar scale={totalScale} segments={toDirect} />
+            <AllocationBar
+              track={false}
+              className="h-5"
+              scale={totalScale}
+              segments={toDirect}
+            />
           </TotalRow>
           <TotalRow
             label="Using a general contractor"
             detail={roundedRange(withGc)}
             value={roundedMoney(withGc.likely)}
           >
-            <StackedBar
+            <AllocationBar
+              track={false}
+              className="h-5"
               scale={totalScale}
               segments={[...toDirect, markupPart(gcMarkup.likely)]}
             />
@@ -176,7 +149,11 @@ export function HireOutCost({
           <TradeRows rows={rows} scale={tradeScale} />
           {overpaid ? (
             <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <LineSwatch color="var(--foreground)" className="rotate-90" />
+              <ChartSwatch
+                color="var(--foreground)"
+                mark="line"
+                className="rotate-90"
+              />
               The hired price, where you paid more than it
             </p>
           ) : null}
@@ -221,7 +198,9 @@ function TradeRows({
             >
               <span>{row.label}</span>
               <span className="order-last col-span-4 @2xl:order-none @2xl:col-span-1">
-                <StackedBar
+                <AllocationBar
+                  track={false}
+                  className="h-5"
                   scale={scale}
                   segments={[
                     paidPart(row.paid),

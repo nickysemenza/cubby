@@ -51,24 +51,40 @@ private struct IconSlot: ViewModifier {
 /// the raw server message, and Retry. A section or slot beside loaded content uses
 /// `InlineLoadFailure` instead.
 package struct LoadFailureView: View {
-    package let title: String
+    package let headline: String
     package let diagnostic: ErrorDiagnostic
     package let retry: @MainActor () async -> Void
 
+    /// Names what failed to load ("Couldn't load <title>."), matching web's `LoadFailureView`.
     package init(title: String, diagnostic: ErrorDiagnostic, retry: @escaping @MainActor () async -> Void) {
-        self.title = title
+        self.headline = SharedCopy.Failure.couldNotLoad(title: title)
+        self.diagnostic = diagnostic
+        self.retry = retry
+    }
+
+    /// Full headline when the failed action is not a load (for example, search or photo reading).
+    package init(
+        headline: String,
+        diagnostic: ErrorDiagnostic,
+        retry: @escaping @MainActor () async -> Void
+    ) {
+        self.headline = headline
         self.diagnostic = diagnostic
         self.retry = retry
     }
 
     package var body: some View {
         ContentUnavailableView {
-            Label(title, icon: .warning)
+            Label(headline, icon: .warning)
         } description: {
             DiagnosticMessage(diagnostic: diagnostic)
         } actions: {
-            Button("Retry") { Task { await retry() } }
-                .buttonStyle(.bordered)
+            Button {
+                Task { await retry() }
+            } label: {
+                Label(SharedCopy.Failure.retry, icon: .refresh)
+            }
+            .buttonStyle(.bordered)
         }
     }
 }
@@ -77,20 +93,28 @@ package extension LoadFailureView {
     init(title: String, message: String, retry: @escaping @MainActor () async -> Void) {
         self.init(title: title, diagnostic: .from(message: message), retry: retry)
     }
+
+    init(headline: String, message: String, retry: @escaping @MainActor () async -> Void) {
+        self.init(headline: headline, diagnostic: .from(message: message), retry: retry)
+    }
 }
 
 /// A failed load inside a section or slot whose siblings stay visible. The warning tone is paired
-/// with the symbol, never color alone. `isRetrying` keeps the message up while a retry runs.
+/// with the symbol, never color alone. `title`, when set, names what failed to load
+/// ("Couldn't load <title>."). `isRetrying` keeps the message up while a retry runs.
 package struct InlineLoadFailure: View {
+    package var title: String?
     package let diagnostic: ErrorDiagnostic
     package var isRetrying = false
     package let retry: @MainActor () async -> Void
 
     package init(
+        title: String? = nil,
         diagnostic: ErrorDiagnostic,
         isRetrying: Bool = false,
         retry: @escaping @MainActor () async -> Void
     ) {
+        self.title = title
         self.diagnostic = diagnostic
         self.isRetrying = isRetrying
         self.retry = retry
@@ -101,7 +125,13 @@ package struct InlineLoadFailure: View {
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Label {
-                DiagnosticMessage(diagnostic: diagnostic)
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    if let title {
+                        Text(SharedCopy.Failure.couldNotLoad(title: title))
+                            .font(.callout.weight(.medium))
+                    }
+                    DiagnosticMessage(diagnostic: diagnostic)
+                }
             } icon: {
                 Image(.warning)
             }
@@ -115,7 +145,7 @@ package struct InlineLoadFailure: View {
                 Button {
                     Task { await retry() }
                 } label: {
-                    Label("Retry", icon: .refresh)
+                    Label(SharedCopy.Failure.retry, icon: .refresh)
                         .lineLimit(1)
                         .frame(
                             minWidth: retryTarget,
@@ -127,7 +157,7 @@ package struct InlineLoadFailure: View {
                 .disabled(isRetrying)
                 .fixedSize()
                 .layoutPriority(1)
-                if isRetrying { LoadingIndicator(label: "Retrying") }
+                if isRetrying { LoadingIndicator(label: SharedCopy.Loading.retrying) }
             }
         }
     }
@@ -136,8 +166,14 @@ package struct InlineLoadFailure: View {
 }
 
 package extension InlineLoadFailure {
-    init(message: String, isRetrying: Bool = false, retry: @escaping @MainActor () async -> Void) {
-        self.init(diagnostic: .from(message: message), isRetrying: isRetrying, retry: retry)
+    init(
+        title: String? = nil,
+        message: String,
+        isRetrying: Bool = false,
+        retry: @escaping @MainActor () async -> Void
+    ) {
+        self.init(
+            title: title, diagnostic: .from(message: message), isRetrying: isRetrying, retry: retry)
     }
 }
 
@@ -146,13 +182,13 @@ package extension InlineLoadFailure {
 /// mutation, so the caller owns `canRetry` (still valid, nothing in flight); pass no `retry`
 /// where the failed action's own control is how the user tries again.
 package struct ActionFailureNotice: View {
-    package var title = "Couldn't save"
+    package var title = SharedCopy.Failure.couldNotSave
     package let diagnostic: ErrorDiagnostic
     package var canRetry = true
     package var retry: (() -> Void)?
 
     package init(
-        title: String = "Couldn't save",
+        title: String = SharedCopy.Failure.couldNotSave,
         diagnostic: ErrorDiagnostic,
         canRetry: Bool = true,
         retry: (() -> Void)? = nil
@@ -182,7 +218,7 @@ package struct ActionFailureNotice: View {
                 // Borderless so a List row fires only the button, not a row-wide tap.
                 // The frame sits inside the label: outside it, it grows layout but not the hit area.
                 Button(action: retry) {
-                    Text("Retry")
+                    Text(SharedCopy.Failure.retry)
                         .frame(
                             minWidth: CubbyTokens.touchTarget,
                             minHeight: CubbyTokens.touchTarget, alignment: .leading
@@ -197,8 +233,12 @@ package struct ActionFailureNotice: View {
 }
 
 package extension ActionFailureNotice {
-    init(title: String = "Couldn't save", message: String, canRetry: Bool = true, retry: (() -> Void)? = nil)
-    {
+    init(
+        title: String = SharedCopy.Failure.couldNotSave,
+        message: String,
+        canRetry: Bool = true,
+        retry: (() -> Void)? = nil
+    ) {
         self.init(title: title, diagnostic: .from(message: message), canRetry: canRetry, retry: retry)
     }
 }
@@ -248,11 +288,11 @@ package struct DiagnosticMessage: View {
 
     @ViewBuilder private var actions: some View {
         if diagnostic.hasTechnicalDetails {
-            Button("Details") { showingDetails = true }
+            Button(SharedCopy.Diagnostics.details) { showingDetails = true }
         }
-        DiagnosticCopyButton(title: "Copy", text: diagnostic.copyableReport)
+        DiagnosticCopyButton(title: SharedCopy.Diagnostics.copy, text: diagnostic.copyableReport)
         if let url = diagnostic.serverSentryURL ?? diagnostic.clientSentryURL {
-            Link(destination: url) { Label("Sentry", icon: .externalLink) }
+            Link(destination: url) { Label(SharedCopy.Diagnostics.sentry, icon: .externalLink) }
         }
     }
 }
@@ -261,9 +301,9 @@ package struct DiagnosticMessage: View {
 /// VoiceOver. Use the plain initializer inline (a button spinner, a row); use `.screen(label:)`
 /// when it is the entire body of a loading screen, centered and filling the available space.
 package struct LoadingIndicator: View {
-    package var label: String = "Loading"
+    package var label: String = SharedCopy.Loading.label
 
-    package init(label: String = "Loading") {
+    package init(label: String = SharedCopy.Loading.label) {
         self.label = label
     }
 
@@ -277,7 +317,7 @@ package struct LoadingIndicator: View {
         .accessibilityElement(children: .combine)
     }
 
-    package static func screen(label: String = "Loading") -> some View {
+    package static func screen(label: String = SharedCopy.Loading.label) -> some View {
         ProgressView(label)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -286,7 +326,7 @@ package struct LoadingIndicator: View {
     /// overlays) that still speaks a label to VoiceOver (or stays hidden when sibling text names
     /// the work).
     package static func spinner(
-        label: String = "Loading",
+        label: String = SharedCopy.Loading.label,
         controlSize: ControlSize = .small,
         hiddenFromAccessibility: Bool = false
     ) -> some View {

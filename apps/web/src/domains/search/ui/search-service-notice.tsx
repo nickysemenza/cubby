@@ -1,5 +1,5 @@
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 
@@ -41,7 +41,7 @@ export function SearchServiceNotice({
     );
   }
   if (error) {
-    return <ErrorDisplay error={error} title={title} onRetry={onRetry} />;
+    return <InlineLoadFailure error={error} title={title} onRetry={onRetry} />;
   }
   if (status === "unavailable") {
     return (

@@ -1,3 +1,4 @@
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { cn } from "cn";
 
 import { Spinner } from "~/ui/primitives/spinner";
@@ -8,7 +9,7 @@ import { Spinner } from "~/ui/primitives/spinner";
  * page or list; this is for a slot, a dialog body or a "Loading more…" row.
  */
 export function LoadingLine({
-  label = "Loading…",
+  label = SHARED_COPY.loading.label,
   align = "start",
   className,
 }: {

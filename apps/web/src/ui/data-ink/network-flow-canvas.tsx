@@ -9,7 +9,6 @@ import {
   Position,
   ReactFlow,
   type ReactFlowInstance,
-  useViewportStore,
 } from "@xyflow/react";
 import { cn } from "cn";
 import {
@@ -27,8 +26,8 @@ import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { MaximizeIcon } from "~/ui/icons/maximize.gen";
 import { ZoomInIcon } from "~/ui/icons/zoom-in.gen";
 import { ZoomOutIcon } from "~/ui/icons/zoom-out.gen";
-import { Button } from "~/ui/primitives/button";
 
+import { GraphDockButton, GraphZoomReadout } from "./graph-flow-primitives";
 import type { NetworkChartLink, NetworkChartNode } from "./network-chart";
 
 import "@xyflow/react/dist/style.css";
@@ -123,17 +122,6 @@ const NetworkFlowNodeCard = memo(function NetworkFlowNodeCard({
 });
 
 const NODE_TYPES = { network: NetworkFlowNodeCard };
-
-function ZoomReadout() {
-  const zoom = useViewportStore((state) =>
-    Math.round(state.transform[2] * 100),
-  );
-  return (
-    <span className="min-w-10 text-center text-2xs font-medium text-muted-foreground tabular-nums">
-      {zoom}%
-    </span>
-  );
-}
 
 /** Deterministic spring-force layout settled synchronously in O(iters * (N² + E)). */
 function layoutNetwork(
@@ -434,11 +422,8 @@ export function NetworkFlowCanvas({
           <Background variant={BackgroundVariant.Dots} gap={24} size={1.2} />
           <Panel position="bottom-left" className="m-2!">
             <div className="flex items-center gap-0.5 rounded-lg bg-card/95 p-1 shadow-xs ring-1 ring-border backdrop-blur-sm">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                mobileSize="compact"
-                aria-label="Zoom out"
+              <GraphDockButton
+                label="Zoom out"
                 onClick={() =>
                   void flowRef.current?.zoomOut({
                     duration: reducedMotion ? 0 : 150,
@@ -446,13 +431,16 @@ export function NetworkFlowCanvas({
                 }
               >
                 <ZoomOutIcon className="size-3.5" aria-hidden />
-              </Button>
-              <ZoomReadout />
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                mobileSize="compact"
-                aria-label="Zoom in"
+              </GraphDockButton>
+              <GraphZoomReadout
+                onReset={() =>
+                  void flowRef.current?.zoomTo(1, {
+                    duration: reducedMotion ? 0 : 150,
+                  })
+                }
+              />
+              <GraphDockButton
+                label="Zoom in"
                 onClick={() =>
                   void flowRef.current?.zoomIn({
                     duration: reducedMotion ? 0 : 150,
@@ -460,16 +448,10 @@ export function NetworkFlowCanvas({
                 }
               >
                 <ZoomInIcon className="size-3.5" aria-hidden />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                mobileSize="compact"
-                aria-label="Fit network"
-                onClick={fitAll}
-              >
+              </GraphDockButton>
+              <GraphDockButton label="Fit network" onClick={fitAll}>
                 <MaximizeIcon className="size-3.5" aria-hidden />
-              </Button>
+              </GraphDockButton>
             </div>
           </Panel>
         </ReactFlow>

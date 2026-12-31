@@ -29,7 +29,8 @@ enum SpendMonth {
             id: item.month,
             label: days(item.month).flatMap { DatePresentation.format(day: $0.first, as: .monthShortYear) }
                 ?? item.month,
-            value: amount, valueText: ValueFormat.currency(amount))
+            value: amount, valueText: ValueFormat.currency(amount),
+            suggestedCents: item.suggestedCents)
     }
 }
 
@@ -82,7 +83,11 @@ struct GlanceSpendCell: View {
     var body: some View {
         GlanceCell(label: label, icon: .money) {
             if let points = shared.points {
-                GlanceFigure(figure: ValueFormat.currency(points.reduce(0) { $0 + ($1.value ?? 0) }))
+                GlanceFigure(figure: ValueFormat.currency(PeriodSeries.total(points)))
+                if let note = PlotAdapter.suggestedNote(points) {
+                    Text(note).font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
                 PeriodSeriesChart(points: points, mark: .bar, label: label, selection: $selection)
                     .frame(maxWidth: 240, alignment: .leading)
                 footer(points)
@@ -202,13 +207,17 @@ private struct SpendTrendView: View {
                     "Range", selection: $months,
                     options: [3, 6, 12].filter { $0 <= points.count }.map { ($0, "\($0) months") })
                 HStack(alignment: .firstTextBaseline) {
-                    Text(ValueFormat.currency(shown.reduce(0) { $0 + ($1.value ?? 0) }))
+                    Text(ValueFormat.currency(PeriodSeries.total(shown)))
                         .font(.cubbyFigure)
                     Spacer(minLength: CubbyTokens.Space.sm)
                     Text(Self.average(shown)).font(.callout.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
-                PeriodSeriesStrip(
+                if let note = PlotAdapter.suggestedNote(shown) {
+                    Text(note).font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                SparkStrip(
                     points: shown,
                     mark: .bar,
                     label: title,

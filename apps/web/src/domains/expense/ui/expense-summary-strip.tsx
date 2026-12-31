@@ -1,54 +1,52 @@
 import { formatCurrency } from "~/lib/number-format";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
 
-interface ExpenseSummary {
-  actual: number;
-  committed: number;
-  credits: number;
-  net: number;
-  count: number;
-}
+import {
+  type ExpenseSummaryAmounts,
+  type ExpenseSummaryBasis,
+  expenseSummaryMetrics,
+} from "./expense-summary-metrics";
 
 export function ExpenseSummaryStrip({
   summary,
   basis = "ledger",
   loading = false,
 }: {
-  summary?: ExpenseSummary;
-  basis?: "ledger" | "allocation" | "project";
+  summary?: ExpenseSummaryAmounts & { count: number };
+  basis?: ExpenseSummaryBasis;
   loading?: boolean;
 }) {
-  const label = (value: string) =>
-    basis === "allocation" ? `Allocated ${value.toLowerCase()}` : value;
-  const money = (value: number | undefined) =>
-    value === undefined ? "Unavailable" : formatCurrency(value);
-  const metrics = [
-    [label("Recorded charges"), money(summary?.actual), true],
-    [label("Committed"), money(summary?.committed), true],
-    [label("Credits"), money(summary ? -summary.credits : undefined), true],
-    [
-      basis === "project" ? "Project net" : label("Net with commitments"),
-      money(summary?.net),
-      true,
-    ],
-    ...(basis === "project"
-      ? []
-      : [["Count", summary?.count ?? "Unavailable", false] as const]),
-  ] as const;
-
+  const metrics = expenseSummaryMetrics(summary, basis);
+  const showsCount = basis !== "project";
   return (
     <KeyNumbers
       layout="strip"
       label="Spend summary"
-      loadingCount={metrics.length}
+      loadingCount={metrics.length + (showsCount ? 1 : 0)}
       items={
         loading
           ? []
-          : metrics.map(([label, value, isMoney]) => ({
-              label,
-              value,
-              money: isMoney && summary !== undefined,
-            }))
+          : [
+              ...metrics.map(({ id, label, amount, missing, tone }) => ({
+                id,
+                label,
+                value:
+                  amount === undefined
+                    ? (missing ?? "Unavailable")
+                    : formatCurrency(amount),
+                money: amount !== undefined,
+                tone,
+              })),
+              ...(showsCount
+                ? [
+                    {
+                      id: "count",
+                      label: "Count",
+                      value: summary?.count ?? "Unavailable",
+                    },
+                  ]
+                : []),
+            ]
       }
     />
   );

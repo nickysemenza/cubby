@@ -91,6 +91,22 @@ describe("SharedPortionBalancer", () => {
     expect(await amount("Sam")).toHaveValue("");
   });
 
+  it("edits a previously chosen recipe portion on the existing preparation", async () => {
+    const portion = portionFixture(DINERS[0], DINNER, 90);
+    const save = setup({ portions: [portion] });
+    fireEvent.change(await amount("Alex"), { target: { value: "120" } });
+    press("Save portions");
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0]?.[0].changes).toEqual([
+      {
+        action: "set",
+        mealId: DINNER,
+        ledgerPartyId: DINERS[0].id,
+        amount: { value: 120, unit: "g" },
+      },
+    ]);
+  });
+
   it("refits an untouched suggestion around food shared with guests", async () => {
     setup();
     expect(await amount("Alex")).toHaveValue("150");

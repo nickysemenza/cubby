@@ -23,7 +23,7 @@ import { CloseIcon } from "~/ui/icons/close.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Section } from "~/ui/surfaces/section";
 
@@ -555,7 +555,7 @@ class SpecimenBoundary extends Component<
     if (this.state.error != null)
       return (
         <div data-ui-catalog-error={this.props.title}>
-          <ErrorDisplay
+          <InlineLoadFailure
             error={this.state.error}
             title={this.props.title}
             onRetry={() => this.setState({ error: null })}

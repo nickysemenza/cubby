@@ -10,10 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState, type ReactNode } from "react";
 
-import {
-  suggestedFooterRows,
-  suggestedSpendText,
-} from "~/domains/expense/ui/suggested-spend";
+import { suggestedFooterRows } from "~/domains/expense/ui/suggested-spend";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { EntityIcon } from "~/entity/entities";
@@ -28,6 +25,7 @@ import {
   formatCurrency,
   formatDecimal,
 } from "~/lib/number-format";
+import { suggestedSpendText } from "~/lib/suggested-spend";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { heatBucket } from "~/ui/data-ink/heat-scale";
@@ -53,7 +51,7 @@ import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -567,7 +565,7 @@ function ProjectMatrixWorkspace() {
       </div>
 
       {error && (
-        <ErrorDisplay
+        <InlineLoadFailure
           error={error}
           onRetry={() => {
             void projectsQuery.refetch();

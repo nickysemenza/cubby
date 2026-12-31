@@ -42,7 +42,7 @@ import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Section } from "~/ui/surfaces/section";
@@ -525,7 +525,7 @@ export function LocationCategoryMatrix() {
         </div>
 
         {error && (
-          <ErrorDisplay
+          <InlineLoadFailure
             error={error}
             onRetry={() => {
               void locationsTreeQuery.refetch();

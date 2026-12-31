@@ -21,7 +21,7 @@ import { formatCount } from "~/lib/number-format";
 import { scheduledJobDescriptor } from "~/lib/schedule-descriptors";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Switch } from "~/ui/primitives/switch";
 import { Row } from "~/ui/surfaces/row";
@@ -181,7 +181,7 @@ function MailImportSettingsBody({
       {status.isLoading ? (
         <StatusText>Loading connected mailboxes…</StatusText>
       ) : null}
-      {status.error ? <ErrorDisplay error={status.error} /> : null}
+      {status.error ? <InlineLoadFailure error={status.error} /> : null}
       {status.data && mailboxes.length === 0 ? (
         <Description size="xs">
           {isOther && target
@@ -440,7 +440,7 @@ export function HouseholdHistoryCrawlSettings() {
     return <StatusText>Loading history crawl setting…</StatusText>;
   }
   if (status.error) {
-    return <ErrorDisplay error={status.error} />;
+    return <InlineLoadFailure error={status.error} />;
   }
 
   return (

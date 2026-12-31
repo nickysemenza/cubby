@@ -18,7 +18,7 @@ import type {
 import { DependencyGraphViewer } from "~/ui/data-ink/dependency-graph-viewer";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -122,7 +122,7 @@ export function WorkDependencyGraph({
       {isLoading ? (
         <output>Loading work graph…</output>
       ) : isError ? (
-        <ErrorDisplay
+        <InlineLoadFailure
           error={error}
           title="work relationships"
           onRetry={() => void refetch()}

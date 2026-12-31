@@ -702,7 +702,7 @@ private struct EntityPickerComparison: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(role).font(.caption2).foregroundStyle(.secondary)
             HStack(spacing: CubbyTokens.Space.xs) {
-                Thumb(
+                MediaCover(
                     url: row.imageURL, size: 20, symbol: descriptor.recordSymbol(in: row),
                     emoji: descriptor.recordEmoji(in: row)
                 )

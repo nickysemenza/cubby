@@ -8,7 +8,7 @@ import { TASK_STATUS_LABELS } from "@cubby/schemas/task-fields";
 import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 
-import { RecordMark } from "~/entity/components/record-mark";
+import { RecordEmoji } from "~/entity/components/record-emoji";
 import { entities, entityDetailParams } from "~/entity/entities";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { getStatusChartColor } from "~/ui/data-ink/status-tone";
@@ -123,7 +123,7 @@ export function TaskStatusBoard({
             title={row.name}
           >
             <span className="inline-flex max-w-full items-center gap-1">
-              <RecordMark entity="project" emoji={row.emoji} size={12} />
+              <RecordEmoji entity="project" emoji={row.emoji} size={12} />
               <span className="truncate">{row.name}</span>
             </span>
           </Link>
@@ -132,7 +132,7 @@ export function TaskStatusBoard({
             title={row.name}
             className="inline-flex max-w-full items-center gap-1"
           >
-            <RecordMark entity="project" emoji={row.emoji} size={12} />
+            <RecordEmoji entity="project" emoji={row.emoji} size={12} />
             <span className="truncate">{row.name}</span>
           </span>
         ),

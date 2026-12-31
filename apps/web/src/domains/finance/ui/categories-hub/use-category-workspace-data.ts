@@ -3,10 +3,10 @@ import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { addSuggested } from "~/domains/expense/ui/suggested-spend";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
+import { addSuggested } from "~/lib/suggested-spend";
 
 export type ProductCategoryRow = ListRowOf<"productCategory">;
 export type SpendingCategoryRow = ListRowOf<"spendingCategory">;

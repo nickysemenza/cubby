@@ -8,7 +8,7 @@
 
         var body: some View {
             HStack(spacing: CubbyTokens.Space.md) {
-                Thumb(url: piece.imageURL, size: 44, symbol: .apparel)
+                MediaCover(url: piece.imageURL, size: 44, symbol: .apparel)
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(piece.title).font(.subheadline.weight(.semibold))
                     if let shade = piece.shade, shade.displayName != nil {

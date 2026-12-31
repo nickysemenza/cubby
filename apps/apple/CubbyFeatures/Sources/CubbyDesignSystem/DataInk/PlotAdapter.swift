@@ -287,10 +287,22 @@ nonisolated package enum PlotAdapter {
     /// How much of a lane's window total rests on suggestions, worded as web
     /// `suggestedSpendText`. `readsBucket` names the window, since a bucket's part is not known.
     package nonisolated static func suggestedNote(_ lane: PlotLane, readsBucket: Bool = false) -> String? {
-        guard let cents = lane.suggestedCents else { return nil }
-        let prefix = readsBucket ? "window " : ""
-        if cents == 0 { return "\(prefix)includes suggested spending" }
-        return "\(prefix)includes \(format(Double(cents), unit: .currencyCents)) suggested"
+        suggestedNote(cents: lane.suggestedCents).map { readsBucket ? "window \($0)" : $0 }
+    }
+
+    /// The same for a total over `points`: absent when none of them rests on a suggestion.
+    package nonisolated static func suggestedNote(_ points: [PeriodPoint]) -> String? {
+        let suggested = points.compactMap(\.suggestedCents)
+        return suggestedNote(cents: suggested.isEmpty ? nil : suggested.reduce(0, +))
+    }
+
+    /// Zero still says so: suggested charges and refunds can cancel out.
+    private nonisolated static func suggestedNote(cents: Int?) -> String? {
+        guard let cents else { return nil }
+        return cents == 0
+            ? SharedCopy.Spending.includesSuggested
+            : SharedCopy.Spending.includesAmountSuggested(
+                amount: format(Double(cents), unit: .currencyCents))
     }
 
     // MARK: Values

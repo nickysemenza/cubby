@@ -47,6 +47,7 @@ import {
 import { answer, decision } from "~/server/db/tables/field-provenance";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { getMonthlyExpenseSpend } from "~/server/generic/entity-detail/repo/detail-data";
 import { explainField } from "~/server/generic/field-explanation/operations/field-explanation.server";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
@@ -1055,6 +1056,23 @@ describe("AI suggestion as the last Expense category source", () => {
         ),
       ).toMatchObject({ total: 11000, meta: { suggestedCents: 6600 } });
       expect(JSON.stringify(await plot("vendor"))).not.toContain("suggested");
+
+      // The category's own page discloses the same part beside its total.
+      const months = await getMonthlyExpenseSpend(
+        ctx.db,
+        {
+          source: {
+            entityKind: "spendingCategory",
+            entityId: f.guess.shortcode,
+          },
+        },
+        "2026-10-15",
+      );
+      expect(months).toHaveLength(12);
+      expect(months.filter(({ cents }) => cents !== 0)).toEqual([
+        { month: "2026-09", cents: 11000, suggestedCents: 6600 },
+      ]);
+      expect(months[0]).toEqual({ month: "2025-11", cents: 0 });
 
       for (const mode of ["grouped", "separate"] as const)
         expect(await cashFlow(mode)).toEqual([

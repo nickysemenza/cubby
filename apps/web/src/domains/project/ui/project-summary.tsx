@@ -41,6 +41,7 @@ import {
   formatCurrency,
   formatPercent,
 } from "~/lib/number-format";
+import { AllocationBar } from "~/ui/data-ink/allocation-bar";
 import { ChartRows, type ChartRowsDatum } from "~/ui/data-ink/chart-card";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { MeterBar } from "~/ui/data-ink/meter-bar";
@@ -413,7 +414,8 @@ function Segmented<V extends string>({
   );
 }
 
-function StackedBar({
+/** The shared bar under a labelled estimate rule. */
+function BudgetBar({
   segments,
   scale,
   marker,
@@ -434,46 +436,18 @@ function StackedBar({
   return (
     <div className="relative pt-5">
       <span className="sr-only">{label}</span>
-      <div
-        aria-hidden
-        className="flex h-6 w-full overflow-hidden rounded-chip bg-progress-track"
-      >
-        {segments.flatMap((segment) => {
-          const dimmed = highlighted !== null && highlighted !== segment.id;
-          const parts = [
-            <span
-              key={`${segment.id}:actual`}
-              className={cn(
-                "h-full transition-opacity duration-(--brand-motion-fast) ease-cozy",
-                dimmed && "opacity-30",
-              )}
-              style={{
-                width: `${share(Math.max(0, segment.value))}%`,
-                backgroundColor: segment.color,
-              }}
-              onPointerEnter={() => onHighlight(segment.id)}
-              onPointerLeave={() => onHighlight(null)}
-            />,
-          ];
-          if (includeCommitted && segment.committed > 0)
-            parts.push(
-              <span
-                key={`${segment.id}:committed`}
-                className={cn(
-                  "h-full opacity-45 transition-opacity duration-(--brand-motion-fast) ease-cozy",
-                  dimmed && "opacity-15",
-                )}
-                style={{
-                  width: `${share(segment.committed)}%`,
-                  backgroundColor: segment.color,
-                }}
-                onPointerEnter={() => onHighlight(segment.id)}
-                onPointerLeave={() => onHighlight(null)}
-              />,
-            );
-          return parts;
-        })}
-      </div>
+      <AllocationBar
+        className="h-6"
+        scale={scale}
+        activeId={highlighted}
+        onActivate={onHighlight}
+        segments={segments.flatMap(({ id, value, committed, color }) => [
+          { id, value, color },
+          ...(includeCommitted
+            ? [{ id, value: committed, color, faded: true }]
+            : []),
+        ])}
+      />
       {marker != null &&
         marker > 0 &&
         (() => {
@@ -521,18 +495,15 @@ function FundedSplit({ data }: { data: ProjectContributionOut }) {
     return <EmptyState size="inline">No funding recorded.</EmptyState>;
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex h-2 w-full overflow-hidden rounded-chip bg-progress-track">
-        {funders.map((row, index) => (
-          <span
-            key={row.party.id}
-            className="h-full"
-            style={{
-              width: `${(row.initiallyFunded / total) * 100}%`,
-              backgroundColor: seriesColor(index),
-            }}
-          />
-        ))}
-      </div>
+      <AllocationBar
+        className="h-2"
+        scale={total}
+        segments={funders.map((row, index) => ({
+          id: row.party.id,
+          value: row.initiallyFunded,
+          color: seriesColor(index),
+        }))}
+      />
       <ul className="flex flex-col gap-0.5 text-xs">
         {funders.map((row, index) => (
           <li key={row.party.id} className="flex items-center gap-1.5">
@@ -1033,7 +1004,7 @@ function FinancialsMode({
           )}
         </output>
         {segments.length > 0 ? (
-          <StackedBar
+          <BudgetBar
             segments={segments}
             scale={scale}
             marker={estimate}

@@ -64,6 +64,7 @@ struct RecordPageContent: View {
     @State private var showingCategorySpendingSheet = false
     @State private var creating: RecordPageCreate?
     @State private var trace: RecordTraceModel?
+    @State private var recordNeedsYou = RecordNeedsYouModel()
     /// Per-target entity mutation revisions last seen by this page, so returning from editing a
     /// related record (e.g. a Planting's garden entry) refreshes only matching relation sections.
     @State private var seenRelationTargetRevisions: [EntityKey: Int] = [:]
@@ -340,6 +341,10 @@ struct RecordPageContent: View {
             .task(id: "\(row.id):closedEvidence") {
                 loads.attach(client: appModel.client) { [appModel] in appModel.entityMutationRevision }
                 await loads.closedEvidenceBatch?.loadOnce()
+            }
+            .task(id: "\(row.id):needsYou:\(detailRefreshToken)") {
+                await recordNeedsYou.load(
+                    recordID: row.id, descriptor: descriptor, client: appModel.client)
             }
             // Closed evidence spans other record types (e.g. a Product's Runs fold); refresh loaded
             // closed evidence on each new mutation revision and catch up on return.
@@ -1003,9 +1008,10 @@ struct RecordPageContent: View {
 
     @ViewBuilder
     private var needsCard: some View {
-        if !(quality?.failing ?? []).isEmpty || quality?.error != nil {
+        if !(quality?.failing ?? []).isEmpty || quality?.error != nil || recordNeedsYou.hasContent {
             SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
-                DetailNeedsRow(descriptor: descriptor, row: row, quality: quality)
+                DetailNeedsRow(
+                    descriptor: descriptor, row: row, quality: quality, needsYou: recordNeedsYou)
             }
         }
     }

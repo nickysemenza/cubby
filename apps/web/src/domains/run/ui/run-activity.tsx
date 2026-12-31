@@ -20,7 +20,7 @@ import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
@@ -157,7 +157,7 @@ export function RunSystemLog({ runId }: { runId: string }) {
       <Stack gap="sm" className="pt-2">
         {log.isPending ? <LoadingLine label="Loading system log…" /> : null}
         {log.error ? (
-          <ErrorDisplay
+          <InlineLoadFailure
             error={log.error}
             title="system log"
             onRetry={log.refetch}

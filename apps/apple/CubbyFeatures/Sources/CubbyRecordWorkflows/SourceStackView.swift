@@ -251,7 +251,7 @@ struct SourceStackImageStrip: View {
             }
             .scrollIndicators(.hidden)
             .photoPreviewPresentation(item: $selectedImageID) { selection in
-                PhotoPreview(photos: attachments, selectedID: selection.id, initialCutout: selection.cutout)
+                PhotoViewer(photos: attachments, selectedID: selection.id, initialCutout: selection.cutout)
             }
         }
     }
@@ -276,7 +276,7 @@ struct SourceStackImageStrip: View {
     private func thumbnail(
         _ url: URL?, isCover: Bool, isBorrowed: Bool, contentMode: ContentMode = .fill
     ) -> some View {
-        Thumb(url: url, width: 88, height: 80, contentMode: contentMode)
+        MediaCover(url: url, width: 88, height: 80, contentMode: contentMode)
             .overlay(alignment: .topLeading) {
                 if isCover {
                     PhotoCornerPill(text: "Cover", prominent: true).padding(CubbyTokens.Space.xs)

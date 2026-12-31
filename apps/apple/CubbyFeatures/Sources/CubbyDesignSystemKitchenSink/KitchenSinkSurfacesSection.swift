@@ -17,10 +17,10 @@ enum KitchenSinkSurfacesSection {
         .rendered(
             "sheetCard",
             layer: .surfaces,
-            title: "SheetCard, SheetCardDivider & SunroomSurface",
+            title: "SheetCard & SunroomSurface",
             files: ["Surfaces/SheetCard.swift"],
             summary:
-                "Flat paper-and-hairline sheets: titled groups of 8pt SheetCards on the canvas, rows parted by dividers, and .sunroomSurface(_:)."
+                "Flat paper-and-hairline sheets: titled groups of 8pt SheetCards on the canvas, rows parted by separators, and .sunroomSurface(_:)."
         ) { SheetCardSpecimen(config: $0) },
         .rendered(
             "wellInset",
@@ -31,10 +31,18 @@ enum KitchenSinkSurfacesSection {
                 "Recessed 6pt Well fill (no stroke) inside sheets for quoted evidence, payloads, and grouped facts."
         ) { WellInsetSpecimen(config: $0) },
         .rendered(
+            "noticeSurface",
+            layer: .surfaces,
+            title: "Notice surface",
+            files: ["Surfaces/NoticeSurface.swift"],
+            summary:
+                "The tinted card behind a page notice or a delivered box, in a condition's fill and ink."
+        ) { NoticeSurfaceSpecimen(config: $0) },
+        .rendered(
             "cubbyEmptyState",
             layer: .surfaces,
-            title: "CubbyEmptyState",
-            files: ["Surfaces/CubbyEmptyState.swift"],
+            title: "EmptyState",
+            files: ["Surfaces/EmptyState.swift"],
             summary:
                 "Shared empty state: one quiet muted line inline, or a ContentUnavailableView wrapper for full pages."
         ) { CubbyEmptyStateSpecimen(config: $0) },
@@ -118,14 +126,14 @@ private struct SheetCardSpecimen: View {
                     .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
             )
 
-            Text("Zero-padding SheetCard with SheetCardDivider").cubbyEyebrow()
+            Text("Zero-padding SheetCard with Separator").cubbyEyebrow()
             SheetCard(padding: 0, spacing: 0) {
                 row(
                     "First sheet row",
                     detail: config.worstCase ? "Long secondary detail wrapping cleanly" : "Value A")
-                SheetCardDivider()
+                Separator(inset: CubbyTokens.Space.md)
                 row("Second sheet row", detail: "Value B")
-                SheetCardDivider(inset: 0)
+                Separator()
                 row("Full-bleed divider above", detail: "Value C")
             }
         }
@@ -139,6 +147,25 @@ private struct SheetCardSpecimen: View {
         }
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.vertical, CubbyTokens.Space.sm)
+    }
+}
+
+private struct NoticeSurfaceSpecimen: View {
+    let config: KitchenSinkConfig
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            Label(SharedCopy.Receiving.deliveredNotPutAway, icon: .warning)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(CubbyTokens.warningInk)
+            Text(
+                config.worstCase
+                    ? "Extra long cotton percale sheet set with matching pillowcases" : "Linen sheets"
+            )
+            .font(.subheadline)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .noticeSurface(ink: CubbyTokens.warningInk, fill: CubbyTokens.warningSurface)
     }
 }
 
@@ -175,13 +202,13 @@ private struct CubbyEmptyStateSpecimen: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             Text("Inline empty state").cubbyEyebrow()
             WellInset {
-                CubbyEmptyState(
+                EmptyState(
                     config.pick("Nothing recorded.", "No matching items recorded for this period."),
                     style: .inline
                 )
             }
             Text("Page empty state").cubbyEyebrow()
-            CubbyEmptyState(
+            EmptyState(
                 config.pick("No records yet", "No pantry records match these filters"),
                 icon: .product,
                 description: "Add an item or clear the active filter to browse everything.",
@@ -203,19 +230,33 @@ private struct ScreenStyleSpecimen: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             Text("LoadingIndicator").cubbyEyebrow()
+            LoadingIndicator()
             LoadingIndicator(
-                label: config.worstCase ? "Reconciling 142 household records…" : "Loading records")
+                label: config.worstCase ? "Reconciling 142 household records…" : "Loading records…")
 
             Text("InlineLoadFailure").cubbyEyebrow()
             WellInset {
-                InlineLoadFailure(
-                    diagnostic: KitchenSinkFixtures.sampleDiagnostic(worstCase: config.worstCase),
-                    isRetrying: isRetrying
-                ) {
-                    isRetrying = true
-                    defer { isRetrying = false }
-                    try? await Task.sleep(for: .milliseconds(350))
-                    retryCount += 1
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                    InlineLoadFailure(
+                        title: "shelves",
+                        diagnostic: KitchenSinkFixtures.sampleDiagnostic(worstCase: config.worstCase),
+                        isRetrying: isRetrying
+                    ) {
+                        isRetrying = true
+                        defer { isRetrying = false }
+                        try? await Task.sleep(for: .milliseconds(350))
+                        retryCount += 1
+                    }
+                    Divider()
+                    InlineLoadFailure(
+                        diagnostic: KitchenSinkFixtures.sampleDiagnostic(worstCase: config.worstCase),
+                        isRetrying: isRetrying
+                    ) {
+                        isRetrying = true
+                        defer { isRetrying = false }
+                        try? await Task.sleep(for: .milliseconds(350))
+                        retryCount += 1
+                    }
                 }
             }
 
@@ -232,7 +273,7 @@ private struct ScreenStyleSpecimen: View {
 
             Text("LoadFailureView (bounded)").cubbyEyebrow()
             LoadFailureView(
-                title: "Couldn't load shelf",
+                title: "shelf",
                 diagnostic: KitchenSinkFixtures.sampleDiagnostic(worstCase: config.worstCase)
             ) {
                 retryCount += 1

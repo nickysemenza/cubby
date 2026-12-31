@@ -222,6 +222,7 @@ function ShipmentExploreEvidenceContent({
         dateTo={rowsInput.dateTo}
         rowsData={matchedRowsData}
         error={rowsQuery.error}
+        onRetry={() => void rowsQuery.refetch()}
         isLoading={rowsQuery.isLoading || !matchedRowsData}
         isUpdating={rowsIsUpdating}
         inclusion={rowsInput.inclusion}

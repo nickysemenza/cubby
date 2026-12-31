@@ -29,8 +29,8 @@ export const formatMonth = (value: string) =>
 export const countStat = (
   label: string,
   count: number,
-  detail?: ReactNode,
-) => ({ label, value: formatCount(count), detail });
+  context?: ReactNode,
+) => ({ label, value: formatCount(count), context });
 
 /** Palette slot (0-based) as a legend color. */
 export const paletteColor = (tokens: ChartTokens, slot: number) =>
@@ -129,18 +129,6 @@ export function ReportChart({
   );
 }
 
-export function ReportNotice({ children }: { children: ReactNode }) {
-  return (
-    <Panel tone="default" flush className="p-6 text-center">
-      <p className="text-sm text-muted-foreground">{children}</p>
-    </Panel>
-  );
-}
-
-export const Tag = (props: Omit<ComponentProps<typeof Badge>, "size">) => (
-  <Badge size="xs" {...props} />
-);
-
 /** A record pill, or nothing when the report names no record. */
 export const RecordRef = ({
   entity,
@@ -223,7 +211,11 @@ export function ReportList<Row>({
               >
                 {children(
                   row,
-                  highlighted && <Tag variant="info">Highlighted</Tag>,
+                  highlighted && (
+                    <Badge size="xs" variant="info">
+                      Highlighted
+                    </Badge>
+                  ),
                 )}
               </li>
             );

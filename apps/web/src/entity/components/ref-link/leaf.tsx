@@ -84,6 +84,7 @@ const CLOSE_DELAY_MS = 150;
 function useEntityHoverPreview<T extends HTMLElement>(
   entity: HoverPreviewEntity,
   id: string,
+  seedName?: string,
 ) {
   const renderHoverPreview = useRecordOverlaySlots()?.renderHoverPreview;
   const inspected = useIsInspected(entity, id);
@@ -165,7 +166,7 @@ function useEntityHoverPreview<T extends HTMLElement>(
               </div>
             }
           >
-            {renderHoverPreview({ entity, id })}
+            {renderHoverPreview({ entity, id, seedName })}
           </Suspense>
         </HoverCardContent>
       </HoverCard>
@@ -197,7 +198,7 @@ function PreviewRefLink({
   onClick,
 }: PreviewRefLinkProps) {
   const { triggerRef, triggerProps, hoverCard } =
-    useEntityHoverPreview<HTMLAnchorElement>(entity, id);
+    useEntityHoverPreview<HTMLAnchorElement>(entity, id, title);
   return (
     <>
       <Link
@@ -254,7 +255,7 @@ export function SelectableEntityChip({
   emoji?: string | null;
 }) {
   const { triggerRef, triggerProps, hoverCard } =
-    useEntityHoverPreview<HTMLButtonElement>(entity, id);
+    useEntityHoverPreview<HTMLButtonElement>(entity, id, name);
   const resolvedImage = useEntityDisplayImage(
     { entityKind: entity, entityId: id },
     emoji ? null : displayImage,

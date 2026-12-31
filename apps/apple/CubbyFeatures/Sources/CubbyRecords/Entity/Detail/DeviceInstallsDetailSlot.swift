@@ -9,6 +9,95 @@ import SwiftUI
 /// to this physical `Device`, marks the running app copy with `"This app"`, lets the member pause
 /// or resume individual installs, and offers "Pause all" / "Resume all" through
 /// `device.setAllPaused`.
+/// Independent install status flags, dot precedence, badges, and spoken status for a device install.
+struct DeviceInstallStatus: Equatable, Sendable {
+    enum DotState: Equatable, Sendable {
+        case paused
+        case updateRequired
+        case inactive
+        case active
+
+        var dotColor: Color {
+            switch self {
+            case .paused, .inactive: CubbyTokens.graphiteSecondary
+            case .updateRequired: CubbyTokens.warning
+            case .active: CubbyTokens.positive
+            }
+        }
+
+        var isHollowDot: Bool { self == .inactive }
+    }
+
+    enum Badge: Equatable, Hashable, Sendable {
+        case updateRequired
+        case inactive
+
+        var label: String {
+            switch self {
+            case .updateRequired: "Update required"
+            case .inactive: "Inactive"
+            }
+        }
+
+        var tone: StatusPill.Tone {
+            switch self {
+            case .updateRequired: .warning
+            case .inactive: .neutral
+            }
+        }
+
+        var symbol: CubbyIcon? {
+            switch self {
+            case .updateRequired: .warning
+            case .inactive: nil
+            }
+        }
+    }
+
+    let isPaused: Bool
+    let updateRequired: Bool
+    let isInactive: Bool
+
+    init(isPaused: Bool, updateRequired: Bool, isInactive: Bool) {
+        self.isPaused = isPaused
+        self.updateRequired = updateRequired
+        self.isInactive = isInactive
+    }
+
+    init(row: EntityRow) {
+        self.init(
+            isPaused: row.raw["remotePaused"]?.boolValue ?? false,
+            updateRequired: row.raw.recordValue("updateRequired")?.boolValue == true,
+            isInactive: row.raw.recordValue("inactive")?.boolValue == true)
+    }
+
+    /// Leading dot precedence mirrors web's `RecordDot`: Paused > Update required > Inactive > Active.
+    var dotState: DotState {
+        if isPaused { return .paused }
+        if updateRequired { return .updateRequired }
+        if isInactive { return .inactive }
+        return .active
+    }
+
+    /// `Update required` and `Inactive` badges surface independently regardless of pause state.
+    var badges: [Badge] {
+        var result: [Badge] = []
+        if updateRequired { result.append(.updateRequired) }
+        if isInactive { result.append(.inactive) }
+        return result
+    }
+
+    /// Spoken status names every active condition independently (never hiding `Update required` or
+    /// `Inactive` behind `Paused`).
+    var spokenStatus: String {
+        var parts: [String] = []
+        if isPaused { parts.append("Paused") }
+        if updateRequired { parts.append("Update required") }
+        if isInactive { parts.append("Inactive") }
+        return parts.isEmpty ? "Active" : parts.joined(separator: ", ")
+    }
+}
+
 struct DeviceInstallsDetailSlot: View {
     let row: EntityRow
     @Environment(AppModel.self) private var model
@@ -88,7 +177,9 @@ struct DeviceInstallsDetailSlot: View {
 
     @ViewBuilder
     private func installRow(_ install: EntityRow) -> some View {
-        let paused = isPaused(install)
+        let status = DeviceInstallStatus(row: install)
+        let paused = status.isPaused
+        let dot = status.dotState
         let displayTitle =
             install.raw.recordValue("displayName")?.stringValue
             ?? install.title
@@ -97,11 +188,26 @@ struct DeviceInstallsDetailSlot: View {
         let details = metadataLine(for: install)
 
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+            Group {
+                if dot.isHollowDot {
+                    Circle()
+                        .strokeBorder(dot.dotColor, lineWidth: 1.5)
+                } else {
+                    Circle()
+                        .fill(dot.dotColor)
+                }
+            }
+            .frame(width: 8, height: 8)
+            .accessibilityLabel(status.spokenStatus)
+
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                HStack(spacing: CubbyTokens.Space.xs) {
+                WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                     RecordReferenceLink(ref: ref, style: .inline)
                     if isCurrent {
                         CurrentDeviceBadge(label: "This app")
+                    }
+                    ForEach(status.badges, id: \.self) { badge in
+                        StatusPill(text: badge.label, tone: badge.tone, symbol: badge.symbol)
                     }
                 }
                 if !details.isEmpty {
@@ -124,7 +230,8 @@ struct DeviceInstallsDetailSlot: View {
             )
             .labelsHidden()
             .disabled(busyIDs.contains(install.id) || settingAllPaused)
-            .accessibilityLabel("\(displayTitle), \(paused ? "Paused" : "Active")")
+            .accessibilityLabel("\(paused ? "Resume" : "Pause") \(displayTitle)")
+            .accessibilityValue(paused ? "Paused" : "Active")
             .accessibilityIdentifier("device.installs.toggle.\(install.id)")
         }
     }

@@ -149,11 +149,13 @@ public actor CubbyClient {
     }
 
     /// `entity.timeline` for the same filter state a list takes, plus `ids`, `from`,
-    /// `to` and `order` under their wire names.
+    /// `to`, `order`, and pagination (`pageIndex`, `pageSize`).
     public func timeline(
-        _ descriptor: EntityDescriptor, filters: EntityFilterState = EntityFilterState()
+        _ descriptor: EntityDescriptor,
+        filters: EntityFilterState = EntityFilterState(),
+        query: EntityTimelineQuery = EntityTimelineQuery()
     ) async throws -> EntityTimelineOut {
-        return try await descriptor.timeline(client: self, filters: filters)
+        return try await descriptor.timeline(client: self, filters: filters, query: query)
     }
 
     /// `entity.mutate` create from an editor's draft; returns the new record's id. The server

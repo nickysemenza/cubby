@@ -131,7 +131,7 @@ function FetchOutcomes({
       key: "latency",
       label: "Upstream attempt latency p50–p95",
       color: "var(--chart-6)",
-      swatch: "line" as const,
+      mark: "line" as const,
     },
   ];
   return (

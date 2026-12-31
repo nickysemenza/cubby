@@ -581,7 +581,7 @@ describe("EntityProvenanceInspector (Hybrid C · 3-lens)", () => {
       return within(card).getByRole("button");
     };
     const receipt = sourceButton("Order Receipt");
-    expect(receipt).toHaveTextContent("+33 pts");
+    expect(receipt).toHaveTextContent("+33.3 pts");
 
     fireEvent.click(receipt);
     expect(

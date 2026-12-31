@@ -49,6 +49,7 @@ import { UndoIcon } from "~/ui/icons/undo.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
@@ -60,7 +61,7 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { AnalyticsRangeControls, QueryErrorSheet } from "./analytics-chrome";
+import { AnalyticsRangeControls } from "./analytics-chrome";
 import { ExploreInspector } from "./explore-inspector";
 import { validateReportFilterAddition } from "./explore-link";
 import type { ExploreDeskLayout, ExploreSearch } from "./explore-search";
@@ -184,7 +185,7 @@ export function ExploreWorkbench(props: ExploreWorkbenchProps) {
     plot.catalog.queryOptions({ includeCatalogSpecs: true }),
   );
   if (catalog.error && !catalog.data)
-    return <QueryErrorSheet label="Chart catalog" error={catalog.error} />;
+    return <QueryError query={catalog} title="chart catalog" />;
   if (!catalog.data) return <Skeleton className="h-64 w-full" />;
   return <ResolvedWorkbench {...props} catalog={catalog.data} />;
 }
@@ -1102,7 +1103,14 @@ function ResolvedWorkbench({
         {query.isLoading && !query.data ? (
           <Skeleton className="h-[360px] w-full rounded-sheet" />
         ) : query.error ? (
-          <QueryErrorSheet label={title} error={query.error} />
+          <InlineLoadFailure
+            title={title}
+            error={query.error}
+            isRetrying={"isFetching" in query && Boolean(query.isFetching)}
+            onRetry={
+              "refetch" in query ? () => void query.refetch() : undefined
+            }
+          />
         ) : query.data && canvasProps ? (
           <Stack gap="xs">
             {query.data.warnings.length > 0 ? (
@@ -2331,7 +2339,7 @@ function ExactLedger({
     enabled: grouped,
   });
   if (grouped && exact.error)
-    return <QueryErrorSheet label="Full pivot" error={exact.error} />;
+    return <QueryError query={exact} title="full pivot" />;
   const rows = grouped ? exact.data : data;
   if (!rows) return <Skeleton className="h-32" />;
   return (

@@ -64,7 +64,7 @@ export function UserAvatarMenu({
         aria-label="Account menu"
       >
         <PersonAvatar
-          id={avatarId ?? user.id ?? user.email ?? displayName}
+          id={avatarId}
           name={displayName}
           image={user.image}
           size="sm"

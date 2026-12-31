@@ -10,7 +10,7 @@ import {
 import { problems } from "~/integrations/tanstack-query/generated/domains/problems.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -85,7 +85,7 @@ function ProblemItems<K extends ProblemKey>({
   );
   if (report.isError && !report.data)
     return (
-      <ErrorDisplay
+      <InlineLoadFailure
         error={report.error}
         title={problemKey}
         onRetry={() => void report.refetch()}
@@ -109,7 +109,7 @@ function ProblemItems<K extends ProblemKey>({
         <div key={JSON.stringify(item)}>{children(item, close)}</div>
       ))}
       {report.isError && (
-        <ErrorDisplay error={report.error} title={problemKey} />
+        <InlineLoadFailure error={report.error} title={problemKey} />
       )}
       {report.hasNextPage && (
         <Button

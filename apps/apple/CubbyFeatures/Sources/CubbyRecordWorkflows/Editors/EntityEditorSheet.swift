@@ -119,7 +119,7 @@ package struct EntityEditorSheet: View {
             Group {
                 if let model, let failure = loadFailure(model) {
                     // A failed update read is not a refused save: offer a load retry.
-                    LoadFailureView(title: "Couldn't load \(descriptor.singular)", message: failure) {
+                    LoadFailureView(title: descriptor.singular, message: failure) {
                         await retryLoad(model)
                     }
                 } else if let model {

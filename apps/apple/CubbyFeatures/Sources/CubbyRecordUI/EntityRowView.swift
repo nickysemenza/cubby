@@ -204,7 +204,7 @@ package struct EntityRowView: View {
             title: layout.title, imageURL: showsLeadingImage ? presentation.imageURL : nil,
             symbol: EntityCatalog[key].recordSymbol(in: row),
             emoji: showsLeadingImage ? EntityCatalog[key].recordEmoji(in: row) : nil,
-            people: PeopleMark.people(key: key, title: row.title),
+            people: showsLeadingImage ? rowPeople(imageURL: presentation.imageURL) : [],
             titleIdentifier: "entity.row.title.\(key.rawValue).\(row.id)",
             showsFallbackImage: showsLeadingImage && showsFallbackImage
         ) {
@@ -310,6 +310,50 @@ package struct EntityRowView: View {
                     .foregroundStyle(CubbyTokens.interaction)
             }
         }
+    }
+
+    /// Extracts person identities for a `ledgerParty` or `ledgerTransfer` row, resolving member
+    /// photos from the shared session roster without per-row fetches.
+    package static func people(
+        for key: EntityKey,
+        row: EntityRow,
+        imageURL: URL? = nil,
+        photoURL: (String?) -> URL?
+    ) -> [PersonIdentity] {
+        switch key {
+        case .ledgerParty:
+            return PeopleMark.people(
+                key: key,
+                id: row.id,
+                title: row.title,
+                imageURL: imageURL ?? row.imageURL ?? photoURL(row.id))
+        case .ledgerTransfer:
+            let fromName =
+                row.raw.recordValue("fromPartyName")?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let toName =
+                row.raw.recordValue("toPartyName")?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !fromName.isEmpty, !toName.isEmpty {
+                let fromID = row.raw.recordValue("fromPartyId")?.stringValue
+                let toID = row.raw.recordValue("toPartyId")?.stringValue
+                return PeopleMark.deduplicated([
+                    PersonIdentity(id: fromID, name: fromName, imageURL: photoURL(fromID)),
+                    PersonIdentity(id: toID, name: toName, imageURL: photoURL(toID)),
+                ])
+            }
+            return PeopleMark.inTransferTitle(row.title)
+        default:
+            return []
+        }
+    }
+
+    private func rowPeople(imageURL: URL?) -> [PersonIdentity] {
+        Self.people(
+            for: key,
+            row: row,
+            imageURL: imageURL,
+            photoURL: { appModel?.memberPhotos.photoURL(for: $0) })
     }
 
     private func noteLine(_ note: Note) -> some View {

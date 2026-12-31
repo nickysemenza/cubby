@@ -47,7 +47,7 @@ nonisolated package struct PlotSeriesStyle: Hashable, Sendable {
     @MainActor package var color: Color { ink.color }
 
     /// Swift Charts has no decal fill, so a hatched mark draws lighter and its legend swatch
-    /// carries the hatch (`PlotSwatch`).
+    /// carries the hatch (`ChartSwatch`).
     package var markOpacity: Double { pattern == nil ? 1 : 0.55 }
 
     /// Role first (unresolved, other, rollup), then the semantic tone, then the rank's place on
@@ -77,21 +77,35 @@ nonisolated package struct PlotSeriesStyle: Hashable, Sendable {
     }
 }
 
-/// A legend key: a filled dot, or a hatched square for an unreconciled series.
-package struct PlotSwatch: View {
-    private let style: PlotSeriesStyle
+/// The one legend key: a dot for a plot series, a hatched square for an unreconciled one, and a
+/// filled square for a plain colour, such as a part of an `AllocationBar`.
+package struct ChartSwatch: View {
+    private enum Mark { case dot, square, hatch }
+
+    private let color: Color
+    private let mark: Mark
     @ScaledMetric(relativeTo: .caption) private var side: CGFloat = 9
 
     package init(style: PlotSeriesStyle) {
-        self.style = style
+        color = style.color
+        mark = style.pattern == .hatch ? .hatch : .dot
+    }
+
+    package init(color: Color) {
+        self.color = color
+        mark = .square
     }
 
     package var body: some View {
         Group {
-            if style.pattern == .hatch {
+            switch mark {
+            case .dot: Circle().fill(color)
+            // token-ok: micro-geometry corner radius smaller than chip token
+            case .square: RoundedRectangle(cornerRadius: 2, style: .continuous).fill(color)
+            case .hatch:
                 Canvas { context, size in
                     let rect = CGRect(origin: .zero, size: size)
-                    context.fill(Path(rect), with: .color(style.color.opacity(0.25)))
+                    context.fill(Path(rect), with: .color(color.opacity(0.25)))
                     var hatch = Path()
                     var x = -size.height
                     while x < size.width {
@@ -99,13 +113,11 @@ package struct PlotSwatch: View {
                         hatch.addLine(to: CGPoint(x: x + size.height, y: 0))
                         x += 3
                     }
-                    context.stroke(hatch, with: .color(style.color), lineWidth: 1)
-                    context.stroke(Path(rect), with: .color(style.color), lineWidth: 1)
+                    context.stroke(hatch, with: .color(color), lineWidth: 1)
+                    context.stroke(Path(rect), with: .color(color), lineWidth: 1)
                 }
                 // token-ok: micro-geometry corner radius smaller than chip token
                 .clipShape(RoundedRectangle(cornerRadius: 2))
-            } else {
-                Circle().fill(style.color)
             }
         }
         .frame(width: side, height: side)

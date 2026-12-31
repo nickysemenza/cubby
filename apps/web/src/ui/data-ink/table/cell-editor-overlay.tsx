@@ -4,7 +4,7 @@ import { cn } from "cn";
 import * as React from "react";
 import { createPortal } from "react-dom";
 
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ActionFailureNotice } from "~/ui/primitives/error-display";
 import { Spinner } from "~/ui/primitives/spinner";
 import { popoverElevationClassName } from "~/ui/surfaces/popover-elevation";
 
@@ -299,10 +299,9 @@ export function CellEditorOverlay({
         </CellEditorFailureContext>
       </CellEditorPendingContext>
       {failure && (
-        <ErrorDisplay
+        <ActionFailureNotice
           error={failure.error}
           onRetry={failure.retry}
-          live="alert"
           className="max-w-80 py-1"
         />
       )}

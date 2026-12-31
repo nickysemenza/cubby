@@ -293,7 +293,7 @@ struct DiaryMoveCopySheet: View {
         Section {
             ForEach(entries) { entry in
                 HStack(spacing: CubbyTokens.Space.sm) {
-                    Thumb(
+                    MediaCover(
                         url: model.mark(for: entry.food.markKey)?.imageURL, size: 32,
                         symbol: entry.food.diaryIcon, emoji: model.mark(for: entry.food.markKey)?.emoji,
                         contentMode: .fill
@@ -359,7 +359,7 @@ struct DiaryMoveCopySheet: View {
             .accessibilityLabel(isOn ? "Leave out \(draft.name)" : "Include \(draft.name)")
             .accessibilityAddTraits(isOn ? .isSelected : [])
 
-            Thumb(
+            MediaCover(
                 url: model.mark(for: draft.markKey)?.imageURL, size: 32, symbol: draft.icon,
                 emoji: model.mark(for: draft.markKey)?.emoji, contentMode: .fill
             )

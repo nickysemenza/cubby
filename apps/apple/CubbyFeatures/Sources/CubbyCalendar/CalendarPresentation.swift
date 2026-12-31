@@ -215,7 +215,7 @@ package struct CalendarEntryRow: View {
     @ViewBuilder private func lead(_ card: CalendarCard, late: Int?) -> some View {
         let color = late != nil ? CubbyTokens.urgency : CalendarStyle.color(entry, today: today)
         if late == nil, let url = card.imageURL {
-            Thumb(url: url, size: leadSize, symbol: CalendarStyle.symbol(entry.kind), contentMode: .fill)
+            MediaCover(url: url, size: leadSize, symbol: CalendarStyle.symbol(entry.kind), contentMode: .fill)
                 .accessibilityHidden(true)
         } else {
             let symbol =
@@ -240,7 +240,7 @@ package struct CalendarEntryRow: View {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 if let mark = card.contextMark {
                     if let url = mark.imageURL {
-                        Thumb(url: url, size: 14, symbol: .item, contentMode: .fit)
+                        MediaCover(url: url, size: 14, symbol: .item, contentMode: .fit)
                             .environment(\.logoPlate, true)
                             .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
                             .accessibilityHidden(true)
@@ -321,15 +321,21 @@ struct CalendarMoneyText: View {
 struct CalendarPeople: View {
     let people: [CalendarCard.Person]
     @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 18
+    @Environment(AppModel.self) private var appModel: AppModel?
 
     var body: some View {
         if !people.isEmpty {
             HStack(spacing: -4) {
                 ForEach(people) { person in
-                    MonogramTile(title: person.name, domain: EntityKey.ledgerParty.domain, size: size)
-                        .clipShape(Circle())
-                        .overlay(Circle().strokeBorder(CubbyTokens.surface, lineWidth: 1.5))
-                        .help(person.label)
+                    PeopleMark(
+                        person: PersonIdentity(
+                            id: person.id,
+                            name: person.name,
+                            imageURL: appModel?.memberPhotos.photoURL(for: person.id)),
+                        size: size
+                    )
+                    .overlay(Circle().strokeBorder(CubbyTokens.surface, lineWidth: 1.5))
+                    .help(person.label)
                 }
             }
             .fixedSize()

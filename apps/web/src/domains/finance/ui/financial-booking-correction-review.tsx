@@ -15,7 +15,10 @@ import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+} from "~/ui/primitives/error-display";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -124,11 +127,10 @@ export function FinancialBookingCorrectionReview({
           disabled={busy}
         />
       )}
-      {preview.error || commit.error ? (
-        <ErrorDisplay
-          error={preview.error ?? commit.error}
-          live={commit.error ? "alert" : "status"}
-        />
+      {commit.error ? (
+        <ActionFailureNotice error={commit.error} />
+      ) : preview.error ? (
+        <InlineLoadFailure error={preview.error} />
       ) : null}
       {review ? (
         <Stack gap="tight">

@@ -405,7 +405,7 @@ export const ChipsInput: FC<ChipsInputProps> = ({
  * React Hook Form field wrapper around `ChipsInput` for plain `string[]`
  * columns such as `aliases`.
  */
-export function AliasesField<TFieldValues extends FieldValues>({
+export function ChipsField<TFieldValues extends FieldValues>({
   form,
   name = "aliases",
   placeholder = name === "aliases" ? "Alias name" : undefined,

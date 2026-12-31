@@ -6,6 +6,7 @@ import { householdPulseQueryOptions } from "~/domains/home/ui/household-pulse";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
+import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
 import { location } from "~/integrations/tanstack-query/generated/domains/location.gen";
 import { machinery } from "~/integrations/tanstack-query/generated/domains/machinery.gen";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
@@ -27,6 +28,12 @@ export const Route = createFileRoute("/")({
   loader: ({ context }) => {
     const asOf = getHomeAsOfWindow();
     const dashboard = Promise.allSettled([
+      // Avatars resolve members from this cache; Today sits outside the
+      // authenticated layout that loads it for every other page.
+      context.queryClient.prefetchQuery({
+        ...ledgerParty.memberLogins.queryOptions(null),
+        staleTime: Number.POSITIVE_INFINITY,
+      }),
       context.queryClient.prefetchQuery(householdPulseQueryOptions()),
       context.queryClient.prefetchQuery(
         machinery.needsYou.queryOptions({ summary: true }),

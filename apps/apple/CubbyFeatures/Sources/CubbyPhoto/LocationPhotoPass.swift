@@ -227,7 +227,7 @@ package struct LocationPhotoPassView: View {
         case .loading:
             LoadingIndicator.screen(label: "Loading photo pass")
         case .failed(let message):
-            LoadFailureView(title: "Couldn't load locations", message: message) { await pass.load() }
+            LoadFailureView(title: "locations", message: message) { await pass.load() }
         case .ready:
             ScrollView {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {

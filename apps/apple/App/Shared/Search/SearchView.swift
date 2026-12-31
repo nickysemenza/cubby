@@ -134,7 +134,7 @@ struct SearchContent: View {
     @ViewBuilder
     private var content: some View {
         if let error = search.lookupError {
-            LoadFailureView(title: "Couldn't look up code", message: error) {
+            LoadFailureView(headline: "Couldn't look up code.", message: error) {
                 await handleSubmit()
             }
         } else if let outcome = search.lookupOutcome {
@@ -156,13 +156,13 @@ struct SearchContent: View {
                     resultsGrid(groups, density: presentation)
                 }
             case .empty:
-                if matchingDestinations.isEmpty {
+                if matchingDestinations.isEmpty && search.partialFailures.isEmpty {
                     ContentUnavailableView.search(text: search.query)
                 } else {
                     resultsList([])
                 }
             case .failed(let message):
-                LoadFailureView(title: "Couldn't search Cubby", message: message) { search.retry() }
+                LoadFailureView(headline: "Couldn't search Cubby.", message: message) { search.retry() }
             }
         }
     }
@@ -446,6 +446,24 @@ struct SearchContent: View {
                     }
                 }
             }
+            if !search.partialFailures.isEmpty {
+                Section("Incomplete results") {
+                    if groups.isEmpty && matchingDestinations.isEmpty {
+                        Text("No matches in the results that loaded.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(search.partialFailures) { failure in
+                        InlineLoadFailure(
+                            title: failure.lane.title,
+                            diagnostic: failure.diagnostic
+                        ) {
+                            search.retry()
+                        }
+                        .accessibilityIdentifier("search.partialFailure.\(failure.id)")
+                    }
+                }
+            }
         }
         .recordListStyle()
         #if os(macOS)
@@ -500,6 +518,23 @@ struct SearchContent: View {
                         rows: group.hits.map(Self.row),
                         density: density,
                         section: .search)
+                }
+                if !search.partialFailures.isEmpty {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                        Text("Incomplete results")
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(search.partialFailures) { failure in
+                            InlineLoadFailure(
+                                title: failure.lane.title,
+                                diagnostic: failure.diagnostic
+                            ) {
+                                search.retry()
+                            }
+                            .accessibilityIdentifier("search.partialFailure.\(failure.id)")
+                        }
+                    }
+                    .padding(.horizontal, CubbyTokens.Space.md)
                 }
             }
             .padding(.vertical, CubbyTokens.Space.sm)
@@ -588,7 +623,7 @@ struct SearchFoldedSiblingRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-            Thumb(
+            MediaCover(
                 url: sibling.imageURL,
                 size: 36,
                 symbol: entitySymbol(for: key),

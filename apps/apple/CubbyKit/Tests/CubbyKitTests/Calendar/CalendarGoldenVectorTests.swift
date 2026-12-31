@@ -338,6 +338,49 @@ struct CalendarLayoutGoldenTests {
 
 @Suite("Calendar totals")
 struct CalendarTotalsTests {
+    private struct RangeVectors: Decodable {
+        struct Day: Decodable {
+            let day: String
+            let actualSpend: Double
+            let plannedSpend: Double
+            let taskCount: Int
+            let openTaskCount: Int
+            let mealCount: Int
+        }
+        struct Case: Decodable {
+            let name: String
+            let today: String
+            let start: String
+            let end: String
+            let days: [Day]
+            let summary: String
+        }
+        let cases: [Case]
+    }
+
+    @Test func aRunOfDaysReadsAsItDoesOnWeb() throws {
+        let file = try GoldenVectors.decode(RangeVectors.self, named: "calendar-range-totals")
+        #expect(!file.cases.isEmpty)
+        for vector in file.cases {
+            let start = try #require(CalendarDays.epochDay(vector.start))
+            let end = try #require(CalendarDays.epochDay(vector.end))
+            let days = Dictionary(
+                uniqueKeysWithValues: vector.days.map {
+                    (
+                        CalendarDays.epochDay($0.day),
+                        CalendarDay(
+                            actualSpend: $0.actualSpend, plannedSpend: $0.plannedSpend,
+                            taskCount: $0.taskCount, openTaskCount: $0.openTaskCount,
+                            mealCount: $0.mealCount)
+                    )
+                })
+            let totals = CalendarRangeTotals(
+                (start...end).map { days[$0] ?? .empty }, from: start,
+                today: try #require(CalendarDays.epochDay(vector.today)))
+            #expect(totals.summary == vector.summary, "\(vector.name)")
+        }
+    }
+
     @Test func sumsCentsAndCountsDinnerDays() {
         let days = [
             CalendarDay(

@@ -16,7 +16,7 @@ import type { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ProjectSiteList } from "~/entity/components/project-sites";
-import { RecordMark } from "~/entity/components/record-mark";
+import { RecordEmoji } from "~/entity/components/record-emoji";
 import { entities, entityDetailParams } from "~/entity/entities";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import type {
@@ -578,7 +578,7 @@ function ProjectCard({
           params={entityDetailParams(project.id)}
           className="inline-flex max-w-full min-w-0 items-center gap-2"
         >
-          <RecordMark
+          <RecordEmoji
             entity="project"
             emoji={effectiveProjectEmoji}
             size={20}

@@ -117,7 +117,8 @@
                                     stack: .local)
                             } label: {
                                 HStack(spacing: CubbyTokens.Space.md) {
-                                    Thumb(url: productPhotos[piece.productId], size: 44, symbol: .apparel)
+                                    MediaCover(
+                                        url: productPhotos[piece.productId], size: 44, symbol: .apparel)
                                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                         Text(piece.name)
                                         if !piece.available {
@@ -137,7 +138,7 @@
                                     route: .entityDetail(.image, id: image.rawValue), stack: .local)
                             } label: {
                                 HStack(spacing: CubbyTokens.Space.md) {
-                                    Thumb(url: inspirationURL, size: 64, symbol: .image)
+                                    MediaCover(url: inspirationURL, size: 64, symbol: .image)
                                     Text("Shared inspiration photo")
                                 }
                             }

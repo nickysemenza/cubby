@@ -234,7 +234,7 @@ struct PhotoEntityChooser: View {
         if model.isLoading {
             LoadingIndicator.screen(label: "Loading \(descriptor.plural)")
         } else if let message = model.dateError ?? model.recentError {
-            LoadFailureView(title: "Couldn't load \(descriptor.plural)", message: message) {
+            LoadFailureView(title: descriptor.plural, message: message) {
                 await model.refresh()
             }
         } else {
@@ -308,7 +308,7 @@ struct PhotoEntityChooser: View {
                 case .idle, .debouncing, .loading:
                     LoadingIndicator.screen(label: "Searching \(descriptor.plural)")
                 case .failed(let message):
-                    LoadFailureView(title: "Couldn't search \(descriptor.plural)", message: message) {
+                    LoadFailureView(headline: "Couldn't search \(descriptor.plural).", message: message) {
                         search.retry()
                     }
                 case .loaded:

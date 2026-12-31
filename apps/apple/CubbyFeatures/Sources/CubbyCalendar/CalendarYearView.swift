@@ -430,12 +430,8 @@ struct CalendarMiniYear: View {
     }
 
     private func accessibilityLabel(_ month: EpochDay) -> String {
-        let totals = window.totals(DayRange(start: month, end: CalendarDays.addMonths(month, 1)))
-        return [
-            CalendarStyle.monthYear(month),
-            "\(CalendarStyle.money(totals.actualSpend)) spent",
-            "\(totals.mealCount) meals",
-            "\(totals.taskCount - totals.openTaskCount) tasks done",
-        ].joined(separator: ", ")
+        let totals = window.rangeTotals(
+            DayRange(start: month, end: CalendarDays.addMonths(month, 1)), today: model.today)
+        return ([CalendarStyle.monthYear(month)] + totals.facts).joined(separator: ", ")
     }
 }

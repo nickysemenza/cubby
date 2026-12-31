@@ -142,8 +142,8 @@ private enum KitchenSinkAppCatalog {
             ) { DeliverySpecimen(worstCase: $0.worstCase) },
             .rendered(
                 "entityRefPill", layer: .entityChrome,
-                title: "EntityRefPill",
-                files: ["CubbyRecordUI/Reference/EntityRefPill.swift"],
+                title: "SelectableEntityChip",
+                files: ["CubbyRecordUI/Reference/SelectableEntityChip.swift"],
                 summary:
                     "Selectable record choice pill across domains with type codes, facts, badges, and disabled state."
             ) { EntityRefPillSpecimen(config: $0) },
@@ -234,7 +234,7 @@ private struct EntityRefPillSpecimen: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                 ForEach(sampleRefs, id: \.ref.id) { item in
-                    EntityRefPill(
+                    SelectableEntityChip(
                         reference: item.ref,
                         selected: selectedID == item.ref.id,
                         showsTypeCode: true,

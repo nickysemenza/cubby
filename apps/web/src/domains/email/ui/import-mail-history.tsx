@@ -8,7 +8,7 @@ import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { StatusText } from "~/ui/primitives/status-text";
 import { Overlay } from "~/ui/surfaces/overlay";
 
@@ -62,7 +62,7 @@ function ImportMailHistory({ scope }: { scope: Scope }) {
       {mail.isLoading ? (
         <StatusText>Loading connected mailboxes…</StatusText>
       ) : null}
-      {mail.error ? <ErrorDisplay error={mail.error} /> : null}
+      {mail.error ? <InlineLoadFailure error={mail.error} /> : null}
       {mail.data && !mailboxes.length ? (
         <StatusText>
           Connect Gmail in Settings to import mail history.

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Popover, PopoverContent } from "~/ui/primitives/popover";
 import { Overlay } from "~/ui/surfaces/overlay";
 
@@ -243,7 +243,7 @@ function EntityEditDialogBaseline<E extends EditableEntity>(
   const body = query.error ? (
     <QueryError query={query} />
   ) : query.isSuccess && !query.data ? (
-    <ErrorDisplay error={new Error("This record no longer exists.")} />
+    <InlineLoadFailure error={new Error("This record no longer exists.")} />
   ) : (
     <output>
       {query.fetchStatus === "paused"

@@ -21,7 +21,7 @@ import SwiftUI
                         }
                     }
                     .padding(.horizontal, CubbyTokens.Space.xs)
-                    TodayNeedsYouRows(
+                    NeedsYouRows(
                         model: model, style: .inline,
                         maxPriorityGroups: maxPriorityGroups, onOpenWork: onOpenWork)
                 }
@@ -30,7 +30,7 @@ import SwiftUI
     }
 #endif
 
-struct TodayNeedsYouRows: View {
+struct NeedsYouRows: View {
     /// Work and Mac use ordinary rows. iOS Today presents priority rows in one sheet.
     enum Style { case rows, inline }
 
@@ -95,7 +95,7 @@ struct TodayNeedsYouRows: View {
             if let firstKey = groups.first?.clusterKey {
                 SheetCard(padding: 0, spacing: 0) {
                     ForEach(groups, id: \.clusterKey) { group in
-                        if group.clusterKey != firstKey { SheetCardDivider() }
+                        if group.clusterKey != firstKey { Separator(inset: CubbyTokens.Space.md) }
                         priorityRow(group)
                     }
                 }
@@ -158,7 +158,7 @@ struct TodayNeedsYouRows: View {
 private struct NeedsYouClusterRow: View {
     let group: NeedsYouListResponseGroupsItem
     let isAlert: Bool
-    let style: TodayNeedsYouRows.Style
+    let style: NeedsYouRows.Style
     let domain: NeedsYouDomainFilter?
     let refresh: () async -> Void
 

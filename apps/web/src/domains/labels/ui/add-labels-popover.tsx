@@ -17,7 +17,7 @@ import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { PeopleIcon } from "~/ui/icons/people.gen";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import {
   Popover,
   PopoverContent,
@@ -144,7 +144,7 @@ export function AddLabelsPopover({
             </Suspense>
           )}
           {failedRequest ? (
-            <ErrorDisplay
+            <InlineLoadFailure
               title={
                 failedRequest.children
                   ? "loading location children"

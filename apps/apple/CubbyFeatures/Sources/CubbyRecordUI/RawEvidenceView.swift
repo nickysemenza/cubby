@@ -88,11 +88,16 @@ package struct RawEvidenceView: View {
                 Button {
                     Clipboard.copy(matches.map(\.text).joined(separator: "\n"))
                 } label: {
-                    Label(query.isEmpty ? "Copy lines" : "Copy matches", icon: .copy)
-                        .frame(minHeight: CubbyTokens.hitTarget)
+                    Label(
+                        query.isEmpty
+                            ? SharedCopy.RawEvidence.copyLines
+                            : SharedCopy.RawEvidence.copyMatches,
+                        icon: .copy
+                    )
+                    .frame(minHeight: CubbyTokens.hitTarget)
                 }
                 .disabled(matches.isEmpty)
-                Button("Copy JSON") { Clipboard.copy(RawEvidence.json(raw)) }
+                Button(SharedCopy.RawEvidence.copyJson) { Clipboard.copy(RawEvidence.json(raw)) }
                     .frame(minHeight: CubbyTokens.hitTarget)
             }
             .buttonStyle(.borderless)

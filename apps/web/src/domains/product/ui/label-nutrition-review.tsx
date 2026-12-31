@@ -17,7 +17,7 @@ import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Image } from "~/ui/domain/image";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -52,7 +52,7 @@ export function LabelNutritionReview({
   const original =
     fieldValueOf(label.fields.representations)?.original ??
     fieldValueOf(label.fields.url);
-  if (status.error) return <ErrorDisplay error={status.error} />;
+  if (status.error) return <InlineLoadFailure error={status.error} />;
   if (!proposal || current?.source === proposal.source) return null;
   return (
     <>

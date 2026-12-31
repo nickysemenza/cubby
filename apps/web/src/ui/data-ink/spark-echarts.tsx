@@ -795,13 +795,11 @@ export function SparkBars({
   values,
   className,
   polarity = "expense",
-  activeIndex,
 }: {
   values: readonly number[];
   className?: string;
   /** How a negative period reads; defaults to a spend series (negative = credit). */
   polarity?: ValuePolarity;
-  activeIndex?: number;
 }) {
   const tokens = useChartTokens();
   const option = useMemo(
@@ -816,14 +814,14 @@ export function SparkBars({
     >
       <EChart
         renderer="svg"
-        activeBucketIndex={activeIndex ?? values.length - 1}
+        activeBucketIndex={values.length - 1}
         option={option}
       />
     </span>
   );
 }
 
-/** Interactive bar sparkline tied to the nearest `SeriesCursorProvider`. */
+/** Bars with the period being read stated beside them instead of floating. */
 export function PeriodBars({
   points,
   label,
@@ -832,34 +830,21 @@ export function PeriodBars({
   label: string;
 }) {
   const periods = points.map(({ period }) => period);
-  const selection = useSeriesCursor((period) => periods.includes(period));
-  const active = selection.cursor
-    ? periods.indexOf(selection.cursor.period)
-    : -1;
-  const describe = (index: number) => {
-    const point = points[index];
-    return point ? point.description : "";
-  };
+  const { active } = useSparkCursor(periods);
+  const describe = (index: number) => points[index]?.description ?? "";
   return (
     <span className="inline-flex flex-wrap items-center gap-2 text-xs">
-      <button
-        type="button"
-        {...seriesControls({
-          periods,
-          label,
-          format: describe,
-          selection,
-          spacing: "bars",
-        })}
-        className="inline-flex min-h-7 cursor-crosshair touch-pan-y touch-pinch-zoom items-center rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <SparkBars
-          className="h-6 w-24"
-          values={points.map(({ value }) => value)}
-          activeIndex={active < 0 ? undefined : active}
-        />
-      </button>
-      {active >= 0 && (
+      <EChartSparkBars
+        values={points.map(({ value }) => value)}
+        periods={periods}
+        label={label}
+        describe={describe}
+        readout="none"
+        polarity="expense"
+        // A taller target than the 24px bars it draws.
+        className="min-h-7"
+      />
+      {active !== null && (
         <span className="font-mono tabular-nums" aria-live="polite">
           {describe(active)}
         </span>

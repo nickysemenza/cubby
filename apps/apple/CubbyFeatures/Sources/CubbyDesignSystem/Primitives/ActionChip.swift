@@ -29,7 +29,7 @@ package enum ActionOutcome: CaseIterable {
         case .create: .add
         case .link: .link
         case .change: .edit
-        case .remove: .excluded
+        case .remove: .remove
         }
     }
 }

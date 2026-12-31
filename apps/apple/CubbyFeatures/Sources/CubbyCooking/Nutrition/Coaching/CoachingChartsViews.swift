@@ -17,7 +17,7 @@ private struct ImportedBenchmarkToggle: View {
 
 /// Weight trend chart: measured scale weigh-in dots, smoothed trend estimate line,
 /// optional target reference line, interactive day scrubbing, and optional imported benchmark.
-struct WeightTrendChartView: View {
+struct WeightTrendChart: View {
     let series: [CoachingDailyStateOut]
     let projectedWeightPoints: [CoachingProjectedPoint]
     let targetWeightKg: Double?
@@ -431,7 +431,7 @@ struct WeightTrendChartView: View {
 
 /// Adaptive energy expenditure and logged intake chart with explicit uncertainty ribbon,
 /// solid-vs-dashed paused segments, measured dots vs estimated rings, and interactive day scrubbing.
-struct ExpenditureIntakeChartView: View {
+struct ExpenditureIntakeChart: View {
     let series: [CoachingDailyStateOut]
     let latestState: CoachingDailyStateOut?
     let expenditureStatus: CoachingExpenditureStatus

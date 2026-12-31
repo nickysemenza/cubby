@@ -2,7 +2,7 @@ import { Suspense, type ReactNode } from "react";
 
 import type { Icon } from "~/ui/icon";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Section } from "~/ui/surfaces/section";
 
 import { ChartSkeleton } from "./chart-skeleton";
@@ -68,7 +68,7 @@ export function Visualization({
     <>
       {(state.status === "ready" || state.status === "empty") &&
       state.refreshError != null ? (
-        <ErrorDisplay
+        <InlineLoadFailure
           title="the latest visualization"
           error={state.refreshError}
           onRetry={state.onRetry}
@@ -80,7 +80,7 @@ export function Visualization({
         ) : state.status === "loading" ? (
           loading
         ) : state.status === "error" ? (
-          <ErrorDisplay
+          <InlineLoadFailure
             error={state.error}
             title={title ?? "this visualization"}
             onRetry={state.onRetry}

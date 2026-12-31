@@ -13,7 +13,7 @@ import { financialTransaction } from "~/integrations/tanstack-query/generated/do
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { ActionFailureNotice, QueryError } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -176,7 +176,8 @@ function ConfirmedUndo({
 }) {
   const [confirm, setConfirm] = useState(false);
   if (undo.isSuccess) return null;
-  if (undo.error) return <ErrorDisplay error={undo.error} live="alert" />;
+  if (undo.error)
+    return <ActionFailureNotice title="Couldn't undo" error={undo.error} />;
   if (!confirm)
     return (
       <Row gap="xs" align="center" wrap>

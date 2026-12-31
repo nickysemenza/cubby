@@ -213,7 +213,7 @@ struct FoodSourceView: View {
                 ingredientRow(item)
             }
             .buttonStyle(.plain)
-            if item.id != ranked.last?.id { SheetCardDivider(inset: 0) }
+            if item.id != ranked.last?.id { Separator() }
         }
         Text(
             "This is the recipe as written and what the catalog knows today. A batch cooked with swaps or omissions can differ."

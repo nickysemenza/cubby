@@ -6,21 +6,6 @@ import { useEntityOptions } from "~/entity/hooks/use-entity-options";
 
 import { RecordEmoji } from "./record-emoji";
 
-export type RecordMarkSize = 12 | 14 | 20;
-
-/** A record emoji with its declaration-owned type symbol as the fallback. */
-export function RecordMark({
-  entity,
-  emoji,
-  size = 14,
-}: {
-  entity: ShortcodeEntity;
-  emoji: string | null | undefined;
-  size?: RecordMarkSize;
-}) {
-  return <RecordEmoji entity={entity} emoji={emoji} size={size} />;
-}
-
 /**
  * An aggregate bucket's label led by its record's mark. A bucket that names
  * no `entity` record (Uncategorized, Irregular) keeps the mark's width so a
@@ -36,7 +21,7 @@ export function RecordBucketLabel({
   entity: ShortcodeEntity | null;
   id: string;
   emoji: string | null | undefined;
-  size?: RecordMarkSize;
+  size?: number;
   children: React.ReactNode;
 }) {
   if (!entity) return <>{children}</>;
@@ -44,7 +29,7 @@ export function RecordBucketLabel({
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
       {record ? (
-        <RecordMark entity={entity} emoji={emoji} size={size} />
+        <RecordEmoji entity={entity} emoji={emoji} size={size} />
       ) : (
         <span aria-hidden="true" className="shrink-0" style={{ width: size }} />
       )}
@@ -84,7 +69,7 @@ export function RecordChartLabel({
 }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
-      <RecordMark entity={entity} emoji={identity.emoji} size={12} />
+      <RecordEmoji entity={entity} emoji={identity.emoji} size={12} />
       <span className="truncate">{identity.name}</span>
     </span>
   );
