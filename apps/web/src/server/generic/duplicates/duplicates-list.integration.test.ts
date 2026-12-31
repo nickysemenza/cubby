@@ -533,9 +533,9 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     const { party, actor } = await createMemberContext();
     const account = await makeBankAccount();
 
-    // 1. Production registry keeps both Stores and Purchases inactive until UI lands, with no merge hook yet.
+    // 1. Production registry enables Stores while keeping Purchases inactive, with no merge hook yet.
     const prodRegistry = await loadDuplicateTypeRegistry();
-    expect(prodRegistry.get("vendor")?.active).toBe(false);
+    expect(prodRegistry.get("vendor")?.active).toBe(true);
     expect(prodRegistry.get("vendor")?.isMergeAvailable).toBe(false);
     expect(prodRegistry.get("vendor")?.merge).toBeUndefined();
     expect(prodRegistry.get("vendor")?.volumeBudget).toBe(200);
@@ -597,9 +597,10 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       amountMinor: 3_250n,
     });
 
-    // Production sweep stays completely silent while both types are inactive.
+    // Production sweep runs active Stores while keeping inactive Purchases silent.
     const prodSweep = await sweepRegisteredDuplicatesPage(ctx.db, prodRegistry);
-    expect(prodSweep.page).toBeNull();
+    expect(prodSweep.page?.entity).toBe("vendor");
+    expect(prodSweep.page?.opened).toBe(1);
     expect(prodSweep.nextCursor).toBeNull();
 
     const silentEval = await evaluateDuplicateIds(
@@ -611,7 +612,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(silentEval.skippedInactive).toBe(true);
     expect(silentEval.opened).toBe(0);
 
-    // 2. With both types active in a test registry, sweep + evaluateIds open Store and Purchase rows.
+    // 2. With both types active in a test registry, evaluateIds + sweep open Purchase rows alongside Stores.
     const activePurchaseType: AnyDuplicateTypeEntry = {
       ...purchaseDuplicateType,
       active: true,
@@ -620,9 +621,6 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       activeVendorType,
       activePurchaseType,
     ]);
-
-    const vendorSwept = await sweepDuplicateTypePage(ctx.db, activeVendorType);
-    expect(vendorSwept.opened).toBe(1);
 
     const evalRes = await evaluateDuplicateIds(
       ctx.db,

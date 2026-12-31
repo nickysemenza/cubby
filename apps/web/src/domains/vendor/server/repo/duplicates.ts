@@ -516,13 +516,13 @@ export const VENDOR_DUPLICATE_OPEN_CAP = 200;
 
 /**
  * Store (Vendor) registration for the shared Likely duplicates list.
- * Kept inactive until the list screen ships; `merge` is omitted until merge undo exists.
+ * Active for keep-separate review; `merge` is omitted until merge undo exists.
  */
 export const vendorDuplicateType = defineDuplicateType({
   entity: "vendor",
   label: "Stores",
   singularLabel: "Store",
-  active: false,
+  active: true,
   volumeBudget: VENDOR_DUPLICATE_OPEN_CAP,
   detector: vendorDuplicateDetector,
   loadDisplay: loadVendorDuplicateDisplay,
