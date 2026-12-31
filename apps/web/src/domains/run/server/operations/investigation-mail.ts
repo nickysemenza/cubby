@@ -13,6 +13,7 @@ import {
   verifyInvestigationGmailPivot,
   type InvestigationGmailAnchor,
   type InvestigationGmailContext,
+  type InvestigationPartyLockMode,
 } from "~/domains/purchase-import/server/repo/gmail/investigation";
 import { startMailImport } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { readReceiptRepairResult } from "~/domains/purchase-import/server/repo/receipt-repair-handoff";
@@ -355,7 +356,12 @@ export async function retainInvestigationMail(
         throw refused(
           "The target gained a Purchase link. Start a fresh repair.",
         );
-      const original = await acquiredOriginal(tx, current);
+      // `startMailImport` below locks this member `FOR NO KEY UPDATE`.
+      const original = await acquiredOriginal(
+        tx,
+        current,
+        status === "ready" ? "no key update" : "share",
+      );
       if (
         candidate.acquired?.targetRevision &&
         JSON.stringify(original) !== JSON.stringify(candidate.acquired)
@@ -399,11 +405,15 @@ export async function retainInvestigationMail(
     });
   return response;
 
-  async function acquiredOriginal(tx: Database, current: InvestigationRun) {
+  async function acquiredOriginal(
+    tx: Database,
+    current: InvestigationRun,
+    partyLock: InvestigationPartyLockMode = "share",
+  ) {
     const connection = await currentInvestigationConnection(
       { ...ctx, db: tx },
       candidate,
-      true,
+      partyLock,
     );
     const [original, duplicate] = await readRetainedMailIdentity(
       tx,

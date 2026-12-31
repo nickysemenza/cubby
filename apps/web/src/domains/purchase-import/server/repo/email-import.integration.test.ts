@@ -17,7 +17,9 @@ import { eq, sql } from "drizzle-orm";
  * opposite orders deadlock; an Email reclassified while its lock is awaited
  * still imports; a caller unlinked while waiting still launches; a household
  * receipt lookup or acquisition deadlocks with a selection; a rolled-back
- * savepoint leaves its released party locks cached on the outer transaction; Runs come back grouped by
+ * savepoint leaves its released party locks cached on the outer transaction; a
+ * receipt repair's mail attempt deadlocks with publication of the same Email; a
+ * lookup upgrades its party locks after `AppSettings`; Runs come back grouped by
  * owner instead of in selection order; a selection is one shared launch; a
  * member's import finds its attempts spent, or an automatic one gets new
  * attempts.
@@ -29,8 +31,13 @@ import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-m
 import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login-write";
 import { claimMailImportWork } from "~/domains/purchase-import/server/operations/mail-import-claim";
 import { acquireInvestigationGmail } from "~/domains/purchase-import/server/service/gmail/investigation";
+import { readInvestigationTarget } from "~/domains/retailer-capture/server/repo/investigation-target";
+import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { markRunFailed } from "~/domains/run/server/repo/run-control";
-import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import {
+  INVESTIGATION_GMAIL_CANDIDATE,
+  insertOperation,
+} from "~/domains/run/server/repo/run-operation";
 import { GMAIL_READONLY_SCOPE } from "~/lib/google-auth-constants";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db/database";
@@ -52,6 +59,7 @@ import {
 
 import { syntheticRetainedMail } from "../service/gmail/retained-mail.fixtures";
 import { startEmailImport } from "./email-actions";
+import { publishGmailEvidence } from "./gmail/admitted-source";
 import {
   currentInvestigationConnection,
   findInvestigationConnection,
@@ -59,13 +67,14 @@ import {
   type InvestigationGmailContext,
 } from "./gmail/investigation";
 import type { GmailMessage } from "./gmail/types";
-import { readMailAttemptBudget } from "./mail-attempts";
+import { readMailAttemptBudget, recordMailAttempt } from "./mail-attempts";
 import { admitMailImport, startMailImport } from "./mail-import-run";
 import {
   setHouseholdReceiptLookup,
   setMailImport,
 } from "./mail-import-settings";
 import { MAIL_IMPORT_SETTINGS_ID } from "./mail-import-settings-sql";
+import { authorizePurchaseAgent } from "./purchase-agent-workerd.fixtures";
 
 describe("selected Email import", () => {
   const ctx = withTestDb();
@@ -829,17 +838,17 @@ describe("selected Email import", () => {
       releaseFirst = resolve;
     });
 
-    // Receipt repair calls currentInvestigationConnection(..., true) and then
-    // admitMailImport in the same transaction. Locking LedgerParty FOR SHARE in
-    // the lookup allowed a second lookup to also hold FOR SHARE while waiting
-    // on AppSettings, causing admitMailImport's FOR NO KEY UPDATE upgrade to
-    // deadlock. Locking FOR NO KEY UPDATE up front prevents the upgrade cycle.
+    // Receipt repair looks up the connection and then calls admitMailImport in
+    // the same transaction. Locking LedgerParty FOR SHARE in that lookup allowed
+    // a second lookup to also hold FOR SHARE while waiting on AppSettings,
+    // causing admitMailImport's FOR NO KEY UPDATE upgrade to deadlock. This
+    // caller asks for "no key update" up front, which prevents the cycle.
     const repairTx = Promise.allSettled([
       withTransactionDatabase(ctx.db, async (tx) => {
         const connection = await currentInvestigationConnection(
           { db: tx, userId: ctx.actor.userId },
           siblingMailbox,
-          true,
+          "no key update",
         );
         markFirstReady();
         await firstCanAdmit;
@@ -882,6 +891,305 @@ describe("selected Email import", () => {
     expect(lookupResult).toMatchObject({
       status: "fulfilled",
       value: { ledgerPartyId: sibling.party.id },
+    });
+  });
+
+  /**
+   * A running receipt-repair Mail Run for the caller, whose acquired original
+   * sits in the owner's shared mailbox, and a discovery Run for that mailbox.
+   */
+  const seedReceiptRepair = async (
+    callerId: LedgerPartyId,
+    ownerId: LedgerPartyId,
+  ) => {
+    const { own, sibling, siblingMailbox } = await seedLookup(
+      callerId,
+      ownerId,
+    );
+    const { mailboxId, connectionId } = siblingMailbox;
+    const root = { kind: "order" as const, value: "SYN-1001" };
+    const db = getDb(ctx.db);
+    const parcel = await insertWithShortcode(ctx.db, "shipment", {
+      name: "Synthetic parcel",
+      purpose: "incoming",
+      orderId: root.value,
+    });
+    const target = {
+      entity: "shipment" as const,
+      id: parseShortcodeFor("shipment", parcel.shortcode),
+    };
+    const actor = {
+      actorUserId: ctx.actor.userId,
+      actorName: "Synthetic importer",
+      actorEmail: "import@example.test",
+    };
+    const generation = crypto.randomUUID();
+    const parent = await insertWithShortcode(ctx.db, "run", {
+      ...actor,
+      purpose: "purchase_repair",
+      coordinatorModel: coordinatorModelFor("purchase_repair"),
+      ledgerPartyId: callerId,
+      actorLedgerPartyShortcode: own.party.shortcode,
+      agentSessionId: `synthetic-repair:${generation}`,
+      dispatchEventId: generation,
+      status: "running",
+      trigger: "manual",
+      input: {
+        kind: "purchase_repair",
+        targetKind: "investigation",
+        mode: "repair",
+        investigation: { target, intent: "find_purchase" },
+        initialUrl: null,
+        allowedOrigins: [],
+      },
+    });
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    const grant = await findActivePurchaseAgentGrant(ctx.db, ctx.actor.userId);
+    const checksum = "c".repeat(64);
+    const messageId = "synthetic-repair-original";
+    const original = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: ownerId,
+      mailboxId,
+      messageId,
+      rawChecksum: checksum,
+      sender: "orders@retailer.example.com",
+      subject: "Synthetic order confirmation",
+      receivedAt: new Date(),
+      content: {
+        bodyText: `Order # ${root.value}`,
+        bodyHtml: null,
+        snippet: null,
+      },
+    });
+    await updateEmailStateWhere(
+      ctx.db,
+      { classification: "related" },
+      eq(emailTable.orderMailId, original.id),
+    );
+    const scope = await readInvestigationTarget(
+      ctx.db,
+      { userId: ctx.actor.userId, ledgerPartyId: callerId },
+      target,
+    );
+    const readEmailRow = async () => {
+      const [row] = await db
+        .select()
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, original.id));
+      return row!;
+    };
+    const candidate = "mail_" + "4".repeat(32);
+    await insertOperation(db, {
+      runId: parent.id,
+      operationId: candidate,
+      kind: INVESTIGATION_GMAIL_CANDIDATE,
+      state: "completed",
+      inputFingerprint: checksum,
+      result: {
+        anchor: { ...root, senderDomains: ["example.com"] },
+        root,
+        mailboxId,
+        messageId,
+        connectionId,
+        checksum,
+        generation,
+        acquired: {
+          emailId: original.emailId,
+          shortcode: (await readEmailRow()).shortcode,
+          orderMailId: original.id,
+          contentObjectKey: original.contentObjectKey,
+          ledgerPartyId: ownerId,
+          actorUserId: ctx.actor.userId,
+          purchaseShortcode: null,
+          senderDomain: scope.senderDomain,
+          targetRevision: await sha256Hex(JSON.stringify(scope)),
+        },
+      },
+    });
+    const [admitted] = await admitMailImport(ctx.db, {
+      parentRunId: parent.id,
+      userId: ctx.actor.userId,
+      ledgerPartyId: callerId,
+      messageIds: [original.id],
+      expectedChecksums: [{ orderMailId: original.id, checksum }],
+      memberRequested: true,
+      receiptRepair: { candidate, generation, grantId: grant!.id },
+    });
+    const child = admitted!.row;
+    const evidenceVersion = "synthetic-evidence";
+    await insertOperation(db, {
+      runId: child.id,
+      operationId: "synthetic-claim",
+      kind: "claim_next_work",
+      state: "completed",
+      inputFingerprint: "synthetic-claim",
+      result: { evidenceVersion, email: { mailboxId, messageId } },
+    });
+    const discovery = await insertWithShortcode(ctx.db, "run", {
+      ...actor,
+      purpose: "mail_discovery",
+      ledgerPartyId: ownerId,
+      actorLedgerPartyShortcode: sibling.party.shortcode,
+      status: "running",
+      trigger: "manual",
+      input: {
+        mailboxId,
+        scopedQueries: [],
+        executionPolicy: "classification_only",
+      },
+    });
+    const captured = await readEmailRow();
+    expect(captured).toMatchObject({
+      runId: child.id,
+      status: "researching",
+      ledgerPartyId: ownerId,
+    });
+    return {
+      parentId: parent.id,
+      childId: child.id,
+      ownerId,
+      attempt: (db: Database = ctx.db) =>
+        recordMailAttempt(db, child.id, {
+          generation: child.dispatchEventId!,
+          source: { mailboxId, messageId, checksum, evidenceVersion },
+          identity: "synthetic-extraction",
+          invocation: "synthetic-invocation",
+          publicationPossible: true,
+          stage: "primary",
+          action: "admit",
+        }),
+      /** Discovery rereads the Email its import froze; resolves to the refusal. */
+      publish: async () => {
+        const declined: string[] = [];
+        await publishGmailEvidence(
+          ctx.db,
+          {
+            ledgerPartyId: ownerId,
+            mailboxId,
+            messageId,
+            runId: discovery.id,
+            executionPolicy: "classification_only",
+            expected: captured,
+            onDecline: (reason) => declined.push(reason),
+          },
+          async () => {
+            throw new Error("A frozen Email cannot be published");
+          },
+        );
+        return declined;
+      },
+    };
+  };
+  const repairOrders = [
+    { order: "before", callerId: lowId, ownerId: highId },
+    { order: "after", callerId: highId, ownerId: lowId },
+  ];
+
+  it.each(repairOrders)(
+    "records a receipt-repair attempt while a publication holds the mailbox owner, caller $order owner",
+    async ({ callerId, ownerId }) => {
+      const repair = await seedReceiptRepair(callerId, ownerId);
+      // Publication paused between its owner lock and its lock on the captured
+      // Run. The attempt already holds that Run, so waiting here is the cycle.
+      const recorded = await withTransaction(ctx.db, async (publication) => {
+        await publication
+          .select({ id: ledgerParty.id })
+          .from(ledgerParty)
+          .where(eq(ledgerParty.id, repair.ownerId))
+          .for("share");
+        return withTransactionDatabase(ctx.db, async (tx) => {
+          await getDb(tx).execute(
+            sql`SELECT set_config('lock_timeout', '500', true)`,
+          );
+          return repair.attempt(tx);
+        });
+      });
+      expect(recorded).toEqual({ kind: "admitted" });
+    },
+  );
+
+  it.each(
+    repairOrders.flatMap((parties) => [
+      { ...parties, first: "attempt" as const },
+      { ...parties, first: "publication" as const },
+    ]),
+  )(
+    "completes a receipt-repair attempt racing publication of its Email, $first first, caller $order owner",
+    async ({ callerId, ownerId, first }) => {
+      const repair = await seedReceiptRepair(callerId, ownerId);
+      // The attempt locks the child Run, then the parent Run, then the members;
+      // publication locks the owner, then the child Run. Holding the parent
+      // stops the attempt between the two; holding the child stops publication
+      // there and queues the attempt behind it.
+      const { attempting, publishing } = await withTransaction(
+        ctx.db,
+        async (gate) => {
+          await gate
+            .select({ id: runTable.id })
+            .from(runTable)
+            .where(
+              eq(
+                runTable.id,
+                first === "attempt" ? repair.parentId : repair.childId,
+              ),
+            )
+            .for("no key update");
+          if (first === "attempt") {
+            const attempting = Promise.allSettled([repair.attempt()]);
+            await waiters(1);
+            const publishing = Promise.allSettled([repair.publish()]);
+            await waiters(2);
+            return { attempting, publishing };
+          }
+          const publishing = Promise.allSettled([repair.publish()]);
+          await waiters(1);
+          const attempting = Promise.allSettled([repair.attempt()]);
+          await waiters(2);
+          return { attempting, publishing };
+        },
+      ).then(async (pending) => ({
+        attempting: (await pending.attempting)[0],
+        publishing: (await pending.publishing)[0],
+      }));
+      expect(attempting).toEqual({
+        status: "fulfilled",
+        value: { kind: "admitted" },
+      });
+      expect(publishing).toEqual({ status: "fulfilled", value: ["frozen"] });
+    },
+  );
+
+  it("refuses to upgrade held lookup locks, and reuses stronger ones", async () => {
+    const { sibling, siblingMailbox } = await seedLookup(lowId, highId);
+    const find = (tx: Database, lock: true | "no key update") =>
+      findInvestigationConnection(
+        { db: tx, userId: ctx.actor.userId },
+        siblingMailbox,
+        lock,
+      );
+    const refusal =
+      "Cannot upgrade held investigation party locks from share to no key update";
+    const found = { ledgerPartyId: sibling.party.id };
+
+    await withTransactionDatabase(ctx.db, async (tx) => {
+      expect(await find(tx, true)).toMatchObject(found);
+      await expect(find(tx, "no key update")).rejects.toThrow(refusal);
+      // A nested savepoint inherits the outer share locks.
+      await expect(
+        withTransactionDatabase(tx, (inner) => find(inner, "no key update")),
+      ).rejects.toThrow(refusal);
+    });
+    // Released savepoints pass their locks, and their strength, outwards.
+    await withTransactionDatabase(ctx.db, async (tx) => {
+      await withTransactionDatabase(tx, (inner) => find(inner, true));
+      await expect(find(tx, "no key update")).rejects.toThrow(refusal);
+    });
+    await withTransactionDatabase(ctx.db, async (tx) => {
+      await withTransactionDatabase(tx, (inner) =>
+        find(inner, "no key update"),
+      );
+      expect(await find(tx, true)).toMatchObject(found);
+      expect(await find(tx, "no key update")).toMatchObject(found);
     });
   });
 

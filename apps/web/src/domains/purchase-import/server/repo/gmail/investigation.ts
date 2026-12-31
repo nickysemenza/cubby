@@ -169,36 +169,61 @@ type MailboxReference = Pick<
 >;
 
 /**
- * Live member parties already locked `FOR NO KEY UPDATE` in this transaction
- * or an enclosing transaction (across nested savepoints). Re-querying under
+ * How a lookup locks the live members. `share` coexists with Gmail publication,
+ * which holds the mailbox owner `FOR SHARE` while it waits for a captured Run.
+ * `no key update` is only for a caller that admits a Mail import in the same
+ * transaction: admission needs that strength, and must not upgrade to it after
+ * `AppSettings` is locked.
+ */
+export type InvestigationPartyLockMode = "share" | "no key update";
+
+type HeldInvestigationParties = {
+  parties: ReadonlyMap<LedgerPartyId, string>;
+  mode: InvestigationPartyLockMode;
+};
+
+/**
+ * Live member parties already locked in this transaction or an enclosing
+ * transaction (across nested savepoints), and how strongly. Re-querying under
  * `READ COMMITTED` after `AppSettings` is locked could try to lock a newly
  * added member out of order. Keyed by the savepoint that owns the locks, so a
  * rollback drops the entry with them.
  */
 const heldInvestigationParties = new WeakMap<
   object,
-  ReadonlyMap<LedgerPartyId, string>
+  HeldInvestigationParties
 >();
 
-function heldPartiesFor(db: Database) {
+/** The strongest entry held by the open savepoint or any that encloses it. */
+function heldPartiesFor(db: Database): HeldInvestigationParties | undefined {
+  let strongest: HeldInvestigationParties | undefined;
   let owner = repositoryActiveSavepointOwner(db);
   while (owner) {
     const held = heldInvestigationParties.get(owner);
-    if (held) return held;
+    if (held?.mode === "no key update") return held;
+    strongest ??= held;
     owner = repositorySavepointParent(owner);
   }
-  return undefined;
+  return strongest;
 }
 
 function recordHeldInvestigationParties(
   owner: object,
-  held: ReadonlyMap<LedgerPartyId, string>,
+  held: HeldInvestigationParties,
 ): void {
   const existing = heldInvestigationParties.get(owner);
-  const merged = existing
-    ? new Map<LedgerPartyId, string>([...existing, ...held])
-    : held;
-  heldInvestigationParties.set(owner, merged);
+  heldInvestigationParties.set(
+    owner,
+    existing
+      ? {
+          parties: new Map([...existing.parties, ...held.parties]),
+          mode:
+            existing.mode === "no key update" || held.mode === "no key update"
+              ? "no key update"
+              : "share",
+        }
+      : held,
+  );
   if (!existing) {
     repositoryOnSavepointRelease(owner, (parentOwner) => {
       const current = heldInvestigationParties.get(owner);
@@ -208,22 +233,25 @@ function recordHeldInvestigationParties(
 }
 
 /**
- * Lock every live household member in one ascending id-ordered statement
- * `FOR NO KEY UPDATE` before locking `AppSettings`, matching the global
- * `LedgerParty (ASC id) -> AppSettings` lock order and lock strength used by
- * Email admission so receipt repair never upgrades `FOR SHARE` after holding
- * `AppSettings`.
+ * Lock every live household member in one ascending id-ordered statement before
+ * locking `AppSettings`, matching the global `LedgerParty (ASC id) ->
+ * AppSettings` lock order used by Email admission.
  */
-async function lockInvestigationParties({
-  db,
-  userId,
-}: InvestigationGmailContext): Promise<ReadonlySet<LedgerPartyId> | null> {
+async function lockInvestigationParties(
+  { db, userId }: InvestigationGmailContext,
+  mode: InvestigationPartyLockMode,
+): Promise<ReadonlySet<LedgerPartyId> | null> {
   const client = getDb(db);
-  let held = heldPartiesFor(db);
-  if (!held) {
+  const held = heldPartiesFor(db);
+  if (held?.mode === "share" && mode === "no key update")
+    throw new Error(
+      "Cannot upgrade held investigation party locks from share to no key update in the same transaction",
+    );
+  let parties = held?.parties;
+  if (!parties) {
     // Read before the query: the savepoint open now owns the locks it takes.
     const owner = repositoryActiveSavepointOwner(db);
-    const parties = await client
+    const rows = await client
       .select({ id: ledgerParty.id, userId: ledgerParty.userId })
       .from(ledgerParty)
       .where(
@@ -234,28 +262,34 @@ async function lockInvestigationParties({
         ),
       )
       .orderBy(asc(ledgerParty.id))
-      .for("no key update");
-    held = new Map(
-      parties.flatMap((party) =>
+      .for(mode);
+    parties = new Map(
+      rows.flatMap((party) =>
         party.userId ? [[party.id, party.userId] as const] : [],
       ),
     );
-    if (owner && held.size > 0) recordHeldInvestigationParties(owner, held);
+    if (owner && parties.size > 0)
+      recordHeldInvestigationParties(owner, { parties, mode });
   }
-  return [...held.values()].includes(userId) ? new Set(held.keys()) : null;
+  return [...parties.values()].includes(userId)
+    ? new Set(parties.keys())
+    : null;
 }
 
 export async function findInvestigationConnection(
   ctx: InvestigationGmailContext,
   { mailboxId, connectionId, anchor }: MailboxReference,
-  lock = false,
+  /** `true` locks the members `share`. */
+  lock: boolean | InvestigationPartyLockMode = false,
 ) {
   const { db, userId } = ctx;
   const sharedQuery = searchQuery(anchor, true);
   // Lock all live member LedgerParty rows in ascending id order before
   // locking AppSettings so receipt lookup follows the same global
   // LedgerParty -> AppSettings hierarchy as automatic Mail import admission.
-  const heldParties = lock ? await lockInvestigationParties(ctx) : null;
+  const heldParties = lock
+    ? await lockInvestigationParties(ctx, lock === true ? "share" : lock)
+    : null;
   if (lock && (!heldParties || heldParties.size === 0)) return null;
   const settings = lock ? await readMailImportSettings(db, true) : null;
   // Lock only `account` across all live-member connections for this mailboxId
@@ -286,7 +320,7 @@ export async function findInvestigationConnection(
 export async function currentInvestigationConnection(
   ctx: InvestigationGmailContext,
   candidate: MailboxReference,
-  lock = false,
+  lock: boolean | InvestigationPartyLockMode = false,
 ) {
   const connection = await findInvestigationConnection(ctx, candidate, lock);
   if (!connection) throw investigationOriginalUnavailable();
