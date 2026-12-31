@@ -46,6 +46,37 @@ export const averagePricesOf = (
 };
 
 /**
+ * The prices that may stand in when no average converts.
+ *
+ * Average groups hold every price a product has and are read live, while the
+ * valuation and measured prices are published later. So once groups are known, a
+ * price they no longer support belongs to a record that is gone. Without groups
+ * (an old publication) every stored price still counts.
+ */
+export const productPriceInputs = ({
+  price,
+  measuredPrices,
+  averagePrices,
+}: {
+  price: number | null;
+  measuredPrices: readonly ProductMeasuredPrice[];
+  averagePrices: readonly ProductAveragePrice[] | null | undefined;
+}): {
+  price: number | null;
+  measuredPrices: readonly ProductMeasuredPrice[];
+  averagePrices?: readonly ProductAveragePrice[];
+} =>
+  averagePrices == null
+    ? { price, measuredPrices }
+    : {
+        price: averagePrices.some((group) => group.unit === "each")
+          ? price
+          : null,
+        measuredPrices: EMPTY_MEASURED_PRICES,
+        averagePrices,
+      };
+
+/**
  * A comparable unit price needs more precision than money usually does: onions
  * land near $0.003/g, and the 2-decimal default renders that as $0.00 — worse
  * than showing nothing, because it reads as free.

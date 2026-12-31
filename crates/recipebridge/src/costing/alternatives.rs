@@ -160,6 +160,16 @@ pub(super) struct ProductAlternatives {
     pub formulation_count: usize,
 }
 
+impl ProductGraphs {
+    /// One product with its nutrition, weighing label against USDA as costing
+    /// does. [`ProductGraphs::new`] leaves nutrition out so that a stated
+    /// `1 each = 200 kcal` cannot become a package size.
+    pub(crate) fn with_nutrition(product: &WProductInput) -> Option<Self> {
+        let alternatives = ProductAlternatives::new([product]);
+        alternatives.products.into_iter().next().map(|p| p.graphs)
+    }
+}
+
 impl ProductAlternatives {
     pub fn new<'a>(products: impl IntoIterator<Item = &'a WProductInput>) -> Self {
         let sources: Vec<_> = products

@@ -10,7 +10,8 @@ use ingredient::unit::{
 };
 
 use crate::food_mappings::{
-    ProductPairs, WAveragePrice, WMeasuredPrice, WProductInput, product_non_price_mapping_pairs,
+    ProductPairs, WAveragePrice, WMeasuredPrice, WPriceGroup, WProductInput,
+    product_non_price_mapping_pairs,
 };
 use crate::quantity::canonical_measure;
 
@@ -38,9 +39,9 @@ pub(crate) fn valid_measured_price(mp: &WMeasuredPrice) -> Option<(Measure, f64)
     Some((amount, dollars))
 }
 
-/// Validate one average-price group and return its 1-unit measure, non-negative
-/// dollar rate, observation count, and estimated flag.
-pub(crate) fn valid_average_price(ap: &WAveragePrice) -> Option<(Measure, f64, u32, bool)> {
+/// Validate one average-price group and return its 1-unit measure and
+/// non-negative dollar rate.
+fn valid_average_price(ap: &WAveragePrice) -> Option<(Measure, f64)> {
     if ap.count == 0 || !ap.price.is_finite() || ap.price < 0.0 || ap.unit.trim().is_empty() {
         return None;
     }
@@ -49,15 +50,14 @@ pub(crate) fn valid_average_price(ap: &WAveragePrice) -> Option<(Measure, f64, u
         return None;
     }
     let dollars = if ap.price == 0.0 { 0.0 } else { ap.price };
-    Some((amount, dollars, ap.count, ap.estimated))
+    Some((amount, dollars))
 }
 
 /// Valid average-price group edge specifications for one product.
 /// Preserves the `None` (absent / legacy evidence) vs `Some(vec)` distinction.
 pub(crate) struct AveragePriceGroupSpec {
     pub pair: (Measure, Measure),
-    pub count: u32,
-    pub estimated: bool,
+    pub facts: WPriceGroup,
 }
 
 pub(crate) fn product_average_groups(
@@ -67,11 +67,14 @@ pub(crate) fn product_average_groups(
         groups
             .iter()
             .filter_map(|ap| {
-                let (amount, dollars, count, estimated) = valid_average_price(ap)?;
+                let (amount, dollars) = valid_average_price(ap)?;
                 Some(AveragePriceGroupSpec {
                     pair: (amount, Measure::new("dollar", dollars)),
-                    count,
-                    estimated,
+                    facts: WPriceGroup {
+                        unit: ap.unit.clone(),
+                        count: ap.count,
+                        estimated: ap.estimated,
+                    },
                 })
             })
             .collect()
@@ -98,6 +101,20 @@ pub(crate) fn product_price_edges(
 pub(crate) struct ResolvedConversion {
     pub measure: Measure,
     pub steps: Vec<ConversionStep>,
+}
+
+/// Money for one product, with the average-price groups that produced it.
+pub(crate) struct ProductMoney<'a> {
+    pub resolved: ResolvedConversion,
+    /// Empty when a measured, stored or per-each price answered instead. Groups
+    /// are all real or all estimated: an estimate only stands in for real ones.
+    pub groups: Vec<&'a WPriceGroup>,
+}
+
+impl ProductMoney<'_> {
+    pub fn estimated(&self) -> bool {
+        self.groups.first().is_some_and(|group| group.estimated)
+    }
 }
 
 fn as_each_measure(amount: &Measure) -> Measure {
@@ -193,8 +210,7 @@ struct PriceEdgeGraph {
 
 struct AverageGroupGraph {
     pair: (Measure, Measure),
-    count: u32,
-    estimated: bool,
+    facts: WPriceGroup,
     graph: OnceCell<MeasureGraph>,
 }
 
@@ -243,8 +259,7 @@ impl PackageGraph {
                     .into_iter()
                     .map(|spec| AverageGroupGraph {
                         pair: spec.pair,
-                        count: spec.count,
-                        estimated: spec.estimated,
+                        facts: spec.facts,
                         graph: OnceCell::new(),
                     })
                     .collect()
@@ -576,15 +591,14 @@ impl ProductGraphs {
     }
 
     /// Resolve `amounts` against one product's collapsed average-price groups,
-    /// returning both the conversion and whether it came from estimated groups
-    /// (`true` only when no real group converted).
-    pub(crate) fn average_money_with_basis(
+    /// using estimated groups only when no real group converts.
+    pub(crate) fn average_money(
         &self,
         index: usize,
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
         bridge_container: bool,
-    ) -> Option<(ResolvedConversion, bool)> {
+    ) -> Option<ProductMoney<'_>> {
         let groups = self.products.get(index)?.average_groups.as_deref()?;
         if groups.is_empty() {
             return None;
@@ -608,31 +622,31 @@ impl ProductGraphs {
             {
                 continue;
             }
-            let entry = (group.count, resolved);
-            if group.estimated {
+            let entry = (&group.facts, resolved);
+            if group.facts.estimated {
                 estimated.push(entry);
             } else {
                 real.push(entry);
             }
         }
-        let from_estimate = real.is_empty();
-        let chosen = if from_estimate { estimated } else { real };
+        let chosen = if real.is_empty() { estimated } else { real };
         if chosen.is_empty() {
             return None;
         }
+        let groups: Vec<_> = chosen.iter().map(|(facts, _)| *facts).collect();
         if chosen.len() == 1 {
             return chosen
                 .into_iter()
                 .next()
-                .map(|(_, resolved)| (resolved, from_estimate));
+                .map(|(_, resolved)| ProductMoney { resolved, groups });
         }
-        let total_count: f64 = chosen.iter().map(|(count, _)| f64::from(*count)).sum();
+        let total_count: f64 = groups.iter().map(|facts| f64::from(facts.count)).sum();
         if !total_count.is_finite() || total_count <= 0.0 {
             return None;
         }
         let lower: f64 = chosen
             .iter()
-            .map(|(count, resolved)| f64::from(*count) * resolved.measure.value())
+            .map(|(facts, resolved)| f64::from(facts.count) * resolved.measure.value())
             .sum::<f64>()
             / total_count;
         let any_upper = chosen
@@ -641,8 +655,8 @@ impl ProductGraphs {
         let upper = any_upper.then(|| {
             chosen
                 .iter()
-                .map(|(count, resolved)| {
-                    f64::from(*count)
+                .map(|(facts, resolved)| {
+                    f64::from(facts.count)
                         * resolved
                             .measure
                             .upper_value()
@@ -683,10 +697,10 @@ impl ProductGraphs {
                 .iter()
                 .map(|amount| Measure::new(&amount.unit().to_str(), 1.0))
                 .collect();
-            if let Some((unit_resolved, _)) =
-                self.average_money_with_basis(index, &unit_amounts, qualifier, bridge_container)
+            if let Some(unit) =
+                self.average_money(index, &unit_amounts, qualifier, bridge_container)
             {
-                steps = unit_resolved.steps;
+                steps = unit.resolved.steps;
             }
         } else if let Some(last) = steps.last_mut()
             && matches!(last.to_unit, Unit::Cent | Unit::Dollar)
@@ -707,34 +721,24 @@ impl ProductGraphs {
                 }
             }
         }
-        Some((ResolvedConversion { measure, steps }, from_estimate))
-    }
-
-    fn resolve_average_money(
-        &self,
-        index: usize,
-        amounts: &[Measure],
-        qualifier: Option<DensityQualifier>,
-        bridge_container: bool,
-    ) -> Option<ResolvedConversion> {
-        self.average_money_with_basis(index, amounts, qualifier, bridge_container)
-            .map(|(resolved, _)| resolved)
+        Some(ProductMoney {
+            resolved: ResolvedConversion { measure, steps },
+            groups,
+        })
     }
 
     /// Resolve `amounts` to money for one product: convertible average-price
     /// groups when present, else first price edge that resolves (measured prices
     /// first, then stored money rows) compared against the per-each route.
-    fn product_money(
+    pub(crate) fn product_money(
         &self,
         index: usize,
         price: Option<f64>,
         amounts: &[Measure],
         qualifier: Option<DensityQualifier>,
         bridge_container: bool,
-    ) -> Option<ResolvedConversion> {
-        if let Some(averaged) =
-            self.resolve_average_money(index, amounts, qualifier, bridge_container)
-        {
+    ) -> Option<ProductMoney<'_>> {
+        if let Some(averaged) = self.average_money(index, amounts, qualifier, bridge_container) {
             return Some(averaged);
         }
         let edge = self.products.get(index).and_then(|product| {
@@ -760,14 +764,20 @@ impl ProductGraphs {
                 ResolvedConversion { measure, steps }
             })
         });
-        match (scalar, edge) {
-            (Some(s), Some(e)) => Some(if e.measure.value() < s.measure.value() {
-                e
-            } else {
-                s
-            }),
-            (s, e) => s.or(e),
-        }
+        let resolved = match (scalar, edge) {
+            (Some(s), Some(e)) => {
+                if e.measure.value() < s.measure.value() {
+                    e
+                } else {
+                    s
+                }
+            }
+            (s, e) => s.or(e)?,
+        };
+        Some(ProductMoney {
+            resolved,
+            groups: Vec::new(),
+        })
     }
 
     /// Resolve `amounts` to money across products, picking the cheapest finite
@@ -801,6 +811,7 @@ impl ProductGraphs {
             .enumerate()
             .filter_map(|(index, &price)| {
                 self.product_money(index, price, amounts, qualifier, bridge_container)
+                    .map(|money| money.resolved)
             })
             .min_by(|left, right| left.measure.value().total_cmp(&right.measure.value()))
     }

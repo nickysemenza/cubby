@@ -20,6 +20,7 @@
 //! - [`isbn`] — ISBN-10/ISBN-13 validation and GTIN-14 normalization
 //! - [`pack_mass`] — verified package and purchased mass
 //! - [`portion_plan`] — dividing a cooked batch between diners, shared with native
+//! - [`price_quotes`] — a product's price for an amount, and what money buys of it
 //! - [`title_size`] — product title unit-size extraction
 //!
 //! Heavy Worker-only codecs and HTML parsers live in sibling crates
@@ -54,6 +55,7 @@ mod needs;
 mod pack_mass;
 mod parse;
 mod portion_plan;
+mod price_quotes;
 mod quantity;
 mod recipe_portion;
 mod reconcile;
@@ -74,6 +76,7 @@ pub use needs::*;
 pub use pack_mass::*;
 pub use parse::*;
 pub use portion_plan::*;
+pub use price_quotes::*;
 pub use quantity::{WQuantity, effective_amounts_for_quantity};
 pub use recipe_portion::*;
 pub use scaling::*;

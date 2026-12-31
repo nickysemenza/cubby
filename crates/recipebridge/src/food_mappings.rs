@@ -22,7 +22,7 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::costing::ProductGraphs;
+use crate::costing::{ProductGraphs, ProductMoney};
 use crate::{WAmount, WAmounts, WUnitMapping, WUnitMappings};
 
 /// One USDA food portion row (the mapping-relevant subset of `FoodPortion`).
@@ -129,6 +129,35 @@ pub struct WAveragePrice {
     pub count: u32,
     #[serde(default)]
     pub estimated: bool,
+}
+
+/// What one average-price group contributed to an answer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WPriceGroup {
+    pub unit: String,
+    pub count: u32,
+    pub estimated: bool,
+}
+
+/// The average-price groups behind one price: the resolver's own choice, so a
+/// group whose unit does not convert is never listed or counted.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
+pub struct WAveragedPrices {
+    /// Prices averaged across `groups`.
+    pub count: u32,
+    pub groups: Vec<WPriceGroup>,
+}
+
+impl WAveragedPrices {
+    /// `None` when no average answered: a measured, stored or per-each price did.
+    pub(crate) fn of(money: &ProductMoney<'_>) -> Option<Self> {
+        (!money.groups.is_empty()).then(|| Self {
+            count: money.groups.iter().map(|group| group.count).sum(),
+            groups: money.groups.iter().copied().cloned().collect(),
+        })
+    }
 }
 
 /// A product as mapping synthesis sees it: stored mapping rows plus the data
@@ -1036,6 +1065,8 @@ pub struct WProductDisplay {
     pub id: String,
     pub mappings: Vec<WUnitMapping>,
     pub natural: Option<WNaturalUnitPrice>,
+    /// The average behind `natural`.
+    pub averaged: Option<WAveragedPrices>,
     pub per_gram: Option<f64>,
 }
 
@@ -1051,6 +1082,14 @@ pub struct WProductDisplays(pub Vec<WProductDisplay>);
 #[serde(transparent)]
 pub struct WOptionalPrices(pub Vec<Option<f64>>);
 
+/// A finite, non-negative amount, which is all a price can be asked for.
+pub(crate) fn priceable_measure(amount: &WAmount) -> Option<Measure> {
+    std::iter::once(amount.value)
+        .chain(amount.upper_value)
+        .all(|bound| bound.is_finite() && bound >= 0.0)
+        .then(|| amount.to_measure())
+}
+
 /// Price each amount for one product using the shared costing money resolver
 /// (convertible average-price groups when supplied, else first convertible
 /// measured price or stored money conversion compared against per-each).
@@ -1063,15 +1102,7 @@ pub fn price_product_amounts(product: WProductInput, amounts: WAmounts) -> WOpti
             .0
             .iter()
             .map(|amount| {
-                if !amount.value.is_finite()
-                    || amount.value < 0.0
-                    || amount
-                        .upper_value
-                        .is_some_and(|upper| !upper.is_finite() || upper < 0.0)
-                {
-                    return None;
-                }
-                let measure = amount.to_measure();
+                let measure = priceable_measure(amount)?;
                 graphs
                     .cheapest_money(&prices, std::slice::from_ref(&measure), None)
                     .map(|resolved| resolved.measure.value())
@@ -1106,59 +1137,39 @@ pub fn product_display_batch(products: WProductDisplayInputs) -> WProductDisplay
                             price,
                         })
                     });
-                    (natural, legacy_price("g"))
+                    (natural, None, legacy_price("g"))
                 };
-                let has_average_groups = product
-                    .average_prices
-                    .as_deref()
-                    .is_some_and(|groups| !groups.is_empty());
-                let (natural, per_gram) = if has_average_groups {
-                    let avg_price = |unit| {
-                        let measure = Measure::new(unit, 1.0);
-                        graphs
-                            .average_money_with_basis(0, std::slice::from_ref(&measure), None, true)
-                            .and_then(|(resolved, estimated)| {
-                                let value = resolved.measure.value();
-                                value.is_finite().then_some((value, estimated))
-                            })
-                    };
-                    let candidates: [(&str, Option<(f64, bool)>); 3] = [
-                        ("oz", avg_price("oz")),
-                        ("fl oz", avg_price("fl oz")),
-                        ("each", avg_price("each")),
-                    ];
-                    let real_natural = candidates.iter().find_map(|(unit, result)| {
-                        result
-                            .filter(|(_, estimated)| !*estimated)
-                            .map(|(price, _)| WNaturalUnitPrice {
-                                unit: (*unit).to_string(),
-                                price,
-                            })
-                    });
-                    if let Some(natural) = real_natural {
-                        // A real price supplied the natural unit: never show an
-                        // estimated per-gram figure beside it.
+                let avg_price = |unit| {
+                    let measure = Measure::new(unit, 1.0);
+                    graphs
+                        .average_money(0, std::slice::from_ref(&measure), None, true)
+                        .filter(|money| money.resolved.measure.value().is_finite())
+                };
+                let mut candidates: Vec<_> = ["oz", "fl oz", "each"]
+                    .into_iter()
+                    .filter_map(|unit| avg_price(unit).map(|money| (unit, money)))
+                    .collect();
+                // A real price in any natural unit beats an estimate in an earlier one.
+                candidates.sort_by_key(|(_, money)| money.estimated());
+                let (natural, averaged, per_gram) = match candidates.first() {
+                    Some((unit, money)) => {
+                        // Never show an estimated per-gram figure beside a real price.
                         let per_gram = avg_price("g")
-                            .filter(|(_, estimated)| !*estimated)
-                            .map(|(price, _)| price);
-                        (Some(natural), per_gram)
-                    } else if let Some(natural) = candidates.iter().find_map(|(unit, result)| {
-                        result.map(|(price, _)| WNaturalUnitPrice {
+                            .filter(|gram| money.estimated() || !gram.estimated())
+                            .map(|gram| gram.resolved.measure.value());
+                        let natural = WNaturalUnitPrice {
                             unit: (*unit).to_string(),
-                            price,
-                        })
-                    }) {
-                        (Some(natural), avg_price("g").map(|(price, _)| price))
-                    } else {
-                        legacy_display()
+                            price: money.resolved.measure.value(),
+                        };
+                        (Some(natural), WAveragedPrices::of(money), per_gram)
                     }
-                } else {
-                    legacy_display()
+                    None => legacy_display(),
                 };
                 WProductDisplay {
                     id: product.id,
                     mappings,
                     natural,
+                    averaged,
                     per_gram,
                 }
             })

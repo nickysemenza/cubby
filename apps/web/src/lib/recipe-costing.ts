@@ -53,7 +53,7 @@ import {
 } from "~/lib/nutrition-estimates";
 import { toWRecipeDecisions } from "~/lib/recipe-decisions";
 import type { Result } from "~/lib/result-types";
-import { productWasmInputs } from "~/lib/unit-mapping-utils";
+import { packageIdentity, productWasmInputs } from "~/lib/unit-mapping-utils";
 import { wasm } from "~/lib/wasm";
 
 /** Only calculation inputs cross into WASM; presentation metadata stays in its read envelope. */
@@ -376,8 +376,7 @@ export const toWProductInput = (
   },
 ): WProductInput => ({
   id: p.id,
-  ...(p.name ? { name: p.name } : {}),
-  ...(p.packageForm ? { package_form: p.packageForm } : {}),
+  ...packageIdentity(p),
   // Repository computations carry private pricing; client DTOs supply the selected price.
   price: p.pricing ? p.pricing.effectivePrice : p.price,
   ...productWasmInputs(p),
