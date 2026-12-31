@@ -241,37 +241,37 @@ describe("deriveWorkIdentity and runWhyLine", () => {
         baseRow({ input: mailInput({ selection: "new_mail" }) }),
         fromPartial<RunPhraseContext>({}),
       )?.title,
-    ).toBe("Checked in new mail");
+    ).toBe("Found by a check for new mail");
 
     expect(
       runWhyLine(
         baseRow({ input: mailInput({ selection: "confirmed_sender" }) }),
         fromPartial<RunPhraseContext>({}),
       )?.title,
-    ).toBe("Matched a confirmed sender");
+    ).toBe("Saved mail whose sender is now confirmed");
 
     expect(
       runWhyLine(
         baseRow({ input: mailInput({ selection: "recheck" }) }),
         fromPartial<RunPhraseContext>({}),
       )?.title,
-    ).toBe("Re-checked after new evidence");
+    ).toBe("Re-check of saved mail");
 
     expect(
       runWhyLine(
         baseRow({ input: mailInput({ selection: "backlog" }) }),
         fromPartial<RunPhraseContext>({}),
       )?.title,
-    ).toBe("Queued from retained mail");
+    ).toBe("Saved mail waiting to be read");
 
     // Older Run with evidenceRevision but no selection stays neutral.
     const olderReason = runWhyLine(
       baseRow({ input: mailInput({ evidenceRevision: "b".repeat(64) }) }),
       fromPartial<RunPhraseContext>({}),
     )?.title;
-    expect(olderReason).toBe("From retained mail");
+    expect(olderReason).toBe("From saved mail");
     expect(olderReason).not.toContain("new mail");
-    expect(olderReason).not.toContain("Re-checked");
+    expect(olderReason).not.toContain("Re-check");
 
     // Unknown selection stays neutral.
     expect(
@@ -279,7 +279,7 @@ describe("deriveWorkIdentity and runWhyLine", () => {
         baseRow({ input: mailInput({ selection: "unexpected_mode" }) }),
         fromPartial<RunPhraseContext>({}),
       )?.title,
-    ).toBe("From retained mail");
+    ).toBe("From saved mail");
 
     // Product capture retry keeps cause "scheduled" and reads predecessor link.
     expect(
@@ -311,8 +311,6 @@ describe("derivePushSubtitle", () => {
   ): PushSubtitleRunRow => ({
     id,
     purpose: "mail_import",
-    trigger: "discovery",
-    cause: "source_discovered",
     input: null,
     progress: null,
     vendorId: null,
@@ -345,8 +343,6 @@ describe("derivePushSubtitle", () => {
     });
     const shop = pushRow("r-shop", {
       purpose: "shop_sync",
-      trigger: "scheduled",
-      cause: "scheduled",
       input: {
         kind: "shop_sync",
         mode: "incremental",
@@ -360,7 +356,6 @@ describe("derivePushSubtitle", () => {
     });
     const discoveryBroad = pushRow("d-broad", {
       purpose: "mail_discovery",
-      trigger: "scheduled",
       progress: { discoveryScope: { kind: "mailbox", mode: "broad" } },
     });
     const childOfBroad = pushRow("r-broad-child", {
@@ -377,6 +372,15 @@ describe("derivePushSubtitle", () => {
     });
 
     const rows = [
+      pushRow("r-shop-history", {
+        purpose: "shop_sync",
+        input: { kind: "shop_sync", mode: "backfill", scope: "all" },
+      }),
+      pushRow("r-upkeep", { purpose: "maintenance" }),
+      pushRow("r-upkeep-child", {
+        purpose: "maintenance",
+        parentRunId: "r-shop",
+      }),
       newMail,
       recheck,
       sender,
@@ -390,30 +394,49 @@ describe("derivePushSubtitle", () => {
       conflictingMid,
     ];
 
-    expect(derivePushSubtitle(["r-new"], rows)).toBe("From a new-mail check");
+    expect(derivePushSubtitle(["r-new"], rows)).toBe(
+      "From a check for new mail",
+    );
     expect(derivePushSubtitle(["r-recheck"], rows)).toBe(
-      "From a mail re-check",
+      "From a re-check of saved mail",
     );
     expect(derivePushSubtitle(["r-sender"], rows)).toBe(
-      "From a confirmed sender",
+      "From saved mail, sender now confirmed",
     );
-    expect(derivePushSubtitle(["r-backlog"], rows)).toBe("From retained mail");
+    expect(derivePushSubtitle(["r-backlog"], rows)).toBe(
+      "From saved mail waiting to be read",
+    );
     // Older Run with evidenceRevision only stays neutral.
     expect(derivePushSubtitle(["r-legacy"], rows)).toBe("From order email");
     expect(derivePushSubtitle(["r-shop"], rows)).toBe(
+      "From a check for new Shop orders",
+    );
+    expect(derivePushSubtitle(["r-shop-history"], rows)).toBe(
       "From Shop order history",
     );
-    // Predecessor edge inherits selection; conflicting predecessors stay neutral.
-    expect(derivePushSubtitle(["r-retry"], rows)).toBe("From a mail re-check");
-    expect(derivePushSubtitle(["r-conflict"], rows)).toBe("From order email");
+    expect(derivePushSubtitle(["r-shop", "r-shop-history"], rows)).toBe(
+      "From Shop",
+    );
+    // Upkeep says where its nearest ancestor came from, or nothing.
+    expect(derivePushSubtitle(["r-upkeep-child"], rows)).toBe(
+      "From a check for new Shop orders",
+    );
+    expect(derivePushSubtitle(["r-upkeep"], rows)).toBeUndefined();
+    // Predecessor edge inherits selection; the nearest one wins.
+    expect(derivePushSubtitle(["r-retry"], rows)).toBe(
+      "From a re-check of saved mail",
+    );
+    expect(derivePushSubtitle(["r-conflict"], rows)).toBe(
+      "From a check for new mail",
+    );
     // Parent discovery edge uses non-age wording.
     expect(derivePushSubtitle(["r-broad-child"], rows)).toBe(
-      "From a mail search",
+      "From a search of past mail",
     );
 
     // Mixed reasons sharing one goal name the shared goal.
     expect(derivePushSubtitle(["r-new", "r-recheck"], rows)).toBe(
-      "Import order email",
+      "From order email",
     );
     // Mixed goals say "From several sources".
     expect(derivePushSubtitle(["r-shop", "r-recheck"], rows)).toBe(

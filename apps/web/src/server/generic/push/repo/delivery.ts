@@ -55,6 +55,7 @@ import {
   SHIPMENT_MILESTONE_KEY_PREFIX,
   shipmentMilestoneKind,
 } from "~/server/generic/push/repo/admission";
+import { createLogger } from "~/server/observability/log";
 
 import { isAlertForMember, resolveAlertOwners } from "./alert-ownership";
 import {
@@ -218,11 +219,11 @@ export async function sendDeviceAlert(
   return { accepted, error, registration: registration.generation };
 }
 
+const log = createLogger("push.delivery");
+
 const subtitleLineageRow = z.object({
   id: z.string(),
   purpose: z.string(),
-  trigger: z.string(),
-  cause: z.string().nullable(),
   input: z.unknown(),
   progress: z.unknown(),
   vendorId: z.string().nullable(),
@@ -238,15 +239,11 @@ async function resolveResultSubtitle(
   db: Database,
   contributingRunIds: readonly (string | null)[],
 ): Promise<string | undefined> {
-  if (
-    contributingRunIds.length === 0 ||
-    contributingRunIds.some((id) => id === null)
-  )
+  const distinctIds = [...new Set(contributingRunIds)].filter(
+    (id): id is string => id !== null,
+  );
+  if (!distinctIds.length || contributingRunIds.includes(null))
     return undefined;
-  const distinctIds = [
-    ...new Set(contributingRunIds.filter((id): id is string => id !== null)),
-  ];
-  if (distinctIds.length === 0) return undefined;
   // includes-deleted: Run ancestry retains attribution after retirement.
   const lineage = await getDb(db).execute<
     z.input<typeof subtitleLineageRow>
@@ -255,8 +252,7 @@ async function resolveResultSubtitle(
       SELECT u.r::text AS "rootKey", u.r AS "runId"
       FROM unnest(${uuidArrayParam(distinctIds)}) AS u(r)
     `)}
-    SELECT DISTINCT l.id::text AS id, r.purpose, r.trigger, r.cause, r.input,
-      r.progress, r."vendorId"::text AS "vendorId",
+    SELECT DISTINCT l.id::text AS id, r.purpose, r.input, r.progress, r."vendorId"::text AS "vendorId",
       l."parentRunId"::text AS "parentRunId",
       l."predecessorRunId"::text AS "predecessorRunId"
     FROM lineage l
@@ -345,7 +341,10 @@ async function resultContent(
   const subtitle = await resolveResultSubtitle(
     db,
     results.flatMap((group) => [...group.runIds]),
-  );
+  ).catch((error: unknown) => {
+    log.warn("Push source lookup failed; sending without it", { error });
+    return undefined;
+  });
   let imageUrl: string | undefined;
   try {
     const covers = await resolveEntityDisplayCovers(db, [

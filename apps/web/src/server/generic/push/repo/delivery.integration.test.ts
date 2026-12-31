@@ -836,15 +836,17 @@ it("derives push subtitle after recipient filtering, across grouped Runs and pre
     },
   });
 
-  // Recipient filtering: buyer sees only Shop order history, other sees only mail re-check.
+  // Recipient filtering: buyer sees only Shop, other sees only mail re-check.
   const buyerOrder = await order("Synthetic buyer Shop order", buyer.party.id);
   const otherOrder = await order("Synthetic other mail order", other.party.id);
   await admit("purchase", [buyerOrder.id], shopRun);
   await admit("purchase", [otherOrder.id], recheckRun);
 
   const filtered = await dispatch();
-  expect(alertSubtitle(filtered.buyer)).toBe("From Shop order history");
-  expect(alertSubtitle(filtered.other)).toBe("From a mail re-check");
+  expect(alertSubtitle(filtered.buyer)).toBe(
+    "From a check for new Shop orders",
+  );
+  expect(alertSubtitle(filtered.other)).toBe("From a re-check of saved mail");
   expect(await unsettled()).toBe(0);
 
   // Grouped Purchase: Purchase from shop_sync + Expense on that Purchase from mail re-check
@@ -888,6 +890,6 @@ it("derives push subtitle after recipient filtering, across grouped Runs and pre
   await admit("purchase", [retriedOrder.id], retryRun);
 
   const retried = await dispatch();
-  expect(alertSubtitle(retried.buyer)).toBe("From a mail re-check");
+  expect(alertSubtitle(retried.buyer)).toBe("From a re-check of saved mail");
   expect(await unsettled()).toBe(0);
 });

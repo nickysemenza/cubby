@@ -486,10 +486,10 @@ const linkItem = (title: string, record: LinkedRecord | null): DisplayItem => ({
 });
 
 const MAIL_SELECTION_WHY_LABEL = {
-  new_mail: "Checked in new mail",
-  confirmed_sender: "Matched a confirmed sender",
-  recheck: "Re-checked after new evidence",
-  backlog: "Queued from retained mail",
+  new_mail: "Found by a check for new mail",
+  confirmed_sender: "Saved mail whose sender is now confirmed",
+  recheck: "Re-check of saved mail",
+  backlog: "Saved mail waiting to be read",
 } as const satisfies Record<MailResearchSelection, string>;
 
 /**
@@ -535,8 +535,8 @@ export function runWhyLine(
         purposeOf(row) === "mail_import" ||
         mailSourceCount(row.input) !== null
       )
-        return linkItem("From retained mail", null);
-      return linkItem("Found in saved sources", null);
+        return linkItem("From saved mail", null);
+      return linkItem("Found automatically", null);
     }
     case "retry":
       return linkItem("Retry", null);
@@ -568,271 +568,98 @@ export function deriveWorkIdentity(
   };
 }
 
-/** The Run columns push subtitle derivation reads across lineage edges. */
-export type PushSubtitleRunRow = {
+/** The Run columns a push subtitle reads, for a Run and its ancestry. */
+export type PushSubtitleRunRow = Pick<
+  RunPhraseRow,
+  "purpose" | "input" | "progress" | "vendorId"
+> & {
   id: string;
-  purpose: string;
-  trigger: string;
-  cause: string | null;
-  input: unknown;
-  progress: unknown;
-  vendorId: string | null;
   parentRunId: string | null;
   predecessorRunId: string | null;
 };
 
-const MAIL_SELECTION_PUSH_SUBTITLE = {
-  new_mail: "From a new-mail check",
-  confirmed_sender: "From a confirmed sender",
-  recheck: "From a mail re-check",
-  backlog: "From retained mail",
+type PushSource = { goalId: WorkGoalId; text: string };
+
+const MAIL_SELECTION_PUSH_TEXT = {
+  new_mail: "From a check for new mail",
+  confirmed_sender: "From saved mail, sender now confirmed",
+  recheck: "From a re-check of saved mail",
+  backlog: "From saved mail waiting to be read",
 } as const satisfies Record<MailResearchSelection, string>;
 
-/** Age-safe push subtitle when mixed reasons in one batch share a goal. */
-const SHARED_GOAL_PUSH_SUBTITLE = {
-  find_old_order_email: "From a mail search",
-  read_new_mail: "From inbox scan",
-  sort_retained_mail: WORK_GOAL_LABEL.sort_retained_mail,
-  import_order_email: WORK_GOAL_LABEL.import_order_email,
-  shop_order_history: WORK_GOAL_LABEL.shop_order_history,
-  itemize_purchases: WORK_GOAL_LABEL.itemize_purchases,
-  match_payments: WORK_GOAL_LABEL.match_payments,
-  research_products: WORK_GOAL_LABEL.research_products,
-  nutrition: WORK_GOAL_LABEL.nutrition,
-  parcels: WORK_GOAL_LABEL.parcels,
-  photos_and_search: WORK_GOAL_LABEL.photos_and_search,
-  questions_for_you: WORK_GOAL_LABEL.questions_for_you,
-  system_upkeep: WORK_GOAL_LABEL.system_upkeep,
-} as const satisfies Record<WorkGoalId, string>;
-
-const GOAL_FALLBACK_PUSH_SUBTITLE = {
-  find_old_order_email: "From a mail search",
-  read_new_mail: "From inbox scan",
-  sort_retained_mail: "From retained mail",
+/** Where a result came from when only its goal is known. Upkeep explains nothing. */
+const GOAL_PUSH_TEXT = {
+  find_old_order_email: "From a search of past mail",
+  read_new_mail: "From a mailbox check",
+  sort_retained_mail: "From sorting saved mail",
   import_order_email: "From order email",
-  shop_order_history: "From Shop order history",
-  itemize_purchases: "From purchase itemization",
-  match_payments: "From payment matching",
+  shop_order_history: "From Shop",
+  itemize_purchases: "From looking up order details",
+  match_payments: "From matching payments",
   research_products: "From product research",
-  nutrition: "From nutrition updates",
-  parcels: "From parcel tracking",
-  photos_and_search: "From photos and search",
-  questions_for_you: "From your questions",
-  system_upkeep: "From system upkeep",
-} as const satisfies Record<WorkGoalId, string>;
+  nutrition: "From nutrition research",
+  parcels: "From a delivery check",
+  photos_and_search: "From your photos",
+  questions_for_you: null,
+  system_upkeep: null,
+} as const satisfies Record<WorkGoalId, string | null>;
 
-type PushRunAttribution = {
-  goalId: WorkGoalId;
-  subtitle: string;
+const ownPushText = (
+  row: PushSubtitleRunRow,
+  goalId: WorkGoalId,
+): string | null => {
+  if (goalId === "read_new_mail" && mailDiscoveryKind(row) === "new_mail")
+    return MAIL_SELECTION_PUSH_TEXT.new_mail;
+  if (goalId === "shop_order_history") {
+    const mode = shopSyncModeInput.safeParse(row.input).data?.mode;
+    if (mode === "backfill") return "From Shop order history";
+    if (mode === "incremental") return "From a check for new Shop orders";
+  }
+  return GOAL_PUSH_TEXT[goalId];
 };
 
-function directPushAttribution(
-  row: PushSubtitleRunRow,
-): PushRunAttribution | null {
-  const purpose = purposeOf(row);
-  if (!purpose) return null;
+/** A Run's own source, or its nearest ancestor's when its input records none. */
+function pushSource(
+  id: string | null,
+  runs: ReadonlyMap<string, PushSubtitleRunRow>,
+  seen: ReadonlySet<string> = new Set(),
+): PushSource | null {
+  const row = id && !seen.has(id) ? runs.get(id) : undefined;
+  if (!row || !purposeOf(row)) return null;
   const goalId = deriveWorkGoal(row);
-  switch (purpose) {
-    case "mail_import": {
-      const selection = mailSelectionOf(row.input);
-      if (selection)
-        return { goalId, subtitle: MAIL_SELECTION_PUSH_SUBTITLE[selection] };
-      return null;
-    }
-    case "mail_discovery": {
-      const kind = mailDiscoveryKind(row);
-      if (kind === "historical")
-        return { goalId, subtitle: "From a mail search" };
-      if (kind === "new_mail")
-        return { goalId, subtitle: "From a new-mail check" };
-      return { goalId, subtitle: "From inbox scan" };
-    }
-    case "shop_sync":
-      return {
-        goalId,
-        subtitle:
-          goalId === "parcels"
-            ? "From Shop tracking"
-            : "From Shop order history",
-      };
-    case "file_import":
-      return { goalId, subtitle: "From a file import" };
-    case "photo_inventory":
-      return { goalId, subtitle: "From photo inventory" };
-    case "account_sync":
-      return {
-        goalId,
-        subtitle:
-          goalId === "itemize_purchases"
-            ? "From order history"
-            : GOAL_FALLBACK_PUSH_SUBTITLE[goalId],
-      };
-    case "background":
-      if (goalId === "itemize_purchases")
-        return { goalId, subtitle: "From a store check" };
-      if (goalId === SYSTEM_UPKEEP_GOAL_ID) return null;
-      return { goalId, subtitle: GOAL_FALLBACK_PUSH_SUBTITLE[goalId] };
-    case "mail_search":
-    case "mail_reclassify":
-    case "purchase_repair":
-    case "product_enrichment":
-    case "purchase_validation":
-      return { goalId, subtitle: GOAL_FALLBACK_PUSH_SUBTITLE[goalId] };
-    case "sweep":
-    case "derived_refresh":
-    case "ai_refresh":
-      if (goalId === SYSTEM_UPKEEP_GOAL_ID) return null;
-      return { goalId, subtitle: GOAL_FALLBACK_PUSH_SUBTITLE[goalId] };
-    case "maintenance":
-    case "ai_suggest":
-    case "connection_discovery":
-    case "agent_work":
-    case "member_session":
-      return null;
-    default: {
-      const exhaustive: never = purpose;
-      return exhaustive;
-    }
-  }
-}
-
-function resolveMailImportPushAttribution(
-  root: PushSubtitleRunRow,
-  runsById: ReadonlyMap<string, PushSubtitleRunRow>,
-): PushRunAttribution {
-  const selections = new Set<MailResearchSelection>();
-  const parentIds = new Set<string>();
-  const visited = new Set<string>([root.id]);
-  let current: PushSubtitleRunRow | undefined = root;
-  while (current) {
-    if (current.parentRunId) parentIds.add(current.parentRunId);
-    const predId = current.predecessorRunId;
-    if (!predId || visited.has(predId)) break;
-    visited.add(predId);
-    const pred = runsById.get(predId);
-    if (!pred) break;
-    const selection = mailSelectionOf(pred.input);
-    if (selection) selections.add(selection);
-    current = pred;
-  }
-  if (selections.size === 1) {
-    const [only] = selections;
-    return {
-      goalId: "import_order_email",
-      subtitle: MAIL_SELECTION_PUSH_SUBTITLE[only!],
-    };
-  }
-  if (selections.size > 1) {
-    return { goalId: "import_order_email", subtitle: "From order email" };
-  }
-  const parentSubtitles = new Set<string>();
-  for (const parentId of parentIds) {
-    const parent = runsById.get(parentId);
-    if (!parent) continue;
-    const parentPurpose = purposeOf(parent);
-    if (parentPurpose === "mail_discovery") {
-      const kind = mailDiscoveryKind(parent);
-      if (kind === "historical") parentSubtitles.add("From a mail search");
-      else if (kind === "new_mail")
-        parentSubtitles.add("From a new-mail check");
-      else parentSubtitles.add("From order email");
-    } else if (parentPurpose === "purchase_repair") {
-      parentSubtitles.add("From purchase itemization");
-    }
-  }
-  if (parentSubtitles.size === 1) {
-    const [only] = parentSubtitles;
-    return { goalId: "import_order_email", subtitle: only! };
-  }
-  return { goalId: "import_order_email", subtitle: "From order email" };
-}
-
-function attributeRunForPush(
-  rootId: string,
-  runsById: ReadonlyMap<string, PushSubtitleRunRow>,
-  visiting: Set<string> = new Set(),
-): PushRunAttribution | null {
-  if (visiting.has(rootId)) return null;
-  const root = runsById.get(rootId);
-  if (!root || !purposeOf(root)) return null;
-  const direct = directPushAttribution(root);
-  if (direct) return direct;
-  if (purposeOf(root) === "mail_import")
-    return resolveMailImportPushAttribution(root, runsById);
-
-  // Upkeep/generic Runs inherit a household goal if their ancestry names one
-  // without conflict; otherwise they report System upkeep.
-  visiting.add(rootId);
-  const ancestorAttributions: PushRunAttribution[] = [];
-  const queue: string[] = [];
-  const seen = new Set<string>([rootId]);
-  for (const nextId of [root.predecessorRunId, root.parentRunId]) {
-    if (nextId && !seen.has(nextId)) {
-      seen.add(nextId);
-      queue.push(nextId);
-    }
-  }
-  while (queue.length > 0) {
-    const id = queue.shift()!;
-    const ancestor = runsById.get(id);
-    if (!ancestor || !purposeOf(ancestor)) continue;
-    const goal = deriveWorkGoal(ancestor);
-    if (goal !== SYSTEM_UPKEEP_GOAL_ID) {
-      const resolved = attributeRunForPush(id, runsById, visiting);
-      if (resolved) ancestorAttributions.push(resolved);
-      continue;
-    }
-    for (const nextId of [ancestor.predecessorRunId, ancestor.parentRunId]) {
-      if (nextId && !seen.has(nextId)) {
-        seen.add(nextId);
-        queue.push(nextId);
-      }
-    }
-  }
-  visiting.delete(rootId);
-
-  if (ancestorAttributions.length === 0)
-    return {
-      goalId: SYSTEM_UPKEEP_GOAL_ID,
-      subtitle: GOAL_FALLBACK_PUSH_SUBTITLE[SYSTEM_UPKEEP_GOAL_ID],
-    };
-  const subtitles = new Set(
-    ancestorAttributions.map((entry) => entry.subtitle),
-  );
-  if (subtitles.size === 1) return ancestorAttributions[0]!;
-  const goals = new Set(ancestorAttributions.map((entry) => entry.goalId));
-  if (goals.size === 1) {
-    const goalId = ancestorAttributions[0]!.goalId;
-    return { goalId, subtitle: SHARED_GOAL_PUSH_SUBTITLE[goalId] };
-  }
-  return null;
+  const selection = mailSelectionOf(row.input);
+  if (selection) return { goalId, text: MAIL_SELECTION_PUSH_TEXT[selection] };
+  const text = ownPushText(row, goalId);
+  if (text && goalId !== "import_order_email") return { goalId, text };
+  const path = new Set([...seen, row.id]);
+  const inherited =
+    pushSource(row.predecessorRunId, runs, path) ??
+    pushSource(row.parentRunId, runs, path);
+  if (!text) return inherited;
+  return { goalId, text: inherited?.text ?? text };
 }
 
 /**
- * Derive `aps.alert.subtitle` for a push digest from every contributing
- * receipt's Run (after recipient filtering) and its loaded lineage over both
- * `parentRunId` and `predecessorRunId`. Returns `undefined` when evidence is
- * missing or conflicting so the push omits the subtitle rather than guessing.
+ * The push line saying where a digest's results came from, from every
+ * contributing Run and its ancestry. Undefined when any source is unknown.
  */
 export function derivePushSubtitle(
-  contributingRunIds: readonly (string | null)[],
-  lineageRows: readonly PushSubtitleRunRow[],
+  runIds: readonly (string | null)[],
+  lineage: readonly PushSubtitleRunRow[],
 ): string | undefined {
-  if (contributingRunIds.length === 0) return undefined;
-  const runsById = new Map(lineageRows.map((row) => [row.id, row]));
-  const attributions: PushRunAttribution[] = [];
-  for (const runId of contributingRunIds) {
-    if (!runId) return undefined;
-    const attribution = attributeRunForPush(runId, runsById);
-    if (!attribution) return undefined;
-    attributions.push(attribution);
+  const runs = new Map(lineage.map((row) => [row.id, row]));
+  const sources: PushSource[] = [];
+  for (const id of runIds) {
+    const source = pushSource(id, runs);
+    if (!source) return undefined;
+    sources.push(source);
   }
-  const subtitles = new Set(attributions.map((entry) => entry.subtitle));
-  if (subtitles.size === 1) return attributions[0]!.subtitle;
-  const goals = new Set(attributions.map((entry) => entry.goalId));
-  if (goals.size === 1)
-    return SHARED_GOAL_PUSH_SUBTITLE[attributions[0]!.goalId];
-  return "From several sources";
+  const first = sources[0];
+  if (!first) return undefined;
+  if (sources.every(({ text }) => text === first.text)) return first.text;
+  return sources.every(({ goalId }) => goalId === first.goalId)
+    ? (GOAL_PUSH_TEXT[first.goalId] ?? undefined)
+    : "From several sources";
 }
 
 /** The kind and the input it covers, for the detail header. */

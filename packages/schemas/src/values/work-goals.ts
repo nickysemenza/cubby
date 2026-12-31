@@ -8,7 +8,7 @@ import { z } from "zod";
 export const WORK_GOAL_LABEL = {
   find_old_order_email: "Find old order email",
   read_new_mail: "Read new mail",
-  sort_retained_mail: "Sort retained mail",
+  sort_retained_mail: "Sort saved mail",
   import_order_email: "Import order email",
   shop_order_history: "Shop order history",
   itemize_purchases: "Itemize purchases",
@@ -33,10 +33,3 @@ export const workGoalId = z.enum(workGoalIds);
 
 export const SYSTEM_UPKEEP_GOAL_ID =
   "system_upkeep" as const satisfies WorkGoalId;
-
-export const HOUSEHOLD_WORK_GOAL_IDS: readonly WorkGoalId[] =
-  workGoalIds.filter((id) => id !== SYSTEM_UPKEEP_GOAL_ID);
-
-export function workGoalLabel(id: WorkGoalId): string {
-  return WORK_GOAL_LABEL[id];
-}
