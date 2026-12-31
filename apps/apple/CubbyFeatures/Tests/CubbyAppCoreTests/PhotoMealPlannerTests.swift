@@ -30,7 +30,7 @@ struct PhotoMealPlannerTests {
         _ photos: [PhotoMealPlanner.Photo], _ meals: [PhotoMealPlanner.Meal], isComplete: Bool = true
     ) -> [String: PhotoMealPlanner.Placement] {
         PhotoMealPlanner.plan(
-            photos: photos, meals: meals, isComplete: isComplete, calendar: Self.calendar)
+            photos: photos, meals: meals, isComplete: isComplete)
     }
 
     @Test func aSelectionAcrossDaysGoesToADifferentMealForEachSitting() {
@@ -100,5 +100,46 @@ struct PhotoMealPlannerTests {
         let undated = PhotoMealPlanner.Photo(id: "p", capturedAt: nil, canStartMeal: true)
         let meal = PhotoMealPlanner.Meal(id: "A", day: "2026-03-08", slot: "dinner")
         #expect(plan([undated], [meal]) == ["p": .undated])
+    }
+
+    @Test(arguments: [
+        ("Europe/Rome", "2026-04-06T18:00:00Z", "2026-04-06T22:30:00Z", "2026-04-06", "dinner", true),
+        // A 4:40 PM early dinner in Tokyo is 11:40 PM the prior night in California.
+        ("Asia/Tokyo", "2026-02-06T07:40:00Z", "2026-02-06T15:30:00Z", "2026-02-06", "snack", false),
+    ])
+    func dinnerUsesTheLocalDayAndHour(
+        zone: String, instant: String, afterMidnight: String, day: String, slot: String, exact: Bool
+    ) throws {
+        let date = try #require(ISO8601DateFormatter().date(from: instant))
+        let zone = try #require(TimeZone(identifier: zone))
+        let photo = PhotoMealPlanner.Photo(id: "p", capturedAt: date, canStartMeal: true, timeZone: zone)
+        #expect(plan([photo], [])["p"] == .new(day: day, slot: slot, sitting: "p"))
+        #expect(
+            plan([photo], [.init(id: "dinner", day: day, slot: "dinner")])["p"]
+                == .existing(mealID: "dinner", matchesSlot: exact))
+        let late = PhotoMealPlanner.Photo(
+            id: "late", capturedAt: try #require(ISO8601DateFormatter().date(from: afterMidnight)),
+            canStartMeal: true, timeZone: zone)
+        #expect(plan([late], [])["late"] == nil)
+        #expect(
+            plan([late], [.init(id: "dinner", day: day, slot: "dinner")])["late"]
+                == .existing(mealID: "dinner", matchesSlot: false))
+    }
+
+    @Test func anUnlocatedPhotoCannotJoinTwoPlacesIntoOneNewMeal() {
+        let dinner = Self.date("2026-03-03", "19:00")
+        let photos: [PhotoMealPlanner.Photo] = [
+            .init(
+                id: "first", capturedAt: dinner, canStartMeal: true,
+                coordinate: .init(latitude: 45.0, longitude: 9)),
+            .init(id: "camera", capturedAt: dinner.addingTimeInterval(600), canStartMeal: true),
+            .init(
+                id: "second", capturedAt: dinner.addingTimeInterval(1200), canStartMeal: true,
+                coordinate: .init(latitude: 45.036, longitude: 9)),
+        ]
+        let placements = plan(photos, [])
+        #expect(placements["first"] == .new(day: "2026-03-03", slot: "dinner", sitting: "first"))
+        #expect(placements["camera"] == placements["first"])
+        #expect(placements["second"] == .new(day: "2026-03-03", slot: "dinner", sitting: "second"))
     }
 }

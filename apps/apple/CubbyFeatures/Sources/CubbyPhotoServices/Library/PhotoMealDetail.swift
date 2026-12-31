@@ -51,4 +51,53 @@ nonisolated package struct PhotoMealDetail: Equatable, Sendable {
         self.picked = picked
         self.leftOut = leftOut
     }
+
+    /// Include surrounding library photos even when the sitting crosses a grid month boundary.
+    static func window(for card: PhotoMealCard) -> ClosedRange<Date>? {
+        let context: TimeInterval = 3 * 60 * 60
+        let dates = card.photos.compactMap(\.creationDate)
+        guard let first = dates.min(), let last = dates.max() else { return nil }
+        return first.addingTimeInterval(-context)...last.addingTimeInterval(context)
+    }
+
+    static func build(
+        for card: PhotoMealCard, evidence: [String: PhotoMealShelf.Evidence],
+        assessment: PhotoMealShelf.Assessment?
+    ) -> PhotoMealDetail {
+        let pickedIDs = Set(card.photos.map(\.id))
+        let coordinates = card.photos.compactMap { evidence[$0.id]?.reading.capture.coordinate }
+        let middle = center(of: coordinates)
+        let picked = card.photos.map { item -> Entry in
+            let info = evidence[item.id]
+            let meters = middle.flatMap { middle in
+                info?.reading.capture.coordinate.map { Int(PhotoMealPlanner.distance($0, middle).rounded()) }
+            }
+            return info?.entry(reason: .picked(meters: meters))
+                ?? .init(item: item, reason: .picked(meters: meters), food: nil, labels: [])
+        }
+        let window = window(for: card)
+        let leftOut = evidence.values.filter {
+            !pickedIDs.contains($0.reading.item.id)
+                && ($0.reading.item.creationDate.map { window?.contains($0) == true } ?? false)
+        }.sorted {
+            ($0.reading.item.creationDate ?? .distantPast, $0.reading.item.id)
+                < ($1.reading.item.creationDate ?? .distantPast, $1.reading.item.id)
+        }.map { info in
+            info.entry(reason: assessment?.reason(for: info, beside: card) ?? info.excluded ?? .unchecked)
+        }
+        return .init(picked: picked, leftOut: leftOut)
+    }
+
+    private static func center(of coordinates: [PhotoMealPlanner.Coordinate]) -> PhotoMealPlanner.Coordinate?
+    {
+        guard !coordinates.isEmpty else { return nil }
+        let radians = Double.pi / 180
+        let sums = coordinates.reduce(into: (latitude: 0.0, x: 0.0, y: 0.0)) { sums, point in
+            sums.latitude += point.latitude
+            sums.x += cos(point.longitude * radians)
+            sums.y += sin(point.longitude * radians)
+        }
+        return .init(
+            latitude: sums.latitude / Double(coordinates.count), longitude: atan2(sums.y, sums.x) / radians)
+    }
 }

@@ -138,17 +138,21 @@ extension PhotoImportManifest {
         for id in ids { assignments[id] = assignment }
     }
 
-    /// Starts one new meal for `photoIDs`, dated by their earliest photo. Returns `false` when
-    /// none has a date, so the member must enter one.
-    package func placeInNewMeal(_ photoIDs: Set<String>) -> Bool {
+    /// Starts one new meal for `photoIDs`, using a confirmed shelf card or their earliest photo.
+    /// If none has a date, the member must enter one.
+    package func placeInNewMeal(_ photoIDs: Set<String>, from card: PhotoMealCard? = nil) -> Bool {
         let photos = items.filter { editable(photoIDs).contains($0.id) }
-        guard let first = photos.compactMap(\.capturedAt).min(),
-            let option = Self.createSelfOption(for: .meal)
-        else { return false }
-        let slot = MealSlotPresentation.defaultForLogging(
-            hour: HouseholdDay.calendar.component(.hour, from: first))
+        let earliest = photos.compactMap { photo in photo.capturedAt.map { (photo.id, $0) } }
+            .min { ($0.1, $0.0) < ($1.1, $1.0) }
+        guard let (id, first) = earliest, let option = Self.createSelfOption(for: .meal) else { return false }
+        let zone = card?.timeZone ?? mealCaptureZones[id] ?? HouseholdDay.timeZone
+        let slot =
+            card?.slot
+            ?? MealSlotPresentation.defaultForLogging(
+                hour: PhotoMealPlanner.calendar(in: zone).component(.hour, from: first))
         let assignment = newMeal(
-            option: option, day: HouseholdDay.string(for: first), slot: slot, capturedAt: first,
+            option: option, day: card?.day ?? PlainDate(first, in: zone).rawValue, slot: slot,
+            capturedAt: first,
             key: UUID().uuidString, decision: .user)
         let ids = Set(photos.map(\.id))
         rememberMove(photoIDs: ids)
@@ -223,16 +227,24 @@ extension PhotoImportManifest {
         if case .loaded = mealWindow { return placeMeals() }
         let runs = Self.captureRuns(items.compactMap(\.capturedAt))
         mealWindow = .loading
+        let captures = items.map {
+            PhotoTimeZoneResolver.Capture(id: $0.id, date: $0.capturedAt, location: $0.location)
+        }
+        async let zones = PhotoTimeZoneResolver.shared.resolve(captures)
         do {
             let descriptor = EntityCatalog[.meal]
             let pages = try await runs.concurrentMap(limit: 4) { run in
                 try await Self.meals(
                     from: run.lowerBound, through: run.upperBound, descriptor, client: client)
             }
+            let resolved = await zones
             guard analysisGeneration == generation, !Task.isCancelled else { return }
+            mealCaptureZones = resolved
             mealWindow = .loaded(pages.flatMap(\.self))
         } catch {
+            let resolved = await zones
             guard analysisGeneration == generation, !Task.isCancelled, !error.isCancellation else { return }
+            mealCaptureZones = resolved
             Diagnostics.report(error, context: "photos.manifest.mealWindow")
             mealWindow = .failed
         }
@@ -270,10 +282,10 @@ extension PhotoImportManifest {
     package nonisolated static func captureRuns(_ dates: [Date]) -> [ClosedRange<Date>] {
         let calendar = HouseholdDay.calendar
         let days = dates.flatMap { date -> [Date] in
-            // Past midnight the meal may be the evening before's.
-            let isLate = calendar.component(.hour, from: date) < PhotoMealTiming.dayStartHour
-            let before = isLate ? calendar.date(byAdding: .day, value: -1, to: date) : nil
-            return [before, date].compactMap(\.self).map(calendar.startOfDay(for:))
+            // A capture can be a day ahead or behind California. Include the evening before
+            // the earliest local day for photos taken just after midnight.
+            let day = calendar.startOfDay(for: date)
+            return [-2, 1].compactMap { calendar.date(byAdding: .day, value: $0, to: day) }
         }
         return Set(days).sorted().reduce(into: []) { runs, day in
             if let last = runs.last,
@@ -314,12 +326,7 @@ extension PhotoImportManifest {
         if case .loaded(let loaded) = mealWindow { rows = loaded }
         let rowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let plan = PhotoMealPlanner.plan(
-            photos: photos.map { photo in
-                PhotoMealPlanner.Photo(
-                    id: photo.id, capturedAt: photo.capturedAt,
-                    canStartMeal: typeScopes[photo.id] == .type(.meal)
-                        || PhotoFoodGuess.canStartMeal(foodConfidence[photo.id] ?? 0))
-            },
+            photos: photos.map(planningPhoto),
             meals: rows.compactMap { row in
                 row.raw.recordValue("date")?.stringValue.map {
                     PhotoMealPlanner.Meal(
@@ -353,6 +360,8 @@ extension PhotoImportManifest {
                 automaticMealIDs.insert(photo.id)
             case .choose(let mealIDs):
                 mealChoices[photo.id] = mealIDs.compactMap { rowsByID[$0] }
+            case .apart(let mealID):
+                mealChoices[photo.id] = rowsByID[mealID].map { [$0] }
             case .undated, nil:
                 break
             }
@@ -390,14 +399,24 @@ extension PhotoImportManifest {
         }
     }
 
-    /// Whether already assigned photos are making this draft's meal and none was taken close enough
-    /// to `photoIDs` to be the same sitting.
+    private func planningPhoto(_ item: PhotoSelectionItem) -> PhotoMealPlanner.Photo {
+        let confidence = foodConfidence[item.id] ?? 0
+        let capture = PhotoTimeZoneResolver.Capture(
+            id: item.id, date: item.capturedAt, location: item.location)
+        return .init(
+            id: item.id, capturedAt: item.capturedAt,
+            canStartMeal: typeScopes[item.id] == .type(.meal) || PhotoFoodGuess.canStartMeal(confidence),
+            timeZone: mealCaptureZones[item.id] ?? HouseholdDay.timeZone, coordinate: capture.coordinate,
+            foodConfidence: confidence)
+    }
+
+    /// Whether already assigned photos are making this draft's meal in a different sitting.
     private func isSavedElsewhere(_ draftID: String, from photoIDs: [String]) -> Bool {
-        let dates = items.filter { photoIDs.contains($0.id) }.compactMap(\.capturedAt)
+        let photos = items.filter { photoIDs.contains($0.id) }.map(planningPhoto)
         let holders = items.filter { isLocked($0.id) && assignments[$0.id]?.createDraft?.id == draftID }
         return !holders.isEmpty
-            && !holders.compactMap(\.capturedAt).contains { held in
-                dates.contains { abs($0.timeIntervalSince(held)) <= PhotoMealPlanner.sittingGap }
+            && !holders.map(planningPhoto).contains { held in
+                photos.contains { PhotoMealPlanner.canShareNewSitting(held, $0) }
             }
     }
 
