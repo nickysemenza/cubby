@@ -21,7 +21,11 @@ import {
 import { and, eq, inArray, not, or, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
-import { resolveProductColor } from "~/domains/color/server/policy/resolve-color";
+import {
+  colorBook,
+  resolveProductColor,
+  type ColorBook,
+} from "~/domains/color/server/policy/resolve-color";
 import { loadColorBook } from "~/domains/color/server/repo/color";
 import { inventoryCatalogGrouping } from "~/domains/inventory/server/repo/catalog-grouping";
 import { inventorySearch } from "~/domains/inventory/server/repo/search-read-inventory";
@@ -179,11 +183,13 @@ export const checkUniqueProductDuplicate = async (
   return null;
 };
 
-type LoadedColorBook = Awaited<ReturnType<typeof loadColorBook>>;
 type ColorHoldMap = ReadonlyMap<
   string,
   { noColor: boolean; noSecondColor: boolean }
 >;
+
+const EMPTY_COLOR_BOOK = colorBook([]);
+const EMPTY_COLOR_HOLDS: ColorHoldMap = new Map();
 
 async function loadInventoryColorHolds(
   db: Database | DrizzleTransaction,
@@ -208,8 +214,27 @@ async function loadInventoryColorHolds(
   return holds;
 }
 
+async function loadInventoryColorContext(
+  db: Database | DrizzleTransaction,
+  products: readonly Pick<typeof product.$inferSelect, "id" | "color">[],
+): Promise<{ colors: ColorBook; colorHolds: ColorHoldMap }> {
+  const namedColorProductIds = [
+    ...new Set(
+      products.filter((p) => Boolean(p.color?.trim())).map((p) => p.id),
+    ),
+  ];
+  if (namedColorProductIds.length === 0) {
+    return { colors: EMPTY_COLOR_BOOK, colorHolds: EMPTY_COLOR_HOLDS };
+  }
+  const [colors, colorHolds] = await Promise.all([
+    loadColorBook(db),
+    loadInventoryColorHolds(db, namedColorProductIds),
+  ]);
+  return { colors, colorHolds };
+}
+
 const resolveInventoryProductColor = (
-  colors: LoadedColorBook,
+  colors: ColorBook,
   holds: ColorHoldMap,
   p: Pick<
     typeof product.$inferSelect,
@@ -221,6 +246,14 @@ const resolveInventoryProductColor = (
     | "colorSwatchHex"
   >,
 ) => {
+  if (
+    !p.color?.trim() &&
+    !p.colorFamily &&
+    !p.secondaryColorFamily &&
+    !p.colorSwatchHex
+  ) {
+    return null;
+  }
   const held = holds.get(recordScopeKey("product", p.id));
   const fact = resolveProductColor(colors, {
     brandId: p.brandId,
@@ -366,10 +399,7 @@ export const inventoryScaffold = listScaffold<
             ...relations.inventory.full,
           },
         );
-        const productIds = [
-          ...new Set(related.map((entry) => entry.productId)),
-        ];
-        const [pricing, images, colors, colorHolds] = await Promise.all([
+        const [pricing, images, colorContext] = await Promise.all([
           loadProductPricing(
             db,
             related.map((entry) => entry.product),
@@ -381,15 +411,17 @@ export const inventoryScaffold = listScaffold<
               entityId: entry.product.id,
             })),
           ),
-          loadColorBook(db),
-          loadInventoryColorHolds(db, productIds),
+          loadInventoryColorContext(
+            db,
+            related.map((entry) => entry.product),
+          ),
         ]);
         return {
           byId: new Map(related.map((row) => [row.id, row])),
           pricing,
           images,
-          colors,
-          colorHolds,
+          colors: colorContext.colors,
+          colorHolds: colorContext.colorHolds,
         };
       });
       const references = bind.batch(async ({ db, rows, idPage }) => {
@@ -421,17 +453,19 @@ export const inventoryScaffold = listScaffold<
         const listProductIds = [
           ...new Set(related.map((row) => row.productId)),
         ];
-        const [prices, colors, colorHolds] = await Promise.all([
+        const [prices, colorContext] = await Promise.all([
           loadStoredDerived(db, "product", listProductIds, ["price"]),
-          loadColorBook(db),
-          loadInventoryColorHolds(db, listProductIds),
+          loadInventoryColorContext(
+            db,
+            related.map((row) => row.product),
+          ),
         ]);
         return {
           kind: "list" as const,
           byId: new Map(related.map((row) => [row.id, row])),
           prices,
-          colors,
-          colorHolds,
+          colors: colorContext.colors,
+          colorHolds: colorContext.colorHolds,
         };
       });
       return [

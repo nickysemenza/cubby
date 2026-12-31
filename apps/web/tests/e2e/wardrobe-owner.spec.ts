@@ -36,13 +36,19 @@ test("wardrobe lists only the owner's entries and follows explicit ownership edi
       .getByText(`${name} owner`, { exact: true }),
   ).toBeVisible();
   const ownCard = page.getByRole("link", {
-    name: `${name} shirt · ${name} drawer`,
+    name: `${name} shirt`,
     exact: true,
   });
   await gotoAuthenticatedPage(page, wardrobeUrl(owner.id), ownCard);
   await expect(
     page.getByRole("link", {
-      name: `${name} shirt · ${name} other drawer`,
+      name: `${name} drawer`,
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", {
+      name: `${name} other drawer`,
       exact: true,
     }),
   ).toHaveCount(0);
