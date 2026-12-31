@@ -1,3 +1,4 @@
+import carrierFamilyVectors from "@cubby/schemas/golden-vectors/carrier-family.json";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -10,62 +11,12 @@ import {
 import { trackingPortalKind } from "./tracking-portals";
 
 describe("carrierFamilyName", () => {
-  it.each([
-    ["FedEx", "FedEx"],
-    ["FEDEX CORPORATION", "FedEx"],
-    ["FEDEX SMARTPOST", "FedEx"],
-    ["FedEx Ground Economy", "FedEx"],
-    ["FDXGND", "FedEx"],
-    ["FedX ground", "FedEx"],
-    ["Federal Express", "FedEx"],
-    ["Fed Ex Home Delivery", "FedEx"],
-    ["UPS SurePost", "UPS"],
-    ["United Parcel Service", "UPS"],
-    ["U.S. Postal Service", "USPS"],
-    ["USPS Priority Mail", "USPS"],
-    ["OnTrac", "OnTrac"],
-    ["LaserShip", "OnTrac"],
-    ["Amazon Shipping", "Amazon Shipping"],
-    ["Carrier: GOFO Express", "GOFO"],
-    ["Shipped via UniUni", "UniUni"],
-    ["DHL eCommerce", "DHL"],
-    ["Veho", "Veho"],
-    ["AmazonShipping", "Amazon Shipping"],
-    ["Amazon Shipping US", "Amazon Shipping"],
-    ["Amazon Logistics", "Amazon Shipping"],
-    ["AMZL", "Amazon Shipping"],
-    ["Swiship", "Amazon Shipping"],
-    ["GOFO Express", "GOFO"],
-    ["Cirro", "GOFO"],
-    ["Cirro E-Commerce", "GOFO"],
-    ["GOFO (formerly Cirro)", "GOFO"],
-    ["FedEx Ground", "FedEx"],
-    ["FedEx Home Delivery", "FedEx"],
-    ["FedEx SmartPost", "FedEx"],
-    ["UPS Ground", "UPS"],
-    ["DHL Express", "DHL"],
-    ["DHLGM", "DHL"],
-    ["UniUni", "UniUni"],
-    ["Uni Express", "UniUni"],
-    ["SwiftX", "SwiftX"],
-    ["Swift X", "SwiftX"],
-    ["YANWEN", "Yanwen"],
-    ["Yanwen Express", "Yanwen"],
-  ])("resolves %s to %s", (name, family) => {
-    expect(carrierFamilyName(name)).toBe(family);
-  });
-
-  it.each([
-    "FedEx Office",
-    "The UPS Store",
-    "UPS Store",
-    "Synthetic Courier Alpha",
-    "Fedexample Logistics",
-    "Upstate Freight",
-    "",
-  ])("leaves %s unresolved", (name) => {
-    expect(carrierFamilyName(name)).toBeNull();
-  });
+  it.each(carrierFamilyVectors.vectors)(
+    "resolves $input to $family",
+    ({ input, family }) => {
+      expect(carrierFamilyName(input)).toBe(family);
+    },
+  );
 });
 
 describe("tracking number formats", () => {

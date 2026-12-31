@@ -2,6 +2,7 @@ import { emailStructuredSignals } from "@cubby/schemas/email-fields";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { sql, type SQL } from "drizzle-orm";
 
+import { carrierFamilyNameSql } from "~/domains/shipment/server/repo/carrier-recognition";
 import { shipmentTrackingKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import { textArrayParam } from "~/server/db/helpers/query";
 import { senderAddressSql } from "~/server/db/helpers/sender-address";
@@ -82,5 +83,5 @@ export function shopTrackingOnlySql(row: SQL) {
   return sql<boolean>`(${row}."linkedPurchaseId" IS NULL
     AND NOT (${row}."rawPayload" ?| ${textArrayParam([...shopCheckoutPayloadKeys])})
     AND coalesce(${row}."rawPayload"->'line_items', '[]'::jsonb) = '[]'::jsonb
-    AND ${shopTrackingCandidateSql(row, sql`upper(trim(${row}."sellerName")) = ANY(${textArrayParam(["UPS", "FEDEX", "USPS", "DHL"])})`)})`;
+    AND ${shopTrackingCandidateSql(row, sql`${carrierFamilyNameSql(sql`${row}."sellerName"`)} IS NOT NULL`)})`;
 }
