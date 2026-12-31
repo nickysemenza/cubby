@@ -125,7 +125,12 @@ struct RootSplitView: View {
         )
         .frame(minWidth: 720, minHeight: 480)
         .task {
-            if browsing == nil { browsing = NativeBrowserSession(client: model.client) }
+            if browsing == nil {
+                browsing = NativeBrowserSession(
+                    client: model.client,
+                    localCatalog: { [weak model] in model?.localCatalogStore }
+                )
+            }
             guard !didRestoreSection else { return }
             didRestoreSection = true
             model.navigator.restore(section: storedSection, navigation: storedNavigation)
@@ -322,9 +327,9 @@ final class NativeBrowserSession {
     private let client: CubbyClient
     private var lists: [EntityKey: GenericEntityListModel] = [:]
 
-    init(client: CubbyClient) {
+    init(client: CubbyClient, localCatalog: @escaping () -> LocalCatalogStore? = { nil }) {
         self.client = client
-        search = SearchModel(client: client)
+        search = SearchModel(client: client, localCatalog: localCatalog)
     }
 
     func list(for key: EntityKey) -> GenericEntityListModel {

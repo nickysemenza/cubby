@@ -26,7 +26,12 @@ struct SearchView: View {
             }
         }
         .task(id: model.host) {
-            if search == nil { search = SearchModel(client: model.client) }
+            if search == nil {
+                search = SearchModel(
+                    client: model.client,
+                    localCatalog: { [weak model] in model?.localCatalogStore }
+                )
+            }
             if let search {
                 applyPendingQuery(to: search)
                 await search.start()

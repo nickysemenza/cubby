@@ -154,6 +154,7 @@ struct CubbyApp: App {
                 model.setCompanionSceneActive(phase == .active)
                 if phase == .active {
                     model.continuePhotoImports()
+                    model.wakeLocalCatalogSync()
                     Task { await PhotoImportNotificationCoordinator.shared.refreshRegistration() }
                     Task { await model.syncMessageIntake() }
                 }
