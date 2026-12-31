@@ -1,6 +1,7 @@
 import { type ProductId, parseEntityId } from "@cubby/schemas/identifiers";
 import { and, asc, desc, eq, gte, inArray, or, lte } from "drizzle-orm";
 
+import { selectRecipePortions } from "~/domains/meal/server/repo/recipe-portion-query";
 import { shiftPlainDate } from "~/lib/household-date";
 import { createIntakeClock, resolveMealIntake } from "~/lib/meal-intake";
 import type { Database } from "~/server/db";
@@ -73,36 +74,19 @@ export async function nutritionImpact(
         asc(recipeSectionIngredient.id),
       )
       .limit(1000),
-    database
-      .select({
-        id: mealRecipePortion.id,
-        date: meal.date,
-        mealId: meal.shortcode,
-        mealType: meal.mealType,
-        name: recipe.name,
-        intakeIntent: mealRecipePortion.intakeIntent,
-        confirmedAt: mealRecipePortion.confirmedAt,
-      })
-      .from(mealRecipePortion)
-      .innerJoin(
-        mealRecipe,
-        and(
-          eq(mealRecipe.id, mealRecipePortion.mealRecipeId),
-          notDeleted(mealRecipe),
-          inArray(mealRecipe.recipeId, matchingRecipes),
-        ),
-      )
-      .innerJoin(
-        meal,
-        and(eq(meal.id, mealRecipePortion.mealId), notDeleted(meal)),
-      )
-      .innerJoin(
-        recipe,
-        and(eq(recipe.id, mealRecipe.recipeId), notDeleted(recipe)),
-      )
+    selectRecipePortions(database, {
+      id: mealRecipePortion.id,
+      date: meal.date,
+      mealId: meal.shortcode,
+      mealType: meal.mealType,
+      name: recipe.name,
+      intakeIntent: mealRecipePortion.intakeIntent,
+      confirmedAt: mealRecipePortion.confirmedAt,
+    })
       .where(
         and(
           notDeleted(mealRecipePortion),
+          inArray(mealRecipe.recipeId, matchingRecipes),
           gte(meal.date, shiftPlainDate(clock.today, -89)),
           lte(meal.date, clock.today),
         ),

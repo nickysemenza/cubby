@@ -8,7 +8,7 @@
 // IMPORTANT: this module imports `@faker-js/faker`, which is a devDependency.
 // It must only ever be imported from `*.fixtures.ts` / `*.test.ts` files, never
 // from application code, or faker will be pulled into the production bundle.
-// `knip` + `build:cf` are the backstops.
+// `fallow` + `build:cf` are the backstops.
 //
 // Design notes (Zod 4.4.x internals, verified empirically):
 // - The runtime shape lives at `schema._zod.def`; `def.type` is the discriminator.

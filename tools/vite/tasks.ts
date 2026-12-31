@@ -352,12 +352,6 @@ export const run: NonNullable<UserConfig["run"]> = {
         untrackedEnv: ["RAYON_NUM_THREADS"],
       }),
     },
-    "knip-web": {
-      command:
-        "CUBBY_TASK=1 ./node_modules/.bin/knip --no-gitignore --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/default && CUBBY_TASK=1 ./node_modules/.bin/knip --production --no-gitignore --include files,dependencies --treat-config-hints-as-errors --cache --cache-location node_modules/.cache/knip/production",
-      dependsOn: web,
-      cache: checkCache,
-    },
     "fallow-web": {
       command: [
         "fallow dead-code",
@@ -400,7 +394,6 @@ export const run: NonNullable<UserConfig["run"]> = {
         "typecheck-root",
         "lint-web",
         "lint-other",
-        "knip-web",
         "fallow-web",
       ],
       cache: false,

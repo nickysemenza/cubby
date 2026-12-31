@@ -23,8 +23,8 @@
     "apps/web/src/start.ts",
     "apps/web/src/router.tsx",
   ],
-  // WASM and design tokens publish generated artifacts and non-TypeScript outputs.
-  "ignoreWorkspaces": ["packages/wasm", "packages/design-tokens"],
+  // Non-JS Apple tree, WASM outputs, and CSS/JSON design tokens have no workspace package.json.
+  "ignoreWorkspaces": ["apps/apple", "packages/wasm", "packages/design-tokens"],
   "ignoreDependencies": ["cf", "drizzle-orm"],
   "rules": {
     "duplicate-export": "off",
@@ -164,8 +164,8 @@
       },
     },
   },
-  // Local types can describe an exported API without having external importers.
-  "ignoreExportsUsedInFile": { "type": true, "interface": true },
+  // Require an external consumer for every handwritten export, including types and interfaces.
+  "ignoreExportsUsedInFile": false,
   // Drizzle foreign-key callbacks defer evaluation between generated definitions and these tables.
   "circularDependencies": {
     "ignoreLazyImports": true,
