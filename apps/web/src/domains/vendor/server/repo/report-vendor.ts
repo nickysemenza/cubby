@@ -1,123 +1,116 @@
-import type { ReportBlock } from "@cubby/schemas/entity-report";
+import type {
+  ReportBlock,
+  ReportRecordRow,
+} from "@cubby/schemas/entity-report";
 import {
-  currentScopedPosition,
-  MAIL_SEARCH_STATE_LABEL,
-  scopedPositionState,
-} from "@cubby/schemas/mailbox-research";
-import { eq } from "drizzle-orm";
+  mailCoverageStatePresentation,
+  mailSearchActivity,
+  vendorMailSearchNotice,
+  type VendorMailSearchRow,
+} from "@cubby/schemas/mail-coverage";
+import { MAIL_SEARCH_STATE_LABEL } from "@cubby/schemas/mailbox-research";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 
-import { readCompletedControlledSearches } from "~/domains/purchase-import/server/repo/controlled-mail-import";
-import { loadGmailCursor } from "~/domains/purchase-import/server/repo/gmail/persistence";
-import { listMemberMailboxes } from "~/domains/purchase-import/server/repo/gmail/targets";
-import { vendorSearchTerms } from "~/domains/purchase-import/server/repo/gmail/vendor-identity";
-import { vendorMailQueries } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-scope";
-import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sender-attribution-read";
-import { GENERIC_BRAND_SYSTEM_KEY } from "~/domains/vendor/server/repo/product-brand";
+import { readVendorMailSearch } from "~/domains/purchase-import/server/repo/gmail/vendor-mail-search";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
-import { vendor } from "~/server/db/schema";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-const finishedAt = (iso: string | undefined) =>
-  iso ? `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC` : "—";
+const SEARCH_LABEL = {
+  complete: MAIL_SEARCH_STATE_LABEL.done,
+  in_progress: MAIL_SEARCH_STATE_LABEL.in_progress,
+  not_started: MAIL_SEARCH_STATE_LABEL.not_started,
+} as const satisfies Record<
+  VendorMailSearchRow["searches"][number]["state"],
+  string
+>;
+
+const rowState = (row: VendorMailSearchRow): ReportRecordRow["state"] => {
+  const activity = mailSearchActivity(row);
+  if (activity)
+    return {
+      kind: activity.problem ? "warning" : "running",
+      label: activity.label,
+    };
+  const { label, role } = mailCoverageStatePresentation[row.state];
+  return {
+    kind:
+      role === "done" ? "done" : role === "working" ? "running" : "not_reached",
+    label,
+  };
+};
+
+const count = (value: number, noun: string) =>
+  countLabel(value, noun, { formatted: true });
 
 /**
- * Each current Mail search of a Vendor in each member mailbox, with the
- * finish time and Email count recorded since those were tracked.
+ * Mail search per member mailbox for clients without the web section's
+ * controls: the same facts as `purchaseImport.vendorMailSearch`, read-only.
  */
 export async function vendorMailSearchReport(
   db: Database,
   code: string,
 ): Promise<ReportBlock[]> {
-  const vendorId = await resolveOrThrow(db, "vendor", code);
-  const [[row], mailboxes] = await Promise.all([
-    getDb(db)
-      .select({
-        shortcode: vendor.shortcode,
-        systemKey: vendor.systemKey,
-        website: vendor.website,
-        orderEmailSenders: vendor.orderEmailSenders,
-      })
-      .from(vendor)
-      .where(eq(vendor.id, vendorId))
-      .limit(1),
-    listMemberMailboxes(db),
-  ]);
-  if (row?.systemKey === GENERIC_BRAND_SYSTEM_KEY)
-    return [
-      {
-        kind: "note",
-        text: "Generic / Unbranded is a Brand only and has no order-mail searches.",
-      },
-    ];
-  const attributions = row
-    ? await readSenderAttributions(db, row.orderEmailSenders)
-    : [];
-  const attributed = new Set(
-    attributions
-      .filter(({ vendorId: owner }) => owner === row?.shortcode)
-      .map(({ sender }) => sender),
+  const { notice, mailboxes, rows } = await readVendorMailSearch(
+    db,
+    await resolveOrThrow(db, "vendor", code),
+    null,
   );
-  const queries = row
-    ? vendorMailQueries(
-        vendorId,
-        vendorSearchTerms({
-          ...row,
-          orderEmailSenders: row.orderEmailSenders.filter((address) =>
-            attributed.has(address.trim().toLowerCase()),
-          ),
-        }),
-      )
-    : [];
-  if (queries.length === 0)
-    return [
-      {
-        kind: "note",
-        text: "No Mail searches: add a verified order Email sender or a website.",
-      },
-    ];
-  const [cursors, controlledSearches] = await Promise.all([
-    Promise.all(
-      mailboxes.map(async (mailbox) => ({
-        mailbox,
-        coverage: (
-          await loadGmailCursor(db, {
-            ledgerPartyId: mailbox.ledgerPartyId,
-            mailboxId: mailbox.mailboxId,
-          })
-        ).coverage,
-      })),
-    ),
-    readCompletedControlledSearches(db, [vendorId]),
-  ]);
+  if (notice === "generic_brand" || notice === "no_search_terms")
+    return [{ kind: "note", text: vendorMailSearchNotice[notice] }];
+  const mailboxById = new Map(
+    mailboxes.map((mailbox) => [mailbox.mailboxId, mailbox]),
+  );
   return [
     {
-      kind: "table",
-      columns: ["Search", "Mailbox", "Status", "Finished", "Emails"],
-      rows: cursors.flatMap(({ mailbox, coverage }) =>
-        queries.map((query) => {
-          const position = currentScopedPosition(
-            coverage,
-            query,
-            controlledSearches.get(
-              `${vendorId}/${mailbox.ledgerPartyId}/${mailbox.mailboxId}`,
-            ),
-          );
-          return {
-            id: `${mailbox.ledgerPartyId}:${mailbox.mailboxId}:${query.key}`,
-            cells: [
-              query.query,
-              `${mailbox.name} · ${mailbox.mailboxId}`,
-              MAIL_SEARCH_STATE_LABEL[scopedPositionState(position)],
-              finishedAt(position?.completedAt),
-              position?.emailCount === undefined
-                ? "—"
-                : String(position.emailCount),
-            ],
-          };
-        }),
-      ),
-      empty: "No member has connected a Google mailbox.",
+      kind: "records",
+      rows: rows.map((row) => {
+        const mailbox = mailboxById.get(row.mailboxId);
+        const run = mailSearchActivity(row)?.run;
+        return {
+          entity: "ledgerParty",
+          id: row.memberId,
+          title: mailbox?.label ?? "Gmail",
+          state: rowState(row),
+          trailing: count(row.scanned, "email"),
+          ...(row.lastSearchedAt ? { at: row.lastSearchedAt } : {}),
+          ...(mailbox?.enabled === false
+            ? { badges: [{ label: "Import off", tone: "warning" as const }] }
+            : {}),
+          lines: [
+            {
+              text: `${row.searchesCompleted} of ${count(row.searchesTotal, "search")} done`,
+            },
+            ...(row.unlinkedOrderEmails
+              ? [
+                  {
+                    text: `${count(row.unlinkedOrderEmails, "order email")} not linked to a Purchase`,
+                    tone: "warning" as const,
+                  },
+                ]
+              : []),
+            ...(run
+              ? [{ text: run.label, ref: { entity: "run", id: run.id } }]
+              : []),
+          ],
+          detail: {
+            label: "Searches",
+            text: row.searches
+              .map((search) =>
+                [
+                  search.query,
+                  SEARCH_LABEL[search.state],
+                  search.emailCount === null
+                    ? null
+                    : count(search.emailCount, "email"),
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+              )
+              .join("\n"),
+          },
+        };
+      }),
+      empty: vendorMailSearchNotice.no_mailbox,
     },
   ];
 }
