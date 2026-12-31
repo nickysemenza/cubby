@@ -492,6 +492,17 @@ function batchRequestKey(input: {
   });
 }
 
+export function useBatchControlledMailImport() {
+  return useActionMutation({
+    mutationFn: () => purchaseImport.controlledMailImport.mutationOptions(),
+    error: "Couldn't start controlled import",
+  });
+}
+
+export type BatchControlledMailImportMutation = ReturnType<
+  typeof useBatchControlledMailImport
+>;
+
 export function BatchControlledMailImport({
   rows,
   mailbox,
@@ -499,7 +510,7 @@ export function BatchControlledMailImport({
   onDraftChange,
   onRemoveVendor,
   onClearSelection,
-  onPendingChange,
+  control,
 }: {
   rows: readonly MailCoverageRow[];
   mailbox: MailCoverageMailbox;
@@ -507,7 +518,7 @@ export function BatchControlledMailImport({
   onDraftChange: (draft: ControlledMailDraft) => void;
   onRemoveVendor: (vendorId: MailCoverageRow["vendorId"]) => void;
   onClearSelection: () => void;
-  onPendingChange?: (pending: boolean) => void;
+  control: BatchControlledMailImportMutation;
 }) {
   const formId = useId();
   const { from, to, previewEnabled } = draft;
@@ -555,11 +566,6 @@ export function BatchControlledMailImport({
     retry: false,
   });
 
-  const control = useActionMutation({
-    mutationFn: () => purchaseImport.controlledMailImport.mutationOptions(),
-    error: "Couldn't start controlled import",
-  });
-
   const submittedRequestKey = control.variables
     ? batchRequestKey({
         mailboxId: control.variables.mailboxId,
@@ -572,13 +578,6 @@ export function BatchControlledMailImport({
     submittedRequestKey !== null && submittedRequestKey === currentRequestKey;
 
   const { isPending, reset } = control;
-  useEffect(() => {
-    onPendingChange?.(isPending);
-    return () => {
-      onPendingChange?.(false);
-    };
-  }, [isPending, onPendingChange]);
-
   useEffect(() => {
     if (
       !isPending &&

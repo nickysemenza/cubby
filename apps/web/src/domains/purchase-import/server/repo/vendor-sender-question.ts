@@ -8,7 +8,7 @@ import {
   vendorEmailSender,
   vendorEmailSenderPolicies,
 } from "@cubby/schemas/vendor-import-fields";
-import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { getDomain } from "tldts";
 import type { z } from "zod";
 
@@ -676,9 +676,11 @@ async function reconcilePrimaryVendorSenderQuestion(
   row: Pick<typeof email.$inferSelect, "id" | "sender">,
 ): Promise<void> {
   const q = repositoryQueries(db);
+  const fallbackSender = validateVendorSenderAddress(row.sender)?.address;
   const openForEmail = await q
     .select({
       id: needsYouQuestion.id,
+      primaryEntityId: needsYouQuestion.primaryEntityId,
       secondaryEntityId: needsYouQuestion.secondaryEntityId,
       metadata: needsYouQuestion.metadata,
     })
@@ -688,12 +690,16 @@ async function reconcilePrimaryVendorSenderQuestion(
         eq(needsYouQuestion.kind, "vendor_sender"),
         eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
         eq(needsYouQuestion.primaryEntity, "email"),
-        eq(needsYouQuestion.primaryEntityId, row.id),
+        fallbackSender
+          ? or(
+              eq(needsYouQuestion.primaryEntityId, row.id),
+              sql`${needsYouQuestion.metadata}->>'senderAddress' = ${fallbackSender}`,
+            )
+          : eq(needsYouQuestion.primaryEntityId, row.id),
       ),
     );
   if (openForEmail.length === 0) return;
 
-  const fallbackSender = validateVendorSenderAddress(row.sender)?.address;
   for (const existing of openForEmail) {
     const metadata = existing.metadata ?? {};
     const parsedSender =
@@ -745,23 +751,38 @@ async function reconcilePrimaryVendorSenderQuestion(
       continue;
     }
 
-    const replacement = replacements[0]!;
-    const existingMissingFact =
+    const keptPrimary =
+      existing.primaryEntityId === row.id
+        ? undefined
+        : replacements.find(
+            (candidate) => candidate.id === existing.primaryEntityId,
+          );
+    const nextPrimary = keptPrimary ?? replacements[0]!;
+    const currentMissingFact =
       typeof metadata.missingFact === "object" && metadata.missingFact !== null
-        ? {
-            ...(metadata.missingFact as Record<string, unknown>),
-            unblocksCount: replacements.length,
-          }
-        : undefined;
+        ? (metadata.missingFact as Record<string, unknown>)
+        : null;
+    if (
+      keptPrimary &&
+      currentMissingFact?.unblocksCount === replacements.length
+    ) {
+      continue;
+    }
+    const existingMissingFact = currentMissingFact
+      ? {
+          ...currentMissingFact,
+          unblocksCount: replacements.length,
+        }
+      : undefined;
     await q
       .update(needsYouQuestion)
       .set({
-        primaryEntityId: replacement.id,
-        primaryShortcode: replacement.shortcode,
+        primaryEntityId: nextPrimary.id,
+        primaryShortcode: nextPrimary.shortcode,
         metadata: {
           ...metadata,
-          emailSubject: replacement.subject,
-          emailChecksum: replacement.checksum,
+          emailSubject: nextPrimary.subject,
+          emailChecksum: nextPrimary.checksum,
           ...(existingMissingFact ? { missingFact: existingMissingFact } : {}),
         },
         updatedAt: new Date(),

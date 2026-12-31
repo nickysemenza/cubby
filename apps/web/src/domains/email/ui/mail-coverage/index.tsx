@@ -30,6 +30,7 @@ import { QuerySection } from "~/ui/primitives/query-section";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/ui/primitives/tabs";
 
+import { useBatchControlledMailImport } from "./controlled-import";
 import { buildMailCoverageInspector } from "./inspector";
 import { HouseholdMailControls, MailboxHealthCards } from "./mailbox-health";
 import {
@@ -163,7 +164,8 @@ function MailCoverageWorkspace({
   // Responsive inspectors move between containers; the selection owner retains its draft.
   const [draft, setDraft] = useState(initialControlledMailDraft);
   const [batchDraft, setBatchDraft] = useState(initialBatchControlledMailDraft);
-  const [batchImportPending, setBatchImportPending] = useState(false);
+  const batchControl = useBatchControlledMailImport();
+  const batchImportPending = batchControl.isPending;
   const [vendorSelection, setVendorSelection] = useState<RowSelectionState>({});
   const appliedDeepLinkRef = useRef<string | null>(null);
 
@@ -502,13 +504,18 @@ function MailCoverageWorkspace({
   const handleOpenBatchImport = useCallback(() => {
     if (!anchoredMailboxId || selectedVendorRows.length === 0) return;
     if (
-      selection?.kind !== "batch" ||
-      selection.mailboxId !== anchoredMailboxId
+      !batchImportPending &&
+      (selection?.kind !== "batch" || selection.mailboxId !== anchoredMailboxId)
     ) {
       setBatchDraft(initialBatchControlledMailDraft());
     }
     setSelection({ kind: "batch", mailboxId: anchoredMailboxId });
-  }, [anchoredMailboxId, selectedVendorRows.length, selection]);
+  }, [
+    anchoredMailboxId,
+    batchImportPending,
+    selectedVendorRows.length,
+    selection,
+  ]);
 
   const handleViewChange = useCallback(
     (next: MailCoverageView) => {
@@ -585,7 +592,7 @@ function MailCoverageWorkspace({
     onBatchDraftChange: setBatchDraft,
     onRemoveVendor: handleRemoveVendor,
     onClearVendorSelection: handleClearVendorSelection,
-    onBatchPendingChange: setBatchImportPending,
+    batchControl,
   });
 
   const inspector = useMemo(

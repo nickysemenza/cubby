@@ -28,6 +28,7 @@ import { CoverageCountLink, QueueCell, StateGlyph } from "./cells";
 import {
   BatchControlledMailImport,
   ControlledMailImport,
+  type BatchControlledMailImportMutation,
 } from "./controlled-import";
 import {
   accountLabel,
@@ -449,7 +450,7 @@ export function buildMailCoverageInspector({
   onBatchDraftChange,
   onRemoveVendor,
   onClearVendorSelection,
-  onBatchPendingChange,
+  batchControl,
 }: {
   selection: Selection | null;
   coverage: MailCoverage;
@@ -466,7 +467,7 @@ export function buildMailCoverageInspector({
   onBatchDraftChange: (draft: ControlledMailDraft) => void;
   onRemoveVendor: (vendorId: MailCoverageRow["vendorId"]) => void;
   onClearVendorSelection: () => void;
-  onBatchPendingChange?: (pending: boolean) => void;
+  batchControl: BatchControlledMailImportMutation;
 }): { title: string; content: ReactNode } {
   if (!selection) return { title: "Mail coverage", content: null };
 
@@ -563,7 +564,7 @@ export function buildMailCoverageInspector({
               onDraftChange={onBatchDraftChange}
               onRemoveVendor={onRemoveVendor}
               onClearSelection={onClearVendorSelection}
-              onPendingChange={onBatchPendingChange}
+              control={batchControl}
             />
           ) : selection.kind === "sender" && selectedSender ? (
             <SenderCoverageDetails

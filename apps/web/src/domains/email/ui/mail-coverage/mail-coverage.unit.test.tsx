@@ -1009,6 +1009,45 @@ describe("MailCoveragePage", () => {
     );
     expect(submitCount).toBe(1);
 
+    // Closing and reopening the batch inspector while pending preserves
+    // pending state, keeps controls locked, and prevents a duplicate submit.
+    const closeButtons = screen.getAllByRole("button", {
+      name: "Close inspector",
+    });
+    fireEvent.click(closeButtons[0]!);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Batch controlled import" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      within(table).getByRole("checkbox", {
+        name: /Fixture Hardware: Starting batch import/,
+      }),
+    ).toBeDisabled();
+
+    const reopenedBar = await screen.findByRole("region", {
+      name: "Selected rows",
+    });
+    fireEvent.click(
+      within(reopenedBar).getByRole("button", {
+        name: /Import selected · Alex · Gmail \(2\/20\)/,
+      }),
+    );
+    const reopenedBatch = await screen.findByRole("region", {
+      name: "Batch controlled import",
+    });
+    expect(
+      within(reopenedBatch).getByRole("button", { name: "Starting import…" }),
+    ).toBeDisabled();
+    expect(
+      within(reopenedBatch).getByRole("button", { name: "Clear selection" }),
+    ).toBeDisabled();
+    fireEvent.click(
+      within(reopenedBatch).getByRole("button", { name: "Starting import…" }),
+    );
+    expect(submitCount).toBe(1);
+
     // Resolve the first submission and verify Run confirmation renders.
     await act(async () => {
       resolveSubmit?.({
@@ -1018,20 +1057,20 @@ describe("MailCoveragePage", () => {
     });
 
     await waitFor(() => {
-      expect(batchSection).toHaveTextContent(
+      expect(reopenedBatch).toHaveTextContent(
         "Waiting for this mailbox’s current search.",
       );
     });
     expect(
-      within(batchSection).getByRole("button", { name: "Clear selection" }),
+      within(reopenedBatch).getByRole("button", { name: "Clear selection" }),
     ).toBeEnabled();
 
     // Changing the date range hides the stale Run confirmation for the previous request.
-    const fromInput = within(batchSection).getByLabelText("From");
+    const fromInput = within(reopenedBatch).getByLabelText("From");
     fireEvent.change(fromInput, { target: { value: "2026-12-01" } });
     fireEvent.blur(fromInput);
     await waitFor(() => {
-      expect(batchSection).not.toHaveTextContent(
+      expect(reopenedBatch).not.toHaveTextContent(
         "Waiting for this mailbox’s current search.",
       );
     });
@@ -1039,7 +1078,7 @@ describe("MailCoveragePage", () => {
     // Submit again for the new date range, confirm it renders, then remove a Vendor
     // and verify the stale Run confirmation hides immediately.
     fireEvent.click(
-      within(batchSection).getByRole("button", { name: "Import 2 Vendors" }),
+      within(reopenedBatch).getByRole("button", { name: "Import 2 Vendors" }),
     );
     await waitFor(() => {
       expect(submitCount).toBe(2);
@@ -1051,25 +1090,25 @@ describe("MailCoveragePage", () => {
       });
     });
     await waitFor(() => {
-      expect(batchSection).toHaveTextContent(
+      expect(reopenedBatch).toHaveTextContent(
         "Waiting for this mailbox’s current search.",
       );
     });
 
     fireEvent.click(
-      within(batchSection).getByRole("button", {
+      within(reopenedBatch).getByRole("button", {
         name: "Remove Northwind Market",
       }),
     );
     await waitFor(() => {
-      expect(batchSection).not.toHaveTextContent(
+      expect(reopenedBatch).not.toHaveTextContent(
         "Waiting for this mailbox’s current search.",
       );
     });
 
     // Verify stale error also clears when draft dates change.
     fireEvent.click(
-      within(batchSection).getByRole("button", { name: "Import 1 Vendor" }),
+      within(reopenedBatch).getByRole("button", { name: "Import 1 Vendor" }),
     );
     await waitFor(() => {
       expect(submitCount).toBe(3);
@@ -1081,14 +1120,14 @@ describe("MailCoveragePage", () => {
       });
     });
     await waitFor(() => {
-      expect(batchSection).toHaveTextContent("Synthetic mailbox busy");
+      expect(reopenedBatch).toHaveTextContent("Synthetic mailbox busy");
     });
 
-    const updatedFromInput = within(batchSection).getByLabelText("From");
+    const updatedFromInput = within(reopenedBatch).getByLabelText("From");
     fireEvent.change(updatedFromInput, { target: { value: "2026-11-15" } });
     fireEvent.blur(updatedFromInput);
     await waitFor(() => {
-      expect(batchSection).not.toHaveTextContent("Synthetic mailbox busy");
+      expect(reopenedBatch).not.toHaveTextContent("Synthetic mailbox busy");
     });
   });
 });

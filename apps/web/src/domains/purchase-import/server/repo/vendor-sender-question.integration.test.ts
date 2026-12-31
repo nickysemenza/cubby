@@ -1834,6 +1834,69 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     // With no member's mail waiting, it closes.
     await settle(theirs.emailRow.id);
     expect(await questions()).toMatchObject([{ status: "dismissed" }]);
+
+    // Reverse settlement order: settling the non-primary member's Email first
+    // keeps the primary Email in place and decrements unblocksCount from 2 to 1.
+    await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Harbor Kettle",
+      orderEmailSenders: [],
+    });
+    const reverseWaiting = {
+      sender: "Synthetic Harbor Kettle <orders@synth-kettle.example>",
+      claimSenderVendor: null,
+    };
+    const nonPrimary = await settleUnresolvedIdentityEmail({
+      ...reverseWaiting,
+      partyId: otherParty.id,
+      userId: otherId,
+      mailboxId: otherMailbox,
+      messageId: "msg-kettle-other",
+      subject: "Synthetic Harbor Kettle order #801",
+      checksum: "c".repeat(64),
+    });
+    const keptPrimary = await settleUnresolvedIdentityEmail({
+      ...reverseWaiting,
+      partyId: mine.party.id,
+      mailboxId: mine.mailboxId,
+      messageId: "msg-kettle-mine",
+      subject: "Synthetic Harbor Kettle order #802",
+      checksum: "d".repeat(64),
+    });
+    const reverseQuestions = () =>
+      q
+        .select()
+        .from(needsYouQuestion)
+        .where(
+          and(
+            eq(needsYouQuestion.kind, "vendor_sender"),
+            eq(needsYouQuestion.primaryEntityId, keptPrimary.emailRow.id),
+          ),
+        );
+
+    const reverseOpened = await reverseQuestions();
+    expect(reverseOpened).toMatchObject([
+      {
+        status: "open",
+        primaryEntityId: keptPrimary.emailRow.id,
+        metadata: { missingFact: { unblocksCount: 2 } },
+      },
+    ]);
+
+    await settle(nonPrimary.emailRow.id);
+    expect(await reverseQuestions()).toMatchObject([
+      {
+        id: reverseOpened[0]!.id,
+        status: "open",
+        primaryEntityId: keptPrimary.emailRow.id,
+        metadata: {
+          emailChecksum: keptPrimary.emailRow.checksum,
+          missingFact: { unblocksCount: 1 },
+        },
+      },
+    ]);
+
+    await settle(keptPrimary.emailRow.id);
+    expect(await reverseQuestions()).toMatchObject([{ status: "dismissed" }]);
   });
 
   it("rejects mixed questionId + receipt fields on purchaseImport.undoSenderAttribution", async () => {
