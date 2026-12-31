@@ -130,7 +130,6 @@ describe("maintenance walks", () => {
             title: doc.title,
             body: doc.title,
             normalizedText: doc.title.toLowerCase(),
-            searchVector: sql`to_tsvector('simple', ${doc.title})`,
             sourceHash: "synthetic-walk-hash",
           })),
         );

@@ -245,6 +245,7 @@ export type EntityRepository<
       id: EntityInternalId<E>;
       patch: Readonly<Record<string, unknown>>;
       changedFields: readonly string[];
+      before?: Readonly<Record<string, unknown>>;
     }[],
   ) => Promise<void>;
   /** One live record by public id, parsed as the detail output. */

@@ -79,6 +79,14 @@ export const productRepository = defineRepository("product", {
         changed: productAuditFields.some((key) => changedFields.includes(key)),
       })),
     );
+    const hasLinkedIngredient = edits.some(
+      ({ before }) =>
+        typeof before?.ingredientId === "string" &&
+        before.ingredientId.length > 0,
+    );
+    if (hasLinkedIngredient) {
+      await recordChange(tx, { kind: "source", categories: ["ingredient"] });
+    }
   },
   scaffold: productScaffold,
   create: async (ctx, _fields, data) => {

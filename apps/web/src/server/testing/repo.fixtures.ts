@@ -398,12 +398,12 @@ export const seedSearchDocumentsFixtureRaw = async (
     )
     INSERT INTO "SearchDocument" (
       "entityKind", "entityId", title, body,
-      "normalizedText", "searchVector", "sourceHash"
+      "normalizedText", "sourceHash"
     )
     SELECT ${entityKind}, id,
       'Seed fixture ' || i, 'Seed fixture body ' || i,
       'seed fixture body ' || i,
-      to_tsvector('simple', 'seed fixture ' || i), 'seed-fixture-' || i
+      'seed-fixture-' || i
     FROM numbered
   `);
 };

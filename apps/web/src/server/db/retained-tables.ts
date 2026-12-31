@@ -266,7 +266,8 @@ export const searchDocument = pgTable(
     body: text("body").notNull(),
     imageText: text("imageText").notNull().default(""),
     normalizedText: text("normalizedText").notNull(),
-    searchVector: pgTsVector("searchVector").notNull(),
+    /** Deprecated legacy full-text vector; kept nullable for zero-downtime rollout until the next wave drops it. */
+    searchVector: pgTsVector("searchVector"),
     /** Kind-tagged words of the names (`search-tags.ts`); NULL only on tombstones older than the column. */
     nameTags: pgTsVector("nameTags"),
     /** Kind-tagged words found only in the subtitle, body or photo captions. */
@@ -305,9 +306,6 @@ export const searchDocument = pgTable(
     index("SearchDocument_entity_fk_idx").on(table.entityId, table.entityKind),
     uniqueIndex("SearchDocument_live_entity_key")
       .on(table.entityKind, table.entityId)
-      .where(sql`${table.deletedAt} IS NULL`),
-    index("SearchDocument_vector_gin_idx")
-      .using("gin", table.searchVector)
       .where(sql`${table.deletedAt} IS NULL`),
     // Full (non-partial): PostgreSQL never intersects two indexes that share a
     // partial condition, and a search of several words intersects these.
@@ -799,23 +797,6 @@ export const pgStatStatementsInfo = pgView("pg_stat_statements_info", {
 }).existing();
 
 export * from "./read-snapshot-schema";
-
-/** Source-revision image observations; the mutable Image remains the display projection. */
-export const imageEvidence = pgTable(
-  "ImageEvidence",
-  {
-    id: pkUuid(),
-    ...entityRef<"image">({ nullable: false }),
-    inputHash: text("inputHash").notNull().unique(),
-    kind: text("kind").notNull(),
-    value: jsonb("value").notNull(),
-    ...baseTimestamps(),
-  },
-  (table) => [
-    entityRefFk("ImageEvidence_entity_fk", table),
-    index("ImageEvidence_entity_fk_idx").on(table.entityId, table.entityKind),
-  ],
-);
 
 export {
   googleCalendarEvent,

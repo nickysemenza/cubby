@@ -126,7 +126,11 @@ it("archives deleted priced Products, refuses live priced Products, and keeps wr
     expect(archived.rows[0]?.price).toBeCloseTo(19.99, 2);
     expect(archived.rows[0]?.archivedAt).toBeInstanceOf(Date);
 
-    // 3. After the migration, Product create & update, Price create, and Expense create work and refresh derived price.
+    // 3. Migrate to current HEAD before exercising current application code:
+    // Product create & update, Price create, and Expense create work and refresh derived price.
+    await migrateDatabase(db, {
+      migrationsFolder: resolve(import.meta.dirname, "../../drizzle"),
+    });
     const pool = createPostgresPool({ connectionString: databaseUrl });
     try {
       const poolDb = drizzle({ client: pool, paramsInErrors: true });

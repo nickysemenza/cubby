@@ -12,6 +12,7 @@ import { type AnyColumn, sql, type SQL } from "drizzle-orm";
 
 import { env } from "~/env";
 import { normalizeSearchText } from "~/lib/search-normalization";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
 import { textArrayMatchSql } from "~/server/lib/name-alias-match";
@@ -558,17 +559,226 @@ export function describeLexicalMatch(
 }
 
 const SEARCH_VECTOR_PART_CHARS = 24_000;
+const ANY_TOKEN_WORD_CHARS = 64;
+const MAX_STEM_SUFFIX_CHARS = 16;
 
-function dualSearchVector(value: SQL): SQL {
-  const part = sql`left(${value}, ${SEARCH_VECTOR_PART_CHARS})`;
+const STOPWORD_PREFIXES: ReadonlySet<string> = (() => {
+  const prefixes = new Set<string>();
+  for (const word of SEARCH_STOPWORDS) {
+    for (let end = 1; end <= word.length; end++) {
+      prefixes.add(word.slice(0, end));
+    }
+  }
+  return prefixes;
+})();
+
+function dualSearchVectorSql(value: SQL): SQL {
+  const part = sql`left(${value}, ${sql.raw(String(SEARCH_VECTOR_PART_CHARS))})`;
   return sql`(to_tsvector('simple', ${part}) || to_tsvector('english', ${part}))`;
 }
 
-/** Title is weight A, other names B, body C and photo captions D. */
-export const weightedSearchVector = (
-  value: SQL,
-  weight: "A" | "B" | "C" | "D",
-): SQL => sql`setweight(${dualSearchVector(value)}, ${weight}::"char")`;
+/**
+ * Exact weighted dual-dictionary search vector computed on a narrowed
+ * `SearchDocument` candidate row without reading the deprecated `searchVector`
+ * column. Matches legacy weights: A title, B subtitle/aliases/keywords,
+ * C body, D photo captions.
+ */
+export const searchDocumentVectorSql = (alias: string): SQL => {
+  const doc = sql.identifier(alias);
+  const weighted = (value: SQL, weight: "A" | "B" | "C" | "D") =>
+    sql`setweight(${dualSearchVectorSql(value)}, ${sql.raw(`'${weight}'::"char"`)})`;
+  return sql`(
+    ${weighted(sql`${doc}.title`, "A")} ||
+    ${weighted(sql`concat_ws(' ', ${doc}.subtitle, array_to_string(${doc}.aliases, ' '), array_to_string(${doc}.keywords, ' '))`, "B")} ||
+    ${weighted(sql`${doc}.body`, "C")} ||
+    ${weighted(sql`${doc}."imageText"`, "D")}
+  )`;
+};
+
+/** Simple-dictionary notes vector for stopword-prefix recall on notes/captions. */
+export const searchDocumentNotesSimpleVectorSql = (alias: string): SQL => {
+  const doc = sql.identifier(alias);
+  const chars = sql.raw(String(SEARCH_VECTOR_PART_CHARS));
+  return sql`(
+    to_tsvector('simple', left(coalesce(${doc}.subtitle, ''), ${chars})) ||
+    to_tsvector('simple', left(${doc}.body, ${chars})) ||
+    to_tsvector('simple', left(${doc}."imageText", ${chars}))
+  )`;
+};
+
+/**
+ * Any-token prefix `tsquery` text (`t1:* | t2:* | ...`) over all normalized
+ * query terms, including stopwords. Matches legacy `searchVector` semantics
+ * without truncating long prefixes.
+ */
+export const buildAnyPrefixTsQuery = (query: string): string =>
+  searchTerms(query)
+    .map((term) => `${term}:*`)
+    .join(" | ");
+
+/**
+ * Exact English stem candidates that a partial word prefix `word` could belong
+ * to when `noteTags` (or `nameTags` `s`-lexemes) stores only the stemmed root
+ * (e.g., `"runn"` -> `"run"` for `"running"`, `"baki"` -> `"bake"` for
+ * `"baking"`, `"ski"` -> `"sky"` for `"skies"`, `"dy"` -> `"die"` for
+ * `"dying"`, `"reducti"` -> `"reduct"` for `"reduction"`).
+ */
+function noteStemCandidates(word: string): string[] {
+  const chars = Array.from(word);
+  if (chars.length < 2) return [];
+  const lastChar = chars.at(-1) ?? "";
+  if (!/[a-z]/u.test(lastChar)) return [];
+  const out = new Set<string>();
+  if (word.startsWith("dy")) out.add("die");
+  else if (word.startsWith("ly")) out.add("lie");
+  else if (word.startsWith("ty")) out.add("tie");
+  if (chars.length < 3) return [...out];
+  let lastDigit = -1;
+  for (let i = chars.length - 1; i >= 0; i--) {
+    if (/[0-9]/u.test(chars[i]!)) {
+      lastDigit = i;
+      break;
+    }
+  }
+  const minLen = Math.max(
+    2,
+    lastDigit + 1,
+    chars.length - MAX_STEM_SUFFIX_CHARS,
+  );
+  for (let end = minLen; end <= chars.length; end++) {
+    const prefix = chars.slice(0, end).join("");
+    if (end < chars.length) {
+      out.add(prefix);
+      out.add(`${prefix}e`);
+    }
+    if (prefix.endsWith("i") && end >= 3) {
+      out.add(`${prefix.slice(0, -1)}y`);
+    } else if (prefix.endsWith("y") && end >= 3) {
+      out.add(`${prefix.slice(0, -1)}i`);
+    }
+  }
+  for (let i = Math.max(2, lastDigit + 1); i < chars.length - 1; i++) {
+    if (chars[i] === "y") {
+      out.add(`${chars.slice(0, i).join("")}i`);
+    }
+  }
+  return [...out];
+}
+
+export interface AnyTokenTagSpec {
+  anyPrefixTsQuery: string;
+  stopwordTsQuery: string | null;
+  words: string[];
+  namePrefixes: string[];
+  noteWords: string[];
+  stemCandidates: string[];
+}
+
+/**
+ * Pure-JS specification for indexed any-token recall over `nameTags`,
+ * `noteTags`, and (only when a term prefixes an English stopword) simple-text
+ * notes, paired with exact `searchDocumentVectorSql` verification and ranking.
+ */
+export function buildAnyTokenTagSpec(
+  query: string,
+): AnyTokenTagSpec | undefined {
+  const terms = searchTerms(query);
+  if (terms.length === 0) return undefined;
+  const words = [
+    ...new Set(
+      terms.map((term) =>
+        Array.from(term).slice(0, ANY_TOKEN_WORD_CHARS).join(""),
+      ),
+    ),
+  ];
+  const namePrefixes = [
+    ...new Set(
+      words.map((word) => Array.from(word).slice(0, TAG_PREFIX_CHARS).join("")),
+    ),
+  ];
+  const noteWords = words.filter((word) => !isStopword(word));
+  const stemCandidates = [
+    ...new Set(noteWords.flatMap((word) => noteStemCandidates(word))),
+  ];
+  const stopwordTerms = words.filter((word) => STOPWORD_PREFIXES.has(word));
+  return {
+    anyPrefixTsQuery: buildAnyPrefixTsQuery(query),
+    stopwordTsQuery:
+      stopwordTerms.length > 0
+        ? stopwordTerms.map((term) => `${term}:*`).join(" | ")
+        : null,
+    words,
+    namePrefixes,
+    noteWords,
+    stemCandidates,
+  };
+}
+
+/**
+ * Kind-scoped `nameTags` `tsquery` built in SQL from bounded array expressions
+ * (`O(1)` bind parameters). Includes all query words (with stopwords), their
+ * 12-char prefixes, and stem candidates (to catch note stems deduplicated into
+ * `nameTags` by `ts_delete`).
+ */
+export function anyTokenNameTsQuerySql(
+  entityKind: SearchableEntity,
+  arrays: {
+    words: SQL;
+    namePrefixes: SQL;
+    stemCandidates: SQL;
+  },
+): SQL {
+  const tag = `z${searchableEntitySchema.parse(entityKind).toLowerCase()}`;
+  const tagZ = sql.raw(`'${tag}z'`);
+  const tagS = sql.raw(`'${tag}s'`);
+  return sql`(
+    SELECT string_agg(part, ' | ')::tsquery
+    FROM (
+      SELECT ${tagZ} || p AS part
+      FROM unnest(${arrays.namePrefixes}) AS p
+      UNION
+      SELECT ${tagS} || coalesce(${englishStemSql(sql`w`)}, w) AS part
+      FROM unnest(${arrays.words}) AS w
+      UNION
+      SELECT ${tagS} || w || ':*' AS part
+      FROM unnest(${arrays.words}) AS w
+      UNION
+      SELECT ${tagS} || c AS part
+      FROM unnest(${arrays.stemCandidates}) AS c
+    ) np
+  )`;
+}
+
+/**
+ * Kind-scoped `noteTags` `tsquery` built in SQL from bounded array expressions
+ * (`O(1)` bind parameters). Expands unstemmed prefixes to candidate roots so
+ * queries like `"runn"` recall notes containing `"running"` (stem `"run"`).
+ */
+export function anyTokenNoteTsQuerySql(
+  entityKind: SearchableEntity,
+  arrays: {
+    noteWords: SQL;
+    stemCandidates: SQL;
+  },
+): SQL {
+  const tag = `z${searchableEntitySchema.parse(entityKind).toLowerCase()}`;
+  const tagN = sql.raw(`'${tag}n'`);
+  return sql`(
+    SELECT string_agg(part, ' | ')::tsquery
+    FROM (
+      SELECT ${tagN} || w || ':*' AS part
+      FROM unnest(${arrays.noteWords}) AS w
+      UNION
+      SELECT ${tagN} || s.stem AS part
+      FROM unnest(${arrays.noteWords}) AS w
+      CROSS JOIN LATERAL (SELECT ${englishStemSql(sql`w`)} AS stem) s
+      WHERE s.stem IS NOT NULL AND s.stem <> w
+      UNION
+      SELECT ${tagN} || c AS part
+      FROM unnest(${arrays.stemCandidates}) AS c
+    ) nnp
+  )`;
+}
 
 export function cleanSnippet(raw: string | null | undefined): string | null {
   return (
@@ -594,15 +804,46 @@ export const matchSnippetSql = ({ words }: LexicalQuery): SQL => {
 };
 
 /**
- * Any-token prefix query over `searchVector`. Command search needs every word,
- * so a longer requested name ("Organic Example Fruit") never matches a shorter
- * stored one ("Example Fruit"); name resolution wants the ranked OR instead,
- * where `ts_rank_cd` puts the rows covering most tokens first.
+ * Boolean any-token match predicate against a `SearchDocument` alias using its
+ * `nameTags` and `noteTags` GIN indexes (plus simple-text notes recall only
+ * for stopword prefixes), verified against `searchDocumentVectorSql` on the
+ * narrowed candidate row so >12-char shared prefixes and stem expansions never
+ * leak false positives. Returns `undefined` when the query holds no searchable
+ * tokens.
  */
-export const buildAnyPrefixTsQuery = (query: string): string =>
-  searchTerms(query)
-    .map((term) => `${term}:*`)
-    .join(" | ");
+export function anyTokenTagMatchSql(
+  alias: string,
+  entityKind: SearchableEntity,
+  query: string,
+): SQL | undefined {
+  const spec = buildAnyTokenTagSpec(query);
+  if (!spec) return undefined;
+  const doc = sql.identifier(alias);
+  const nameTsQuery = anyTokenNameTsQuerySql(entityKind, {
+    words: textArrayParam(spec.words),
+    namePrefixes: textArrayParam(spec.namePrefixes),
+    stemCandidates: textArrayParam(spec.stemCandidates),
+  });
+  const recallBranches: SQL[] = [sql`${doc}."nameTags" @@ ${nameTsQuery}`];
+  if (spec.noteWords.length > 0) {
+    const noteTsQuery = anyTokenNoteTsQuerySql(entityKind, {
+      noteWords: textArrayParam(spec.noteWords),
+      stemCandidates: textArrayParam(spec.stemCandidates),
+    });
+    recallBranches.push(sql`${doc}."noteTags" @@ ${noteTsQuery}`);
+  }
+  if (spec.stopwordTsQuery !== null) {
+    recallBranches.push(
+      sql`${searchDocumentNotesSimpleVectorSql(alias)} @@ to_tsquery('simple', ${spec.stopwordTsQuery})`,
+    );
+  }
+  // Match legacy `searchVector @@ to_tsquery('simple', buildAnyPrefixTsQuery(query))`:
+  // `searchDocumentVectorSql` already indexes both simple and English lexemes, so
+  // keeping the verification query in the `simple` dictionary prevents false
+  // positives like `microprocessing` matching `microprocessed`.
+  const exactTsQuery = sql`to_tsquery('simple', ${spec.anyPrefixTsQuery})`;
+  return sql`((${sql.join(recallBranches, sql` OR `)}) AND ${searchDocumentVectorSql(alias)} @@ ${exactTsQuery})`;
+}
 
 /**
  * Whether a list row matches. Unlike command search this reads every match,
