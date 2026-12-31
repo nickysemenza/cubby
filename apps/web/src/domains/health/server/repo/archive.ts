@@ -520,7 +520,7 @@ function addAffectedSleepWakeDates(
 const COLD_DELETE_INLINE_SCAN_MAX_SEGMENTS = 12;
 const COLD_DELETE_INLINE_SCAN_MAX_BYTES = 8 * 1024 * 1024;
 const RECONCILE_TOMBSTONE_BATCH_SIZE = 5_000;
-export const MAX_FOREGROUND_PROBE_SEGMENTS = 16;
+const FOREGROUND_PROBE_CONCURRENCY = 4;
 
 /**
  * Run a read-only metadata+hot snapshot inside a single `REPEATABLE READ READ ONLY`
@@ -1650,76 +1650,303 @@ export async function reconcilePendingHealthTombstones(
     };
   }
   const maxStreams = Math.max(1, options.maxStreams ?? 6);
-  const maxAttempts = Math.max(maxStreams * 4, 24);
+  const pageSize = Math.max(maxStreams * 4, 24);
+  const maxScannedStreams = Math.max(maxStreams * 16, 200);
   const client = getDb(db);
-  const pendingStreams = await client.execute<{
-    streamId: number;
-    memberId: LedgerPartyId;
-    type: string;
-  }>(sql`
-    SELECT DISTINCT s.id AS "streamId", s."memberId", s.type
-    FROM "HealthReadingTombstone" t
-    JOIN "HealthStream" s ON s.id = t."streamId"
-    WHERE t."reconciledAt" IS NULL
-      AND t."activeMonthKey" IS NULL
-    ORDER BY s.id ASC
-    LIMIT ${maxAttempts + 1}
-  `);
-
-  const hasStreamsBeyondScan = pendingStreams.rows.length > maxAttempts;
-  const candidates = pendingStreams.rows.slice(0, maxAttempts);
+  const attemptedStreamIds = new Set<number>();
   let reconciledStreams = 0;
   let reconciledTombstones = 0;
   let failedStreams = 0;
   let anyStreamHasMore = false;
-  let processedIndex = 0;
+  let hasUnvisitedPendingStreams = false;
+  let cursorOldest: Date | null = null;
+  let cursorStreamId = 0;
 
-  for (; processedIndex < candidates.length; processedIndex++) {
-    if (reconciledStreams >= maxStreams) break;
-    const target = candidates[processedIndex]!;
-    const streamId = Number(target.streamId);
-    try {
-      const result = await withTransactionDatabase(db, async (tx) => {
-        const txClient = getDb(tx);
-        await advisoryXactLock(
-          txClient,
-          "health-member",
-          target.memberId,
-          target.type === "HKQuantityTypeIdentifierBodyMass"
-            ? "exclusive"
-            : "shared",
-        );
-        if (target.type === SLEEP_ANALYSIS || target.type === HEART_RATE) {
+  while (
+    reconciledStreams < maxStreams &&
+    attemptedStreamIds.size < maxScannedStreams
+  ) {
+    const remainingBudget = maxScannedStreams - attemptedStreamIds.size;
+    const fetchLimit = Math.min(pageSize, remainingBudget) + 1;
+    const pendingStreams: {
+      rows: Array<{
+        streamId: number;
+        memberId: LedgerPartyId;
+        type: string;
+        oldestUpdatedAt: Date | string;
+      }>;
+    } = await client.execute<{
+      streamId: number;
+      memberId: LedgerPartyId;
+      type: string;
+      oldestUpdatedAt: Date | string;
+    }>(sql`
+      WITH per_stream AS (
+        SELECT
+          s.id AS "streamId",
+          s."memberId",
+          s.type,
+          MIN(t."updatedAt") AS "oldestUpdatedAt"
+        FROM "HealthReadingTombstone" t
+        JOIN "HealthStream" s ON s.id = t."streamId"
+        WHERE t."reconciledAt" IS NULL
+          AND t."activeMonthKey" IS NULL
+        GROUP BY s.id, s."memberId", s.type
+      )
+      SELECT "streamId", "memberId", type, "oldestUpdatedAt"
+      FROM per_stream
+      WHERE ${
+        cursorOldest === null
+          ? sql`TRUE`
+          : sql`("oldestUpdatedAt" > ${cursorOldest} OR ("oldestUpdatedAt" = ${cursorOldest} AND "streamId" > ${cursorStreamId}))`
+      }
+      ORDER BY "oldestUpdatedAt" ASC, "streamId" ASC
+      LIMIT ${fetchLimit}
+    `);
+
+    if (pendingStreams.rows.length === 0) break;
+    const hasMoreInPageQuery = pendingStreams.rows.length > fetchLimit - 1;
+    const pageRows = pendingStreams.rows.slice(0, fetchLimit - 1);
+
+    let processedInPage = 0;
+    for (const target of pageRows) {
+      if (reconciledStreams >= maxStreams) {
+        hasUnvisitedPendingStreams = true;
+        break;
+      }
+      processedInPage++;
+      const streamId = Number(target.streamId);
+      cursorOldest =
+        target.oldestUpdatedAt instanceof Date
+          ? target.oldestUpdatedAt
+          : new Date(target.oldestUpdatedAt);
+      cursorStreamId = streamId;
+      if (attemptedStreamIds.has(streamId)) continue;
+      attemptedStreamIds.add(streamId);
+      try {
+        const result = await withTransactionDatabase(db, async (tx) => {
+          const txClient = getDb(tx);
           await advisoryXactLock(
             txClient,
-            "health-type",
-            `${target.memberId}/${SLEEP_ANALYSIS}`,
+            "health-member",
+            target.memberId,
+            target.type === "HKQuantityTypeIdentifierBodyMass"
+              ? "exclusive"
+              : "shared",
           );
-          await advisoryXactLock(
-            txClient,
-            "health-type",
-            `${target.memberId}/${HEART_RATE}`,
+          if (target.type === SLEEP_ANALYSIS || target.type === HEART_RATE) {
+            await advisoryXactLock(
+              txClient,
+              "health-type",
+              `${target.memberId}/${SLEEP_ANALYSIS}`,
+            );
+            await advisoryXactLock(
+              txClient,
+              "health-type",
+              `${target.memberId}/${HEART_RATE}`,
+            );
+          } else {
+            await advisoryXactLock(
+              txClient,
+              "health-type",
+              `${target.memberId}/${target.type}`,
+            );
+          }
+
+          const [stillExists] = await txClient
+            .select({ id: stream.id })
+            .from(stream)
+            .where(eq(stream.id, streamId))
+            .limit(1);
+          if (!stillExists) {
+            return { count: 0, streamHasMore: false };
+          }
+
+          const unreconciledRows = await txClient
+            .select({ uuid: healthReadingTombstone.uuid })
+            .from(healthReadingTombstone)
+            .where(
+              and(
+                eq(healthReadingTombstone.streamId, streamId),
+                isNull(healthReadingTombstone.reconciledAt),
+                isNull(healthReadingTombstone.activeMonthKey),
+              ),
+            )
+            .orderBy(asc(healthReadingTombstone.updatedAt))
+            .limit(RECONCILE_TOMBSTONE_BATCH_SIZE + 1);
+          if (unreconciledRows.length === 0) {
+            return { count: 0, streamHasMore: false };
+          }
+
+          const streamHasMore =
+            unreconciledRows.length > RECONCILE_TOMBSTONE_BATCH_SIZE;
+          const uuids = unreconciledRows
+            .slice(0, RECONCILE_TOMBSTONE_BATCH_SIZE)
+            .map((r) => r.uuid.toLowerCase());
+          const pendingSet = new Set(uuids);
+
+          const matchedSegments = await findCandidateLiveSegmentsForUuids(
+            tx,
+            streamId,
+            uuids,
           );
-        } else {
-          await advisoryXactLock(
-            txClient,
-            "health-type",
-            `${target.memberId}/${target.type}`,
-          );
+
+          const isSleep = target.type === SLEEP_ANALYSIS;
+          const affectedDates = new Set<string>();
+          const removedDates: string[] = [];
+          const recordAffected = (rowStart: Date, rowEnd: Date | null) => {
+            if (isSleep)
+              addAffectedSleepWakeDates(affectedDates, rowStart, rowEnd);
+            else affectedDates.add(householdLocalDate(rowStart));
+          };
+
+          // Scan EVERY Bloom-matched live segment so moved samples present in
+          // multiple uncompacted months refresh ALL affected dates, while
+          // decrementing HealthCoverage.count at most once per deleted UUID.
+          const countedUuids = new Set<string>();
+          let delta = 0;
+          for (const seg of matchedSegments) {
+            const found = await streamArchiveSegmentRecords(
+              bucket,
+              seg.objectKey,
+              (rec) => {
+                const uuid = rec.uuid.toLowerCase();
+                if (!pendingSet.has(uuid)) return;
+                if (!countedUuids.has(uuid)) {
+                  countedUuids.add(uuid);
+                  delta--;
+                }
+                const startDate = new Date(rec.start);
+                const endDate = new Date(rec.end);
+                recordAffected(startDate, endDate);
+                removedDates.push(householdLocalDate(startDate));
+              },
+            );
+            if (!found) {
+              throw new Error(
+                `Archive object ${seg.objectKey} missing from R2 while reconciling tombstones for stream ${streamId}.`,
+              );
+            }
+          }
+
+          if (delta < 0) {
+            const [existingCov] = await txClient
+              .select({
+                count: coverage.count,
+                earliest: coverage.earliest,
+                latest: coverage.latest,
+              })
+              .from(coverage)
+              .where(
+                and(
+                  eq(coverage.memberId, target.memberId),
+                  eq(coverage.type, target.type),
+                ),
+              )
+              .limit(1);
+            if (existingCov) {
+              const nextCount = Math.max(0, existingCov.count + delta);
+              const bounds =
+                nextCount <= 0
+                  ? { earliest: null, latest: null }
+                  : await recomputeCoverageBounds(
+                      tx,
+                      streamId,
+                      target.type,
+                      bucket,
+                    );
+              await txClient
+                .update(coverage)
+                .set({
+                  count: nextCount,
+                  earliest: bounds.earliest,
+                  latest: bounds.latest,
+                  checkedAt: new Date(),
+                })
+                .where(
+                  and(
+                    eq(coverage.memberId, target.memberId),
+                    eq(coverage.type, target.type),
+                  ),
+                );
+            }
+
+            if (affectedDates.size > 0) {
+              await upsertHealthDays(
+                tx,
+                target.memberId,
+                streamId,
+                target.type,
+                { dates: affectedDates },
+                bucket,
+              );
+              if (target.type === HEART_RATE) {
+                await refreshSleepingHrForHealthDays(
+                  tx,
+                  target.memberId,
+                  affectedDates,
+                  bucket,
+                );
+              }
+            }
+            if (
+              target.type === "HKQuantityTypeIdentifierBodyMass" &&
+              removedDates.length > 0
+            ) {
+              removedDates.sort();
+              if (removedDates[0]) {
+                await forgetWeightEvidence(
+                  tx,
+                  target.memberId,
+                  removedDates[0],
+                );
+              }
+              const earliestAffected = [...affectedDates].sort()[0];
+              await invalidateCoachingReplay(
+                tx,
+                target.memberId,
+                earliestAffected,
+              );
+            }
+          }
+
+          const reconciledAt = new Date();
+          for (let i = 0; i < uuids.length; i += UUID_QUERY_CHUNK_SIZE) {
+            const chunk = uuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
+            await txClient
+              .update(healthReadingTombstone)
+              .set({ reconciledAt })
+              .where(
+                and(
+                  eq(healthReadingTombstone.streamId, streamId),
+                  inArray(healthReadingTombstone.uuid, chunk),
+                  isNull(healthReadingTombstone.reconciledAt),
+                ),
+              );
+          }
+
+          return { count: uuids.length, streamHasMore };
+        });
+
+        if (result.count > 0) {
+          reconciledStreams++;
+          reconciledTombstones += result.count;
         }
-
-        const [stillExists] = await txClient
-          .select({ id: stream.id })
-          .from(stream)
-          .where(eq(stream.id, streamId))
-          .limit(1);
-        if (!stillExists) {
-          return { count: 0, streamHasMore: false };
-        }
-
-        const unreconciledRows = await txClient
-          .select({ uuid: healthReadingTombstone.uuid })
-          .from(healthReadingTombstone)
+        if (result.streamHasMore) anyStreamHasMore = true;
+      } catch (error) {
+        // SILENT: per-stream reconciliation failure is isolated, logged, and
+        // rotated to the back of the queue via updatedAt so healthy streams
+        // behind damaged ones are never starved.
+        failedStreams++;
+        log.error("Failed to reconcile pending health tombstones for stream", {
+          streamId,
+          memberId: target.memberId,
+          type: target.type,
+          error,
+        });
+        await client
+          .update(healthReadingTombstone)
+          .set({ updatedAt: new Date() })
           .where(
             and(
               eq(healthReadingTombstone.streamId, streamId),
@@ -1727,180 +1954,29 @@ export async function reconcilePendingHealthTombstones(
               isNull(healthReadingTombstone.activeMonthKey),
             ),
           )
-          .orderBy(asc(healthReadingTombstone.updatedAt))
-          .limit(RECONCILE_TOMBSTONE_BATCH_SIZE + 1);
-        if (unreconciledRows.length === 0) {
-          return { count: 0, streamHasMore: false };
-        }
-
-        const streamHasMore =
-          unreconciledRows.length > RECONCILE_TOMBSTONE_BATCH_SIZE;
-        const uuids = unreconciledRows
-          .slice(0, RECONCILE_TOMBSTONE_BATCH_SIZE)
-          .map((r) => r.uuid.toLowerCase());
-        const pendingSet = new Set(uuids);
-
-        const matchedSegments = await findCandidateLiveSegmentsForUuids(
-          tx,
-          streamId,
-          uuids,
-        );
-
-        const isSleep = target.type === SLEEP_ANALYSIS;
-        const affectedDates = new Set<string>();
-        const removedDates: string[] = [];
-        const recordAffected = (rowStart: Date, rowEnd: Date | null) => {
-          if (isSleep)
-            addAffectedSleepWakeDates(affectedDates, rowStart, rowEnd);
-          else affectedDates.add(householdLocalDate(rowStart));
-        };
-
-        // Scan EVERY Bloom-matched live segment so moved samples present in
-        // multiple uncompacted months refresh ALL affected dates, while
-        // decrementing HealthCoverage.count at most once per deleted UUID.
-        const countedUuids = new Set<string>();
-        let delta = 0;
-        for (const seg of matchedSegments) {
-          const found = await streamArchiveSegmentRecords(
-            bucket,
-            seg.objectKey,
-            (rec) => {
-              const uuid = rec.uuid.toLowerCase();
-              if (!pendingSet.has(uuid)) return;
-              if (!countedUuids.has(uuid)) {
-                countedUuids.add(uuid);
-                delta--;
-              }
-              const startDate = new Date(rec.start);
-              const endDate = new Date(rec.end);
-              recordAffected(startDate, endDate);
-              removedDates.push(householdLocalDate(startDate));
-            },
-          );
-          if (!found) {
-            throw new Error(
-              `Archive object ${seg.objectKey} missing from R2 while reconciling tombstones for stream ${streamId}.`,
-            );
-          }
-        }
-
-        if (delta < 0) {
-          const [existingCov] = await txClient
-            .select({
-              count: coverage.count,
-              earliest: coverage.earliest,
-              latest: coverage.latest,
-            })
-            .from(coverage)
-            .where(
-              and(
-                eq(coverage.memberId, target.memberId),
-                eq(coverage.type, target.type),
-              ),
-            )
-            .limit(1);
-          if (existingCov) {
-            const nextCount = Math.max(0, existingCov.count + delta);
-            const bounds =
-              nextCount <= 0
-                ? { earliest: null, latest: null }
-                : await recomputeCoverageBounds(
-                    tx,
-                    streamId,
-                    target.type,
-                    bucket,
-                  );
-            await txClient
-              .update(coverage)
-              .set({
-                count: nextCount,
-                earliest: bounds.earliest,
-                latest: bounds.latest,
-                checkedAt: new Date(),
-              })
-              .where(
-                and(
-                  eq(coverage.memberId, target.memberId),
-                  eq(coverage.type, target.type),
-                ),
-              );
-          }
-
-          if (affectedDates.size > 0) {
-            await upsertHealthDays(
-              tx,
-              target.memberId,
-              streamId,
-              target.type,
-              { dates: affectedDates },
-              bucket,
-            );
-            if (target.type === HEART_RATE) {
-              await refreshSleepingHrForHealthDays(
-                tx,
-                target.memberId,
-                affectedDates,
-                bucket,
-              );
-            }
-          }
-          if (
-            target.type === "HKQuantityTypeIdentifierBodyMass" &&
-            removedDates.length > 0
-          ) {
-            removedDates.sort();
-            if (removedDates[0]) {
-              await forgetWeightEvidence(tx, target.memberId, removedDates[0]);
-            }
-            const earliestAffected = [...affectedDates].sort()[0];
-            await invalidateCoachingReplay(
-              tx,
-              target.memberId,
-              earliestAffected,
-            );
-          }
-        }
-
-        const reconciledAt = new Date();
-        for (let i = 0; i < uuids.length; i += UUID_QUERY_CHUNK_SIZE) {
-          const chunk = uuids.slice(i, i + UUID_QUERY_CHUNK_SIZE);
-          await txClient
-            .update(healthReadingTombstone)
-            .set({ reconciledAt })
-            .where(
-              and(
-                eq(healthReadingTombstone.streamId, streamId),
-                inArray(healthReadingTombstone.uuid, chunk),
-                isNull(healthReadingTombstone.reconciledAt),
-              ),
-            );
-        }
-
-        return { count: uuids.length, streamHasMore };
-      });
-
-      if (result.count > 0) {
-        reconciledStreams++;
-        reconciledTombstones += result.count;
+          .catch(() => {
+            // SILENT: best-effort queue rotation on failed stream.
+          });
       }
-      if (result.streamHasMore) anyStreamHasMore = true;
-    } catch (error) {
-      // SILENT: per-stream reconciliation failure is isolated and logged so
-      // remaining healthy streams still reconcile without starvation.
-      failedStreams++;
-      log.error("Failed to reconcile pending health tombstones for stream", {
-        streamId,
-        memberId: target.memberId,
-        type: target.type,
-        error,
-      });
+    }
+
+    if (processedInPage < pageRows.length || hasMoreInPageQuery) {
+      if (
+        reconciledStreams >= maxStreams ||
+        attemptedStreamIds.size >= maxScannedStreams
+      ) {
+        hasUnvisitedPendingStreams = true;
+        break;
+      }
+    } else {
+      break;
     }
   }
 
-  const hasRemainingUnprocessed =
-    processedIndex < candidates.length || hasStreamsBeyondScan;
   const more =
-    anyStreamHasMore || (reconciledStreams > 0 && hasRemainingUnprocessed);
+    anyStreamHasMore ||
+    (hasUnvisitedPendingStreams &&
+      (reconciledStreams > 0 || attemptedStreamIds.size >= maxScannedStreams));
 
   return { reconciledStreams, reconciledTombstones, failedStreams, more };
 }
@@ -2090,38 +2166,43 @@ async function loadUploadCandidateContext(
         streamId,
         coldProbeUuids,
       );
-      if (matchedSegments.length > MAX_FOREGROUND_PROBE_SEGMENTS) {
-        throw createAppError(
-          "HEALTH_UPLOAD_INVALID",
-          `Health upload batch matched ${matchedSegments.length} archived segments (max ${MAX_FOREGROUND_PROBE_SEGMENTS}); split into smaller batches and retry.`,
-        );
-      }
-      for (const seg of matchedSegments) {
-        if (coldProbeSet.size === 0) break;
-        const found = await streamArchiveSegmentRecords(
-          bucket,
-          seg.objectKey,
-          (rec) => {
-            const uuid = rec.uuid.toLowerCase();
-            if (!coldProbeSet.has(uuid)) return;
-            const activeMonth = existingMoveMonthByUuid.get(uuid);
-            if (activeMonth !== undefined && activeMonth !== seg.monthKey) {
-              return;
+      // Stream-scan matched segments with bounded concurrency (never rejecting
+      // valid multi-month historical replays that Apple HealthKit cannot split).
+      for (
+        let i = 0;
+        i < matchedSegments.length && coldProbeSet.size > 0;
+        i += FOREGROUND_PROBE_CONCURRENCY
+      ) {
+        const wave = matchedSegments.slice(i, i + FOREGROUND_PROBE_CONCURRENCY);
+        await Promise.all(
+          wave.map(async (seg) => {
+            if (coldProbeSet.size === 0) return;
+            const found = await streamArchiveSegmentRecords(
+              bucket,
+              seg.objectKey,
+              (rec) => {
+                const uuid = rec.uuid.toLowerCase();
+                if (!coldProbeSet.has(uuid)) return;
+                const activeMonth = existingMoveMonthByUuid.get(uuid);
+                if (activeMonth !== undefined && activeMonth !== seg.monthKey) {
+                  return;
+                }
+                coldProbeSet.delete(uuid);
+                coldPriorByUuid.set(uuid, {
+                  monthKey: seg.monthKey,
+                  start: new Date(rec.start),
+                  end: new Date(rec.end),
+                  parts: rec.parts,
+                });
+              },
+            );
+            if (!found) {
+              throw new Error(
+                `Archive object ${seg.objectKey} missing from R2 while probing prior membership for stream ${streamId}.`,
+              );
             }
-            coldProbeSet.delete(uuid);
-            coldPriorByUuid.set(uuid, {
-              monthKey: seg.monthKey,
-              start: new Date(rec.start),
-              end: new Date(rec.end),
-              parts: rec.parts,
-            });
-          },
+          }),
         );
-        if (!found) {
-          throw new Error(
-            `Archive object ${seg.objectKey} missing from R2 while probing prior membership for stream ${streamId}.`,
-          );
-        }
       }
     }
   }

@@ -1,10 +1,15 @@
+import { createHash } from "node:crypto";
+
 import type {
   R2Bucket,
   R2HTTPMetadata,
   R2ListOptions,
+  R2MultipartOptions,
+  R2MultipartUpload,
   R2Object,
   R2ObjectBody,
   R2PutOptions,
+  R2UploadedPart,
 } from "@cloudflare/workers-types";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -63,6 +68,13 @@ export const UUID_QUERY_CHUNK_SIZE = 2_000;
 const HOT_STREAM_PAGE_SIZE = UUID_QUERY_CHUNK_SIZE;
 const ENCODE_RECORD_CHUNK_SIZE = 500;
 const DECODE_INPUT_CHUNK_BYTES = 64 * 1024;
+/**
+ * Compressed part flush threshold for streaming R2 multipart uploads (8 MiB,
+ * above R2's 5 MiB minimum non-final part size). Months <= 8 MiB compressed
+ * upload in one `bucket.put`; larger months stream 8 MiB parts so peak RAM
+ * stays bounded regardless of month size.
+ */
+const R2_MULTIPART_PART_BYTES = 8 * 1024 * 1024;
 const RESTORE_CHUNK_SIZE = 2_000;
 const R2_DELETE_BATCH_SIZE = 1_000;
 const TOMBSTONE_SYNC_BATCH_SIZE = 10_000;
@@ -192,11 +204,46 @@ interface StoredMemoryR2Object {
  */
 export function createMemoryR2Bucket() {
   const store = new Map<string, StoredMemoryR2Object>();
+  const multipartUploads = new Map<
+    string,
+    {
+      key: string;
+      httpMetadata?: R2HTTPMetadata;
+      customMetadata?: Record<string, string>;
+      parts: Map<number, { bytes: Uint8Array<ArrayBuffer>; etag: string }>;
+    }
+  >();
+  let nextUploadId = 1;
 
   const toCopy = (raw: Uint8Array): Uint8Array<ArrayBuffer> => {
     const out = new Uint8Array(new ArrayBuffer(raw.byteLength));
     out.set(raw);
     return out;
+  };
+
+  const toBytes = async (
+    value:
+      | ReadableStream
+      | ArrayBuffer
+      | ArrayBufferView
+      | string
+      | Blob
+      | null,
+  ): Promise<Uint8Array<ArrayBuffer>> => {
+    if (value === null) return new Uint8Array(new ArrayBuffer(0));
+    if (typeof value === "string") {
+      return toCopy(new TextEncoder().encode(value));
+    }
+    if (value instanceof ArrayBuffer) return toCopy(new Uint8Array(value));
+    if (ArrayBuffer.isView(value)) {
+      return toCopy(
+        new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
+      );
+    }
+    if (value instanceof Blob) {
+      return toCopy(new Uint8Array(await value.arrayBuffer()));
+    }
+    return toCopy(new Uint8Array(await new Response(value).arrayBuffer()));
   };
 
   const objectMetaFields = (key: string, entry: StoredMemoryR2Object) => ({
@@ -301,6 +348,81 @@ export function createMemoryR2Bucket() {
         truncated,
         ...(truncated ? { cursor: String(startIndex + limit) } : {}),
         delimitedPrefixes: [],
+      });
+    },
+
+    async createMultipartUpload(
+      key: string,
+      options?: R2MultipartOptions,
+    ): Promise<R2MultipartUpload> {
+      const uploadId = `mem-mpu-${nextUploadId++}`;
+      const httpMetadata: R2HTTPMetadata | undefined =
+        options?.httpMetadata && !("get" in options.httpMetadata)
+          ? options.httpMetadata
+          : undefined;
+      multipartUploads.set(uploadId, {
+        key,
+        httpMetadata,
+        customMetadata: options?.customMetadata,
+        parts: new Map(),
+      });
+      return fromPartial<R2MultipartUpload>({
+        key,
+        uploadId,
+        async uploadPart(
+          partNumber: number,
+          value: ReadableStream | ArrayBuffer | ArrayBufferView | string | Blob,
+        ): Promise<R2UploadedPart> {
+          const upload = multipartUploads.get(uploadId);
+          if (!upload) {
+            throw new Error(`Multipart upload ${uploadId} not found.`);
+          }
+          const bytes = await toBytes(value);
+          const etag = `mem-part-${uploadId}-${partNumber}-${bytes.byteLength}`;
+          upload.parts.set(partNumber, { bytes, etag });
+          return { partNumber, etag };
+        },
+        async abort(): Promise<void> {
+          multipartUploads.delete(uploadId);
+        },
+        async complete(uploadedParts: R2UploadedPart[]): Promise<R2Object> {
+          const upload = multipartUploads.get(uploadId);
+          if (!upload) {
+            throw new Error(`Multipart upload ${uploadId} not found.`);
+          }
+          const ordered = [...uploadedParts].sort(
+            (a, b) => a.partNumber - b.partNumber,
+          );
+          let totalBytes = 0;
+          const chunks: Uint8Array<ArrayBuffer>[] = [];
+          for (const partRef of ordered) {
+            const storedPart = upload.parts.get(partRef.partNumber);
+            if (!storedPart || storedPart.etag !== partRef.etag) {
+              throw new Error(
+                `Multipart part ${partRef.partNumber} missing or mismatched.`,
+              );
+            }
+            chunks.push(storedPart.bytes);
+            totalBytes += storedPart.bytes.byteLength;
+          }
+          const combined = new Uint8Array(new ArrayBuffer(totalBytes));
+          let offset = 0;
+          for (const chunk of chunks) {
+            combined.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          const etag = `mem-${key}-${totalBytes}-${store.size + 1}`;
+          const entry: StoredMemoryR2Object = {
+            bytes: combined,
+            httpMetadata: upload.httpMetadata,
+            customMetadata: upload.customMetadata,
+            etag,
+            uploaded: new Date(),
+          };
+          store.set(key, entry);
+          multipartUploads.delete(uploadId);
+          return toObjectMeta(key, entry);
+        },
       });
     },
   });
@@ -592,8 +714,13 @@ function compareSamplesDesc(
   return 0;
 }
 
-export interface StreamEncodedHealthArchiveSegment {
-  bytes: Uint8Array<ArrayBuffer>;
+/**
+ * Stream-merge two pre-sorted (`start DESC, uuid DESC`) async sample iterators
+ * directly into a gzipped NDJSON segment in bounded chunks (`ENCODE_RECORD_CHUNK_SIZE`),
+ * computing exact extrema, SHA-256, and a pre-sized UUID Bloom filter on the fly
+ * without ever materializing all samples in memory.
+ */
+interface StreamMergedUploadResult {
   byteSize: number;
   sha256: string;
   sampleCount: number;
@@ -602,34 +729,126 @@ export interface StreamEncodedHealthArchiveSegment {
   minEnd: Date | null;
   maxEnd: Date | null;
   uuidBloom: Uint8Array;
+  usedMultipart: boolean;
+}
+
+function concatChunks(
+  chunks: readonly Uint8Array[],
+  totalLength: number,
+): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(new ArrayBuffer(totalLength));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 /**
- * Stream-merge two pre-sorted (`start DESC, uuid DESC`) async sample iterators
- * directly into a gzipped NDJSON segment in bounded chunks (`ENCODE_RECORD_CHUNK_SIZE`),
- * computing exact extrema, SHA-256, and a pre-sized UUID Bloom filter on the fly
- * without ever materializing all samples in memory.
+ * Streaming 2-way merge directly into `CompressionStream("gzip")` and bounded
+ * R2 upload (`bucket.put` when compressed output <= `multipartPartBytes`, or
+ * streaming R2 multipart upload flushing fixed-size parts so peak compressed
+ * buffer RAM stays <= `multipartPartBytes` regardless of month size).
  */
-export async function streamMergeAndEncodeHealthArchiveSegment(
+export async function streamMergeAndUploadHealthArchiveSegment(
   primary: AsyncIterable<ArchivedHealthSample>,
   secondary: AsyncIterable<ArchivedHealthSample> | null,
   expectedSampleCount: number,
-): Promise<StreamEncodedHealthArchiveSegment> {
+  target: {
+    bucket: R2Bucket;
+    objectKey: string;
+    streamId: number;
+    monthKey: string;
+    generation: number;
+    onBeforeR2Write: () => Promise<void>;
+    multipartPartBytes?: number;
+  },
+): Promise<StreamMergedUploadResult> {
   const uuidBloom = createUuidBloomFilter(Math.max(1, expectedSampleCount));
   const primaryIt = primary[Symbol.asyncIterator]();
   const secondaryIt = secondary ? secondary[Symbol.asyncIterator]() : null;
+  const partBytes = Math.max(
+    64 * 1024,
+    target.multipartPartBytes ?? R2_MULTIPART_PART_BYTES,
+  );
 
   let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
-  let readPromise: Promise<ArrayBuffer> | null = null;
+  let consumePromise: Promise<void> | null = null;
+  let multipartUpload: R2MultipartUpload | null = null;
+  let r2WriteStarted = false;
+  const uploadedParts: R2UploadedPart[] = [];
+  let nextPartNumber = 1;
   const encoder = new TextEncoder();
+  const sha256Hash = createHash("sha256");
 
   let sampleCount = 0;
+  let byteSize = 0;
   let minStartMs = Number.POSITIVE_INFINITY;
   let maxStartMs = Number.NEGATIVE_INFINITY;
   let minEndMs = Number.POSITIVE_INFINITY;
   let maxEndMs = Number.NEGATIVE_INFINITY;
   let chunk = "";
   let chunkCount = 0;
+
+  let stagedChunks: Uint8Array[] = [];
+  let stagedBytes = 0;
+
+  const ensureR2WriteStarted = async () => {
+    if (r2WriteStarted) return;
+    r2WriteStarted = true;
+    await target.onBeforeR2Write();
+  };
+
+  const flushMultipartParts = async (flushFinal: boolean) => {
+    const ensureMultipartUpload = async () => {
+      if (!multipartUpload) {
+        await ensureR2WriteStarted();
+        multipartUpload = await target.bucket.createMultipartUpload(
+          target.objectKey,
+          {
+            httpMetadata: {
+              contentType: "application/x-ndjson",
+              contentEncoding: "gzip",
+            },
+            customMetadata: {
+              streamId: String(target.streamId),
+              monthKey: target.monthKey,
+              generation: String(target.generation),
+            },
+          },
+        );
+      }
+      return multipartUpload;
+    };
+
+    while (stagedBytes >= partBytes) {
+      const upload = await ensureMultipartUpload();
+      const combined = concatChunks(stagedChunks, stagedBytes);
+      const partPayload = combined.subarray(0, partBytes);
+      const remainder = combined.subarray(partBytes);
+      const uploaded = await upload.uploadPart(nextPartNumber++, partPayload);
+      uploadedParts.push(uploaded);
+      if (remainder.byteLength > 0) {
+        const remCopy = new Uint8Array(new ArrayBuffer(remainder.byteLength));
+        remCopy.set(remainder);
+        stagedChunks = [remCopy];
+        stagedBytes = remCopy.byteLength;
+      } else {
+        stagedChunks = [];
+        stagedBytes = 0;
+      }
+    }
+
+    if (flushFinal && stagedBytes > 0) {
+      const upload = await ensureMultipartUpload();
+      const finalPayload = concatChunks(stagedChunks, stagedBytes);
+      const uploaded = await upload.uploadPart(nextPartNumber++, finalPayload);
+      uploadedParts.push(uploaded);
+      stagedChunks = [];
+      stagedBytes = 0;
+    }
+  };
 
   try {
     let pNext = await primaryIt.next();
@@ -639,7 +858,6 @@ export async function streamMergeAndEncodeHealthArchiveSegment(
 
     if (pNext.done && sNext.done) {
       return {
-        bytes: new Uint8Array(new ArrayBuffer(0)),
         byteSize: 0,
         sha256: "",
         sampleCount: 0,
@@ -648,6 +866,7 @@ export async function streamMergeAndEncodeHealthArchiveSegment(
         minEnd: null,
         maxEnd: null,
         uuidBloom,
+        usedMultipart: false,
       };
     }
 
@@ -655,7 +874,26 @@ export async function streamMergeAndEncodeHealthArchiveSegment(
       "gzip",
     ) as unknown as TransformStream<Uint8Array, Uint8Array>;
     writer = compression.writable.getWriter();
-    readPromise = new Response(compression.readable).arrayBuffer();
+    const activeReader = compression.readable.getReader();
+
+    consumePromise = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await activeReader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          byteSize += value.byteLength;
+          sha256Hash.update(value);
+          stagedChunks.push(value);
+          stagedBytes += value.byteLength;
+          if (stagedBytes >= partBytes) {
+            await flushMultipartParts(false);
+          }
+        }
+      } finally {
+        activeReader.releaseLock();
+      }
+    })();
 
     while (!pNext.done || !sNext.done) {
       let sample: ArchivedHealthSample;
@@ -705,12 +943,35 @@ export async function streamMergeAndEncodeHealthArchiveSegment(
       chunkCount = 0;
     }
     await writer.close();
-    const buffer = await readPromise;
-    const gzipped = new Uint8Array(buffer);
-    const sha256 = await sha256Hex(gzipped);
+    await consumePromise;
+
+    const sha256 = sha256Hash.digest("hex");
+    const activeMultipart = multipartUpload as R2MultipartUpload | null;
+    if (activeMultipart) {
+      await flushMultipartParts(true);
+      await activeMultipart.complete(uploadedParts);
+    } else {
+      await ensureR2WriteStarted();
+      const singlePayload = concatChunks(stagedChunks, stagedBytes);
+      stagedChunks = [];
+      stagedBytes = 0;
+      await target.bucket.put(target.objectKey, singlePayload, {
+        httpMetadata: {
+          contentType: "application/x-ndjson",
+          contentEncoding: "gzip",
+        },
+        customMetadata: {
+          sha256,
+          streamId: String(target.streamId),
+          monthKey: target.monthKey,
+          generation: String(target.generation),
+          sampleCount: String(sampleCount),
+        },
+      });
+    }
+
     return {
-      bytes: gzipped,
-      byteSize: gzipped.byteLength,
+      byteSize,
       sha256,
       sampleCount,
       minStart: new Date(minStartMs),
@@ -718,6 +979,7 @@ export async function streamMergeAndEncodeHealthArchiveSegment(
       minEnd: new Date(minEndMs),
       maxEnd: new Date(maxEndMs),
       uuidBloom,
+      usedMultipart: multipartUpload !== null,
     };
   } catch (error) {
     if (writer) {
@@ -725,9 +987,15 @@ export async function streamMergeAndEncodeHealthArchiveSegment(
         // SILENT: best-effort stream writer abort before rethrowing original error.
       });
     }
-    if (readPromise) {
-      await readPromise.catch(() => {
+    if (consumePromise) {
+      await consumePromise.catch(() => {
         // SILENT: prevent unhandled rejection after aborting compression stream.
+      });
+    }
+    const abortableMultipart = multipartUpload as R2MultipartUpload | null;
+    if (abortableMultipart) {
+      await abortableMultipart.abort().catch(() => {
+        // SILENT: best-effort multipart upload abort; durable reservation remains in Postgres.
       });
     }
     throw error;
@@ -1161,20 +1429,9 @@ export async function verifyArchiveObject(
       isSortedDesc: true,
     };
   }
-  const bytes = new Uint8Array(await obj.arrayBuffer());
-  const actualSha256 = await sha256Hex(bytes);
-  if (bytes.byteLength !== expected.byteSize) {
-    errors.push(
-      `Byte size mismatch: expected ${expected.byteSize}, got ${bytes.byteLength}.`,
-    );
-  }
-  if (actualSha256 !== expected.sha256) {
-    errors.push(
-      `SHA-256 mismatch: expected ${expected.sha256}, got ${actualSha256}.`,
-    );
-  }
-
   const records: ArchivedHealthSample[] = [];
+  let actualByteSize = 0;
+  let actualSha256: string;
   let sampleCount = 0;
   let minStartMs = Number.POSITIVE_INFINITY;
   let maxStartMs = Number.NEGATIVE_INFINITY;
@@ -1184,8 +1441,22 @@ export async function verifyArchiveObject(
   let prevStart: string | null = null;
   let prevUuid: string | null = null;
 
+  const sha256Hash = createHash("sha256");
+  const sourceStream: ReadableStream<Uint8Array> = obj.body
+    ? (obj.body as unknown as ReadableStream<Uint8Array>)
+    : new Response(await obj.arrayBuffer()).body!;
+  const meteredStream = sourceStream.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        actualByteSize += chunk.byteLength;
+        sha256Hash.update(chunk);
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+
   try {
-    await streamDecodeHealthArchiveSegment(bytes, (record) => {
+    await streamDecodeHealthArchiveSegment(meteredStream, (record) => {
       sampleCount++;
       const normalizedUuid = record.uuid.toLowerCase();
       if (
@@ -1221,7 +1492,19 @@ export async function verifyArchiveObject(
         records.push(record);
       }
     });
+    actualSha256 = sha256Hash.digest("hex");
   } catch (error) {
+    actualSha256 = sha256Hash.digest("hex");
+    if (actualByteSize !== expected.byteSize) {
+      errors.push(
+        `Byte size mismatch: expected ${expected.byteSize}, got ${actualByteSize}.`,
+      );
+    }
+    if (actualSha256 !== expected.sha256) {
+      errors.push(
+        `SHA-256 mismatch: expected ${expected.sha256}, got ${actualSha256}.`,
+      );
+    }
     errors.push(
       `Failed to decode gzipped NDJSON segment: ${error instanceof Error ? error.message : String(error)}`,
     );
@@ -1230,7 +1513,7 @@ export async function verifyArchiveObject(
         ok: false,
         segmentId: expected.segmentId,
         objectKey: expected.objectKey,
-        byteSize: bytes.byteLength,
+        byteSize: actualByteSize,
         sha256: actualSha256,
         sampleCount: 0,
         errors,
@@ -1238,6 +1521,17 @@ export async function verifyArchiveObject(
       records: [],
       isSortedDesc: false,
     };
+  }
+
+  if (actualByteSize !== expected.byteSize) {
+    errors.push(
+      `Byte size mismatch: expected ${expected.byteSize}, got ${actualByteSize}.`,
+    );
+  }
+  if (actualSha256 !== expected.sha256) {
+    errors.push(
+      `SHA-256 mismatch: expected ${expected.sha256}, got ${actualSha256}.`,
+    );
   }
 
   if (sampleCount !== expected.sampleCount) {
@@ -1274,7 +1568,7 @@ export async function verifyArchiveObject(
       ok: errors.length === 0,
       segmentId: expected.segmentId,
       objectKey: expected.objectKey,
-      byteSize: bytes.byteLength,
+      byteSize: actualByteSize,
       sha256: actualSha256,
       sampleCount,
       errors,
@@ -1360,7 +1654,7 @@ export async function recomputeCoverageBounds(
   const hasHotOverlap =
     hotMinDate !== null && hotMinDate < latestSegNextMonthStart;
 
-  if (!bucket || (!hasTombstone && !hasHotOverlap)) {
+  if (!hasTombstone && !hasHotOverlap) {
     const minExtrema = computeDateExtrema(
       [hotMinDate, coldSummary.earliest].filter((d): d is Date => d !== null),
       minValid,
@@ -1373,6 +1667,12 @@ export async function recomputeCoverageBounds(
       earliest: minExtrema.min,
       latest: maxExtrema.max,
     };
+  }
+
+  if (!bucket) {
+    throw new Error(
+      `ARCHIVE_BUCKET is required to recompute masked health coverage bounds for stream ${streamId}.`,
+    );
   }
 
   const liveSegments = await client
@@ -1413,6 +1713,7 @@ export async function recomputeCoverageBounds(
       bucket,
       seg.objectKey,
       UUID_QUERY_CHUNK_SIZE,
+      { throwIfMissing: true },
     )) {
       const batchUuids = [...new Set(batch.map((r) => r.uuid.toLowerCase()))];
       const [hotRows, tombstoneRows] = await Promise.all([
@@ -1772,6 +2073,14 @@ async function pruneMonthHotRowsInBatches(
           AND r."end" IS NOT NULL
           AND r.start >= ${monthStart}
           AND r.start < ${nextMonthStart}
+          AND (
+            ${onlyTombstoned}
+            OR EXISTS (
+              SELECT 1
+              FROM "HealthOrigin" o
+              WHERE o.id = r."originId"
+            )
+          )
           AND ${tombstoneFilter}
         LIMIT ${UUID_QUERY_CHUNK_SIZE}
       ),
@@ -1849,9 +2158,10 @@ interface LiveMonthReadingRow {
   start: Date | null;
   end: Date | null;
   value: number | null;
-  source: string;
+  originId: number | null;
+  source: string | null;
   unit: string | null;
-  envelope: string;
+  envelope: string | null;
   parts: number;
   flags: number;
   label: string | null;
@@ -1875,6 +2185,7 @@ async function* iterateMonthHotSamples(
         start: healthReading.start,
         end: healthReading.end,
         value: healthReading.value,
+        originId: healthReading.originId,
         source: healthOrigin.source,
         unit: healthOrigin.unit,
         envelope: healthOrigin.envelope,
@@ -1884,7 +2195,7 @@ async function* iterateMonthHotSamples(
         extra: healthReading.extra,
       })
       .from(healthReading)
-      .innerJoin(healthOrigin, eq(healthOrigin.id, healthReading.originId))
+      .leftJoin(healthOrigin, eq(healthOrigin.id, healthReading.originId))
       .where(
         and(
           eq(healthReading.streamId, streamId),
@@ -1970,6 +2281,16 @@ async function* iterateMonthHotSamples(
           if (activeMonth === null) onTombstonedHotRow();
           continue;
         }
+      }
+      if (
+        row.originId === null ||
+        row.source === null ||
+        row.envelope === null
+      ) {
+        throw createAppError(
+          "HEALTH_UPLOAD_INVALID",
+          `HealthReading ${uuid} in stream ${streamId} is missing its HealthOrigin row; refusing to archive or prune unverified data.`,
+        );
       }
       const partPayloads =
         row.parts > 0 ? (partsByUuid.get(uuid) ?? []) : undefined;
@@ -2062,26 +2383,9 @@ async function* iteratePredecessorSamples(
   };
 
   if (!isSortedDesc) {
-    // Defensive fallback for any legacy segment not already in compareSamplesDesc order.
-    const allRecords = await readArchiveSegmentRecords(
-      bucket,
-      prevLiveSegment.objectKey,
+    throw new Error(
+      `Predecessor segment ${prevLiveSegment.id} (${prevLiveSegment.objectKey}) is not in descending (start, uuid) order; refusing unbounded in-memory sort.`,
     );
-    if (!allRecords) {
-      throw new Error(
-        `Predecessor segment ${prevLiveSegment.id} (${prevLiveSegment.objectKey}) missing from R2.`,
-      );
-    }
-    const sorted = allRecords
-      .map((rec) => ({ ...rec, uuid: rec.uuid.toLowerCase() }))
-      .sort(compareSamplesDesc);
-    for (let i = 0; i < sorted.length; i += UUID_QUERY_CHUNK_SIZE) {
-      const survivors = await filterBatch(
-        sorted.slice(i, i + UUID_QUERY_CHUNK_SIZE),
-      );
-      for (const rec of survivors) yield rec;
-    }
-    return;
   }
 
   for await (const batch of iterateArchiveSegmentRecordBatches(
@@ -2317,14 +2621,54 @@ export async function archiveHealthStreamMonth(
           )
         : null;
 
+      const [latestGenRow] = await txClient
+        .select({ generation: healthArchiveSegment.generation })
+        .from(healthArchiveSegment)
+        .where(
+          and(
+            eq(healthArchiveSegment.streamId, streamId),
+            eq(healthArchiveSegment.monthKey, monthKey),
+          ),
+        )
+        .orderBy(desc(healthArchiveSegment.generation))
+        .limit(1);
+      const committedGeneration = (latestGenRow?.generation ?? 0) + 1;
+
       const expectedSampleCount = Math.max(
         1,
         hotMonthCount + (prevLiveSegment?.sampleCount ?? 0),
       );
-      const encoded = await streamMergeAndEncodeHealthArchiveSegment(
+      const encoded = await streamMergeAndUploadHealthArchiveSegment(
         hotIterator,
         predecessorIterator,
         expectedSampleCount,
+        {
+          bucket,
+          objectKey,
+          streamId,
+          monthKey,
+          generation: committedGeneration,
+          onBeforeR2Write: async () => {
+            // Durably refresh reservationExpiresAt on the outer auto-committed
+            // connection immediately before R2 write starts so slow pre-write
+            // merge/encode work never eats into the post-write cleanup grace window.
+            const refreshedReservationExpiresAt = new Date(
+              Date.now() + reservationGraceMs,
+            );
+            const reservationDb = boundTransaction(db) ? txClient : getDb(db);
+            const refreshedReservation = await reservationDb
+              .update(healthArchiveDeletion)
+              .set({ reservationExpiresAt: refreshedReservationExpiresAt })
+              .where(eq(healthArchiveDeletion.objectKey, objectKey))
+              .returning({ objectKey: healthArchiveDeletion.objectKey });
+            if (refreshedReservation.length === 0) {
+              throw new Error(
+                `Pre-upload cleanup reservation for ${objectKey} disappeared before R2 upload.`,
+              );
+            }
+            putStarted = true;
+          },
+        },
       );
 
       const canPrune =
@@ -2372,52 +2716,6 @@ export async function archiveHealthStreamMonth(
       const maxStart = encoded.maxStart!;
       const minEnd = encoded.minEnd!;
       const maxEnd = encoded.maxEnd!;
-
-      const [latestGenRow] = await txClient
-        .select({ generation: healthArchiveSegment.generation })
-        .from(healthArchiveSegment)
-        .where(
-          and(
-            eq(healthArchiveSegment.streamId, streamId),
-            eq(healthArchiveSegment.monthKey, monthKey),
-          ),
-        )
-        .orderBy(desc(healthArchiveSegment.generation))
-        .limit(1);
-      const committedGeneration = (latestGenRow?.generation ?? 0) + 1;
-
-      // Durably refresh reservationExpiresAt on the outer auto-committed
-      // connection immediately before R2 PUT starts so slow pre-PUT merge/encode
-      // work never eats into the post-PUT cleanup grace window.
-      const refreshedReservationExpiresAt = new Date(
-        Date.now() + reservationGraceMs,
-      );
-      const reservationDb = boundTransaction(db) ? txClient : getDb(db);
-      const refreshedReservation = await reservationDb
-        .update(healthArchiveDeletion)
-        .set({ reservationExpiresAt: refreshedReservationExpiresAt })
-        .where(eq(healthArchiveDeletion.objectKey, objectKey))
-        .returning({ objectKey: healthArchiveDeletion.objectKey });
-      if (refreshedReservation.length === 0) {
-        throw new Error(
-          `Pre-upload cleanup reservation for ${objectKey} disappeared before R2 upload.`,
-        );
-      }
-
-      putStarted = true;
-      await bucket.put(objectKey, encoded.bytes, {
-        httpMetadata: {
-          contentType: "application/x-ndjson",
-          contentEncoding: "gzip",
-        },
-        customMetadata: {
-          sha256: encoded.sha256,
-          streamId: String(streamId),
-          monthKey,
-          generation: String(committedGeneration),
-          sampleCount: String(encoded.sampleCount),
-        },
-      });
 
       // Verify R2 object integrity BEFORE publishing HealthArchiveSegment or
       // pruning any hot rows (`collectRecords: false` avoids duplicating the

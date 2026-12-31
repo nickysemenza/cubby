@@ -41,7 +41,6 @@ import { requireActor } from "~/server/http/request-context";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
 import {
-  MAX_FOREGROUND_PROBE_SEGMENTS,
   backfillPendingHealthDays,
   browseHealth,
   browseOverlappingHealth,
@@ -1042,6 +1041,7 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
         corrupted[0] = (corrupted[0]! ^ 0xff) & 0xff;
         return {
           ...original,
+          body: new Response(corrupted).body as ReadableStream<Uint8Array>,
           arrayBuffer: async () => corrupted.buffer,
         };
       },
@@ -1593,7 +1593,7 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       .update(healthCoverage)
       .set({ earliest: null, latest: null })
       .where(eq(healthCoverage.type, MASS));
-    let status = await healthStatus(phone);
+    let status = await healthStatus(phone, undefined, mem.bucket);
     expect(status.coverage.find((c) => c.type === MASS)).toMatchObject({
       count: 2,
       earliest: "2026-01-15T15:00:00.000Z",
@@ -1615,7 +1615,7 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       .update(healthCoverage)
       .set({ earliest: null, latest: null })
       .where(eq(healthCoverage.type, MASS));
-    status = await healthStatus(phone);
+    status = await healthStatus(phone, undefined, mem.bucket);
     expect(status.coverage.find((c) => c.type === MASS)).toMatchObject({
       count: 1,
       earliest: "2026-01-15T15:00:00.000Z",
@@ -1643,7 +1643,7 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       .update(healthCoverage)
       .set({ earliest: null, latest: null })
       .where(eq(healthCoverage.type, ACTIVITY));
-    status = await healthStatus(phone);
+    status = await healthStatus(phone, undefined, mem.bucket);
     expect(status.coverage.find((c) => c.type === ACTIVITY)).toMatchObject({
       count: 2,
       earliest: "2026-01-20T15:00:00.000Z",
@@ -2205,7 +2205,7 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
         ),
       );
     expect(covAfterOneMonth).toEqual({ earliest: null, latest: null });
-    const statusFull = await healthStatus(phone);
+    const statusFull = await healthStatus(phone, undefined, mem.bucket);
     expect(statusFull.coverage.find((c) => c.type === STEPS)).toMatchObject({
       earliest: "2025-11-10T15:00:00.000Z",
       latest: "2026-01-12T15:00:00.000Z",
@@ -3797,11 +3797,10 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     }
   });
 
-  it("rejects uploadHealth when archived stream lacks bucket, matched R2 object is missing, or foreground probe cap is exceeded", async () => {
+  it("rejects uploadHealth when archived stream lacks bucket or matched R2 object is missing, and streams valid >16-month historical replays without stalling", async () => {
     const STEPS = "HKQuantityTypeIdentifierStepCount";
-    const { phone, owner, generation } = await setupMember([STEPS]);
+    const { phone, generation } = await setupMember([STEPS]);
     const mem = createMemoryR2Bucket();
-    const client = getDb(ctx.db);
 
     const archivedUuid = randomUUID();
     await uploadHealth(phone, {
@@ -3883,70 +3882,90 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
       ),
     ).rejects.toThrow(/missing from R2/i);
 
-    // 3. Exceeding MAX_FOREGROUND_PROBE_SEGMENTS rejects with a bounded-batch error.
-    const [stepStream] = await client
-      .select({ id: healthStream.id })
-      .from(healthStream)
-      .where(
-        and(eq(healthStream.memberId, owner.id), eq(healthStream.type, STEPS)),
-      );
-    const extraSegments = Array.from(
-      { length: MAX_FOREGROUND_PROBE_SEGMENTS },
-      (_, idx) => {
-        const year = 2020 + Math.floor(idx / 12);
-        const month = (idx % 12) + 1;
-        const monthKey = `${year}-${String(month).padStart(2, "0")}`;
-        const ts = new Date(`${monthKey}-10T12:00:00.000Z`);
-        const id = randomUUID();
-        return {
-          id,
-          streamId: stepStream!.id,
-          monthKey,
-          generation: 1,
-          objectKey: `health/${owner.id}/${stepStream!.id}/${monthKey}/${id}.ndjson.gz`,
-          byteSize: 128,
-          sampleCount: 1,
-          minStart: ts,
-          maxStart: ts,
-          minEnd: ts,
-          maxEnd: ts,
-          sha256: "0".repeat(64),
-          // NULL Bloom matches conservatively so every segment matches any probe.
-          uuidBloom: null,
-        };
-      },
-    );
-    // Also set original segment's bloom to null so total matched = MAX_FOREGROUND_PROBE_SEGMENTS + 1.
-    await client
-      .update(healthArchiveSegment)
-      .set({ uuidBloom: null })
-      .where(eq(healthArchiveSegment.id, seg.id));
-    await client.insert(healthArchiveSegment).values(extraSegments);
-
-    await expect(
-      uploadHealth(
-        phone,
+    // 3. Valid historical replay spanning >16 archived months succeeds cleanly
+    // without stalling Apple sync (bounded concurrent streaming probes).
+    const multiMonthCount = 18;
+    const multiMonthMem = createMemoryR2Bucket();
+    const {
+      phone: replayPhone,
+      owner: replayOwner,
+      generation: replayGen,
+    } = await setupMember([STEPS]);
+    const replayUuids: string[] = [];
+    for (let idx = 0; idx < multiMonthCount; idx++) {
+      const year = 2023 + Math.floor(idx / 12);
+      const month = (idx % 12) + 1;
+      const monthKey = `${year}-${String(month).padStart(2, "0")}`;
+      const u = randomUUID();
+      replayUuids.push(u);
+      await uploadHealth(
+        replayPhone,
         {
-          generation,
+          generation: replayGen,
           type: STEPS,
           complete: true,
           deleted: [],
           samples: [
             {
-              uuid: randomUUID(),
-              start: "2026-06-10T15:00:00.000Z",
-              end: "2026-06-10T15:10:00.000Z",
+              uuid: u,
+              start: `${monthKey}-10T15:00:00.000Z`,
+              end: `${monthKey}-10T15:10:00.000Z`,
               source: "Watch",
               unit: "count",
-              value: 100,
+              value: 100 + idx,
               detail: "{}",
               parts: 0,
             },
           ],
         },
-        mem.bucket,
+        multiMonthMem.bucket,
+      );
+    }
+    const archivedMulti = await archivePendingHealthReadings(
+      ctx.db,
+      multiMonthMem.bucket,
+      { maxMonths: multiMonthCount + 2, pruneAfterArchive: true },
+    );
+    expect(archivedMulti.archivedMonths).toBe(multiMonthCount);
+
+    // Replay all 18 archived samples in a single upload batch: must succeed
+    // without rejecting or double-counting coverage!
+    await expect(
+      uploadHealth(
+        replayPhone,
+        {
+          generation: replayGen,
+          type: STEPS,
+          complete: true,
+          deleted: [],
+          samples: replayUuids.map((u, idx) => {
+            const year = 2023 + Math.floor(idx / 12);
+            const month = (idx % 12) + 1;
+            const monthKey = `${year}-${String(month).padStart(2, "0")}`;
+            return {
+              uuid: u,
+              start: `${monthKey}-10T15:00:00.000Z`,
+              end: `${monthKey}-10T15:10:00.000Z`,
+              source: "Watch",
+              unit: "count",
+              value: 100 + idx,
+              detail: "{}",
+              parts: 0,
+            };
+          }),
+        },
+        multiMonthMem.bucket,
       ),
-    ).rejects.toThrow(/matched \d+ archived segments/i);
+    ).resolves.toBeUndefined();
+    const replayStatus = await healthStatus(
+      replayPhone,
+      undefined,
+      multiMonthMem.bucket,
+    );
+    expect(replayStatus.coverage.find((c) => c.type === STEPS)?.count).toBe(
+      multiMonthCount,
+    );
+    expect(replayOwner.id).toBeTruthy();
   });
 
   it("keeps batch-level Bloom FP <= 5 across 100 disjoint 10,000-record segments probed with 2,000 brand-new UUIDs (32 bits/sample, k = 22)", async () => {
@@ -4848,5 +4867,287 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     for (const uuid of deletedColdUuids) {
       expect(byUuid.has(uuid)).toBe(false);
     }
+  });
+
+  it("refuses to archive or prune a live reading with missing HealthOrigin, rejects unsorted predecessors, enforces bucket/object presence in recomputeCoverageBounds, and avoids starvation past 24 damaged streams", async () => {
+    const STEPS = "HKQuantityTypeIdentifierStepCount";
+    const { phone, owner, generation } = await setupMember([STEPS]);
+    const mem = createMemoryR2Bucket();
+    const client = getDb(ctx.db);
+
+    // 1. Missing HealthOrigin on a live reading must throw and leave the row unpruned.
+    const validUuid = randomUUID();
+    const missingOriginUuid = randomUUID();
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: STEPS,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: validUuid,
+            start: "2025-02-10T15:00:00.000Z",
+            end: "2025-02-10T15:10:00.000Z",
+            source: "Watch",
+            unit: "count",
+            value: 50,
+            detail: "{}",
+            parts: 0,
+          },
+          {
+            uuid: missingOriginUuid,
+            start: "2025-02-11T15:00:00.000Z",
+            end: "2025-02-11T15:10:00.000Z",
+            source: "Watch",
+            unit: "count",
+            value: 60,
+            detail: "{}",
+            parts: 0,
+          },
+        ],
+      },
+      mem.bucket,
+    );
+    const [stepStream] = await client
+      .select({ id: healthStream.id })
+      .from(healthStream)
+      .where(
+        and(eq(healthStream.memberId, owner.id), eq(healthStream.type, STEPS)),
+      );
+    await client
+      .update(healthReading)
+      .set({ originId: null })
+      .where(
+        and(
+          eq(healthReading.streamId, stepStream!.id),
+          eq(healthReading.uuid, missingOriginUuid),
+        ),
+      );
+    await expect(
+      archiveHealthStreamMonth(ctx.db, mem.bucket, {
+        streamId: stepStream!.id,
+        monthKey: "2025-02",
+        pruneAfterArchive: true,
+      }),
+    ).rejects.toThrow(/missing its HealthOrigin/i);
+    const remainingRows = await client
+      .select({ uuid: healthReading.uuid })
+      .from(healthReading)
+      .where(eq(healthReading.streamId, stepStream!.id));
+    expect(remainingRows).toHaveLength(2);
+
+    // Restore originId, archive cleanly, then verify missing bucket/object in
+    // recomputeCoverageBounds when masking is required.
+    const [originRow] = await client
+      .select({ id: healthOrigin.id })
+      .from(healthOrigin)
+      .where(eq(healthOrigin.streamId, stepStream!.id))
+      .limit(1);
+    await client
+      .update(healthReading)
+      .set({ originId: originRow!.id })
+      .where(
+        and(
+          eq(healthReading.streamId, stepStream!.id),
+          eq(healthReading.uuid, missingOriginUuid),
+        ),
+      );
+    const archivedFeb = await archiveHealthStreamMonth(ctx.db, mem.bucket, {
+      streamId: stepStream!.id,
+      monthKey: "2025-02",
+      pruneAfterArchive: true,
+    });
+    expect(archivedFeb?.segment.sampleCount).toBe(2);
+
+    // Add a tombstone so masking is required, then verify recomputeCoverageBounds
+    // throws when bucket is unavailable or R2 object is missing.
+    await client.insert(healthReadingTombstone).values({
+      streamId: stepStream!.id,
+      uuid: validUuid,
+      activeMonthKey: null,
+      reconciledAt: new Date(),
+    });
+    await client
+      .update(healthCoverage)
+      .set({ earliest: null, latest: null })
+      .where(
+        and(
+          eq(healthCoverage.memberId, owner.id),
+          eq(healthCoverage.type, STEPS),
+        ),
+      );
+    await expect(healthStatus(phone, undefined, undefined)).rejects.toThrow(
+      /ARCHIVE_BUCKET is required to recompute masked health coverage bounds/i,
+    );
+
+    const savedBytes = mem.store.get(archivedFeb!.segment.objectKey)!;
+    mem.store.delete(archivedFeb!.segment.objectKey);
+    await expect(healthStatus(phone, undefined, mem.bucket)).rejects.toThrow(
+      /is missing/i,
+    );
+    mem.store.set(archivedFeb!.segment.objectKey, savedBytes);
+
+    // 2. Unsorted predecessor must throw rather than materialize an unbounded sort.
+    const unsortedPayload = [
+      {
+        uuid: validUuid,
+        start: "2025-02-10T15:00:00.000Z",
+        end: "2025-02-10T15:10:00.000Z",
+        value: 50,
+        source: "Watch",
+        unit: "count",
+        envelope: "{}",
+        parts: 0,
+        flags: 0,
+        label: null,
+        extra: null,
+      },
+      {
+        uuid: missingOriginUuid,
+        start: "2025-02-11T15:00:00.000Z",
+        end: "2025-02-11T15:10:00.000Z",
+        value: 60,
+        source: "Watch",
+        unit: "count",
+        envelope: "{}",
+        parts: 0,
+        flags: 0,
+        label: null,
+        extra: null,
+      },
+    ];
+    const ndjson = `${unsortedPayload.map((r) => JSON.stringify(r)).join("\n")}\n`;
+    const comp = new CompressionStream("gzip");
+    const w = comp.writable.getWriter();
+    await w.write(new TextEncoder().encode(ndjson));
+    await w.close();
+    const unsortedGzip = new Uint8Array(
+      await new Response(comp.readable).arrayBuffer(),
+    );
+    const unsortedHash = Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", unsortedGzip)),
+      (b) => b.toString(16).padStart(2, "0"),
+    ).join("");
+    await mem.bucket.put(archivedFeb!.segment.objectKey, unsortedGzip);
+    await client
+      .update(healthArchiveSegment)
+      .set({ byteSize: unsortedGzip.byteLength, sha256: unsortedHash })
+      .where(eq(healthArchiveSegment.id, archivedFeb!.segment.id));
+
+    await expect(
+      archiveHealthStreamMonth(ctx.db, mem.bucket, {
+        streamId: stepStream!.id,
+        monthKey: "2025-02",
+        pruneAfterArchive: true,
+      }),
+    ).rejects.toThrow(/not in descending/i);
+
+    // 3. 25 damaged streams before a healthy 26th stream must NOT starve the healthy stream.
+    const damagedCount = 25;
+    const damagedTypes = Array.from(
+      { length: damagedCount },
+      (_, idx) => `HKQuantityTypeIdentifierDamagedTest${idx}`,
+    );
+    const healthyType = "HKQuantityTypeIdentifierDistanceWalkingRunning";
+    const {
+      phone: queuePhone,
+      owner: queueOwner,
+      generation: queueGen,
+    } = await setupMember([healthyType]);
+    const queueMem = createMemoryR2Bucket();
+
+    const baseTime = new Date("2025-01-01T00:00:00.000Z");
+    for (let idx = 0; idx < damagedTypes.length; idx++) {
+      const [insertedStream] = await client
+        .insert(healthStream)
+        .values({
+          memberId: queueOwner.id,
+          type: damagedTypes[idx]!,
+          daysRolledUp: true,
+          rollupVersion: 2,
+        })
+        .returning({ id: healthStream.id });
+      const segId = randomUUID();
+      await client.insert(healthArchiveSegment).values({
+        id: segId,
+        streamId: insertedStream!.id,
+        monthKey: "2025-01",
+        generation: 1,
+        objectKey: `health/${queueOwner.id}/${insertedStream!.id}/2025-01/missing.ndjson.gz`,
+        byteSize: 100,
+        sampleCount: 1,
+        minStart: new Date("2025-01-10T15:00:00.000Z"),
+        maxStart: new Date("2025-01-10T15:00:00.000Z"),
+        minEnd: new Date("2025-01-10T15:00:00.000Z"),
+        maxEnd: new Date("2025-01-10T15:00:00.000Z"),
+        sha256: "0".repeat(64),
+        uuidBloom: null,
+      });
+      await client.insert(healthReadingTombstone).values({
+        streamId: insertedStream!.id,
+        uuid: randomUUID(),
+        activeMonthKey: null,
+        reconciledAt: null,
+        updatedAt: new Date(baseTime.getTime() + idx * 1_000),
+      });
+    }
+
+    const healthySampleUuid = randomUUID();
+    await uploadHealth(
+      queuePhone,
+      {
+        generation: queueGen,
+        type: healthyType,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: healthySampleUuid,
+            start: "2025-01-15T15:00:00.000Z",
+            end: "2025-01-15T15:10:00.000Z",
+            source: "Watch",
+            unit: "m",
+            value: 500,
+            detail: "{}",
+            parts: 0,
+          },
+        ],
+      },
+      queueMem.bucket,
+    );
+    await archivePendingHealthReadings(ctx.db, queueMem.bucket, {
+      maxMonths: 5,
+      pruneAfterArchive: true,
+    });
+    // Trigger deferred delete (missing bucket) on healthy 26th stream.
+    await uploadHealth(
+      queuePhone,
+      {
+        generation: queueGen,
+        type: healthyType,
+        complete: true,
+        deleted: [healthySampleUuid],
+        samples: [],
+      },
+      undefined,
+    );
+
+    const reconcileRes = await reconcilePendingHealthTombstones(
+      ctx.db,
+      queueMem.bucket,
+      { maxStreams: 1 },
+    );
+    expect(reconcileRes.failedStreams).toBe(damagedCount);
+    expect(reconcileRes.reconciledStreams).toBe(1);
+    const healthyStatus = await healthStatus(
+      queuePhone,
+      undefined,
+      queueMem.bucket,
+    );
+    expect(
+      healthyStatus.coverage.find((c) => c.type === healthyType)?.count,
+    ).toBe(0);
   });
 });

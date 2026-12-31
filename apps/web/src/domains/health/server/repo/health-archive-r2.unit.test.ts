@@ -1,10 +1,12 @@
+import type { R2Bucket, R2ObjectBody } from "@cloudflare/workers-types";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   UUID_BLOOM_K,
   createMemoryR2Bucket,
   streamArchiveSegmentRecords,
-  streamMergeAndEncodeHealthArchiveSegment,
+  streamMergeAndUploadHealthArchiveSegment,
   uuidBloomHashes,
   verifyArchiveObject,
   type ArchivedHealthSample,
@@ -55,10 +57,11 @@ describe("health-archive-r2 streaming merge & Bloom invariants", () => {
     }
   });
 
-  it("streams 200,000 interleaved rows through 2-way merge, gzip encode, and O(1)-record verifyArchiveObject with bounded memory", async () => {
+  it("streams 200,000 interleaved rows through 2-way merge, bounded multipart upload, and streaming verifyArchiveObject without buffering full objects", async () => {
     const half = 100_000;
     const total = half * 2;
     const mem = createMemoryR2Bucket();
+    const objectKey = "health/synth/1/2025-01/streaming-200k.ndjson.gz";
 
     const baselineHeap = process.memoryUsage().heapUsed;
     let peakHeap = baselineHeap;
@@ -77,24 +80,55 @@ describe("health-archive-r2 streaming merge & Bloom invariants", () => {
     })();
     const coldStream = yieldSyntheticSamplesDesc(half, 1_000, 1_000_000);
 
-    const encoded = await streamMergeAndEncodeHealthArchiveSegment(
+    let beforeWriteCalls = 0;
+    const encoded = await streamMergeAndUploadHealthArchiveSegment(
       hotStream,
       coldStream,
       total,
+      {
+        bucket: mem.bucket,
+        objectKey,
+        streamId: 1,
+        monthKey: "2025-01",
+        generation: 1,
+        multipartPartBytes: 256 * 1024,
+        onBeforeR2Write: async () => {
+          beforeWriteCalls++;
+        },
+      },
     );
     sampleHeap();
 
+    expect(beforeWriteCalls).toBe(1);
+    expect(encoded.usedMultipart).toBe(true);
     expect(encoded.sampleCount).toBe(total);
-    expect(encoded.byteSize).toBeGreaterThan(0);
+    expect(encoded.byteSize).toBeGreaterThan(256 * 1024);
     expect(encoded.minStart).toBeInstanceOf(Date);
     expect(encoded.maxStart).toBeInstanceOf(Date);
     expect(encoded.uuidBloom.byteLength).toBe((total * 32) / 8);
 
-    const objectKey = "health/synth/1/2025-01/streaming-200k.ndjson.gz";
-    await mem.bucket.put(objectKey, encoded.bytes);
+    // Wrap bucket.get so arrayBuffer() throws — proving verifyArchiveObject
+    // streams obj.body end-to-end without ever buffering the full compressed object.
+    const streamingOnlyBucket = fromPartial<R2Bucket>({
+      async get(key: string) {
+        const obj = await mem.bucket.get(key);
+        if (!obj) return null;
+        return fromPartial<R2ObjectBody>({
+          key: obj.key,
+          size: obj.size,
+          etag: obj.etag,
+          body: obj.body,
+          async arrayBuffer() {
+            throw new Error(
+              "verifyArchiveObject must stream obj.body, not call arrayBuffer()",
+            );
+          },
+        });
+      },
+    });
 
     const { verification, records, isSortedDesc } = await verifyArchiveObject(
-      mem.bucket,
+      streamingOnlyBucket,
       {
         segmentId: "streaming-200k",
         objectKey,
