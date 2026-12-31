@@ -12,6 +12,7 @@ import { householdDaySql } from "~/server/db/helpers/query";
 import { email, run } from "~/server/db/schema";
 
 const MODEL_REQUESTS_PER_DAY = 256;
+export const MAIL_SORT_NEXT_ITEM_RULE = `Newest undecided saved mail first (up to ${MODEL_REQUESTS_PER_DAY} classifier requests/day).`;
 export const retainedClassificationKeyPrefix = "retained-mail-classification:";
 
 type Target = Parameters<typeof startReclassifyRun>[3][number] & {

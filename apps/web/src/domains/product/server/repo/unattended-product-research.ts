@@ -91,6 +91,8 @@ const PAGE_SIZE = 32;
 const scanPosition = z.object({ after: z.uuid() });
 const turnState = z.object({ priorityStarts: z.number().int().nonnegative() });
 const PRIORITY_STARTS = 3;
+/** Order in which Chrome claims work when connected and idle. */
+export const CHROME_IDLE_NEXT_ITEM_RULE = `Queued Chrome commands, then carrier tracking, then when idle: order repair and product research (reserving a backlog turn after ${PRIORITY_STARTS} priority starts).`;
 type ResearchLane = "public" | "order";
 type ResearchSchedule = ResearchLane | "capture";
 type ResearchTurn = "priority" | "backlog";

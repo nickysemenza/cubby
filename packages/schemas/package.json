@@ -49,6 +49,7 @@
     "./needs-you": "./src/needs-you.ts",
     "./field-provenance": "./src/field-provenance.ts",
     "./background-work": "./src/background-work.ts",
+    "./background-overview": "./src/background-overview.ts",
     "./observability": "./src/observability.ts",
     "./parcel": "./src/parcel.ts",
     "./mail-coverage": "./src/mail-coverage.ts",

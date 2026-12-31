@@ -172,7 +172,7 @@ const log = createLogger("workflows.runs.step-executor");
 
 const AI_GATEWAY_PROVIDER = "ai:gateway";
 /** One pool for all coordinator purposes. */
-const MAX_COORDINATOR_SLOTS = 4;
+export const MAX_COORDINATOR_SLOTS = 4;
 
 /**
  * Automatic mail import may hold at most `MAX_COORDINATOR_SLOTS - 1` slots so

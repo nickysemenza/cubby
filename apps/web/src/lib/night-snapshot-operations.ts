@@ -6,6 +6,7 @@
  */
 export const NIGHT_SNAPSHOT_READ_OPERATIONS = [
   "observability.householdPulse",
+  "observability.backgroundOverview",
   "observability.sourcesOverview",
   "observability.qualityOverview",
   "machinery.scheduledJobs",

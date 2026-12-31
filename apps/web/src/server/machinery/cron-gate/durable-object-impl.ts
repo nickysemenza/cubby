@@ -1101,6 +1101,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
           updatedAtMs: 0,
         })),
         activeSlots: {},
+        activeSlotHolders: {},
         sweeps: [],
       };
     }
@@ -1140,11 +1141,15 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     });
 
     const activeSlots: Record<string, number> = {};
-    for (const row of this.sql.exec<{ pool: string; count: number }>(
-      `SELECT pool, count(*) AS count FROM slot_lease WHERE expires_at_ms > ? GROUP BY pool`,
+    const activeSlotHolders: Record<string, string[]> = {};
+    for (const row of this.sql.exec<{ pool: string; holder: string }>(
+      `SELECT pool, holder FROM slot_lease WHERE expires_at_ms > ? ORDER BY pool, updated_at_ms, holder`,
       now,
     )) {
-      activeSlots[row.pool] = row.count;
+      activeSlots[row.pool] = (activeSlots[row.pool] ?? 0) + 1;
+      const list = activeSlotHolders[row.pool];
+      if (list) list.push(row.holder);
+      else activeSlotHolders[row.pool] = [row.holder];
     }
 
     // A chain whose lease lapsed without a release keeps no live progress.
@@ -1170,6 +1175,7 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       gates,
       jobs,
       activeSlots,
+      activeSlotHolders,
       sweeps,
     };
   }

@@ -77,6 +77,9 @@ const PRODUCT_COVER_LOOKUP_MAX_ATTEMPTS = 5;
  */
 const retryDelayMinutes = sql`least(30 * power(4, ${productCoverLookup.attempts}), 1440)`;
 
+/** Order in which product cover lookup claims pending retries. */
+export const PRODUCT_COVER_NEXT_ITEM_RULE = "Earliest due retry first.";
+
 export type ProductCoverLookupClaim = {
   productId: ProductId;
   gtin: string;

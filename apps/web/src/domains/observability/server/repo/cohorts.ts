@@ -9,7 +9,7 @@ import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { entityKernelFacts } from "@cubby/schemas/entity-manifest";
 import { qualityOverviewData } from "@cubby/schemas/observability";
 import { researchChecks } from "@cubby/schemas/work-queue-policy";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
 import type { Database } from "~/server/db/database";
@@ -26,22 +26,68 @@ import { reportRows } from "./query";
 const shape = qualityOverviewData.shape;
 const state = entityQualityCheckState.enum;
 const researchCheckKeys = [...researchChecks];
+
+function entityQualitySpec(kind: (typeof scoredEntities)[number]) {
+  const allKeys = dataChecksByEntity[kind].options;
+  const keys = allKeys.filter((check) => dataCheckAssessed[check]);
+  const defectKeys = allKeys.filter(
+    (check) => dataCheckKind[check] === "defect",
+  );
+  return {
+    kind,
+    label: entityKernelFacts[kind].singular,
+    version: storedEntryFor(kind).rulesVersion,
+    checkCount: keys.length,
+    keys,
+    defectKeys,
+  };
+}
+
+/** Shared per-record check tallies backing the household quality scorecard (expects `s.keys` and `s.defect_keys`). */
+function entityCheckFlagsSelectSql(checksExpr: SQL, waitsJsonbExpr: SQL): SQL {
+  return sql`SELECT count(*) FILTER (WHERE c.val = ${state.pass} AND c.key=ANY(s.keys)) AS satisfied,
+    count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND coalesce(${waitsJsonbExpr} ? c.key, false))) AND c.key=ANY(s.keys)) AS open,
+    count(*) FILTER (WHERE c.val = ${state.waived} AND NOT coalesce(${waitsJsonbExpr} ? c.key, false) AND (c.key=ANY(s.keys) OR c.key=ANY(s.defect_keys))) AS excepted,
+    count(*) FILTER (WHERE c.val = ${state.waived} AND coalesce(${waitsJsonbExpr} ? c.key, false) AND (c.key=ANY(s.keys) OR c.key=ANY(s.defect_keys))) AS waiting,
+    count(*) FILTER (WHERE c.val = ${state.not_applicable} AND c.key=ANY(s.keys)) AS not_applicable,
+    count(*) FILTER (WHERE c.val <> ${state.not_applicable} AND c.key=ANY(s.keys)) AS assessed_checks,
+    count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND coalesce(${waitsJsonbExpr} ? c.key, false))) AND c.key=ANY(s.defect_keys)) AS diagnostics,
+    count(*) FILTER (WHERE c.val = ${state.gap} AND c.key=ANY(s.keys) AND c.key = ANY(${textArrayParam(researchCheckKeys)})) AS research_gaps
+  FROM jsonb_each_text(${checksExpr}) AS c(key, val)`;
+}
+
+function entityCompleteFromFlagsSql(alias: string, checkCountExpr: SQL): SQL {
+  const f = sql.identifier(alias);
+  return sql`${f}.assessed_checks > 0
+    AND ${f}.assessed_checks + ${f}.not_applicable = ${checkCountExpr}
+    AND ${f}.open = 0 AND ${f}.excepted = 0 AND ${f}.diagnostics = 0`;
+}
+
+/**
+ * Single-owner SQL completeness predicate matching the household quality
+ * scorecard: requires all assessed checks present (no empty/partial snapshots),
+ * at least one applicable assessed check, zero open gaps/waits, zero terminal
+ * waivers, and zero open diagnostic checks.
+ */
+export function entityRecordCompleteSql(
+  kind: (typeof scoredEntities)[number],
+  checksExpr: SQL,
+  waitsJsonbExpr: SQL,
+): SQL {
+  const spec = entityQualitySpec(kind);
+  return sql`(${checksExpr} IS NOT NULL AND EXISTS (
+    SELECT 1 FROM (
+      SELECT ${textArrayParam(spec.keys)} AS keys, ${textArrayParam(spec.defectKeys)} AS defect_keys
+    ) s
+    CROSS JOIN LATERAL (
+      ${entityCheckFlagsSelectSql(checksExpr, waitsJsonbExpr)}
+    ) f
+    WHERE ${entityCompleteFromFlagsSql("f", sql`${spec.checkCount}`)}
+  ))`;
+}
+
 export async function readCohorts(db: Database) {
-  const entitySpecs = scoredEntities.map((kind) => {
-    const allKeys = dataChecksByEntity[kind].options;
-    const keys = allKeys.filter((check) => dataCheckAssessed[check]);
-    const defectKeys = allKeys.filter(
-      (check) => dataCheckKind[check] === "defect",
-    );
-    return {
-      kind,
-      label: entityKernelFacts[kind].singular,
-      version: storedEntryFor(kind).rulesVersion,
-      checkCount: keys.length,
-      keys,
-      defectKeys,
-    };
-  });
+  const entitySpecs = scoredEntities.map(entityQualitySpec);
   // Group identical effective check sets before expanding JSON. Include the
   // research waits in the key so the same waiver can count differently on
   // two records. Weight every aggregate, including complete records, by copies.
@@ -92,20 +138,10 @@ export async function readCohorts(db: Database) {
      sum(q.copies*f.assessed_checks)::int AS assessed_checks,
      sum(q.copies*f.research_gaps)::int AS research_gaps,
      sum(q.copies*f.diagnostics)::int AS diagnostics,
-     sum(q.copies) FILTER (WHERE f.assessed_checks > 0
-       AND f.assessed_checks + f.not_applicable = s."checkCount"
-       AND f.open = 0 AND f.excepted = 0 AND f.diagnostics = 0)::int AS complete
+     sum(q.copies) FILTER (WHERE ${entityCompleteFromFlagsSql("f", sql`s."checkCount"`)})::int AS complete
    FROM patterns q JOIN specs s ON s.kind=q.kind
    CROSS JOIN LATERAL (
-     SELECT count(*) FILTER (WHERE c.val = ${state.pass} AND c.key=ANY(s.keys)) AS satisfied,
-       count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND coalesce(q.waits ? c.key, false))) AND c.key=ANY(s.keys)) AS open,
-       count(*) FILTER (WHERE c.val = ${state.waived} AND NOT coalesce(q.waits ? c.key, false) AND (c.key=ANY(s.keys) OR c.key=ANY(s.defect_keys))) AS excepted,
-       count(*) FILTER (WHERE c.val = ${state.waived} AND coalesce(q.waits ? c.key, false) AND (c.key=ANY(s.keys) OR c.key=ANY(s.defect_keys))) AS waiting,
-       count(*) FILTER (WHERE c.val = ${state.not_applicable} AND c.key=ANY(s.keys)) AS not_applicable,
-       count(*) FILTER (WHERE c.val <> ${state.not_applicable} AND c.key=ANY(s.keys)) AS assessed_checks,
-       count(*) FILTER (WHERE (c.val = ${state.gap} OR (c.val = ${state.waived} AND coalesce(q.waits ? c.key, false))) AND c.key=ANY(s.defect_keys)) AS diagnostics,
-       count(*) FILTER (WHERE c.val = ${state.gap} AND c.key=ANY(s.keys) AND c.key = ANY(${textArrayParam(researchCheckKeys)})) AS research_gaps
-     FROM jsonb_each_text(q.checks) AS c(key, val)
+     ${entityCheckFlagsSelectSql(sql`q.checks`, sql`q.waits`)}
    ) f
    GROUP BY q.kind),
  check_counts AS (

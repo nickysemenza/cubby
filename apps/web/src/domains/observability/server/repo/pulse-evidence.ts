@@ -9,10 +9,7 @@ import type {
 import { nutrientKey } from "@cubby/schemas/nutrition";
 import { householdPulseData } from "@cubby/schemas/observability";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
-import {
-  shipmentEventKind,
-  shipmentTimeBasis,
-} from "@cubby/schemas/shipment-evidence";
+import { shipmentEventKind } from "@cubby/schemas/shipment-evidence";
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { shopOrderSource } from "@cubby/schemas/shop-fields";
 import { taskStatusSchema } from "@cubby/schemas/task-fields";
@@ -33,12 +30,13 @@ import { parkedMailDiscoveryPredicate } from "~/domains/run/server/repo/work-att
 import { workRunVisibleTo } from "~/domains/run/server/repo/work-owners";
 import { shipmentDisplayName } from "~/domains/shipment/labels";
 import {
+  activeShipmentPredicateSql,
   etaCandidateSchema,
   resolveDeliveryEstimate,
-  shipmentEventKindPrecedenceSql,
-  shipmentObservationDaySql,
   shipmentObservationEtaCandidatesSql,
   shipmentObservationEtaDaySql,
+  shipmentObservationOrderSql,
+  shipmentObservationRowsSql,
 } from "~/domains/shipment/server/repo/delivery-state";
 import { shipmentSellerIdSql } from "~/domains/shipment/server/repo/shipment-vendor";
 import { readCronGate } from "~/domains/work/server/repo/read-cron-gate";
@@ -326,42 +324,15 @@ export async function readArrivals(
     // Email, ShopOrder, line items, labels, and convergence.
     sql`WITH obs AS (
       SELECT e."shipmentId",
-        (array_agg(e.kind ORDER BY e.day DESC NULLS LAST,e."isTerminal" DESC,e.clock DESC NULLS LAST,${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,e."lastSeenAt" DESC,e.id) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS status,
-        (array_agg(coalesce(e.day,(e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ORDER BY e.day DESC NULLS LAST,e."isTerminal" DESC,e.clock DESC NULLS LAST,${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,e."lastSeenAt" DESC,e.id) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS "statusDay",
-        (array_agg(e."rawStatus" ORDER BY e.day DESC NULLS LAST,e."isTerminal" DESC,e.clock DESC NULLS LAST,${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,e."lastSeenAt" DESC,e.id) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS "latestRawStatus",
-        (array_agg(nullif(btrim(e.location),'') ORDER BY e.day DESC NULLS LAST,e."isTerminal" DESC,e.clock DESC NULLS LAST,${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,e."lastSeenAt" DESC,e.id) FILTER (WHERE e.forecast IS NOT TRUE AND nullif(btrim(e.location),'') IS NOT NULL))[1] AS "latestLocationRaw",
-        (array_agg(e."deliveredIso" ORDER BY e.day DESC NULLS LAST,e."isTerminal" DESC,e.clock DESC NULLS LAST,${shipmentEventKindPrecedenceSql(sql`e.kind`)} DESC,e."lastSeenAt" DESC,e.id) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS "deliveredAt",
+        (array_agg(e.kind ${shipmentObservationOrderSql}) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS status,
+        (array_agg(coalesce(e.day,(e."lastSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) ${shipmentObservationOrderSql}) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS "statusDay",
+        (array_agg(e."rawStatus" ${shipmentObservationOrderSql}) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS "latestRawStatus",
+        (array_agg(nullif(btrim(e.location),'') ${shipmentObservationOrderSql}) FILTER (WHERE e.forecast IS NOT TRUE AND nullif(btrim(e.location),'') IS NOT NULL))[1] AS "latestLocationRaw",
+        (array_agg(e."deliveredIso" ${shipmentObservationOrderSql}) FILTER (WHERE e.forecast IS NOT TRUE))[1] AS "deliveredAt",
         ${shipmentObservationEtaDaySql} AS eta,
         ${shipmentObservationEtaCandidatesSql} AS "etaCandidates",
         bool_or(e.forecast IS NOT TRUE AND e."isTerminal") AS terminal
-      FROM (
-        SELECT o."shipmentId",o.id,o."firstSeenAt",o."lastSeenAt",o.event->>'kind' AS kind,
-          o.event->>'kind' IN (${event.delivered},${event.cancelled},${event.returned}) AS "isTerminal",
-          c.source->>'kind' = ${"carrier_api"} AS carrier,
-          o.event->'estimateBounds' AS bounds,
-          o.event->>'rawStatus' AS "rawStatus",
-          o.event->>'location' AS location,
-          o.event->'time'->>'kind' AS "timeKind",
-          o.event->'time'->>'value' AS "timeValue",
-          o.event->>'timeBasis'=${shipmentTimeBasis.enum.estimate} AS forecast,
-          CASE
-            WHEN o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN (((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
-            ELSE ${shipmentObservationDaySql}
-          END AS day,
-          CASE
-            WHEN o.event->'time'->>'kind' = ${"instant"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamptz"}) THEN (o.event->'time'->>'value')::timestamptz
-            WHEN o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN ((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz
-            WHEN o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp AT TIME ZONE ${HOUSEHOLD_TIMEZONE}
-          END AS clock,
-          CASE
-            WHEN o.event->>'kind' = ${event.delivered} AND o.event->'time'->>'kind' = ${"instant"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamptz"}) THEN ${isoTimestampSql(sql`(o.event->'time'->>'value')::timestamptz AT TIME ZONE 'UTC'`)}
-            WHEN o.event->>'kind' = ${event.delivered} AND o.event->'time'->>'kind' = ${"local"} AND nullif(btrim(o.event->'time'->>'timezone'), '') IS NOT NULL AND pg_input_is_valid((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'), ${"timestamptz"}) THEN ${isoTimestampSql(sql`((o.event->'time'->>'value') || ' ' || btrim(o.event->'time'->>'timezone'))::timestamptz AT TIME ZONE 'UTC'`)}
-            WHEN o.event->>'kind' = ${event.delivered} AND o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN ${isoTimestampSql(sql`((o.event->'time'->>'value')::timestamp AT TIME ZONE ${HOUSEHOLD_TIMEZONE}) AT TIME ZONE 'UTC'`)}
-          END AS "deliveredIso"
-        FROM "ShipmentObservation" o
-        LEFT JOIN "ShipmentSourceCapture" c ON c.id = o."sourceCaptureId"
-          AND o.event->>'timeBasis' = ${shipmentTimeBasis.enum.estimate}
-        WHERE o."supersededById" IS NULL) e
+      FROM (${shipmentObservationRowsSql}) e
       GROUP BY e."shipmentId"),
     arriving AS (
     SELECT "Shipment".id,"Shipment".shortcode,"Shipment".name,"Shipment"."trackingNumber","Shipment"."purchaseId","Shipment"."carrierId",
@@ -371,9 +342,7 @@ export async function readArrivals(
     FROM obs t
     JOIN "Shipment" ON "Shipment".id=t."shipmentId"
     WHERE ${notDeleted("Shipment")} AND "Shipment".purpose NOT IN (${shipmentPurpose.enum.outgoing},${shipmentPurpose.enum.return})
-      AND ((NOT t.terminal
-        AND ((t.status IN (${event.vendor_shipped},${event.carrier_possession},${event.in_transit},${event.out_for_delivery},${event.label_created},${event.delivery_attempt},${event.delayed}) AND t."statusDay">=${today}-30)
-          OR (t.eta IS NOT NULL AND t.eta>=${today}-3)))
+      AND ((${activeShipmentPredicateSql("t", today)})
         -- Delivered since yesterday stays on the Pulse so the box can be received.
         OR (t.status=${event.delivered} AND t."statusDay">=${today}-1))
     ORDER BY "outForDelivery" DESC,(t.status=${event.delivered}) DESC,t.eta NULLS LAST,t."statusDay" DESC NULLS LAST,"Shipment".shortcode

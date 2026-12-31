@@ -32,6 +32,8 @@ import {
 
 /** True for an open `alert` row; alerts sort ahead of missing facts. */
 const isAlert = sql<boolean>`${needsYouQuestion.urgency} = ${sqlEnumConstant(needsYouQuestionUrgency, "alert")}`;
+export const NEEDS_YOU_NEXT_ITEM_RULE =
+  "Urgent alerts first, then oldest open group; answering one settles its group.";
 
 function parseEntityRef(entity: string, shortcode: string) {
   const parsedEntity = shortcodeEntitySchema.safeParse(entity);

@@ -1,4 +1,10 @@
 import {
+  backgroundOverview,
+  backgroundOverviewInput,
+  vendorAccountOverview,
+  vendorAccountOverviewInput,
+} from "@cubby/schemas/background-overview";
+import {
   householdPulse,
   activitySeen,
   financeAnomalies,
@@ -104,6 +110,26 @@ export const observabilityContract = defineContract(
       description:
         "Read-only derived projection backlog and sweep status. Skips database reads during quiet hours to keep Neon asleep.",
       cache: { tags: [], profile: "live-status" },
+    }),
+    backgroundOverview: query({
+      input: backgroundOverviewInput,
+      output: backgroundOverview,
+      description:
+        "Household background work overview across every goal: progress (fraction, date cursor, freshness, or count), active Runs, recent events with reasons and source Runs, stuck work, shared limits, and 24-hour Run volume. Quiet hours serve the last retained Durable Object snapshot without waking Postgres.",
+      cache: {
+        tags: [["machinery"], ["run"], ["workQueue"], ["providerGate"]],
+        profile: "live-status",
+      },
+    }),
+    vendorAccountOverview: query({
+      input: vendorAccountOverviewInput,
+      output: vendorAccountOverview,
+      description:
+        "Cross-goal background work overview for one VendorAccount: mail searches and undecided/unlinked mail, purchase itemization, unmatched charges, product research gaps, recent Runs (including mail_import Runs without vendorAccountId), redirect back-off, and store stops. Shared brand counts are flagged shared and must never be summed.",
+      cache: {
+        tags: [["run"], ["purchase"], ["email"], ["product"]],
+        profile: "live-status",
+      },
     }),
   },
   {

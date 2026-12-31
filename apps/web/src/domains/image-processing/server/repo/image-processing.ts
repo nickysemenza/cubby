@@ -1436,6 +1436,9 @@ const SUBJECT_LIFT_SLOTS = 4;
  * each job holds several encoded copies of its photo while a provider answers.
  */
 export const CLOUD_IMAGE_SLOTS = 4;
+/** Every Nth cloud claim takes the oldest waiting item instead of active-Run work. */
+export const CLOUD_OLDEST_CLAIM_EVERY = 4;
+export const IMAGE_PROCESSING_NEXT_ITEM_RULE = `Work owned by an active Run first; every ${CLOUD_OLDEST_CLAIM_EVERY}th turn takes the oldest waiting item.`;
 
 /** Live leases among pending jobs matching `where`, read at wall time. */
 const liveImageLeases = (where: ReturnType<typeof sql>) =>
