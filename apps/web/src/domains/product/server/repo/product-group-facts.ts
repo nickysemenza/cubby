@@ -353,22 +353,27 @@ export function comparableUnitPricesBatch<Id extends string>(
       const explicitMasses = explicit.get("mass") ?? [];
       const explicitVolumes = explicit.get("volume") ?? [];
 
+      // A bare "oz" reads as both a weight and a volume, unless the text also
+      // states one of them outright: "16 oz (1 lb)" is a weight, "1 pint 16 oz"
+      // a volume.
+      const massFromBareOunce = explicitMasses.length === 0;
+      const volumeFromBareOunce = explicitVolumes.length === 0;
       const statedMass =
-        amount && massValues.length === 1 ? massValues[0]! : null;
-      const massFromBareOunce =
-        statedMass !== null && explicitMasses.length === 0;
+        amount &&
+        massValues.length === 1 &&
+        !(massFromBareOunce && !volumeFromBareOunce)
+          ? massValues[0]!
+          : null;
       const statedVolume =
         !amount || capacity
           ? null
-          : explicitVolumes.length > 0
+          : !volumeFromBareOunce
             ? explicitVolumes.length === 1
               ? explicitVolumes[0]!
               : null
-            : volumeValues.length === 1 && massValues.length === 1
+            : massFromBareOunce && volumeValues.length === 1
               ? volumeValues[0]!
               : null;
-      const volumeFromBareOunce =
-        statedVolume !== null && explicitVolumes.length === 0;
 
       const [massRef, volumeRef] = pass1.enqueue(
         storedProduct,

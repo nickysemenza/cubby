@@ -1008,11 +1008,11 @@ describe("product.group multi-id read and Vendor key lookup", () => {
       );
 
     const expected = new Map([
-      [fourPack.shortcode, null],
-      [sixPack.shortcode, null],
-      [eightPack.shortcode, null],
-      [oneLb.shortcode, { unit: "oz", price: 1, label: "$1/oz" }],
-      [twoLb.shortcode, { unit: "oz", price: 0.75, label: "$0.75/oz" }],
+      [fourPack.shortcode, { unit: "each", price: 3, label: "$3/ea" }],
+      [sixPack.shortcode, { unit: "each", price: 3, label: "$3/ea" }],
+      [eightPack.shortcode, { unit: "each", price: 2, label: "$2/ea" }],
+      [oneLb.shortcode, null],
+      [twoLb.shortcode, null],
     ]);
 
     expect(summarize(group.members)).toEqual(expected);
