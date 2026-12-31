@@ -198,7 +198,7 @@ private struct RecountPanel: View {
             case .complete:
                 RecountSummaryView(session: session)
             case .failed(let message):
-                LoadFailureView(title: "Couldn't load locations", message: message) {
+                LoadFailureView(title: "locations", message: message) {
                     await session.loadTree()
                 }
             }

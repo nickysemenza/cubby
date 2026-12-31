@@ -376,7 +376,7 @@
                     pagination
                 }
             } else if !model.isLoading, model.failedQuery == query, let error = model.loadError {
-                LoadFailureView(title: "Couldn’t load \(title.lowercased())", message: error) {
+                LoadFailureView(title: title.lowercased(), message: error) {
                     await loadQuery(query, debounce: false)
                 }
             } else {

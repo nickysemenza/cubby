@@ -18,7 +18,7 @@ import { SourceStack } from "~/ui/machinery/source-stack";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LazyPopover, PopoverTitle } from "~/ui/primitives/popover";
 
 import { ExplanationEntityLink } from "./explanation-primitives";
@@ -254,7 +254,7 @@ export function RecordImageChain({
     }),
   );
   if (result.isError)
-    return <ErrorDisplay error={result.error} title="display image chain" />;
+    return <InlineLoadFailure error={result.error} title="display image chain" />;
   if (result.isPending)
     return <Description size="xs">Loading image sources…</Description>;
   return <ImageChain chain={result.data} entity={entity} id={id} />;

@@ -42,7 +42,7 @@ import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { QuerySection } from "~/ui/primitives/query-section";
 import { Row } from "~/ui/surfaces/row";
@@ -683,7 +683,7 @@ export function AiUsagePage() {
 
       <UsageSection title="Recent calls">
         {filterOptionsQuery.error ? (
-          <ErrorDisplay
+          <InlineLoadFailure
             error={filterOptionsQuery.error}
             onRetry={async () => {
               await filterOptionsQuery.refetch();
@@ -745,7 +745,7 @@ function UsageSummary({
 
       <UsageSection title="Cost by day">
         {overviewQuery.error ? (
-          <ErrorDisplay
+          <InlineLoadFailure
             error={overviewQuery.error}
             onRetry={async () => {
               await overviewQuery.refetch();

@@ -39,7 +39,7 @@ import { NumberInput } from "~/ui/forms/number-input";
 import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
@@ -124,7 +124,7 @@ function ReceiveContext({
   return (
     <>
       {error ? (
-        <ErrorDisplay
+        <InlineLoadFailure
           error={error}
           title="receiving context"
           onRetry={() => {

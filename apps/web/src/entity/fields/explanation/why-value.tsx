@@ -43,7 +43,11 @@ import { ProvenanceGlyph, provenanceKindOf } from "~/ui/machinery/value-mark";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import {
+  ActionFailureNotice,
+  InlineLoadFailure,
+  QueryError,
+} from "~/ui/primitives/error-display";
 import {
   Popover,
   PopoverContent,
@@ -892,7 +896,7 @@ export function WhyValueContents({
           <p className="text-xs text-muted-foreground">Loading evidence…</p>
         ) : result.isError && result.data === undefined ? (
           <Stack gap="sm">
-            <ErrorDisplay error={result.error} title="this explanation" />
+            <InlineLoadFailure error={result.error} title="this explanation" />
             <Button
               size="sm"
               variant="outline"
@@ -916,10 +920,9 @@ export function WhyValueContents({
               Refresh value and explanation
             </Button>
             {refresh.isError ? (
-              <ErrorDisplay
-                live="alert"
+              <ActionFailureNotice
+                title="Couldn't refresh value"
                 error={refresh.error}
-                title="refreshing this value"
               />
             ) : null}
           </Stack>
@@ -989,7 +992,10 @@ function WhyValueLoadedBody({
     <>
       {error ? (
         <div className="grid gap-1">
-          <ErrorDisplay error={error} title="refreshing this explanation" />
+          <InlineLoadFailure
+            error={error}
+            title="refreshing this explanation"
+          />
           <Button size="xs" variant="link" onClick={onRetry}>
             Retry explanation
           </Button>

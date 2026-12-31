@@ -203,19 +203,33 @@ private struct ScreenStyleSpecimen: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             Text("LoadingIndicator").cubbyEyebrow()
+            LoadingIndicator()
             LoadingIndicator(
-                label: config.worstCase ? "Reconciling 142 household records…" : "Loading records")
+                label: config.worstCase ? "Reconciling 142 household records…" : "Loading records…")
 
             Text("InlineLoadFailure").cubbyEyebrow()
             WellInset {
-                InlineLoadFailure(
-                    diagnostic: KitchenSinkFixtures.sampleDiagnostic(worstCase: config.worstCase),
-                    isRetrying: isRetrying
-                ) {
-                    isRetrying = true
-                    defer { isRetrying = false }
-                    try? await Task.sleep(for: .milliseconds(350))
-                    retryCount += 1
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                    InlineLoadFailure(
+                        title: "shelves",
+                        diagnostic: KitchenSinkFixtures.sampleDiagnostic(worstCase: config.worstCase),
+                        isRetrying: isRetrying
+                    ) {
+                        isRetrying = true
+                        defer { isRetrying = false }
+                        try? await Task.sleep(for: .milliseconds(350))
+                        retryCount += 1
+                    }
+                    Divider()
+                    InlineLoadFailure(
+                        diagnostic: KitchenSinkFixtures.sampleDiagnostic(worstCase: config.worstCase),
+                        isRetrying: isRetrying
+                    ) {
+                        isRetrying = true
+                        defer { isRetrying = false }
+                        try? await Task.sleep(for: .milliseconds(350))
+                        retryCount += 1
+                    }
                 }
             }
 
@@ -232,7 +246,7 @@ private struct ScreenStyleSpecimen: View {
 
             Text("LoadFailureView (bounded)").cubbyEyebrow()
             LoadFailureView(
-                title: "Couldn't load shelf",
+                title: "shelf",
                 diagnostic: KitchenSinkFixtures.sampleDiagnostic(worstCase: config.worstCase)
             ) {
                 retryCount += 1

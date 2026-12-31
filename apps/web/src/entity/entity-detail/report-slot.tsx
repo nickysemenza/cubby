@@ -37,7 +37,7 @@ import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { EnumPill } from "~/ui/primitives/enum-pill";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { countedProgress, ProgressMeter } from "~/ui/primitives/progress-meter";
 import { Row } from "~/ui/surfaces/row";
@@ -710,7 +710,7 @@ export function EntityReportSlot({
       ) : (
         <>
           {query.isError && !query.handledFailure ? (
-            <ErrorDisplay
+            <InlineLoadFailure
               error={query.error}
               title="this section"
               onRetry={query.refetch}

@@ -18,7 +18,7 @@ import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
@@ -123,7 +123,7 @@ export function MaintenanceView({
         {history.isPending ? (
           <LoadingLine align="center" />
         ) : history.isError ? (
-          <ErrorDisplay error={history.error} />
+          <InlineLoadFailure error={history.error} />
         ) : (
           <>
             {datedGroups.length > 0 ? (

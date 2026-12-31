@@ -48,7 +48,7 @@ package struct ProductColorEditorSheet: View {
                     )
                     .disabled(isSaving)
                 } else if let loadFailure {
-                    LoadFailureView(title: "Could not load color", diagnostic: loadFailure) {
+                    LoadFailureView(title: "color", diagnostic: loadFailure) {
                         await load()
                     }
                 } else {

@@ -1327,7 +1327,7 @@ package struct EntityListView: View {
             case .unavailable(let message):
                 ContentUnavailableView(message, systemImage: entitySymbol(for: key).systemName)
             case .failed(let message):
-                LoadFailureView(title: "Couldn't load \(descriptor.plural)", message: message) {
+                LoadFailureView(title: descriptor.plural, message: message) {
                     await model.loadInitial()
                 }
             case .loaded:
@@ -1382,7 +1382,7 @@ package struct EntityListView: View {
                 case .idle, .debouncing, .loading:
                     LoadingIndicator.screen(label: "Searching \(descriptor.plural)")
                 case .failed(let message):
-                    LoadFailureView(title: "Couldn't search \(descriptor.plural)", message: message) {
+                    LoadFailureView(headline: "Couldn't search \(descriptor.plural).", message: message) {
                         search.retry()
                     }
                 case .loaded:

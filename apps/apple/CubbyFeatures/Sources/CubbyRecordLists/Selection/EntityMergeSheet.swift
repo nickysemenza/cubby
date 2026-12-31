@@ -151,7 +151,7 @@ struct EntityMergeSheet: View {
             }
             .formStyle(.grouped)
         } else if let error = model.loadError {
-            LoadFailureView(title: "Couldn't load the merge preview", message: error) { await model.load() }
+            LoadFailureView(title: "the merge preview", message: error) { await model.load() }
         } else {
             LoadingIndicator.screen(label: "Loading merge preview")
         }

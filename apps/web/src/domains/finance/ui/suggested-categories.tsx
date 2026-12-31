@@ -60,7 +60,7 @@ import { Picker } from "~/ui/forms/picker";
 import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
 import { Button, buttonVariants } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { ActionFailureNotice, QueryError } from "~/ui/primitives/error-display";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -386,7 +386,7 @@ export function SellerList({
         seller whose guess is right, or review its expenses one by one.{" "}
         {SKIPPABLE}
       </p>
-      {flow.error && <ErrorDisplay error={flow.error} live="alert" />}
+      {flow.error && <ActionFailureNotice error={flow.error} />}
       <ul
         aria-label="Sellers"
         className="divide-y divide-border border-y border-border [&_a]:scroll-mb-32 [&_button]:scroll-mb-32"
@@ -1381,7 +1381,7 @@ export function SellerReview({
           )
         }
       />
-      {flow.error && <ErrorDisplay error={flow.error} live="alert" />}
+      {flow.error && <ActionFailureNotice error={flow.error} />}
       <p className="max-w-4xl text-sm text-muted-foreground">
         {acceptAll && guess
           ? `Cubby's best guess is ${guess.name} for ${suggested === 1 ? "this expense" : `${suggested === seller.expenseCount ? "all " : ""}${suggested} of these`}. Accept if that's right, or change any that aren't.`
@@ -1609,7 +1609,11 @@ function SavedNotice({
         </Button>
       )}
       {undo.error && (
-        <ErrorDisplay error={undo.error} live="alert" className="w-full" />
+        <ActionFailureNotice
+          title="Couldn't undo"
+          error={undo.error}
+          className="w-full"
+        />
       )}
     </div>
   );

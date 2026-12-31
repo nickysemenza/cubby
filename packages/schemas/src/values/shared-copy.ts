@@ -19,6 +19,15 @@ export const SHARED_COPY = {
   cooking: {
     kitchenMode: "Kitchen mode",
   },
+  diagnostics: {
+    details: "Details",
+    copy: "Copy",
+    copied: "Copied",
+    sentry: "Sentry",
+  },
+  recordPreview: {
+    deleted: "{label} (deleted)",
+  },
 } as const satisfies Record<string, Record<string, string>>;
 
 type Slots<Template extends string> =

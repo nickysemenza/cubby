@@ -12,7 +12,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import {
   ActionFailureNotice,
-  ErrorDisplay,
+  InlineLoadFailure,
 } from "~/ui/primitives/error-display";
 import { ConfirmDialog } from "~/ui/surfaces/confirm-dialog";
 import { Row } from "~/ui/surfaces/row";
@@ -140,7 +140,7 @@ export function ProductResearchRunChanges({ runId }: { runId: RunShortcode }) {
         Product research
       </h3>
       {snapshot.isError ? (
-        <ErrorDisplay
+        <InlineLoadFailure
           error={snapshot.error}
           title="Product research receipts"
           onRetry={() => void refresh()}

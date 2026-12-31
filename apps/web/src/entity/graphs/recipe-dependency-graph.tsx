@@ -9,7 +9,7 @@ import type {
   GraphFilters,
 } from "~/ui/data-ink/dependency-graph-model";
 import { DependencyGraphViewer } from "~/ui/data-ink/dependency-graph-viewer";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Stack } from "~/ui/surfaces/stack";
 
 import { EntityGraphControls } from "./entity-graph-controls";
@@ -58,7 +58,7 @@ export function RecipeDependencyGraph({
   if (isLoading) return <output>Loading recipe graph…</output>;
   if (isError)
     return (
-      <ErrorDisplay
+      <InlineLoadFailure
         error={error}
         title="recipe relationships"
         onRetry={() => void refetch()}

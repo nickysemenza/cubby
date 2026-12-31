@@ -69,7 +69,7 @@ import { groupSections } from "~/ui/data-ink/table/use-grouped-list";
 import { type PhoneRow, PhoneRows } from "~/ui/domain/phone-rows";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { QuerySection } from "~/ui/primitives/query-section";
 
 import { type BaseListRow, useEntityList } from "../hooks/use-entity-list";
@@ -904,7 +904,7 @@ function LiveEntityRelationTable({
 
   if (!fillViewport && list.workbench.error && list.data.length === 0) {
     return sectionReporter?.handledFailure === true ? null : (
-      <ErrorDisplay
+      <InlineLoadFailure
         title={title.toLocaleLowerCase()}
         error={list.workbench.error}
         onRetry={() => void list.workbench.refreshControls.onRefresh()}

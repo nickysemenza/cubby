@@ -71,7 +71,7 @@ struct PhotoRelatedDestinationList: View {
                 if let model, !rows.isEmpty {
                     destinationList(model)
                 } else if case .failed(let message)? = model?.phase {
-                    LoadFailureView(title: "Couldn't load \(descriptor.plural)", message: message) {
+                    LoadFailureView(title: descriptor.plural, message: message) {
                         await model?.refresh()
                     }
                 } else if model?.phase == .loaded {

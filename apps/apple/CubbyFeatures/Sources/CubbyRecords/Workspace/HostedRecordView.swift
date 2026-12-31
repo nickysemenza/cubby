@@ -44,7 +44,7 @@ package struct HostedRecordView: View {
                     // WebKit insets its own page for the keyboard; SwiftUI resizing too would double it.
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                 if let error = host.error {
-                    LoadFailureView(title: "Couldn’t load \(kind)", message: error) { host.retry() }
+                    LoadFailureView(title: kind, message: error) { host.retry() }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(CubbyTokens.canvas)
                 } else if !host.ready {

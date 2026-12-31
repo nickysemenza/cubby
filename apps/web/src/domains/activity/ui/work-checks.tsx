@@ -17,7 +17,7 @@ import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { workQueue } from "~/integrations/tanstack-query/generated/domains/workQueue.gen";
 import { formatCount } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
+import { InlineLoadFailure, QueryError } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 type CheckGroup = WorkCauseQueueOutput["causes"][number];
@@ -327,7 +327,7 @@ function CheckRecords({
         </Button>
       )}
       {read.isError ? (
-        <ErrorDisplay
+        <InlineLoadFailure
           title="Couldn’t load records"
           error={read.error}
           onRetry={() =>

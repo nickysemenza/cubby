@@ -69,7 +69,7 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
 } from "~/ui/primitives/dropdown-menu";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import {
   Table,
   TableCell,
@@ -423,7 +423,7 @@ function TableStatus<TItem extends RowData>({
     return hasRows ? (
       <QueryRefreshStatus error={error} onRetry={refreshControls?.onRefresh} />
     ) : (
-      <ErrorDisplay error={error} onRetry={refreshControls?.onRefresh} />
+      <InlineLoadFailure error={error} onRetry={refreshControls?.onRefresh} />
     );
   }
   return emptyState || <TableEmptyState entity={entity} table={table} />;

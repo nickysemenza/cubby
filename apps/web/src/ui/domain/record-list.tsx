@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
@@ -95,7 +95,7 @@ export function RecordList({
     return <RecordListSkeleton rows={state.rows ?? 3} />;
   if (state.status === "error")
     return (
-      <ErrorDisplay
+      <InlineLoadFailure
         error={state.error}
         title={state.title}
         onRetry={state.onRetry}

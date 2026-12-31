@@ -172,7 +172,7 @@ package struct CatalogHomeView: View {
                 }
             }
         } else if let message = load.failure, preloadedCategories == nil {
-            LoadFailureView(title: "Couldn't load catalog", message: message) {
+            LoadFailureView(title: "catalog", message: message) {
                 await reload()
             }
         } else {

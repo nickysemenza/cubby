@@ -20,7 +20,7 @@ struct RecentExperiencesView: View {
                 earlier
                 RetainedLoadFailure(load: model.recent) { await model.loadRecent() }
             } else if let failure = model.recent.failure {
-                LoadFailureView(title: "Couldn't load \(model.labels.experiences)", message: failure) {
+                LoadFailureView(title: model.labels.experiences, message: failure) {
                     await model.loadRecent()
                 }
             } else if model.recent.value == nil {

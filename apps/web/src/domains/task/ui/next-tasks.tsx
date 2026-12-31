@@ -16,7 +16,7 @@ import { DateDisplay } from "~/ui/data-ink/date-display";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Badge } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
@@ -176,7 +176,7 @@ export function NextTasks({ filters }: { filters: TaskFilters }) {
 
   if (isError) {
     return (
-      <ErrorDisplay
+      <InlineLoadFailure
         error={error}
         title="tasks"
         onRetry={() => void refetch()}

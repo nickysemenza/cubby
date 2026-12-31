@@ -12,7 +12,7 @@ import { imports } from "~/integrations/tanstack-query/generated/domains/imports
 import { formatOrderExportAmount } from "~/lib/order-export-amount";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { OrderReadback } from "./order-readback";
@@ -149,7 +149,7 @@ export function OrderExportImport() {
           {fileError}
         </p>
       )}
-      {error && <ErrorDisplay error={error} />}
+      {error && <InlineLoadFailure error={error} />}
       {page && (
         <div className="grid gap-2">
           <div className="flex flex-wrap items-center gap-2">

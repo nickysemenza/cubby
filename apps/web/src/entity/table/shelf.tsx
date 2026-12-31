@@ -14,7 +14,7 @@ import { RecordPillHost } from "~/ui/domain/record-pill";
 import { TileOverlay } from "~/ui/domain/tile-overlay";
 import { OpenIcon } from "~/ui/icons/open.gen";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import { Panel } from "~/ui/surfaces/panel";
@@ -357,7 +357,7 @@ export function ShelfGrid<T>({
   );
   const failure = error ? (
     <div className="space-y-2 py-3">
-      <ErrorDisplay error={error} />
+      <InlineLoadFailure error={error} />
       {onRetry && (
         <Button variant="outline" onClick={onRetry}>
           Retry
