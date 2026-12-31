@@ -347,10 +347,15 @@ package final class PhotoMealShelfModel {
             var results: [RestaurantResult] = []
             for input in inputs {
                 guard !Task.isCancelled else { return }
-                let card = input.card
+                var card = input.card
                 if let cached = prior[card.id], cached.input == input {
                     results.append(cached)
                     continue
+                }
+                if card.isLinked, let point = input.points.first,
+                    let zone = await zoneResolver.zone(at: point)
+                {
+                    card.timeZone = zone
                 }
                 let savedPlace: String?
                 let savedCharge: String?

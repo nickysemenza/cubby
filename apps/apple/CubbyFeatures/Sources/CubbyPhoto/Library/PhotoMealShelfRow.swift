@@ -138,7 +138,7 @@ private struct PhotoMealShelfCard: View {
 
     private var actionTitle: String {
         if card.restaurant.requiresChoice { return "Review" }
-        if card.isLinked { return "Save details" }
+        if let title = card.linkActionTitle { return title }
         if card.isNew { return "Create meal" }
         return card.photos.count == 1 ? "Add photo" : "Add \(card.photos.count) photos"
     }

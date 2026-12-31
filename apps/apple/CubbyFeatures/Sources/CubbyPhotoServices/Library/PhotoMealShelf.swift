@@ -54,15 +54,8 @@ nonisolated package struct PhotoMealCard: Identifiable, Equatable, Sendable {
         switch destination {
         case .recorded(_, let title): title
         case .linked(_, let title, let storedName, _, _):
-            if storedName != nil {
-                "Link charge"
-            } else if let name = restaurant.automaticVenue?.name
-                ?? (restaurant.venues.count == 1 ? restaurant.venues.first?.name : nil)
-            {
-                "Name this \(name)"
-            } else {
-                "Name \(title.lowercased())"
-            }
+            storedName ?? restaurant.automaticVenue?.name
+                ?? (restaurant.venues.count == 1 ? restaurant.venues.first?.name : nil) ?? title
         case .new: "New \((slotLabel ?? "Meal").lowercased())"
         }
     }
@@ -85,6 +78,13 @@ nonisolated package struct PhotoMealCard: Identifiable, Equatable, Sendable {
         card.venue = suggestion.automaticVenue
         card.charge = suggestion.automaticCharge
         return card
+    }
+
+    /// What saving does to a meal that already has photos.
+    package var linkActionTitle: String? {
+        guard case .linked(_, _, let storedName, _, let chargeID) = destination else { return nil }
+        if storedName == nil { return "Name this meal" }
+        return chargeID == nil ? "Link charge" : "Link restaurant"
     }
 
     package var hasSavedCharge: Bool {

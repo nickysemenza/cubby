@@ -116,7 +116,7 @@ private struct PhotoMealCardSheet: View {
     }
 
     private var confirmTitle: String {
-        if card.isLinked { return "Save details" }
+        if let title = card.linkActionTitle { return title }
         return card.isNew ? "Create meal" : "Add \(chosen.count)"
     }
 
