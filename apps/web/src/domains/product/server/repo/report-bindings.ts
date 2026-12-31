@@ -1,6 +1,7 @@
 import { and, count, eq } from "drizzle-orm";
 
 import { kitValueReport } from "~/domains/product/server/repo/kit-value";
+import { productPricesReport } from "~/domains/product/server/repo/product-prices-report";
 import { productOperatorReport } from "~/domains/product/server/repo/report-product-operator";
 import { listRuns } from "~/domains/run/server/repo/run-target";
 import { getDb } from "~/server/db/helpers/core";
@@ -42,6 +43,7 @@ export const reportBindings = {
     ),
   })),
   "product.kit-value": identityBuilder(productId, kitValueReport),
+  "product.prices": identityBuilder(productId, productPricesReport),
   "product.labels": identityBuilder(productId, productLabelsReport),
   "product.cookbooks": identityBuilder(productId, productCookbooksReport),
   "product.recipe-appearances": identityBuilder(

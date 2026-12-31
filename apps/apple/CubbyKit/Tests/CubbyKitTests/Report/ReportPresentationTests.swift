@@ -49,6 +49,37 @@ struct ReportPresentationTests {
         #expect(records.rows.first?.lines.first?.ref == .init(entity: "project", id: "PRJ-2345"))
     }
 
+    @Test func aListTableKeepsItsFooterFoldedRecordsAndCount() throws {
+        let rows: [JSONValue] = (0..<12).map { index in
+            [
+                "id": .string("row-\(index)"), "cells": ["Synthetic seller", "$2/oz"],
+                "ref": ["entity": "expense", "id": "EXP-2345"],
+                "related": [["label": "Also seen", "ref": ["entity": "price", "id": "PRI-2345"]]],
+            ]
+        }
+        let value: JSONValue = [
+            "blocks": [
+                [
+                    "kind": "table", "columns": ["Seller", "Unit price"], "rows": .array(rows),
+                    "footer": ["label": "Average of 12", "value": "$2/oz"], "holdsRows": true,
+                ],
+                ["kind": "table", "columns": ["Part"], "rows": .array(rows)],
+            ]
+        ]
+        let report = ReportPresentation(try value.decoded() as EntityReportOut)
+        guard case .table(let table) = report.blocks[0] else {
+            Issue.record("Expected a table"); return
+        }
+        #expect(table.footer == .init(label: "Average of 12", value: "$2/oz"))
+        #expect(
+            table.rows.first?.related
+                == [.init(label: "Also seen", ref: .init(entity: "price", id: "PRI-2345"))])
+        #expect(report.listCount == 12)
+        // Only a table that is its section's list holds rows back.
+        #expect(report.blocks.map { $0.isCutTo(6) } == [true, false])
+        #expect(!report.blocks[0].isCutTo(10))
+    }
+
     @Test func precisionTimesAndEvidenceRemainDistinct() throws {
         let json = #"""
             {"blocks":[{"kind":"records","disclosureLabel":"Retained observations (6)","empty":"None","rows":[

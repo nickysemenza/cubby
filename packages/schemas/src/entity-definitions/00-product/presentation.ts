@@ -61,13 +61,12 @@ export const productPresentation = defineEntityPresentation({
       report: "product.kit-value",
     },
     {
-      kind: "relation",
+      // Every price behind the Unit price: purchases, kit shares and saved Prices.
+      kind: "custom",
       id: "prices",
       title: "Prices",
-      relation: "prices",
+      draws: ["report:product.prices"],
       whenEmpty: "create:price",
-      filter: { descriptor: "productId" },
-      sort: { field: "seenOn", direction: "desc" },
     },
     {
       kind: "custom",
@@ -241,7 +240,11 @@ export const productPresentation = defineEntityPresentation({
       fields: ["notes"],
     },
   ],
-  sameOutput: [["field:fdc_id", "relation:usda-food"]],
+  sameOutput: [
+    ["field:fdc_id", "relation:usda-food"],
+    // The price list holds every saved Price the relation would list.
+    ["report:product.prices", "relation:prices"],
+  ],
   detail: {
     quickActions: ["addToInventory"],
     activityRelations: [

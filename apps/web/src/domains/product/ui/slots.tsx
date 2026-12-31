@@ -224,6 +224,19 @@ export const ProductUnitMappings: DetailSlotComponent<"product"> = ({
   );
 };
 
+/** Every price behind the Unit price: purchases, kit shares and saved Prices. */
+export const ProductPrices: DetailSlotComponent<"product"> = ({
+  record: product,
+  place,
+}) => (
+  <EntityReportSlot
+    slot="product.prices"
+    id={product.id}
+    record={product}
+    limit={place.rows}
+  />
+);
+
 /**
  * Recipes the product's linked ingredient is used in, one row per usage, from the server's
  * report. The browser adds a badge to a line a fresh parse would change (the WASM parser runs

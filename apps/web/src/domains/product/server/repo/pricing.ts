@@ -609,6 +609,8 @@ export type ProductPriceObservation = {
   normalizedQuantity: number;
   /** Unrounded dollar rate per 1 `normalizedUnit` (`price / normalizedQuantity`). */
   rate: number;
+  /** The records {@link collapsePriceObservations} folded into this one, if any. */
+  collapsed?: Pick<ProductPriceObservation, "id" | "source" | "estimated">[];
 };
 
 const OBSERVATION_SOURCE_RANK: Record<
@@ -665,6 +667,10 @@ export function collapsePriceObservations(
 
   const kept: ProductPriceObservation[] = [];
   const buckets = new Map<string, ProductPriceObservation[]>();
+  const collapsed = new Map<
+    ProductPriceObservation,
+    NonNullable<ProductPriceObservation["collapsed"]>
+  >();
 
   for (const obs of prioritized) {
     if (obs.sellerId === null || obs.date === null) {
@@ -673,7 +679,13 @@ export function collapsePriceObservations(
     }
     const key = `${obs.sellerId}\0${obs.date}\0${obs.normalizedUnit}`;
     const bucket = buckets.get(key);
-    if (bucket?.some((prior) => observationsMatchRate(prior, obs))) {
+    const winner = bucket?.find((prior) => observationsMatchRate(prior, obs));
+    if (winner) {
+      const { id, source, estimated } = obs;
+      collapsed.set(winner, [
+        ...(collapsed.get(winner) ?? []),
+        { id, source, estimated },
+      ]);
       continue;
     }
     kept.push(obs);
@@ -681,7 +693,11 @@ export function collapsePriceObservations(
     else buckets.set(key, [obs]);
   }
 
-  return kept.sort((a, b) => {
+  const rows = kept.map((obs) => {
+    const folded = collapsed.get(obs);
+    return folded ? { ...obs, collapsed: folded } : obs;
+  });
+  return rows.sort((a, b) => {
     if (a.date !== b.date) {
       if (a.date === null) return 1;
       if (b.date === null) return -1;

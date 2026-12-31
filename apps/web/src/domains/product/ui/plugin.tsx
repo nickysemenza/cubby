@@ -37,7 +37,10 @@ import type {
 import { productRosterEntityActionDefinitions } from "~/entity/actions/product-roster-entity-actions";
 import { productDetailFields } from "~/entity/display/detail-field-renderers/product";
 import { productListRenderers } from "~/entity/display/list-renderers/product";
-import { expenseCaptureRequest } from "~/entity/editing/editor-requests";
+import {
+  captureRequest,
+  expenseCaptureRequest,
+} from "~/entity/editing/editor-requests";
 import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import { defineEntityWebPlugin } from "~/entity/plugin-types";
 import { implemented } from "~/entity/presentation-coverage";
@@ -351,6 +354,10 @@ export const plugin = defineEntityWebPlugin("product")({
       headerAction: lazy(() =>
         named(import("./product-runs"), "ProductOwnershipSummary"),
       ),
+    }),
+    prices: implemented({
+      component: lazy(() => named(import("./slots"), "ProductPrices")),
+      create: ({ id }) => captureRequest("price", { productId: id }),
     }),
     nutrition: detailSlot(
       () => named(import("./slots"), "ProductNutrition"),

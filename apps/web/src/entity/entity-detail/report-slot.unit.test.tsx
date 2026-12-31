@@ -479,6 +479,57 @@ describe("EntityReportSlot records", () => {
     expect(table).toHaveTextContent("Showing the first rows only.");
   });
 
+  it("closes a table with its footer and opens each row's records", async () => {
+    const rows = Array.from({ length: 12 }, (_, index) => ({
+      id: `row-${index}`,
+      cells: [`Synthetic seller ${index}`, "$4.00", "$2.00/oz"],
+      ref: { entity: "expense", id: "EXP-4K7M" },
+      ...(index === 0 && {
+        related: [
+          { label: "Also seen", ref: { entity: "price", id: "PRI-4K7M" } },
+        ],
+      }),
+    }));
+    answer = () => ({
+      blocks: [
+        {
+          kind: "table",
+          columns: ["Seller", "Price", "Unit price"],
+          rows,
+          footer: { label: "Average of 12", value: "$2.00/oz" },
+          holdsRows: true,
+        },
+      ],
+    });
+    const props = { slot: "product.prices", id: "PRD-4K7M" } as const;
+    const { rerender } = render(<EntityReportSlot {...props} limit={6} />, {
+      wrapper: harness.wrapper,
+    });
+    expect(
+      await screen.findByRole("link", { name: "Synthetic seller 0" }),
+    ).toHaveAttribute("href", "/finance/expenses/EXP-4K7M");
+    expect(screen.getByRole("link", { name: "Also seen" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("PRI-4K7M"),
+    );
+    // The overview holds rows back; the average still speaks for all of them.
+    expect(
+      screen.getAllByRole("link", { name: /^Synthetic seller/u }),
+    ).toHaveLength(6);
+    expect(screen.getByText("Showing 6 of 12")).toBeInTheDocument();
+    const closing = screen.getByRole("row", { name: /Average of 12/u });
+    expect(
+      within(closing)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent),
+    ).toEqual(["Average of 12", "", "$2.00/oz"]);
+
+    rerender(<EntityReportSlot {...props} />);
+    expect(
+      screen.getAllByRole("link", { name: /^Synthetic seller/u }),
+    ).toHaveLength(12);
+  });
+
   it("pages a report with the server's cursor and stacks the rows", async () => {
     answer = ({ cursor }) => ({
       live: false,

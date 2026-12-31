@@ -188,8 +188,19 @@ const reportTable = z.object({
         .record(z.string().regex(/^(0|[1-9]\d*)$/), reportTableCellPresentation)
         .optional(),
       ref: reportRef.optional(),
+      /** Other records this row speaks for, each opened by its own worded link. */
+      related: z
+        .array(z.object({ label: z.string(), ref: reportRef }))
+        .optional(),
     }),
   ),
+  /** One closing row: a label under the first column, its value under the last. */
+  footer: z.object({ label: z.string(), value: z.string() }).optional(),
+  /**
+   * The table is its section's list: the heading counts its rows, and an
+   * overview holds some back behind View all. Other tables stay whole.
+   */
+  holdsRows: z.boolean().optional(),
   empty: z.string().optional(),
   truncated: z.boolean().optional(),
 });

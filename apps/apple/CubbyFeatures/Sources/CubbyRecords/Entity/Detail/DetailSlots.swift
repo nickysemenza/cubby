@@ -74,10 +74,10 @@ enum DetailSlotRegistry {
                 })
         case .purchaseReceiving:
             return AnyView(PurchaseReceivingSlot(purchaseID: row.id))
-        // Category Catalog & Spending, Run custom sections, Product group, Recipe workflow,
+        // Category Catalog & Spending, Run custom sections, Product group and prices, Recipe workflow,
         // Cookbook TOC, Meal composition, and Purchase settlement/reconciliation render directly
         // inside `RecordPageSectionViews` through the shared planner-driven page shell.
-        case .productCategoryCatalog, .productCategorySpendingClassification,
+        case .productCategoryCatalog, .productCategorySpendingClassification, .productPrices,
             .runWork, .runTrace, .runChanges, .runTelemetry:
             return nil
         default:

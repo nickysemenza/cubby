@@ -49,6 +49,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { DetailAction, reportDetailActionsFor } from "./detail-action-bar";
 import { useReportSectionLoad } from "./detail-slots";
+import { HeldRows } from "./page/held-rows";
 import {
   PageLoadsProvider,
   type SharedReportEntry,
@@ -371,8 +372,8 @@ function TableCellValue({
   return <ShortcodeProse>{text}</ShortcodeProse>;
 }
 
-/** A column whose every filled cell is a figure (money, a count, a dash) aligns right. */
-const FIGURE = /^(?:[-−+]?[$€£]?[\d.,]+%?|—)$/;
+/** A column whose every filled cell is a figure (money, a rate, a count, a dash) aligns right. */
+const FIGURE = /^(?:[-−+]?[$€£]?[\d.,]+%?|[$€£][\d.,]+\/\S.*|—)$/;
 const figureColumns = (block: Extract<ReportBlock, { kind: "table" }>) =>
   block.columns.map(
     (_, index) =>
@@ -382,17 +383,46 @@ const figureColumns = (block: Extract<ReportBlock, { kind: "table" }>) =>
       ),
   );
 
-/** The server's cells under its column headings; a row with a `ref` opens that record. */
-function Table({ block }: { block: Extract<ReportBlock, { kind: "table" }> }) {
+/** The row's own record under its first cell's text, then the records folded into it. */
+function TableLeadCell({ row }: { row: TableBlock["rows"][number] }) {
+  const lead = row.ref ? (
+    <ReportRefLink reference={row.ref} text={row.cells[0] ?? ""} />
+  ) : (
+    <TableCellValue row={row} index={0} />
+  );
+  if (!row.related?.length) return lead;
+  return (
+    <Stack gap="xs" className="items-start">
+      {lead}
+      {row.related.map(({ label, ref }) => (
+        <ReportRefLink key={ref.id} reference={ref} text={label} />
+      ))}
+    </Stack>
+  );
+}
+
+/**
+ * The server's cells under its column headings; a row with a `ref` opens that
+ * record. `limit` holds back later rows; the footer speaks for all of them.
+ */
+function Table({
+  block,
+  limit = null,
+}: {
+  block: TableBlock;
+  limit?: number | null;
+}) {
   if (block.rows.length === 0)
     return block.empty ? (
       <Description size="xs">{block.empty}</Description>
     ) : null;
   const figures = figureColumns(block);
+  const rows = block.rows.slice(0, limit ?? undefined);
+  const last = block.columns.length - 1;
   return (
     <Stack gap="xs">
       <StaticTable<(typeof block.rows)[number]>
-        rows={block.rows}
+        rows={rows}
         rowKey={(row) => row.id}
         className={cn(
           block.columns.length >= 8
@@ -410,19 +440,32 @@ function Table({ block }: { block: Extract<ReportBlock, { kind: "table" }> }) {
           ),
           cellClassName: cn(
             "align-top break-words whitespace-normal",
-            figures[index] && "text-right font-mono tabular-nums",
+            figures[index] &&
+              "text-right font-mono whitespace-nowrap tabular-nums",
           ),
           cell: (row) =>
-            index === 0 && row.ref ? (
-              <ReportRefLink
-                reference={row.ref}
-                text={row.cells[index] ?? ""}
-              />
+            index === 0 ? (
+              <TableLeadCell row={row} />
             ) : (
               <TableCellValue row={row} index={index} />
             ),
+          ...(block.footer && {
+            footer:
+              index === 0
+                ? block.footer.label
+                : index === last
+                  ? block.footer.value
+                  : null,
+            footerClassName: cn(
+              "whitespace-nowrap",
+              figures[index] && "text-right font-mono tabular-nums",
+            ),
+          }),
         }))}
       />
+      {limit === null ? null : (
+        <HeldRows drawn={rows.length} total={block.rows.length} />
+      )}
       {block.truncated ? (
         <Description size="xs">Showing the first rows only.</Description>
       ) : null}
@@ -519,7 +562,10 @@ export function ReportBlocks({
                 {!block.disclosureLabel && block.title && (
                   <Eyebrow className="mb-1">{block.title}</Eyebrow>
                 )}
-                <Table block={block} />
+                <Table
+                  block={block}
+                  limit={isCutTo(block, limit) ? limit : null}
+                />
               </section>
             );
             return block.disclosureLabel ? (

@@ -49,7 +49,7 @@ import { recordPhotos } from "../record-photos";
 import { connectionsPreviewOptions } from "../record-relations";
 import { reportIsEmpty } from "../report-empty";
 import { reportFailureOf } from "../report-failure";
-import { isCutTo } from "../report-limit";
+import { isCutTo, reportListCount } from "../report-limit";
 import { LIVE_REPORT_POLL_MS, syncRecordStatus } from "../report-slot";
 import type {
   PageLoadsContextValue,
@@ -466,6 +466,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
               if (report && !reportIsEmpty(report.blocks))
                 return {
                   state: "ready",
+                  count: reportListCount(report.blocks),
                   hasMore: report.blocks.some((block) =>
                     isCutTo(block, reportLimit(output)),
                   ),

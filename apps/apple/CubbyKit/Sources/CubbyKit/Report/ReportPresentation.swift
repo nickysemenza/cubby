@@ -55,10 +55,25 @@ public struct ReportPresentation: Hashable, Sendable {
             public let id: String
             public let cells: [String]
             public let ref: Ref?
+            /// Other records this row speaks for, each opened by its own worded link.
+            public var related: [Related] = []
+        }
+        public struct Related: Hashable, Sendable {
+            public let label: String
+            public let ref: Ref
+        }
+        /// One closing row: a label under the first column, its value under the last.
+        public struct Footer: Hashable, Sendable {
+            public let label: String
+            public let value: String
         }
         public let title: String?
         public let columns: [String]
         public let rows: [Row]
+        public var footer: Footer? = nil
+        /// The table is its section's list: the heading counts its rows, and an overview holds
+        /// some back. Other tables stay whole.
+        public var holdsRows = false
         public let empty: String?
         public let truncated: Bool
     }
@@ -315,6 +330,9 @@ public struct ReportPresentation: Hashable, Sendable {
         /// `report-limit.ts`. Both `RecordPageLoadStore` (for View all) and `RecordsBlockView`
         /// (for row slicing) call this so they never disagree.
         public func isCutTo(_ limit: Int?) -> Bool {
+            if case .table(let table) = self {
+                return table.holdsRows && OverviewRows.holds(limit, total: table.rows.count)
+            }
             guard case .records(let records) = self else { return false }
             return OverviewRows.holds(limit, total: records.rows.count)
                 && !records.filmstrip
@@ -341,6 +359,12 @@ public struct ReportPresentation: Hashable, Sendable {
             default: false
             }
         }
+    }
+
+    /// The rows a report's section counts in its heading, matching web's `reportListCount`.
+    public var listCount: Int? {
+        for case .table(let table) in blocks where table.holdsRows { return table.rows.count }
+        return nil
     }
 
     /// Returns a copy of this presentation with `blocks` replaced (preserving status/live/glance).
@@ -488,8 +512,14 @@ public struct ReportPresentation: Hashable, Sendable {
                     rows: table.rows.map { row in
                         Table.Row(
                             id: row.id, cells: row.cells,
-                            ref: row.ref.map { Ref(entity: $0.entity, id: $0.id) })
+                            ref: row.ref.map { Ref(entity: $0.entity, id: $0.id) },
+                            related: (row.related ?? []).map {
+                                Table.Related(
+                                    label: $0.label, ref: Ref(entity: $0.ref.entity, id: $0.ref.id))
+                            })
                     },
+                    footer: table.footer.map { Table.Footer(label: $0.label, value: $0.value) },
+                    holdsRows: table.holdsRows ?? false,
                     empty: table.empty, truncated: table.truncated ?? false))
         case .schedule:
             // Schedule slots hand off before loading a report; retain unexpected wire blocks.

@@ -915,6 +915,22 @@ struct RecordPageTests {
                         prefill: ["placeId": .string("PLC-1001")],
                         createFields: nil)))
 
+        let productPage = EntityCatalog[.product].presentation.page
+        let prices = try #require(productPage.sections.first { $0.id == "prices" })
+        let priceDraft = RecordPageAdd.resolve(
+            actions: ["create:price"],
+            section: prices,
+            recordID: "PRD-1001",
+            relationSections: [])
+        #expect(
+            priceDraft
+                == .create(
+                    RecordPageCreate(
+                        sectionID: "prices",
+                        target: .price,
+                        prefill: ["productId": .string("PRD-1001")],
+                        createFields: nil)))
+
         let ingredientPage = EntityCatalog[.ingredient].presentation.page
         let usages = try #require(ingredientPage.sections.first { $0.id == "recipe-usages" })
         let recipeDraft = RecordPageAdd.resolve(

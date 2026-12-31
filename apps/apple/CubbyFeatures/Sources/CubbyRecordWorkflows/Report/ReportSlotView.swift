@@ -245,7 +245,8 @@ package struct ReportBlocksView: View {
                     }
                 case .stats(let title, let figures): ReportStatsView(title: title, figures: figures)
                 case .chart(let chart): ReportChartView(chart: chart)
-                case .table(let table): ReportTableView(table: table)
+                case .table(let table):
+                    ReportTableView(table: table, rowLimit: rowLimit, onShowAll: onShowAll)
                 case .records(let records):
                     RecordsBlockView(
                         records: records, host: host, model: model, rowLimit: rowLimit,
@@ -445,6 +446,14 @@ private struct ReportChartView: View {
 
 private struct ReportTableView: View {
     let table: ReportPresentation.Table
+    var rowLimit: Int? = nil
+    var onShowAll: (() -> Void)? = nil
+
+    /// Counts the rows an overview holds back; nil when every row is drawn.
+    private var held: HeldRows? {
+        ReportPresentation.Block.table(table).isCutTo(rowLimit)
+            ? HeldRows(limit: rowLimit, total: table.rows.count) : nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -469,12 +478,42 @@ private struct ReportTableView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
                 }
-                ForEach(table.rows) { row in
+                ForEach(table.rows.prefix(held?.shown ?? table.rows.count)) { row in
                     if let route = routeTarget(row.ref) {
-                        NavigationLink(value: route) { cells(row) }
+                        // Plain, so a narrow row wraps instead of cutting off its last cells.
+                        NavigationLink(value: route) { cells(row, opens: true) }
+                            .buttonStyle(.plain)
                     } else {
-                        cells(row)
+                        cells(row, opens: false)
                     }
+                    // Beside the row's own link, never inside it: each opens another record.
+                    ForEach(row.related, id: \.self) { related in
+                        if let route = routeTarget(related.ref) {
+                            NavigationLink(value: route) {
+                                Text(related.label)
+                                    .font(.footnote)
+                                    .foregroundStyle(CubbyTokens.interaction)
+                                    .frame(minHeight: CubbyTokens.hitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                if let held {
+                    HeldRowsFooter(
+                        held: held, noun: table.title?.lowercased() ?? "rows",
+                        identifier: "report.showAll", onShowAll: onShowAll)
+                }
+                if let footer = table.footer {
+                    Divider()
+                    LabeledContent {
+                        Text(footer.value).font(.cubbyData).foregroundStyle(.primary)
+                    } label: {
+                        Text(footer.label)
+                    }
+                    .fontWeight(.medium)
+                    .accessibilityElement(children: .combine)
                 }
             }
             if table.truncated {
@@ -483,13 +522,18 @@ private struct ReportTableView: View {
         }
     }
 
-    private func cells(_ row: ReportPresentation.Table.Row) -> some View {
+    private func cells(_ row: ReportPresentation.Table.Row, opens: Bool) -> some View {
         LabeledContent {
             Text(row.cells.dropFirst().joined(separator: " · "))
                 .font(.cubbyData)
                 .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
         } label: {
             Text(row.cells.first ?? "")
+                .foregroundStyle(opens ? CubbyTokens.interaction : Color.primary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(minHeight: opens ? CubbyTokens.hitTarget : nil)
+        .contentShape(Rectangle())
     }
 }

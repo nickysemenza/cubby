@@ -890,7 +890,9 @@ final class RecordPageLoadStore {
             let answer: ReadLoad? =
                 if let presentation = owning.presentation(for: slot) {
                     if !presentation.isEmpty {
-                        .ready(hasMore: presentation.blocks.contains { $0.isCutTo(limit) })
+                        .ready(
+                            count: presentation.listCount,
+                            hasMore: presentation.blocks.contains { $0.isCutTo(limit) })
                     } else if isOnOpening {
                         // Opened on demand: keep the section open so it says it is empty.
                         .ready()
