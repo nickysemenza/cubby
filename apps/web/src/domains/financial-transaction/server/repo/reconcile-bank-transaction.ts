@@ -1,4 +1,5 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
+import { LIKELY_DUPLICATES_CLUSTER_KEY } from "@cubby/schemas/duplicates";
 import {
   financialTransactionKind,
   type FinancialTransactionKind,
@@ -3660,6 +3661,7 @@ export async function mergeTwinFinancialTransactions(
   actor: ActorContext = systemActor(),
   options: Pick<TwinMergeValidationOptions, "allowKeeperTransferEvidence"> & {
     skipDownstream?: boolean;
+    preserveLikelyDuplicates?: boolean;
   } = {},
 ): Promise<MergeTwinFinancialTransactionsResult> {
   const keepEntityId = parseEntityId("financialTransaction", keepId);
@@ -3833,6 +3835,9 @@ export async function mergeTwinFinancialTransactions(
               {
                 includeAlerts: true,
                 includeMissingFacts: true,
+                ...(options.preserveLikelyDuplicates
+                  ? { excludeClusterKeys: [LIKELY_DUPLICATES_CLUSTER_KEY] }
+                  : {}),
               },
             ),
             logAuditEntry(tx, actor, {

@@ -464,9 +464,11 @@ export async function mergeFinancialTransactionsCore(
   db: Database,
   input: MergeFinancialTransactionsInput,
   actor: ActorContext,
+  options?: { preserveLikelyDuplicates?: boolean },
 ): Promise<{
   keepEntityId: FinancialTransactionId;
   mergeSummary: MergeFinancialTransactionsOut["mergeSummary"];
+  receiptId: string;
 }> {
   return withMoneyLock(db, async (tx) => {
     const { keepId, loserIds } = await resolveMergeTargets(tx, {
@@ -475,7 +477,7 @@ export async function mergeFinancialTransactionsCore(
       mergeIds: input.mergeIds,
     });
 
-    const { value } = await withWriteReceipt(
+    const { receiptId, value } = await withWriteReceipt(
       tx,
       {
         entityKind: "financialTransaction",
@@ -724,7 +726,11 @@ export async function mergeFinancialTransactionsCore(
               keepId,
               loserId,
               actor,
-              { allowKeeperTransferEvidence: true, skipDownstream: true },
+              {
+                allowKeeperTransferEvidence: true,
+                skipDownstream: true,
+                preserveLikelyDuplicates: options?.preserveLikelyDuplicates,
+              },
             );
             if (twinResult.promotedToPosted) postedKeeperKind = keeper.kind;
 
@@ -768,7 +774,7 @@ export async function mergeFinancialTransactionsCore(
           };
         }),
     );
-    return value;
+    return { ...value, receiptId };
   });
 }
 

@@ -534,17 +534,23 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(statusById.get(stalePair.id)).toBe("open");
   });
 
-  it("handles group rows, Purchase display facts, upstream cause nesting, inactive production gating, and evaluateDuplicateIds", async () => {
+  it("handles group rows, Purchase display facts, upstream cause nesting, inactive type gating, and evaluateDuplicateIds", async () => {
     const { party, actor } = await createMemberContext();
     const account = await makeBankAccount();
 
-    // 1. Production registry enables Stores (with merge hook) while keeping Purchases inactive without a hook.
+    // 1. Production registry lists all three types; Purchases have no merge hook yet.
     const prodRegistry = await loadDuplicateTypeRegistry();
     expect(prodRegistry.get("vendor")?.active).toBe(true);
     expect(prodRegistry.get("vendor")?.isMergeAvailable).toBe(true);
     expect(prodRegistry.get("vendor")?.merge).toBeDefined();
     expect(prodRegistry.get("vendor")?.volumeBudget).toBe(200);
-    expect(prodRegistry.get("purchase")?.active).toBe(false);
+    expect(prodRegistry.get("financialTransaction")?.active).toBe(true);
+    expect(prodRegistry.get("financialTransaction")?.isMergeAvailable).toBe(
+      true,
+    );
+    expect(prodRegistry.get("financialTransaction")?.merge).toBeDefined();
+    expect(prodRegistry.get("financialTransaction")?.volumeBudget).toBe(200);
+    expect(prodRegistry.get("purchase")?.active).toBe(true);
     expect(prodRegistry.get("purchase")?.isMergeAvailable).toBe(false);
     expect(prodRegistry.get("purchase")?.merge).toBeUndefined();
     expect(prodRegistry.get("purchase")?.volumeBudget).toBe(200);
@@ -602,15 +608,34 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       amountMinor: 3_250n,
     });
 
-    // Production sweep runs active Stores while keeping inactive Purchases silent.
-    const prodSweep = await sweepRegisteredDuplicatesPage(ctx.db, prodRegistry);
+    // A sweep runs active types while keeping an inactive type silent.
+    const inactivePurchaseRegistry = createDuplicateTypeRegistry([
+      activeVendorType,
+      { ...purchaseDuplicateType, active: false },
+      prodRegistry.get("financialTransaction")!,
+    ]);
+    const prodSweep = await sweepRegisteredDuplicatesPage(
+      ctx.db,
+      inactivePurchaseRegistry,
+    );
     expect(prodSweep.page?.entity).toBe("vendor");
     expect(prodSweep.page?.opened).toBe(1);
-    expect(prodSweep.nextCursor).toBeNull();
+    expect(prodSweep.nextCursor).toEqual({
+      entity: "financialTransaction",
+      afterId: null,
+      budgetWarned: false,
+    });
+    const prodSweepBank = await sweepRegisteredDuplicatesPage(
+      ctx.db,
+      inactivePurchaseRegistry,
+      { cursor: prodSweep.nextCursor },
+    );
+    expect(prodSweepBank.page?.entity).toBe("financialTransaction");
+    expect(prodSweepBank.nextCursor).toBeNull();
 
     const silentEval = await evaluateDuplicateIds(
       ctx.db,
-      prodRegistry,
+      inactivePurchaseRegistry,
       "purchase",
       [splitTarget.id],
     );

@@ -275,16 +275,19 @@ export function loadDuplicateTypeRegistry() {
   duplicateTypeRegistryPromise ??= Promise.all([
     import("~/server/generic/duplicates/registry"),
     import("~/domains/vendor/server/repo/duplicates"),
+    import("~/domains/financial-transaction/server/repo/duplicates"),
     import("~/domains/purchase/server/repo/duplicates"),
   ])
     .then(
       ([
         { createDuplicateTypeRegistry },
         { vendorDuplicateType },
+        { financialTransactionDuplicateType },
         { purchaseDuplicateType },
       ]) =>
         createDuplicateTypeRegistry([
           vendorDuplicateType,
+          financialTransactionDuplicateType,
           purchaseDuplicateType,
         ]),
     )

@@ -126,6 +126,28 @@ type DuplicateEvidenceFactsByCode = {
     readonly leftLabel: string;
     readonly rightLabel: string;
   };
+  readonly bank_shared_covered_purchase: { readonly count: number };
+  readonly bank_same_statement_snapshot: { readonly snapshotCount: number };
+  readonly bank_cross_snapshot_twin: {
+    readonly amountMinor: bigint;
+    readonly daysApart: number;
+  };
+  readonly bank_twin_charge: {
+    readonly amountMinor: bigint;
+    readonly daysApart: number;
+    readonly disjointSnapshots: boolean;
+  };
+  readonly bank_twin_overlapping_snapshot: {
+    readonly amountMinor: bigint;
+    readonly daysApart: number;
+  };
+  readonly bank_posting_lag_twin: {
+    readonly amountMinor: bigint;
+    readonly daysApart: number;
+  };
+  readonly bank_same_day_cross_snapshot_amount: {
+    readonly amountMinor: bigint;
+  };
 };
 
 type DuplicateEvidenceCode = keyof DuplicateEvidenceFactsByCode;
@@ -241,6 +263,21 @@ const DUPLICATE_EVIDENCE_WORDING: EvidenceFormatterMap = {
     const shared = pickSharedAlias(leftLabel, rightLabel);
     return shared ? `Both go by "${shared}"` : "Both go by the same name";
   },
+  bank_shared_covered_purchase: () =>
+    "Both charges are covered by the same purchase",
+  bank_same_statement_snapshot: () => "Both appear in the same bank statement",
+  bank_cross_snapshot_twin: ({ amountMinor, daysApart }) =>
+    `Same account, merchant, and amount (${formatUsdMinor(amountMinor)}) from two bank sources, ${formatDaysApart(daysApart)}`,
+  bank_twin_charge: ({ amountMinor, daysApart, disjointSnapshots }) =>
+    disjointSnapshots
+      ? `Same account, merchant, and amount (${formatUsdMinor(amountMinor)}) from two bank sources, ${formatDaysApart(daysApart)}`
+      : `Same account, merchant, and amount (${formatUsdMinor(amountMinor)}), ${formatDaysApart(daysApart)}`,
+  bank_twin_overlapping_snapshot: ({ amountMinor, daysApart }) =>
+    `Same account, merchant, and amount (${formatUsdMinor(amountMinor)}), ${formatDaysApart(daysApart)}, with overlapping statement rows`,
+  bank_posting_lag_twin: ({ amountMinor, daysApart }) =>
+    `Same account, merchant, and amount (${formatUsdMinor(amountMinor)}), ${formatDaysApart(daysApart)}`,
+  bank_same_day_cross_snapshot_amount: ({ amountMinor }) =>
+    `Same account and amount (${formatUsdMinor(amountMinor)}) on the same day from two bank sources, with different descriptions`,
 };
 
 /** Format one structured evidence item using the central wording catalog. */

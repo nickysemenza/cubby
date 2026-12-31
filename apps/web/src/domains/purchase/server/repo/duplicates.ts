@@ -1309,14 +1309,14 @@ export const PURCHASE_DUPLICATE_OPEN_CAP = 200;
 
 /**
  * Purchase registration for the shared Likely duplicates list.
- * Kept inactive (`active: false`) while legacy Purchase detectors still open cards;
- * `merge` is omitted until merge undo exists.
+ * `merge` is omitted until Purchase merges can be undone; until then a row
+ * offers Compare and Keep separate.
  */
 export const purchaseDuplicateType = defineDuplicateType({
   entity: "purchase",
   label: "Purchases",
   singularLabel: "Purchase",
-  active: false,
+  active: true,
   volumeBudget: PURCHASE_DUPLICATE_OPEN_CAP,
   detector: purchaseDuplicateDetector,
   loadDisplay: loadPurchaseDuplicateDisplay,

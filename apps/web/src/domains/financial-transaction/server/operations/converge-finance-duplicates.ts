@@ -22,7 +22,6 @@ import {
   type PurchaseDuplicateQuestion,
   PURCHASE_WINDOW_DAYS,
   type RefundPurchaseCandidate,
-  type TwinConvergenceAction,
 } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import {
   matchP2pReimbursementToPurchase,
@@ -67,7 +66,6 @@ import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/
 import { createLogger } from "~/server/observability/log";
 import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
 
-const TWIN_CLUSTER = "financeTwinDuplicate";
 const PURCHASE_CLUSTER = "purchaseDuplicate";
 /** Leave headroom before the page deadline so the current merge finishes before placed-fetch timeout. */
 const CONVERGE_PAGE_HEADROOM_MS = 5_000;
@@ -75,7 +73,6 @@ const DEFAULT_MAX_FINANCE_MERGES = 6;
 const DEFAULT_MAX_P2P_BOOKINGS = 8;
 const DEFAULT_MAX_REFUND_BOOKINGS = 8;
 
-type TwinQuestion = Extract<TwinConvergenceAction, { kind: "open_question" }>;
 type PurchaseAutoMerge = Extract<
   PurchaseConvergenceAction,
   { kind: "auto_merge" }
@@ -101,40 +98,6 @@ const distinctAction = (label: string): NeedsYouQuestionAction => ({
   kind: "keep_distinct",
   payload: {},
 });
-
-/**
- * A twin card names the keeper first, so `merge_same` folds the copy into it.
- * `mergeTwinFinancialTransactions` refuses a pair whose sides both hold
- * allocations, so such a card offers no merge and says what blocks it.
- */
-function twinQuestion({
-  keeper,
-  loser,
-  urgency,
-}: TwinQuestion): UpsertNeedsYouQuestionInput {
-  const bothAllocated =
-    keeper.allocations.length > 0 && loser.allocations.length > 0;
-  return {
-    dedupeKey: `duplicate:twin:${identityPairKey("financialTransaction", keeper.id, loser.id)}`,
-    kind: "duplicate_or_conflict",
-    urgency,
-    clusterKey: TWIN_CLUSTER,
-    prompt: bothAllocated
-      ? "These two charges look like one charge listed twice, but each already pays for a Purchase, so they cannot merge here. Remove the copy's Purchase allocation first, or keep them as separate charges."
-      : "Are these two charges on one account, for the same amount and merchant within a day, one charge listed twice?",
-    primaryEntity: "financialTransaction",
-    primaryEntityId: keeper.id,
-    primaryShortcode: keeper.shortcode,
-    secondaryEntity: "financialTransaction",
-    secondaryEntityId: loser.id,
-    secondaryShortcode: loser.shortcode,
-    actions: [
-      ...(bothAllocated ? [] : [sameAction("financialTransaction", loser)]),
-      distinctAction("Separate charges"),
-    ],
-    metadata: { duplicate: "twin_transaction" },
-  };
-}
 
 /**
  * A Purchase card names the settled Purchase first; merging keeps its money.
@@ -520,9 +483,7 @@ export async function convergeFinanceDuplicatesPage(
     candidates: transactions,
     distinctPairs,
   });
-  const questions = twinActions.flatMap((action) =>
-    action.kind === "open_question" ? [twinQuestion(action)] : [],
-  );
+  const questions: UpsertNeedsYouQuestionInput[] = [];
   const twinMerges = twinActions.flatMap((action) =>
     action.kind === "auto_merge" ? [action] : [],
   );

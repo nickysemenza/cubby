@@ -164,11 +164,11 @@ type TransactionColumns = Record<
   AnyPgColumn
 >;
 
-const effectiveDate = (table: TransactionColumns) =>
+export const effectiveDate = (table: TransactionColumns) =>
   sql<string>`coalesce(${table.postedDate}, ${table.transactionDate})`;
 
 /** A live, unpaired, non-void purchase charge with a date. */
-const twinEligible = (table: TransactionColumns) =>
+export const twinEligible = (table: TransactionColumns) =>
   and(
     notDeleted(table),
     eq(table.kind, financialTransactionKind.enum.purchase),
@@ -196,6 +196,141 @@ export function loadChargeSources(db: Database, ids: FinancialTransactionId[]) {
         isNull(sourceTransactionRecord.withdrawnAt),
       ),
     );
+}
+
+/**
+ * Hydrate all `twinEligible` transactions in the requested `(accountId, amount)`
+ * groups that have a peer within `windowDays`, along with their live statement
+ * sources and allocations.
+ */
+export async function loadTwinGroupCandidates(
+  db: Database,
+  groups: readonly { accountId: string; amount: string }[],
+  windowDays = 1,
+): Promise<
+  (TwinTransactionCandidate & { readonly id: FinancialTransactionId })[]
+> {
+  if (groups.length === 0) return [];
+  const q = repositoryQueries(db);
+  const twin = alias(financialTransaction, "twin");
+  const wanted = requestedRows(
+    groups,
+    { accountId: "uuid", amount: "numeric" },
+    "twin_groups",
+  );
+  const rows = await q
+    .select({
+      id: financialTransaction.id,
+      shortcode: financialTransaction.shortcode,
+      accountId: financialTransaction.accountId,
+      amountMinor: financialTransaction.amount,
+      date: effectiveDate(financialTransaction),
+      merchant: financialTransaction.merchant,
+      rawDescription: financialTransaction.rawDescription,
+      status: financialTransaction.status,
+      proofTier: financialTransaction.proofTier,
+      createdAt: financialTransaction.createdAt,
+    })
+    .from(financialTransaction)
+    .where(
+      and(
+        twinEligible(financialTransaction),
+        sql`EXISTS (
+          SELECT 1 FROM ${wanted.from}
+          WHERE ${wanted.col("accountId")} = ${financialTransaction.accountId}
+            AND ${wanted.col("amount")}::bigint = ${financialTransaction.amount}
+        )`,
+        exists(
+          q
+            .select({ id: twin.id })
+            .from(twin)
+            .where(
+              and(
+                eq(twin.accountId, financialTransaction.accountId),
+                eq(twin.amount, financialTransaction.amount),
+                ne(twin.id, financialTransaction.id),
+                sql`abs(${effectiveDate(twin)} - ${effectiveDate(financialTransaction)}) <= ${windowDays}`,
+                twinEligible(twin),
+              ),
+            ),
+        ),
+      ),
+    )
+    .orderBy(
+      asc(financialTransaction.accountId),
+      asc(financialTransaction.amount),
+      asc(effectiveDate(financialTransaction)),
+      asc(financialTransaction.id),
+    );
+  if (rows.length === 0) return [];
+  const ids = rows.map((row) => row.id);
+
+  const [records, allocations] = await Promise.all([
+    loadChargeSources(db, ids),
+    q
+      .select({
+        transactionId: financialTransactionAllocation.transactionId,
+        purchaseId: financialTransactionAllocation.purchaseId,
+        purchaseStatedTotalMinor: purchase.statedTotal,
+      })
+      .from(financialTransactionAllocation)
+      .innerJoin(
+        purchase,
+        and(
+          eq(purchase.id, financialTransactionAllocation.purchaseId),
+          notDeleted(purchase),
+        ),
+      )
+      .where(
+        and(
+          inArray(financialTransactionAllocation.transactionId, ids),
+          notDeleted(financialTransactionAllocation),
+        ),
+      ),
+  ]);
+  const purchaseIds = [...new Set(allocations.map((row) => row.purchaseId))];
+  const sums =
+    purchaseIds.length === 0
+      ? []
+      : await q
+          .select({
+            purchaseId: financialTransactionAllocation.purchaseId,
+            total: sum(financialTransactionAllocation.amountMinor),
+          })
+          .from(financialTransactionAllocation)
+          .innerJoin(
+            financialTransaction,
+            and(
+              eq(
+                financialTransaction.id,
+                financialTransactionAllocation.transactionId,
+              ),
+              notDeleted(financialTransaction),
+            ),
+          )
+          .where(
+            and(
+              inArray(financialTransactionAllocation.purchaseId, purchaseIds),
+              notDeleted(financialTransactionAllocation),
+            ),
+          )
+          .groupBy(financialTransactionAllocation.purchaseId);
+  const sumByPurchase = new Map(
+    sums.map((row) => [row.purchaseId, BigInt(row.total ?? "0")]),
+  );
+
+  return rows.map((row) => ({
+    ...row,
+    proofTier: row.proofTier satisfies ProofTier,
+    sourceRecords: records.filter((record) => record.transactionId === row.id),
+    allocations: allocations
+      .filter((allocation) => allocation.transactionId === row.id)
+      .map((allocation) => ({
+        purchaseId: allocation.purchaseId,
+        purchaseStatedTotalMinor: allocation.purchaseStatedTotalMinor,
+        purchaseAllocationSum: sumByPurchase.get(allocation.purchaseId) ?? 0n,
+      })),
+  }));
 }
 
 /**
@@ -254,127 +389,14 @@ export async function loadTwinTransactionCandidates(
   if (more) groups.pop();
   const nextGroup = more ? groups.at(-1)! : null;
   if (!groups.length) return { candidates: [], nextGroup };
-  const wanted = requestedRows(
+  const candidates = await loadTwinGroupCandidates(
+    db,
     groups.map(({ accountId, amount }) => ({
       accountId,
       amount: String(amount),
     })),
-    { accountId: "uuid", amount: "numeric" },
-    "twin_groups",
+    1,
   );
-  const rows = await q
-    .select({
-      id: financialTransaction.id,
-      shortcode: financialTransaction.shortcode,
-      accountId: financialTransaction.accountId,
-      amountMinor: financialTransaction.amount,
-      date: effectiveDate(financialTransaction),
-      merchant: financialTransaction.merchant,
-      rawDescription: financialTransaction.rawDescription,
-      status: financialTransaction.status,
-      proofTier: financialTransaction.proofTier,
-      createdAt: financialTransaction.createdAt,
-    })
-    .from(financialTransaction)
-    .where(
-      and(
-        twinEligible(financialTransaction),
-        sql`EXISTS (
-          SELECT 1 FROM ${wanted.from}
-          WHERE ${wanted.col("accountId")} = ${financialTransaction.accountId}
-            AND ${wanted.col("amount")}::bigint = ${financialTransaction.amount}
-        )`,
-        exists(
-          q
-            .select({ id: twin.id })
-            .from(twin)
-            .where(
-              and(
-                eq(twin.accountId, financialTransaction.accountId),
-                eq(twin.amount, financialTransaction.amount),
-                ne(twin.id, financialTransaction.id),
-                sql`abs(${effectiveDate(twin)} - ${effectiveDate(financialTransaction)}) <= 1`,
-                twinEligible(twin),
-              ),
-            ),
-        ),
-      ),
-    )
-    .orderBy(
-      asc(financialTransaction.accountId),
-      asc(financialTransaction.amount),
-      asc(effectiveDate(financialTransaction)),
-      asc(financialTransaction.id),
-    );
-  if (rows.length === 0) return { candidates: [], nextGroup };
-  const ids = rows.map((row) => row.id);
-
-  const [records, allocations] = await Promise.all([
-    loadChargeSources(db, ids),
-    q
-      .select({
-        transactionId: financialTransactionAllocation.transactionId,
-        purchaseId: financialTransactionAllocation.purchaseId,
-        purchaseStatedTotalMinor: purchase.statedTotal,
-      })
-      .from(financialTransactionAllocation)
-      .innerJoin(
-        purchase,
-        and(
-          eq(purchase.id, financialTransactionAllocation.purchaseId),
-          notDeleted(purchase),
-        ),
-      )
-      .where(
-        and(
-          inArray(financialTransactionAllocation.transactionId, ids),
-          notDeleted(financialTransactionAllocation),
-        ),
-      ),
-  ]);
-  const purchaseIds = [...new Set(allocations.map((row) => row.purchaseId))];
-  const sums =
-    purchaseIds.length === 0
-      ? []
-      : await q
-          .select({
-            purchaseId: financialTransactionAllocation.purchaseId,
-            total: sum(financialTransactionAllocation.amountMinor),
-          })
-          .from(financialTransactionAllocation)
-          .innerJoin(
-            financialTransaction,
-            and(
-              eq(
-                financialTransaction.id,
-                financialTransactionAllocation.transactionId,
-              ),
-              notDeleted(financialTransaction),
-            ),
-          )
-          .where(
-            and(
-              inArray(financialTransactionAllocation.purchaseId, purchaseIds),
-              notDeleted(financialTransactionAllocation),
-            ),
-          )
-          .groupBy(financialTransactionAllocation.purchaseId);
-  const sumByPurchase = new Map(
-    sums.map((row) => [row.purchaseId, BigInt(row.total ?? "0")]),
-  );
-
-  const candidates = rows.map((row) => ({
-    ...row,
-    proofTier: row.proofTier satisfies ProofTier,
-    sourceRecords: records.filter((record) => record.transactionId === row.id),
-    allocations: allocations
-      .filter((allocation) => allocation.transactionId === row.id)
-      .map((allocation) => ({
-        purchaseId: allocation.purchaseId,
-        purchaseStatedTotalMinor: allocation.purchaseStatedTotalMinor,
-        purchaseAllocationSum: sumByPurchase.get(allocation.purchaseId) ?? 0n,
-      })),
-  }));
   return { candidates, nextGroup };
 }
 
