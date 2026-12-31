@@ -1694,7 +1694,7 @@ async function runLocationInventoryJob(
   }
 }
 
-async function runDerivedCatchUpPostWork(db: Database): Promise<void> {
+export async function runDerivedCatchUpPostWork(db: Database): Promise<void> {
   const [
     { refreshDirtyCoachingMembers },
     { USDAClient },
@@ -1718,15 +1718,34 @@ async function runDerivedCatchUpPostWork(db: Database): Promise<void> {
     minAgeMs: 120_000,
     limit: 100,
   });
-  const healthBackfill = await backfillPendingHealthDays(db);
-  const healthReconcile = archiveBucket
-    ? await reconcilePendingHealthTombstones(db, archiveBucket, {
-        maxStreams: 6,
-      })
-    : { reconciledStreams: 0, reconciledTombstones: 0, more: false };
+  let healthBackfill: { more: boolean } = { more: false };
+  let healthReconcile: { more: boolean } = { more: false };
   let healthArchive: { more: boolean } = { more: false };
   try {
+    try {
+      healthBackfill = await backfillPendingHealthDays(db);
+    } catch (backfillError) {
+      // SILENT: isolate backfill failures so tombstone reconciliation,
+      // archival, and trailing PHI deletion drain still execute.
+      log.error("Health day backfill failed during derived_catch_up", {
+        error: backfillError,
+      });
+    }
     if (archiveBucket) {
+      try {
+        healthReconcile = await reconcilePendingHealthTombstones(
+          db,
+          archiveBucket,
+          { maxStreams: 6 },
+        );
+      } catch (reconcileError) {
+        // SILENT: isolate tombstone reconciliation failures so archival and
+        // trailing PHI deletion drain still execute.
+        log.error(
+          "Health tombstone reconciliation failed during derived_catch_up",
+          { error: reconcileError },
+        );
+      }
       healthArchive = await archivePendingHealthReadings(db, archiveBucket, {
         maxMonths: 6,
         pruneAfterArchive: true,
@@ -1734,7 +1753,8 @@ async function runDerivedCatchUpPostWork(db: Database): Promise<void> {
     }
   } finally {
     // Best-effort trailing drain for newly superseded or rolled-back keys;
-    // wrapped so archival errors still never skip deletion drain.
+    // wrapped so backfill, reconciliation, or archival errors still never skip
+    // deletion drain.
     await drainPendingHealthArchiveDeletions(db, archiveBucket, {
       minAgeMs: 120_000,
       limit: 100,

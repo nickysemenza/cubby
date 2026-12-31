@@ -1,0 +1,163 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  UUID_BLOOM_K,
+  createMemoryR2Bucket,
+  streamArchiveSegmentRecords,
+  streamMergeAndEncodeHealthArchiveSegment,
+  uuidBloomHashes,
+  verifyArchiveObject,
+  type ArchivedHealthSample,
+} from "./health-archive-r2";
+
+function makeSynthUuid(index: number): string {
+  return `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`;
+}
+
+async function* yieldSyntheticSamplesDesc(
+  count: number,
+  offsetMs: number,
+  uuidBase: number,
+): AsyncGenerator<ArchivedHealthSample, void, void> {
+  const baseMs = Date.UTC(2025, 0, 31, 23, 59, 59, 0);
+  for (let i = 0; i < count; i++) {
+    const ts = new Date(baseMs - i * 2_000 - offsetMs).toISOString();
+    yield {
+      uuid: makeSynthUuid(uuidBase + i),
+      start: ts,
+      end: ts,
+      value: 60 + (i % 40),
+      source: "Watch",
+      unit: "count/min",
+      envelope: "{}",
+      parts: 0,
+      flags: 0,
+      label: null,
+      extra: null,
+    };
+  }
+}
+
+describe("health-archive-r2 streaming merge & Bloom invariants", () => {
+  it("keeps uuidBloomHashes (h1 + i * h2) strictly non-negative and within safe integer bounds for k = 22", () => {
+    expect(UUID_BLOOM_K).toBe(22);
+    const maxAllowed = 22 * 2 ** 31;
+    expect(maxAllowed).toBeLessThan(Number.MAX_SAFE_INTEGER);
+    for (let i = 0; i < 1_000; i++) {
+      const [h1, h2] = uuidBloomHashes(makeSynthUuid(i + 1));
+      expect(h1).toBeGreaterThanOrEqual(0);
+      expect(h2).toBeGreaterThanOrEqual(1);
+      expect(h2 % 2).toBe(1);
+      const maxProbe = h1 + (UUID_BLOOM_K - 1) * h2;
+      expect(maxProbe).toBeGreaterThanOrEqual(0);
+      expect(maxProbe).toBeLessThanOrEqual(maxAllowed);
+      expect(Number.isSafeInteger(maxProbe)).toBe(true);
+    }
+  });
+
+  it("streams 200,000 interleaved rows through 2-way merge, gzip encode, and O(1)-record verifyArchiveObject with bounded memory", async () => {
+    const half = 100_000;
+    const total = half * 2;
+    const mem = createMemoryR2Bucket();
+
+    const baselineHeap = process.memoryUsage().heapUsed;
+    let peakHeap = baselineHeap;
+    const sampleHeap = () => {
+      const current = process.memoryUsage().heapUsed;
+      if (current > peakHeap) peakHeap = current;
+    };
+
+    const hotStream = (async function* () {
+      let seen = 0;
+      for await (const rec of yieldSyntheticSamplesDesc(half, 0, 1)) {
+        seen++;
+        if (seen % 10_000 === 0) sampleHeap();
+        yield rec;
+      }
+    })();
+    const coldStream = yieldSyntheticSamplesDesc(half, 1_000, 1_000_000);
+
+    const encoded = await streamMergeAndEncodeHealthArchiveSegment(
+      hotStream,
+      coldStream,
+      total,
+    );
+    sampleHeap();
+
+    expect(encoded.sampleCount).toBe(total);
+    expect(encoded.byteSize).toBeGreaterThan(0);
+    expect(encoded.minStart).toBeInstanceOf(Date);
+    expect(encoded.maxStart).toBeInstanceOf(Date);
+    expect(encoded.uuidBloom.byteLength).toBe((total * 32) / 8);
+
+    const objectKey = "health/synth/1/2025-01/streaming-200k.ndjson.gz";
+    await mem.bucket.put(objectKey, encoded.bytes);
+
+    const { verification, records, isSortedDesc } = await verifyArchiveObject(
+      mem.bucket,
+      {
+        segmentId: "streaming-200k",
+        objectKey,
+        byteSize: encoded.byteSize,
+        sha256: encoded.sha256,
+        sampleCount: encoded.sampleCount,
+        minStart: encoded.minStart!,
+        maxStart: encoded.maxStart!,
+        minEnd: encoded.minEnd!,
+        maxEnd: encoded.maxEnd!,
+        erasedAt: null,
+      },
+      { collectRecords: false },
+    );
+    sampleHeap();
+
+    expect(verification.ok).toBe(true);
+    expect(verification.errors).toEqual([]);
+    expect(records).toEqual([]);
+    expect(isSortedDesc).toBe(true);
+
+    // Stream-scan to verify exact record count, strict descending order, and Bloom membership.
+    let scanned = 0;
+    let prevStart: string | null = null;
+    let prevUuid: string | null = null;
+    const sampledUuids: string[] = [];
+    const found = await streamArchiveSegmentRecords(
+      mem.bucket,
+      objectKey,
+      (rec) => {
+        scanned++;
+        if (prevStart !== null && prevUuid !== null) {
+          const ordered =
+            prevStart > rec.start ||
+            (prevStart === rec.start && prevUuid > rec.uuid);
+          if (!ordered) {
+            throw new Error(
+              `Out-of-order record at index ${scanned}: ${prevStart}/${prevUuid} before ${rec.start}/${rec.uuid}`,
+            );
+          }
+        }
+        prevStart = rec.start;
+        prevUuid = rec.uuid;
+        if (scanned % 25_000 === 0) {
+          sampledUuids.push(rec.uuid);
+          sampleHeap();
+        }
+      },
+    );
+    expect(found).toBe(true);
+    expect(scanned).toBe(total);
+    expect(sampledUuids).toHaveLength(total / 25_000);
+
+    const bitCount = encoded.uuidBloom.byteLength * 8;
+    for (const uuid of sampledUuids) {
+      const [h1, h2] = uuidBloomHashes(uuid);
+      for (let k = 0; k < UUID_BLOOM_K; k++) {
+        const pos = (h1 + k * h2) % bitCount;
+        expect((encoded.uuidBloom[pos >> 3]! >> (pos & 7)) & 1).toBe(1);
+      }
+    }
+
+    const peakHeapDeltaMiB = (peakHeap - baselineHeap) / (1024 * 1024);
+    expect(peakHeapDeltaMiB).toBeLessThan(100);
+  });
+});
