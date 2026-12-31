@@ -1,6 +1,6 @@
 import type { ControlledMailImportInput } from "@cubby/schemas/mail-coverage-control";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
@@ -39,11 +39,6 @@ export function ImportMailHistoryDialog({
     success: "Mail history import requested",
     error: "Couldn't import mail history",
   });
-  const prevOpenRef = useRef(open);
-  useEffect(() => {
-    if (!open && prevOpenRef.current) start.reset();
-    prevOpenRef.current = open;
-  }, [open, start]);
   const changeOpen = (nextOpen: boolean) => {
     if (!nextOpen) start.reset();
     onOpenChange(nextOpen);

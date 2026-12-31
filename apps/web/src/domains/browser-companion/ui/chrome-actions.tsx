@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -298,13 +298,6 @@ export function ReconciliationDialog({
     setFrom("");
     setTo("");
   };
-  const prevOpenRef = useRef(open);
-  useEffect(() => {
-    if (open && !prevOpenRef.current) {
-      resetDraft();
-    }
-    prevOpenRef.current = open;
-  }, [open]);
 
   const start = async () => {
     const startDate = account ? from.trim() : "";

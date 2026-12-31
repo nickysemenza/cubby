@@ -9,8 +9,8 @@ import {
   joinFilterList,
 } from "@cubby/schemas/filter-sentinel-fields";
 import type {
-  LedgerPartyShortcode,
   VendorAccountShortcode,
+  VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import { Link } from "@tanstack/react-router";
 import type * as React from "react";
@@ -18,7 +18,6 @@ import { useState } from "react";
 
 import { ControlledReconciliationDialog } from "~/domains/browser-companion/ui/chrome-actions";
 import { ImportMailHistoryDialog } from "~/domains/email/ui/import-mail-history";
-import { useHouseholdMembers } from "~/domains/ledger-party/ui/member-scope";
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -27,16 +26,12 @@ import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 
 type RowDialogKind = "fill_gaps" | "import_mail_history";
 
-function buildChargesSearch(account: BackgroundGoalAccount) {
-  const rawMerchant =
-    account.measures?.kind === "charges"
-      ? account.measures.merchant
-      : account.label === "Unknown merchant"
-        ? null
-        : account.label;
-  const trimmedMerchant = rawMerchant?.trim() || null;
-  const merchantExact = trimmedMerchant
-    ? joinFilterList([encodeFilterLiteral(trimmedMerchant)])
+function buildChargesSearch(
+  account: BackgroundGoalAccount,
+  merchant: string | null,
+) {
+  const merchantExact = merchant
+    ? joinFilterList([encodeFilterLiteral(merchant)])
     : FILTER_NONE;
   const accountOwner = account.memberShortcode ?? FILTER_NONE;
   return {
@@ -58,32 +53,52 @@ function hasPotentialMenuItems(
     case "research_products":
       return Boolean(account?.vendorAccountId);
     case "match_payments":
-      return account !== null;
+      return account?.measures?.kind === "charges";
     default:
       return false;
   }
 }
 
-function OwnerGatedMenuItems({
-  goalId,
-  vendorAccountId,
-  ownerShortcode,
+function OpenRecordItem({
+  id,
+  label,
+}: {
+  id: VendorAccountShortcode | VendorShortcode;
+  label: string;
+}) {
+  return (
+    <DropdownMenuItem
+      render={<Link to="/$shortcode" params={{ shortcode: id }} />}
+    >
+      {label}
+    </DropdownMenuItem>
+  );
+}
+
+function GoalRowMenuItems({
+  goal,
+  account,
   onOpenDialog,
 }: {
-  goalId: "import_order_email" | "itemize_purchases";
-  vendorAccountId: VendorAccountShortcode;
-  ownerShortcode: LedgerPartyShortcode | null;
+  goal: BackgroundGoalEntry;
+  account: BackgroundGoalAccount | null;
   onOpenDialog: (dialog: RowDialogKind) => void;
 }) {
-  const { selfMember } = useHouseholdMembers();
-  const viewerOwnsAccount = Boolean(
-    ownerShortcode && selfMember && selfMember.shortcode === ownerShortcode,
-  );
+  const vendorAccountId = account?.vendorAccountId;
+  switch (goal.id) {
+    case "sort_retained_mail":
+      return (
+        <DropdownMenuItem
+          render={<Link to="/system/background" search={{ view: "mail" }} />}
+        >
+          Order coverage
+        </DropdownMenuItem>
+      );
 
-  if (goalId === "import_order_email") {
-    return (
-      <>
-        {viewerOwnsAccount ? (
+    case "import_order_email":
+      if (!vendorAccountId) return null;
+      return (
+        <>
           <DropdownMenuItem
             render={
               <Link
@@ -98,8 +113,6 @@ function OwnerGatedMenuItems({
           >
             View emails
           </DropdownMenuItem>
-        ) : null}
-        {viewerOwnsAccount ? (
           <DropdownMenuItem
             render={
               <Link
@@ -110,124 +123,50 @@ function OwnerGatedMenuItems({
           >
             Order coverage
           </DropdownMenuItem>
-        ) : null}
-        <DropdownMenuItem
-          render={
-            <Link to="/$shortcode" params={{ shortcode: vendorAccountId }} />
-          }
-        >
-          Open account
-        </DropdownMenuItem>
-        {viewerOwnsAccount ? (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onClick={() => onOpenDialog("import_mail_history")}
-            >
-              Import mail history
-            </DropdownMenuItem>
-          </>
-        ) : null}
-      </>
-    );
-  }
-
-  return (
-    <>
-      {viewerOwnsAccount ? (
-        <DropdownMenuItem onClick={() => onOpenDialog("fill_gaps")}>
-          Fill gaps
-        </DropdownMenuItem>
-      ) : null}
-      <DropdownMenuItem
-        render={
-          <Link to="/$shortcode" params={{ shortcode: vendorAccountId }} />
-        }
-      >
-        Open account
-      </DropdownMenuItem>
-    </>
-  );
-}
-
-function GoalRowMenuItems({
-  goal,
-  source,
-  account,
-  onOpenDialog,
-}: {
-  goal: BackgroundGoalEntry;
-  source: BackgroundGoalSource;
-  account: BackgroundGoalAccount | null;
-  onOpenDialog: (dialog: RowDialogKind) => void;
-}) {
-  switch (goal.id) {
-    case "sort_retained_mail":
-      return (
-        <DropdownMenuItem
-          render={<Link to="/system/background" search={{ view: "mail" }} />}
-        >
-          Order coverage
-        </DropdownMenuItem>
+          <OpenRecordItem id={vendorAccountId} label="Open account" />
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => onOpenDialog("import_mail_history")}>
+            Import mail history
+          </DropdownMenuItem>
+        </>
       );
 
-    case "import_order_email":
-    case "itemize_purchases": {
-      const vendorAccountId = account?.vendorAccountId;
+    case "itemize_purchases":
       if (!vendorAccountId) return null;
       return (
-        <OwnerGatedMenuItems
-          goalId={goal.id}
-          vendorAccountId={vendorAccountId}
-          ownerShortcode={account.memberShortcode ?? source.memberShortcode}
-          onOpenDialog={onOpenDialog}
-        />
+        <>
+          <DropdownMenuItem onClick={() => onOpenDialog("fill_gaps")}>
+            Fill gaps
+          </DropdownMenuItem>
+          <OpenRecordItem id={vendorAccountId} label="Open account" />
+        </>
       );
-    }
 
     case "match_payments": {
-      if (!account) return null;
+      if (account?.measures?.kind !== "charges") return null;
       return (
         <>
           <DropdownMenuItem
             render={
               <Link
                 to="/financial-transactions"
-                search={buildChargesSearch(account)}
+                search={buildChargesSearch(account, account.measures.merchant)}
               />
             }
           >
             View charges
           </DropdownMenuItem>
           {account.vendorId ? (
-            <DropdownMenuItem
-              render={
-                <Link
-                  to="/$shortcode"
-                  params={{ shortcode: account.vendorId }}
-                />
-              }
-            >
-              Open vendor
-            </DropdownMenuItem>
+            <OpenRecordItem id={account.vendorId} label="Open vendor" />
           ) : null}
         </>
       );
     }
 
-    case "research_products": {
-      const vendorAccountId = account?.vendorAccountId;
-      if (!vendorAccountId) return null;
-      return (
-        <DropdownMenuItem
-          render={
-            <Link to="/$shortcode" params={{ shortcode: vendorAccountId }} />
-          }
-        >
-          Open account
-        </DropdownMenuItem>
-      );
-    }
+    case "research_products":
+      return vendorAccountId ? (
+        <OpenRecordItem id={vendorAccountId} label="Open account" />
+      ) : null;
 
     default:
       return null;
@@ -262,7 +201,6 @@ export function GoalRowMenu(props: {
         items={() => (
           <GoalRowMenuItems
             goal={goal}
-            source={source}
             account={account}
             onOpenDialog={setOpenDialog}
           />

@@ -246,7 +246,7 @@ describe("GoalRowMenu", () => {
     ).toHaveAttribute("href", "/system/background?view=mail");
     sortRender.unmount();
 
-    // import_order_email (owner): View emails, Order coverage, Open account, LAST Import mail history
+    // import_order_email : View emails, Order coverage, Open account, LAST Import mail history
     const importRender = render(
       <GoalRowMenu
         goal={makeGoal("import_order_email")}
@@ -288,7 +288,7 @@ describe("GoalRowMenu", () => {
     ).toHaveAttribute("href", `/${ACCT_ALEX}`);
     importRender.unmount();
 
-    // import_order_email (another member's account): omits owner-only actions, keeps Open account
+    // import_order_email (another member's account): the same actions, since members share permissions
     const otherImportRender = render(
       <GoalRowMenu
         goal={makeGoal("import_order_email")}
@@ -304,10 +304,15 @@ describe("GoalRowMenu", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Actions for Example Grocer · Sam" }),
     );
-    expect(menuItemLabels()).toEqual(["Open account"]);
+    expect(menuItemLabels()).toEqual([
+      "View emails",
+      "Order coverage",
+      "Open account",
+      "Import mail history",
+    ]);
     otherImportRender.unmount();
 
-    // itemize_purchases (owner): Fill gaps, Open account
+    // itemize_purchases : Fill gaps, Open account
     const itemizeRender = render(
       <GoalRowMenu
         goal={makeGoal("itemize_purchases")}
@@ -321,25 +326,6 @@ describe("GoalRowMenu", () => {
     );
     expect(menuItemLabels()).toEqual(["Fill gaps", "Open account"]);
     itemizeRender.unmount();
-
-    // itemize_purchases (another member's account): omits Fill gaps, keeps Open account
-    const otherItemizeRender = render(
-      <GoalRowMenu
-        goal={makeGoal("itemize_purchases")}
-        source={makeSource({ memberShortcode: SAM })}
-        account={makeAccount({
-          vendorAccountId: ACCT_SAM,
-          memberShortcode: SAM,
-          label: "Example Grocer · Sam",
-        })}
-      />,
-      { wrapper: harness!.wrapper },
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Actions for Example Grocer · Sam" }),
-    );
-    expect(menuItemLabels()).toEqual(["Open account"]);
-    otherItemizeRender.unmount();
 
     // match_payments (known vendor): View charges, Open vendor
     const chargesKnownRender = render(
