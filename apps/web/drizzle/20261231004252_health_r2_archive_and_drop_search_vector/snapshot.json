@@ -2,12 +2,31 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "8915edc5-48d6-429f-861f-1f65db685a25",
+  "id": "d94d63e6-2613-4576-9d20-8da60fae8a3b",
   "prevIds": [
     "7f1d9f54-1c9e-43e1-bf94-25bdb931efa8",
     "7a652c56-822b-4661-b64a-4c1788e962c1"
   ],
   "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "HealthArchiveDeletion"
+      ],
+      "writes": [
+        "s|tbl|public.HealthArchiveDeletion",
+        "n|tbl|public.HealthArchiveDeletion",
+        "e|tbl|public.HealthArchiveDeletion",
+        "n|rel|public.HealthArchiveDeletion",
+        "n|type|public.HealthArchiveDeletion",
+        "n|rel|public.HealthArchiveDeletion_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
     {
       "statementType": "create_table",
       "statementTarget": [
@@ -163,6 +182,27 @@
       ]
     },
     {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "HealthReadingLocator",
+        "HealthReadingLocator_stream_live_start_idx"
+      ],
+      "writes": [
+        "s|idx|public.HealthReadingLocator_stream_live_start_idx",
+        "n|idx|public.HealthReadingLocator_stream_live_start_idx",
+        "e|idx|public.HealthReadingLocator_stream_live_start_idx",
+        "n|rel|public.HealthReadingLocator_stream_live_start_idx"
+      ],
+      "reads": [
+        "n|tbl|public.HealthReadingLocator",
+        "n|sch|public",
+        "n|col|public.HealthReadingLocator.streamId",
+        "n|col|public.HealthReadingLocator.start"
+      ]
+    },
+    {
       "statementType": "create_fk",
       "statementTarget": [
         "table",
@@ -237,6 +277,15 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "name": "HealthArchiveDeletion",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "name": "HealthArchiveSegment",
         "isRlsEnabled": false,
         "entityType": "tables"
@@ -249,6 +298,86 @@
         "name": "HealthReadingLocator",
         "isRlsEnabled": false,
         "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveDeletion",
+        "name": "objectKey",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveDeletion",
+        "name": "memberId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveDeletion",
+        "name": "enqueuedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveDeletion",
+        "name": "attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveDeletion",
+        "name": "lastError",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
       }
     },
     {
@@ -690,6 +819,36 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "HealthReadingLocator",
+        "name": "HealthReadingLocator_stream_live_start_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "streamId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "start",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"deleted\" = false AND \"start\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "HealthArchiveSegment",
         "name": "HealthArchiveSegment_streamId_HealthStream_id_fkey",
         "nameExplicit": false,
@@ -755,6 +914,19 @@
         "columns": [
           "streamId",
           "uuid"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "HealthArchiveDeletion",
+        "name": "HealthArchiveDeletion_pkey",
+        "columns": [
+          "objectKey"
         ],
         "nameExplicit": false,
         "entityType": "pks"

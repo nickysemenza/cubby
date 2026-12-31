@@ -250,7 +250,28 @@ export const healthReadingLocator = pgTable(
     end: timestamp("end"),
     deleted: boolean("deleted").notNull().default(false),
   },
-  (t) => [primaryKey({ columns: [t.streamId, t.uuid] })],
+  (t) => [
+    primaryKey({ columns: [t.streamId, t.uuid] }),
+    index("HealthReadingLocator_stream_live_start_idx")
+      .on(t.streamId, t.start)
+      .where(sql`${t.deleted} = false AND ${t.start} IS NOT NULL`),
+  ],
 );
 
 export type HealthReadingLocatorRow = typeof healthReadingLocator.$inferSelect;
+
+/**
+ * Durable outbox of R2 health archive object keys queued for deletion during
+ * consent erasure. Rows are inserted in the same transaction that removes the
+ * health DB state and deleted only after `bucket.delete` succeeds.
+ */
+export const healthArchiveDeletion = pgTable("HealthArchiveDeletion", {
+  objectKey: text("objectKey").primaryKey(),
+  memberId: uuid("memberId").notNull().$type<LedgerPartyId>(),
+  enqueuedAt: timestamp("enqueuedAt").notNull().defaultNow(),
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("lastError"),
+});
+
+export type HealthArchiveDeletionRow =
+  typeof healthArchiveDeletion.$inferSelect;

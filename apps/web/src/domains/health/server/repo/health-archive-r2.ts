@@ -27,6 +27,7 @@ import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { arrayElement } from "~/server/db/helpers/array-param";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
+  healthArchiveDeletion,
   healthArchiveSegment,
   healthCoverage,
   healthOrigin,
@@ -101,7 +102,14 @@ export interface RestoreHealthSegmentResult {
   restoredSamples: number;
   skippedTombstones: number;
   skippedExisting: number;
+  skippedSuperseded: number;
   restoredParts: number;
+}
+
+export interface DrainPendingHealthArchiveDeletionsResult {
+  deletedCount: number;
+  failedCount: number;
+  failedKeys: string[];
 }
 
 interface StoredMemoryR2Object {
@@ -417,6 +425,146 @@ const orderedArrayLiteral = (
     )
     .join(",")}}`;
 
+interface ExpectedSegmentManifest {
+  segmentId: string;
+  objectKey: string;
+  byteSize: number;
+  sha256: string;
+  sampleCount: number;
+  minStart: Date;
+  maxStart: Date;
+  minEnd: Date;
+  maxEnd: Date;
+  erasedAt?: Date | null;
+}
+
+interface VerifiedSegmentPayload {
+  verification: HealthArchiveSegmentVerification;
+  records: ArchivedHealthSample[];
+}
+
+async function verifyArchiveObject(
+  bucket: R2Bucket,
+  expected: ExpectedSegmentManifest,
+): Promise<VerifiedSegmentPayload> {
+  const errors: string[] = [];
+  if (expected.erasedAt !== null && expected.erasedAt !== undefined) {
+    errors.push(`HealthArchiveSegment ${expected.segmentId} is marked erased.`);
+  }
+  const obj = await bucket.get(expected.objectKey);
+  if (!obj) {
+    errors.push(`R2 object ${expected.objectKey} is missing.`);
+    return {
+      verification: {
+        ok: false,
+        segmentId: expected.segmentId,
+        objectKey: expected.objectKey,
+        byteSize: 0,
+        sha256: "",
+        sampleCount: 0,
+        errors,
+      },
+      records: [],
+    };
+  }
+  const bytes = toArrayBufferCopy(await obj.arrayBuffer());
+  const actualSha256 = await sha256Hex(bytes);
+  if (bytes.byteLength !== expected.byteSize) {
+    errors.push(
+      `Byte size mismatch: expected ${expected.byteSize}, got ${bytes.byteLength}.`,
+    );
+  }
+  if (actualSha256 !== expected.sha256) {
+    errors.push(
+      `SHA-256 mismatch: expected ${expected.sha256}, got ${actualSha256}.`,
+    );
+  }
+  let records: ArchivedHealthSample[];
+  try {
+    records = await decodeHealthArchiveSegment(bytes);
+  } catch (error) {
+    errors.push(
+      `Failed to decode gzipped NDJSON segment: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return {
+      verification: {
+        ok: false,
+        segmentId: expected.segmentId,
+        objectKey: expected.objectKey,
+        byteSize: bytes.byteLength,
+        sha256: actualSha256,
+        sampleCount: 0,
+        errors,
+      },
+      records: [],
+    };
+  }
+
+  if (records.length !== expected.sampleCount) {
+    errors.push(
+      `Sample count mismatch: expected ${expected.sampleCount}, got ${records.length}.`,
+    );
+  }
+
+  if (records.length > 0) {
+    let minStartMs = Number.POSITIVE_INFINITY;
+    let maxStartMs = Number.NEGATIVE_INFINITY;
+    let minEndMs = Number.POSITIVE_INFINITY;
+    let maxEndMs = Number.NEGATIVE_INFINITY;
+    for (const record of records) {
+      const sMs = Date.parse(record.start);
+      const eMs = Date.parse(record.end);
+      if (sMs < minStartMs) minStartMs = sMs;
+      if (sMs > maxStartMs) maxStartMs = sMs;
+      if (eMs < minEndMs) minEndMs = eMs;
+      if (eMs > maxEndMs) maxEndMs = eMs;
+      if (record.parts > 0) {
+        if (
+          !record.partPayloads ||
+          record.partPayloads.length !== record.parts
+        ) {
+          errors.push(
+            `Multipart sample ${record.uuid} expected ${record.parts} partPayloads, got ${record.partPayloads?.length ?? 0}.`,
+          );
+        }
+      }
+    }
+    if (minStartMs !== expected.minStart.getTime()) {
+      errors.push(
+        `minStart mismatch: expected ${expected.minStart.toISOString()}, got ${new Date(minStartMs).toISOString()}.`,
+      );
+    }
+    if (maxStartMs !== expected.maxStart.getTime()) {
+      errors.push(
+        `maxStart mismatch: expected ${expected.maxStart.toISOString()}, got ${new Date(maxStartMs).toISOString()}.`,
+      );
+    }
+    if (minEndMs !== expected.minEnd.getTime()) {
+      errors.push(
+        `minEnd mismatch: expected ${expected.minEnd.toISOString()}, got ${new Date(minEndMs).toISOString()}.`,
+      );
+    }
+    if (maxEndMs !== expected.maxEnd.getTime()) {
+      errors.push(
+        `maxEnd mismatch: expected ${expected.maxEnd.toISOString()}, got ${new Date(maxEndMs).toISOString()}.`,
+      );
+    }
+  }
+
+  return {
+    verification: {
+      ok: errors.length === 0,
+      segmentId: expected.segmentId,
+      objectKey: expected.objectKey,
+      byteSize: bytes.byteLength,
+      sha256: actualSha256,
+      sampleCount: records.length,
+      errors,
+    },
+    records,
+  };
+}
+
 /**
  * Verify a stored R2 health archive segment against its Postgres manifest:
  * checks object presence, exact byte size, SHA-256 digest, gzip + NDJSON
@@ -444,113 +592,19 @@ export async function verifyHealthArchiveSegment(
       errors: [`HealthArchiveSegment ${segmentId} not found.`],
     };
   }
-  const errors: string[] = [];
-  if (seg.erasedAt !== null) {
-    errors.push(`HealthArchiveSegment ${segmentId} is marked erased.`);
-  }
-  const obj = await bucket.get(seg.objectKey);
-  if (!obj) {
-    errors.push(`R2 object ${seg.objectKey} is missing.`);
-    return {
-      ok: false,
-      segmentId: seg.id,
-      objectKey: seg.objectKey,
-      byteSize: 0,
-      sha256: "",
-      sampleCount: 0,
-      errors,
-    };
-  }
-  const bytes = toArrayBufferCopy(await obj.arrayBuffer());
-  const actualSha256 = await sha256Hex(bytes);
-  if (bytes.byteLength !== seg.byteSize) {
-    errors.push(
-      `Byte size mismatch: expected ${seg.byteSize}, got ${bytes.byteLength}.`,
-    );
-  }
-  if (actualSha256 !== seg.sha256) {
-    errors.push(
-      `SHA-256 mismatch: expected ${seg.sha256}, got ${actualSha256}.`,
-    );
-  }
-  let records: ArchivedHealthSample[];
-  try {
-    records = await decodeHealthArchiveSegment(bytes);
-  } catch (error) {
-    errors.push(
-      `Failed to decode gzipped NDJSON segment: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    return {
-      ok: false,
-      segmentId: seg.id,
-      objectKey: seg.objectKey,
-      byteSize: bytes.byteLength,
-      sha256: actualSha256,
-      sampleCount: 0,
-      errors,
-    };
-  }
-
-  if (records.length !== seg.sampleCount) {
-    errors.push(
-      `Sample count mismatch: expected ${seg.sampleCount}, got ${records.length}.`,
-    );
-  }
-
-  if (records.length > 0) {
-    let minStartMs = Number.POSITIVE_INFINITY;
-    let maxStartMs = Number.NEGATIVE_INFINITY;
-    let minEndMs = Number.POSITIVE_INFINITY;
-    let maxEndMs = Number.NEGATIVE_INFINITY;
-    for (const record of records) {
-      const sMs = Date.parse(record.start);
-      const eMs = Date.parse(record.end);
-      if (sMs < minStartMs) minStartMs = sMs;
-      if (sMs > maxStartMs) maxStartMs = sMs;
-      if (eMs < minEndMs) minEndMs = eMs;
-      if (eMs > maxEndMs) maxEndMs = eMs;
-      if (record.parts > 0) {
-        if (
-          !record.partPayloads ||
-          record.partPayloads.length !== record.parts
-        ) {
-          errors.push(
-            `Multipart sample ${record.uuid} expected ${record.parts} partPayloads, got ${record.partPayloads?.length ?? 0}.`,
-          );
-        }
-      }
-    }
-    if (minStartMs !== seg.minStart.getTime()) {
-      errors.push(
-        `minStart mismatch: expected ${seg.minStart.toISOString()}, got ${new Date(minStartMs).toISOString()}.`,
-      );
-    }
-    if (maxStartMs !== seg.maxStart.getTime()) {
-      errors.push(
-        `maxStart mismatch: expected ${seg.maxStart.toISOString()}, got ${new Date(maxStartMs).toISOString()}.`,
-      );
-    }
-    if (minEndMs !== seg.minEnd.getTime()) {
-      errors.push(
-        `minEnd mismatch: expected ${seg.minEnd.toISOString()}, got ${new Date(minEndMs).toISOString()}.`,
-      );
-    }
-    if (maxEndMs !== seg.maxEnd.getTime()) {
-      errors.push(
-        `maxEnd mismatch: expected ${seg.maxEnd.toISOString()}, got ${new Date(maxEndMs).toISOString()}.`,
-      );
-    }
-  }
-
-  return {
-    ok: errors.length === 0,
+  const { verification } = await verifyArchiveObject(bucket, {
     segmentId: seg.id,
     objectKey: seg.objectKey,
-    byteSize: bytes.byteLength,
-    sha256: actualSha256,
-    sampleCount: records.length,
-    errors,
-  };
+    byteSize: seg.byteSize,
+    sha256: seg.sha256,
+    sampleCount: seg.sampleCount,
+    minStart: seg.minStart,
+    maxStart: seg.maxStart,
+    minEnd: seg.minEnd,
+    maxEnd: seg.maxEnd,
+    erasedAt: seg.erasedAt,
+  });
+  return verification;
 }
 
 /**
@@ -582,8 +636,9 @@ async function syncHealthTombstonesToLocator(
 /**
  * Archive one stream-month from `HealthReading` (+ `HealthOrigin` + `HealthReadingPart`)
  * into an immutable versioned gzipped NDJSON segment in `ARCHIVE_BUCKET`,
- * record `HealthArchiveSegment` + `HealthReadingLocator` transactionally, and
- * verify the written object's byte size, SHA-256, and round-trip decode.
+ * verify the written object's byte size, SHA-256, and round-trip decode BEFORE
+ * publication, and record `HealthArchiveSegment` + `HealthReadingLocator`
+ * transactionally under both `health-member` (shared) and `health-type` locks.
  */
 export async function archiveHealthStreamMonth(
   db: Database,
@@ -592,238 +647,244 @@ export async function archiveHealthStreamMonth(
 ): Promise<ArchiveHealthStreamMonthResult | null> {
   const { streamId, monthKey } = input;
   const { monthStart, nextMonthStart } = monthKeyBounds(monthKey);
-  const client = getDb(db);
 
-  const [streamRow] = await client
-    .select({
-      id: healthStream.id,
-      memberId: healthStream.memberId,
-      type: healthStream.type,
-    })
-    .from(healthStream)
-    .where(eq(healthStream.id, streamId))
-    .limit(1);
-  if (!streamRow) {
-    throw new Error(`HealthStream ${streamId} not found.`);
-  }
-
-  // Sync any legacy tombstones for this stream so they are durably tracked in HealthReadingLocator.
-  await syncHealthTombstonesToLocator(db, streamId);
-
-  const [liveRows, existingSegments] = await Promise.all([
-    client
-      .select({
-        uuid: healthReading.uuid,
-        start: healthReading.start,
-        end: healthReading.end,
-        value: healthReading.value,
-        source: healthOrigin.source,
-        unit: healthOrigin.unit,
-        envelope: healthOrigin.envelope,
-        parts: healthReading.parts,
-        flags: healthReading.flags,
-        label: healthReading.label,
-        extra: healthReading.extra,
-      })
-      .from(healthReading)
-      .innerJoin(healthOrigin, eq(healthOrigin.id, healthReading.originId))
-      .where(
-        and(
-          eq(healthReading.streamId, streamId),
-          isNotNull(healthReading.start),
-          isNotNull(healthReading.end),
-          gte(healthReading.start, monthStart),
-          lt(healthReading.start, nextMonthStart),
-        ),
-      )
-      .orderBy(desc(healthReading.start), desc(healthReading.uuid)),
-    client
-      .select()
-      .from(healthArchiveSegment)
-      .where(
-        and(
-          eq(healthArchiveSegment.streamId, streamId),
-          eq(healthArchiveSegment.monthKey, monthKey),
-          isNull(healthArchiveSegment.erasedAt),
-        ),
-      )
-      .orderBy(desc(healthArchiveSegment.generation)),
-  ]);
-
-  const multipartUuids = liveRows
-    .filter((row) => row.parts > 0)
-    .map((row) => row.uuid);
-  const partsByUuid = new Map<string, string[]>();
-  if (multipartUuids.length > 0) {
-    const partRows = await client
-      .select({
-        uuid: healthReadingPart.uuid,
-        index: healthReadingPart.index,
-        data: healthReadingPart.data,
-      })
-      .from(healthReadingPart)
-      .where(
-        and(
-          eq(healthReadingPart.streamId, streamId),
-          inArray(healthReadingPart.uuid, multipartUuids),
-        ),
-      )
-      .orderBy(asc(healthReadingPart.uuid), asc(healthReadingPart.index));
-    for (const partRow of partRows) {
-      const key = partRow.uuid.toLowerCase();
-      let list = partsByUuid.get(key);
-      if (!list) {
-        list = [];
-        partsByUuid.set(key, list);
-      }
-      list.push(partRow.data);
-    }
-  }
-
-  // Merge hot rows over any previously archived segments for this stream-month
-  // so re-archival/compaction remains lossless even if hot rows are later pruned.
-  const mergedByUuid = new Map<string, ArchivedHealthSample>();
-  for (const row of liveRows) {
-    const uuid = row.uuid.toLowerCase();
-    const partPayloads =
-      row.parts > 0 ? (partsByUuid.get(uuid) ?? []) : undefined;
-    if (row.parts > 0 && partPayloads?.length !== row.parts) {
-      throw createAppError(
-        "HEALTH_UPLOAD_INVALID",
-        `Incomplete multipart sample ${uuid} in stream ${streamId}: expected ${row.parts} parts, found ${partPayloads?.length ?? 0}.`,
-      );
-    }
-    mergedByUuid.set(uuid, {
-      uuid,
-      start: row.start!.toISOString(),
-      end: row.end!.toISOString(),
-      value: row.value,
-      source: row.source,
-      unit: row.unit,
-      envelope: row.envelope,
-      parts: row.parts,
-      flags: row.flags,
-      label: row.label,
-      extra: row.extra,
-      ...(partPayloads ? { partPayloads } : {}),
-    });
-  }
-
-  for (const prevSeg of existingSegments) {
-    const prevRecords = await readArchiveSegmentRecords(
-      bucket,
-      prevSeg.objectKey,
-    );
-    if (!prevRecords) continue;
-    for (const rec of prevRecords) {
-      const uuid = rec.uuid.toLowerCase();
-      if (!mergedByUuid.has(uuid)) {
-        mergedByUuid.set(uuid, { ...rec, uuid });
-      }
-    }
-  }
-
-  // Drop any UUID that is tombstoned in HealthReading or HealthReadingLocator,
-  // or whose hot HealthReading row moved to a different month.
-  if (mergedByUuid.size > 0) {
-    const candidateUuids = [...mergedByUuid.keys()];
-    const [hotStates, deletedLocators] = await Promise.all([
-      client
-        .select({
-          uuid: healthReading.uuid,
-          start: healthReading.start,
-        })
-        .from(healthReading)
-        .where(
-          and(
-            eq(healthReading.streamId, streamId),
-            inArray(healthReading.uuid, candidateUuids),
-          ),
-        ),
-      client
-        .select({ uuid: healthReadingLocator.uuid })
-        .from(healthReadingLocator)
-        .where(
-          and(
-            eq(healthReadingLocator.streamId, streamId),
-            inArray(healthReadingLocator.uuid, candidateUuids),
-            eq(healthReadingLocator.deleted, true),
-          ),
-        ),
-    ]);
-    for (const row of deletedLocators) {
-      mergedByUuid.delete(row.uuid.toLowerCase());
-    }
-    for (const row of hotStates) {
-      const uuid = row.uuid.toLowerCase();
-      if (
-        row.start === null ||
-        row.start < monthStart ||
-        row.start >= nextMonthStart
-      ) {
-        mergedByUuid.delete(uuid);
-      }
-    }
-  }
-
-  const finalSamples = [...mergedByUuid.values()].sort(compareSamplesDesc);
-  if (finalSamples.length === 0) return null;
-
-  let minStartMs = Number.POSITIVE_INFINITY;
-  let maxStartMs = Number.NEGATIVE_INFINITY;
-  let minEndMs = Number.POSITIVE_INFINITY;
-  let maxEndMs = Number.NEGATIVE_INFINITY;
-  for (const sample of finalSamples) {
-    const sMs = Date.parse(sample.start);
-    const eMs = Date.parse(sample.end);
-    if (sMs < minStartMs) minStartMs = sMs;
-    if (sMs > maxStartMs) maxStartMs = sMs;
-    if (eMs < minEndMs) minEndMs = eMs;
-    if (eMs > maxEndMs) maxEndMs = eMs;
-  }
-
-  const segmentId = crypto.randomUUID();
-  const nextGeneration = (existingSegments[0]?.generation ?? 0) + 1;
-  const objectKey = healthArchiveObjectKey(
-    streamRow.memberId,
-    streamId,
-    monthKey,
-    segmentId,
-  );
-  const encoded = await encodeHealthArchiveSegment(finalSamples);
-
-  await bucket.put(objectKey, encoded.bytes, {
-    httpMetadata: {
-      contentType: "application/x-ndjson",
-      contentEncoding: "gzip",
-    },
-    customMetadata: {
-      sha256: encoded.sha256,
-      streamId: String(streamId),
-      monthKey,
-      generation: String(nextGeneration),
-      sampleCount: String(encoded.sampleCount),
-    },
-  });
-
-  let createdSegment: HealthArchiveSegmentRow;
+  let uploadedObjectKey: string | null = null;
   try {
-    createdSegment = await withTransactionDatabase(db, async (tx) => {
+    return await withTransactionDatabase(db, async (tx) => {
       const txClient = getDb(tx);
-      await advisoryXactLock(
-        txClient,
-        "health-type",
-        `${streamRow.memberId}/${streamRow.type}`,
-      );
-      // Re-verify stream still exists under the advisory lock (guards against concurrent erase).
-      const [liveStream] = await txClient
-        .select({ id: healthStream.id })
+      const [initialStream] = await txClient
+        .select({
+          id: healthStream.id,
+          memberId: healthStream.memberId,
+          type: healthStream.type,
+        })
         .from(healthStream)
         .where(eq(healthStream.id, streamId))
         .limit(1);
-      if (!liveStream) {
+      if (!initialStream) {
+        throw new Error(`HealthStream ${streamId} not found.`);
+      }
+
+      // Acquire member-shared then type-exclusive locks BEFORE reading samples
+      // and hold both through R2 upload, pre-publication verification, and
+      // HealthArchiveSegment / HealthReadingLocator publication so archival
+      // cannot race with consent erasure or concurrent uploads.
+      await advisoryXactLock(
+        txClient,
+        "health-member",
+        initialStream.memberId,
+        "shared",
+      );
+      await advisoryXactLock(
+        txClient,
+        "health-type",
+        `${initialStream.memberId}/${initialStream.type}`,
+      );
+
+      // Re-verify stream still exists under both locks (guards against concurrent erase).
+      const [streamRow] = await txClient
+        .select({
+          id: healthStream.id,
+          memberId: healthStream.memberId,
+          type: healthStream.type,
+        })
+        .from(healthStream)
+        .where(eq(healthStream.id, streamId))
+        .limit(1);
+      if (!streamRow) {
         throw new Error(`HealthStream ${streamId} was erased during archival.`);
       }
+
+      // Sync any legacy tombstones for this stream so they are durably tracked in HealthReadingLocator.
+      await syncHealthTombstonesToLocator(tx, streamId);
+
+      const [liveRows, existingSegments] = await Promise.all([
+        txClient
+          .select({
+            uuid: healthReading.uuid,
+            start: healthReading.start,
+            end: healthReading.end,
+            value: healthReading.value,
+            source: healthOrigin.source,
+            unit: healthOrigin.unit,
+            envelope: healthOrigin.envelope,
+            parts: healthReading.parts,
+            flags: healthReading.flags,
+            label: healthReading.label,
+            extra: healthReading.extra,
+          })
+          .from(healthReading)
+          .innerJoin(healthOrigin, eq(healthOrigin.id, healthReading.originId))
+          .where(
+            and(
+              eq(healthReading.streamId, streamId),
+              isNotNull(healthReading.start),
+              isNotNull(healthReading.end),
+              gte(healthReading.start, monthStart),
+              lt(healthReading.start, nextMonthStart),
+            ),
+          )
+          .orderBy(desc(healthReading.start), desc(healthReading.uuid)),
+        txClient
+          .select()
+          .from(healthArchiveSegment)
+          .where(
+            and(
+              eq(healthArchiveSegment.streamId, streamId),
+              eq(healthArchiveSegment.monthKey, monthKey),
+              isNull(healthArchiveSegment.erasedAt),
+            ),
+          )
+          .orderBy(desc(healthArchiveSegment.generation)),
+      ]);
+
+      const multipartUuids = liveRows
+        .filter((row) => row.parts > 0)
+        .map((row) => row.uuid);
+      const partsByUuid = new Map<string, string[]>();
+      if (multipartUuids.length > 0) {
+        const partRows = await txClient
+          .select({
+            uuid: healthReadingPart.uuid,
+            index: healthReadingPart.index,
+            data: healthReadingPart.data,
+          })
+          .from(healthReadingPart)
+          .where(
+            and(
+              eq(healthReadingPart.streamId, streamId),
+              inArray(healthReadingPart.uuid, multipartUuids),
+            ),
+          )
+          .orderBy(asc(healthReadingPart.uuid), asc(healthReadingPart.index));
+        for (const partRow of partRows) {
+          const key = partRow.uuid.toLowerCase();
+          let list = partsByUuid.get(key);
+          if (!list) {
+            list = [];
+            partsByUuid.set(key, list);
+          }
+          list.push(partRow.data);
+        }
+      }
+
+      // Merge hot rows over surviving samples from previous segments of this
+      // stream-month. A sample from segment S is ONLY admitted if its current
+      // HealthReadingLocator row has deleted = false AND segmentId = S.id and
+      // is not shadowed by any hot HealthReading row (live, moved, or tombstoned).
+      const mergedByUuid = new Map<string, ArchivedHealthSample>();
+      for (const row of liveRows) {
+        const uuid = row.uuid.toLowerCase();
+        const partPayloads =
+          row.parts > 0 ? (partsByUuid.get(uuid) ?? []) : undefined;
+        if (row.parts > 0 && partPayloads?.length !== row.parts) {
+          throw createAppError(
+            "HEALTH_UPLOAD_INVALID",
+            `Incomplete multipart sample ${uuid} in stream ${streamId}: expected ${row.parts} parts, found ${partPayloads?.length ?? 0}.`,
+          );
+        }
+        mergedByUuid.set(uuid, {
+          uuid,
+          start: row.start!.toISOString(),
+          end: row.end!.toISOString(),
+          value: row.value,
+          source: row.source,
+          unit: row.unit,
+          envelope: row.envelope,
+          parts: row.parts,
+          flags: row.flags,
+          label: row.label,
+          extra: row.extra,
+          ...(partPayloads ? { partPayloads } : {}),
+        });
+      }
+
+      for (const prevSeg of existingSegments) {
+        const prevRecords = await readArchiveSegmentRecords(
+          bucket,
+          prevSeg.objectKey,
+        );
+        if (!prevRecords) continue;
+        const candidateRecs: ArchivedHealthSample[] = [];
+        for (const rec of prevRecords) {
+          const uuid = rec.uuid.toLowerCase();
+          if (!mergedByUuid.has(uuid)) {
+            candidateRecs.push({ ...rec, uuid });
+          }
+        }
+        if (candidateRecs.length === 0) continue;
+        const candidateUuids = candidateRecs.map((rec) => rec.uuid);
+        const [hotShadowed, ownedLocators] = await Promise.all([
+          txClient
+            .select({ uuid: healthReading.uuid })
+            .from(healthReading)
+            .where(
+              and(
+                eq(healthReading.streamId, streamId),
+                inArray(healthReading.uuid, candidateUuids),
+              ),
+            ),
+          txClient
+            .select({ uuid: healthReadingLocator.uuid })
+            .from(healthReadingLocator)
+            .where(
+              and(
+                eq(healthReadingLocator.streamId, streamId),
+                inArray(healthReadingLocator.uuid, candidateUuids),
+                eq(healthReadingLocator.deleted, false),
+                eq(healthReadingLocator.segmentId, prevSeg.id),
+              ),
+            ),
+        ]);
+        const shadowedSet = new Set(
+          hotShadowed.map((row) => row.uuid.toLowerCase()),
+        );
+        const ownedSet = new Set(
+          ownedLocators.map((row) => row.uuid.toLowerCase()),
+        );
+        for (const rec of candidateRecs) {
+          if (shadowedSet.has(rec.uuid) || !ownedSet.has(rec.uuid)) continue;
+          mergedByUuid.set(rec.uuid, rec);
+        }
+      }
+
+      // Drop any UUID that is tombstoned in HealthReadingLocator.
+      if (mergedByUuid.size > 0) {
+        const deletedLocators = await txClient
+          .select({ uuid: healthReadingLocator.uuid })
+          .from(healthReadingLocator)
+          .where(
+            and(
+              eq(healthReadingLocator.streamId, streamId),
+              inArray(healthReadingLocator.uuid, [...mergedByUuid.keys()]),
+              eq(healthReadingLocator.deleted, true),
+            ),
+          );
+        for (const row of deletedLocators) {
+          mergedByUuid.delete(row.uuid.toLowerCase());
+        }
+      }
+
+      const finalSamples = [...mergedByUuid.values()].sort(compareSamplesDesc);
+      if (finalSamples.length === 0) return null;
+
+      let minStartMs = Number.POSITIVE_INFINITY;
+      let maxStartMs = Number.NEGATIVE_INFINITY;
+      let minEndMs = Number.POSITIVE_INFINITY;
+      let maxEndMs = Number.NEGATIVE_INFINITY;
+      for (const sample of finalSamples) {
+        const sMs = Date.parse(sample.start);
+        const eMs = Date.parse(sample.end);
+        if (sMs < minStartMs) minStartMs = sMs;
+        if (sMs > maxStartMs) maxStartMs = sMs;
+        if (eMs < minEndMs) minEndMs = eMs;
+        if (eMs > maxEndMs) maxEndMs = eMs;
+      }
+
+      const minStart = new Date(minStartMs);
+      const maxStart = new Date(maxStartMs);
+      const minEnd = new Date(minEndMs);
+      const maxEnd = new Date(maxEndMs);
 
       const [latestGenRow] = await txClient
         .select({ generation: healthArchiveSegment.generation })
@@ -836,12 +897,54 @@ export async function archiveHealthStreamMonth(
         )
         .orderBy(desc(healthArchiveSegment.generation))
         .limit(1);
-      const committedGeneration = Math.max(
-        nextGeneration,
-        (latestGenRow?.generation ?? 0) + 1,
-      );
+      const committedGeneration = (latestGenRow?.generation ?? 0) + 1;
 
-      const [inserted] = await txClient
+      const segmentId = crypto.randomUUID();
+      const objectKey = healthArchiveObjectKey(
+        streamRow.memberId,
+        streamId,
+        monthKey,
+        segmentId,
+      );
+      const encoded = await encodeHealthArchiveSegment(finalSamples);
+
+      await bucket.put(objectKey, encoded.bytes, {
+        httpMetadata: {
+          contentType: "application/x-ndjson",
+          contentEncoding: "gzip",
+        },
+        customMetadata: {
+          sha256: encoded.sha256,
+          streamId: String(streamId),
+          monthKey,
+          generation: String(committedGeneration),
+          sampleCount: String(encoded.sampleCount),
+        },
+      });
+      uploadedObjectKey = objectKey;
+
+      // Verify R2 object integrity BEFORE publishing HealthArchiveSegment or
+      // HealthReadingLocator. Any mismatch rolls back without mutating Postgres
+      // and deletes the uploaded R2 object in the outer catch block.
+      const { verification } = await verifyArchiveObject(bucket, {
+        segmentId,
+        objectKey,
+        byteSize: encoded.byteSize,
+        sha256: encoded.sha256,
+        sampleCount: encoded.sampleCount,
+        minStart,
+        maxStart,
+        minEnd,
+        maxEnd,
+        erasedAt: null,
+      });
+      if (!verification.ok) {
+        throw new Error(
+          `Archived segment ${segmentId} failed verification: ${verification.errors.join("; ")}`,
+        );
+      }
+
+      const [createdSegment] = await txClient
         .insert(healthArchiveSegment)
         .values({
           id: segmentId,
@@ -851,10 +954,10 @@ export async function archiveHealthStreamMonth(
           objectKey,
           byteSize: encoded.byteSize,
           sampleCount: encoded.sampleCount,
-          minStart: new Date(minStartMs),
-          maxStart: new Date(maxStartMs),
-          minEnd: new Date(minEndMs),
-          maxEnd: new Date(maxEndMs),
+          minStart,
+          maxStart,
+          minEnd,
+          maxEnd,
           sha256: encoded.sha256,
           archivedAt: new Date(),
           erasedAt: null,
@@ -908,28 +1011,22 @@ export async function archiveHealthStreamMonth(
           );
       }
 
-      return inserted!;
+      return { segment: createdSegment!, verification };
     });
   } catch (error) {
-    // Clean up the newly uploaded R2 object if the Postgres transaction failed.
-    await bucket.delete(objectKey).catch((cleanupError) => {
-      // SILENT: best-effort cleanup on rollback; original DB error is rethrown immediately below.
-      log.error("Failed to delete orphaned archive object after rollback", {
-        objectKey,
-        error: cleanupError,
+    // Clean up the newly uploaded R2 object if verification or the Postgres
+    // transaction failed so no orphan PHI object is left behind.
+    if (uploadedObjectKey) {
+      await bucket.delete(uploadedObjectKey).catch((cleanupError) => {
+        // SILENT: best-effort cleanup on rollback; original error is rethrown immediately below.
+        log.error("Failed to delete orphaned archive object after rollback", {
+          objectKey: uploadedObjectKey,
+          error: cleanupError,
+        });
       });
-    });
+    }
     throw error;
   }
-
-  const verification = await verifyHealthArchiveSegment(db, bucket, segmentId);
-  if (!verification.ok) {
-    throw new Error(
-      `Archived segment ${segmentId} failed verification: ${verification.errors.join("; ")}`,
-    );
-  }
-
-  return { segment: createdSegment, verification };
 }
 
 /**
@@ -986,29 +1083,32 @@ export async function archivePendingHealthReadings(
 }
 
 /**
- * Verify an archived R2 segment and losslessly restore its samples, origins,
- * and multipart payloads back into `HealthReading` / `HealthReadingPart`.
- * Idempotent on conflict and strictly honors tombstones in both `HealthReading`
- * and `HealthReadingLocator`.
+ * Verify an archived R2 segment ONCE into verified in-memory samples and
+ * losslessly restore its surviving samples, origins, and multipart payloads
+ * back into `HealthReading` / `HealthReadingPart`.
+ * Idempotent on conflict and strictly honors live `HealthReadingLocator`
+ * ownership (`deleted = false AND segmentId = segment.id`), hot `HealthReading`
+ * rows, and tombstones.
  */
 export async function verifyAndRestoreHealthSegment(
   db: Database,
   bucket: R2Bucket,
   segmentId: string,
 ): Promise<RestoreHealthSegmentResult> {
-  const verification = await verifyHealthArchiveSegment(db, bucket, segmentId);
-  if (!verification.ok) {
-    throw new Error(
-      `Cannot restore segment ${segmentId}: ${verification.errors.join("; ")}`,
-    );
-  }
-
   const client = getDb(db);
   const [seg] = await client
     .select({
       id: healthArchiveSegment.id,
       streamId: healthArchiveSegment.streamId,
       objectKey: healthArchiveSegment.objectKey,
+      byteSize: healthArchiveSegment.byteSize,
+      sha256: healthArchiveSegment.sha256,
+      sampleCount: healthArchiveSegment.sampleCount,
+      minStart: healthArchiveSegment.minStart,
+      maxStart: healthArchiveSegment.maxStart,
+      minEnd: healthArchiveSegment.minEnd,
+      maxEnd: healthArchiveSegment.maxEnd,
+      erasedAt: healthArchiveSegment.erasedAt,
       memberId: healthStream.memberId,
       type: healthStream.type,
     })
@@ -1020,25 +1120,59 @@ export async function verifyAndRestoreHealthSegment(
     throw new Error(`HealthArchiveSegment ${segmentId} not found.`);
   }
 
-  const records = await readArchiveSegmentRecords(bucket, seg.objectKey);
-  if (!records) {
-    throw new Error(`Archive object ${seg.objectKey} missing from R2.`);
+  const { verification, records } = await verifyArchiveObject(bucket, {
+    segmentId: seg.id,
+    objectKey: seg.objectKey,
+    byteSize: seg.byteSize,
+    sha256: seg.sha256,
+    sampleCount: seg.sampleCount,
+    minStart: seg.minStart,
+    maxStart: seg.maxStart,
+    minEnd: seg.minEnd,
+    maxEnd: seg.maxEnd,
+    erasedAt: seg.erasedAt,
+  });
+  if (!verification.ok) {
+    throw new Error(
+      `Cannot restore segment ${segmentId}: ${verification.errors.join("; ")}`,
+    );
   }
 
   return withTransactionDatabase(db, async (tx) => {
     const txClient = getDb(tx);
+    await advisoryXactLock(txClient, "health-member", seg.memberId, "shared");
     await advisoryXactLock(
       txClient,
       "health-type",
       `${seg.memberId}/${seg.type}`,
     );
 
+    const [liveSeg] = await txClient
+      .select({ id: healthArchiveSegment.id })
+      .from(healthArchiveSegment)
+      .where(
+        and(
+          eq(healthArchiveSegment.id, segmentId),
+          isNull(healthArchiveSegment.erasedAt),
+        ),
+      )
+      .limit(1);
+    if (!liveSeg) {
+      throw new Error(
+        `HealthArchiveSegment ${segmentId} was erased during restore.`,
+      );
+    }
+
     const uuids = records.map((r) => r.uuid.toLowerCase());
     const tombstoned = new Set<string>();
     const existingLive = new Set<string>();
+    const locatorByUuid = new Map<
+      string,
+      { segmentId: string | null; deleted: boolean }
+    >();
 
     if (uuids.length > 0) {
-      const [existingReadings, deletedLocators] = await Promise.all([
+      const [existingReadings, locatorRows] = await Promise.all([
         txClient
           .select({ uuid: healthReading.uuid, start: healthReading.start })
           .from(healthReading)
@@ -1049,18 +1183,24 @@ export async function verifyAndRestoreHealthSegment(
             ),
           ),
         txClient
-          .select({ uuid: healthReadingLocator.uuid })
+          .select({
+            uuid: healthReadingLocator.uuid,
+            segmentId: healthReadingLocator.segmentId,
+            deleted: healthReadingLocator.deleted,
+          })
           .from(healthReadingLocator)
           .where(
             and(
               eq(healthReadingLocator.streamId, seg.streamId),
               inArray(healthReadingLocator.uuid, uuids),
-              eq(healthReadingLocator.deleted, true),
             ),
           ),
       ]);
-      for (const row of deletedLocators) {
-        tombstoned.add(row.uuid.toLowerCase());
+      for (const row of locatorRows) {
+        locatorByUuid.set(row.uuid.toLowerCase(), {
+          segmentId: row.segmentId,
+          deleted: row.deleted,
+        });
       }
       for (const row of existingReadings) {
         const key = row.uuid.toLowerCase();
@@ -1071,6 +1211,7 @@ export async function verifyAndRestoreHealthSegment(
 
     let skippedTombstones = 0;
     let skippedExisting = 0;
+    let skippedSuperseded = 0;
     const toRestore: ArchivedHealthSample[] = [];
     for (const record of records) {
       const key = record.uuid.toLowerCase();
@@ -1079,7 +1220,14 @@ export async function verifyAndRestoreHealthSegment(
       } else if (existingLive.has(key)) {
         skippedExisting++;
       } else {
-        toRestore.push({ ...record, uuid: key });
+        const loc = locatorByUuid.get(key);
+        if (loc?.deleted) {
+          skippedTombstones++;
+        } else if (!loc || loc.segmentId !== seg.id) {
+          skippedSuperseded++;
+        } else {
+          toRestore.push({ ...record, uuid: key });
+        }
       }
     }
 
@@ -1163,33 +1311,72 @@ export async function verifyAndRestoreHealthSegment(
       restoredSamples,
       skippedTombstones,
       skippedExisting,
+      skippedSuperseded,
       restoredParts,
     };
   });
 }
 
 /**
- * Delete captured R2 archive object keys after consent erasure commits.
- * Logs any key that failed to delete so orphaned PHI is never dropped silently.
+ * Drain durable `"HealthArchiveDeletion"` outbox rows against R2.
+ * Each `"HealthArchiveDeletion"` row is deleted ONLY after `bucket.delete`
+ * succeeds; missing bindings or R2 errors increment `attempts` and record
+ * `lastError` so erased PHI keys are never lost silently.
  */
-export async function deleteArchiveObjects(
+export async function drainPendingHealthArchiveDeletions(
+  db: Database,
   bucket: R2Bucket | undefined,
-  objectKeys: readonly string[],
-): Promise<{ deletedCount: number; failedKeys: string[] }> {
-  if (objectKeys.length === 0) return { deletedCount: 0, failedKeys: [] };
-  if (!bucket) {
-    log.error(
-      "ARCHIVE_BUCKET unavailable during health consent erasure; archive objects could not be deleted",
-      { keyCount: objectKeys.length, objectKeys },
-    );
-    return { deletedCount: 0, failedKeys: [...objectKeys] };
+  options: { memberId?: LedgerPartyId; limit?: number } = {},
+): Promise<DrainPendingHealthArchiveDeletionsResult> {
+  const client = getDb(db);
+  const baseQuery = client
+    .select({ objectKey: healthArchiveDeletion.objectKey })
+    .from(healthArchiveDeletion)
+    .where(
+      options.memberId
+        ? eq(healthArchiveDeletion.memberId, options.memberId)
+        : undefined,
+    )
+    .orderBy(asc(healthArchiveDeletion.enqueuedAt));
+  const pending =
+    options.limit !== undefined
+      ? await baseQuery.limit(Math.max(1, options.limit))
+      : await baseQuery;
+
+  if (pending.length === 0) {
+    return { deletedCount: 0, failedCount: 0, failedKeys: [] };
   }
+
+  const allKeys = pending.map((row) => row.objectKey);
+  if (!bucket) {
+    const message = "ARCHIVE_BUCKET unavailable during health archive deletion";
+    log.error(message, { keyCount: allKeys.length, objectKeys: allKeys });
+    for (let i = 0; i < allKeys.length; i += R2_DELETE_BATCH_SIZE) {
+      const batch = allKeys.slice(i, i + R2_DELETE_BATCH_SIZE);
+      await client
+        .update(healthArchiveDeletion)
+        .set({
+          attempts: sql`${healthArchiveDeletion.attempts} + 1`,
+          lastError: message,
+        })
+        .where(inArray(healthArchiveDeletion.objectKey, batch));
+    }
+    return {
+      deletedCount: 0,
+      failedCount: allKeys.length,
+      failedKeys: allKeys,
+    };
+  }
+
   let deletedCount = 0;
   const failedKeys: string[] = [];
-  for (let i = 0; i < objectKeys.length; i += R2_DELETE_BATCH_SIZE) {
-    const batch = objectKeys.slice(i, i + R2_DELETE_BATCH_SIZE);
+  for (let i = 0; i < allKeys.length; i += R2_DELETE_BATCH_SIZE) {
+    const batch = allKeys.slice(i, i + R2_DELETE_BATCH_SIZE);
     try {
       await bucket.delete(batch);
+      await client
+        .delete(healthArchiveDeletion)
+        .where(inArray(healthArchiveDeletion.objectKey, batch));
       deletedCount += batch.length;
     } catch (batchError) {
       // SILENT: batch delete failure is logged and retried per-key so every remaining key is still deleted.
@@ -1200,17 +1387,33 @@ export async function deleteArchiveObjects(
       for (const key of batch) {
         try {
           await bucket.delete(key);
+          await client
+            .delete(healthArchiveDeletion)
+            .where(eq(healthArchiveDeletion.objectKey, key));
           deletedCount++;
         } catch (keyError) {
-          // SILENT: failure is logged and returned in failedKeys so erasure continues deleting all remaining keys.
+          // SILENT: failure is logged and persisted on HealthArchiveDeletion so erasure can retry later.
+          const message =
+            keyError instanceof Error ? keyError.message : String(keyError);
           log.error("Failed to delete erased health archive object", {
             key,
             error: keyError,
           });
+          await client
+            .update(healthArchiveDeletion)
+            .set({
+              attempts: sql`${healthArchiveDeletion.attempts} + 1`,
+              lastError: message,
+            })
+            .where(eq(healthArchiveDeletion.objectKey, key));
           failedKeys.push(key);
         }
       }
     }
   }
-  return { deletedCount, failedKeys };
+  return {
+    deletedCount,
+    failedCount: failedKeys.length,
+    failedKeys,
+  };
 }

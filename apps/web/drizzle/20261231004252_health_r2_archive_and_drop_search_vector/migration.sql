@@ -1,3 +1,11 @@
+CREATE TABLE "HealthArchiveDeletion" (
+	"objectKey" text PRIMARY KEY,
+	"memberId" uuid NOT NULL,
+	"enqueuedAt" timestamp DEFAULT now() NOT NULL,
+	"attempts" integer DEFAULT 0 NOT NULL,
+	"lastError" text
+);
+--> statement-breakpoint
 CREATE TABLE "HealthArchiveSegment" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
 	"streamId" integer NOT NULL,
@@ -32,6 +40,7 @@ ALTER TABLE "HealthStream" ADD COLUMN "rollupVersion" integer DEFAULT 1 NOT NULL
 ALTER TABLE "SearchDocument" DROP COLUMN IF EXISTS "searchVector";--> statement-breakpoint
 CREATE INDEX "HealthArchiveSegment_stream_month_idx" ON "HealthArchiveSegment" ("streamId","monthKey");--> statement-breakpoint
 CREATE INDEX "HealthArchiveSegment_stream_start_idx" ON "HealthArchiveSegment" ("streamId","minStart","maxStart");--> statement-breakpoint
+CREATE INDEX "HealthReadingLocator_stream_live_start_idx" ON "HealthReadingLocator" ("streamId","start") WHERE "deleted" = false AND "start" IS NOT NULL;--> statement-breakpoint
 ALTER TABLE "HealthArchiveSegment" ADD CONSTRAINT "HealthArchiveSegment_streamId_HealthStream_id_fkey" FOREIGN KEY ("streamId") REFERENCES "HealthStream"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "HealthReadingLocator" ADD CONSTRAINT "HealthReadingLocator_streamId_HealthStream_id_fkey" FOREIGN KEY ("streamId") REFERENCES "HealthStream"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "HealthReadingLocator" ADD CONSTRAINT "HealthReadingLocator_segmentId_HealthArchiveSegment_id_fkey" FOREIGN KEY ("segmentId") REFERENCES "HealthArchiveSegment"("id") ON DELETE SET NULL;

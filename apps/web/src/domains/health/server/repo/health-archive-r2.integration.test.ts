@@ -18,12 +18,15 @@ import {
   readSleepSamples,
   recordedYears,
 } from "~/domains/year-in-review/server/records.server";
-import { getDb } from "~/server/db/helpers/core";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   CURRENT_HEALTH_ROLLUP_VERSION,
+  healthArchiveDeletion,
   healthArchiveSegment,
   healthCoverage,
   healthDay,
+  healthOrigin,
   healthReading,
   healthReadingLocator,
   healthReadingPart,
@@ -47,6 +50,7 @@ import {
   archiveHealthStreamMonth,
   archivePendingHealthReadings,
   createMemoryR2Bucket,
+  drainPendingHealthArchiveDeletions,
   verifyAndRestoreHealthSegment,
   verifyHealthArchiveSegment,
 } from "./health-archive-r2";
@@ -959,5 +963,1063 @@ describe("Health R2 archive, dual-source reads & v2 HealthDay rollups", () => {
     expect(await getDiaryAndWeightEvidenceStart(ctx.db, owner.id)).toBe(
       "2026-04-10",
     );
+  });
+
+  it("verifies R2 segments before publication, cleans up orphans on failure, locks against concurrent erase, and restores with a single R2 get", async () => {
+    const { phone, owner, generation } = await setupMember([MASS]);
+    const mem = createMemoryR2Bucket();
+    const client = getDb(ctx.db);
+
+    const sampleUuid = randomUUID();
+    await uploadHealth(phone, {
+      generation,
+      type: MASS,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: sampleUuid,
+          start: "2026-03-10T15:00:00.000Z",
+          end: "2026-03-10T15:00:00.000Z",
+          source: "Synthetic Scale",
+          unit: "kg",
+          value: 74.0,
+          detail: '{"v":1}',
+          parts: 0,
+        },
+      ],
+    });
+    const [massStream] = await client
+      .select({ id: healthStream.id })
+      .from(healthStream)
+      .where(
+        and(eq(healthStream.memberId, owner.id), eq(healthStream.type, MASS)),
+      );
+
+    // 1. Pre-publication verification failure rolls back without publishing
+    //    HealthArchiveSegment or HealthReadingLocator and deletes the R2 object.
+    const corruptingBucket = {
+      ...mem.bucket,
+      async get(key: string) {
+        const original = await mem.bucket.get(key);
+        if (!original) return null;
+        const corrupted = new Uint8Array(await original.arrayBuffer());
+        corrupted[0] = (corrupted[0]! ^ 0xff) & 0xff;
+        return {
+          ...original,
+          arrayBuffer: async () => corrupted.buffer,
+        };
+      },
+    } as typeof mem.bucket;
+
+    await expect(
+      archiveHealthStreamMonth(ctx.db, corruptingBucket, {
+        streamId: massStream!.id,
+        monthKey: "2026-03",
+      }),
+    ).rejects.toThrow("failed verification");
+    expect(await client.select().from(healthArchiveSegment)).toEqual([]);
+    expect(await client.select().from(healthReadingLocator)).toEqual([]);
+    expect(mem.keys()).toEqual([]);
+
+    // 2. Archive cleanly, prune hot rows, and prove verifyAndRestoreHealthSegment
+    //    performs only 1 R2 get call (never re-fetches after verification).
+    const archived = await archiveHealthStreamMonth(ctx.db, mem.bucket, {
+      streamId: massStream!.id,
+      monthKey: "2026-03",
+    });
+    expect(archived?.verification.ok).toBe(true);
+    await client.delete(healthReading);
+
+    let getCount = 0;
+    const countingBucket = {
+      ...mem.bucket,
+      async get(key: string) {
+        getCount++;
+        return mem.bucket.get(key);
+      },
+    };
+    const restored = await verifyAndRestoreHealthSegment(
+      ctx.db,
+      countingBucket,
+      archived!.segment.id,
+    );
+    expect(restored.restoredSamples).toBe(1);
+    expect(getCount).toBe(1);
+
+    // 3. Deterministically prove archiveHealthStreamMonth acquires health-member
+    //    shared lock before reading samples and fails cleanly if the stream is
+    //    erased while it waits (zero R2 puts, zero orphan objects/rows).
+    let archivePromise!: ReturnType<typeof archiveHealthStreamMonth>;
+    await withTransactionDatabase(ctx.db, async (tx) => {
+      const txClient = getDb(tx);
+      await advisoryXactLock(txClient, "health-member", owner.id, "exclusive");
+      // Start archival while we hold the exclusive member lock; it sees
+      // initialStream, then blocks waiting on health-member shared lock.
+      archivePromise = archiveHealthStreamMonth(ctx.db, mem.bucket, {
+        streamId: massStream!.id,
+        monthKey: "2026-03",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      // Erase the stream while holding the exclusive member lock.
+      await txClient.delete(healthReadingLocator);
+      await txClient.delete(healthArchiveSegment);
+      await txClient.delete(healthReading);
+      await txClient.delete(healthOrigin);
+      await txClient
+        .delete(healthStream)
+        .where(eq(healthStream.id, massStream!.id));
+    });
+    await expect(archivePromise).rejects.toThrow("erased during archival");
+    expect(mem.keys()).toEqual([archived!.segment.objectKey]);
+    expect(await client.select().from(healthArchiveSegment)).toEqual([]);
+    expect(await client.select().from(healthArchiveDeletion)).toEqual([]);
+  });
+
+  it("persists durable HealthArchiveDeletion outbox across missing/failing R2 deletes until drained", async () => {
+    const { phone, generation } = await setupMember([MASS]);
+    const mem = createMemoryR2Bucket();
+    const client = getDb(ctx.db);
+
+    await uploadHealth(phone, {
+      generation,
+      type: MASS,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: randomUUID(),
+          start: "2026-01-10T15:00:00.000Z",
+          end: "2026-01-10T15:00:00.000Z",
+          source: "Scale",
+          unit: "kg",
+          value: 74,
+          detail: "{}",
+          parts: 0,
+        },
+        {
+          uuid: randomUUID(),
+          start: "2026-02-10T15:00:00.000Z",
+          end: "2026-02-10T15:00:00.000Z",
+          source: "Scale",
+          unit: "kg",
+          value: 73,
+          detail: "{}",
+          parts: 0,
+        },
+      ],
+    });
+    const archived = await archivePendingHealthReadings(ctx.db, mem.bucket, {
+      maxMonths: 10,
+    });
+    expect(archived.segments).toHaveLength(2);
+    const [key1, key2] = mem.keys();
+    expect(key1).toBeTruthy();
+    expect(key2).toBeTruthy();
+
+    // Erase with missing bucket: Postgres health rows are gone, HealthArchiveDeletion
+    // retains both keys with attempts = 1 and lastError recorded.
+    await disconnectHealth(phone, true, undefined);
+    expect(await client.select().from(healthArchiveSegment)).toEqual([]);
+    const queuedAfterMissing = await client
+      .select()
+      .from(healthArchiveDeletion);
+    expect(queuedAfterMissing).toHaveLength(2);
+    expect(queuedAfterMissing.map((r) => r.objectKey).sort()).toEqual([
+      key1,
+      key2,
+    ]);
+    expect(queuedAfterMissing.every((r) => r.attempts === 1)).toBe(true);
+    expect(
+      queuedAfterMissing.every((r) => r.lastError?.includes("ARCHIVE_BUCKET")),
+    ).toBe(true);
+    expect(mem.keys()).toEqual([key1, key2]);
+
+    // Simulated partial R2 failure: batch delete throws and key2 individual delete throws.
+    const flakyBucket = {
+      ...mem.bucket,
+      async delete(keys: string | string[]) {
+        if (Array.isArray(keys)) {
+          throw new Error("Simulated transient R2 batch error");
+        }
+        if (keys === key2) {
+          throw new Error("Simulated R2 key2 error");
+        }
+        return mem.bucket.delete(keys);
+      },
+    };
+    const partialDrain = await drainPendingHealthArchiveDeletions(
+      ctx.db,
+      flakyBucket,
+    );
+    expect(partialDrain).toEqual({
+      deletedCount: 1,
+      failedCount: 1,
+      failedKeys: [key2],
+    });
+    expect(mem.keys()).toEqual([key2]);
+    const queuedAfterPartial = await client
+      .select()
+      .from(healthArchiveDeletion);
+    expect(queuedAfterPartial).toHaveLength(1);
+    expect(queuedAfterPartial[0]).toMatchObject({
+      objectKey: key2,
+      attempts: 2,
+      lastError: "Simulated R2 key2 error",
+    });
+
+    // Final healthy drain clears the remaining key from R2 and Postgres.
+    const finalDrain = await drainPendingHealthArchiveDeletions(
+      ctx.db,
+      mem.bucket,
+    );
+    expect(finalDrain).toEqual({
+      deletedCount: 1,
+      failedCount: 0,
+      failedKeys: [],
+    });
+    expect(mem.keys()).toEqual([]);
+    expect(await client.select().from(healthArchiveDeletion)).toEqual([]);
+  });
+
+  it("never resurrects gen-1 samples after correction/move, gen-2 archival, and hot pruning", async () => {
+    const { phone, owner, generation } = await setupMember([MASS, SLEEP]);
+    const mem = createMemoryR2Bucket();
+    const client = getDb(ctx.db);
+
+    const movedUuid = randomUUID();
+    const updatedUuid = randomUUID();
+    const sleepUuid = randomUUID();
+
+    await uploadHealth(phone, {
+      generation,
+      type: MASS,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: movedUuid,
+          start: "2026-01-10T15:00:00.000Z",
+          end: "2026-01-10T15:00:00.000Z",
+          source: "Scale",
+          unit: "kg",
+          value: 70,
+          detail: '{"gen":1,"which":"moved"}',
+          parts: 0,
+        },
+        {
+          uuid: updatedUuid,
+          start: "2026-01-20T15:00:00.000Z",
+          end: "2026-01-20T15:00:00.000Z",
+          source: "Scale",
+          unit: "kg",
+          value: 71,
+          detail: '{"gen":1,"which":"updated"}',
+          parts: 0,
+        },
+      ],
+    });
+    await uploadHealth(phone, {
+      generation,
+      type: SLEEP,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: sleepUuid,
+          start: "2026-01-10T06:00:00.000Z",
+          end: "2026-01-10T08:00:00.000Z",
+          source: "Watch",
+          unit: null,
+          value: null,
+          label: "asleepDeep",
+          detail: '{"gen":1}',
+          parts: 0,
+        },
+      ],
+    });
+
+    // Archive gen-1 for both streams, then prune hot rows.
+    const gen1 = await archivePendingHealthReadings(ctx.db, mem.bucket, {
+      maxMonths: 10,
+    });
+    expect(gen1.segments).toHaveLength(2);
+    const [massStream] = await client
+      .select({ id: healthStream.id })
+      .from(healthStream)
+      .where(
+        and(eq(healthStream.memberId, owner.id), eq(healthStream.type, MASS)),
+      );
+    const massJanGen1 = gen1.segments.find(
+      (s) => s.streamId === massStream!.id,
+    )!;
+    await client.delete(healthReading);
+
+    // Correct & move movedUuid into Feb, update updatedUuid in Jan, and change sleep stage.
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: MASS,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: movedUuid,
+            start: "2026-02-10T15:00:00.000Z",
+            end: "2026-02-10T15:00:00.000Z",
+            source: "Scale",
+            unit: "kg",
+            value: 75,
+            detail: '{"gen":2,"which":"moved"}',
+            parts: 0,
+          },
+          {
+            uuid: updatedUuid,
+            start: "2026-01-20T15:00:00.000Z",
+            end: "2026-01-20T15:00:00.000Z",
+            source: "Scale",
+            unit: "kg",
+            value: 72,
+            detail: '{"gen":2,"which":"updated"}',
+            parts: 0,
+          },
+        ],
+      },
+      mem.bucket,
+    );
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: SLEEP,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: sleepUuid,
+            start: "2026-01-10T06:00:00.000Z",
+            end: "2026-01-10T09:00:00.000Z",
+            source: "Watch",
+            unit: null,
+            value: null,
+            label: "asleepREM",
+            detail: '{"gen":2}',
+            parts: 0,
+          },
+        ],
+      },
+      mem.bucket,
+    );
+
+    // Archive gen-2 (Jan mass, Feb mass, Jan sleep) and prune ALL hot rows again!
+    const gen2 = await archivePendingHealthReadings(ctx.db, mem.bucket, {
+      maxMonths: 10,
+    });
+    expect(gen2.archivedMonths).toBe(3);
+    await client.delete(healthReading);
+
+    // browseHealth: January must contain ONLY updatedUuid (value 72), never movedUuid (70) or old updatedUuid (71).
+    const janBrowse = await browseHealth(
+      ctx.db,
+      owner.id,
+      {
+        type: MASS,
+        from: "2026-01-01T00:00:00.000Z",
+        before: "2026-02-01T00:00:00.000Z",
+        limit: 10,
+      },
+      mem.bucket,
+    );
+    expect(janBrowse.samples.map((s) => [s.uuid, s.value])).toEqual([
+      [updatedUuid, 72],
+    ]);
+
+    const fullBrowse = await browseHealth(
+      ctx.db,
+      owner.id,
+      { type: MASS, limit: 10 },
+      mem.bucket,
+    );
+    expect(fullBrowse.samples.map((s) => [s.uuid, s.start, s.value])).toEqual([
+      [movedUuid, "2026-02-10T15:00:00.000Z", 75],
+      [updatedUuid, "2026-01-20T15:00:00.000Z", 72],
+    ]);
+
+    // browseOverlappingHealth: old gen-1 "asleepDeep" must NOT resurrect; gen-2 "asleepREM" must appear.
+    const oldStageBrowse = await browseOverlappingHealth(
+      ctx.db,
+      owner.id,
+      {
+        type: SLEEP,
+        from: "2026-01-10T05:00:00.000Z",
+        before: "2026-01-10T10:00:00.000Z",
+        labels: ["asleepDeep"],
+        limit: 10,
+      },
+      mem.bucket,
+    );
+    expect(oldStageBrowse.samples).toEqual([]);
+    const newStageBrowse = await browseOverlappingHealth(
+      ctx.db,
+      owner.id,
+      {
+        type: SLEEP,
+        from: "2026-01-10T05:00:00.000Z",
+        before: "2026-01-10T10:00:00.000Z",
+        labels: ["asleepREM"],
+        limit: 10,
+      },
+      mem.bucket,
+    );
+    expect(newStageBrowse.samples.map((s) => s.uuid)).toEqual([sleepUuid]);
+
+    // healthDetail reads authoritative gen-2 payloads only.
+    expect(
+      await healthDetail(
+        ctx.db,
+        owner.id,
+        { type: MASS, uuid: movedUuid, index: 0 },
+        mem.bucket,
+      ),
+    ).toEqual({ data: '{"gen":2,"which":"moved"}', parts: 1 });
+    expect(
+      await healthDetail(
+        ctx.db,
+        owner.id,
+        { type: MASS, uuid: updatedUuid, index: 0 },
+        mem.bucket,
+      ),
+    ).toEqual({ data: '{"gen":2,"which":"updated"}', parts: 1 });
+
+    // Restoring old gen-1 must skip all superseded samples and restore nothing.
+    const staleRestore = await verifyAndRestoreHealthSegment(
+      ctx.db,
+      mem.bucket,
+      massJanGen1.id,
+    );
+    expect(staleRestore).toMatchObject({
+      verified: true,
+      totalInSegment: 2,
+      restoredSamples: 0,
+      skippedSuperseded: 2,
+    });
+    expect(await client.select().from(healthReading)).toEqual([]);
+
+    // Re-compacting January must NOT resurrect movedUuid from gen-1.
+    const compactedJan = await archiveHealthStreamMonth(ctx.db, mem.bucket, {
+      streamId: massStream!.id,
+      monthKey: "2026-01",
+    });
+    expect(compactedJan?.segment.sampleCount).toBe(1);
+  });
+
+  it("updates HealthCoverage earliest/latest accurately when deleting archived extrema and enforces HKActivitySummaryTypeIdentifier >= 2014-01-01", async () => {
+    const ACTIVITY = "HKActivitySummaryTypeIdentifier";
+    const { phone, generation } = await setupMember([MASS, ACTIVITY]);
+    const mem = createMemoryR2Bucket();
+    const client = getDb(ctx.db);
+
+    const r1 = randomUUID();
+    const r2 = randomUUID();
+    const r3 = randomUUID();
+    await uploadHealth(phone, {
+      generation,
+      type: MASS,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: r1,
+          start: "2026-01-05T15:00:00.000Z",
+          end: "2026-01-05T15:00:00.000Z",
+          source: "Scale",
+          unit: "kg",
+          value: 74,
+          detail: "{}",
+          parts: 0,
+        },
+        {
+          uuid: r2,
+          start: "2026-01-15T15:00:00.000Z",
+          end: "2026-01-15T15:00:00.000Z",
+          source: "Scale",
+          unit: "kg",
+          value: 73,
+          detail: "{}",
+          parts: 0,
+        },
+        {
+          uuid: r3,
+          start: "2026-01-25T15:00:00.000Z",
+          end: "2026-01-25T15:00:00.000Z",
+          source: "Scale",
+          unit: "kg",
+          value: 72,
+          detail: "{}",
+          parts: 0,
+        },
+      ],
+    });
+
+    const aPre2014 = randomUUID();
+    const a1 = randomUUID();
+    const a2 = randomUUID();
+    await uploadHealth(phone, {
+      generation,
+      type: ACTIVITY,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: aPre2014,
+          start: "2010-05-01T15:00:00.000Z",
+          end: "2010-05-01T15:00:00.000Z",
+          source: "Watch",
+          unit: "kcal",
+          value: 500,
+          detail: "{}",
+          parts: 0,
+        },
+        {
+          uuid: a1,
+          start: "2026-01-05T15:00:00.000Z",
+          end: "2026-01-05T15:00:00.000Z",
+          source: "Watch",
+          unit: "kcal",
+          value: 600,
+          detail: "{}",
+          parts: 0,
+        },
+        {
+          uuid: a2,
+          start: "2026-01-20T15:00:00.000Z",
+          end: "2026-01-20T15:00:00.000Z",
+          source: "Watch",
+          unit: "kcal",
+          value: 650,
+          detail: "{}",
+          parts: 0,
+        },
+      ],
+    });
+
+    await archivePendingHealthReadings(ctx.db, mem.bucket, { maxMonths: 10 });
+    await client.delete(healthReading);
+
+    // Delete earliest archived mass reading r1 -> earliest advances to r2.
+    await uploadHealth(
+      phone,
+      { generation, type: MASS, complete: true, samples: [], deleted: [r1] },
+      mem.bucket,
+    );
+    let status = await healthStatus(phone);
+    expect(status.coverage.find((c) => c.type === MASS)).toMatchObject({
+      count: 2,
+      earliest: "2026-01-15T15:00:00.000Z",
+      latest: "2026-01-25T15:00:00.000Z",
+    });
+
+    // Delete latest archived mass reading r3 -> latest shrinks to r2.
+    await uploadHealth(
+      phone,
+      { generation, type: MASS, complete: true, samples: [], deleted: [r3] },
+      mem.bucket,
+    );
+    status = await healthStatus(phone);
+    expect(status.coverage.find((c) => c.type === MASS)).toMatchObject({
+      count: 1,
+      earliest: "2026-01-15T15:00:00.000Z",
+      latest: "2026-01-15T15:00:00.000Z",
+    });
+
+    // Delete a1 from ACTIVITY -> earliest advances to a2 (never 2010-05-01!).
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: ACTIVITY,
+        complete: true,
+        samples: [],
+        deleted: [a1],
+      },
+      mem.bucket,
+    );
+    status = await healthStatus(phone);
+    expect(status.coverage.find((c) => c.type === ACTIVITY)).toMatchObject({
+      count: 2,
+      earliest: "2026-01-20T15:00:00.000Z",
+      latest: "2026-01-20T15:00:00.000Z",
+    });
+  });
+
+  it("preserves surviving cold archived contributions in HealthDay for quantity, sleep stages, and sleeping HR on late updates", async () => {
+    const STEPS = "HKQuantityTypeIdentifierStepCount";
+    const { phone, owner, generation } = await setupMember([STEPS, SLEEP, HR]);
+    const mem = createMemoryR2Bucket();
+    const client = getDb(ctx.db);
+
+    const step1 = randomUUID();
+    const step2 = randomUUID();
+    await uploadHealth(phone, {
+      generation,
+      type: STEPS,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: step1,
+          start: "2026-05-10T16:00:00.000Z",
+          end: "2026-05-10T16:10:00.000Z",
+          source: "Watch",
+          unit: "count",
+          value: 3000,
+          detail: "{}",
+          parts: 0,
+        },
+        {
+          uuid: step2,
+          start: "2026-05-10T18:00:00.000Z",
+          end: "2026-05-10T18:10:00.000Z",
+          source: "Watch",
+          unit: "count",
+          value: 2000,
+          detail: "{}",
+          parts: 0,
+        },
+      ],
+    });
+
+    const sleepDeep = randomUUID();
+    const sleepRem = randomUUID();
+    await uploadHealth(phone, {
+      generation,
+      type: SLEEP,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: sleepDeep,
+          start: "2026-05-10T06:00:00.000Z", // 23:00 PDT May 9 -> wakeDate 2026-05-10
+          end: "2026-05-10T08:00:00.000Z",
+          source: "Watch",
+          unit: null,
+          value: null,
+          label: "asleepDeep",
+          detail: "{}",
+          parts: 0,
+        },
+        {
+          uuid: sleepRem,
+          start: "2026-05-10T08:00:00.000Z",
+          end: "2026-05-10T10:00:00.000Z",
+          source: "Watch",
+          unit: null,
+          value: null,
+          label: "asleepREM",
+          detail: "{}",
+          parts: 0,
+        },
+      ],
+    });
+
+    const hr1 = randomUUID();
+    const hr2 = randomUUID();
+    await uploadHealth(phone, {
+      generation,
+      type: HR,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: hr1,
+          start: "2026-05-10T06:10:00.000Z",
+          end: "2026-05-10T06:10:00.000Z",
+          source: "Watch",
+          unit: "count/min",
+          value: 50,
+          detail: "{}",
+          parts: 0,
+        },
+        {
+          uuid: hr2,
+          start: "2026-05-10T08:10:00.000Z",
+          end: "2026-05-10T08:10:00.000Z",
+          source: "Watch",
+          unit: "count/min",
+          value: 60,
+          detail: "{}",
+          parts: 0,
+        },
+      ],
+    });
+
+    // Archive all three streams and prune ALL hot HealthReading rows.
+    await archivePendingHealthReadings(ctx.db, mem.bucket, { maxMonths: 10 });
+    await client.delete(healthReading);
+
+    // 1. Quantity late upload + delete must preserve surviving archived steps.
+    const step3 = randomUUID();
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: STEPS,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: step3,
+            start: "2026-05-10T20:00:00.000Z",
+            end: "2026-05-10T20:10:00.000Z",
+            source: "Watch",
+            unit: "count",
+            value: 1000,
+            detail: "{}",
+            parts: 0,
+          },
+        ],
+      },
+      mem.bucket,
+    );
+    let stepsQty = await readDailyHealthQuantity(
+      ctx.db,
+      owner.id,
+      STEPS,
+      "2026-05-10",
+      "2026-05-10",
+    );
+    expect(stepsQty.byDay.get("2026-05-10")).toBe(6000);
+
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: STEPS,
+        complete: true,
+        samples: [],
+        deleted: [step2],
+      },
+      mem.bucket,
+    );
+    stepsQty = await readDailyHealthQuantity(
+      ctx.db,
+      owner.id,
+      STEPS,
+      "2026-05-10",
+      "2026-05-10",
+    );
+    expect(stepsQty.byDay.get("2026-05-10")).toBe(4000);
+
+    // 2. Sleep late upload must preserve archived sleep stages AND archived sleeping HR.
+    const sleepCore = randomUUID();
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: SLEEP,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: sleepCore,
+            start: "2026-05-10T10:00:00.000Z",
+            end: "2026-05-10T11:00:00.000Z",
+            source: "Watch",
+            unit: null,
+            value: null,
+            label: "asleepCore",
+            detail: "{}",
+            parts: 0,
+          },
+        ],
+      },
+      mem.bucket,
+    );
+    const [sleepStream] = await client
+      .select({ id: healthStream.id })
+      .from(healthStream)
+      .where(
+        and(eq(healthStream.memberId, owner.id), eq(healthStream.type, SLEEP)),
+      );
+    let [sleepDay] = await client
+      .select()
+      .from(healthDay)
+      .where(
+        and(
+          eq(healthDay.streamId, sleepStream!.id),
+          eq(healthDay.date, "2026-05-10"),
+        ),
+      );
+    expect(sleepDay?.stages?.sleep).toMatchObject({
+      asleepDeep: 2,
+      asleepREM: 2,
+      asleepCore: 1,
+      totalAsleepHours: 5,
+      sleepingHrBpm: 55,
+    });
+
+    // 3. HR late upload + delete must preserve surviving archived HR samples in sleepingHrBpm.
+    const hr3 = randomUUID();
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: HR,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: hr3,
+            start: "2026-05-10T09:10:00.000Z",
+            end: "2026-05-10T09:10:00.000Z",
+            source: "Watch",
+            unit: "count/min",
+            value: 70,
+            detail: "{}",
+            parts: 0,
+          },
+        ],
+      },
+      mem.bucket,
+    );
+    [sleepDay] = await client
+      .select()
+      .from(healthDay)
+      .where(
+        and(
+          eq(healthDay.streamId, sleepStream!.id),
+          eq(healthDay.date, "2026-05-10"),
+        ),
+      );
+    expect(sleepDay?.stages?.sleep?.sleepingHrBpm).toBe(60);
+
+    await uploadHealth(
+      phone,
+      {
+        generation,
+        type: HR,
+        complete: true,
+        samples: [],
+        deleted: [hr1],
+      },
+      mem.bucket,
+    );
+    [sleepDay] = await client
+      .select()
+      .from(healthDay)
+      .where(
+        and(
+          eq(healthDay.streamId, sleepStream!.id),
+          eq(healthDay.date, "2026-05-10"),
+        ),
+      );
+    expect(sleepDay?.stages?.sleep?.sleepingHrBpm).toBe(65);
+  });
+
+  it("handles cold multipart replay idempotently without missing staged parts or double-counting coverage", async () => {
+    const { phone, owner, generation } = await setupMember([WORKOUT]);
+    const mem = createMemoryR2Bucket();
+    const client = getDb(ctx.db);
+
+    const liveWorkout = randomUUID();
+    const deletedWorkout = randomUUID();
+
+    for (const [uuid, start, end, p0, p1] of [
+      [
+        liveWorkout,
+        "2026-06-10T16:00:00.000Z",
+        "2026-06-10T16:45:00.000Z",
+        '{"route":[1,2],',
+        '"kind":"run"}',
+      ],
+      [
+        deletedWorkout,
+        "2026-06-11T16:00:00.000Z",
+        "2026-06-11T16:30:00.000Z",
+        '{"route":[3,4],',
+        '"kind":"bike"}',
+      ],
+    ] as const) {
+      await uploadHealth(phone, {
+        generation,
+        type: WORKOUT,
+        uuid,
+        index: 0,
+        data: p0,
+      });
+      await uploadHealth(phone, {
+        generation,
+        type: WORKOUT,
+        uuid,
+        index: 1,
+        data: p1,
+      });
+      await uploadHealth(phone, {
+        generation,
+        type: WORKOUT,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid,
+            start,
+            end,
+            source: "Watch",
+            unit: null,
+            value: null,
+            label: "workout",
+            detail: null,
+            parts: 2,
+          },
+        ],
+      });
+    }
+
+    // Archive, delete deletedWorkout, and prune all hot HealthReading & HealthReadingPart rows.
+    await archivePendingHealthReadings(ctx.db, mem.bucket, { maxMonths: 10 });
+    await uploadHealth(phone, {
+      generation,
+      type: WORKOUT,
+      complete: true,
+      samples: [],
+      deleted: [deletedWorkout],
+    });
+    await client.delete(healthReadingPart);
+    await client.delete(healthReading);
+
+    const [locatorBefore] = await client
+      .select()
+      .from(healthReadingLocator)
+      .where(eq(healthReadingLocator.uuid, liveWorkout));
+    expect(locatorBefore?.segmentId).toBeTruthy();
+
+    // Replay parts and multipart envelopes for BOTH liveWorkout and deletedWorkout.
+    await uploadHealth(phone, {
+      generation,
+      type: WORKOUT,
+      uuid: liveWorkout,
+      index: 0,
+      data: '{"route":[1,2],',
+    });
+    await uploadHealth(phone, {
+      generation,
+      type: WORKOUT,
+      uuid: liveWorkout,
+      index: 1,
+      data: '"kind":"run"}',
+    });
+    await uploadHealth(phone, {
+      generation,
+      type: WORKOUT,
+      complete: true,
+      deleted: [],
+      samples: [
+        {
+          uuid: liveWorkout,
+          start: "2026-06-10T16:00:00.000Z",
+          end: "2026-06-10T16:45:00.000Z",
+          source: "Watch",
+          unit: null,
+          value: null,
+          label: "workout",
+          detail: null,
+          parts: 2,
+        },
+        {
+          uuid: deletedWorkout,
+          start: "2026-06-11T16:00:00.000Z",
+          end: "2026-06-11T16:30:00.000Z",
+          source: "Watch",
+          unit: null,
+          value: null,
+          label: "workout",
+          detail: null,
+          parts: 2,
+        },
+      ],
+    });
+
+    // Coverage count must remain 1 (no double-count), hot tables remain empty,
+    // locator segmentId stays intact, and R2 detail reads still succeed!
+    const status = await healthStatus(phone);
+    expect(status.coverage.find((c) => c.type === WORKOUT)?.count).toBe(1);
+    expect(await client.select().from(healthReading)).toEqual([]);
+    expect(await client.select().from(healthReadingPart)).toEqual([]);
+    const [locatorAfter] = await client
+      .select()
+      .from(healthReadingLocator)
+      .where(eq(healthReadingLocator.uuid, liveWorkout));
+    expect(locatorAfter?.segmentId).toBe(locatorBefore?.segmentId);
+    expect(
+      await healthDetail(
+        ctx.db,
+        owner.id,
+        { type: WORKOUT, uuid: liveWorkout, index: 1 },
+        mem.bucket,
+      ),
+    ).toEqual({ data: '"kind":"run"}', parts: 2 });
+  });
+
+  it("serializes concurrent first sleep and heart-rate uploads in canonical lock order so sleepingHrBpm is never missed", async () => {
+    const { phone, owner, generation } = await setupMember([SLEEP, HR]);
+    const client = getDb(ctx.db);
+
+    await Promise.all([
+      uploadHealth(phone, {
+        generation,
+        type: SLEEP,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: randomUUID(),
+            start: "2026-07-10T06:00:00.000Z",
+            end: "2026-07-10T10:00:00.000Z",
+            source: "Watch",
+            unit: null,
+            value: null,
+            label: "asleepCore",
+            detail: "{}",
+            parts: 0,
+          },
+        ],
+      }),
+      uploadHealth(phone, {
+        generation,
+        type: HR,
+        complete: true,
+        deleted: [],
+        samples: [
+          {
+            uuid: randomUUID(),
+            start: "2026-07-10T07:00:00.000Z",
+            end: "2026-07-10T07:00:00.000Z",
+            source: "Watch",
+            unit: "count/min",
+            value: 54,
+            detail: "{}",
+            parts: 0,
+          },
+        ],
+      }),
+    ]);
+
+    const [sleepStream] = await client
+      .select({ id: healthStream.id })
+      .from(healthStream)
+      .where(
+        and(eq(healthStream.memberId, owner.id), eq(healthStream.type, SLEEP)),
+      );
+    const [sleepDay] = await client
+      .select()
+      .from(healthDay)
+      .where(
+        and(
+          eq(healthDay.streamId, sleepStream!.id),
+          eq(healthDay.date, "2026-07-10"),
+        ),
+      );
+    expect(sleepDay?.stages?.sleep?.sleepingHrBpm).toBe(54);
   });
 });
