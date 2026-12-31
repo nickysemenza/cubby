@@ -311,4 +311,28 @@ describe("computeHouseholdGoalFractions", () => {
       { goalId: "photos_and_search", done: 125, total: 150 },
     ]);
   });
+
+  it("prefers explicit importOrderEmail over emailFunnel and omits import_order_email when explicitly null", () => {
+    const emailFunnel = {
+      known: 100,
+      related: 40,
+      linked: 30,
+      waitingClassification: 7,
+    };
+    expect(
+      computeHouseholdGoalFractions({
+        emailFunnel,
+        importOrderEmail: { done: 12, total: 19 },
+      }),
+    ).toEqual([
+      { goalId: "sort_retained_mail", done: 93, total: 100 },
+      { goalId: "import_order_email", done: 12, total: 19 },
+    ]);
+    expect(
+      computeHouseholdGoalFractions({
+        emailFunnel,
+        importOrderEmail: null,
+      }),
+    ).toEqual([{ goalId: "sort_retained_mail", done: 93, total: 100 }]);
+  });
 });

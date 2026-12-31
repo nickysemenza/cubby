@@ -12,6 +12,7 @@ import { createLogger } from "~/server/observability/log";
 import { readCohorts } from "./cohorts";
 import { readAttachmentSearch } from "./coverage";
 import { readEmailFunnels } from "./email";
+import { readImportOrderEmailFraction } from "./import-order-email-progress";
 import {
   readItemizationTotals,
   readMailboxSearches,
@@ -62,6 +63,7 @@ export type HouseholdGoalFractionInputs = {
     linked: number;
     waitingClassification: number;
   } | null;
+  importOrderEmail?: GoalFraction | null;
   attachmentSearch?: {
     totalImages: number;
     photoVectorsReady: number;
@@ -210,7 +212,12 @@ export function computeHouseholdGoalFractions(
   const candidates: Array<[WorkGoalId, GoalFraction | null]> = [
     ["find_old_order_email", findOldMailFraction(inputs.mailboxes)],
     ["sort_retained_mail", sortRetainedMailFraction(inputs.emailFunnel)],
-    ["import_order_email", importOrderEmailFraction(inputs.emailFunnel)],
+    [
+      "import_order_email",
+      inputs.importOrderEmail !== undefined
+        ? inputs.importOrderEmail
+        : importOrderEmailFraction(inputs.emailFunnel),
+    ],
     [
       "itemize_purchases",
       itemizePurchasesFraction(
@@ -421,6 +428,9 @@ export async function recordDailyGoalProgress(
     readMailboxSearches(db, now),
   );
   const email = await readSafe("email_funnel", () => readEmailFunnels(db, now));
+  const importOrderEmail = await readSafe("import_order_email", () =>
+    readImportOrderEmailFraction(db),
+  );
   const attachmentSearch = await readSafe("attachment_search", () =>
     readAttachmentSearch(db),
   );
@@ -447,6 +457,7 @@ export async function recordDailyGoalProgress(
             waitingClassification: email.queueStates.waitingClassification,
           }
         : null,
+      importOrderEmail,
       attachmentSearch,
       qualityScorecard: cohorts?.entityScorecard ?? null,
       itemizationTotals,

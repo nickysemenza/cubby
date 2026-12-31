@@ -8,7 +8,6 @@ import {
 } from "@cubby/schemas/background-overview";
 import type { ActorContext } from "@cubby/schemas/context";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
-import { emailLinkState } from "@cubby/schemas/email-fields";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
@@ -47,6 +46,7 @@ import {
   loadMailImportBucketContext,
   mailEmailImportBucketSql,
   readyOrderMailJoin,
+  type MailImportBucketContext,
 } from "~/domains/purchase-import/server/repo/mail-import-run";
 import { readMailImportSettings } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { countUnattendedEnabledMembers } from "~/domains/retailer-capture/server/repo/itemization-switch";
@@ -71,7 +71,6 @@ import { createConcurrencyLimiter } from "~/lib/concurrency-limiter";
 import { householdHour, householdLocalDate } from "~/lib/household-date";
 import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
 import type { Database } from "~/server/db/database";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { isoTimestampSql, uuidArrayParam } from "~/server/db/helpers/query";
 import { senderAddressSql } from "~/server/db/helpers/sender-address";
@@ -91,6 +90,11 @@ import {
   goalProgressPointSchema,
   readGoalProgressHistory,
 } from "./goal-progress-day";
+import {
+  IMPORT_ORDER_EMAIL_LINKED_SQL,
+  IMPORT_ORDER_EMAIL_UNLINKED_SQL,
+  UNLINKED_EMAIL_STATES,
+} from "./import-order-email-progress";
 import {
   checkedItemizationPurchasesCteSql,
   describeOverviewRun,
@@ -119,12 +123,6 @@ const STUCK_ITEM_LIMIT = 25;
 const RECENT_WINDOW_DAYS = 14;
 const HOUR_MS = 60 * 60 * 1000;
 const checkState = entityQualityCheckState.enum;
-const UNLINKED_EMAIL_STATES = [
-  emailLinkState.enum.none,
-  emailLinkState.enum.suggested,
-  emailLinkState.enum.dismissed,
-  emailLinkState.enum.distinct,
-] as const;
 
 const UUID_RE = /^[0-9a-f-]{36}$/iu;
 const UUID_SQL_PATTERN =
@@ -212,13 +210,25 @@ const mailAccountBucketSchema = accountBucketSchema.extend({
 export type MailAccountBucketRow = z.infer<typeof mailAccountBucketSchema>;
 
 const mailMemberSummarySchema = z.object({
+  linked: n.optional(),
   waiting: n,
   triedNoOrder: n,
   failed: n,
   notImportable: n,
+  oldestWaitingAt: strNull.optional().default(null),
   overlap: overlapSchema,
 });
 type MailMemberSummary = z.infer<typeof mailMemberSummarySchema>;
+
+const mailHouseholdSummarySchema = z.object({
+  linked: n,
+  waiting: n,
+  triedNoOrder: n,
+  failed: n,
+  notImportable: n,
+  oldestWaitingAt: strNull,
+});
+type MailHouseholdSummary = z.infer<typeof mailHouseholdSummarySchema>;
 
 const paymentMerchantRowSchema = z.object({
   merchant: strNull,
@@ -326,6 +336,7 @@ export const backgroundOverviewSnapshotSchema = z.object({
     .record(str, mailMemberSummarySchema)
     .optional()
     .default({}),
+  mailSummary: mailHouseholdSummarySchema.nullable().optional().default(null),
   goalProgressHistory: z
     .record(str, z.array(goalProgressPointSchema))
     .optional()
@@ -367,10 +378,6 @@ type FailedBrowserReadRow = OverviewRunPhraseRow & {
   vendorAccountShortcode: string | null;
 };
 
-type MailImportBucketContext = Awaited<
-  ReturnType<typeof loadMailImportBucketContext>
->;
-
 type UnlinkedMailQueryRow = {
   rowKind: "account" | "member";
   vendorAccountShortcode: string | null;
@@ -378,6 +385,7 @@ type UnlinkedMailQueryRow = {
   vendorName: string | null;
   memberShortcode: string;
   memberName: string | null;
+  linked: number;
   waiting: number;
   triedNoOrder: number;
   failed: number;
@@ -386,6 +394,7 @@ type UnlinkedMailQueryRow = {
   countsShared: boolean;
   totalAccounts: number;
   lastImportAt: string | null;
+  oldestWaitingAt: string | null;
   inSeveralRows: number;
   extraRowCount: number;
   inNoRow: number;
@@ -393,17 +402,25 @@ type UnlinkedMailQueryRow = {
 
 /**
  * Bounded unlinked-email-by-account SQL (hits `Email_linkState_receivedAt_live_idx`,
- * never scans linked history). Classifies every live, related, unlinked,
- * non-finished Email into four disjoint, complete buckets (`waiting`, `failed`,
- * `triedNoOrder`, `notImportable`) via `mailEmailImportBucketSql`, computes
- * per-member distinct totals and exact overlap (`inSeveralRows`, `extraRowCount`,
- * `inNoRow`) before truncation, and attaches `lastImportAt` to the retained rows.
+ * never runs per-email bucket history checks on linked emails). Covers every
+ * live, related Email for a live member using one linked/unlinked partition:
+ * - Linked count per member (`done`) uses `IMPORT_ORDER_EMAIL_LINKED_SQL`.
+ * - Every unlinked Email (including finished statuses `completed`, `excluded`,
+ *   `deleted`) is classified into four disjoint, complete buckets (`waiting`,
+ *   `failed`, `triedNoOrder`, `notImportable`) via `mailEmailImportBucketSql`,
+ *   with `oldestWaitingAt = min(receivedAt)` over the final `waiting` bucket,
+ *   per-member distinct totals, exact overlap (`inSeveralRows`,
+ *   `extraRowCount`, `inNoRow`) before truncation, and `lastImportAt` on the
+ *   retained account rows.
  */
 export function buildUnlinkedMailAccountsSql(
   accountLimit: number,
   bucketContext: MailImportBucketContext = {
     importerRevision: "",
+    enabledMailboxKeys: [],
     verifiedSenderIdentities: [],
+    verifiedStandingPurchaserEmailIds: [],
+    verifiedPurchaseEvidenceEmailIds: [],
   },
 ) {
   const bucketExpr = mailEmailImportBucketSql(bucketContext);
@@ -416,6 +433,15 @@ export function buildUnlinkedMailAccountsSql(
       SELECT DISTINCT vs."vendorId" FROM vendor_senders vs
       JOIN (SELECT sender FROM vendor_senders GROUP BY sender HAVING count(DISTINCT "vendorId") > 1) ss ON ss.sender = vs.sender
     ),
+    linked_by_member AS (
+      SELECT lp.shortcode AS "memberShortcode", count(*)::int AS linked
+      FROM "Email"
+      JOIN "LedgerParty" lp ON lp.id = "Email"."ledgerPartyId" AND ${notDeleted("lp")}
+      WHERE ${notDeleted(emailTable)}
+        AND ${IMPORT_ORDER_EMAIL_LINKED_SQL}
+        AND "Email".classification = ${mailboxClassification.enum.related}
+      GROUP BY lp.shortcode
+    ),
     unlinked_related AS MATERIALIZED (
       SELECT
         "Email".id AS "emailId",
@@ -423,6 +449,7 @@ export function buildUnlinkedMailAccountsSql(
         lp.shortcode AS "memberShortcode",
         "Email"."attributedVendorId",
         "Email".sender,
+        "Email"."receivedAt",
         (${bucketExpr}) AS bucket,
         CASE
           WHEN "Run".id IS NOT NULL
@@ -436,10 +463,8 @@ export function buildUnlinkedMailAccountsSql(
       LEFT JOIN "OrderMail" ON ${readyOrderMailJoin}
       LEFT JOIN "Run" ON "Run".id = "Email"."runId"
       WHERE ${notDeleted(emailTable)}
-        AND "Email"."linkState" = ANY(${textArrayParam(UNLINKED_EMAIL_STATES)})
-        AND NOT "Email"."funnelLinked"
+        AND ${IMPORT_ORDER_EMAIL_UNLINKED_SQL}
         AND "Email".classification = ${mailboxClassification.enum.related}
-        AND "Email".status NOT IN (${"completed"}, ${"excluded"}, ${"deleted"})
     ),
     matched_vendors AS (
       SELECT u."emailId", u."ledgerPartyId", u."memberShortcode", u."attributedVendorId" AS "vendorId", u.bucket, u."endedMailImportAt"
@@ -474,12 +499,13 @@ export function buildUnlinkedMailAccountsSql(
         u."emailId",
         u."memberShortcode",
         u.bucket,
+        u."receivedAt",
         count(ma."vendorAccountId")::int AS "rowCount"
       FROM unlinked_related u
       LEFT JOIN matched_accounts ma ON ma."emailId" = u."emailId"
-      GROUP BY u."emailId", u."memberShortcode", u.bucket
+      GROUP BY u."emailId", u."memberShortcode", u.bucket, u."receivedAt"
     ),
-    member_summary AS (
+    unlinked_member_summary AS (
       SELECT
         erc."memberShortcode",
         count(*) FILTER (WHERE erc.bucket = ${"waiting"})::int AS waiting,
@@ -487,11 +513,28 @@ export function buildUnlinkedMailAccountsSql(
         count(*) FILTER (WHERE erc.bucket = ${"failed"})::int AS failed,
         count(*) FILTER (WHERE erc.bucket = ${"notImportable"})::int AS "notImportable",
         count(*)::int AS "openCount",
+        min(erc."receivedAt") FILTER (WHERE erc.bucket = ${"waiting"}) AS "oldestWaitingAtRaw",
         count(*) FILTER (WHERE erc."rowCount" > 1)::int AS "inSeveralRows",
         coalesce(sum(greatest(erc."rowCount" - 1, 0)), 0)::int AS "extraRowCount",
         count(*) FILTER (WHERE erc."rowCount" = 0)::int AS "inNoRow"
       FROM email_row_counts erc
       GROUP BY erc."memberShortcode"
+    ),
+    member_summary AS (
+      SELECT
+        coalesce(lm."memberShortcode", ums."memberShortcode") AS "memberShortcode",
+        coalesce(lm.linked, 0)::int AS linked,
+        coalesce(ums.waiting, 0)::int AS waiting,
+        coalesce(ums."triedNoOrder", 0)::int AS "triedNoOrder",
+        coalesce(ums.failed, 0)::int AS failed,
+        coalesce(ums."notImportable", 0)::int AS "notImportable",
+        coalesce(ums."openCount", 0)::int AS "openCount",
+        ums."oldestWaitingAtRaw",
+        coalesce(ums."inSeveralRows", 0)::int AS "inSeveralRows",
+        coalesce(ums."extraRowCount", 0)::int AS "extraRowCount",
+        coalesce(ums."inNoRow", 0)::int AS "inNoRow"
+      FROM linked_by_member lm
+      FULL OUTER JOIN unlinked_member_summary ums ON ums."memberShortcode" = lm."memberShortcode"
     ),
     per_account AS (
       SELECT
@@ -560,6 +603,7 @@ export function buildUnlinkedMailAccountsSql(
       "vendorName",
       "memberShortcode",
       "memberName",
+      0::int AS linked,
       waiting,
       "triedNoOrder",
       failed,
@@ -568,6 +612,7 @@ export function buildUnlinkedMailAccountsSql(
       "countsShared",
       "totalAccounts",
       ${isoTimestampSql(sql`"lastImportAtRaw"`)} AS "lastImportAt",
+      NULL::text AS "oldestWaitingAt",
       0::int AS "inSeveralRows",
       0::int AS "extraRowCount",
       0::int AS "inNoRow"
@@ -580,6 +625,7 @@ export function buildUnlinkedMailAccountsSql(
       NULL::text AS "vendorName",
       ms."memberShortcode",
       NULL::text AS "memberName",
+      ms.linked,
       ms.waiting,
       ms."triedNoOrder",
       ms.failed,
@@ -588,6 +634,7 @@ export function buildUnlinkedMailAccountsSql(
       false AS "countsShared",
       0::int AS "totalAccounts",
       NULL::text AS "lastImportAt",
+      ${isoTimestampSql(sql`ms."oldestWaitingAtRaw"`)} AS "oldestWaitingAt",
       ms."inSeveralRows",
       ms."extraRowCount",
       ms."inNoRow"
@@ -1572,19 +1619,42 @@ export async function loadBackgroundOverviewSnapshot(
     ).rows;
     const mailAccountRows: MailAccountBucketRow[] = [];
     const mailMemberSummary: Record<string, MailMemberSummary> = {};
+    const mailSummary: MailHouseholdSummary = {
+      linked: 0,
+      waiting: 0,
+      triedNoOrder: 0,
+      failed: 0,
+      notImportable: 0,
+      oldestWaitingAt: null,
+    };
     for (const row of rawRows) {
       if (row.rowKind === "member") {
         mailMemberSummary[row.memberShortcode] = {
+          linked: row.linked,
           waiting: row.waiting,
           triedNoOrder: row.triedNoOrder,
           failed: row.failed,
           notImportable: row.notImportable,
+          oldestWaitingAt: row.oldestWaitingAt,
           overlap: {
             inSeveralRows: row.inSeveralRows,
             extraRowCount: row.extraRowCount,
             inNoRow: row.inNoRow,
           },
         };
+        mailSummary.linked += row.linked;
+        mailSummary.waiting += row.waiting;
+        mailSummary.triedNoOrder += row.triedNoOrder;
+        mailSummary.failed += row.failed;
+        mailSummary.notImportable += row.notImportable;
+        if (
+          row.oldestWaitingAt &&
+          (!mailSummary.oldestWaitingAt ||
+            Date.parse(row.oldestWaitingAt) <
+              Date.parse(mailSummary.oldestWaitingAt))
+        ) {
+          mailSummary.oldestWaitingAt = row.oldestWaitingAt;
+        }
       } else if (
         row.vendorAccountShortcode &&
         row.vendorShortcode &&
@@ -1610,7 +1680,7 @@ export async function loadBackgroundOverviewSnapshot(
         });
       }
     }
-    return { mailAccountRows, mailMemberSummary };
+    return { mailAccountRows, mailMemberSummary, mailSummary };
   };
 
   const loadGoalProgressHistorySafe = async () => {
@@ -1715,6 +1785,7 @@ export async function loadBackgroundOverviewSnapshot(
     productFailedByAccount: productAccountsRes.failedByAccount,
     mailAccountRows: mailAccountsRes.mailAccountRows,
     mailMemberSummary: mailAccountsRes.mailMemberSummary,
+    mailSummary: mailAccountsRes.mailSummary,
     goalProgressHistory,
     runsByHour,
   };

@@ -15,11 +15,13 @@ import {
 } from "@cubby/schemas/financial-transaction-fields";
 import {
   parseShortcodeFor,
+  type LedgerPartyId,
   type VendorAccountShortcode,
 } from "@cubby/schemas/identifiers";
 import { mailboxClassification } from "@cubby/schemas/mailbox-research";
 import { runPurpose } from "@cubby/schemas/run-fields";
 import { statementMerchantKey } from "@cubby/schemas/statement-answers";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   WORK_GOAL_LABEL,
   type WorkGoalId,
@@ -27,6 +29,11 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 
 import { loadGmailCursor } from "~/domains/purchase-import/server/repo/gmail/persistence";
+import {
+  loadMailImportBucketContext,
+  mailEmailImportBucketSql,
+  readyOrderMailJoin,
+} from "~/domains/purchase-import/server/repo/mail-import-run";
 import { readMailImportSettings } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import { readAccountRedirectBackoff } from "~/domains/retailer-capture/server/repo/redirect-backoff";
 import { stoppedAccounts } from "~/domains/retailer-capture/server/repo/store-stops";
@@ -39,6 +46,7 @@ import { isoTimestampSql } from "~/server/db/helpers/query";
 import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  email as emailTable,
   ledgerParty,
   vendor,
   vendorAccount,
@@ -48,6 +56,10 @@ import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { waitingQualitySql } from "~/server/generic/data-quality/repo/exception-reasons";
 import { isDirectMember } from "~/server/lib/member-actor";
 
+import {
+  IMPORT_ORDER_EMAIL_UNLINKED_SQL,
+  UNLINKED_EMAIL_STATES,
+} from "./import-order-email-progress";
 import {
   describeOverviewRun,
   GOAL_META,
@@ -75,7 +87,7 @@ type AccountIdentityRow = {
   website: string | null;
   browserDomains: string[];
   orderEmailSenders: string[];
-  ledgerPartyId: string;
+  ledgerPartyId: LedgerPartyId;
   memberShortcode: string;
   memberName: string;
   ownerUserId: string | null;
@@ -358,7 +370,7 @@ export async function readVendorAccountOverview(
     },
   );
 
-  const { mail, chromeStatus, runs } = isOwner
+  const { mail, mailBuckets, chromeStatus, runs } = isOwner
     ? await readOwnerPrivateDetails(
         db,
         viewer,
@@ -369,10 +381,11 @@ export async function readVendorAccountOverview(
         sharedBrandCount,
         now,
       )
-    : { mail: null, chromeStatus: null, runs: [] };
+    : { mail: null, mailBuckets: null, chromeStatus: null, runs: [] };
 
   const goals = buildVendorAccountGoals({
     mail,
+    mailBuckets,
     runs,
     chromeStatus,
     purchaseStats,
@@ -411,8 +424,16 @@ export async function readVendorAccountOverview(
   });
 }
 
+type AccountMailBuckets = {
+  waiting: number;
+  triedNoOrder: number;
+  failed: number;
+  notImportable: number;
+};
+
 function buildVendorAccountGoals(params: {
   mail: VendorAccountOverview["mail"];
+  mailBuckets: AccountMailBuckets | null;
   runs: VendorAccountRunSummary[];
   chromeStatus: VendorAccountOverview["chromeStatus"];
   purchaseStats: {
@@ -436,6 +457,7 @@ function buildVendorAccountGoals(params: {
 }): VendorAccountGoalEntry[] {
   const {
     mail,
+    mailBuckets,
     runs,
     chromeStatus,
     purchaseStats,
@@ -482,7 +504,9 @@ function buildVendorAccountGoals(params: {
     productStats.unassessedCount > 0;
 
   return [
-    ...(mail ? buildAccountMailGoals(mail, runs) : []),
+    ...(mail && mailBuckets
+      ? buildAccountMailGoals(mail, mailBuckets, runs)
+      : []),
     accountGoal("itemize_purchases", {
       progress: purchaseProgress,
       state: purchaseState,
@@ -530,6 +554,7 @@ function buildVendorAccountGoals(params: {
 
 function buildAccountMailGoals(
   mail: NonNullable<VendorAccountOverview["mail"]>,
+  mailBuckets: AccountMailBuckets,
   runs: VendorAccountRunSummary[],
 ): VendorAccountGoalEntry[] {
   const searched =
@@ -545,11 +570,35 @@ function buildAccountMailGoals(
   const importRunning = runs.some(
     (r) => r.goalId === "import_order_email" && r.status === "running",
   );
-  const importState = importRunning
+  const importState: VendorAccountGoalEntry["state"] = importRunning
     ? "running"
-    : mail.unlinkedRelatedCount > 0
+    : mailBuckets.waiting > 0
       ? "waiting"
-      : "done";
+      : mailBuckets.failed > 0
+        ? "failed"
+        : "done";
+  const importStateLabel = importRunning
+    ? "Importing"
+    : mailBuckets.waiting > 0
+      ? "Queued"
+      : mailBuckets.failed > 0
+        ? "Failed"
+        : mailBuckets.triedNoOrder > 0
+          ? "Tried"
+          : mailBuckets.notImportable > 0
+            ? "Not importable"
+            : goalStateLabel("done");
+  const importReason = importRunning
+    ? "Importing saved order emails now."
+    : mailBuckets.waiting > 0
+      ? `${countLabel(mailBuckets.waiting, "email", { formatted: true })} waiting for import.`
+      : mailBuckets.failed > 0
+        ? `${countLabel(mailBuckets.failed, "failed email import", { formatted: true })}; none waiting.`
+        : mailBuckets.triedNoOrder > 0
+          ? `${countLabel(mailBuckets.triedNoOrder, "email", { formatted: true })} tried with no order found; none waiting.`
+          : mailBuckets.notImportable > 0
+            ? `${countLabel(mailBuckets.notImportable, "email", { formatted: true })} cannot be imported; none waiting.`
+            : "All related order emails for this store are linked.";
   return [
     accountGoal("find_old_order_email", {
       progress: mail.searches,
@@ -589,11 +638,8 @@ function buildAccountMailGoals(
         },
       ),
       state: importState,
-      stateLabel: goalStateLabel(importState, { waiting: "Queued" }),
-      reason:
-        mail.unlinkedRelatedCount > 0
-          ? `${mail.unlinkedRelatedCount} related email${mail.unlinkedRelatedCount === 1 ? "" : "s"} not yet linked to a purchase.`
-          : "All related order emails for this store are linked.",
+      stateLabel: importStateLabel,
+      reason: importReason,
       countsShared: mail.shared,
     }),
   ];
@@ -612,6 +658,7 @@ async function readOwnerPrivateDetails(
   now: Date,
 ): Promise<{
   mail: NonNullable<VendorAccountOverview["mail"]>;
+  mailBuckets: AccountMailBuckets;
   chromeStatus: NonNullable<VendorAccountOverview["chromeStatus"]>;
   runs: VendorAccountRunSummary[];
 }> {
@@ -646,13 +693,24 @@ async function readOwnerPrivateDetails(
   const fallbackSenders = allSenders;
   const unattributedSenderFilter =
     fallbackSenders.length > 0
-      ? sql`(e."attributedVendorId" IS NULL AND ${senderAddressSql(sql`e.sender`)} = ANY(${textArrayParam(fallbackSenders)}))`
+      ? sql`("Email"."attributedVendorId" IS NULL AND ${senderAddressSql(sql`"Email".sender`)} = ANY(${textArrayParam(fallbackSenders)}))`
       : sql`false`;
+
+  const bucketContext = await loadMailImportBucketContext(
+    db,
+    UNLINKED_EMAIL_STATES,
+    { ledgerPartyId: identity.ledgerPartyId },
+  );
+  const bucketExpr = mailEmailImportBucketSql(bucketContext);
 
   const mailCounts = (
     await q.execute<{
       undecidedCount: number;
       unlinkedRelatedCount: number;
+      waiting: number;
+      triedNoOrder: number;
+      failed: number;
+      notImportable: number;
       linkedOrderCount: number;
     }>(sql`
       WITH linked_mail AS MATERIALIZED (
@@ -664,20 +722,38 @@ async function readOwnerPrivateDetails(
           AND epl.kind IN (${emailLinkEvidenceKind.enum.accepted}, ${emailLinkEvidenceKind.enum.linked})
       ),
       scoped_mail AS (
-        SELECT e.id, e.classification, EXISTS (SELECT 1 FROM linked_mail lm WHERE lm."emailId" = e.id) AS is_linked
-        FROM "Email" e
-        WHERE ${notDeleted("e")} AND e."ledgerPartyId" = ${identity.ledgerPartyId}::uuid
-          AND (e."attributedVendorId" = ${identity.vendorId}::uuid OR ${unattributedSenderFilter} OR EXISTS (SELECT 1 FROM linked_mail lm WHERE lm."emailId" = e.id))
+        SELECT
+          "Email".id,
+          "Email".classification,
+          CASE
+            WHEN "Email".classification = ${mailboxClassification.enum.related}
+              AND ${IMPORT_ORDER_EMAIL_UNLINKED_SQL}
+              AND NOT EXISTS (SELECT 1 FROM linked_mail lm WHERE lm."emailId" = "Email".id)
+            THEN (${bucketExpr})
+          END AS bucket
+        FROM "Email"
+        LEFT JOIN "OrderMail" ON ${readyOrderMailJoin}
+        LEFT JOIN "Run" ON "Run".id = "Email"."runId"
+        WHERE ${notDeleted(emailTable)} AND "Email"."ledgerPartyId" = ${identity.ledgerPartyId}::uuid
+          AND ("Email"."attributedVendorId" = ${identity.vendorId}::uuid OR ${unattributedSenderFilter} OR EXISTS (SELECT 1 FROM linked_mail lm WHERE lm."emailId" = "Email".id))
       )
       SELECT
         count(*) FILTER (WHERE classification IS NULL OR classification = ${mailboxClassification.enum.uncertain})::int AS "undecidedCount",
-        count(*) FILTER (WHERE classification = ${mailboxClassification.enum.related} AND NOT is_linked)::int AS "unlinkedRelatedCount",
+        count(*) FILTER (WHERE bucket IS NOT NULL)::int AS "unlinkedRelatedCount",
+        count(*) FILTER (WHERE bucket = ${"waiting"})::int AS waiting,
+        count(*) FILTER (WHERE bucket = ${"triedNoOrder"})::int AS "triedNoOrder",
+        count(*) FILTER (WHERE bucket = ${"failed"})::int AS failed,
+        count(*) FILTER (WHERE bucket = ${"notImportable"})::int AS "notImportable",
         (SELECT count(DISTINCT "purchaseId")::int FROM linked_mail) AS "linkedOrderCount"
       FROM scoped_mail
     `)
   ).rows[0] ?? {
     undecidedCount: 0,
     unlinkedRelatedCount: 0,
+    waiting: 0,
+    triedNoOrder: 0,
+    failed: 0,
+    notImportable: 0,
     linkedOrderCount: 0,
   };
 
@@ -685,10 +761,18 @@ async function readOwnerPrivateDetails(
     searches: fractionProgress(searchesDone, searchesTotal, "searches", {
       detail: historicalSearchEnabled ? null : "Historical search is off",
     }),
-    ...mailCounts,
+    undecidedCount: mailCounts.undecidedCount,
+    unlinkedRelatedCount: mailCounts.unlinkedRelatedCount,
+    linkedOrderCount: mailCounts.linkedOrderCount,
     shared: mailCountsShared,
     sharedBrandCount,
     historicalSearchEnabled,
+  };
+  const mailBuckets: AccountMailBuckets = {
+    waiting: mailCounts.waiting,
+    triedNoOrder: mailCounts.triedNoOrder,
+    failed: mailCounts.failed,
+    notImportable: mailCounts.notImportable,
   };
 
   const redirectBackoff = await readAccountRedirectBackoff(
@@ -784,7 +868,7 @@ async function readOwnerPrivateDetails(
       matchedWithoutVendorAccountId: row.vendorAccountId === null,
     };
   });
-  return { mail, chromeStatus, runs };
+  return { mail, mailBuckets, chromeStatus, runs };
 }
 
 /** Real VendorAccount recent-Runs query (exported for EXPLAIN index tests). */

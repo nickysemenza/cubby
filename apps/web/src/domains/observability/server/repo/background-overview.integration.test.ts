@@ -22,10 +22,22 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import {
+  commitPurchaseImport,
+  preparePurchaseImport,
+} from "~/domains/purchase-import/server/operations/import-orders";
+import { settleMail } from "~/domains/purchase-import/server/operations/mail-tool";
+import { retainedMailFixture } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { recordEmailClassificationObservation } from "~/domains/purchase-import/server/repo/gmail/observations";
+import { reviewEmailEvidence } from "~/domains/purchase-import/server/repo/mail-decision-review";
+import {
   buildMailImportBucketSendersSql,
   loadMailImportBucketContext,
 } from "~/domains/purchase-import/server/repo/mail-import-run";
-import { setHistoricalMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import {
+  setHistoricalMailImport,
+  setMailImport,
+} from "~/domains/purchase-import/server/repo/mail-import-settings";
+import { startImportRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
 import * as readCronGateModule from "~/domains/work/server/repo/read-cron-gate";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { account, user } from "~/server/db/auth.schema";
@@ -45,9 +57,14 @@ import {
   run as runTable,
   runOperation,
   shopSyncWindowReceipt,
+  vendorAccount as vendorAccountTable,
 } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { COORDINATOR_SLOT_POOL } from "~/server/machinery/cron-gate/client";
+import {
+  createProductIdentityFixture,
+  makeProductInput,
+} from "~/server/testing/repo.fixtures";
 import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 
 import { readBackgroundOverview } from "./background-overview";
@@ -63,6 +80,7 @@ import {
   upsertDailyGoalProgress,
 } from "./goal-progress-day";
 import { readHouseholdPulse } from "./household-pulse";
+import { readImportOrderEmailFraction } from "./import-order-email-progress";
 import { buildPaymentMatchSummarySql } from "./purchases";
 import { readQualityOverview } from "./quality";
 import { readSourcesOverview } from "./sources";
@@ -83,6 +101,7 @@ async function seedMember(
   tag: string,
   name: string,
   mailboxId: string,
+  options?: { enableMailImport?: boolean; connectGoogleAccount?: boolean },
 ) {
   const uid = testUserId(tag);
   const q = getDb(db);
@@ -95,16 +114,21 @@ async function seedMember(
       emailVerified: true,
     })
     .onConflictDoNothing();
-  await q
-    .insert(account)
-    .values({
-      id: `acc-${tag}`,
-      accountId: mailboxId,
-      providerId: "google",
-      userId: uid,
-      scope: "https://www.googleapis.com/auth/gmail.readonly",
-    })
-    .onConflictDoNothing();
+  if (options?.connectGoogleAccount !== false) {
+    await q
+      .insert(account)
+      .values({
+        id: `acc-${tag}`,
+        accountId: mailboxId,
+        providerId: "google",
+        userId: uid,
+        scope: "https://www.googleapis.com/auth/gmail.readonly",
+      })
+      .onConflictDoNothing();
+  }
+  if (options?.enableMailImport !== false) {
+    await setMailImport(db, { mailboxId, enabled: true });
+  }
   const party = await insertFieldsFixture(db, "ledgerParty", {
     name,
     kind: "member",
@@ -126,6 +150,7 @@ type PlanNode = {
   "Relation Name"?: string;
   "Index Name"?: string;
   "Parent Relationship"?: string;
+  "Subplan Name"?: string;
   Plans?: PlanNode[];
 };
 
@@ -1449,13 +1474,18 @@ describe("background overview and vendor account overview", () => {
     const emailNodes = collectPlanNodes(
       emailPlanRows.rows[0]!["QUERY PLAN"][0]!.Plan,
     );
+    const unlinkedRelatedCte = emailNodes.find(
+      (n) => n["Subplan Name"] === "CTE unlinked_related",
+    );
+    expect(unlinkedRelatedCte).toBeDefined();
+    const unlinkedRelatedNodes = collectPlanNodes(unlinkedRelatedCte!);
     expect(
-      emailNodes.some(
+      unlinkedRelatedNodes.some(
         (n) => n["Node Type"] === "Seq Scan" && n["Relation Name"] === "Email",
       ),
     ).toBe(false);
     expect(
-      emailNodes.some(
+      unlinkedRelatedNodes.some(
         (n) =>
           (n["Node Type"] === "Index Scan" ||
             n["Node Type"] === "Index Only Scan" ||
@@ -1877,7 +1907,8 @@ describe("background overview and vendor account overview", () => {
       VALUES (${unreadable.email.id}::uuid, ${"The stored original could not be read."}, statement_timestamp() - interval '10 minutes')
     `);
 
-    // --- FINISHED statuses: excluded from all buckets; acctFinishedOnly gets NO row ---
+    // --- FINISHED statuses: included in the unified population ---
+    // completed without a link = triedNoOrder; excluded/deleted = notImportable.
     await seedMail({
       vendorId: vendorFinishedOnly.id,
       sender: "orders@finished-only.example",
@@ -2006,12 +2037,29 @@ describe("background overview and vendor account overview", () => {
       notImportable: 0,
     });
 
-    // Account with only finished emails gets no row.
-    expect(
-      mainSource.accounts.some(
-        (a) => a.vendorAccountId === acctFinishedOnly.shortcode,
-      ),
-    ).toBe(false);
+    // Account with only finished unlinked emails reconciles as triedNoOrder (completed) + notImportable (excluded/deleted).
+    const finishedOnlyRow = mainSource.accounts.find(
+      (a) => a.vendorAccountId === acctFinishedOnly.shortcode,
+    )!;
+    expect(finishedOnlyRow.state).toBe("done");
+    expect(finishedOnlyRow.stateLabel).toBe("Tried");
+    expect(finishedOnlyRow.measures).toMatchObject({
+      kind: "import_mail",
+      waiting: 0,
+      triedNoOrder: 1,
+      failed: 0,
+      notImportable: 2,
+    });
+
+    // Member source carries distinct import_mail measures and reconciles exactly with goal totals.
+    expect(mainSource.measures).toEqual({
+      kind: "import_mail",
+      waiting: 6,
+      triedNoOrder: 2,
+      failed: 1,
+      notImportable: 5,
+      lastImportAt: new Date(DAYTIME_NOW.getTime() - 10 * 60_000).toISOString(),
+    });
 
     // Tried-only member must NOT show "Queued" (neither member nor account row).
     const triedSource = importGoal.sources.find(
@@ -2019,6 +2067,14 @@ describe("background overview and vendor account overview", () => {
     )!;
     expect(triedSource.state).toBe("done");
     expect(triedSource.stateLabel).not.toBe("Queued");
+    expect(triedSource.measures).toEqual({
+      kind: "import_mail",
+      waiting: 0,
+      triedNoOrder: 1,
+      failed: 0,
+      notImportable: 0,
+      lastImportAt: new Date(DAYTIME_NOW.getTime() - 15 * 60_000).toISOString(),
+    });
     const triedAcctRow = triedSource.accounts.find(
       (a) => a.vendorAccountId === acctTriedOnly.shortcode,
     )!;
@@ -2031,6 +2087,17 @@ describe("background overview and vendor account overview", () => {
       failed: 0,
       notImportable: 0,
       lastImportAt: new Date(DAYTIME_NOW.getTime() - 15 * 60_000).toISOString(),
+    });
+
+    // Exact goal-to-member-to-account reconciliation and daily fraction unity.
+    expect(importGoal.progress).toMatchObject({
+      kind: "fraction",
+      done: 0,
+      total: 15,
+    });
+    expect(await readImportOrderEmailFraction(ctx.db)).toEqual({
+      done: 0,
+      total: 15,
     });
 
     // Sort goal and member rows agree (done = known - waiting, even with finished undecided mail).
@@ -3286,5 +3353,982 @@ describe("background overview and vendor account overview", () => {
       "QUERY PLAN": { Plan: PlanNode }[];
     }>(sql`EXPLAIN (FORMAT JSON) ${buildPaymentMatchSummarySql(10)}`);
     expect(paymentsPlan.rows[0]?.["QUERY PLAN"][0]?.Plan).toBeDefined();
+  });
+
+  it("enforces one-population reconciliation, mailbox gate, recheck protections, purchase-evidence retries, oldestWaitingAt, member measures, and account side-panel buckets", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DAYTIME_NOW);
+    const q = getDb(ctx.db);
+
+    const enabledMailboxId = "609876543210987654321";
+    const disabledMailboxId = "609876543210987654322";
+    const disconnectedMailboxId = "609876543210987654323";
+
+    const memberEnabled = await seedMember(
+      ctx.db,
+      "fixm1",
+      "Member Enabled",
+      enabledMailboxId,
+      { enableMailImport: true, connectGoogleAccount: true },
+    );
+    const memberDisabled = await seedMember(
+      ctx.db,
+      "fixm2",
+      "Member Disabled",
+      disabledMailboxId,
+      { enableMailImport: false, connectGoogleAccount: true },
+    );
+    const memberDisconnected = await seedMember(
+      ctx.db,
+      "fixm3",
+      "Member Disconnected",
+      disconnectedMailboxId,
+      { enableMailImport: true, connectGoogleAccount: false },
+    );
+
+    const sharedNotImportableSender = "orders@shared-ni.example";
+    const vendorA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Fix Store A",
+      orderEmailSenders: ["orders@fix-a.example", sharedNotImportableSender],
+    });
+    const vendorB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic Fix Store B",
+      orderEmailSenders: ["orders@fix-b.example", sharedNotImportableSender],
+    });
+    await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendorA.id,
+      ledgerPartyId: memberEnabled.partyId,
+    });
+    const acctB = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendorB.id,
+      ledgerPartyId: memberEnabled.partyId,
+    });
+    const acctDisabled = await insertFieldsFixture(ctx.db, "vendorAccount", {
+      vendorId: vendorA.id,
+      ledgerPartyId: memberDisabled.partyId,
+    });
+    const acctDisconnected = await insertFieldsFixture(
+      ctx.db,
+      "vendorAccount",
+      {
+        vendorId: vendorA.id,
+        ledgerPartyId: memberDisconnected.partyId,
+      },
+    );
+
+    const makeRun = (
+      party: typeof memberEnabled,
+      overrides: Partial<Parameters<typeof insertFieldsFixture<"run">>[2]> = {},
+    ) =>
+      insertFieldsFixture(ctx.db, "run", {
+        purpose: "mail_import",
+        trigger: "discovery",
+        cause: "source_discovered",
+        status: "completed",
+        actorUserId: party.userId,
+        actorName: "Member",
+        actorEmail: "member@example.test",
+        actorLedgerPartyShortcode: party.partyShortcode,
+        actorLedgerPartyName: "Member",
+        actorLedgerPartyKind: "member",
+        coordinatorModel: coordinatorModelFor("mail_import"),
+        ledgerPartyId: party.partyId,
+        createdAt: new Date(DAYTIME_NOW.getTime() - 95 * 60_000),
+        startedAt: new Date(DAYTIME_NOW.getTime() - 90 * 60_000),
+        endedAt: new Date(DAYTIME_NOW.getTime() - 60 * 60_000),
+        input: { kind: "mail_research", selection: "backlog", sources: [] },
+        ...overrides,
+      });
+
+    // --- Fix 1: Linked emails + finished statuses + disjoint failed (funnelFailed on waiting & excluded must NOT count as failed) ---
+    // 2 linked related emails on memberEnabled -> done = 2
+    for (let i = 1; i <= 2; i++) {
+      const linkedRow = await insertFieldsFixture(ctx.db, "email", {
+        provider: "gmail",
+        mailboxId: enabledMailboxId,
+        messageId: `msg-fix-linked-${i}`,
+        checksum: String(100 + i).padStart(64, "1"),
+        ledgerPartyId: memberEnabled.partyId,
+        sender: "orders@fix-a.example",
+        subject: `Linked Order ${i}`,
+        receivedAt: new Date(DAYTIME_NOW.getTime() - (200 + i) * 60_000),
+        classification: "related",
+        status: "completed",
+        attributedVendorId: vendorA.id,
+      });
+      await q
+        .update(emailTable)
+        .set({ linkState: "linked", funnelLinked: true })
+        .where(eq(emailTable.id, linkedRow.id));
+    }
+
+    // Completed unlinked email on acctA -> triedNoOrder (1)
+    await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-completed-unlinked",
+      checksum: "2".repeat(64),
+      ledgerPartyId: memberEnabled.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Completed Without Link",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 180 * 60_000),
+      classification: "related",
+      status: "completed",
+      attributedVendorId: vendorA.id,
+    });
+
+    // Excluded email with funnelFailed = true -> MUST be notImportable, NOT failed!
+    const excludedWithFail = await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-excluded-fail",
+      checksum: "3".repeat(64),
+      ledgerPartyId: memberEnabled.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Excluded With Stale Fail Flag",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 170 * 60_000),
+      classification: "related",
+      status: "excluded",
+      attributedVendorId: vendorA.id,
+    });
+    await q
+      .update(emailTable)
+      .set({ funnelFailed: true })
+      .where(eq(emailTable.id, excludedWithFail.id));
+
+    // Shared notImportable email (unattributed on sharedNotImportableSender -> in BOTH acctA and acctB)
+    // AND unassigned notImportable email (unknown sender -> in NO account row).
+    // Proves source.measures.notImportable uses distinct member total (not sum of account rows!).
+    await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-shared-deleted",
+      checksum: "4".repeat(64),
+      ledgerPartyId: memberEnabled.partyId,
+      sender: sharedNotImportableSender,
+      subject: "Shared Deleted Status",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 165 * 60_000),
+      classification: "related",
+      status: "deleted",
+      attributedVendorId: null,
+    });
+    await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-unassigned-excluded",
+      checksum: "5".repeat(64),
+      ledgerPartyId: memberEnabled.partyId,
+      sender: "orders@no-account-at-all.example",
+      subject: "Unassigned Excluded",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 160 * 60_000),
+      classification: "related",
+      status: "excluded",
+      attributedVendorId: null,
+    });
+
+    // Waiting email with stale funnelFailed = true -> MUST be waiting, NOT failed!
+    const waitingNewerAt = new Date(DAYTIME_NOW.getTime() - 30 * 60_000);
+    const [omWaitingNewer] = await q
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: memberEnabled.partyId,
+        vendorId: vendorA.id,
+        rawChecksum: "6".repeat(64),
+        hasRetainedText: true,
+      })
+      .returning({ id: orderMail.id });
+    const waitingWithFailFlag = await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-waiting-fail-flag",
+      checksum: "6".repeat(64),
+      ledgerPartyId: memberEnabled.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Waiting With Stale Fail",
+      receivedAt: waitingNewerAt,
+      classification: "related",
+      status: "pending",
+      attributedVendorId: vendorA.id,
+    });
+    await q
+      .update(emailTable)
+      .set({ orderMailId: omWaitingNewer!.id, funnelFailed: true })
+      .where(eq(emailTable.id, waitingWithFailFlag.id));
+
+    // --- Fix 3a: Member-review protected capability recheck must NOT count as waiting ---
+    const oldSkillRun = await makeRun(memberEnabled, {
+      status: "running",
+      skillRevision: "purchase-import@0",
+      endedAt: null,
+    });
+    const protectedCapMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: memberEnabled.partyId,
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-protected-cap",
+      sender: "orders@fix-a.example",
+      subject: "Protected Capability Gap",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 400 * 60_000),
+      checksum: "7".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: "Synthetic protected capability gap email",
+        bodyHtml: null,
+      },
+    });
+    await q
+      .update(emailTable)
+      .set({
+        status: "researching",
+        attributedVendorId: vendorA.id,
+        runId: oldSkillRun.id,
+      })
+      .where(eq(emailTable.id, protectedCapMail.emailId));
+    await settleMail(ctx.db, {
+      mail: protectedCapMail,
+      importRunId: oldSkillRun.id,
+      status: "unsettled",
+      detail: "Synthetic missing order details",
+      judgment: {
+        kind: "unresolved",
+        category: "missing_evidence",
+        reason: "Synthetic missing order details",
+      },
+    });
+    await q
+      .update(runTable)
+      .set({
+        status: "needs_review",
+        endedAt: new Date(DAYTIME_NOW.getTime() - 50 * 60_000),
+      })
+      .where(eq(runTable.id, oldSkillRun.id));
+    // Member relevance review protects this email from automatic capability recheck.
+    const capPrediction = await recordEmailClassificationObservation(ctx.db, {
+      emailId: protectedCapMail.emailId,
+      checksum: "7".repeat(64),
+      classification: "related",
+      stage: "decision",
+      reason: "Synthetic retained prediction",
+      classificationVersion: "synthetic-v1",
+    });
+    await reviewEmailEvidence(
+      ctx.db,
+      {
+        db: ctx.db,
+        actorContext: memberEnabled.actor,
+        currentUserId: () => memberEnabled.userId,
+        currentParty: async () => ({
+          id: memberEnabled.partyId,
+          shortcode: memberEnabled.partyShortcode,
+        }),
+      } as unknown as Parameters<typeof reviewEmailEvidence>[1],
+      {
+        kind: "email_relevance",
+        id: capPrediction.id,
+        checksum: capPrediction.checksum,
+        operationId: crypto.randomUUID(),
+        verdict: "wrong",
+        intent: "history",
+      },
+    );
+
+    // --- Fix 3b: Purchaser question without recorded purchaserGroup ---
+    // Standing purchaser is enabled on acctB (Vendor B), NOT on acctA (Vendor A).
+    // Email actually comes from Vendor A -> readStandingPurchaserRecheck rejects it -> triedNoOrder!
+    await q
+      .update(vendorAccountTable)
+      .set({
+        standingMailPurchaser: true,
+        updatedAt: new Date(DAYTIME_NOW.getTime() - 20 * 60_000),
+      })
+      .where(eq(vendorAccountTable.id, acctB.id));
+    const purchaserRun = await makeRun(memberEnabled, {
+      endedAt: new Date(DAYTIME_NOW.getTime() - 40 * 60_000),
+    });
+    const wrongVendorPurchaserMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: memberEnabled.partyId,
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-wrong-vendor-purchaser",
+      sender: "orders@fix-a.example",
+      subject: "Synthetic Order Receipt From A",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 350 * 60_000),
+      checksum: "8".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: "Thanks for your order at Synthetic Fix Store A.",
+        bodyHtml: null,
+        headers: {
+          from: "orders@fix-a.example",
+          to: "fixm1@example.test",
+        },
+      },
+    });
+    await q
+      .update(emailTable)
+      .set({
+        status: "unsettled",
+        attributedVendorId: vendorA.id,
+        runId: purchaserRun.id,
+      })
+      .where(eq(emailTable.id, wrongVendorPurchaserMail.emailId));
+    await q.insert(runOperation).values([
+      {
+        runId: purchaserRun.id,
+        operationId: "op-fix-purchaser-claim",
+        kind: "claim_next_work",
+        inputFingerprint: "fp-fix-purchaser-claim",
+        state: "completed",
+        completedAt: new Date(DAYTIME_NOW.getTime() - 43 * 60_000),
+        result: {
+          email: {
+            mailboxId: enabledMailboxId,
+            messageId: "msg-fix-wrong-vendor-purchaser",
+            checksum: "8".repeat(64),
+          },
+          known: { senderVendor: { id: vendorA.shortcode } },
+        },
+      },
+      {
+        runId: purchaserRun.id,
+        operationId: "op-fix-purchaser-wrong-vendor",
+        kind: "target_outcome",
+        inputFingerprint: "fp-fix-purchaser-wrong-vendor",
+        state: "completed",
+        completedAt: new Date(DAYTIME_NOW.getTime() - 42 * 60_000),
+        result: {
+          target: {
+            entityKind: "email",
+            entityId: wrongVendorPurchaserMail.emailId,
+            state: "unresolved",
+            targetFingerprint: "8".repeat(64),
+          },
+          mailOutcome: {
+            id: "outcome-fix-purchaser-wrong-vendor",
+            checksum: "8".repeat(64),
+            judgment: {
+              kind: "unresolved",
+              category: "identity_ambiguity",
+              question: "purchaser",
+              reason: "Who bought this order?",
+            },
+          },
+        },
+      },
+    ]);
+
+    // --- Fix 4 & Fix 5: Purchase-evidence retry when newSenderMapping() is false, AND oldestWaitingAt ---
+    // Email on acctB was already attempted with the verified sender mapping (newSenderMapping() = false via claimedWithSenderVendor / evidenceRevision),
+    // prints order SYN-RETRY-777, and a newer accepted Purchase for SYN-RETRY-777 arrives -> counts as WAITING!
+    // Received 240 min ago -> MUST become importGoal.oldestWaitingAt (older than 30m pending email, newer than 400m protected non-waiting & 500m disabled-mailbox email!).
+    const retryReceivedAt = new Date(DAYTIME_NOW.getTime() - 240 * 60_000);
+    const retryMail = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: memberEnabled.partyId,
+      mailboxId: enabledMailboxId,
+      messageId: "msg-fix-pe-retry",
+      sender: "orders@fix-b.example",
+      subject: "Order SYN-RETRY-777 update",
+      receivedAt: retryReceivedAt,
+      checksum: "9".repeat(64),
+      content: {
+        snippet: null,
+        bodyText: "Order SYN-RETRY-777 shipped.",
+        bodyHtml: null,
+      },
+    });
+    const prevAttemptedSenderRun = await makeRun(memberEnabled, {
+      endedAt: new Date(DAYTIME_NOW.getTime() - 45 * 60_000),
+    });
+    await q
+      .update(emailTable)
+      .set({
+        status: "unsettled",
+        attributedVendorId: vendorB.id,
+        runId: prevAttemptedSenderRun.id,
+      })
+      .where(eq(emailTable.id, retryMail.emailId));
+    // Claim op proving senderVendor was already known -> makes newSenderMapping() FALSE!
+    await q.insert(runOperation).values([
+      {
+        runId: prevAttemptedSenderRun.id,
+        operationId: "op-fix-pe-claim",
+        kind: "claim_next_work",
+        inputFingerprint: "fp-fix-pe-claim",
+        state: "completed",
+        completedAt: new Date(DAYTIME_NOW.getTime() - 48 * 60_000),
+        result: {
+          email: {
+            mailboxId: enabledMailboxId,
+            messageId: "msg-fix-pe-retry",
+            checksum: "9".repeat(64),
+          },
+          known: { senderVendor: { id: vendorB.shortcode } },
+        },
+      },
+      {
+        runId: prevAttemptedSenderRun.id,
+        operationId: "op-fix-pe-outcome",
+        kind: "target_outcome",
+        inputFingerprint: "fp-fix-pe-outcome",
+        state: "completed",
+        completedAt: new Date(DAYTIME_NOW.getTime() - 46 * 60_000),
+        result: {
+          target: {
+            entityKind: "email",
+            entityId: retryMail.emailId,
+            state: "unresolved",
+            targetFingerprint: "9".repeat(64),
+          },
+          mailOutcome: {
+            id: "outcome-fix-pe-retry",
+            checksum: "9".repeat(64),
+            judgment: { kind: "unresolved", category: "missing_evidence" },
+          },
+        },
+      },
+    ]);
+    // Commit an accepted order for SYN-RETRY-777 AFTER the unresolved outcome -> enables Stage 4 purchase-evidence retry!
+    const retryProduct = await createProductIdentityFixture(
+      ctx.db,
+      makeProductInput({ name: "Synthetic Retry Bottle" }),
+      memberEnabled.actor,
+    );
+    const captureRun = await startImportRunFixture(ctx.db, {
+      ledgerPartyId: memberEnabled.partyId,
+      vendorAccountId: acctB.id,
+      trigger: "manual",
+    });
+    const preparedRetry = await preparePurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: captureRun.id,
+          operationId: "prepare:syn-retry-777",
+        },
+        orders: [
+          {
+            stableOrderId: "syn-retry-777",
+            itemOperationId: "item:syn-retry-777",
+            vendorId: vendorB.shortcode,
+            source: {
+              kind: "vendor_export",
+              externalKey: "syn-retry:777:v1",
+              checksum: "e".repeat(64),
+            },
+            evidenceChecksum: "e".repeat(64),
+            extractionRevision: "syn-retry@1",
+            extraction: {
+              status: "ready",
+              candidate: {
+                orderId: "SYN-RETRY-777",
+                orderedAt: "2026-12-04",
+                merchant: vendorB.name,
+                currency: "USD",
+                printedGrandTotal: 19,
+                lines: [
+                  {
+                    title: "Synthetic Retry Bottle",
+                    amount: 19,
+                    quantity: 1,
+                    lineKind: "principal",
+                  },
+                ],
+                payments: [],
+              },
+            },
+            lineIds: ["syn-retry-line-1"],
+            primaryDocumentImageId: null,
+            screenshotImageId: null,
+          },
+        ],
+      },
+      memberEnabled.actor,
+    );
+    await commitPurchaseImport(
+      ctx.db,
+      {
+        _runExecution: {
+          runId: captureRun.id,
+          operationId: "commit:syn-retry-777",
+        },
+        prepareOperationId: preparedRetry.operationId,
+        defaultTrade: "other",
+        resolutions: [
+          {
+            stableOrderId: "syn-retry-777",
+            stableLineId: "syn-retry-line-1",
+            resolution: { kind: "existing", productId: retryProduct.id },
+          },
+        ],
+      },
+      memberEnabled.actor,
+    );
+
+    // --- Fix 2: Disabled mailbox & Disconnected mailbox ---
+    // Disabled mailbox: never-imported pending email (received 500m ago) -> notImportable (NOT waiting, must NOT affect oldestWaitingAt!),
+    // tried unsettled email -> triedNoOrder, AND actively researching email -> STILL waiting!
+    const disabledPendingAt = new Date(DAYTIME_NOW.getTime() - 500 * 60_000);
+    const [omDisabledPending] = await q
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: memberDisabled.partyId,
+        vendorId: vendorA.id,
+        rawChecksum: "a".repeat(64),
+        hasRetainedText: true,
+      })
+      .returning({ id: orderMail.id });
+    const disabledPending = await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: disabledMailboxId,
+      messageId: "msg-fix-disabled-pending",
+      checksum: "a".repeat(64),
+      ledgerPartyId: memberDisabled.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Disabled Mailbox Pending",
+      receivedAt: disabledPendingAt,
+      classification: "related",
+      status: "pending",
+      attributedVendorId: vendorA.id,
+    });
+    await q
+      .update(emailTable)
+      .set({ orderMailId: omDisabledPending!.id })
+      .where(eq(emailTable.id, disabledPending.id));
+
+    const disabledEndedRun = await makeRun(memberDisabled, {
+      endedAt: new Date(DAYTIME_NOW.getTime() - 25 * 60_000),
+    });
+    const disabledTried = await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: disabledMailboxId,
+      messageId: "msg-fix-disabled-tried",
+      checksum: "b".repeat(64),
+      ledgerPartyId: memberDisabled.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Disabled Mailbox Tried",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 20 * 60_000),
+      classification: "related",
+      status: "unsettled",
+      attributedVendorId: vendorA.id,
+      runId: disabledEndedRun.id,
+    });
+    await q
+      .update(emailTable)
+      .set({ funnelFailed: false })
+      .where(eq(emailTable.id, disabledTried.id));
+
+    const disabledActiveAt = new Date(DAYTIME_NOW.getTime() - 10 * 60_000);
+    const disabledActiveRun = await makeRun(memberDisabled, {
+      status: "running",
+      endedAt: null,
+      heartbeatAt: DAYTIME_NOW,
+    });
+    await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: disabledMailboxId,
+      messageId: "msg-fix-disabled-active",
+      checksum: "c".repeat(64),
+      ledgerPartyId: memberDisabled.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Disabled Mailbox Active Import",
+      receivedAt: disabledActiveAt,
+      classification: "related",
+      status: "researching",
+      attributedVendorId: vendorA.id,
+      runId: disabledActiveRun.id,
+    });
+
+    // Disconnected mailbox (no Google account row, even though mailboxId is enabled):
+    // never-imported pending email -> notImportable (NOT waiting!).
+    const [omDisconnectedPending] = await q
+      .insert(orderMail)
+      .values({
+        ledgerPartyId: memberDisconnected.partyId,
+        vendorId: vendorA.id,
+        rawChecksum: "d".repeat(64),
+        hasRetainedText: true,
+      })
+      .returning({ id: orderMail.id });
+    const disconnectedPending = await insertFieldsFixture(ctx.db, "email", {
+      provider: "gmail",
+      mailboxId: disconnectedMailboxId,
+      messageId: "msg-fix-disconnected-pending",
+      checksum: "d".repeat(64),
+      ledgerPartyId: memberDisconnected.partyId,
+      sender: "orders@fix-a.example",
+      subject: "Disconnected Mailbox Pending",
+      receivedAt: new Date(DAYTIME_NOW.getTime() - 600 * 60_000),
+      classification: "related",
+      status: "pending",
+      attributedVendorId: vendorA.id,
+    });
+    await q
+      .update(emailTable)
+      .set({ orderMailId: omDisconnectedPending!.id })
+      .where(eq(emailTable.id, disconnectedPending.id));
+
+    vi.spyOn(readCronGateModule, "readCronGate").mockResolvedValue({
+      nowMs: DAYTIME_NOW.getTime(),
+      quietHoursUntilMs: null,
+      gates: [],
+      jobs: [],
+      activeSlots: {},
+      activeSlotHolders: {},
+      sweeps: [],
+    });
+
+    // Intentionally return STALE sources globalEmailFunnel values (999/1000/99) to prove
+    // buildImportOrderEmailGoal derives done, total, failed, and member fractions from the live read.
+    const liveSources = await readSourcesOverview(
+      ctx.db,
+      {
+        shopGate: async () => ({
+          provider: "shop",
+          connected: false,
+          status: "open",
+          retryAt: null,
+          streak: 0,
+          upstream429Count: 0,
+          localDeferralCount: 0,
+          lastUpstream429At: null,
+          lastErrorDetail: null,
+          updatedAt: null,
+        }),
+        parcelAccount: async () => null,
+      },
+      DAYTIME_NOW,
+    );
+    const staleSources = {
+      ...liveSources,
+      globalEmailFunnel: {
+        ...liveSources.globalEmailFunnel,
+        linked: 999,
+        related: 1000,
+        failed: 99,
+      },
+    };
+
+    const overview = await readBackgroundOverview(
+      ctx.db,
+      memberEnabled.actor,
+      {
+        readSources: async () => ({
+          data: staleSources,
+          computedAt: DAYTIME_NOW.toISOString(),
+        }),
+        readQuality: async () => ({
+          data: await readQualityOverview(ctx.db),
+          computedAt: DAYTIME_NOW.toISOString(),
+        }),
+        readPulse: async () => ({ data: null, computedAt: null }),
+        readMailSearches: async () => ({
+          data: await readMailboxSearches(ctx.db, DAYTIME_NOW),
+          computedAt: DAYTIME_NOW.toISOString(),
+        }),
+        resolveParty: async () => ({
+          id: memberEnabled.partyId,
+          shortcode: memberEnabled.partyShortcode,
+        }),
+      },
+      { now: DAYTIME_NOW, accountLimit: BACKGROUND_ACCOUNT_LIMIT_MAX },
+    );
+
+    const importGoal = overview.data!.goals.find(
+      (g) => g.id === "import_order_email",
+    )!;
+
+    // Member Enabled:
+    // - linked = 2
+    // - waiting = 2 (waitingWithFailFlag on acctA + retryMail purchase-evidence retry on acctB)
+    // - triedNoOrder = 3 (completed unlinked + protectedCapEmail + wrongVendorPurchaserMail on acctA)
+    // - failed = 0 (stale funnelFailed on waiting & excluded are NOT in the disjoint failed bucket!)
+    // - notImportable = 3 (excludedWithFail on acctA + sharedDeleted on acctA&acctB + unassignedExcluded in no row)
+    // Total = 2 + 8 = 10.
+    const enabledSrc = importGoal.sources.find(
+      (s) => s.memberShortcode === memberEnabled.partyShortcode,
+    )!;
+    expect(enabledSrc.progress).toMatchObject({
+      kind: "fraction",
+      done: 2,
+      total: 10,
+    });
+    expect(enabledSrc.measures).toMatchObject({
+      kind: "import_mail",
+      waiting: 2,
+      triedNoOrder: 3,
+      failed: 0,
+      notImportable: 3,
+    });
+    // Account row sums double-count sharedDeleted (in acctA & acctB) and omit unassignedExcluded,
+    // while source.measures.notImportable holds the exact distinct member count (3) and overlap reconciles!
+    expect(enabledSrc.overlap).toEqual({
+      inSeveralRows: 1,
+      extraRowCount: 1,
+      inNoRow: 1,
+    });
+    const enabledRowSum = enabledSrc.accounts.reduce(
+      (sum, a) =>
+        sum +
+        (a.measures?.kind === "import_mail"
+          ? a.measures.waiting +
+            a.measures.triedNoOrder +
+            a.measures.failed +
+            a.measures.notImportable
+          : 0),
+      0,
+    );
+    expect(
+      enabledRowSum -
+        enabledSrc.overlap!.extraRowCount +
+        enabledSrc.overlap!.inNoRow,
+    ).toBe(8);
+    expect(
+      enabledSrc.accounts.find((a) => a.vendorAccountId === acctB.shortcode)
+        ?.measures,
+    ).toMatchObject({
+      kind: "import_mail",
+      waiting: 1, // Fix 4: purchase-evidence retry!
+      triedNoOrder: 0,
+      failed: 0,
+      notImportable: 1, // sharedDeleted
+    });
+
+    // Member Disabled (Fix 2): active researching = waiting (1), tried = 1, pending = notImportable (1).
+    const disabledSrc = importGoal.sources.find(
+      (s) => s.memberShortcode === memberDisabled.partyShortcode,
+    )!;
+    expect(disabledSrc.progress).toMatchObject({
+      kind: "fraction",
+      done: 0,
+      total: 3,
+    });
+    expect(disabledSrc.measures).toMatchObject({
+      kind: "import_mail",
+      waiting: 1,
+      triedNoOrder: 1,
+      failed: 0,
+      notImportable: 1,
+    });
+
+    // Member Disconnected (Fix 2): never-imported pending = notImportable (1), NOT waiting!
+    const disconnectedSrc = importGoal.sources.find(
+      (s) => s.memberShortcode === memberDisconnected.partyShortcode,
+    )!;
+    expect(disconnectedSrc.progress).toMatchObject({
+      kind: "fraction",
+      done: 0,
+      total: 1,
+    });
+    expect(disconnectedSrc.measures).toMatchObject({
+      kind: "import_mail",
+      waiting: 0,
+      triedNoOrder: 0,
+      failed: 0,
+      notImportable: 1,
+    });
+    expect(disconnectedSrc.state).toBe("done");
+    expect(disconnectedSrc.stateLabel).toBe("Not importable");
+
+    // Household Goal reconciliation (Fix 1):
+    // done = 2, remaining = 8 + 3 + 1 = 12, total = 14. Disjoint failed = 0 (NOT stale 99 or funnelFailed!).
+    expect(importGoal.progress).toMatchObject({
+      kind: "fraction",
+      done: 2,
+      total: 14,
+      detail: "0 failed · 3 waiting",
+    });
+    expect(importGoal.blocker).toBeNull();
+    const totalFromMembers = importGoal.sources.reduce(
+      (sum, s) =>
+        sum +
+        (s.measures?.kind === "import_mail"
+          ? s.measures.waiting +
+            s.measures.triedNoOrder +
+            s.measures.failed +
+            s.measures.notImportable
+          : 0),
+      0,
+    );
+    expect(totalFromMembers).toBe(12);
+
+    // Fix 5: oldestWaitingAt = retryReceivedAt (240m ago), NOT newer pending (30m), NOT protected/disabled older non-waiting emails!
+    expect(importGoal.oldestWaitingAt).toBe(retryReceivedAt.toISOString());
+
+    // Fix 1 daily progress recorder parity: recordDailyGoalProgress writes the exact same done/total!
+    const recorded = await recordDailyGoalProgress(ctx.db, DAYTIME_NOW);
+    const savedImport = recorded.find((r) => r.goalId === "import_order_email");
+    expect(savedImport).toMatchObject({
+      goalId: "import_order_email",
+      done: 2,
+      total: 14,
+    });
+
+    // Fix 6: Account side panel (vendor-account-overview.ts) reuses bucket classification!
+    // 1. Disconnected account (only notImportable email) -> NOT "Queued"!
+    const vacDisconnected = await readVendorAccountOverview(
+      ctx.db,
+      memberDisconnected.actor,
+      parseShortcodeFor("vendorAccount", acctDisconnected.shortcode),
+      DAYTIME_NOW,
+    );
+    const vacDisconnectedImport = vacDisconnected.goals.find(
+      (g) => g.goalId === "import_order_email",
+    )!;
+    expect(vacDisconnectedImport.state).toBe("done");
+    expect(vacDisconnectedImport.stateLabel).toBe("Not importable");
+
+    // 2. Tried-only account: flip disabledActive to unsettled so acctDisabled has ONLY triedNoOrder + notImportable (0 waiting).
+    await q
+      .update(emailTable)
+      .set({ status: "unsettled", runId: disabledEndedRun.id })
+      .where(eq(emailTable.messageId, "msg-fix-disabled-active"));
+    await q
+      .update(runTable)
+      .set({ status: "completed", endedAt: DAYTIME_NOW })
+      .where(eq(runTable.id, disabledActiveRun.id));
+    const vacTriedOnly = await readVendorAccountOverview(
+      ctx.db,
+      memberDisabled.actor,
+      parseShortcodeFor("vendorAccount", acctDisabled.shortcode),
+      DAYTIME_NOW,
+    );
+    const vacTriedImport = vacTriedOnly.goals.find(
+      (g) => g.goalId === "import_order_email",
+    )!;
+    expect(vacTriedImport.state).toBe("done");
+    expect(vacTriedImport.stateLabel).toBe("Tried");
+    expect(vacTriedImport.stateLabel).not.toBe("Queued");
+
+    // 3. Account with a waiting purchase-evidence retry (acctB) -> "Queued"!
+    const vacWaiting = await readVendorAccountOverview(
+      ctx.db,
+      memberEnabled.actor,
+      parseShortcodeFor("vendorAccount", acctB.shortcode),
+      DAYTIME_NOW,
+    );
+    const vacWaitingImport = vacWaiting.goals.find(
+      (g) => g.goalId === "import_order_email",
+    )!;
+    expect(vacWaitingImport.state).toBe("waiting");
+    expect(vacWaitingImport.stateLabel).toBe("Queued");
+  });
+
+  it("executes mail bucket and fraction queries well under 1s on 5,000 synthetic emails", async () => {
+    const q = getDb(ctx.db);
+    const mailboxId = "909876543210987654321";
+    const member = await seedMember(ctx.db, "bnch1", "Member Bench", mailboxId);
+    const vendors = [];
+    for (let i = 1; i <= 10; i++) {
+      const v = await insertFieldsFixture(ctx.db, "vendor", {
+        name: `Synthetic Bench Store ${i}`,
+        orderEmailSenders: [`orders@bench-${i}.example`],
+      });
+      await insertFieldsFixture(ctx.db, "vendorAccount", {
+        vendorId: v.id,
+        ledgerPartyId: member.partyId,
+      });
+      vendors.push(v);
+    }
+    const endedRun = await insertFieldsFixture(ctx.db, "run", {
+      purpose: runPurpose.enum.mail_import,
+      trigger: runTrigger.enum.discovery,
+      cause: runCause.enum.source_discovered,
+      status: runStatus.enum.completed,
+      skillRevision: MAIL_IMPORT_SKILL_REVISION,
+      actorUserId: member.userId,
+      actorName: "Member Bench",
+      actorEmail: "bnch1@example.test",
+      actorLedgerPartyShortcode: member.partyShortcode,
+      actorLedgerPartyName: "Member Bench",
+      actorLedgerPartyKind: "member",
+      coordinatorModel: coordinatorModelFor("mail_import"),
+      ledgerPartyId: member.partyId,
+      startedAt: new Date("2026-12-01T10:00:00Z"),
+      endedAt: new Date("2026-12-01T10:05:00Z"),
+      input: { kind: "mail_research", selection: "backlog", sources: [] },
+    });
+    const vendorIds = vendors.map((v) => v.id);
+    const oldTs = new Date("2026-08-01T00:00:00Z");
+
+    await q.execute(sql`
+      WITH seeded AS (
+        SELECT g, gen_random_uuid() AS id, 'EML-BN' || lpad(g::text, 5, '0') AS shortcode
+        FROM generate_series(1, 5000) g
+      ),
+      ent AS (
+        INSERT INTO "Entity" (id, kind, shortcode)
+        SELECT id, ${"email"}, shortcode FROM seeded
+        RETURNING id
+      ),
+      om_rows AS (
+        INSERT INTO "OrderMail" (id, "ledgerPartyId", "vendorId", "rawChecksum", "hasRetainedText")
+        SELECT
+          gen_random_uuid(),
+          ${member.partyId}::uuid,
+          (${sql.raw(`ARRAY[${vendorIds.map((id) => `'${id}'::uuid`).join(",")}]`)})[(s.g % 10) + 1],
+          lpad(s.g::text, 64, '0'),
+          true
+        FROM seeded s
+        WHERE s.g > 4700 AND s.g <= 4900
+        RETURNING id, "rawChecksum"
+      )
+      INSERT INTO "Email" (
+        id, shortcode, provider, "mailboxId", "messageId", checksum, "ledgerPartyId",
+        sender, subject, "receivedAt", classification, status, "linkState", "funnelLinked",
+        "funnelFailed", "attributedVendorId", "orderMailId", "runId"
+      )
+      SELECT
+        s.id,
+        s.shortcode,
+        ${"gmail"},
+        ${mailboxId},
+        'msg-bench-' || s.g::text,
+        lpad(s.g::text, 64, '0'),
+        ${member.partyId}::uuid,
+        'orders@bench-' || ((s.g % 10) + 1)::text || '.example',
+        'Synthetic Bench Mail ' || s.g::text,
+        ${oldTs}::timestamp + (s.g * interval '1 minute'),
+        CASE WHEN s.g <= 2500 THEN ${mailboxClassification.enum.unrelated} ELSE ${mailboxClassification.enum.related} END,
+        CASE
+          WHEN s.g <= 2500 THEN ${"completed"}
+          WHEN s.g <= 4700 THEN ${"completed"}
+          WHEN s.g <= 4780 THEN ${"pending"}
+          WHEN s.g <= 4940 THEN ${"unsettled"}
+          WHEN s.g <= 4970 THEN ${"completed"}
+          ELSE ${"excluded"}
+        END,
+        CASE WHEN s.g > 2500 AND s.g <= 4700 THEN ${emailLinkState.enum.linked} ELSE ${emailLinkState.enum.none} END,
+        (s.g > 2500 AND s.g <= 4700),
+        (s.g > 4900 AND s.g <= 4940),
+        (${sql.raw(`ARRAY[${vendorIds.map((id) => `'${id}'::uuid`).join(",")}]`)})[(s.g % 10) + 1],
+        om.id,
+        CASE WHEN s.g > 4780 AND s.g <= 4940 THEN ${endedRun.id}::uuid ELSE NULL END
+      FROM seeded s
+      JOIN ent e ON e.id = s.id
+      LEFT JOIN om_rows om ON om."rawChecksum" = lpad(s.g::text, 64, '0')
+    `);
+    await q.execute(sql`ANALYZE "Email"`);
+    await q.execute(sql`ANALYZE "OrderMail"`);
+    await q.execute(sql`ANALYZE "Run"`);
+    await q.execute(sql`ANALYZE "Vendor"`);
+    await q.execute(sql`ANALYZE "VendorAccount"`);
+
+    const unlinkedStates = [
+      emailLinkState.enum.none,
+      emailLinkState.enum.suggested,
+      emailLinkState.enum.dismissed,
+      emailLinkState.enum.distinct,
+    ] as const;
+
+    const bucketCtx = await loadMailImportBucketContext(ctx.db, unlinkedStates);
+    const accountsPlan = await q.execute<{
+      "QUERY PLAN": { "Execution Time": number; Plan: PlanNode }[];
+    }>(
+      sql`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${buildUnlinkedMailAccountsSql(BACKGROUND_ACCOUNT_LIMIT_MAX, bucketCtx)}`,
+    );
+    const frac = await readImportOrderEmailFraction(ctx.db);
+
+    expect(frac).toEqual({ done: 2200, total: 2500 });
+    expect(
+      accountsPlan.rows[0]!["QUERY PLAN"][0]!["Execution Time"],
+    ).toBeLessThan(1000);
   });
 });

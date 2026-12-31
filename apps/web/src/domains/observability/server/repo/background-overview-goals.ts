@@ -402,8 +402,6 @@ function buildImportOrderEmailGoal(
       },
     );
   }
-  const { linked, related, failed } = src.globalEmailFunnel;
-  const fraction = importOrderEmailFraction({ linked, related })!;
   const q = src.mailImportQueue;
   const activeMailKeys = new Set(ctx.snapshot.activeMailImportKeys);
   const byMember = new Map<string, MailAccountBucketRow[]>();
@@ -413,32 +411,99 @@ function buildImportOrderEmailGoal(
     byMember.set(row.memberShortcode, list);
   }
   const memberSummaries = ctx.snapshot.mailMemberSummary ?? {};
-  const hasBucketSummaries = Object.keys(memberSummaries).length > 0;
+  const mailSummary = ctx.snapshot.mailSummary ?? null;
+  const hasBucketSummaries =
+    mailSummary !== null || Object.keys(memberSummaries).length > 0;
+
   let totalWaiting = 0;
   let totalTried = 0;
+  let totalFailed = 0;
   let totalNotImportable = 0;
-  if (hasBucketSummaries) {
-    for (const summary of Object.values(memberSummaries)) {
-      totalWaiting += summary.waiting;
-      totalTried += summary.triedNoOrder;
-      totalNotImportable += summary.notImportable;
-    }
-  } else {
-    totalWaiting = q.readyToImport + q.researching;
-  }
+  let linked: number;
+  let related: number;
+  let oldestWaitingAt: string | null;
 
-  const sources = (src.mailByMember ?? []).map((e) => {
-    const name =
-      ctx.snapshot.memberNameByCode[e.ledgerPartyId] ?? e.ledgerPartyId;
-    const allAcctRows = byMember.get(e.ledgerPartyId) ?? [];
+  if (mailSummary !== null) {
+    linked = mailSummary.linked;
+    totalWaiting = mailSummary.waiting;
+    totalTried = mailSummary.triedNoOrder;
+    totalFailed = mailSummary.failed;
+    totalNotImportable = mailSummary.notImportable;
+    related =
+      linked + totalWaiting + totalTried + totalFailed + totalNotImportable;
+    oldestWaitingAt = mailSummary.oldestWaitingAt;
+  } else {
+    linked = src.globalEmailFunnel.linked;
+    related = src.globalEmailFunnel.related;
+    if (hasBucketSummaries) {
+      for (const summary of Object.values(memberSummaries)) {
+        totalWaiting += summary.waiting;
+        totalTried += summary.triedNoOrder;
+        totalFailed += summary.failed;
+        totalNotImportable += summary.notImportable;
+      }
+    } else {
+      totalWaiting = q.readyToImport + q.researching;
+      totalFailed = src.globalEmailFunnel.failed;
+    }
+    oldestWaitingAt = q.oldestReadyReceivedAt;
+  }
+  const fraction = importOrderEmailFraction({ linked, related })!;
+
+  const mailByMemberMap = new Map(
+    (src.mailByMember ?? []).map((entry) => [entry.ledgerPartyId, entry]),
+  );
+  const memberCodes: string[] = [
+    ...(src.mailByMember ?? []).map((entry) => entry.ledgerPartyId),
+    ...Object.keys(memberSummaries)
+      .filter((code) => !mailByMemberMap.has(code as never))
+      .sort(),
+  ];
+
+  const sources = memberCodes.map((memberCode) => {
+    const e = mailByMemberMap.get(memberCode as never);
+    const name = ctx.snapshot.memberNameByCode[memberCode] ?? memberCode;
+    const allAcctRows = byMember.get(memberCode) ?? [];
     const accountsTotal = allAcctRows[0]?.totalAccounts ?? allAcctRows.length;
     const acctRows = allAcctRows.slice(0, ctx.accountLimit);
-    const memberSummary = memberSummaries[e.ledgerPartyId];
+    const memberSummary = memberSummaries[memberCode];
+    const memberLinked =
+      mailSummary !== null
+        ? (memberSummary?.linked ?? 0)
+        : (memberSummary?.linked ?? e?.funnel.linked ?? 0);
     const memberWaiting =
-      memberSummary?.waiting ?? e.queue.readyToImport + e.queue.researching;
+      mailSummary !== null
+        ? (memberSummary?.waiting ?? 0)
+        : (memberSummary?.waiting ??
+          (e ? e.queue.readyToImport + e.queue.researching : 0));
     const memberTried = memberSummary?.triedNoOrder ?? 0;
-    const memberFailed = memberSummary?.failed ?? e.funnel.failed;
+    const memberFailed =
+      mailSummary !== null
+        ? (memberSummary?.failed ?? 0)
+        : (memberSummary?.failed ?? e?.funnel.failed ?? 0);
     const memberNotImportable = memberSummary?.notImportable ?? 0;
+    const memberTotal =
+      mailSummary !== null
+        ? memberLinked +
+          memberWaiting +
+          memberTried +
+          memberFailed +
+          memberNotImportable
+        : (e?.funnel.related ??
+          memberLinked +
+            memberWaiting +
+            memberTried +
+            memberFailed +
+            memberNotImportable);
+    const memberLastImportAt = allAcctRows.reduce<string | null>(
+      (latest, row) =>
+        row.lastImportAt &&
+        (!latest || Date.parse(row.lastImportAt) > Date.parse(latest))
+          ? row.lastImportAt
+          : latest,
+      null,
+    );
+    const activeRuns = e?.queue.activeRuns ?? 0;
 
     const accounts = acctRows.map((a) => {
       const running = activeMailKeys.has(
@@ -500,7 +565,7 @@ function buildImportOrderEmailGoal(
     });
 
     const mState: GoalState =
-      e.queue.activeRuns > 0
+      activeRuns > 0
         ? "running"
         : memberWaiting > 0
           ? "waiting"
@@ -508,8 +573,8 @@ function buildImportOrderEmailGoal(
             ? "failed"
             : "done";
     const mStateLabel =
-      e.queue.activeRuns > 0
-        ? `Running (${e.queue.activeRuns})`
+      activeRuns > 0
+        ? `Running (${activeRuns})`
         : mState === "waiting"
           ? "Queued"
           : mState === "failed"
@@ -520,8 +585,8 @@ function buildImportOrderEmailGoal(
                 ? "Not importable"
                 : "Caught up";
     const mReason =
-      e.queue.activeRuns > 0
-        ? `${countLabel(e.queue.activeRuns, "active run")} importing saved order emails.`
+      activeRuns > 0
+        ? `${countLabel(activeRuns, "active run")} importing saved order emails.`
         : memberWaiting > 0
           ? `${countLabel(memberWaiting, "email", { formatted: true })} waiting for import.`
           : memberFailed > 0
@@ -532,17 +597,12 @@ function buildImportOrderEmailGoal(
                 ? `${countLabel(memberNotImportable, "email", { formatted: true })} cannot be imported; none waiting.`
                 : "No saved order emails waiting for import.";
     return makeGoalSource({
-      id: `import-mail:${e.ledgerPartyId}`,
+      id: `import-mail:${memberCode}`,
       label: `${name} · Saved order mail`,
-      memberShortcode: safePartyCode(e.ledgerPartyId),
-      progress: fractionProgress(
-        e.funnel.linked,
-        e.funnel.related,
-        "emails linked",
-        {
-          detail: `${fc(memberWaiting)} waiting · ${fc(memberFailed)} failed`,
-        },
-      ),
+      memberShortcode: safePartyCode(memberCode),
+      progress: fractionProgress(memberLinked, memberTotal, "emails linked", {
+        detail: `${fc(memberWaiting)} waiting · ${fc(memberFailed)} failed`,
+      }),
       state: mState,
       stateLabel: mStateLabel,
       reason: mReason,
@@ -550,6 +610,14 @@ function buildImportOrderEmailGoal(
       nextAt: ctx.quietUntilIso,
       accounts,
       accountsTotal,
+      measures: {
+        kind: "import_mail",
+        waiting: memberWaiting,
+        triedNoOrder: memberTried,
+        failed: memberFailed,
+        notImportable: memberNotImportable,
+        lastImportAt: memberLastImportAt,
+      },
       overlap: memberSummary?.overlap ?? null,
     });
   });
@@ -559,7 +627,7 @@ function buildImportOrderEmailGoal(
     ? "running"
     : totalWaiting > 0
       ? "waiting"
-      : failed > 0
+      : totalFailed > 0
         ? "failed"
         : "done";
   const stateLabel =
@@ -575,27 +643,29 @@ function buildImportOrderEmailGoal(
       ? `${fc(q.lastHourCompletedRuns)} runs, ${fc(q.lastHourCompletedEmails)} emails in the last hour.`
       : totalWaiting > 0
         ? `${fc(totalWaiting)} saved order emails waiting for import.`
-        : totalTried > 0
-          ? `${fc(totalTried)} tried with no order found; none waiting for import.`
-          : totalNotImportable > 0
-            ? `${fc(totalNotImportable)} cannot be imported; none waiting for import.`
-            : "No saved order emails waiting for import.";
+        : totalFailed > 0
+          ? `${fc(totalFailed)} failed email imports; none waiting for import.`
+          : totalTried > 0
+            ? `${fc(totalTried)} tried with no order found; none waiting for import.`
+            : totalNotImportable > 0
+              ? `${fc(totalNotImportable)} cannot be imported; none waiting for import.`
+              : "No saved order emails waiting for import.";
   return makeGoal({
     id: "import_order_email",
     progress: fractionProgress(fraction.done, fraction.total, "emails linked", {
-      detail: `${fc(failed)} failed · ${fc(totalWaiting)} waiting`,
+      detail: `${fc(totalFailed)} failed · ${fc(totalWaiting)} waiting`,
     }),
     state,
     stateLabel,
     reason,
     blocker:
       qBlocker(ctx) ??
-      (failed > 0
-        ? makeBlocker(`${fc(failed)} failed email imports`, "system")
+      (totalFailed > 0
+        ? makeBlocker(`${fc(totalFailed)} failed email imports`, "system")
         : null),
     nextAt,
     overlapNote: null,
-    oldestWaitingAt: q.oldestReadyReceivedAt,
+    oldestWaitingAt,
     trend: trendFor(ctx, "import_order_email", fraction),
     sources,
   });
