@@ -1,18 +1,44 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import { isServiceProductFeature } from "@cubby/schemas/product-category-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQuery } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { useMemo } from "react";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { createEntityDisplayColumns } from "~/entity/display/entity-display";
+import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { entityListFor } from "~/entity/entity-list";
+import { entityListSearch } from "~/entity/entity-list-href";
+import { useEntityList } from "~/entity/hooks/use-entity-list";
+import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
+import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
+import { ListWorkbench } from "~/entity/table/list-workbench";
 import { formatPlainDate } from "~/lib/date-format";
-import { purchaseLabel } from "~/lib/purchase-label";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
 import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
+
+type PurchaseRow = ListRowOf<"purchase">;
+type ProductPurchaseFilters = { productId?: ProductShortcode };
+
+const purchaseHelper = createCubbyColumnHelper<PurchaseRow>();
+const listPurchases = entityListFor("purchase").listQueryPlan;
+
+const PURCHASE_EVIDENCE_TABLE_STATE = {
+  initialSort: "date",
+  initialSortDesc: true,
+  initialPagination: { pageIndex: 0, pageSize: 25 },
+  urlSync: false,
+  readUrlState: false,
+  syncPaginationToUrl: false,
+} as const;
 
 function JourneyStep({
   label,
@@ -76,29 +102,146 @@ export const ProductOwnershipSummary: DetailSlotComponent<"product"> = ({
   );
 };
 
+function ProductPurchaseEvidence({
+  productId,
+}: {
+  productId: ProductShortcode;
+}) {
+  const queryClient = useQueryClient();
+  useEntityMetadata("purchase");
+  const onSaveField = useEntityFieldSave("purchase");
+
+  const embeddedColumns = useMemo(
+    () =>
+      (
+        entityMetadata(queryClient, "purchase").summary.list.embeddedColumns ??
+        []
+      ).filter((column) => column !== "products"),
+    [queryClient],
+  );
+
+  const initialColumnVisibility = useMemo(() => {
+    const { fields, relatedViews } = entityMetadata(queryClient, "purchase");
+    const added = [
+      "machineryStage",
+      ...relatedViews.map((view) => `related:${view.key}`),
+      ...fields.fields
+        .filter(
+          (field) =>
+            field.display.list &&
+            field.display.standard &&
+            field.display.standard !== "name",
+        )
+        .map((field) => field.display.columnId ?? field.key),
+    ];
+    return Object.fromEntries(
+      added
+        .filter((id) => !embeddedColumns.includes(id))
+        .map((id) => [id, false]),
+    );
+  }, [embeddedColumns, queryClient]);
+
+  const columns = useMemo(
+    () =>
+      createCubbyColumnCollection<PurchaseRow>((add) => {
+        createEntityDisplayColumns<PurchaseRow>(
+          queryClient,
+          "purchase",
+          purchaseHelper,
+          undefined,
+          {
+            only: embeddedColumns,
+            skipSpecialized: true,
+            onSaveField,
+          },
+        ).visit(add);
+      }),
+    [embeddedColumns, onSaveField, queryClient],
+  );
+
+  const scope = useMemo<ProductPurchaseFilters>(
+    () => ({ productId }),
+    [productId],
+  );
+
+  const list = useEntityList<PurchaseRow, ProductPurchaseFilters>({
+    entity: "purchase",
+    queryOptions: listPurchases,
+    scopeFilters: scope,
+    columns,
+    initialColumnVisibility,
+    hiddenFilterColumns: ["related:purchase.products", "productId"],
+    selectable: false,
+    tableStateOptions: PURCHASE_EVIDENCE_TABLE_STATE,
+    preview: { responsiveInspector: true, mobileBehavior: "sheet" },
+  });
+
+  const filtered = list.workbench.table.state.columnFilters.length > 0;
+  if (list.workbench.isLoading && list.data.length === 0) {
+    return <LoadingLine label="Loading purchase evidence…" />;
+  }
+  if (list.workbench.error && list.data.length === 0) {
+    return (
+      <InlineLoadFailure
+        title="purchase evidence"
+        error={list.workbench.error}
+        onRetry={() => {
+          void list.workbench.refreshControls.onRefresh();
+        }}
+      />
+    );
+  }
+  if (list.totalCount === 0 && !filtered) return null;
+
+  const { preview, floatingInspector, closePreview, ...inspection } =
+    list.inspection;
+
+  return (
+    <ListWorkbench<PurchaseRow>
+      model={list.workbench}
+      mode="embedded"
+      toolbarMode="none"
+      showColumnMenu={false}
+      ariaLabel="Purchase evidence"
+      onRowClick={inspection.onRowClick}
+      onRowHover={inspection.onRowHover}
+      onRowHoverEnd={inspection.onRowHoverEnd}
+      currentRowId={preview?.rowKey ?? preview?.id}
+      inspector={{
+        title: preview?.name ?? "Purchase",
+        content: floatingInspector,
+        onClose: closePreview,
+      }}
+    />
+  );
+}
+
 /** Only the canonical backend ownership projection controls guidance. */
 export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
   record: product,
 }) => {
+  const queryClient = useQueryClient();
+  useEntityMetadata("purchase");
   const effectiveProductOnHandUnits = fieldValueOf(product.fields.onHandUnits);
   const hasInventory =
     effectiveProductOnHandUnits !== null && effectiveProductOnHandUnits > 0;
 
-  const purchases = useQuery(
-    entityListFor("purchase").queryOptions({
-      filters: { productId: product.id },
-      pagination: { pageIndex: 0, pageSize: 12 },
-    }),
-  );
   const { service, evidence, ownPhotos } = projectProductOwnership(product);
-  const linkedPurchases = purchases.data?.items ?? [];
+  const purchasesSearch = useMemo(
+    () =>
+      entityListSearch(queryClient, "purchase", {
+        filters: [{ id: "productId", value: [product.id] }],
+      }),
+    [product.id, queryClient],
+  );
+
   return (
     <Stack gap="sm">
       <p className="text-sm">
         {service
           ? "Actual Expenses record charge history; bill amounts may vary."
           : evidence.state === "exited"
-            ? `Recorded ownership ended${evidence.exitedAt ? ` on ${evidence.exitedAt}` : ""}.`
+            ? `Recorded ownership ended${evidence.exitedAt ? ` on ${formatPlainDate(evidence.exitedAt)}` : ""}.`
             : evidence.state === "owned"
               ? "Recorded movements establish ownership."
               : "Ownership is uncertain: recorded movements do not establish the current quantity."}
@@ -123,56 +266,11 @@ export const ProductOwnershipEvidence: DetailSlotComponent<"product"> = ({
           />
         </RecordList>
       ) : null}
-      {purchases.isPending ? (
-        <LoadingLine label="Loading purchase evidence…" />
-      ) : null}
-      {purchases.isError ? (
-        <InlineLoadFailure
-          title="purchase evidence"
-          error={purchases.error}
-          onRetry={() => {
-            void purchases.refetch();
-          }}
-        />
-      ) : null}
-      {linkedPurchases.length ? (
-        <RecordList aria-label="Purchase evidence">
-          {linkedPurchases.map((purchase) => {
-            const effectivePurchaseFinancialReconciliation = fieldValueOf(
-              purchase.fields.financialReconciliation,
-            );
-
-            const matched =
-              effectivePurchaseFinancialReconciliation?.status === "match";
-            const matchLabel = matched
-              ? "Statement matched"
-              : "Statement evidence not matched";
-            return (
-              <RecordRow
-                key={purchase.id}
-                leading={
-                  <RecordDot
-                    state={matched ? "done" : "warning"}
-                    label={matchLabel}
-                  />
-                }
-                primary={
-                  <EntityRefLink
-                    entity="purchase"
-                    id={purchase.id}
-                    name={purchaseLabel(purchase)}
-                  />
-                }
-                secondary={matchLabel}
-              />
-            );
-          })}
-        </RecordList>
-      ) : null}
+      <ProductPurchaseEvidence productId={product.id} />
       {service || evidence.state !== "exited" ? (
         <Link
           to="/purchases"
-          search={{ filters: "none" }}
+          search={purchasesSearch}
           className="w-fit text-sm font-medium text-primary hover:underline"
         >
           Review purchase evidence

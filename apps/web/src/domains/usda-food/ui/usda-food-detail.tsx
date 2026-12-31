@@ -9,10 +9,15 @@ import { NutrientDensityStats } from "~/domains/nutrition/ui/nutrient-density-st
 import { NutritionLabel } from "~/domains/nutrition/ui/nutrition-label";
 import { UnitMappingDisplay } from "~/domains/units/ui/unit-mapping-display";
 import { EntityActionButtons } from "~/entity/actions/entity-actions";
-import { ListRefLink } from "~/entity/components/ref-link/list";
+import { createEntityDisplayColumns } from "~/entity/display/entity-display";
+import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { planDetailPage } from "~/entity/entity-detail/plan/plan-detail-page";
-import { entityMetadata } from "~/entity/metadata";
+import { entityListFor } from "~/entity/entity-list";
+import { useEntityList } from "~/entity/hooks/use-entity-list";
+import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
+import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { Page, usePageDetailContext } from "~/entity/page/page";
+import { ListWorkbench } from "~/entity/table/list-workbench";
 import { USDA_KINDS } from "~/lib/conversion-coverage";
 import { sourceNutritionEstimate } from "~/lib/nutrition-format";
 import {
@@ -24,6 +29,10 @@ import {
 } from "~/lib/unit-mapping-utils";
 import { measuredPricesOf } from "~/lib/unit-price-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
 import {
   AttributeIcon,
   registerAttributeIcons,
@@ -58,6 +67,114 @@ const COOK_WAYFINDING = {
   label: domainWayfinding("cook").label,
   domain: "cook",
 } as const;
+
+type ProductRow = ListRowOf<"product">;
+type LinkedProductFilters = { ids?: string[] };
+
+const productHelper = createCubbyColumnHelper<ProductRow>();
+const listProducts = entityListFor("product").listQueryPlan;
+
+const LINKED_PRODUCTS_TABLE_STATE = {
+  initialSort: "name",
+  initialSortDesc: false,
+  initialPagination: { pageIndex: 0, pageSize: 50 },
+  urlSync: false,
+  readUrlState: false,
+  syncPaginationToUrl: false,
+} as const;
+
+function LinkedProductsTable({
+  productIds,
+}: {
+  productIds: readonly string[];
+}) {
+  const queryClient = useQueryClient();
+  useEntityMetadata("product");
+  const onSaveField = useEntityFieldSave("product");
+
+  const embeddedColumns = useMemo(
+    () =>
+      entityMetadata(queryClient, "product").summary.list.embeddedColumns ?? [],
+    [queryClient],
+  );
+
+  const initialColumnVisibility = useMemo(() => {
+    const { fields, relatedViews } = entityMetadata(queryClient, "product");
+    const added = [
+      "machineryStage",
+      ...relatedViews.map((view) => `related:${view.key}`),
+      ...fields.fields
+        .filter(
+          (field) =>
+            field.display.list &&
+            field.display.standard &&
+            field.display.standard !== "name",
+        )
+        .map((field) => field.display.columnId ?? field.key),
+    ];
+    return Object.fromEntries(
+      added
+        .filter((id) => !embeddedColumns.includes(id))
+        .map((id) => [id, false]),
+    );
+  }, [embeddedColumns, queryClient]);
+
+  const columns = useMemo(
+    () =>
+      createCubbyColumnCollection<ProductRow>((add) => {
+        createEntityDisplayColumns<ProductRow>(
+          queryClient,
+          "product",
+          productHelper,
+          undefined,
+          {
+            only: embeddedColumns,
+            skipSpecialized: true,
+            onSaveField,
+          },
+        ).visit(add);
+      }),
+    [embeddedColumns, onSaveField, queryClient],
+  );
+
+  const scope = useMemo<LinkedProductFilters>(
+    () => ({ ids: [...productIds] }),
+    [productIds],
+  );
+
+  const list = useEntityList<ProductRow, LinkedProductFilters>({
+    entity: "product",
+    queryOptions: listProducts,
+    scopeFilters: scope,
+    columns,
+    initialColumnVisibility,
+    selectable: false,
+    tableStateOptions: LINKED_PRODUCTS_TABLE_STATE,
+    preview: { responsiveInspector: true, mobileBehavior: "sheet" },
+  });
+
+  const { preview, floatingInspector, closePreview, ...inspection } =
+    list.inspection;
+
+  return (
+    <ListWorkbench<ProductRow>
+      model={list.workbench}
+      mode="embedded"
+      toolbarMode="none"
+      showColumnMenu={false}
+      ariaLabel="Products"
+      onRowClick={inspection.onRowClick}
+      onRowHover={inspection.onRowHover}
+      onRowHoverEnd={inspection.onRowHoverEnd}
+      currentRowId={preview?.rowKey ?? preview?.id}
+      inspector={{
+        title: preview?.name ?? "Product",
+        content: floatingInspector,
+        onClose: closePreview,
+      }}
+    />
+  );
+}
 
 function FoodNutrientDensity({
   food,
@@ -329,6 +446,11 @@ export const USDAFoodDetail: React.FC<{
       : []),
   ];
 
+  const linkedProductIds = useMemo(
+    () => linkedProducts.map((product) => product.id),
+    [linkedProducts],
+  );
+
   const bodies: Record<string, ReactNode> = {
     nutrition: (
       <div className="grid min-w-0 gap-3">
@@ -362,8 +484,8 @@ export const USDAFoodDetail: React.FC<{
         <UnitMappingDisplay mappings={mappings} title="" kinds={USDA_KINDS} />
       ) : null,
     products:
-      linkedProducts.length > 0 ? (
-        <ListRefLink entity="product" items={linkedProducts} />
+      linkedProductIds.length > 0 ? (
+        <LinkedProductsTable productIds={linkedProductIds} />
       ) : null,
     food:
       foodFacts.length > 0 ? <Facts layout="list" facts={foodFacts} /> : null,

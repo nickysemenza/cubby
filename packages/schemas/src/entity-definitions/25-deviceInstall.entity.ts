@@ -218,6 +218,16 @@ const { definition, readSchemas } = defineEntityModel({
       ],
     },
     list: {
+      embeddedColumns: [
+        "deviceId",
+        "bundle",
+        "appVersion",
+        "lastSeenAt",
+        "automaticWork",
+        "remotePaused",
+        "updateRequired",
+        "inactive",
+      ],
       rail: [{ field: "lastSeenAt" }],
     },
     titleField: "displayName",

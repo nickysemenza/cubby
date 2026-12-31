@@ -19,6 +19,7 @@ export const Route = createFileRoute("/_authenticated/usda/$id")({
     const [data] = await Promise.all([
       context.queryClient.ensureQueryData(usdaFood.detail.queryOptions({ id })),
       ensureEntityMetadata(context.queryClient, "usda-food"),
+      ensureEntityMetadata(context.queryClient, "product"),
     ]);
     // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
     if (!data) throw notFound();

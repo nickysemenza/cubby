@@ -356,6 +356,7 @@ const { definition, readSchemas } = defineEntityModel(
         },
       },
       list: {
+        embeddedColumns: ["aliases", "usuallyOnHand"],
         savedViews: [
           {
             id: "needs-a-product",

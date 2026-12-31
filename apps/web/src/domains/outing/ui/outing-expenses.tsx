@@ -1,22 +1,29 @@
-import {
-  EXPENSE_LINE_KIND_LABELS,
-  type ExpenseLineKind,
-} from "@cubby/schemas/expense-line-kind";
-import type { ExpenseShortcode } from "@cubby/schemas/identifiers";
+import type {
+  ExpenseShortcode,
+  OutingShortcode,
+} from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { createEntityDisplayColumns } from "~/entity/display/entity-display";
+import type { ListRowOf } from "~/entity/display/list-renderer-types";
+import { entityListFor } from "~/entity/entity-list";
+import { useEntityList } from "~/entity/hooks/use-entity-list";
+import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
+import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { EntityReferencePicker } from "~/entity/picker/entity-reference-picker";
+import { ListWorkbench } from "~/entity/table/list-workbench";
 import { outing } from "~/integrations/tanstack-query/generated/domains/outing.gen";
-import { formatPlainDate } from "~/lib/date-format";
-import { RecordList, RecordRow } from "~/ui/domain/record-list";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
 import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { CloseIcon } from "~/ui/icons/close.gen";
 import { LinkIcon } from "~/ui/icons/link.gen";
-import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { InlineLoadFailure } from "~/ui/primitives/error-display";
@@ -27,10 +34,140 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { type OutingEditorProps, formatCents } from "./outing-editor";
 
-function expenseLineKindLabel(value: string): string {
-  return value in EXPENSE_LINE_KIND_LABELS
-    ? EXPENSE_LINE_KIND_LABELS[value as ExpenseLineKind]
-    : value;
+type ExpenseRow = ListRowOf<"expense">;
+type OutingExpenseFilters = { outingId?: OutingShortcode[] };
+
+const helper = createCubbyColumnHelper<ExpenseRow>();
+const listExpenses = entityListFor("expense").listQueryPlan;
+
+const EMBEDDED_TABLE_STATE = {
+  initialSort: "date",
+  initialSortDesc: true,
+  initialPagination: { pageIndex: 0, pageSize: 50 },
+  urlSync: false,
+  readUrlState: false,
+  syncPaginationToUrl: false,
+} as const;
+
+function OutingExpensesTable({
+  outingId,
+  onUnlink,
+  isPending,
+}: {
+  outingId: OutingShortcode;
+  onUnlink: (expenseId: ExpenseShortcode) => void;
+  isPending: boolean;
+}) {
+  const queryClient = useQueryClient();
+  useEntityMetadata("expense");
+  const onSaveField = useEntityFieldSave("expense");
+
+  const embeddedColumns = useMemo(() => {
+    const declared =
+      entityMetadata(queryClient, "expense").summary.list.embeddedColumns ?? [];
+    return declared.includes("lineKind") ? declared : [...declared, "lineKind"];
+  }, [queryClient]);
+
+  const initialColumnVisibility = useMemo(() => {
+    const { fields, relatedViews } = entityMetadata(queryClient, "expense");
+    const added = [
+      "machineryStage",
+      ...relatedViews.map((view) => `related:${view.key}`),
+      ...fields.fields
+        .filter(
+          (field) =>
+            field.display.list &&
+            field.display.standard &&
+            field.display.standard !== "name",
+        )
+        .map((field) => field.display.columnId ?? field.key),
+    ];
+    return Object.fromEntries(
+      added
+        .filter((id) => !embeddedColumns.includes(id))
+        .map((id) => [id, false]),
+    );
+  }, [embeddedColumns, queryClient]);
+
+  const columns = useMemo(
+    () =>
+      createCubbyColumnCollection<ExpenseRow>((add) => {
+        createEntityDisplayColumns<ExpenseRow>(
+          queryClient,
+          "expense",
+          helper,
+          undefined,
+          {
+            only: embeddedColumns,
+            skipSpecialized: true,
+            onSaveField,
+          },
+        ).visit(add);
+        add(
+          helper.display({
+            id: "unlinkExpense",
+            header: "",
+            enableSorting: false,
+            meta: { className: "w-10" },
+            cell: ({ row }) => (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`Unlink ${row.original.name}`}
+                disabled={isPending}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onUnlink(row.original.id);
+                }}
+              >
+                <CloseIcon />
+              </Button>
+            ),
+          }),
+        );
+      }),
+    [embeddedColumns, isPending, onSaveField, onUnlink, queryClient],
+  );
+
+  const scope = useMemo<OutingExpenseFilters>(
+    () => ({ outingId: [outingId] }),
+    [outingId],
+  );
+
+  const list = useEntityList<ExpenseRow, OutingExpenseFilters>({
+    entity: "expense",
+    queryOptions: listExpenses,
+    scopeFilters: scope,
+    columns,
+    initialColumnVisibility,
+    hiddenFilterColumns: ["outingId"],
+    selectable: false,
+    tableStateOptions: EMBEDDED_TABLE_STATE,
+    preview: { responsiveInspector: true, mobileBehavior: "sheet" },
+  });
+
+  const { preview, floatingInspector, closePreview, ...inspection } =
+    list.inspection;
+
+  return (
+    <ListWorkbench<ExpenseRow>
+      model={list.workbench}
+      mode="embedded"
+      toolbarMode="none"
+      showColumnMenu={false}
+      ariaLabel="Linked expenses & merch"
+      onRowClick={inspection.onRowClick}
+      onRowHover={inspection.onRowHover}
+      onRowHoverEnd={inspection.onRowHoverEnd}
+      currentRowId={preview?.rowKey ?? preview?.id}
+      inspector={{
+        title: preview?.name ?? "Expense",
+        content: floatingInspector,
+        onClose: closePreview,
+      }}
+    />
+  );
 }
 
 export function OutingExpenses({ outingRecord }: OutingEditorProps) {
@@ -51,6 +188,17 @@ export function OutingExpenses({ outingRecord }: OutingEditorProps) {
       showErrorToast(error);
     },
   });
+
+  const handleUnlink = useCallback(
+    (expenseId: ExpenseShortcode) => {
+      setExpenses.mutate({
+        outingId: outingRecord.id,
+        assignExpenseIds: [],
+        unassignExpenseIds: [expenseId],
+      });
+    },
+    [outingRecord.id, setExpenses],
+  );
 
   const expenseData = expensesQuery.data;
 
@@ -111,68 +259,11 @@ export function OutingExpenses({ outingRecord }: OutingEditorProps) {
             No spend-ledger expenses linked to this outing yet.
           </p>
         ) : (
-          <RecordList aria-label="Linked expenses & merch">
-            {expenseData.expenses.map((exp) => (
-              <RecordRow
-                key={exp.id}
-                primary={
-                  <Row align="center" wrap gap="xs">
-                    <EntityRefLink
-                      entity="expense"
-                      id={exp.id}
-                      name={exp.name}
-                    />
-                    <Badge variant="outline" size="xs">
-                      {expenseLineKindLabel(exp.lineKind)}
-                    </Badge>
-                    {exp.purchaseId && (
-                      <EntityRefLink entity="purchase" id={exp.purchaseId} />
-                    )}
-                    {exp.productId && exp.productName && (
-                      <EntityRefLink
-                        entity="product"
-                        id={exp.productId}
-                        name={exp.productName}
-                      />
-                    )}
-                  </Row>
-                }
-                secondary={
-                  exp.date ? (
-                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                      {formatPlainDate(exp.date)}
-                    </span>
-                  ) : undefined
-                }
-                trailing={
-                  exp.costCents != null ? (
-                    <span className="font-mono text-xs font-medium text-foreground tabular-nums">
-                      {formatCents(exp.costCents)}
-                    </span>
-                  ) : undefined
-                }
-                actions={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`Unlink ${exp.name}`}
-                    disabled={setExpenses.isPending}
-                    onClick={() =>
-                      setExpenses.mutate({
-                        outingId: outingRecord.id,
-                        assignExpenseIds: [],
-                        unassignExpenseIds: [exp.id],
-                      })
-                    }
-                  >
-                    <CloseIcon />
-                  </Button>
-                }
-                clip={false}
-              />
-            ))}
-          </RecordList>
+          <OutingExpensesTable
+            outingId={outingRecord.id}
+            onUnlink={handleUnlink}
+            isPending={setExpenses.isPending}
+          />
         )}
 
         {expenseData && expenseData.merchProducts.length > 0 && (

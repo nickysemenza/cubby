@@ -371,6 +371,8 @@ export const getIngredientUsage = async (
                   id: true,
                   shortcode: true,
                   name: true,
+                  aliases: true,
+                  usuallyOnHand: true,
                   deletedAt: true,
                 },
               },
@@ -382,8 +384,15 @@ export const getIngredientUsage = async (
   });
 
   const recipeCount = new Map<IngredientId, number>();
-  const names = new Map<IngredientId, string>();
-  const shortcodes = new Map<IngredientId, string>();
+  const ingredientsById = new Map<
+    IngredientId,
+    {
+      shortcode: string;
+      name: string;
+      aliases: string[];
+      usuallyOnHand: boolean;
+    }
+  >();
   for (const r of recipes) {
     const ids = new Set<IngredientId>();
     for (const section of r.sections) {
@@ -392,8 +401,12 @@ export const getIngredientUsage = async (
         // Live ingredients only — skip sub-recipe lines + deleted rows.
         if (ing && !ing.deletedAt) {
           ids.add(ing.id);
-          names.set(ing.id, ing.name);
-          shortcodes.set(ing.id, ing.shortcode);
+          ingredientsById.set(ing.id, {
+            shortcode: ing.shortcode,
+            name: ing.name,
+            aliases: ing.aliases ?? [],
+            usuallyOnHand: ing.usuallyOnHand,
+          });
         }
       }
     }
@@ -403,15 +416,17 @@ export const getIngredientUsage = async (
   }
 
   const rows = [...recipeCount.entries()]
-    .map(([ingredientId, count]) => ({
-      ingredientId: parseShortcodeFor(
-        "ingredient",
-        shortcodes.get(ingredientId) ?? "",
-      ),
-      name: names.get(ingredientId) ?? "Unknown",
-      recipeCount: count,
-      sharePercent: recipeSharePercent(count, recipes.length),
-    }))
+    .map(([ingredientId, count]) => {
+      const info = ingredientsById.get(ingredientId);
+      return {
+        ingredientId: parseShortcodeFor("ingredient", info?.shortcode ?? ""),
+        name: info?.name ?? "Unknown",
+        aliases: info?.aliases ?? [],
+        usuallyOnHand: info?.usuallyOnHand ?? false,
+        recipeCount: count,
+        sharePercent: recipeSharePercent(count, recipes.length),
+      };
+    })
     .sort((a, b) => b.recipeCount - a.recipeCount);
 
   return { rows, totalRecipes: recipes.length };

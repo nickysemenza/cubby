@@ -8,7 +8,7 @@ import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityListFor } from "~/entity/entity-list";
 import { useEntityList } from "~/entity/hooks/use-entity-list";
 import { useEntityFieldSave } from "~/entity/hooks/use-update-mutation";
-import { useEntityMetadata } from "~/entity/metadata";
+import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { ListWorkbench } from "~/entity/table/list-workbench";
 import type { ListQueryOptionsFn } from "~/entity/table/use-paginated-table-core";
 import { formatCurrency } from "~/lib/number-format";
@@ -79,8 +79,8 @@ function linkedTransactionAmount(
 
 /**
  * Server-backed linked-evidence ledger for account and Purchase detail plates.
- * Account detail already supplies the account context, so its rows omit that
- * redundant column while Purchase settlement keeps it available for comparison.
+ * Inherits columns from `financialTransaction.presentation.list.embeddedColumns`,
+ * dropping the back-reference column already supplied by the enclosing record.
  */
 export function LinkedTransactions({
   accountId,
@@ -89,6 +89,7 @@ export function LinkedTransactions({
   onAddTransaction,
   onEditTransaction,
   amounts,
+  showToolbar = false,
 }: {
   accountId?: string;
   purchaseId?: string;
@@ -97,6 +98,8 @@ export function LinkedTransactions({
   operations?: LinkedTransactionsOperations;
   onAddTransaction?: () => void;
   onEditTransaction?: (transaction: FinancialTransactionOut) => void;
+  /** Overview sections omit the toolbar; workbench dialogs may enable it. */
+  showToolbar?: boolean;
 }) {
   const queryClient = useQueryClient();
   useEntityMetadata("financialTransaction");
@@ -120,6 +123,46 @@ export function LinkedTransactions({
     }
     return filters;
   }, [accountId, purchaseId]);
+  const embeddedColumns = useMemo(() => {
+    const declared =
+      entityMetadata(queryClient, "financialTransaction").summary.list
+        .embeddedColumns ?? [];
+    return declared.filter(
+      (column) =>
+        !(accountId && column === "accountId") &&
+        !(purchaseId && column === "purchaseId"),
+    );
+  }, [accountId, purchaseId, queryClient]);
+  const initialColumnVisibility = useMemo(() => {
+    const { fields, relatedViews } = entityMetadata(
+      queryClient,
+      "financialTransaction",
+    );
+    const added = [
+      "machineryStage",
+      ...relatedViews.map((view) => `related:${view.key}`),
+      ...fields.fields
+        .filter(
+          (field) =>
+            field.display.list &&
+            field.display.standard &&
+            field.display.standard !== "name",
+        )
+        .map((field) => field.display.columnId ?? field.key),
+    ];
+    return Object.fromEntries(
+      added
+        .filter((id) => !embeddedColumns.includes(id))
+        .map((id) => [id, false]),
+    );
+  }, [embeddedColumns, queryClient]);
+  const hiddenFilterColumns = useMemo(
+    () => [
+      ...(accountId ? ["accountId"] : []),
+      ...(purchaseId ? ["purchaseId"] : []),
+    ],
+    [accountId, purchaseId],
+  );
   const columns = useMemo(
     () =>
       createCubbyColumnCollection<FinancialTransactionOut>((add) => {
@@ -140,13 +183,8 @@ export function LinkedTransactions({
             ),
           ),
           {
-            only: [
-              ...(accountId ? [] : ["accountId"]),
-              "status",
-              "transactionDate",
-              "postedDate",
-              "amount",
-            ],
+            only: embeddedColumns,
+            skipSpecialized: true,
             onSaveField,
           },
         ).visit(add);
@@ -178,8 +216,8 @@ export function LinkedTransactions({
         }
       }),
     [
-      accountId,
       amounts,
+      embeddedColumns,
       helper,
       onEditTransaction,
       onSaveField,
@@ -195,12 +233,12 @@ export function LinkedTransactions({
     queryOptions: listQueryOptions,
     scopeFilters: scope,
     columns,
+    hiddenFilterColumns,
     nameClassName: "w-40",
     tableStateOptions: EMBEDDED_TABLE_STATE,
     includeCatalogActions: false,
-    initialColumnVisibility: {
-      "related:financialTransaction.vendor": false,
-    },
+    selectable: false,
+    initialColumnVisibility,
   });
 
   return (
@@ -217,7 +255,8 @@ export function LinkedTransactions({
         model={list.workbench}
         ariaLabel="Linked transactions"
         mode="embedded"
-        showColumnMenu
+        toolbarMode={showToolbar ? "internal" : "none"}
+        showColumnMenu={showToolbar}
         emptyState={
           <EmptyState
             size="page"

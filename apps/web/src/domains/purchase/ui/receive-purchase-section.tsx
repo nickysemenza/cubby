@@ -70,7 +70,7 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
         Importing a purchase never counts stock. Receive a line only for units
         that actually arrived.
       </Description>
-      <div className="divide-y divide-border">
+      <div className="divide-y divide-border/60 border-y border-border/60">
         {receivable.map((entry) => (
           <ReceiveLine
             key={entry.line.id}
@@ -101,7 +101,13 @@ const ReceiveLine: FC<{
 }> = ({ entry, onReceive }) => {
   const { line, productId } = entry;
   return (
-    <Row align="center" justify="between" gap="sm" wrap className="py-1.5">
+    <Row
+      align="center"
+      justify="between"
+      gap="sm"
+      wrap
+      className="px-2 py-1.5 transition-colors hover:bg-muted/40"
+    >
       <span className="flex min-w-0 grow basis-48 flex-wrap items-center gap-1.5 text-sm wrap-anywhere">
         {line.name !== line.productName ? line.name : null}
         <EntityRefLink

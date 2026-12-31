@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { expect, it } from "vite-plus/test";
 
+import { ensureEntityMetadata } from "~/entity/metadata";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
@@ -61,9 +62,13 @@ async function runInstallCoverage(
   beforeControlsReady?: (controls: ReturnType<typeof within>) => Promise<void>,
 ) {
   const harness = createBrowserTestHarness();
+  await ensureEntityMetadata(harness.queryClient, "deviceInstall");
   const pages: number[] = [];
   const tests: unknown[] = [];
   const restore = overrideOperationDispatch(async (operation, input) => {
+    if (operation === "entityMedia.displayImages") {
+      return { ok: true, data: {} };
+    }
     if (operation === "devicePush.test") {
       tests.push(input);
       return { ok: true, data: { accepted: true, error: null } };
@@ -124,8 +129,20 @@ async function runInstallCoverage(
     expect(
       await controls.findByRole("button", { name: "Resume all" }),
     ).toBeVisible();
+    // 51 installs trigger virtualized rendering in the shared table; sorting by
+    // Paused descending brings the paused second-page install to the top.
+    const pausedHeader = controls.getByRole("columnheader", {
+      name: /^Paused/,
+    });
+    const sortByPaused = within(pausedHeader).getByRole("button", {
+      name: "Sort by Remote paused",
+    });
+    fireEvent.click(sortByPaused);
+    if (pausedHeader.getAttribute("aria-sort") !== "descending") {
+      fireEvent.click(sortByPaused);
+    }
     expect(
-      controls.getByRole("switch", { name: `Resume ${oldId}` }),
+      await controls.findByRole("switch", { name: `Resume ${oldId}` }),
     ).toBeVisible();
     const notifications = within(
       screen.getByRole("region", { name: "Notification controls" }),
