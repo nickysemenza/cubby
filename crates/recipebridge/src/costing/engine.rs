@@ -1198,8 +1198,8 @@ impl<'a> Engine<'a> {
                             .resolve(std::slice::from_ref(&weight.measure), None, kind.clone())
                             .filter(|resolved| resolved.steps.len() == 1)?;
                         Some(ResolvedConversion {
-                            measure: by_mass.measure,
                             steps: weight.steps.iter().cloned().chain(by_mass.steps).collect(),
+                            ..by_mass
                         })
                     })
                     .or_else(|| graphs.resolve(amounts, qualifier, kind.clone()))

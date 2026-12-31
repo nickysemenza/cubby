@@ -2,11 +2,13 @@
 //! one need, without conflating their package counts.
 
 use std::cell::OnceCell;
+use std::sync::LazyLock;
 
 use ingredient::DensityQualifier;
+use ingredient::unit::conversion::EdgeFactor;
 use ingredient::unit::{
     ConversionStep, Measure, MeasureGraph, MeasureKind, Unit,
-    convert_measure_with_qualifier_explained, make_graph,
+    convert_measure_with_qualifier_explained, make_graph, parse_portion_label,
 };
 
 use crate::food_mappings::{
@@ -99,8 +101,75 @@ pub(crate) fn product_price_edges(
 
 #[derive(Clone)]
 pub(crate) struct ResolvedConversion {
+    /// The answer to show, which the unit engine rounds to six figures.
     pub measure: Measure,
+    /// Lower and upper bounds before that rounding, for sums that have to
+    /// reverse. In the engine's base unit, so money is in cents.
+    pub exact: (f64, f64),
+    /// The route to show. It leaves out the change from the amount's own unit
+    /// to the first step's, so it cannot stand in for `exact`.
     pub steps: Vec<ConversionStep>,
+}
+
+fn bounds(measure: &Measure) -> (f64, f64) {
+    let lower = measure.value();
+    (lower, measure.upper_value().unwrap_or(lower))
+}
+
+/// `amount` in the base unit conversions start from: a cup is 48 teaspoons, and
+/// so is a chopped cup.
+fn in_base_unit(amount: &Measure) -> (Unit, (f64, f64)) {
+    // Doubling is the engine's public way to normalize without rounding.
+    let base = |amount: &Measure| {
+        let twice = amount.add(amount.clone()).ok()?;
+        let (lower, upper) = bounds(&twice);
+        Some((twice.unit().clone(), (lower / 2.0, upper / 2.0)))
+    };
+    let portion = match amount.unit() {
+        Unit::Other(label) => match parse_portion_label(label) {
+            (unit, Some(_)) => Some(Measure::new(&unit.to_str(), 1.0)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (lower, upper) = bounds(amount);
+    portion
+        .and_then(|one| base(&one))
+        .map(|(unit, (size, _))| (unit, (lower * size, upper * size)))
+        .or_else(|| base(amount))
+        .unwrap_or_else(|| (amount.unit().clone(), (lower, upper)))
+}
+
+fn edge_factor(graph: &MeasureGraph, from: &Unit, to: &Unit) -> Option<EdgeFactor> {
+    let node = |unit: &Unit| graph.node_indices().find(|index| graph[*index] == *unit);
+    graph
+        .edge_weight(graph.find_edge(node(from)?, node(to)?)?)
+        .copied()
+}
+
+/// What a conversion gives before its rounding.
+fn exact_bounds(amount: &Measure, steps: &[ConversionStep], graph: &MeasureGraph) -> (f64, f64) {
+    /// Any volume pair brings the engine's own teaspoon-to-millilitre edge.
+    static VOLUME: LazyLock<MeasureGraph> =
+        LazyLock::new(|| make_graph(&[(Measure::new("tsp", 1.0), Measure::new("g", 1.0))]));
+
+    let (unit, (mut lower, mut upper)) = in_base_unit(amount);
+    // A chopped cup's node may count millilitres while the amount is in teaspoons.
+    let rescale = match steps.first().map(|step| &step.from_unit) {
+        Some(Unit::Other(label)) if unit.kind() == MeasureKind::Volume => {
+            edge_factor(&VOLUME, &unit, &parse_portion_label(label).0)
+        }
+        _ => None,
+    };
+    let route = steps.iter().map(|step| {
+        edge_factor(graph, &step.from_unit, &step.to_unit)
+            .unwrap_or_else(|| EdgeFactor::point(step.factor))
+    });
+    for factor in rescale.into_iter().chain(route) {
+        lower *= factor.lower;
+        upper *= factor.upper;
+    }
+    (lower, upper)
 }
 
 /// Money for one product, with the average-price groups that produced it.
@@ -115,6 +184,10 @@ impl ProductMoney<'_> {
     pub fn estimated(&self) -> bool {
         self.groups.first().is_some_and(|group| group.estimated)
     }
+}
+
+pub(crate) fn is_nutrition(kind: &MeasureKind) -> bool {
+    matches!(kind, MeasureKind::Calories | MeasureKind::Nutrient(_))
 }
 
 fn as_each_measure(amount: &Measure) -> Measure {
@@ -135,10 +208,7 @@ fn prepend_container_step(
         factor: 1.0,
     });
     steps.append(&mut resolved.steps);
-    ResolvedConversion {
-        measure: resolved.measure,
-        steps,
-    }
+    ResolvedConversion { steps, ..resolved }
 }
 
 fn pair_mentions_unit(pair: &(Measure, Measure), unit: &Unit) -> bool {
@@ -200,7 +270,11 @@ fn convert(
 ) -> Option<ResolvedConversion> {
     let (measure, steps) =
         convert_measure_with_qualifier_explained(amount, qualifier, target, graph)?;
-    Some(ResolvedConversion { measure, steps })
+    Some(ResolvedConversion {
+        exact: exact_bounds(amount, &steps, graph),
+        measure,
+        steps,
+    })
 }
 
 struct PriceEdgeGraph {
@@ -233,6 +307,8 @@ pub(crate) struct AmbiguousPackage;
 /// Costing never merges siblings: it holds one [`ProductGraphs::single`] per
 /// product (see `ProductAlternatives`).
 pub(crate) struct ProductGraphs {
+    /// Whether calories and nutrients may link two other units.
+    nutrition_links: bool,
     shared_pairs: Vec<(Measure, Measure)>,
     shared_graph: OnceCell<MeasureGraph>,
     products: Vec<PackageGraph>,
@@ -290,9 +366,19 @@ impl ProductGraphs {
             })
             .collect();
         Self {
+            nutrition_links: true,
             shared_pairs,
             shared_graph: OnceCell::new(),
             products,
+        }
+    }
+
+    /// One product whose stated calories and nutrients link nothing, so
+    /// `1 each = 200 kcal` cannot become a package size.
+    pub fn without_nutrition(product: &WProductInput) -> Self {
+        Self {
+            nutrition_links: false,
+            ..Self::new([product])
         }
     }
 
@@ -304,6 +390,7 @@ impl ProductGraphs {
         average_groups: Option<Vec<AveragePriceGroupSpec>>,
     ) -> Self {
         Self {
+            nutrition_links: true,
             shared_pairs: edges,
             shared_graph: OnceCell::new(),
             products: vec![PackageGraph::new(package, price_edges, average_groups)],
@@ -328,9 +415,25 @@ impl ProductGraphs {
         })
     }
 
+    /// The shared edges with one product's own.
+    fn graph_with<'a>(
+        &'a self,
+        own: impl IntoIterator<Item = &'a (Measure, Measure)>,
+    ) -> MeasureGraph {
+        let pairs: Vec<_> = self
+            .shared_pairs
+            .iter()
+            .chain(own)
+            .filter(|(a, b)| {
+                self.nutrition_links || !(is_nutrition(&a.kind()) || is_nutrition(&b.kind()))
+            })
+            .cloned()
+            .collect();
+        make_graph(&pairs)
+    }
+
     fn shared_graph(&self) -> &MeasureGraph {
-        self.shared_graph
-            .get_or_init(|| make_graph(&self.shared_pairs))
+        self.shared_graph.get_or_init(|| self.graph_with([]))
     }
 
     fn product_graph(&self, index: usize) -> Option<&MeasureGraph> {
@@ -338,30 +441,20 @@ impl ProductGraphs {
         if product.pairs.is_empty() {
             return Some(self.shared_graph());
         }
-        Some(product.graph.get_or_init(|| {
-            let pairs: Vec<_> = self
-                .shared_pairs
-                .iter()
-                .chain(&product.pairs)
-                .cloned()
-                .collect();
-            make_graph(&pairs)
-        }))
+        Some(
+            product
+                .graph
+                .get_or_init(|| self.graph_with(&product.pairs)),
+        )
     }
 
     fn price_edge_graph(&self, product_index: usize, edge_index: usize) -> Option<&MeasureGraph> {
         let product = self.products.get(product_index)?;
         let edge = product.price_edges.get(edge_index)?;
-        Some(edge.graph.get_or_init(|| {
-            let pairs: Vec<_> = self
-                .shared_pairs
-                .iter()
-                .chain(&product.pairs)
-                .chain(std::iter::once(&edge.pair))
-                .cloned()
-                .collect();
-            make_graph(&pairs)
-        }))
+        Some(
+            edge.graph
+                .get_or_init(|| self.graph_with(product.pairs.iter().chain([&edge.pair]))),
+        )
     }
 
     fn average_group_graph(
@@ -371,16 +464,11 @@ impl ProductGraphs {
     ) -> Option<&MeasureGraph> {
         let product = self.products.get(product_index)?;
         let group = product.average_groups.as_deref()?.get(group_index)?;
-        Some(group.graph.get_or_init(|| {
-            let pairs: Vec<_> = self
-                .shared_pairs
-                .iter()
-                .chain(&product.pairs)
-                .chain(std::iter::once(&group.pair))
-                .cloned()
-                .collect();
-            make_graph(&pairs)
-        }))
+        Some(
+            group
+                .graph
+                .get_or_init(|| self.graph_with(product.pairs.iter().chain([&group.pair]))),
+        )
     }
 
     /// Resolve the canonical amount first across all eligible graphs, then try
@@ -546,6 +634,7 @@ impl ProductGraphs {
             }
             Some(ResolvedConversion {
                 measure: as_each_measure(amount),
+                exact: bounds(amount),
                 steps: vec![ConversionStep {
                     from_unit: amount.unit().clone(),
                     to_unit: Unit::Each,
@@ -672,6 +761,16 @@ impl ProductGraphs {
             Some(bound) if bound > lower => Measure::with_range("dollar", lower, bound),
             _ => Measure::new("dollar", lower),
         };
+        // Sorted, because the last digit of a sum depends on its order.
+        let exact_mean = |bound: fn((f64, f64)) -> f64| {
+            let mut parts: Vec<f64> = chosen
+                .iter()
+                .map(|(facts, resolved)| f64::from(facts.count) * bound(resolved.exact))
+                .collect();
+            parts.sort_by(f64::total_cmp);
+            parts.iter().sum::<f64>() / total_count
+        };
+        let exact = (exact_mean(|exact| exact.0), exact_mean(|exact| exact.1));
         // Prefer a base resolution with a positive converted price (lower bound,
         // or upper bound for a zero-lower range) so we can scale its final money
         // step by the exact ratio of averaged price to base price without
@@ -722,7 +821,11 @@ impl ProductGraphs {
             }
         }
         Some(ProductMoney {
-            resolved: ResolvedConversion { measure, steps },
+            resolved: ResolvedConversion {
+                measure,
+                exact,
+                steps,
+            },
             groups,
         })
     }
@@ -749,6 +852,7 @@ impl ProductGraphs {
         let scalar = price.filter(|price| price.is_finite()).and_then(|price| {
             let each = self.priced_each(index, amounts, qualifier, bridge_container)?;
             let value = each.measure.value() * price;
+            let cents = price * 100.0;
             value.is_finite().then(|| {
                 let upper = each.measure.upper_value().map(|bound| bound * price);
                 let measure = match upper {
@@ -759,9 +863,13 @@ impl ProductGraphs {
                 steps.push(ConversionStep {
                     from_unit: Unit::Each,
                     to_unit: Unit::Cent,
-                    factor: price * 100.0,
+                    factor: cents,
                 });
-                ResolvedConversion { measure, steps }
+                ResolvedConversion {
+                    measure,
+                    exact: (each.exact.0 * cents, each.exact.1 * cents),
+                    steps,
+                }
             })
         });
         let resolved = match (scalar, edge) {

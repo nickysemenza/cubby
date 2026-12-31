@@ -1,7 +1,7 @@
 //! What an amount of one product costs, and what an amount of money buys of it.
 //!
 //! Each product answers from its own prices and sizes only. Both directions read
-//! one rate, so a price and its inverse cannot disagree.
+//! one unrounded rate, so a price and its inverse cannot disagree.
 
 use std::str::FromStr;
 
@@ -12,7 +12,7 @@ use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
-use crate::costing::{ProductGraphs, ResolvedConversion};
+use crate::costing::{ProductGraphs, is_nutrition};
 use crate::food_mappings::priceable_measure;
 use crate::{WAmount, WAveragedPrices, WConversionStep, WProductDisplayInputs, WProductInput};
 
@@ -66,14 +66,18 @@ pub struct WBoughtAmount {
 #[serde(transparent)]
 pub struct WBoughtAmounts(pub Vec<Option<WBoughtAmount>>);
 
-fn is_nutrition(kind: &MeasureKind) -> bool {
-    matches!(kind, MeasureKind::Calories | MeasureKind::Nutrient(_))
+/// What one unit of a product costs.
+struct Rate {
+    /// Lowest and highest, unrounded.
+    cents: (f64, f64),
+    averaged: Option<WAveragedPrices>,
+    steps: Vec<WConversionStep>,
 }
 
 struct Quoter<'a> {
     product: &'a WProductInput,
     graphs: ProductGraphs,
-    /// Built on demand and used only when the amount itself is nutrition.
+    /// Built on demand and used only when the unit itself is nutrition.
     nutrition: std::cell::OnceCell<Option<ProductGraphs>>,
 }
 
@@ -81,78 +85,79 @@ impl<'a> Quoter<'a> {
     fn new(product: &'a WProductInput) -> Self {
         Self {
             product,
-            graphs: ProductGraphs::new([product]),
+            graphs: ProductGraphs::without_nutrition(product),
             nutrition: std::cell::OnceCell::new(),
         }
     }
 
-    fn price(&self, amount: &Measure) -> Option<(ResolvedConversion, Option<WAveragedPrices>)> {
-        let graphs = if is_nutrition(&amount.kind()) {
+    /// The price of `one` unit. Money has no price of its own.
+    fn rate(&self, one: &Measure) -> Option<Rate> {
+        let kind = one.kind();
+        if kind == MeasureKind::Money {
+            return None;
+        }
+        let graphs = if is_nutrition(&kind) {
             self.nutrition
                 .get_or_init(|| ProductGraphs::with_nutrition(self.product))
                 .as_ref()?
         } else {
             &self.graphs
         };
-        let money = graphs.product_money(
-            0,
-            self.product.price,
-            std::slice::from_ref(amount),
-            None,
-            true,
-        )?;
+        let stored = self.product.price.filter(|price| *price >= 0.0);
+        let money = graphs.product_money(0, stored, std::slice::from_ref(one), None, true)?;
         let averaged = WAveragedPrices::of(&money);
-        let price = &money.resolved.measure;
-        (price.value().is_finite() && price.upper_value().is_none_or(f64::is_finite))
-            .then_some((money.resolved, averaged))
-    }
-}
-
-impl WPriceQuote {
-    fn new((resolved, averaged): (ResolvedConversion, Option<WAveragedPrices>)) -> Self {
-        Self {
-            price: WAmount::from(resolved.measure),
+        let cents = money.resolved.exact;
+        (cents.0.is_finite() && cents.1.is_finite()).then(|| Rate {
+            cents,
             averaged,
-            steps: resolved
+            steps: money
+                .resolved
                 .steps
                 .into_iter()
                 .map(WConversionStep::from)
                 .collect(),
-        }
-    }
-
-    /// Lowest and highest price in dollars. The engine rounds a converted price
-    /// to six figures, too coarse to divide by, so a point price is taken from
-    /// its unrounded steps, which end in cents.
-    fn bounds(&self) -> (f64, f64) {
-        match self.price.upper_value {
-            Some(upper) => (self.price.value, upper),
-            None if self.price.value > 0.0 => {
-                let cents: f64 = self.steps.iter().map(|step| step.factor).product();
-                (cents / 100.0, cents / 100.0)
-            }
-            None => (self.price.value, self.price.value),
-        }
+        })
     }
 }
 
-/// Drop floating-point noise (`119.99999999999999`) and nothing coarser.
-fn tidy(value: f64) -> f64 {
-    format!("{value:.11e}").parse().unwrap_or(value)
+impl Rate {
+    fn quote(self, (least, most): (f64, f64)) -> Option<WPriceQuote> {
+        let (value, upper) = (
+            tidy(least * self.cents.0 / 100.0, 12),
+            tidy(most * self.cents.1 / 100.0, 12),
+        );
+        (value.is_finite() && upper.is_finite()).then(|| WPriceQuote {
+            price: WAmount {
+                unit: Unit::Dollar.to_str().into_owned(),
+                value,
+                upper_value: (upper > value).then_some(upper),
+            },
+            averaged: self.averaged,
+            steps: self.steps,
+        })
+    }
 }
 
-fn dollar_bounds(money: &WAmount) -> Option<(f64, f64)> {
+fn bounds(measure: &Measure) -> (f64, f64) {
+    let lower = measure.value();
+    (lower, measure.upper_value().unwrap_or(lower))
+}
+
+/// Drop floating-point noise (`119.99999999999999`). An amount keeps two more
+/// digits than a price, so pricing it again lands on the same money.
+fn tidy(value: f64, digits: usize) -> f64 {
+    format!("{value:.*e}", digits - 1).parse().unwrap_or(value)
+}
+
+fn cent_bounds(money: &WAmount) -> Option<(f64, f64)> {
     let measure = priceable_measure(money)?;
-    let per_dollar = match measure.unit() {
-        Unit::Dollar => 1.0,
-        Unit::Cent => 100.0,
+    let cents = match measure.unit() {
+        Unit::Dollar => 100.0,
+        Unit::Cent => 1.0,
         _ => return None,
     };
-    let lower = measure.value();
-    Some((
-        lower / per_dollar,
-        measure.upper_value().unwrap_or(lower) / per_dollar,
-    ))
+    let (least, most) = bounds(&measure);
+    Some((least * cents, most * cents))
 }
 
 /// Price many products in one crossing, each from its own prices and sizes.
@@ -169,9 +174,10 @@ pub fn quote_products(requests: WQuoteRequests) -> WProductQuotes {
                     .amounts
                     .iter()
                     .map(|amount| {
+                        let measure = priceable_measure(amount)?;
                         quoter
-                            .price(&priceable_measure(amount)?)
-                            .map(WPriceQuote::new)
+                            .rate(&Measure::new(&amount.unit, 1.0))?
+                            .quote(bounds(&measure))
                     })
                     .collect()
             })
@@ -190,35 +196,36 @@ pub fn spend_on_products(
 ) -> WBoughtAmounts {
     let quoters: Vec<_> = products.0.iter().map(Quoter::new).collect();
     let buy = |kind: &str| {
-        let kind = MeasureKind::from_str(kind).ok()?;
-        if kind == MeasureKind::Money {
-            return None;
-        }
-        let (least, most) = dollar_bounds(&money)?;
-        let one = Measure::new(&kind.unit().to_str(), 1.0);
+        let (least, most) = cent_bounds(&money)?;
+        let unit = MeasureKind::from_str(kind)
+            .ok()?
+            .unit()
+            .to_str()
+            .into_owned();
+        let one = Measure::new(&unit, 1.0);
         let (id, rate) = quoters
             .iter()
-            .filter_map(|quoter| Some((&quoter.product.id, quoter.price(&one)?)))
-            .map(|(id, price)| (id, WPriceQuote::new(price)))
+            .filter_map(|quoter| Some((&quoter.product.id, quoter.rate(&one)?)))
             .min_by(|(a, left), (b, right)| {
-                left.price
-                    .value
-                    .total_cmp(&right.price.value)
-                    .then_with(|| a.cmp(b))
+                let cheaper = left.cents.0.total_cmp(&right.cents.0);
+                cheaper.then_with(|| a.cmp(b))
             })?;
-        let (cheapest, dearest) = rate.bounds();
+        let (cheapest, dearest) = rate.cents;
         if cheapest <= 0.0 {
             return None;
         }
-        let (value, upper) = (tidy(least / dearest), tidy(most / cheapest));
-        (value.is_finite() && upper.is_finite()).then(|| WBoughtAmount {
+        let (value, upper) = (tidy(least / dearest, 14), tidy(most / cheapest, 14));
+        if !(value.is_finite() && upper.is_finite()) {
+            return None;
+        }
+        Some(WBoughtAmount {
             product_id: id.clone(),
             amount: WAmount {
                 unit: one.unit().to_str().into_owned(),
                 value,
                 upper_value: (upper > value).then_some(upper),
             },
-            rate,
+            rate: rate.quote((1.0, 1.0))?,
         })
     };
     WBoughtAmounts(kinds.iter().map(|kind| buy(kind)).collect())

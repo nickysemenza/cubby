@@ -162,6 +162,7 @@ fn a_rate_that_may_be_free_has_no_answer() {
 #[case::per_package(vec![average("each", 7.0, 1)], "weight")]
 #[case::through_a_density(vec![average("lb", 3.0, 1)], "volume")]
 #[case::to_a_count(vec![average("lb", 3.0, 1)], "other:each")]
+#[case::to_a_pinch(vec![average("lb", 3.0, 1)], "other:pinch")]
 #[case::to_calories(vec![average("each", 7.0, 1)], "calories")]
 fn a_positive_rate_round_trips(#[case] prices: Vec<WAveragePrice>, #[case] kind: &str) {
     let item = || {
@@ -183,18 +184,103 @@ fn a_positive_rate_round_trips(#[case] prices: Vec<WAveragePrice>, #[case] kind:
     }
 }
 
-/// Each group's price is rounded to six figures before averaging.
 #[test]
-fn an_average_across_units_round_trips_to_five_figures() {
+fn a_mixed_average_buys_the_same_in_any_group_order() {
+    let item = |prices: Vec<WAveragePrice>| {
+        averaged("item", prices, vec![mapping((1.0, "each"), (340.0, "g"))])
+    };
+    let by_weight = || average("lb", 5.0, 2);
+    let by_piece = || average("each", 3.0, 1);
+    let grams: Vec<f64> = [vec![by_weight(), by_piece()], vec![by_piece(), by_weight()]]
+        .into_iter()
+        .map(|prices| {
+            let grams = bought(vec![item(prices.clone())], 8.0, "weight").unwrap();
+            assert_eq!(price(item(prices), grams, "g"), Some(8.0));
+            grams
+        })
+        .collect();
+    assert_eq!(grams[0], grams[1]);
+    // The engine counts a pound as 453.592 g.
+    let per_gram = (2.0 * 5.0 / 453.592 + 3.0 / 340.0) / 3.0;
+    assert!((grams[0] - 8.0 / per_gram).abs() < 1e-9);
+}
+
+#[test]
+fn a_stored_price_with_a_size_round_trips() {
     let item = || {
-        averaged(
+        product(
             "item",
-            vec![average("lb", 5.0, 2), average("each", 3.0, 1)],
+            Some(7.0),
             vec![mapping((1.0, "each"), (340.0, "g"))],
         )
     };
     let grams = bought(vec![item()], 8.0, "weight").unwrap();
-    assert!((price(item(), grams, "g").unwrap() / 8.0 - 1.0).abs() < 1e-5);
+    assert_eq!(price(item(), grams, "g"), Some(8.0));
+}
+
+#[test]
+fn a_chopped_cup_gives_a_volume() {
+    let item = || {
+        product(
+            "item",
+            None,
+            vec![
+                mapping((1.0, "g"), (0.01, "dollar")),
+                mapping((1.0, "cup chopped"), (120.0, "g")),
+            ],
+        )
+    };
+    let volume = spend(vec![item()], 1.2, "volume").unwrap();
+    assert_eq!(volume.amount, amount(236.58816, "ml"));
+    for (value, unit) in [
+        (236.58816, "ml"),
+        (1.0, "cup"),
+        (1.0, "cup chopped"),
+        (48.0, "tsp"),
+    ] {
+        assert_eq!(price(item(), value, unit), Some(1.2), "{value} {unit}");
+    }
+}
+
+#[test]
+fn the_cheapest_product_is_picked_before_rounding() {
+    let per_pound = |id: &str, dollars: f64| averaged(id, vec![average("lb", dollars, 1)], vec![]);
+    let near = || per_pound("a", 5.00001);
+    let least = || per_pound("b", 5.0);
+    for products in [vec![near(), least()], vec![least(), near()]] {
+        let purchase = spend(products, 5.0, "weight").unwrap();
+        assert_eq!(purchase.product_id, "b");
+        assert_eq!(purchase.amount.value, 453.592);
+    }
+    let tied = spend(vec![least(), per_pound("a", 5.0)], 5.0, "weight").unwrap();
+    assert_eq!(tied.product_id, "a");
+}
+
+#[test]
+fn money_is_neither_an_amount_nor_a_target() {
+    let item = || averaged("item", vec![average("each", 4.0, 1)], vec![]);
+    for unit in ["dollar", "cent", "$"] {
+        assert_eq!(price(item(), 5.0, unit), None, "{unit}");
+    }
+    for kind in ["money", "nutrient:dollar", "other:cent"] {
+        assert_eq!(bought(vec![item()], 5.0, kind), None, "{kind}");
+    }
+}
+
+#[rstest]
+#[case::negative(Some(-3.0), Some(2.0))]
+#[case::free(Some(0.0), Some(0.0))]
+#[case::absent(None, Some(2.0))]
+fn a_negative_stored_price_does_not_hide_a_real_one(
+    #[case] stored: Option<f64>,
+    #[case] expected: Option<f64>,
+) {
+    let item = product(
+        "item",
+        stored,
+        vec![mapping((1.0, "each"), (2.0, "dollar"))],
+    );
+    assert_eq!(price(item, 1.0, "each"), expected);
 }
 
 #[test]
@@ -395,4 +481,44 @@ fn one_whole_costs_what_a_recipe_says(
     let recipe = costed.recipes[0].price;
     assert_eq!(recipe, expected.unwrap_or(0.0));
     assert_eq!(price(onion(), 1.0, "whole"), expected);
+}
+
+#[rstest]
+#[case::by_hand(None)]
+#[case::saved_from_usda(Some("USDA nutrition"))]
+fn stored_nutrition_never_implies_a_size(#[case] source: Option<&str>) {
+    let with = |rows: Vec<WUnitMapping>| {
+        averaged(
+            "stated",
+            vec![average("each", 4.0, 1)],
+            rows.into_iter()
+                .map(|row| WUnitMapping {
+                    source: source.map(str::to_string),
+                    ..row
+                })
+                .collect(),
+        )
+    };
+    let calories = || {
+        with(vec![
+            mapping((1.0, "each"), (200.0, "kcal")),
+            mapping((100.0, "g"), (100.0, "kcal")),
+        ])
+    };
+    let protein = || {
+        with(vec![
+            mapping((1.0, "each"), (20.0, "g protein")),
+            mapping((100.0, "g"), (10.0, "g protein")),
+        ])
+    };
+    let stated: [&dyn Fn() -> WProductInput; 2] = [&calories, &protein];
+    for item in stated {
+        assert_eq!(price(item(), 100.0, "g"), None);
+        assert_eq!(bought(vec![item()], 4.0, "weight"), None);
+    }
+    assert_eq!(price(calories(), 100.0, "kcal"), Some(2.0));
+    assert_eq!(bought(vec![calories()], 4.0, "calories"), Some(200.0));
+    // A can with its own calories is still not known to be the whole package.
+    let cans = with(vec![mapping((1.0, "can"), (140.0, "kcal"))]);
+    assert_eq!(price(cans, 1.0, "can"), None);
 }

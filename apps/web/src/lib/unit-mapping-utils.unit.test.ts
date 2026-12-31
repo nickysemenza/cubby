@@ -214,6 +214,15 @@ describe("quoteProducts and spendOnProducts", () => {
     expect(volume).toBeNull();
   });
 
+  it("spends money on a count", () => {
+    const [pieces] = spendOnProducts(
+      [perPiece("PRD-PIECE", {})],
+      { value: 8, unit: "dollar" },
+      ["other:each"],
+    );
+    expect(pieces?.amount).toEqual({ value: 2, unit: "each" });
+  });
+
   it("counts a loose item as one piece in a quote and leaves its unit price alone", () => {
     const onion = perPiece("PRD-LOOSE", {
       name: "Synthetic Yellow Onion, 1 Each",

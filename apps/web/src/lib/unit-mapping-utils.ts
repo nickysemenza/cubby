@@ -334,6 +334,9 @@ type BoughtAmount = {
   rate: WPriceQuote;
 };
 
+/** A kind of amount, or a count of one unit, such as `other:each`. */
+type SpendTarget = AmountKind | `other:${string}`;
+
 /**
  * How much of each kind `money` buys, from the cheapest product that reaches
  * that kind. `null` when none does, or when the cheapest is or may be free.
@@ -341,7 +344,7 @@ type BoughtAmount = {
 export const spendOnProducts = (
   products: readonly ProductQuoteInput[],
   money: Amount,
-  kinds: readonly AmountKind[],
+  kinds: readonly SpendTarget[],
 ): (BoughtAmount | null)[] =>
   wasm
     .spend_on_products(products.map(toQuoteWasmInput), toEngineAmount(money), [

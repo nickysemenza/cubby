@@ -136,7 +136,7 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
         basis={evidence.basis}
         nutrients={nutrients}
         mappings={mappings}
-        price={effectiveProductPrice}
+        price={mappingInput.price}
         costPer100Basis={costPer100Basis}
         mappingProduct={{
           id: product.id,

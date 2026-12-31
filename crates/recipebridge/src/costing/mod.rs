@@ -16,7 +16,7 @@ pub use types::*;
 use crate::WRecipeDecisions;
 use engine::Engine;
 pub(crate) use engine::resolve_mapped_food;
-pub(crate) use graphs::{ProductGraphs, ProductMoney, ResolvedConversion, valid_measured_price};
+pub(crate) use graphs::{ProductGraphs, ProductMoney, is_nutrition, valid_measured_price};
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
