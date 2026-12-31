@@ -21,8 +21,14 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { metadataQueryClient } from "#web/tests/entity-metadata.ts";
+import {
+  getEntityFilters,
+  referenceFilterOptionsKey,
+} from "~/entity/filter-manifest";
 import { search as emailEntitySearch } from "~/entity/generated/entity-search.email.gen";
 import { search as txEntitySearch } from "~/entity/generated/entity-search.financialTransaction.gen";
+import { ManifestFilterBar } from "~/entity/table/manifest-filter-bar";
 import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
 import { purchaseImport } from "~/integrations/tanstack-query/generated/domains/purchaseImport.gen";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
@@ -31,7 +37,7 @@ import { authClient } from "~/lib/auth-client";
 import type { OperationWireValue } from "~/lib/operation-result";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
-import { GoalRowMenu } from "./goal-row-menu";
+import { GoalRowMenu, importEmailsSearch } from "./goal-row-menu";
 
 const ALEX = parseShortcodeFor("ledgerParty", "LPY-4K7M");
 const SAM = parseShortcodeFor("ledgerParty", "LPY-8N3P");
@@ -273,10 +279,11 @@ describe("GoalRowMenu", () => {
     expect(
       emailEntitySearch.schema.parse(defaultParseSearch(viewEmailsUrl.search)),
     ).toMatchObject({
-      vendorAccountId: ACCT_ALEX,
-      classification: "related",
-      linked: "false",
+      importAccountId: ACCT_ALEX,
     });
+    expect(viewEmailsUrl.searchParams.has("vendorAccountId")).toBe(false);
+    expect(viewEmailsUrl.searchParams.has("classification")).toBe(false);
+    expect(viewEmailsUrl.searchParams.has("linked")).toBe(false);
     expect(
       screen.getByRole("menuitem", { name: "Order coverage" }),
     ).toHaveAttribute(
@@ -310,6 +317,20 @@ describe("GoalRowMenu", () => {
       "Open account",
       "Import mail history",
     ]);
+    const otherViewEmailsUrl = new URL(
+      screen
+        .getByRole("menuitem", { name: "View emails" })
+        .getAttribute("href")!,
+      "http://cubby.test",
+    );
+    expect(otherViewEmailsUrl.pathname).toBe("/emails");
+    expect(
+      emailEntitySearch.schema.parse(
+        defaultParseSearch(otherViewEmailsUrl.search),
+      ),
+    ).toMatchObject({
+      importAccountId: ACCT_SAM,
+    });
     otherImportRender.unmount();
 
     // itemize_purchases : Fill gaps, Open account
@@ -601,5 +622,49 @@ describe("GoalRowMenu", () => {
       ),
     ).toHaveLength(0);
     expect(rowClick).not.toHaveBeenCalled();
+  });
+
+  it("renders importAccountId on the emails filter bar as a removable chip showing the account name", async () => {
+    const queryClient = await metadataQueryClient();
+    const emailSpecs = getEntityFilters(queryClient, "email");
+    const importSpec = emailSpecs.find(
+      (spec) => spec.columnId === "importAccountId",
+    );
+    expect(importSpec).toBeDefined();
+    expect(importSpec?.referenceEntity).toBe("vendorAccount");
+
+    const optionsKey = referenceFilterOptionsKey(importSpec!);
+    expect(optionsKey).toBe("reference:vendorAccount:importAccountId");
+
+    const onSearchChange = vi.fn();
+    render(
+      <ManifestFilterBar
+        specs={emailSpecs}
+        search={importEmailsSearch(ACCT_ALEX)}
+        filterOptions={{
+          [optionsKey!]: {
+            options: [{ value: ACCT_ALEX, label: "Example Grocer · Alex" }],
+            onActivate: () => {},
+            isLoading: false,
+          },
+        }}
+        onSearchChange={onSearchChange}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", {
+        name: "Import account: Example Grocer · Alex",
+      }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Clear Import account filter" }),
+    );
+    await waitFor(() =>
+      expect(onSearchChange).toHaveBeenCalledWith(
+        expect.objectContaining({ importAccountId: undefined }),
+      ),
+    );
   });
 });

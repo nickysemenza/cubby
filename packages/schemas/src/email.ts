@@ -43,6 +43,11 @@ export const emailFilterFields = {
   purchaseId: oneScopeValue(purchaseShortcode).optional(),
   vendorId: oneScopeValue(vendorShortcode).optional(),
   vendorAccountId: oneScopeValue(vendorAccountShortcode).optional(),
+  importAccountId: oneScopeValue(vendorAccountShortcode)
+    .optional()
+    .describe(
+      "Unlinked related Emails attributed to this Vendor account in the Import order email queue (by stored vendor or configured order-email sender, for the account's member).",
+    ),
   productId: oneScopeValue(productShortcode).optional(),
   expenseId: oneScopeValue(expenseShortcode).optional(),
   samePurchaseEmailId: oneScopeValue(emailShortcode).optional(),

@@ -39,6 +39,14 @@ import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  IMPORT_ORDER_EMAIL_LINKED_SQL,
+  importOrderEmailLiveAccountJoinsSql,
+  importOrderEmailMatchedVendorsSql,
+  importOrderEmailUnlinkedRelatedSql,
+  importOrderVendorSendersSql,
+  UNLINKED_EMAIL_STATES,
+} from "~/domains/email/server/repo/import-order-email-sql";
+import {
   countOpenNeedsYouQuestions,
   openNeedsYouInScope,
 } from "~/domains/needs-you/server/repo/needs-you";
@@ -90,11 +98,6 @@ import {
   goalProgressPointSchema,
   readGoalProgressHistory,
 } from "./goal-progress-day";
-import {
-  IMPORT_ORDER_EMAIL_LINKED_SQL,
-  IMPORT_ORDER_EMAIL_UNLINKED_SQL,
-  UNLINKED_EMAIL_STATES,
-} from "./import-order-email-progress";
 import {
   checkedItemizationPurchasesCteSql,
   describeOverviewRun,
@@ -426,8 +429,7 @@ export function buildUnlinkedMailAccountsSql(
   const bucketExpr = mailEmailImportBucketSql(bucketContext);
   return sql`
     WITH vendor_senders AS (
-      SELECT DISTINCT v.id AS "vendorId", lower(btrim(s)) AS sender
-      FROM "Vendor" v, unnest(v."orderEmailSenders") s WHERE ${notDeleted("v")} AND btrim(s) <> ''
+      ${importOrderVendorSendersSql()}
     ),
     shared_vendors AS (
       SELECT DISTINCT vs."vendorId" FROM vendor_senders vs
@@ -462,17 +464,18 @@ export function buildUnlinkedMailAccountsSql(
       JOIN "LedgerParty" lp ON lp.id = "Email"."ledgerPartyId" AND ${notDeleted("lp")}
       LEFT JOIN "OrderMail" ON ${readyOrderMailJoin}
       LEFT JOIN "Run" ON "Run".id = "Email"."runId"
-      WHERE ${notDeleted(emailTable)}
-        AND ${IMPORT_ORDER_EMAIL_UNLINKED_SQL}
-        AND "Email".classification = ${mailboxClassification.enum.related}
+      WHERE ${importOrderEmailUnlinkedRelatedSql("Email")}
     ),
     matched_vendors AS (
-      SELECT u."emailId", u."ledgerPartyId", u."memberShortcode", u."attributedVendorId" AS "vendorId", u.bucket, u."endedMailImportAt"
-      FROM unlinked_related u WHERE u."attributedVendorId" IS NOT NULL
-      UNION ALL
-      SELECT u."emailId", u."ledgerPartyId", u."memberShortcode", vs."vendorId", u.bucket, u."endedMailImportAt"
-      FROM unlinked_related u
-      JOIN vendor_senders vs ON ${senderAddressSql(sql`u.sender`)} = vs.sender WHERE u."attributedVendorId" IS NULL
+      ${importOrderEmailMatchedVendorsSql({
+        sourceCte: "unlinked_related",
+        vendorSendersCte: "vendor_senders",
+        extraColumns: [
+          sql`u."memberShortcode"`,
+          sql`u.bucket`,
+          sql`u."endedMailImportAt"`,
+        ],
+      })}
     ),
     matched_accounts AS MATERIALIZED (
       SELECT DISTINCT
@@ -489,9 +492,7 @@ export function buildUnlinkedMailAccountsSql(
         mv."endedMailImportAt",
         (sv."vendorId" IS NOT NULL) AS "vendorShared"
       FROM matched_vendors mv
-      JOIN "VendorAccount" va ON va."ledgerPartyId" = mv."ledgerPartyId" AND va."vendorId" = mv."vendorId" AND ${notDeleted("va")}
-      JOIN "Vendor" v ON v.id = va."vendorId" AND ${notDeleted("v")}
-      JOIN "LedgerParty" lp ON lp.id = va."ledgerPartyId" AND ${notDeleted("lp")}
+      ${importOrderEmailLiveAccountJoinsSql("mv")}
       LEFT JOIN shared_vendors sv ON sv."vendorId" = v.id
     ),
     email_row_counts AS (

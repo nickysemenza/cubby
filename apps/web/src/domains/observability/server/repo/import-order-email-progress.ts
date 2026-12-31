@@ -1,30 +1,17 @@
-import { emailLinkState } from "@cubby/schemas/email-fields";
 import { mailboxClassification } from "@cubby/schemas/mailbox-research";
 import { sql } from "drizzle-orm";
 
+import {
+  IMPORT_ORDER_EMAIL_LINKED_SQL,
+  IMPORT_ORDER_EMAIL_UNLINKED_SQL,
+  UNLINKED_EMAIL_STATES,
+} from "~/domains/email/server/repo/import-order-email-sql";
 import type { Database } from "~/server/db/database";
-import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { email as emailTable } from "~/server/db/retained-tables";
 
-export const UNLINKED_EMAIL_STATES = [
-  emailLinkState.enum.none,
-  emailLinkState.enum.suggested,
-  emailLinkState.enum.dismissed,
-  emailLinkState.enum.distinct,
-] as const;
-
-/**
- * Single shared linked / unlinked partition for `import_order_email`.
- * Both predicates partition `Email.linkState` (NOT NULL, enum-backed) so every
- * live related Email for a live member is counted in exactly one of `done`
- * (linked) or the 4 unlinked buckets — never both, never neither — while
- * keeping unlinked bucket queries indexed on
- * `Email_linkState_receivedAt_live_idx`.
- */
-export const IMPORT_ORDER_EMAIL_LINKED_SQL = sql`"Email"."linkState" = ${emailLinkState.enum.linked}`;
-export const IMPORT_ORDER_EMAIL_UNLINKED_SQL = sql`"Email"."linkState" = ANY(${textArrayParam(UNLINKED_EMAIL_STATES)})`;
+export { IMPORT_ORDER_EMAIL_UNLINKED_SQL, UNLINKED_EMAIL_STATES };
 
 /**
  * Household-wide `import_order_email` fraction (`done = linked`,

@@ -32,6 +32,13 @@ import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 
 type RowDialogKind = "fill_gaps" | "import_mail_history";
 
+/** The emails filter that lists exactly the open emails an Import order email row counts. */
+export function importEmailsSearch(vendorAccountId: VendorAccountShortcode) {
+  return {
+    importAccountId: vendorAccountId,
+  };
+}
+
 /** The transactions filter that lists exactly the charges a merchant row counts. */
 export function chargesSearch(account: BackgroundGoalAccount) {
   if (account.measures?.kind !== "charges") return null;
@@ -107,14 +114,7 @@ function GoalRowMenuItems({
         <>
           <DropdownMenuItem
             render={
-              <Link
-                to="/emails"
-                search={{
-                  vendorAccountId,
-                  classification: "related",
-                  linked: "false",
-                }}
-              />
+              <Link to="/emails" search={importEmailsSearch(vendorAccountId)} />
             }
           >
             <EmailIcon aria-hidden />

@@ -50,6 +50,7 @@ import {
   historyHeldEmailSql,
   emailReviewConflictSql,
 } from "~/domains/email/server/repo/email-sql";
+import { importOrderEmailAccountRowsSql } from "~/domains/email/server/repo/import-order-email-sql";
 import {
   emailImportOutcomeSql,
   parseEmailImportOutcomeDetail,
@@ -629,6 +630,22 @@ async function loadCoverageScope(
   };
 }
 
+const importAccountScope = listPrepare(async (db, filters) => {
+  const parsed = parseInput(
+    emailFiltersSchema.pick({ importAccountId: true }),
+    filters,
+  );
+  const codes = oneOrManyValues(parsed.importAccountId) ?? [];
+  if (codes.length === 0) return { accountIds: null as string[] | null };
+  const rows = await unwrapDb(db)
+    .select({ id: vendorAccount.id })
+    .from(vendorAccount)
+    .where(
+      and(inArray(vendorAccount.shortcode, codes), notDeleted(vendorAccount)),
+    );
+  return { accountIds: rows.map((row) => row.id) };
+});
+
 const coverageScope = listPrepare((db) => loadCoverageScope(db));
 
 /** Reuse the coverage population for independent Vendor sparklines. */
@@ -662,6 +679,9 @@ export const emailScaffold = listScaffold("email", emailTable, {
   },
   rows: {
     scopeSubjects: scopeSubjectsRows,
+    importAccounts: importAccountScope.rows(({ accountIds }) =>
+      importOrderEmailAccountRowsSql(accountIds),
+    ),
     coverageCandidates: coverageScope.rows(
       ({ candidates, eligible, requestedVendors }) => sql`
       WITH membership AS (

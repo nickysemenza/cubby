@@ -897,6 +897,12 @@ const { definition, readSchemas } = defineEntityModel({
         label: "Mail coverage",
         repository: { vendor: { reference: "vendor" }, stage: "text" },
       },
+      // Unlinked related Emails attributed to a Vendor account in the
+      // "Import order email" queue (stored vendor, else configured sender).
+      importAccounts: {
+        label: "Import order email accounts",
+        repository: { vendorAccount: { reference: "vendorAccount" } },
+      },
       // The Emails of the Purchases behind the requested Product, Expense or
       // Email, beside that record: one scope record per list (#2264).
       scopeSubjects: {
@@ -911,6 +917,7 @@ const { definition, readSchemas } = defineEntityModel({
     derived: {
       coverageVendorId: { via: "coverageCandidates.vendor" },
       coverageStage: { via: "coverageCandidates.stage" },
+      importAccountId: { via: "importAccounts.vendorAccount" },
       // Linked, then suggested, then unlinked; newest first within one.
       linkState: { type: "enum", options: [...emailLinkState.options] },
       // The link state the list shows, relative to its scope record.
@@ -1374,6 +1381,14 @@ const { definition, readSchemas } = defineEntityModel({
         placeholder: "Emails for Vendor account...",
         brandRef: { entity: "vendorAccount" },
         singleValue: { reason: EMAIL_SCOPE_REASON, group: "emailScope" },
+      },
+      {
+        columnId: "importAccountId",
+        label: "Import account",
+        kind: "idMulti",
+        placeholder: "Open import emails for account...",
+        brandRef: { entity: "vendorAccount" },
+        singleValue: { reason: "One Import order email account row" },
       },
       {
         columnId: "productId",

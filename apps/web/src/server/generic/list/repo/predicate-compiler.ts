@@ -768,6 +768,7 @@ const rowSetPredicates = (
   descriptors: readonly (DeclaredFilterDescriptor & { derived: string })[],
   values: ListFilterValues,
   input: DerivedFilterInput | undefined,
+  mode: "certain" | "possible",
 ): SQL | undefined => {
   const set = rowSetSql(
     entity,
@@ -937,7 +938,10 @@ const rowSetPredicates = (
   const positive = conditions.every(({ absent }) => absent)
     ? sql`false`
     : predicate;
-  return sql`CASE WHEN ${positive} THEN true WHEN ${available} THEN COALESCE(${predicate}, false) ELSE NULL::boolean END`;
+  const outcome = sql`CASE WHEN ${positive} THEN true WHEN ${available} THEN COALESCE(${predicate}, false) ELSE NULL::boolean END`;
+  return mode === "certain"
+    ? sql`(${outcome}) IS TRUE`
+    : sql`(${outcome}) IS NOT FALSE`;
 };
 
 /**
@@ -1109,8 +1113,8 @@ export function declaredFilterPredicates<Filters extends object>(
           ...[...new Set(derivedDescriptors.map(rowSetOf))].flatMap((rows) =>
             rows === null
               ? []
-              : (() => {
-                  const predicate = rowSetPredicates(
+              : [
+                  rowSetPredicates(
                     entity,
                     table,
                     rows,
@@ -1119,15 +1123,9 @@ export function declaredFilterPredicates<Filters extends object>(
                     ),
                     values,
                     input,
-                  );
-                  return [
-                    predicate === undefined
-                      ? undefined
-                      : mode === "certain"
-                        ? sql`(${predicate}) IS TRUE`
-                        : sql`(${predicate}) IS NOT FALSE`,
-                  ];
-                })(),
+                    mode,
+                  ),
+                ],
           ),
         ];
       },
