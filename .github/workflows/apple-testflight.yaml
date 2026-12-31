@@ -277,3 +277,37 @@ jobs:
         run: |
           rm -f "$HOME/.sentryclirc"
           if [[ -n "${ASC_API_KEY_PATH:-}" ]]; then rm -f "$ASC_API_KEY_PATH"; fi
+
+  # Upload acceptance by App Store Connect for BOTH platforms, not TestFlight
+  # availability: one immutable annotated tag per upload, its message the
+  # upload metadata JSON. The tag list is the upload history.
+  checkpoint:
+    name: Record the upload
+    needs: [plan, release]
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the uploaded commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          set -euo pipefail
+          # A failed checkpoint job can be rerun without the guarded upload jobs.
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || {
+            echo "::error::Checkpoint reruns are refused; dispatch a fresh release."
+            exit 1
+          }
+          tag="testflight/$VERSION-$BUILD"
+          message="$(jq -n --arg sha "$SHA" --arg version "$VERSION" --argjson build "$BUILD" \
+            --arg uploadedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{sha: $sha, version: $version, build: $build, uploadedAt: $uploadedAt}')"
+          object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$tag" \
+            -f message="$message" -f object="$SHA" -f type=commit --jq .sha)"
+          # Creating an existing ref fails, so a recorded upload is never rewritten.
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$object" > /dev/null
+          echo "::notice::Recorded $tag: $message"
