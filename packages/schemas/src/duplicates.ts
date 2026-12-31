@@ -115,7 +115,6 @@ export type KeepSeparateDuplicatesInput = z.infer<
 const keepSeparateSkipReasonSchema = z.enum([
   "not_found",
   "stale_evidence",
-  "overlaps_handled",
   "unsupported",
 ]);
 

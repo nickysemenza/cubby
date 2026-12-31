@@ -5,6 +5,7 @@ import {
   type KeepSeparateDuplicatesOutput,
   type KeepSeparateSkippedRow,
 } from "@cubby/schemas/duplicates";
+import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 import { and, eq, inArray } from "drizzle-orm";
 
 import type { Database } from "~/server/db/database";
@@ -15,25 +16,38 @@ import {
 } from "~/server/db/repository-access.boundary";
 import {
   needsYouQuestion,
+  type NeedsYouQuestionAction,
   type NeedsYouQuestionRow,
 } from "~/server/db/tables/needs-you";
 import { loadQuestionHooks } from "~/server/entity-kernel/plugins";
 import { AppError } from "~/server/errors/app-error";
 
+import type {
+  DetectedDuplicate,
+  DuplicateCandidateBase,
+  DuplicateEvidenceItem,
+} from "./core";
 import type { DuplicateTypeRegistry } from "./registry";
 import {
   extractMetadataMemberIds,
   LIKELY_DUPLICATES_CLUSTER_KEY,
   LIKELY_DUPLICATE_KEEP_SEPARATE_ACTION_ID,
   parseLikelyDuplicateMetadata,
+  type LikelyDuplicateMetadata,
 } from "./storage";
+
+type ValidatedCandidateRow = {
+  readonly row: NeedsYouQuestionRow;
+  readonly meta: LikelyDuplicateMetadata;
+  readonly action: NeedsYouQuestionAction;
+};
 
 /**
  * Keep one or many duplicate rows separate in one serialized call.
  * Reuses `answerNeedsYouQuestion` inside per-row savepoints under `withMoneyLock`,
- * re-reads live evidence under the lock before answering, and skips + reports
- * rows that are missing, whose evidence changed, or that overlap a row already
- * handled in this call.
+ * re-reads live evidence once per entity type for all requested members before
+ * applying any row, and skips + reports rows that are missing, unsupported, or
+ * whose evidence changed relative to that snapshot.
  */
 export async function keepSeparateDuplicates(
   db: Database,
@@ -67,9 +81,57 @@ export async function keepSeparateDuplicates(
       openRows.map((row) => [row.id, row]),
     );
 
+    const validatedById = new Map<string, ValidatedCandidateRow>();
+    const memberIdsByEntity = new Map<ShortcodeEntity, Set<string>>();
+
+    for (const questionId of requestedIds) {
+      const row = rowById.get(questionId);
+      if (!row) continue;
+
+      const meta = parseLikelyDuplicateMetadata(row.metadata);
+      const entry = meta ? registry.get(meta.entity) : undefined;
+      const action = row.actions.find(
+        (candidate) =>
+          candidate.id === LIKELY_DUPLICATE_KEEP_SEPARATE_ACTION_ID &&
+          candidate.kind === "keep_distinct",
+      );
+      if (!meta || !entry || !action) continue;
+
+      validatedById.set(questionId, { row, meta, action });
+      let idSet = memberIdsByEntity.get(meta.entity);
+      if (!idSet) {
+        idSet = new Set();
+        memberIdsByEntity.set(meta.entity, idSet);
+      }
+      for (const id of extractMetadataMemberIds(meta.members)) {
+        idSet.add(id);
+      }
+    }
+
+    // Re-read live evidence once per entity type under the lock before applying
+    // any answer so earlier rows in this call cannot mark later rows stale.
+    const liveByEntityAndKey = new Map<
+      string,
+      DetectedDuplicate<
+        DuplicateCandidateBase<string>,
+        DuplicateEvidenceItem,
+        string
+      >
+    >();
+    for (const [entity, idSet] of memberIdsByEntity) {
+      const entry = registry.get(entity);
+      if (!entry || idSet.size === 0) continue;
+      const liveBatch = await entry.detector.detect(tx, {
+        kind: "ids",
+        ids: [...idSet],
+      });
+      for (const candidate of liveBatch.results) {
+        liveByEntityAndKey.set(`${entity}::${candidate.key}`, candidate);
+      }
+    }
+
     const appliedIds: string[] = [];
     const skipped: KeepSeparateSkippedRow[] = [];
-    const handledMembers = new Set<string>();
 
     for (const questionId of requestedIds) {
       const row = rowById.get(questionId);
@@ -82,14 +144,8 @@ export async function keepSeparateDuplicates(
         continue;
       }
 
-      const meta = parseLikelyDuplicateMetadata(row.metadata);
-      const entry = meta ? registry.get(meta.entity) : undefined;
-      const keepAction = row.actions.find(
-        (candidate) =>
-          candidate.id === LIKELY_DUPLICATE_KEEP_SEPARATE_ACTION_ID &&
-          candidate.kind === "keep_distinct",
-      );
-      if (!meta || !entry || !keepAction) {
+      const validated = validatedById.get(questionId);
+      if (!validated) {
         skipped.push({
           questionId,
           reason: "unsupported",
@@ -98,31 +154,14 @@ export async function keepSeparateDuplicates(
         continue;
       }
 
-      const memberIds = extractMetadataMemberIds(meta.members);
-      const memberKeys = memberIds.map((id) => `${meta.entity}:${id}`);
-      if (memberKeys.some((key) => handledMembers.has(key))) {
-        skipped.push({
-          questionId,
-          reason: "overlaps_handled",
-          detail:
-            "Shares a record with another row already handled in this call.",
-        });
-        continue;
-      }
-
-      // Re-read live evidence under the money lock before applying the answer.
-      const liveBatch = await entry.detector.detect(tx, {
-        kind: "ids",
-        ids: memberIds,
-      });
-      const live = liveBatch.results.find(
-        (candidate) => candidate.key === meta.candidateKey,
+      const live = liveByEntityAndKey.get(
+        `${validated.meta.entity}::${validated.meta.candidateKey}`,
       );
       if (
         !live ||
         live.rank === "none" ||
-        live.digest !== meta.digest ||
-        live.rank !== meta.rank
+        live.digest !== validated.meta.digest ||
+        live.rank !== validated.meta.rank
       ) {
         skipped.push({
           questionId,
@@ -138,12 +177,11 @@ export async function keepSeparateDuplicates(
           await answerNeedsYouQuestion(
             savepoint,
             actor,
-            { questionId: row.id, actionId: keepAction.id },
+            { questionId: validated.row.id, actionId: validated.action.id },
             { memberPartyId, includePossibleDuplicates: true },
           );
         });
-        appliedIds.push(row.id);
-        for (const key of memberKeys) handledMembers.add(key);
+        appliedIds.push(validated.row.id);
       } catch (error) {
         if (!(error instanceof AppError)) throw error;
         if (error.reason === "JOB_NOT_FOUND") {

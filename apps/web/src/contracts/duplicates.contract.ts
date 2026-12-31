@@ -22,7 +22,7 @@ export const duplicatesContract = defineContract(
     keepSeparate: mutation({
       exposure: "capability",
       description:
-        "Keep one or many duplicate rows separate in one call. Requires a household member acting directly. Re-reads live evidence under the lock before applying each row in a savepoint; skips and reports rows whose evidence changed, that are missing, or that overlap a row already handled in the same call.",
+        "Keep one or many duplicate rows separate in one call. Requires a household member acting directly. Re-reads live evidence once per entity type under the lock before applying each row in a savepoint; skips and reports rows that are missing, unsupported, or whose evidence changed.",
       input: keepSeparateDuplicatesInputSchema,
       output: keepSeparateDuplicatesOutputSchema,
       invalidates: [

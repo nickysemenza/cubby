@@ -28,7 +28,6 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { createAppError } from "~/server/errors/app-error";
 import {
   clampSweepLimit,
   defineDuplicateDetector,
@@ -513,24 +512,19 @@ export async function loadVendorDuplicateDisplay(
   return display;
 }
 
-/** Sweep-wide cap on new/reopened Store duplicate rows per full sweep. */
-export const VENDOR_DUPLICATE_SWEEP_BUDGET = 50;
+/** Cap on open Store duplicate rows at any time. */
+export const VENDOR_DUPLICATE_OPEN_CAP = 200;
 
-/** Store (Vendor) registration for the shared Likely duplicates list. */
+/**
+ * Store (Vendor) registration for the shared Likely duplicates list.
+ * Kept inactive until the list screen ships; `merge` is omitted until merge undo exists.
+ */
 export const vendorDuplicateType = defineDuplicateType({
   entity: "vendor",
   label: "Stores",
   singularLabel: "Store",
-  active: true,
-  volumeBudget: VENDOR_DUPLICATE_SWEEP_BUDGET,
+  active: false,
+  volumeBudget: VENDOR_DUPLICATE_OPEN_CAP,
   detector: vendorDuplicateDetector,
   loadDisplay: loadVendorDuplicateDisplay,
-  // Merging stays disabled from this list until merge undo exists.
-  isMergeAvailable: false,
-  merge: async () => {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Merging Stores from the Likely duplicates list is unavailable until merge undo is enabled.",
-    );
-  },
 });

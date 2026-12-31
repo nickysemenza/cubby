@@ -359,7 +359,7 @@ const discoveryCursor = z.object({
     .object({
       entity: z.string().min(1),
       afterId: z.uuid().nullable(),
-      openedInSweep: z.number().int().nonnegative(),
+      budgetWarned: z.boolean().default(false),
     })
     .nullable()
     .default(null),

@@ -1,6 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { DuplicateDisplayFact } from "@cubby/schemas/duplicates";
-import type { Entity } from "@cubby/schemas/entity-core";
 import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
 
 import type { Database } from "~/server/db/database";
@@ -11,54 +10,6 @@ import type {
   DuplicateEvidenceItem,
 } from "./core";
 
-// SAFETY: heterogeneous detector values are keyed by their declared `entity`
-// literal and narrowed back on lookup via the caller's tuple type.
-type AnyDuplicateDetector = DuplicateDetector<Entity, never, never, string>;
-
-/**
- * Assemble a read-only registry of declared duplicate detectors keyed by entity.
- * Kept domain-free inside `server/generic/duplicates/` so composition roots
- * (entity-kernel plugins, future Work sweeps) register domain detectors without
- * upward imports from `server/generic/` into `domains/`.
- */
-export function createDuplicateDetectorRegistry<
-  const Detectors extends readonly DuplicateDetector<
-    Entity,
-    never,
-    never,
-    never
-  >[],
->(
-  detectors: Detectors,
-): {
-  readonly byEntity: ReadonlyMap<Entity, Detectors[number]>;
-  readonly entities: readonly Detectors[number]["entity"][];
-  readonly get: <E extends Detectors[number]["entity"]>(
-    entity: E,
-  ) => Extract<Detectors[number], { readonly entity: E }>;
-} {
-  const byEntity = new Map<Entity, Detectors[number]>();
-  for (const detector of detectors) {
-    if (byEntity.has(detector.entity)) {
-      throw new Error(
-        `Duplicate detector already registered for entity "${detector.entity}"`,
-      );
-    }
-    byEntity.set(detector.entity, detector);
-  }
-  return {
-    byEntity,
-    entities: detectors.map((detector) => detector.entity),
-    get: <E extends Detectors[number]["entity"]>(entity: E) => {
-      const found = byEntity.get(entity);
-      if (!found) {
-        throw new Error(`No duplicate detector registered for "${entity}"`);
-      }
-      return found as Extract<Detectors[number], { readonly entity: E }>;
-    },
-  };
-}
-
 /** Set-based display projection for one record participating in a duplicate row. */
 export type DuplicateMemberDisplay = {
   readonly id: string;
@@ -68,7 +19,7 @@ export type DuplicateMemberDisplay = {
 };
 
 /** Input passed to a registered type's merge hook once merging is enabled. */
-export type DuplicateMergeHookInput<Id extends string = string> = {
+type DuplicateMergeHookInput<Id extends string = string> = {
   readonly targetId: Id;
   readonly donorIds: readonly Id[];
   readonly actor: ActorContext;
@@ -79,7 +30,7 @@ export type DuplicateMergeHookInput<Id extends string = string> = {
  * subsystem. Adding a new entity type requires only declaring one entry and
  * registering it; shared sweep, read, and answer code never branches on entity.
  */
-export type DuplicateTypeEntry<
+type DuplicateTypeEntry<
   E extends ShortcodeEntity = ShortcodeEntity,
   Candidate extends DuplicateCandidateBase<Id> = DuplicateCandidateBase<never>,
   Evidence extends DuplicateEvidenceItem = DuplicateEvidenceItem,
@@ -92,7 +43,7 @@ export type DuplicateTypeEntry<
   readonly singularLabel: string;
   /** Whether background sweeps and targeted writes run for this type. */
   readonly active: boolean;
-  /** Maximum new or reopened rows opened per full sweep of this type. */
+  /** Maximum open rows allowed at one time for this type. */
   readonly volumeBudget: number;
   readonly detector: DuplicateDetector<E, Candidate, Evidence, Id>;
   /** Set-based loader for member shortcodes, labels, and declared display facts. */
@@ -101,12 +52,10 @@ export type DuplicateTypeEntry<
     ids: readonly Id[],
   ) => Promise<ReadonlyMap<Id, DuplicateMemberDisplay>>;
   /**
-   * Whether merging from this list is enabled. Stays false until merge undo is
-   * live for the type; surfaced in `duplicates.list` data.
+   * Optional per-type merge hook. Omitted until merge undo exists for the type;
+   * `isMergeAvailable` is derived from its presence.
    */
-  readonly isMergeAvailable: boolean;
-  /** Per-type merge hook; must refuse while `isMergeAvailable` is false. */
-  readonly merge: (
+  readonly merge?: (
     db: Database,
     input: DuplicateMergeHookInput<Id>,
   ) => Promise<void>;
@@ -132,8 +81,9 @@ export type AnyDuplicateTypeEntry = {
     db: Database,
     ids: readonly string[],
   ) => Promise<ReadonlyMap<string, DuplicateMemberDisplay>>;
+  /** Derived from whether `merge` is declared on the type entry. */
   readonly isMergeAvailable: boolean;
-  readonly merge: (
+  readonly merge?: (
     db: Database,
     input: DuplicateMergeHookInput<string>,
   ) => Promise<void>;
@@ -162,12 +112,16 @@ export function defineDuplicateType<
 ): AnyDuplicateTypeEntry {
   // SAFETY: every generic call invokes `entry.loadDisplay` / `entry.merge`
   // exclusively with ids returned by `entry.detector` for the same entity.
-  return entry as unknown as AnyDuplicateTypeEntry;
+  return {
+    ...entry,
+    isMergeAvailable: entry.merge !== undefined,
+  } as unknown as AnyDuplicateTypeEntry;
 }
 
 /**
  * Assemble a registry of declared duplicate types keyed by entity.
- * Kept domain-free inside `server/generic/duplicates/`.
+ * Kept domain-free inside `server/generic/duplicates/` so composition roots
+ * register domain entries without upward imports into `domains/`.
  */
 export function createDuplicateTypeRegistry(
   entries: readonly AnyDuplicateTypeEntry[],
@@ -194,5 +148,3 @@ export function createDuplicateTypeRegistry(
     get: (entity) => byEntity.get(entity),
   };
 }
-
-export type { AnyDuplicateDetector };

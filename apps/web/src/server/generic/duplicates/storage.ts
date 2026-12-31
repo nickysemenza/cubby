@@ -84,7 +84,6 @@ export const likelyDuplicateMetadataSchema = z.strictObject({
   cause: storedDuplicateCauseSchema.nullable(),
   members: storedDuplicateMembersSchema,
   aiNote: z.string().nullable().default(null),
-  closedBy: z.enum(["auto"]).nullable().optional(),
 });
 
 export type LikelyDuplicateMetadata = z.infer<
@@ -126,7 +125,7 @@ export function buildLikelyDuplicateMetadata(
     DuplicateEvidenceItem,
     string
   >,
-  options?: { aiNote?: string | null; closedBy?: "auto" | null },
+  options?: { aiNote?: string | null },
 ): LikelyDuplicateMetadata {
   if (detected.rank === "none") {
     throw new Error(
@@ -180,7 +179,6 @@ export function buildLikelyDuplicateMetadata(
     cause,
     members,
     aiNote: options?.aiNote ?? null,
-    ...(options?.closedBy ? { closedBy: options.closedBy } : {}),
   });
 }
 
@@ -242,8 +240,7 @@ export function likelyDuplicateMetadataEqual(
     existing.rank === next.rank &&
     existing.digest === next.digest &&
     sameCause(existing.cause, next.cause) &&
-    sameMembers(existing.members, next.members) &&
-    (existing.closedBy ?? null) === (next.closedBy ?? null)
+    sameMembers(existing.members, next.members)
   );
 }
 
@@ -296,7 +293,7 @@ export function buildLikelyDuplicatePrompt(
   members: StoredDuplicateMembers,
 ): string {
   if (members.kind === "group") {
-    return `Are these ${members.donorIds.length + 1} ${singularLabel} records part of the same item?`;
+    return `Are these ${members.donorIds.length + 1} ${singularLabel} records the same?`;
   }
   return `Are these two ${singularLabel} records the same?`;
 }

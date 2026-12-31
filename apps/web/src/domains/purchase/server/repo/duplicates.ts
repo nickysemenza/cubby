@@ -58,7 +58,6 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
-import { createAppError } from "~/server/errors/app-error";
 import {
   clampSweepLimit,
   defineDuplicateDetector,
@@ -1306,27 +1305,20 @@ export async function loadPurchaseDuplicateDisplay(
   return display;
 }
 
-/** Sweep-wide cap on new/reopened Purchase duplicate rows per full sweep. */
-export const PURCHASE_DUPLICATE_SWEEP_BUDGET = 100;
+/** Cap on open Purchase duplicate rows at any time. */
+export const PURCHASE_DUPLICATE_OPEN_CAP = 200;
 
 /**
  * Purchase registration for the shared Likely duplicates list.
- * Kept inactive (`active: false`) while legacy Purchase detectors still open cards.
+ * Kept inactive (`active: false`) while legacy Purchase detectors still open cards;
+ * `merge` is omitted until merge undo exists.
  */
 export const purchaseDuplicateType = defineDuplicateType({
   entity: "purchase",
   label: "Purchases",
   singularLabel: "Purchase",
   active: false,
-  volumeBudget: PURCHASE_DUPLICATE_SWEEP_BUDGET,
+  volumeBudget: PURCHASE_DUPLICATE_OPEN_CAP,
   detector: purchaseDuplicateDetector,
   loadDisplay: loadPurchaseDuplicateDisplay,
-  // Merging stays disabled from this list until merge undo exists.
-  isMergeAvailable: false,
-  merge: async () => {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Merging Purchases from the Likely duplicates list is unavailable until merge undo is enabled.",
-    );
-  },
 });

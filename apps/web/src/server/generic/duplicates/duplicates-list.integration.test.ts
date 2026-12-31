@@ -1,8 +1,8 @@
-import type { VendorId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
 import { and, eq, sql } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { countOpenNeedsYouQuestions } from "~/domains/needs-you/server/repo/needs-you";
 import { readNeedsYouQuestions } from "~/domains/needs-you/server/repo/read-needs-you";
@@ -97,10 +97,14 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     return pur;
   }
 
-  it("enforces lifecycle: idempotent zero-write re-runs, auto-close vs member answer, digest-gated reopen, and permanent distinct suppression", async () => {
+  const activeVendorType: AnyDuplicateTypeEntry = {
+    ...vendorDuplicateType,
+    active: true,
+  };
+
+  it("enforces lifecycle: idempotent zero-write re-runs, auto-close, reopen when matching again on the same facts, and permanent member separation", async () => {
     const { party, actor } = await createMemberContext();
-    const account = await makeBankAccount();
-    const registry = createDuplicateTypeRegistry([vendorDuplicateType]);
+    const registry = createDuplicateTypeRegistry([activeVendorType]);
 
     const storeA = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Harbor Coffee",
@@ -112,7 +116,9 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     const dedupeKey = likelyDuplicateDedupeKey(pairKey);
 
     // 1. First sweep opens the pair as `likely`.
-    const first = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType);
+    const first = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType, {
+      allowInactive: true,
+    });
     expect(first.opened).toBe(1);
     expect(first.closed).toBe(0);
 
@@ -133,7 +139,9 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     const firstUpdatedAt = openedRow!.updatedAt.getTime();
 
     // 2. Re-running with nothing changed writes nothing (`updatedAt` untouched).
-    const second = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType);
+    const second = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType, {
+      allowInactive: true,
+    });
     expect(second.opened).toBe(0);
     expect(second.reopened).toBe(0);
     expect(second.updated).toBe(0);
@@ -146,12 +154,14 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       .where(eq(needsYouQuestion.id, openedRow!.id));
     expect(afterNoop!.updatedAt.getTime()).toBe(firstUpdatedAt);
 
-    // 3. When the pair no longer ranks, it auto-closes (distinguishable from a member answer).
+    // 3. When the pair disappears, it auto-closes (distinguishable from a member answer).
     await getDb(ctx.db)
       .update(vendor)
       .set({ name: "Synthetic Unrelated Bakery" })
       .where(eq(vendor.id, storeB.id));
-    const third = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType);
+    const third = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType, {
+      allowInactive: true,
+    });
     expect(third.closed).toBe(1);
 
     const [autoClosed] = await getDb(ctx.db)
@@ -161,53 +171,28 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(autoClosed!.status).toBe("dismissed");
     expect(autoClosed!.answeredByUserId).toBeNull();
     expect(autoClosed!.answeredAt).toBeNull();
-    expect(parseLikelyDuplicateMetadata(autoClosed!.metadata)?.closedBy).toBe(
-      "auto",
-    );
 
-    // 4. Restoring identical evidence (same digest) does NOT reopen an auto-closed row.
+    // 4. Matching again on the exact same facts reopens the auto-closed row.
     await getDb(ctx.db)
       .update(vendor)
       .set({ name: "The Synthetic Harbor Coffee LLC" })
       .where(eq(vendor.id, storeB.id));
-    const fourth = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType);
-    expect(fourth.reopened).toBe(0);
+    const fourth = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType, {
+      allowInactive: true,
+    });
+    expect(fourth.reopened).toBe(1);
     expect(fourth.opened).toBe(0);
-    const [stillClosed] = await getDb(ctx.db)
-      .select()
-      .from(needsYouQuestion)
-      .where(eq(needsYouQuestion.id, openedRow!.id));
-    expect(stillClosed!.status).toBe("dismissed");
-
-    // 5. Adding new corroborating evidence (cross-store likely Purchase pair) changes the digest -> reopens.
-    await insertFieldsFixture(ctx.db, "purchase", {
-      vendorId: storeA.id,
-      date: "2026-04-05",
-      orderId: "SYN-ORD-10",
-      statedTotal: 2_400n,
-    });
-    await makeBankOnlyPurchase({
-      accountId: account.entityId,
-      vendorId: storeB.id,
-      date: "2026-04-05",
-      amountMinor: 2_400n,
-    });
-    const fifth = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType);
-    expect(fifth.reopened).toBe(1);
 
     const [reopened] = await getDb(ctx.db)
       .select()
       .from(needsYouQuestion)
       .where(eq(needsYouQuestion.id, openedRow!.id));
     expect(reopened!.status).toBe("open");
-    const reopenedMeta = parseLikelyDuplicateMetadata(reopened!.metadata);
-    expect(reopenedMeta?.closedBy ?? null).toBeNull();
-    expect(reopenedMeta?.digest).not.toBe(openedMeta?.digest);
-    expect(reopenedMeta?.evidence.map((item) => item.code)).toContain(
-      "store_likely_purchase_pair",
+    expect(parseLikelyDuplicateMetadata(reopened!.metadata)?.digest).toBe(
+      openedMeta?.digest,
     );
 
-    // 6. Member keeps separate -> status `answered` + `Decision(identity, distinct)`; never returns.
+    // 5. Member keeps separate -> status `answered` + `Decision(identity, distinct)`; never returns.
     const answerResult = await keepSeparateDuplicates(
       ctx.db,
       registry,
@@ -234,14 +219,16 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       );
     expect(distinctDecisions.length).toBe(1);
 
-    // Changing store name again (new digest) still never returns a member-separated pair.
+    // Changing store name again still never reopens a member-separated pair.
     await getDb(ctx.db)
       .update(vendor)
       .set({ name: "Synthetic Harbor Coffee Inc." })
       .where(eq(vendor.id, storeB.id));
-    const sixth = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType);
-    expect(sixth.opened).toBe(0);
-    expect(sixth.reopened).toBe(0);
+    const fifth = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType, {
+      allowInactive: true,
+    });
+    expect(fifth.opened).toBe(0);
+    expect(fifth.reopened).toBe(0);
     const [permanentlyAnswered] = await getDb(ctx.db)
       .select()
       .from(needsYouQuestion)
@@ -249,66 +236,60 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(permanentlyAnswered!.status).toBe("answered");
   });
 
-  it("enforces sweep-wide volume budget across pages, keeps existing rows, and reports budget hit", async () => {
-    // Pre-existing open pair that must remain open when a later sweep hits budget.
-    await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Existing Alpha",
-    });
-    await insertFieldsFixture(ctx.db, "vendor", {
-      name: "The Synthetic Existing Alpha LLC",
-    });
-
-    const initialSweep = await sweepDuplicateTypePage(
-      ctx.db,
-      vendorDuplicateType,
-    );
-    expect(initialSweep.opened).toBe(1);
-
-    // Seed 4 additional matching Store pairs (8 new stores).
+  it("enforces an open-row cap across multiple sweeps, logs once per sweep, and keeps closing stale rows", async () => {
     for (let index = 1; index <= 4; index += 1) {
       await insertFieldsFixture(ctx.db, "vendor", {
-        name: `Synthetic Flood Merchant ${index}`,
+        name: `Synthetic Cap Merchant ${index}`,
       });
       await insertFieldsFixture(ctx.db, "vendor", {
-        name: `The Synthetic Flood Merchant ${index} Inc.`,
+        name: `The Synthetic Cap Merchant ${index} Inc.`,
       });
     }
 
-    const budgetedVendorType: AnyDuplicateTypeEntry = {
-      ...vendorDuplicateType,
+    const cappedVendorType: AnyDuplicateTypeEntry = {
+      ...activeVendorType,
       volumeBudget: 2,
     };
-    const registry = createDuplicateTypeRegistry([budgetedVendorType]);
-    const reports: DuplicateBudgetHitReport[] = [];
+    const registry = createDuplicateTypeRegistry([cappedVendorType]);
 
-    let cursor: DuplicateSweepCursorState | null = null;
-    let totalOpened = 0;
-    let pageCount = 0;
-    do {
-      const step = await sweepRegisteredDuplicatesPage(ctx.db, registry, {
-        cursor,
-        // Small page size so the sweep must span multiple pages.
-        limit: 1,
-        onBudgetHit: (report) => reports.push(report),
-      });
-      pageCount += 1;
-      totalOpened += step.page?.opened ?? 0;
-      cursor = step.nextCursor;
-    } while (cursor !== null && pageCount < 25);
+    async function runFullSweep() {
+      const reports: DuplicateBudgetHitReport[] = [];
+      let cursor: DuplicateSweepCursorState | null = null;
+      let opened = 0;
+      let closed = 0;
+      let pages = 0;
+      do {
+        const step = await sweepRegisteredDuplicatesPage(ctx.db, registry, {
+          cursor,
+          limit: 1,
+          onBudgetHit: (report) => reports.push(report),
+        });
+        pages += 1;
+        opened += step.page?.opened ?? 0;
+        closed += step.page?.closed ?? 0;
+        cursor = step.nextCursor;
+      } while (cursor !== null && pages < 25);
+      return { pages, opened, closed, reports };
+    }
 
-    // Sweep-wide budget of 2 across all pages (not 2 per page).
-    expect(pageCount).toBeGreaterThan(1);
-    expect(totalOpened).toBe(2);
-    expect(reports.length).toBe(1);
-    expect(reports[0]).toMatchObject({
+    // Sweep 1 opens at most 2 rows across all pages and warns once (not per page).
+    const sweep1 = await runFullSweep();
+    expect(sweep1.pages).toBeGreaterThan(2);
+    expect(sweep1.opened).toBe(2);
+    expect(sweep1.reports).toHaveLength(1);
+    expect(sweep1.reports[0]).toMatchObject({
       entity: "vendor",
       volumeBudget: 2,
-      openedInSweep: 2,
+      openCount: 2,
     });
-    expect(reports[0]!.suppressed).toBeGreaterThanOrEqual(1);
 
-    // Existing row + 2 newly opened rows = 3 total open rows.
-    const openRows = await getDb(ctx.db)
+    // Sweep 2 opens 0 more rows (open-row cap holds across sweeps) and warns once.
+    const sweep2 = await runFullSweep();
+    expect(sweep2.opened).toBe(0);
+    expect(sweep2.closed).toBe(0);
+    expect(sweep2.reports).toHaveLength(1);
+
+    const openAfterSweep2 = await getDb(ctx.db)
       .select()
       .from(needsYouQuestion)
       .where(
@@ -317,12 +298,43 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
           eq(needsYouQuestion.status, "open"),
         ),
       );
-    expect(openRows.length).toBe(3);
+    expect(openAfterSweep2).toHaveLength(2);
+
+    // Make one of the 2 open pairs stop matching while the cap is still full.
+    const staleOpenRow = openAfterSweep2[0]!;
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({ name: "Synthetic Completely Unrelated Name" })
+      .where(
+        eq(vendor.id, parseEntityId("vendor", staleOpenRow.secondaryEntityId!)),
+      );
+
+    // Sweep 3 still closes the stale row and fills only the 1 freed slot, staying at 2 open.
+    const sweep3 = await runFullSweep();
+    expect(sweep3.closed).toBe(1);
+    expect(sweep3.opened).toBe(1);
+
+    const [closedStale] = await getDb(ctx.db)
+      .select({ status: needsYouQuestion.status })
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, staleOpenRow.id));
+    expect(closedStale!.status).toBe("dismissed");
+
+    const openAfterSweep3 = await getDb(ctx.db)
+      .select({ id: needsYouQuestion.id })
+      .from(needsYouQuestion)
+      .where(
+        and(
+          eq(needsYouQuestion.clusterKey, LIKELY_DUPLICATES_CLUSTER_KEY),
+          eq(needsYouQuestion.status, "open"),
+        ),
+      );
+    expect(openAfterSweep3).toHaveLength(2);
   });
 
   it("excludes possible rows from every Work/needs-you count and read while exposing them separately in duplicates.list", async () => {
     const { party, actor } = await createMemberContext();
-    const registry = createDuplicateTypeRegistry([vendorDuplicateType]);
+    const registry = createDuplicateTypeRegistry([activeVendorType]);
 
     // 1. `likely` Store pair (same normalized name).
     const likelyA = await insertFieldsFixture(ctx.db, "vendor", {
@@ -355,7 +367,9 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       statedTotal: 2_100n,
     });
 
-    const swept = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType);
+    const swept = await sweepDuplicateTypePage(ctx.db, vendorDuplicateType, {
+      allowInactive: true,
+    });
     expect(swept.opened).toBe(2);
 
     // Every NeedsYou / Work count and read MUST exclude `possible`.
@@ -435,11 +449,12 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(kept.skipped).toEqual([]);
   });
 
-  it("bulk keepSeparate re-reads evidence under lock and skips overlapping and stale rows while applying valid rows via savepoints", async () => {
+  it("bulk keepSeparate applies rows sharing a record, detects once per type under lock, and skips stale or missing rows", async () => {
     const { party, actor } = await createMemberContext();
-    const registry = createDuplicateTypeRegistry([vendorDuplicateType]);
+    const detectSpy = vi.spyOn(activeVendorType.detector, "detect");
+    const registry = createDuplicateTypeRegistry([activeVendorType]);
 
-    // 3 stores with identical normalized name -> 3 overlapping pairs: (A,B), (B,C), (A,C).
+    // 3 stores with identical normalized name -> pairs (A,B), (A,C), (B,C) all share records.
     const sA = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Trio Roasters",
     });
@@ -458,15 +473,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       name: "The Synthetic Stale Studio Co.",
     });
 
-    // Disjoint valid pair.
-    const okA = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Disjoint Goods",
-    });
-    const okB = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "The Synthetic Disjoint Goods LLC",
-    });
-
-    await sweepDuplicateTypePage(ctx.db, vendorDuplicateType);
+    await sweepDuplicateTypePage(ctx.db, activeVendorType);
     const listed = await readLikelyDuplicatesList(ctx.db, registry);
     const rows = listed.groups[0]!.rows;
     const findRow = (sc1: string, sc2: string) =>
@@ -476,9 +483,8 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       })!;
 
     const pairAB = findRow(sA.shortcode, sB.shortcode);
-    const pairBC = findRow(sB.shortcode, sC.shortcode);
+    const pairAC = findRow(sA.shortcode, sC.shortcode);
     const stalePair = findRow(staleA.shortcode, staleB.shortcode);
-    const disjointPair = findRow(okA.shortcode, okB.shortcode);
 
     // Mutate `staleB` after the list was read so live evidence no longer matches.
     await getDb(ctx.db)
@@ -486,6 +492,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       .set({ name: "Synthetic Completely Different Shop" })
       .where(eq(vendor.id, staleB.id));
 
+    detectSpy.mockClear();
     const missingId = "00000000-0000-4000-8000-000000000099";
     const result = await keepSeparateDuplicates(
       ctx.db,
@@ -493,22 +500,17 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       actor,
       party.id,
       {
-        questionIds: [
-          pairAB.id,
-          pairBC.id,
-          stalePair.id,
-          disjointPair.id,
-          missingId,
-        ],
+        questionIds: [pairAB.id, pairAC.id, stalePair.id, missingId],
       },
     );
 
-    expect(result.appliedIds).toEqual([pairAB.id, disjointPair.id]);
+    // Live evidence is read ONCE for the vendor type across all requested rows.
+    expect(detectSpy).toHaveBeenCalledTimes(1);
+    detectSpy.mockRestore();
+
+    // Both (A, B) and (A, C) share record A and both apply cleanly.
+    expect(result.appliedIds).toEqual([pairAB.id, pairAC.id]);
     expect(result.skipped).toEqual([
-      expect.objectContaining({
-        questionId: pairBC.id,
-        reason: "overlaps_handled",
-      }),
       expect.objectContaining({
         questionId: stalePair.id,
         reason: "stale_evidence",
@@ -519,41 +521,29 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       }),
     ]);
 
-    // Skipped overlapping and stale rows remain open; applied rows are answered.
     const dbRows = await getDb(ctx.db)
       .select({ id: needsYouQuestion.id, status: needsYouQuestion.status })
       .from(needsYouQuestion);
     const statusById = new Map(dbRows.map((row) => [row.id, row.status]));
     expect(statusById.get(pairAB.id)).toBe("answered");
-    expect(statusById.get(disjointPair.id)).toBe("answered");
-    expect(statusById.get(pairBC.id)).toBe("open");
+    expect(statusById.get(pairAC.id)).toBe("answered");
     expect(statusById.get(stalePair.id)).toBe("open");
   });
 
-  it("handles group rows, Purchase display facts, upstream cause nesting, inactive Purchase gating, and evaluateDuplicateIds", async () => {
+  it("handles group rows, Purchase display facts, upstream cause nesting, inactive production gating, and evaluateDuplicateIds", async () => {
     const { party, actor } = await createMemberContext();
     const account = await makeBankAccount();
 
-    // 1. Production registry keeps Stores active and Purchases silent, with merge disabled for both.
+    // 1. Production registry keeps both Stores and Purchases inactive until UI lands, with no merge hook yet.
     const prodRegistry = await loadDuplicateTypeRegistry();
-    expect(prodRegistry.get("vendor")?.active).toBe(true);
+    expect(prodRegistry.get("vendor")?.active).toBe(false);
     expect(prodRegistry.get("vendor")?.isMergeAvailable).toBe(false);
+    expect(prodRegistry.get("vendor")?.merge).toBeUndefined();
+    expect(prodRegistry.get("vendor")?.volumeBudget).toBe(200);
     expect(prodRegistry.get("purchase")?.active).toBe(false);
     expect(prodRegistry.get("purchase")?.isMergeAvailable).toBe(false);
-    await expect(
-      prodRegistry.get("vendor")!.merge(ctx.db, {
-        targetId: "a",
-        donorIds: ["b"],
-        actor,
-      }),
-    ).rejects.toThrow("merge undo");
-    await expect(
-      prodRegistry.get("purchase")!.merge(ctx.db, {
-        targetId: "a",
-        donorIds: ["b"],
-        actor,
-      }),
-    ).rejects.toThrow("merge undo");
+    expect(prodRegistry.get("purchase")?.merge).toBeUndefined();
+    expect(prodRegistry.get("purchase")?.volumeBudget).toBe(200);
 
     // Seed a split-charge Purchase group (1 unpaid order target + 2 same-store bank donors).
     const splitStore = await insertFieldsFixture(ctx.db, "vendor", {
@@ -608,9 +598,9 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       amountMinor: 3_250n,
     });
 
-    // Production sweep opens ONLY Stores and leaves Purchases completely silent.
+    // Production sweep stays completely silent while both types are inactive.
     const prodSweep = await sweepRegisteredDuplicatesPage(ctx.db, prodRegistry);
-    expect(prodSweep.page?.entity).toBe("vendor");
+    expect(prodSweep.page).toBeNull();
     expect(prodSweep.nextCursor).toBeNull();
 
     const silentEval = await evaluateDuplicateIds(
@@ -622,18 +612,18 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(silentEval.skippedInactive).toBe(true);
     expect(silentEval.opened).toBe(0);
 
-    const prodList = await readLikelyDuplicatesList(ctx.db, prodRegistry);
-    expect(prodList.groups.map((group) => group.entity)).toEqual(["vendor"]);
-
-    // 2. With Purchase active in a test registry, evaluateIds opens the split group and cross-store pair.
+    // 2. With both types active in a test registry, sweep + evaluateIds open Store and Purchase rows.
     const activePurchaseType: AnyDuplicateTypeEntry = {
       ...purchaseDuplicateType,
       active: true,
     };
     const bothRegistry = createDuplicateTypeRegistry([
-      vendorDuplicateType,
+      activeVendorType,
       activePurchaseType,
     ]);
+
+    const vendorSwept = await sweepDuplicateTypePage(ctx.db, activeVendorType);
+    expect(vendorSwept.opened).toBe(1);
 
     const evalRes = await evaluateDuplicateIds(
       ctx.db,
@@ -650,7 +640,7 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
     expect(purchaseGroup.count).toBe(2);
     expect(purchaseGroup.isMergeAvailable).toBe(false);
 
-    // Verify group row shape and Purchase display facts.
+    // Verify group row shape, prompt wording, and Purchase display facts.
     const groupRow = purchaseGroup.rows.find((row) => row.kind === "group")!;
     expect(groupRow).toBeDefined();
     expect(groupRow.rank).toBe("likely");
@@ -672,13 +662,14 @@ describe("Shared Likely duplicates backend (Postgres integration)", () => {
       donorMembers[0]!.facts.find((f) => f.key === "paymentStatus")?.value,
     ).toBe("Paid");
 
-    // Verify stored group row in Postgres uses null secondary + metadata.candidates.
+    // Verify stored group row uses null secondary + clean prompt wording.
     const [storedGroup] = await getDb(ctx.db)
       .select()
       .from(needsYouQuestion)
       .where(eq(needsYouQuestion.id, groupRow.id));
     expect(storedGroup!.secondaryEntityId).toBeNull();
     expect(storedGroup!.primaryEntityId).toBe(splitTarget.id);
+    expect(storedGroup!.prompt).toBe("Are these 3 Purchase records the same?");
 
     // Verify cross-store Purchase pair carries `cause` pointing to the open Store duplicate row.
     const crossRow = purchaseGroup.rows.find((row) => row.kind === "pair")!;

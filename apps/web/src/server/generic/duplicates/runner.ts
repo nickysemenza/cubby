@@ -53,26 +53,26 @@ const RANK_PRIORITY: Readonly<Record<DuplicateRank, number>> = {
 export type DuplicateSweepCursorState = {
   readonly entity: string;
   readonly afterId: string | null;
-  /** Cumulative newly opened + reopened rows across pages of this entity's sweep. */
-  readonly openedInSweep: number;
+  /** Whether the open-row cap warning has already been logged in this sweep. */
+  readonly budgetWarned: boolean;
 };
 
-/** Structured report emitted when a type's sweep-wide volume budget is reached. */
+/** Structured report emitted once per sweep when a type's open-row cap is reached. */
 export type DuplicateBudgetHitReport = {
   readonly entity: ShortcodeEntity;
   readonly volumeBudget: number;
-  readonly openedInSweep: number;
+  readonly openCount: number;
   readonly suppressed: number;
 };
 
 export type SweepDuplicateTypePageOptions = {
   readonly afterId?: string | null;
   readonly limit?: number;
-  /** Rows already opened/reopened on earlier pages of this same full sweep. */
-  readonly openedInSweep?: number;
+  /** True once a previous page of the same sweep already logged the cap warning. */
+  readonly budgetWarned?: boolean;
   /** Run even when `entry.active` is false (reserved for tests and explicit cutover). */
   readonly allowInactive?: boolean;
-  /** Optional observer called when the sweep-wide volume budget is hit. */
+  /** Optional observer called once per sweep when the open-row cap is hit. */
   readonly onBudgetHit?: (report: DuplicateBudgetHitReport) => void;
 };
 
@@ -87,7 +87,7 @@ export type SweepDuplicateTypePageResult = {
   readonly closed: number;
   readonly suppressedByBudget: number;
   readonly budgetHit: boolean;
-  readonly openedInSweep: number;
+  readonly budgetWarned: boolean;
   readonly nextAfterId: string | null;
 };
 
@@ -164,10 +164,10 @@ function reportBudgetHit(
   report: DuplicateBudgetHitReport,
   callback?: (report: DuplicateBudgetHitReport) => void,
 ): void {
-  log.warn("Duplicate sweep volume budget reached", {
+  log.warn("Duplicate open-row cap reached", {
     entity: report.entity,
     volumeBudget: report.volumeBudget,
-    openedInSweep: report.openedInSweep,
+    openCount: report.openCount,
     suppressed: report.suppressed,
   });
   callback?.(report);
@@ -176,6 +176,10 @@ function reportBudgetHit(
 /**
  * Reconcile a set of live detections against existing `NeedsYouQuestion` rows
  * for one entity type. Shared by both paged sweeps and targeted `evaluateIds`.
+ *
+ * Auto-closes stale open rows and updates changed open rows unconditionally,
+ * then opens/reopens new rows (proof and likely before possible) up to the
+ * type's open-row cap (`entry.volumeBudget`).
  */
 async function reconcileDetectedDuplicates(
   db: Database,
@@ -187,7 +191,7 @@ async function reconcileDetectedDuplicates(
   >[],
   openInScope: readonly NeedsYouQuestionRow[],
   options: {
-    readonly openedInSweep: number;
+    readonly budgetWarned: boolean;
     readonly onBudgetHit?: (report: DuplicateBudgetHitReport) => void;
   },
 ): Promise<{
@@ -198,12 +202,12 @@ async function reconcileDetectedDuplicates(
   readonly closed: number;
   readonly suppressedByBudget: number;
   readonly budgetHit: boolean;
-  readonly openedInSweep: number;
+  readonly budgetWarned: boolean;
 }> {
   const q = repositoryQueries(db);
 
-  // Order proof -> likely -> possible so high-confidence matches always consume
-  // budget ahead of low-confidence possible matches on a page.
+  // Order proof -> likely -> possible so high-confidence matches always take
+  // open-row cap slots ahead of low-confidence possible matches on a page.
   const ordered = [...detected]
     .filter((item) => item.rank !== "none")
     .sort((left, right) => {
@@ -217,9 +221,34 @@ async function reconcileDetectedDuplicates(
   );
   const detectedKeySet = new Set(detectedKeys);
 
+  // 1. Always auto-close open rows in scope that no longer rank, freeing slots
+  // before evaluating the open-row cap.
+  let closed = 0;
+  const staleOpenIds = openInScope
+    .filter((row) => !detectedKeySet.has(row.dedupeKey))
+    .map((row) => row.id);
+  if (staleOpenIds.length > 0) {
+    const closedRows = await q
+      .update(needsYouQuestion)
+      .set({
+        status: needsYouQuestionStatus.enum.dismissed,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          inArray(needsYouQuestion.id, staleOpenIds),
+          eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+        ),
+      )
+      .returning({ id: needsYouQuestion.id });
+    closed = closedRows.length;
+  }
+
   const existingByKey = new Map<string, NeedsYouQuestionRow>();
   for (const row of openInScope) {
-    existingByKey.set(row.dedupeKey, row);
+    if (detectedKeySet.has(row.dedupeKey)) {
+      existingByKey.set(row.dedupeKey, row);
+    }
   }
   const missingKeys = detectedKeys.filter((key) => !existingByKey.has(key));
   if (missingKeys.length > 0) {
@@ -232,11 +261,12 @@ async function reconcileDetectedDuplicates(
     }
   }
 
-  let openedInSweep = options.openedInSweep;
+  // Classify every detected candidate: updates always apply, while inserts and
+  // reopens of auto-closed rows compete for open-row cap slots.
   let unchanged = 0;
-  let suppressedByBudget = 0;
-  let budgetHit = false;
-  const writes: PlannedWrite[] = [];
+  const updateWrites: Extract<PlannedWrite, { kind: "update" }>[] = [];
+  const openCandidates: Extract<PlannedWrite, { kind: "insert" | "reopen" }>[] =
+    [];
 
   for (const item of ordered) {
     const dedupeKey = likelyDuplicateDedupeKey(item.key);
@@ -244,13 +274,7 @@ async function reconcileDetectedDuplicates(
     const nextMeta = buildLikelyDuplicateMetadata(item);
 
     if (!existing) {
-      if (openedInSweep >= entry.volumeBudget) {
-        budgetHit = true;
-        suppressedByBudget += 1;
-        continue;
-      }
-      openedInSweep += 1;
-      writes.push({ kind: "insert", dedupeKey, meta: nextMeta });
+      openCandidates.push({ kind: "insert", dedupeKey, meta: nextMeta });
       continue;
     }
 
@@ -273,35 +297,64 @@ async function reconcileDetectedDuplicates(
           unchanged += 1;
           continue;
         }
-        writes.push({
+        updateWrites.push({
           kind: "update",
           rowId: existing.id,
           meta: comparableNext,
         });
       } else {
-        writes.push({ kind: "update", rowId: existing.id, meta: nextMeta });
+        updateWrites.push({
+          kind: "update",
+          rowId: existing.id,
+          meta: nextMeta,
+        });
       }
       continue;
     }
 
+    // Automatically closed rows reopen whenever their pair ranks again.
     if (isAutoClosedDuplicateRow(existing)) {
-      // An automatically closed row reopens ONLY when its evidence digest changes.
-      if (existingMeta && existingMeta.digest === nextMeta.digest) {
-        unchanged += 1;
-        continue;
-      }
-      if (openedInSweep >= entry.volumeBudget) {
-        budgetHit = true;
-        suppressedByBudget += 1;
-        continue;
-      }
-      openedInSweep += 1;
-      writes.push({ kind: "reopen", rowId: existing.id, meta: nextMeta });
+      openCandidates.push({
+        kind: "reopen",
+        rowId: existing.id,
+        meta: nextMeta,
+      });
       continue;
     }
 
     unchanged += 1;
   }
+
+  // 2. Enforce the open-row cap for this type before inserting or reopening.
+  let suppressedByBudget = 0;
+  let budgetHit = false;
+  let openCount = 0;
+  const allowedOpenWrites: Extract<
+    PlannedWrite,
+    { kind: "insert" | "reopen" }
+  >[] = [];
+
+  if (openCandidates.length > 0) {
+    openCount = await q.$count(
+      needsYouQuestion,
+      and(
+        eq(needsYouQuestion.clusterKey, LIKELY_DUPLICATES_CLUSTER_KEY),
+        eq(needsYouQuestion.primaryEntity, entry.entity),
+        eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
+      ),
+    );
+    for (const candidate of openCandidates) {
+      if (openCount >= entry.volumeBudget) {
+        budgetHit = true;
+        suppressedByBudget += 1;
+        continue;
+      }
+      openCount += 1;
+      allowedOpenWrites.push(candidate);
+    }
+  }
+
+  const writes: PlannedWrite[] = [...updateWrites, ...allowedOpenWrites];
 
   // Load display shortcodes ONLY for rows that actually need a write so a
   // no-change re-run performs zero display queries and zero writes.
@@ -418,49 +471,14 @@ async function reconcileDetectedDuplicates(
     }
   }
 
-  // Auto-close open rows in scope that no longer rank, unless the volume budget
-  // tripped (when budget hits, stop opening and keep existing rows intact).
-  let closed = 0;
-  if (!budgetHit) {
-    const staleOpenRows = openInScope.filter(
-      (row) => !detectedKeySet.has(row.dedupeKey),
-    );
-    if (staleOpenRows.length > 0) {
-      const now = new Date();
-      for (const row of staleOpenRows) {
-        const existingMeta = parseLikelyDuplicateMetadata(row.metadata);
-        const nextMetadata: Record<string, unknown> = existingMeta
-          ? {
-              ...row.metadata,
-              duplicateList: likelyDuplicateMetadataSchema.parse({
-                ...existingMeta,
-                closedBy: "auto",
-              }),
-            }
-          : { ...row.metadata };
-        const rows = await q
-          .update(needsYouQuestion)
-          .set({
-            status: needsYouQuestionStatus.enum.dismissed,
-            metadata: nextMetadata,
-            updatedAt: now,
-          })
-          .where(
-            and(
-              eq(needsYouQuestion.id, row.id),
-              eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
-            ),
-          )
-          .returning({ id: needsYouQuestion.id });
-        if (rows.length > 0) closed += 1;
-      }
-    }
-  } else {
+  let budgetWarned = options.budgetWarned;
+  if (budgetHit && !budgetWarned) {
+    budgetWarned = true;
     reportBudgetHit(
       {
         entity: entry.entity,
         volumeBudget: entry.volumeBudget,
-        openedInSweep,
+        openCount,
         suppressed: suppressedByBudget,
       },
       options.onBudgetHit,
@@ -475,13 +493,13 @@ async function reconcileDetectedDuplicates(
     closed,
     suppressedByBudget,
     budgetHit,
-    openedInSweep,
+    budgetWarned,
   };
 }
 
 /**
  * Run one bounded sweep page for a single registered duplicate type using its
- * keyset cursor. Respects `entry.active`, sweep-wide volume budget, zero-write
+ * keyset cursor. Respects `entry.active`, per-type open-row cap, zero-write
  * idempotence, and automatic closing of rows in the scanned keyset interval
  * `(afterId, pageEndId]` that no longer rank.
  */
@@ -490,7 +508,7 @@ export async function sweepDuplicateTypePage(
   entry: AnyDuplicateTypeEntry,
   options: SweepDuplicateTypePageOptions = {},
 ): Promise<SweepDuplicateTypePageResult> {
-  const initialOpened = options.openedInSweep ?? 0;
+  const budgetWarned = options.budgetWarned ?? false;
   if (!entry.active && !options.allowInactive) {
     return {
       entity: entry.entity,
@@ -503,7 +521,7 @@ export async function sweepDuplicateTypePage(
       closed: 0,
       suppressedByBudget: 0,
       budgetHit: false,
-      openedInSweep: initialOpened,
+      budgetWarned,
       nextAfterId: null,
     };
   }
@@ -541,7 +559,7 @@ export async function sweepDuplicateTypePage(
     detected.results,
     openInPage,
     {
-      openedInSweep: initialOpened,
+      budgetWarned,
       onBudgetHit: options.onBudgetHit,
     },
   );
@@ -551,9 +569,7 @@ export async function sweepDuplicateTypePage(
     skippedInactive: false,
     scannedCandidates: detected.results.length,
     ...outcome,
-    // Stop walking further pages of this entity once the sweep budget trips so
-    // existing rows on later pages stay untouched.
-    nextAfterId: outcome.budgetHit ? null : pageEndId,
+    nextAfterId: pageEndId,
   };
 }
 
@@ -582,7 +598,7 @@ export async function sweepRegisteredDuplicatesPage(
   const page = await sweepDuplicateTypePage(db, entry, {
     afterId: sameEntity ? cursor.afterId : null,
     limit: options.limit,
-    openedInSweep: sameEntity ? cursor.openedInSweep : 0,
+    budgetWarned: sameEntity ? (cursor.budgetWarned ?? false) : false,
     onBudgetHit: options.onBudgetHit,
   });
 
@@ -592,7 +608,7 @@ export async function sweepRegisteredDuplicatesPage(
       nextCursor: {
         entity: entry.entity,
         afterId: page.nextAfterId,
-        openedInSweep: page.openedInSweep,
+        budgetWarned: page.budgetWarned,
       },
     };
   }
@@ -604,7 +620,7 @@ export async function sweepRegisteredDuplicatesPage(
       ? {
           entity: nextEntry.entity,
           afterId: null,
-          openedInSweep: 0,
+          budgetWarned: false,
         }
       : null,
   };
@@ -673,7 +689,7 @@ export async function evaluateDuplicateIds(
     detected.results,
     openTouchingIds,
     {
-      openedInSweep: 0,
+      budgetWarned: false,
       onBudgetHit: options.onBudgetHit,
     },
   );
