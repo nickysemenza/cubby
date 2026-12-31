@@ -49,6 +49,9 @@ import { AttributeIcon } from "~/ui/domain/attribute-icon";
 import { Picker } from "~/ui/forms/picker";
 import { useCubbyDndSensors } from "~/ui/forms/sensors";
 import { DragHandleIcon } from "~/ui/icons/drag-handle.gen";
+import { MoveDownIcon } from "~/ui/icons/move-down.gen";
+import { MoveUpIcon } from "~/ui/icons/move-up.gen";
+import { TransferIcon } from "~/ui/icons/transfer.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import {
@@ -520,6 +523,7 @@ function BoardGroup({
                               })
                             }
                           >
+                            <MoveUpIcon aria-hidden />
                             Earlier
                           </DropdownMenuItem>
                           <DropdownMenuItem
@@ -531,6 +535,7 @@ function BoardGroup({
                               })
                             }
                           >
+                            <MoveDownIcon aria-hidden />
                             Later
                           </DropdownMenuItem>
                           <DropdownMenuSeparator />
@@ -551,6 +556,7 @@ function BoardGroup({
                                 void moveToGroup(row.id, candidate.key)
                               }
                             >
+                              <TransferIcon aria-hidden />
                               {candidate.label}
                             </DropdownMenuItem>
                           ))}

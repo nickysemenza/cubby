@@ -11,8 +11,15 @@ import { NumberInput } from "~/ui/forms/number-input";
 import { QuantityInput } from "~/ui/forms/quantity-input";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { AddIcon } from "~/ui/icons/add.gen";
+import { AdjustIcon } from "~/ui/icons/adjust.gen";
 import { DeleteIcon } from "~/ui/icons/delete.gen";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
+import { IncompleteIcon } from "~/ui/icons/incomplete.gen";
+import { IngredientIcon } from "~/ui/icons/ingredient.gen";
+import { MoveDownIcon } from "~/ui/icons/move-down.gen";
+import { MoveUpIcon } from "~/ui/icons/move-up.gen";
+import { NotStartedIcon } from "~/ui/icons/not-started.gen";
+import { RecipeIcon } from "~/ui/icons/recipe.gen";
 import { SortIcon } from "~/ui/icons/sort.gen";
 import { Button } from "~/ui/primitives/button";
 import {
@@ -515,6 +522,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                           move(ingredientIndex, ingredientIndex - 1)
                         }
                       >
+                        <MoveUpIcon aria-hidden />
                         Move up
                       </DropdownMenuItem>
                       <DropdownMenuItem
@@ -523,6 +531,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                           move(ingredientIndex, ingredientIndex + 1)
                         }
                       >
+                        <MoveDownIcon aria-hidden />
                         Move down
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
@@ -549,6 +558,11 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                           );
                         }}
                       >
+                        {row.type === "ingredient" ? (
+                          <RecipeIcon aria-hidden />
+                        ) : (
+                          <IngredientIcon aria-hidden />
+                        )}
                         {row.type === "ingredient"
                           ? "Switch to sub-recipe"
                           : "Switch to ingredient"}
@@ -563,6 +577,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                           );
                         }}
                       >
+                        <AddIcon aria-hidden />
                         Add second amount
                       </DropdownMenuItem>
                       <DropdownMenuItem
@@ -584,6 +599,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                           );
                         }}
                       >
+                        <AddIcon aria-hidden />
                         Add alternative option
                       </DropdownMenuItem>
                       <DropdownMenuItem
@@ -596,10 +612,16 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                           );
                         }}
                       >
+                        {row.optional ? (
+                          <IncompleteIcon aria-hidden />
+                        ) : (
+                          <NotStartedIcon aria-hidden />
+                        )}
                         {row.optional ? "Mark as required" : "Mark as optional"}
                       </DropdownMenuItem>
                       {!showUpper && (
                         <DropdownMenuItem onClick={() => revealUpper(field.id)}>
+                          <AddIcon aria-hidden />
                           Add upper amount (range)
                         </DropdownMenuItem>
                       )}
@@ -607,6 +629,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                         <DropdownMenuItem
                           onClick={() => revealRetention(field.id)}
                         >
+                          <AdjustIcon aria-hidden />
                           Set retained % (eaten share)
                         </DropdownMenuItem>
                       )}

@@ -310,13 +310,18 @@
                     let alternatives = replacements(for: piece, in: outfit)
                     Menu {
                         if !alternatives.isEmpty {
-                            Menu("Swap piece") {
+                            Menu("Swap piece", systemImage: CubbyIcon.transfer.systemName) {
                                 ForEach(alternatives) { alternative in
-                                    Button(alternative.title) { swap(piece, for: alternative, in: outfit) }
+                                    Button(alternative.title, systemImage: CubbyIcon.transfer.systemName) {
+                                        swap(piece, for: alternative, in: outfit)
+                                    }
                                 }
                             }
                         }
-                        Button("Exclude from pairings", role: .destructive) {
+                        Button(
+                            "Exclude from pairings", systemImage: CubbyIcon.excluded.systemName,
+                            role: .destructive
+                        ) {
                             excludedProductIDs.insert(piece.productId)
                             resetToLocal()
                         }

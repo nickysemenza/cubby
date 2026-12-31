@@ -15,8 +15,8 @@ import { AddIcon } from "~/ui/icons/add.gen";
 import { DeleteIcon } from "~/ui/icons/delete.gen";
 import { EditIcon } from "~/ui/icons/edit.gen";
 import { HistoryIcon } from "~/ui/icons/history.gen";
-import { ProductIcon } from "~/ui/icons/product.gen";
 import { RankingsIcon } from "~/ui/icons/rankings.gen";
+import { RepairIcon } from "~/ui/icons/repair.gen";
 import { UndoIcon } from "~/ui/icons/undo.gen";
 import { Button } from "~/ui/primitives/button";
 import { DropdownMenuItem } from "~/ui/primitives/dropdown-menu";
@@ -194,7 +194,7 @@ export function ExperienceCard({
                       Edit {labels.experience}
                     </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => setDialog("correct")}>
-                      <ProductIcon aria-hidden />
+                      <RepairIcon aria-hidden />
                       Correct {labels.product.toLowerCase()}
                     </DropdownMenuItem>
                     {movedFrom ? (

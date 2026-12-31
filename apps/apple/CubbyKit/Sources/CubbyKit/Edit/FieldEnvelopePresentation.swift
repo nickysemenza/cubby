@@ -16,6 +16,14 @@ public struct FieldAssignmentAction: Sendable, Hashable, Identifiable {
     public let payload: [String: JSONValue]
     public var id: Kind { kind }
 
+    public var icon: CubbyIcon {
+        switch kind {
+        case .useInherited: .inherited
+        case .keepValue: .pin
+        case .setNone: .blocked
+        }
+    }
+
     public static func setNoneLabel(_ policy: FieldResolutionDescriptor) -> String {
         "Set to \(policy.labels?.none ?? "none")"
     }

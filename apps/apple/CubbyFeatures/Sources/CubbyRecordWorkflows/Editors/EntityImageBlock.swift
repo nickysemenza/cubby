@@ -50,10 +50,14 @@ struct EntityImageBlock: View {
                 }
                 .frame(minHeight: CubbyTokens.touchTarget)
                 .swipeActions(edge: .trailing) {
-                    Button("Remove", role: .destructive) { remove(id) }
+                    Button("Remove", systemImage: CubbyIcon.remove.systemName, role: .destructive) {
+                        remove(id)
+                    }
                 }
                 .contextMenu {
-                    Button("Remove", role: .destructive) { remove(id) }
+                    Button("Remove", systemImage: CubbyIcon.remove.systemName, role: .destructive) {
+                        remove(id)
+                    }
                 }
                 .accessibilityLabel(
                     name(of: id, in: existing).map { "Photo \($0)" }

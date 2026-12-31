@@ -99,7 +99,8 @@ struct EntityBoardView: View {
                                                     || choice?.filter?.noValue == true)
                                         }
                                     ) { destination in
-                                        Button(destination.label) {
+                                        Button(destination.label, systemImage: CubbyIcon.transfer.systemName)
+                                        {
                                             Task {
                                                 guard displayed == request, shownRequest == displayed,
                                                     rows.contains(where: { $0.id == row.id }),
@@ -110,11 +111,11 @@ struct EntityBoardView: View {
                                         }
                                     }
                                     if !capped && acceptsPlacement {
-                                        Button("Move earlier") {
+                                        Button("Move earlier", systemImage: CubbyIcon.moveUp.systemName) {
                                             Task { await reorder(row, offset: -1, displayed: displayed) }
                                         }
                                         .disabled(index == 0)
-                                        Button("Move later") {
+                                        Button("Move later", systemImage: CubbyIcon.moveDown.systemName) {
                                             Task { await reorder(row, offset: 1, displayed: displayed) }
                                         }
                                         .disabled(index == rows.count - 1)

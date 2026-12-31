@@ -61,9 +61,11 @@ package struct FieldExplanationPresenter: ViewModifier {
             .contextMenu {
                 if field.explanation != nil {
                     #if os(macOS)
-                        Button("Explain “\(field.label)”") { presentExplanation() }
+                        Button("Explain “\(field.label)”", systemImage: CubbyIcon.info.systemName) {
+                            presentExplanation()
+                        }
                     #else
-                        Button("Explain") { presentExplanation() }
+                        Button("Explain", systemImage: CubbyIcon.info.systemName) { presentExplanation() }
                     #endif
                 }
                 menuActions

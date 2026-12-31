@@ -178,7 +178,9 @@ package struct RecordReferenceMenu: ViewModifier {
         #else
             content
                 .contextMenu {
-                    if ref.opens { Button("Preview") { previewing = true } }
+                    if ref.opens {
+                        Button("Preview", systemImage: CubbyIcon.show.systemName) { previewing = true }
+                    }
                     RecordReferenceMenuItems(ref: ref, openAction: openAction)
                 }
                 .popover(isPresented: $previewing) {
@@ -218,7 +220,7 @@ package struct RecordReferenceMenuItems: View {
         Section {
             Button("Copy link", systemImage: CubbyIcon.link.systemName) { Clipboard.copy(url.absoluteString) }
             if let shortcode = ref.shortcode {
-                Button("Copy shortcode", systemImage: CubbyIcon.number.systemName) {
+                Button("Copy shortcode", systemImage: CubbyIcon.copy.systemName) {
                     Clipboard.copy(shortcode)
                 }
             }
