@@ -1,23 +1,18 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { sql } from "drizzle-orm";
-import {
-  writeRecorderDdl,
-  writeRecorderTriggerDdl,
-} from "tooling/db-ddl/write-recorder-ddl";
+import { writeRecorderTriggerDdl } from "tooling/db-ddl/write-recorder-ddl";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
-import {
-  getDb,
-  withTransaction,
-  withTransactionDatabase,
-} from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { expense, purchase } from "~/server/db/schema";
-import { undoWriteReceipt, withWriteReceipt } from "~/server/db/write-recorder";
-import { readReceiptStats } from "~/server/db/write-recorder-oracle.test-helper";
 import { insertPayloadsWithIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
+import {
+  runLatestUndoableMerge,
+  runUndoMerge,
+} from "~/server/generic/merge/operations/merge-undo.server";
+import { readReceiptStats } from "~/server/generic/merge/operations/write-recorder-oracle.fixtures";
 
 function stats(samples: readonly number[]) {
   const sorted = [...samples].sort((a, b) => a - b);
@@ -34,7 +29,7 @@ function stats(samples: readonly number[]) {
   };
 }
 
-describe("write recorder spike: overhead and 1000-purchase benchmarks", () => {
+describe("write recorder: off-state overhead and 1,000-purchase benchmarks", () => {
   const ctx = withTestDb();
 
   it("measures bulk-update overhead with setting OFF (interleaved with vs without triggers)", async () => {
@@ -69,13 +64,14 @@ describe("write recorder spike: overhead and 1000-purchase benchmarks", () => {
       }
     });
 
-    // Install receipt tables, function, and triggers.
-    await getDb(ctx.db).execute(sql.raw(writeRecorderDdl()));
-
     const enableExpenseTrigger = () =>
       getDb(ctx.db).execute(
         sql.raw(
-          writeRecorderTriggerDdl({ table: "Expense", pkColumns: ["id"] }),
+          writeRecorderTriggerDdl({
+            table: "Expense",
+            pkColumns: ["id"],
+            mode: "recorded",
+          }),
         ),
       );
     const disableExpenseTrigger = () =>
@@ -108,10 +104,8 @@ describe("write recorder spike: overhead and 1000-purchase benchmarks", () => {
     await runBulkUpdate("warmup-off", false);
     await vacuumExpense();
 
-    // Benchmark 1: Real-world production config (derived_capture ON, write_receipt OFF).
     const normalWith: number[] = [];
     const normalWithout: number[] = [];
-    // Benchmark 2: Pure trigger-dispatch isolation (derived_capture OFF, write_receipt OFF).
     const isolatedWith: number[] = [];
     const isolatedWithout: number[] = [];
 
@@ -162,42 +156,8 @@ describe("write recorder spike: overhead and 1000-purchase benchmarks", () => {
       (((iWith.mean - iWithout.mean) / iWithout.mean) * 100).toFixed(2),
     );
 
-    const normalPairedPcts = normalWith.map(
-      (w, idx) => ((w - normalWithout[idx]!) / normalWithout[idx]!) * 100,
-    );
-    const isolatedPairedPcts = isolatedWith.map(
-      (w, idx) => ((w - isolatedWithout[idx]!) / isolatedWithout[idx]!) * 100,
-    );
-
-    // Also capture Postgres EXPLAIN (ANALYZE, FORMAT JSON) for exact server-side trigger timing
-    // on 10,000 rows with write_receipt OFF vs ON.
-    await enableExpenseTrigger();
-    await vacuumExpense();
-    const explainOff = await withTransaction(ctx.db, async (tx) => {
-      await tx.execute(
-        sql`SELECT set_config('cubby.derived_capture', ${"off"}, true)`,
-      );
-      const { rows } = await tx.execute<{ "QUERY PLAN": unknown }>(sql`
-        EXPLAIN (ANALYZE, FORMAT JSON)
-        UPDATE "Expense" SET "notes" = 'explain-off' WHERE "purchaseId" = ${pur.entityId}::uuid
-      `);
-      return rows[0]!["QUERY PLAN"];
-    });
-    await disableExpenseTrigger();
-    await vacuumExpense();
-    const explainNoTrigger = await withTransaction(ctx.db, async (tx) => {
-      await tx.execute(
-        sql`SELECT set_config('cubby.derived_capture', ${"off"}, true)`,
-      );
-      const { rows } = await tx.execute<{ "QUERY PLAN": unknown }>(sql`
-        EXPLAIN (ANALYZE, FORMAT JSON)
-        UPDATE "Expense" SET "notes" = 'explain-none' WHERE "purchaseId" = ${pur.entityId}::uuid
-      `);
-      return rows[0]!["QUERY PLAN"];
-    });
-
     console.log(
-      "[SPIKE:bench-overhead]",
+      "[PROD:bench-overhead]",
       JSON.stringify({
         rowCount: ROW_COUNT,
         rounds: ROUNDS,
@@ -206,19 +166,13 @@ describe("write recorder spike: overhead and 1000-purchase benchmarks", () => {
           withoutTriggersMs: nWithout,
           medianOverheadPct: normalMedianOverheadPct,
           meanOverheadPct: normalMeanOverheadPct,
-          pairedDeltaPct: stats(normalPairedPcts),
         },
         isolatedDerivedCaptureOff: {
           withTriggersMs: iWith,
           withoutTriggersMs: iWithout,
           medianOverheadPct: isolatedMedianOverheadPct,
           meanOverheadPct: isolatedMeanOverheadPct,
-          pairedDeltaPct: stats(isolatedPairedPcts),
         },
-        explainOff: (explainOff as Array<Record<string, unknown>>)[0],
-        explainNoTrigger: (
-          explainNoTrigger as Array<Record<string, unknown>>
-        )[0],
       }),
     );
 
@@ -226,9 +180,8 @@ describe("write recorder spike: overhead and 1000-purchase benchmarks", () => {
     expect(normalWithout).toHaveLength(ROUNDS);
   });
 
-  it("measures receipt size and merge/undo time for a synthetic store with 1,000 Purchases", async () => {
+  it("measures changed-column receipt size and merge/undo time for a synthetic store with 1,000 Purchases", async () => {
     const PURCHASE_COUNT = 1_000;
-    await getDb(ctx.db).execute(sql.raw(writeRecorderDdl()));
 
     const keeper = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic Mega Store Keeper",
@@ -238,7 +191,6 @@ describe("write recorder spike: overhead and 1000-purchase benchmarks", () => {
       website: "https://mega-loser.example",
     });
 
-    // Seed 1,000 Purchases + 1,000 Expenses under loser.
     await withTransaction(ctx.db, async (tx) => {
       await tx.execute(
         sql`SELECT set_config('cubby.derived_capture', ${"off"}, true)`,
@@ -248,17 +200,17 @@ describe("write recorder spike: overhead and 1000-purchase benchmarks", () => {
         date: "2026-08-15",
         orderId: `SYN-MEGA-${String(i).padStart(4, "0")}`,
         statedTotal: BigInt(1000 + i),
-        notes: `Synthetic order #${i}`,
+        notes: `Synthetic order ${i}`,
       }));
-      const createdPurchases = await insertPayloadsWithIdentities(
+      const insertedPurchases = await insertPayloadsWithIdentities(
         tx,
         purchase,
         "purchase",
         purchaseBatch,
       );
-      const expenseBatch = createdPurchases.map((p, i) => ({
+      const expenseBatch = insertedPurchases.map((p, i) => ({
         purchaseId: p.id,
-        name: `Synthetic item #${i}`,
+        name: `Synthetic item ${i}`,
         cost: BigInt(1000 + i),
         date: "2026-08-15",
         costType: "materials" as const,
@@ -268,73 +220,47 @@ describe("write recorder spike: overhead and 1000-purchase benchmarks", () => {
       await insertPayloadsWithIdentities(tx, expense, "expense", expenseBatch);
     });
 
-    // 1. Merge WITH write recorder ON.
-    const mergeOnStart = performance.now();
-    const { receiptId, value: merged } = await withTransactionDatabase(
+    const mergeStart = performance.now();
+    const merged = await mergeVendors(
       ctx.db,
-      (txDb) =>
-        withWriteReceipt(txDb, () =>
-          mergeVendors(
-            txDb,
-            {
-              keepId: parseShortcodeFor("vendor", keeper.output.id),
-              mergeIds: [parseShortcodeFor("vendor", loser.output.id)],
-            },
-            ctx.actor,
-          ),
-        ),
-    );
-    const mergeWithRecorderMs = performance.now() - mergeOnStart;
-    expect(merged.mergeSummary.purchasesRepointed).toBe(PURCHASE_COUNT);
-
-    const receiptStats = await readReceiptStats(ctx.db, receiptId);
-    const { rows: sizeRows } = await getDb(ctx.db).execute<{
-      tableBytes: string;
-    }>(
-      sql`SELECT pg_total_relation_size('"WriteReceiptEntry"')::text AS "tableBytes"`,
-    );
-    const receiptRelationBytes = Number(sizeRows[0]?.tableBytes ?? 0);
-
-    // 2. Undo the 1,000-Purchase vendor merge.
-    const undoStart = performance.now();
-    const undoResult = await withTransaction(ctx.db, (tx) =>
-      undoWriteReceipt(tx, receiptId),
-    );
-    const undoMs = performance.now() - undoStart;
-
-    // Verify all 1,000 Purchases are back on loser.
-    const { rows: restoredRows } = await getDb(ctx.db).execute<{ n: string }>(
-      sql`SELECT count(*)::text AS n FROM "Purchase" WHERE "vendorId" = ${loser.entityId}::uuid AND "deletedAt" IS NULL`,
-    );
-    expect(Number(restoredRows[0]?.n)).toBe(PURCHASE_COUNT);
-
-    // 3. Re-run the same merge WITHOUT recorder (triggers still attached, setting OFF) for baseline comparison.
-    const mergeOffStart = performance.now();
-    const mergedAgain = await mergeVendors(
-      ctx.db,
-      {
-        keepId: parseShortcodeFor("vendor", keeper.output.id),
-        mergeIds: [parseShortcodeFor("vendor", loser.output.id)],
-      },
+      { keepId: keeper.output.id, mergeIds: [loser.output.id] },
       ctx.actor,
     );
-    const mergeWithoutRecorderMs = performance.now() - mergeOffStart;
-    expect(mergedAgain.mergeSummary.purchasesRepointed).toBe(PURCHASE_COUNT);
+    const mergeMs = Number((performance.now() - mergeStart).toFixed(2));
+    expect(merged.mergeSummary.purchasesRepointed).toBe(PURCHASE_COUNT);
+
+    const inspection = await runLatestUndoableMerge(ctx.db, {
+      id: keeper.output.id,
+    });
+    expect(inspection.status).toBe("undoable");
+    const receiptId =
+      inspection.status === "undoable" ? inspection.receiptId : "";
+    const receiptStats = await readReceiptStats(ctx.db, receiptId);
+
+    const undoStart = performance.now();
+    const undone = await runUndoMerge(
+      ctx.db,
+      { id: keeper.output.id, receiptId },
+      ctx.actor,
+    );
+    const undoMs = Number((performance.now() - undoStart).toFixed(2));
+    expect(undone.status).toBe("undone");
+
+    const { rows: restoredCount } = await getDb(ctx.db).execute<{ n: string }>(
+      sql`SELECT count(*)::text AS n FROM "Purchase" WHERE "vendorId" = ${loser.entityId}::uuid AND "deletedAt" IS NULL`,
+    );
+    expect(Number(restoredCount[0]?.n)).toBe(PURCHASE_COUNT);
 
     console.log(
-      "[SPIKE:bench-1000-purchases]",
+      "[PROD:bench-1000-purchases]",
       JSON.stringify({
         purchaseCount: PURCHASE_COUNT,
-        mergeWithRecorderMs: Number(mergeWithRecorderMs.toFixed(1)),
-        mergeWithoutRecorderMs: Number(mergeWithoutRecorderMs.toFixed(1)),
-        undoMs: Number(undoMs.toFixed(1)),
-        rawEntries: receiptStats.rawEntryCount,
-        restoredRows: undoResult.restoredRows,
-        tablesRecorded: receiptStats.tablesRecorded,
+        mergeMs,
+        undoMs,
+        rawEntryCount: receiptStats.rawEntryCount,
         payloadBytes: receiptStats.payloadBytes,
-        payloadKB: Number((receiptStats.payloadBytes / 1024).toFixed(1)),
-        receiptRelationBytes,
-        receiptRelationKB: Number((receiptRelationBytes / 1024).toFixed(1)),
+        payloadKiB: Number((receiptStats.payloadBytes / 1024).toFixed(1)),
+        tablesRecorded: receiptStats.tablesRecorded,
       }),
     );
   });

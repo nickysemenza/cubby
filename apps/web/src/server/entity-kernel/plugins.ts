@@ -1055,3 +1055,20 @@ export async function loadShipmentIdentityGuard() {
     await import("~/domains/shipment/server/repo/shipment-identity-writer");
   return { lockShipmentWrites, settleShipmentRows, writeShipmentIdentityRows };
 }
+
+export async function loadWriteRecorderInvariantHooks() {
+  const [
+    { enqueueSpendingPredictions },
+    { markProductConversionCoverageInputStale },
+    { refreshPurchaseReadSnapshots },
+  ] = await Promise.all([
+    import("~/domains/financial-transaction/server/repo/spending-predictions"),
+    import("~/domains/product/server/repo/conversion-coverage"),
+    import("~/domains/purchase/server/repo/purchase-read-snapshot"),
+  ]);
+  return {
+    enqueueSpendingPredictions,
+    markProductConversionCoverageInputStale,
+    refreshPurchaseReadSnapshots,
+  };
+}

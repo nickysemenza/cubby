@@ -3521,6 +3521,7 @@ Rules:
       },
       delete: { mode: "soft", bulk: true },
       merge: true,
+      mergeUndo: true,
       // Receipt lines name products loosely; a miss is the caller's decision
       // (create, merge, or pick a candidate), never an automatic row.
       resolve: {

@@ -1,30 +1,26 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import { sql } from "drizzle-orm";
-import { writeRecorderDdl } from "tooling/db-ddl/write-recorder-ddl";
 
 import type { Database } from "~/server/db";
-import {
-  getDb,
-  withTransaction,
-  withTransactionDatabase,
-} from "~/server/db/helpers/core";
-import {
-  undoWriteReceipt,
-  withWriteReceipt,
-  type UndoWriteReceiptResult,
-} from "~/server/db/write-recorder";
+import { getDb } from "~/server/db/helpers/core";
+import type { UndoWriteReceiptResult } from "~/server/db/write-recorder";
 import {
   WRITE_RECORDER_INTERNAL_TABLES,
   writeRecorderTableClassification,
   type WriteRecorderTableClass,
 } from "~/server/db/write-recorder-tables";
 import { entityKindLiveCountsSql } from "~/server/entity-kernel/repo/entity-identity-writer";
+import {
+  runLatestUndoableMerge,
+  runUndoMerge,
+} from "~/server/generic/merge/operations/merge-undo.server";
 
 const EXCLUDED_SNAPSHOT_TABLES = new Set<string>([
   ...WRITE_RECORDER_INTERNAL_TABLES,
   "__drizzle_migrations",
 ]);
 
-export type TableDiff = {
+type TableDiff = {
   tableName: string;
   classification: WriteRecorderTableClass | "internal" | "unclassified";
   addedCount: number;
@@ -52,10 +48,6 @@ export type RecordedMergeOracleReport<T> = {
   diff: DatabaseDiffReport;
   entityKindCountDiff: Record<string, { before: number; after: number }>;
 };
-
-export async function installWriteRecorder(db: Database): Promise<void> {
-  await getDb(db).execute(sql.raw(writeRecorderDdl()));
-}
 
 function canonicalRowString(row: unknown): string {
   if (row === null || typeof row !== "object") return JSON.stringify(row);
@@ -164,6 +156,23 @@ async function readEntityKindCounts(
   return Object.fromEntries(rows.map((r) => [r.kind, Number(r.n)]));
 }
 
+function diffCounts(
+  countsBefore: Record<string, number>,
+  countsAfter: Record<string, number>,
+): Record<string, { before: number; after: number }> {
+  const out: Record<string, { before: number; after: number }> = {};
+  const allKinds = new Set([
+    ...Object.keys(countsBefore),
+    ...Object.keys(countsAfter),
+  ]);
+  for (const kind of [...allKinds].sort()) {
+    const b = countsBefore[kind] ?? 0;
+    const a = countsAfter[kind] ?? 0;
+    if (b !== a) out[kind] = { before: b, after: a };
+  }
+  return out;
+}
+
 export async function readReceiptStats(
   db: Database,
   receiptId: string,
@@ -190,47 +199,60 @@ export async function readReceiptStats(
 }
 
 /**
- * Snapshot all tables -> run `mergeFn` inside a write-recorded transaction ->
- * undo the receipt in a separate transaction -> snapshot again and diff.
+ * Whole-database oracle for production wired merge paths:
+ * snapshot every table -> run wired merge directly -> read receipt via
+ * `latestUndoableMerge` -> undo via `undoMerge` -> snapshot and diff.
  */
-export async function runRecordedMergeAndUndo<T>(
+export async function runWiredMergeAndUndo<T>(
   db: Database,
-  mergeFn: (txDb: Database) => Promise<T>,
+  target: { survivorCode: string; actor: ActorContext },
+  mergeFn: () => Promise<T>,
 ): Promise<RecordedMergeOracleReport<T>> {
   const before = await snapshotAllPublicTables(db);
   const countsBefore = await readEntityKindCounts(db);
 
-  const { receiptId, value: mergeResult } = await withTransactionDatabase(
-    db,
-    (txDb) => withWriteReceipt(txDb, () => mergeFn(txDb)),
-  );
+  const mergeResult = await mergeFn();
+
+  const inspection = await runLatestUndoableMerge(db, {
+    id: target.survivorCode,
+  });
+  if (inspection.status !== "undoable") {
+    throw new Error(
+      `Expected undoable merge for ${target.survivorCode}, got ${inspection.status}: ${"reason" in inspection ? inspection.reason : ""}`,
+    );
+  }
+  const receiptId = inspection.receiptId;
   const receiptStats = await readReceiptStats(db, receiptId);
 
-  const undoResult = await withTransaction(db, (tx) =>
-    undoWriteReceipt(tx, receiptId),
+  const undoOut = await runUndoMerge(
+    db,
+    { id: target.survivorCode, receiptId },
+    target.actor,
   );
+  if (undoOut.status !== "undone") {
+    throw new Error(
+      `Expected undone status for ${target.survivorCode} (${receiptId}), got ${undoOut.status}: ${undoOut.reason}`,
+    );
+  }
 
   const after = await snapshotAllPublicTables(db);
   const countsAfter = await readEntityKindCounts(db);
   const diff = diffDatabaseSnapshots(before, after);
 
-  const entityKindCountDiff: Record<string, { before: number; after: number }> =
-    {};
-  const allKinds = new Set([
-    ...Object.keys(countsBefore),
-    ...Object.keys(countsAfter),
-  ]);
-  for (const kind of [...allKinds].sort()) {
-    const b = countsBefore[kind] ?? 0;
-    const a = countsAfter[kind] ?? 0;
-    if (b !== a) entityKindCountDiff[kind] = { before: b, after: a };
-  }
-
   return {
     mergeResult,
     receiptStats,
-    undoResult,
+    undoResult: {
+      receiptId: undoOut.receiptId,
+      alreadyUndone: undoOut.alreadyUndone,
+      restoredRows: undoOut.restoredRows,
+      deletedRows: undoOut.deletedRows,
+      reinsertedRows: undoOut.reinsertedRows,
+      restoredDecisions: undoOut.restoredDecisions,
+      appendedDecisions: undoOut.appendedDecisions,
+      tablesTouched: receiptStats.tablesRecorded,
+    },
     diff,
-    entityKindCountDiff,
+    entityKindCountDiff: diffCounts(countsBefore, countsAfter),
   };
 }

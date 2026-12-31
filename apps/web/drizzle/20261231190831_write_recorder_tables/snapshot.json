@@ -1,0 +1,623 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "2d09e196-069b-4b3d-b706-60272a5701cc",
+  "prevIds": [
+    "cb24f876-7a8d-4989-927d-f2cdff663c33"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "WriteReceipt"
+      ],
+      "writes": [
+        "s|tbl|public.WriteReceipt",
+        "n|tbl|public.WriteReceipt",
+        "e|tbl|public.WriteReceipt",
+        "n|rel|public.WriteReceipt",
+        "n|type|public.WriteReceipt",
+        "n|rel|public.WriteReceipt_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "WriteReceiptEntry"
+      ],
+      "writes": [
+        "s|tbl|public.WriteReceiptEntry",
+        "n|tbl|public.WriteReceiptEntry",
+        "e|tbl|public.WriteReceiptEntry",
+        "n|rel|public.WriteReceiptEntry",
+        "n|type|public.WriteReceiptEntry",
+        "n|rel|public.WriteReceiptEntry_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "WriteReceipt",
+        "WriteReceipt_survivor_idx"
+      ],
+      "writes": [
+        "s|idx|public.WriteReceipt_survivor_idx",
+        "n|idx|public.WriteReceipt_survivor_idx",
+        "e|idx|public.WriteReceipt_survivor_idx",
+        "n|rel|public.WriteReceipt_survivor_idx"
+      ],
+      "reads": [
+        "n|tbl|public.WriteReceipt",
+        "n|sch|public",
+        "n|col|public.WriteReceipt.entityKind",
+        "n|col|public.WriteReceipt.survivorId",
+        "n|col|public.WriteReceipt.createdAt"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "WriteReceipt",
+        "WriteReceipt_live_idx"
+      ],
+      "writes": [
+        "s|idx|public.WriteReceipt_live_idx",
+        "n|idx|public.WriteReceipt_live_idx",
+        "e|idx|public.WriteReceipt_live_idx",
+        "n|rel|public.WriteReceipt_live_idx"
+      ],
+      "reads": [
+        "n|tbl|public.WriteReceipt",
+        "n|sch|public",
+        "n|col|public.WriteReceipt.createdAt"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "WriteReceiptEntry",
+        "WriteReceiptEntry_row_idx"
+      ],
+      "writes": [
+        "s|idx|public.WriteReceiptEntry_row_idx",
+        "n|idx|public.WriteReceiptEntry_row_idx",
+        "e|idx|public.WriteReceiptEntry_row_idx",
+        "n|rel|public.WriteReceiptEntry_row_idx"
+      ],
+      "reads": [
+        "n|tbl|public.WriteReceiptEntry",
+        "n|sch|public",
+        "n|col|public.WriteReceiptEntry.tableName",
+        "n|col|public.WriteReceiptEntry.pk",
+        "n|col|public.WriteReceiptEntry.receiptId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "WriteReceiptEntry"
+      ],
+      "writes": [
+        "s|fk|public.WriteReceiptEntry.WriteReceiptEntry_receiptId_WriteReceipt_id_fkey",
+        "n|fk|public.WriteReceiptEntry.WriteReceiptEntry_receiptId_WriteReceipt_id_fkey",
+        "e|fk|public.WriteReceiptEntry.WriteReceiptEntry_receiptId_WriteReceipt_id_fkey",
+        "n|con|public.WriteReceiptEntry.WriteReceiptEntry_receiptId_WriteReceipt_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.WriteReceiptEntry",
+        "n|sch|public",
+        "n|tbl|public.WriteReceipt",
+        "n|sch|public",
+        "n|col|public.WriteReceiptEntry.receiptId",
+        "n|col|public.WriteReceipt.id",
+        "e|uniqueness|public.WriteReceipt.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "WriteReceipt",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "WriteReceiptEntry",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "createdAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "sealedAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "undoneAt",
+        "type": "timestamp",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "parentReceiptId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "section",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "entityKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "survivorId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "donorIds",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "referenceDigest",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "actorKind",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "actorId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceiptEntry",
+        "name": "receiptId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceiptEntry",
+        "name": "seq",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": {
+          "type": "always",
+          "name": "WriteReceiptEntry_seq_seq",
+          "increment": "1",
+          "startWith": "1",
+          "minValue": "1",
+          "maxValue": "9223372036854775807",
+          "cache": 1,
+          "cycle": false
+        },
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceiptEntry",
+        "name": "tableName",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceiptEntry",
+        "name": "pk",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceiptEntry",
+        "name": "op",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceiptEntry",
+        "name": "before",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceiptEntry",
+        "name": "after",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "WriteReceipt_survivor_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "entityKind",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "survivorId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "createdAt",
+            "isExpression": false,
+            "asc": false,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "WriteReceipt_live_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "createdAt",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"undoneAt\" IS NULL AND \"sealedAt\" IS NOT NULL",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceiptEntry",
+        "name": "WriteReceiptEntry_row_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "tableName",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "pk",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "receiptId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceiptEntry",
+        "name": "WriteReceiptEntry_receiptId_WriteReceipt_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "receiptId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "WriteReceipt",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceiptEntry",
+        "name": "WriteReceiptEntry_pkey",
+        "columns": [
+          "receiptId",
+          "seq"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceipt",
+        "name": "WriteReceipt_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "WriteReceiptEntry",
+        "name": "WriteReceiptEntry_op_check",
+        "value": "\"op\" IN ('INSERT', 'UPDATE', 'DELETE')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

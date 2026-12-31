@@ -97,7 +97,10 @@ import {
   syncBankEventKindDecision,
   transactionKindChangeViolation,
 } from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
-import { snapForeignPurchasesFxAfterCommit } from "~/domains/fx/server/repo/fx-snap";
+import {
+  snapForeignPurchasesFxAfterCommit,
+  withInTransactionForeignPurchaseFx,
+} from "~/domains/fx/server/repo/fx-snap";
 import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";
 import { matchTransferPair } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
 import {
@@ -153,6 +156,10 @@ import {
   needsYouQuestionStatus,
   needsYouQuestionUrgency,
 } from "~/server/db/tables/needs-you";
+import {
+  currentWriteReceiptId,
+  withWriteReceipt,
+} from "~/server/db/write-recorder";
 import {
   insertPayloadWithIdentity,
   redirectAndTombstoneEntityIdentities,
@@ -3665,213 +3672,246 @@ export async function mergeTwinFinancialTransactions(
   }
 
   return withMoneyLock(db, async (tx) => {
-    const q = repositoryQueries(tx);
-    // includes-deleted: explicit live check reports missing vs deleted cleanly.
-    const rows = await q
-      .select()
-      .from(financialTransaction)
-      .where(inArray(financialTransaction.id, [keepEntityId, loserEntityId]));
-
-    const keeper = rows.find((r) => r.id === keepEntityId);
-    const loser = rows.find((r) => r.id === loserEntityId);
-    if (!keeper || !loser) {
-      throw createAppError(
-        "REFERENCED_RECORD_MISSING",
-        "One or both financial transactions were not found.",
-      );
-    }
-
-    const allocations = await q
-      .select()
-      .from(financialTransactionAllocation)
-      .where(
-        and(
-          inArray(financialTransactionAllocation.transactionId, [
-            keepEntityId,
-            loserEntityId,
-          ]),
-          notDeleted(financialTransactionAllocation),
-        ),
-      );
-    const keeperAllocs = allocations.filter(
-      (a) => a.transactionId === keepEntityId,
-    );
-    const loserAllocs = allocations.filter(
-      (a) => a.transactionId === loserEntityId,
-    );
-
-    const validation = validateTwinTransactionMerge(
+    const { value } = await withWriteReceipt(
+      tx,
       {
-        keeper,
-        loser,
-        keeperAllocationCount: keeperAllocs.length,
-        loserAllocationCount: loserAllocs.length,
+        entityKind: "financialTransaction",
+        survivorId: keepEntityId,
+        donorIds: [loserEntityId],
+        actor,
       },
-      options,
-    );
-    if (!validation.ok) {
-      throw createAppError(validation.code, validation.message);
-    }
+      () =>
+        withInTransactionForeignPurchaseFx(tx, actor, async () => {
+          const q = repositoryQueries(tx);
+          // includes-deleted: explicit live check reports missing vs deleted cleanly.
+          const rows = await q
+            .select()
+            .from(financialTransaction)
+            .where(
+              inArray(financialTransaction.id, [keepEntityId, loserEntityId]),
+            );
 
-    const now = new Date();
+          const keeper = rows.find((r) => r.id === keepEntityId);
+          const loser = rows.find((r) => r.id === loserEntityId);
+          if (!keeper || !loser) {
+            throw createAppError(
+              "REFERENCED_RECORD_MISSING",
+              "One or both financial transactions were not found.",
+            );
+          }
 
-    const { movedAllocationIds } =
-      loserAllocs.length > 0
-        ? await repointTransactionAllocations(
-            tx,
+          const allocations = await q
+            .select()
+            .from(financialTransactionAllocation)
+            .where(
+              and(
+                inArray(financialTransactionAllocation.transactionId, [
+                  keepEntityId,
+                  loserEntityId,
+                ]),
+                notDeleted(financialTransactionAllocation),
+              ),
+            );
+          const keeperAllocs = allocations.filter(
+            (a) => a.transactionId === keepEntityId,
+          );
+          const loserAllocs = allocations.filter(
+            (a) => a.transactionId === loserEntityId,
+          );
+
+          const validation = validateTwinTransactionMerge(
             {
-              fromTransactionId: loserEntityId,
-              toTransactionId: keepEntityId,
+              keeper,
+              loser,
+              keeperAllocationCount: keeperAllocs.length,
+              loserAllocationCount: loserAllocs.length,
             },
+            options,
+          );
+          if (!validation.ok) {
+            throw createAppError(validation.code, validation.message);
+          }
+
+          const now = new Date();
+
+          const { movedAllocationIds } =
+            loserAllocs.length > 0
+              ? await repointTransactionAllocations(
+                  tx,
+                  {
+                    fromTransactionId: loserEntityId,
+                    toTransactionId: keepEntityId,
+                  },
+                  actor,
+                )
+              : { movedAllocationIds: [] };
+
+          const movedExpenses = await q
+            .update(expense)
+            .set({ bookingTransactionCode: keeper.shortcode, updatedAt: now })
+            .where(
+              and(
+                eq(expense.bookingTransactionCode, loser.shortcode),
+                notDeleted(expense),
+              ),
+            )
+            .returning({ id: expense.id });
+
+          // 3. Re-point SourceTransactionRecord.acceptedTransactionId loser -> keeper.
+          const movedSources = await q
+            .update(sourceTransactionRecord)
+            .set({ acceptedTransactionId: keepEntityId, updatedAt: now })
+            .where(
+              eq(sourceTransactionRecord.acceptedTransactionId, loserEntityId),
+            )
+            .returning({
+              id: sourceTransactionRecord.id,
+              eventId: sourceTransactionRecord.eventId,
+            });
+          await syncBankEventKindDecision(
+            tx,
+            movedSources.map((source) => source.eventId),
+            keeper.kind,
             actor,
-          )
-        : { movedAllocationIds: [] };
+          );
 
-    const movedExpenses = await q
-      .update(expense)
-      .set({ bookingTransactionCode: keeper.shortcode, updatedAt: now })
-      .where(
-        and(
-          eq(expense.bookingTransactionCode, loser.shortcode),
-          notDeleted(expense),
-        ),
-      )
-      .returning({ id: expense.id });
+          // 4. Carry forward settlement evidence and fill missing keeper metadata.
+          const { enrichedKeeper: statementEvidence, promotedToPosted } =
+            planTwinMergeKeeperEnrichment({ keeper, loser });
+          const enrichedKeeper = {
+            ...statementEvidence,
+            merchantVendorId: keeper.merchantVendorId ?? loser.merchantVendorId,
+          };
+          const keeperEnrichChanges = computeChanges(keeper, enrichedKeeper, [
+            "status",
+            "transactionDate",
+            "postedDate",
+            "merchant",
+            "rawDescription",
+            "sourceCategory",
+            "merchantVendorId",
+          ]);
+          if (keeperEnrichChanges) {
+            await q
+              .update(financialTransaction)
+              .set({ ...enrichedKeeper, updatedAt: now })
+              .where(eq(financialTransaction.id, keepEntityId));
+          }
 
-    // 3. Re-point SourceTransactionRecord.acceptedTransactionId loser -> keeper.
-    const movedSources = await q
-      .update(sourceTransactionRecord)
-      .set({ acceptedTransactionId: keepEntityId, updatedAt: now })
-      .where(eq(sourceTransactionRecord.acceptedTransactionId, loserEntityId))
-      .returning({
-        id: sourceTransactionRecord.id,
-        eventId: sourceTransactionRecord.eventId,
-      });
-    await syncBankEventKindDecision(
-      tx,
-      movedSources.map((source) => source.eventId),
-      keeper.kind,
-      actor,
-    );
+          // 5. Soft-delete loser + set Entity.mergedIntoId redirect (with path compression).
+          await q
+            .update(financialTransaction)
+            .set({ deletedAt: now, updatedAt: now })
+            .where(eq(financialTransaction.id, loserEntityId));
 
-    // 4. Carry forward settlement evidence and fill missing keeper metadata.
-    const { enrichedKeeper: statementEvidence, promotedToPosted } =
-      planTwinMergeKeeperEnrichment({ keeper, loser });
-    const enrichedKeeper = {
-      ...statementEvidence,
-      merchantVendorId: keeper.merchantVendorId ?? loser.merchantVendorId,
-    };
-    const keeperEnrichChanges = computeChanges(keeper, enrichedKeeper, [
-      "status",
-      "transactionDate",
-      "postedDate",
-      "merchant",
-      "rawDescription",
-      "sourceCategory",
-      "merchantVendorId",
-    ]);
-    if (keeperEnrichChanges) {
-      await q
-        .update(financialTransaction)
-        .set({ ...enrichedKeeper, updatedAt: now })
-        .where(eq(financialTransaction.id, keepEntityId));
-    }
+          await redirectAndTombstoneEntityIdentities(
+            tx,
+            keepEntityId,
+            [loserEntityId],
+            now,
+          );
 
-    // 5. Soft-delete loser + set Entity.mergedIntoId redirect (with path compression).
-    await q
-      .update(financialTransaction)
-      .set({ deletedAt: now, updatedAt: now })
-      .where(eq(financialTransaction.id, loserEntityId));
+          await q
+            .update(searchDocument)
+            .set({ deletedAt: now })
+            .where(
+              and(
+                eq(searchDocument.entityKind, "financialTransaction"),
+                eq(searchDocument.entityId, loserEntityId),
+                notDeleted(searchDocument),
+              ),
+            );
 
-    await redirectAndTombstoneEntityIdentities(
-      tx,
-      keepEntityId,
-      [loserEntityId],
-      now,
-    );
+          const receiptId = currentWriteReceiptId();
 
-    await q
-      .update(searchDocument)
-      .set({ deletedAt: now })
-      .where(
-        and(
-          eq(searchDocument.entityKind, "financialTransaction"),
-          eq(searchDocument.entityId, loserEntityId),
-          notDeleted(searchDocument),
-        ),
-      );
+          // 6. Dismiss stale NeedsYouQuestion rows and write AuditLog undo trail.
+          await Promise.all([
+            dismissNeedsYouForRecord(
+              tx,
+              "financialTransaction",
+              loserEntityId,
+              {
+                includeAlerts: true,
+                includeMissingFacts: true,
+              },
+            ),
+            logAuditEntry(tx, actor, {
+              entityKind: "financialTransaction",
+              entityId: keepEntityId,
+              action: "update",
+              changes: {
+                ...keeperEnrichChanges,
+                mergedFrom: { from: null, to: loserEntityId },
+                ...(receiptId
+                  ? { mergeReceiptId: { from: null, to: receiptId } }
+                  : {}),
+                repointedAllocations: {
+                  from: 0,
+                  to: movedAllocationIds.length,
+                },
+                repointedSourceRecords: { from: 0, to: movedSources.length },
+              },
+            }),
+            logAuditEntry(tx, actor, {
+              entityKind: "financialTransaction",
+              entityId: loserEntityId,
+              action: "update",
+              changes: {
+                mergedIntoId: { from: null, to: keepEntityId },
+                deletedAt: { from: null, to: now.toISOString() },
+              },
+            }),
+            ...movedSources.map((src) =>
+              logAuditEntry(tx, actor, {
+                entityKind: "sourceTransactionRecord",
+                entityId: src.id,
+                action: "update",
+                changes: {
+                  acceptedTransactionId: {
+                    from: loserEntityId,
+                    to: keepEntityId,
+                  },
+                },
+              }),
+            ),
+            ...movedExpenses.map((exp) =>
+              logAuditEntry(tx, actor, {
+                entityKind: "expense",
+                entityId: exp.id,
+                action: "update",
+                changes: {
+                  bookingTransactionCode: {
+                    from: loser.shortcode,
+                    to: keeper.shortcode,
+                  },
+                },
+              }),
+            ),
+          ]);
 
-    // 6. Dismiss stale NeedsYouQuestion rows and write AuditLog undo trail.
-    await Promise.all([
-      dismissNeedsYouForRecord(tx, "financialTransaction", loserEntityId, {
-        includeAlerts: true,
-        includeMissingFacts: true,
-      }),
-      logAuditEntry(tx, actor, {
-        entityKind: "financialTransaction",
-        entityId: keepEntityId,
-        action: "update",
-        changes: {
-          ...keeperEnrichChanges,
-          mergedFrom: { from: null, to: loserEntityId },
-          repointedAllocations: { from: 0, to: movedAllocationIds.length },
-          repointedSourceRecords: { from: 0, to: movedSources.length },
-        },
-      }),
-      logAuditEntry(tx, actor, {
-        entityKind: "financialTransaction",
-        entityId: loserEntityId,
-        action: "update",
-        changes: {
-          mergedIntoId: { from: null, to: keepEntityId },
-          deletedAt: { from: null, to: now.toISOString() },
-        },
-      }),
-      ...movedSources.map((src) =>
-        logAuditEntry(tx, actor, {
-          entityKind: "sourceTransactionRecord",
-          entityId: src.id,
-          action: "update",
-          changes: {
-            acceptedTransactionId: { from: loserEntityId, to: keepEntityId },
-          },
+          if (promotedToPosted && !options.skipDownstream) {
+            await runDownstreamConvergence(tx, keeper, actor, false);
+            await snapForeignPurchasesFxAfterCommit(
+              tx,
+              [...keeperAllocs, ...loserAllocs].map(
+                (allocation) => allocation.purchaseId,
+              ),
+            );
+          }
+
+          return {
+            merged: true as const,
+            keepId: keepEntityId,
+            keepShortcode: keeper.shortcode,
+            loserId: loserEntityId,
+            loserShortcode: loser.shortcode,
+            repointedAllocations: movedAllocationIds.length,
+            repointedSourceRecords: movedSources.length,
+            repointedExpenses: movedExpenses.length,
+            promotedToPosted,
+          };
         }),
-      ),
-      ...movedExpenses.map((exp) =>
-        logAuditEntry(tx, actor, {
-          entityKind: "expense",
-          entityId: exp.id,
-          action: "update",
-          changes: {
-            bookingTransactionCode: {
-              from: loser.shortcode,
-              to: keeper.shortcode,
-            },
-          },
-        }),
-      ),
-    ]);
-
-    if (promotedToPosted && !options.skipDownstream) {
-      await runDownstreamConvergence(tx, keeper, actor, false);
-      await snapForeignPurchasesFxAfterCommit(
-        tx,
-        [...keeperAllocs, ...loserAllocs].map(
-          (allocation) => allocation.purchaseId,
-        ),
-      );
-    }
-
-    return {
-      merged: true,
-      keepId: keepEntityId,
-      keepShortcode: keeper.shortcode,
-      loserId: loserEntityId,
-      loserShortcode: loser.shortcode,
-      repointedAllocations: movedAllocationIds.length,
-      repointedSourceRecords: movedSources.length,
-      repointedExpenses: movedExpenses.length,
-      promotedToPosted,
-    };
+    );
+    return value;
   });
 }

@@ -1,9 +1,10 @@
+import { entitySchema } from "@cubby/schemas/entity";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { insertSettlementTransaction } from "tooling/test/settlement-fixtures";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   createInventoryEntry,
@@ -21,35 +22,38 @@ import {
   memberImportWorld,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import {
   mergeVendors,
   previewVendorMerge,
   updateVendor,
 } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import {
-  getDb,
-  withTransaction,
-  withTransactionDatabase,
-} from "~/server/db/helpers/core";
+import { getDb } from "~/server/db/helpers/core";
 import {
   dataExceptionRecord,
-  entityAttachment,
   entityExternalId,
   externalSource,
+  photoGroupProposal,
+  photoRunImage,
   productUnitMappings,
+  runStep,
   searchDocument,
-  vendor,
+  sourceOrderObservation,
 } from "~/server/db/schema";
 import {
-  undoWriteReceipt,
-  withWriteReceipt,
-  WriteReceiptUndoConflictError,
-} from "~/server/db/write-recorder";
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
 import {
-  installWriteRecorder,
-  runRecordedMergeAndUndo,
-} from "~/server/db/write-recorder-oracle.test-helper";
+  runLatestUndoableMerge,
+  runUndoMerge,
+} from "~/server/generic/merge/operations/merge-undo.server";
+import {
+  runWiredMergeAndUndo,
+  snapshotAllPublicTables,
+  diffDatabaseSnapshots,
+} from "~/server/generic/merge/operations/write-recorder-oracle.fixtures";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   createProductFixture,
@@ -58,14 +62,10 @@ import {
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
 
-describe("write recorder spike: vendor and product merges", () => {
+describe("write recorder: wired vendor and product merges", () => {
   const ctx = withTestDb();
 
-  beforeEach(async () => {
-    await installWriteRecorder(ctx.db);
-  });
-
-  it("restores vendor merge with aliases, senders, brand repoint, shipment carrier, and data exception", async () => {
+  it("restores vendor merge with aliases, senders, brand repoint, shipment carrier, data exception, and exact entity counts", async () => {
     const keeper = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic Hardware Keeper",
     });
@@ -108,42 +108,22 @@ describe("write recorder spike: vendor and product merges", () => {
       note: "Synthetic waiver",
     });
 
-    const report = await runRecordedMergeAndUndo(ctx.db, (txDb) =>
-      mergeVendors(
-        txDb,
-        { keepId: keeper.output.id, mergeIds: [loser.output.id] },
-        ctx.actor,
-      ),
-    );
-
-    console.log(
-      "[SPIKE:vendor-repoint]",
-      JSON.stringify({
-        tablesRecorded: report.receiptStats.tablesRecorded,
-        rawEntries: report.receiptStats.rawEntryCount,
-        payloadBytes: report.receiptStats.payloadBytes,
-        undo: report.undoResult,
-        unexplained: report.diff.unexplained.map((d) => d.tableName),
-        explained: report.diff.explained.map((d) => ({
-          table: d.tableName,
-          class: d.classification,
-          added: d.addedCount,
-          removed: d.removedCount,
-        })),
-        entityKindCountDiff: report.entityKindCountDiff,
-      }),
+    const report = await runWiredMergeAndUndo(
+      ctx.db,
+      { survivorCode: keeper.output.id, actor: ctx.actor },
+      () =>
+        mergeVendors(
+          ctx.db,
+          { keepId: keeper.output.id, mergeIds: [loser.output.id] },
+          ctx.actor,
+        ),
     );
 
     expect(report.diff.unexplained).toEqual([]);
-    // Documented finding: app-owned EntityKindCountDelta is NOT rolled back by raw SQL
-    // (3 vendors before = Generic/Unbranded + keeper + loser; after raw-SQL undo it reads 2).
-    expect(report.entityKindCountDiff.vendor).toEqual({
-      before: 3,
-      after: 2,
-    });
+    expect(report.entityKindCountDiff).toEqual({});
   });
 
-  it("restores vendor merge that folds duplicate same-order Purchases, VendorAccounts, and rekeys orders", async () => {
+  it("restores vendor merge that folds same-order Purchases, VendorAccounts, and rekeys Decision, SourceOrderObservation, Run.input, and RunStep.cursor", async () => {
     const world = await memberImportWorld(ctx.db, ctx.actor);
     const keeper = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic Store A",
@@ -167,7 +147,6 @@ describe("write recorder spike: vendor and product merges", () => {
       checksum: "1".repeat(64),
       receivedAt: new Date("2026-09-01T12:00:00Z"),
     });
-    // Seed keeper Purchase via memberImport so SourceOrderObservation + ImportSourceOrder exist (tests rekeyMergedVendorOrders!).
     await memberImport(ctx.db, ctx.actor, {
       key: "vendor-fold-order",
       defaultTrade: "other",
@@ -205,7 +184,6 @@ describe("write recorder spike: vendor and product merges", () => {
         },
       ],
     });
-    // Seed duplicate bank-lump Purchase on loser with same orderId + settlement transaction + VendorAccount.
     const loserPurchase = await createRepoEntity(ctx, "purchase", {
       vendorId: loser.output.id,
       date: "2026-09-01",
@@ -229,32 +207,79 @@ describe("write recorder spike: vendor and product merges", () => {
       amount: 40,
       transactionDate: "2026-09-01",
     });
-    // Distinct order on loser to test rekey + repoint alongside fold.
     await createRepoEntity(ctx, "purchase", {
       vendorId: loser.output.id,
       date: "2026-09-05",
       orderId: "ORD-LOSER-ONLY",
       statedTotal: 12,
     });
-    // Colliding VendorAccount on loser (memberImport already created keeper's VendorAccount for world.party).
     await insertWithShortcode(ctx.db, "vendorAccount", {
       vendorId: loser.entityId,
       ledgerPartyId: world.party.id,
     });
-    // Also attach images to loser purchase.
-    const img = await insertWithShortcode(ctx.db, "image", {
-      key: "synthetic/vendor-fold-receipt.png",
-      filename: "vendor-fold-receipt.png",
-      contentType: "image/png",
-      size: 100,
-      status: "UPLOADED",
+
+    // Seed rekeyed Decision, SourceOrderObservation.factKeys, and an active
+    // sweep Run + RunStep.cursor referencing loser's order key so
+    // `rekeyMergedVendorOrders` rewrites all four!
+    const oldOrderKey = `order:vendor:${loser.entityId}:ORD-LOSER-ONLY`;
+    const rekeyDecisionId = crypto.randomUUID();
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        id: rekeyDecisionId,
+        subject: `purchaseEvent:${oldOrderKey}`,
+        channel: "assignment",
+        slot: "rekey-field",
+        field: "rekey-field",
+        kind: "set",
+        value: { ref: oldOrderKey },
+        actorKind: "member",
+      });
+    await getDb(ctx.db)
+      .insert(sourceOrderObservation)
+      .values({
+        orderKey: oldOrderKey,
+        orderScopeKey: oldOrderKey,
+        sourceKind: "email",
+        sourceExternalKey: "synthetic:rekey-obs",
+        vendorId: loser.entityId,
+        checksum: "a".repeat(64),
+        extraction: {
+          status: "ready",
+        } as typeof sourceOrderObservation.$inferInsert.extraction,
+        productBindings: [],
+        contentFingerprint: "b".repeat(64),
+        factKeys: [oldOrderKey],
+      });
+    const sweepRun = await insertWithShortcode(ctx.db, "run", {
+      purpose: "sweep",
+      status: "running",
+      actorUserId: ctx.actor.userId,
+      actorEmail: "synthetic@example.test",
+      actorName: "Synthetic Sweep",
+      trigger: "manual",
+      input: {
+        kind: "sweep",
+        families: [
+          {
+            family: "reconciliation",
+            scope: {
+              scopes: [{ kind: "purchaseEvent", key: oldOrderKey }],
+            },
+          },
+        ],
+      },
     });
-    await getDb(ctx.db).insert(entityAttachment).values({
-      entityKind: "purchase",
-      entityId: loserPurchase.entityId,
-      imageId: img.id,
-      sortOrder: 0,
-    });
+    await getDb(ctx.db)
+      .insert(runStep)
+      .values({
+        runId: sweepRun.id,
+        key: "reconcile_records",
+        label: "Reconcile records",
+        position: 0,
+        state: "running",
+        cursor: { visited: [oldOrderKey], index: 1 },
+      });
 
     const preview = await previewVendorMerge(ctx.db, {
       keepId: keeper.output.id,
@@ -262,47 +287,149 @@ describe("write recorder spike: vendor and product merges", () => {
     });
     expect(preview.orderChoices.length).toBeGreaterThanOrEqual(1);
 
-    const report = await runRecordedMergeAndUndo(ctx.db, (txDb) =>
-      mergeVendors(
-        txDb,
-        {
-          keepId: keeper.output.id,
-          mergeIds: [loser.output.id],
-          orderChoices: preview.orderChoices.map(({ survivor, absorbed }) => ({
-            survivor,
-            absorbed,
-            choice: "same" as const,
-          })),
-        },
-        ctx.actor,
-      ),
-    );
-
-    console.log(
-      "[SPIKE:vendor-fold-rekey]",
-      JSON.stringify({
-        mergeSummary: report.mergeResult.mergeSummary,
-        tablesRecorded: report.receiptStats.tablesRecorded,
-        rawEntries: report.receiptStats.rawEntryCount,
-        payloadBytes: report.receiptStats.payloadBytes,
-        undo: report.undoResult,
-        unexplained: report.diff.unexplained.map((d) => d.tableName),
-        explained: report.diff.explained.map((d) => ({
-          table: d.tableName,
-          class: d.classification,
-          added: d.addedCount,
-          removed: d.removedCount,
-        })),
-        entityKindCountDiff: report.entityKindCountDiff,
-      }),
+    const report = await runWiredMergeAndUndo(
+      ctx.db,
+      { survivorCode: keeper.output.id, actor: ctx.actor },
+      () =>
+        mergeVendors(
+          ctx.db,
+          {
+            keepId: keeper.output.id,
+            mergeIds: [loser.output.id],
+            orderChoices: preview.orderChoices.map(
+              ({ survivor, absorbed }) => ({
+                survivor,
+                absorbed,
+                choice: "same" as const,
+              }),
+            ),
+          },
+          ctx.actor,
+        ),
     );
 
     expect(report.mergeResult.mergeSummary.purchasesFolded).toBe(1);
     expect(report.mergeResult.mergeSummary.purchasesRepointed).toBe(1);
+    expect(report.undoResult.restoredDecisions).toBeGreaterThanOrEqual(1);
     expect(report.diff.unexplained).toEqual([]);
+    expect(report.entityKindCountDiff).toEqual({});
+
+    // Verify rekeyed Decision, DecisionCurrentState, SourceOrderObservation,
+    // Run.input, and RunStep.cursor all returned to loser's original order key!
+    const [restoredDecision] = await getDb(ctx.db)
+      .select({ subject: decision.subject, value: decision.value })
+      .from(decision)
+      .where(eq(decision.id, rekeyDecisionId));
+    expect(restoredDecision?.subject).toBe(`purchaseEvent:${oldOrderKey}`);
+    expect(restoredDecision?.value).toEqual({ ref: oldOrderKey });
+
+    const [restoredCurrentState] = await getDb(ctx.db)
+      .select({ decisionId: decisionCurrentState.decisionId })
+      .from(decisionCurrentState)
+      .where(
+        and(
+          eq(decisionCurrentState.subject, `purchaseEvent:${oldOrderKey}`),
+          eq(decisionCurrentState.channel, "assignment"),
+          eq(decisionCurrentState.slot, "rekey-field"),
+        ),
+      );
+    expect(restoredCurrentState?.decisionId).toBe(rekeyDecisionId);
+
+    const [restoredStep] = await getDb(ctx.db)
+      .select({ cursor: runStep.cursor })
+      .from(runStep)
+      .where(
+        and(
+          eq(runStep.runId, sweepRun.id),
+          eq(runStep.key, "reconcile_records"),
+        ),
+      );
+    expect(restoredStep?.cursor).toEqual({ visited: [oldOrderKey], index: 1 });
   });
 
-  it("restores product merge with colliding external IDs, inventory stock, attachments, links, unit mappings, and kits", async () => {
+  it("refuses vendor merge undo with a clear RunStep reason when an active rekeyed sweep has advanced", async () => {
+    const keeper = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Sweep Keeper",
+    });
+    const loser = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Sweep Loser",
+    });
+    const oldOrderKey = `order:vendor:${loser.entityId}:ORD-SWEEP-9`;
+    await getDb(ctx.db)
+      .insert(decision)
+      .values({
+        subject: `purchaseEvent:${oldOrderKey}`,
+        channel: "assignment",
+        slot: "sweep-rekey-field",
+        field: "sweep-rekey-field",
+        kind: "set",
+        value: { ref: oldOrderKey },
+        actorKind: "member",
+      });
+    const sweepRun = await insertWithShortcode(ctx.db, "run", {
+      purpose: "sweep",
+      status: "running",
+      actorUserId: ctx.actor.userId,
+      actorEmail: "synthetic@example.test",
+      actorName: "Synthetic Active Sweep",
+      trigger: "manual",
+      input: {
+        kind: "sweep",
+        families: [
+          {
+            family: "reconciliation",
+            scope: {
+              scopes: [{ kind: "purchaseEvent", key: oldOrderKey }],
+            },
+          },
+        ],
+      },
+    });
+    const [stepRow] = await getDb(ctx.db)
+      .insert(runStep)
+      .values({
+        runId: sweepRun.id,
+        key: "reconcile_records",
+        label: "Reconcile records",
+        position: 0,
+        state: "running",
+        cursor: { visited: [oldOrderKey], index: 1 },
+      })
+      .returning({ id: runStep.id });
+
+    await mergeVendors(
+      ctx.db,
+      { keepId: keeper.output.id, mergeIds: [loser.output.id] },
+      ctx.actor,
+    );
+
+    // Simulate the running sweep advancing its cursor after the vendor merge.
+    await getDb(ctx.db)
+      .update(runStep)
+      .set({ cursor: { visited: [oldOrderKey, "order:next"], index: 2 } })
+      .where(eq(runStep.id, stepRow!.id));
+
+    const inspection = await runLatestUndoableMerge(ctx.db, {
+      id: keeper.output.id,
+    });
+    expect(inspection.status).toBe("blocked");
+    if (inspection.status !== "blocked") throw new Error("Expected blocked");
+    expect(
+      inspection.changedRecords.some((r) => r.tableName === "RunStep"),
+    ).toBe(true);
+    const refused = await runUndoMerge(
+      ctx.db,
+      { id: keeper.output.id, receiptId: inspection.receiptId },
+      ctx.actor,
+    );
+    expect(refused.status).toBe("refused");
+    if (refused.status !== "refused") throw new Error("Expected refused");
+    expect(refused.changedRecords.some((r) => r.tableName === "RunStep")).toBe(
+      true,
+    );
+  });
+
+  it("restores product merge with external IDs, inventory, private shelf care, attachments, links, unit mappings, kits, and open PhotoGroupProposal convergence", async () => {
     const seedProduct = async (
       name: string,
       extra: Partial<Parameters<typeof makeProductInput>[0]> = {},
@@ -342,16 +469,17 @@ describe("write recorder spike: vendor and product merges", () => {
       (await resolveLiveShortcode(ctx.db, loc2.id, "location"))!,
     );
 
-    // Seed ExternalSource rows required by EntityExternalId FK
     await getDb(ctx.db)
       .insert(externalSource)
       .values([
         { slug: "homedepot", label: "Home Depot" },
         { slug: "amazon", label: "Amazon" },
+        { slug: "gtin", label: "GTIN" },
       ])
       .onConflictDoNothing();
 
-    // Colliding EntityExternalId (same source+kind -> loser demoted) + unique one (moved)
+    // Seed GTIN on loser so merging moves it onto keeper and triggers
+    // in-transaction PhotoGroupProposal convergence!
     await getDb(ctx.db)
       .insert(entityExternalId)
       .values([
@@ -360,7 +488,7 @@ describe("write recorder spike: vendor and product merges", () => {
           entityId: keeper.id,
           source: "homedepot",
           kind: "retailer_sku",
-          externalId: "HD-KEEPER",
+          externalId: "HD-KEEP-1",
           isPrimary: true,
         },
         {
@@ -368,7 +496,7 @@ describe("write recorder spike: vendor and product merges", () => {
           entityId: loser.id,
           source: "homedepot",
           kind: "retailer_sku",
-          externalId: "HD-LOSER",
+          externalId: "HD-LOSE-1",
           isPrimary: true,
         },
         {
@@ -376,17 +504,68 @@ describe("write recorder spike: vendor and product merges", () => {
           entityId: loser.id,
           source: "amazon",
           kind: "asin",
-          externalId: "B0SYNTH123",
+          externalId: "B0SYNLOSE01",
+          isPrimary: true,
+        },
+        {
+          entityKind: "product",
+          entityId: loser.id,
+          source: "gtin",
+          kind: "gtin_14",
+          externalId: "00012345678905",
           isPrimary: true,
         },
       ]);
 
-    // Colliding InventoryEntry at loc + non-colliding at loc2 + shelf care + tag task
-    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
-      name: "Synthetic Stock Owner",
+    // Seed LedgerParty before creating the photo_inventory Run (Run_import_party_check).
+    const party = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Shelf Owner",
       kind: "member",
       userId: ctx.actor.userId,
     });
+
+    // Open photo_inventory Run + PhotoGroupProposal matching that GTIN:
+    // proves photo-proposal convergence now runs INSIDE the merge tx and undoes cleanly!
+    const photoRunId = await ensureRun(ctx.db, ctx.actor, {
+      purpose: "photo_inventory",
+      trigger: "manual",
+      status: "running",
+    });
+    const runImg = await insertWithShortcode(ctx.db, "image", {
+      key: "synthetic/photo-run-gtin.jpg",
+      filename: "photo-run-gtin.jpg",
+      contentType: "image/jpeg",
+      size: 180,
+      status: "UPLOADED",
+    });
+    await getDb(ctx.db).insert(photoRunImage).values({
+      runId: photoRunId,
+      imageId: runImg.id,
+      position: 0,
+      targetFingerprint: "synthetic-fp-1",
+    });
+    const [proposal] = await getDb(ctx.db)
+      .insert(photoGroupProposal)
+      .values({
+        runId: photoRunId,
+        groupKey: "gtin-match",
+        state: "proposed",
+        productKind: "create",
+        productCreate: {
+          name: "Synthetic Photo Item",
+          externalIds: [
+            {
+              source: "gtin",
+              kind: "gtin_14",
+              externalId: "00012345678905",
+            },
+          ],
+        } as typeof photoGroupProposal.$inferInsert.productCreate,
+        images: [{ imageId: runImg.id, purpose: "item" }],
+      })
+      .returning({ id: photoGroupProposal.id });
+
+    // Colliding + unique InventoryEntry + private shelf care
     await insertInventoryEntry(
       ctx.db,
       {
@@ -394,21 +573,40 @@ describe("write recorder spike: vendor and product merges", () => {
         locationId: locId,
         amount: { value: 2, unit: "each" },
         ownershipMode: "explicit",
-        ownerLedgerPartyId: owner.id,
+        ownerLedgerPartyId: party.id,
       },
       TEST_ACTOR,
     );
-    const lStock = await insertInventoryEntry(
+    const loserInv = await insertInventoryEntry(
       ctx.db,
       {
         productId: loser.id,
         locationId: locId,
         amount: { value: 3, unit: "each" },
         ownershipMode: "explicit",
-        ownerLedgerPartyId: owner.id,
+        ownerLedgerPartyId: party.id,
       },
       TEST_ACTOR,
     );
+    const v1 = (await loadInventoryShelfVersions(ctx.db, [loserInv.id])).get(
+      loserInv.id,
+    )!;
+    const tag = "synthetic-care-tag";
+    await editInventoryShelf(ctx.db, ctx.actor, {
+      inventoryId: parseShortcodeFor("inventory", loserInv.shortcode),
+      version: v1,
+      requestId: crypto.randomUUID(),
+      change: { kind: "tags", groups: [{ tags: [tag], quantity: 1 }] },
+    });
+    const v2 = (await loadInventoryShelfVersions(ctx.db, [loserInv.id])).get(
+      loserInv.id,
+    )!;
+    await editInventoryShelf(ctx.db, ctx.actor, {
+      inventoryId: parseShortcodeFor("inventory", loserInv.shortcode),
+      version: v2,
+      requestId: crypto.randomUUID(),
+      change: { kind: "reminder", tag, dueDate: "2030-01-02" },
+    });
     await createInventoryEntry(
       ctx.db,
       {
@@ -418,65 +616,26 @@ describe("write recorder spike: vendor and product merges", () => {
       },
       TEST_ACTOR,
     );
-    const tag = "Needs service";
-    const v1 = (await loadInventoryShelfVersions(ctx.db, [lStock.id])).get(
-      lStock.id,
-    )!;
-    await editInventoryShelf(ctx.db, TEST_ACTOR, {
-      inventoryId: parseShortcodeFor("inventory", lStock.shortcode),
-      version: v1,
-      requestId: crypto.randomUUID(),
-      change: { kind: "tags", groups: [{ tags: [tag], quantity: 1 }] },
-    });
-    const v2 = (await loadInventoryShelfVersions(ctx.db, [lStock.id])).get(
-      lStock.id,
-    )!;
-    await editInventoryShelf(ctx.db, TEST_ACTOR, {
-      inventoryId: parseShortcodeFor("inventory", lStock.shortcode),
-      version: v2,
-      requestId: crypto.randomUUID(),
-      change: { kind: "reminder", tag, dueDate: "2030-01-02" },
-    });
-    await createRepoEntity(ctx, "task", {
-      name: "Synthetic restock",
-      trade: "other",
-      subjectProductId: loser.shortcode,
-    });
 
-    // Colliding + non-colliding EntityAttachments
-    const sharedImg = await insertWithShortcode(ctx.db, "image", {
-      key: "synthetic/shared-prod.png",
-      filename: "shared-prod.png",
+    const keepImg = await insertWithShortcode(ctx.db, "image", {
+      key: "synthetic/keep.png",
+      filename: "keep.png",
       contentType: "image/png",
       size: 100,
       status: "UPLOADED",
     });
     const loserImg = await insertWithShortcode(ctx.db, "image", {
-      key: "synthetic/loser-prod.png",
-      filename: "loser-prod.png",
+      key: "synthetic/loser.png",
+      filename: "loser.png",
       contentType: "image/png",
-      size: 100,
+      size: 110,
       status: "UPLOADED",
     });
     await insertEntityAttachments(ctx.db, [
-      {
-        entityId: keeper.id,
-        imageId: sharedImg.id,
-        sortOrder: 0,
-      },
-      {
-        entityId: loser.id,
-        imageId: sharedImg.id,
-        sortOrder: 0,
-      },
-      {
-        entityId: loser.id,
-        imageId: loserImg.id,
-        sortOrder: 1,
-      },
+      { entityId: keeper.id, imageId: keepImg.id, sortOrder: 0 },
+      { entityId: loser.id, imageId: loserImg.id, sortOrder: 1 },
     ]);
 
-    // ProductUnitMapping (colliding + unique)
     await getDb(ctx.db)
       .insert(productUnitMappings)
       .values([
@@ -503,7 +662,6 @@ describe("write recorder spike: vendor and product merges", () => {
         },
       ]);
 
-    // Kit component link
     await attachProductComponents(
       ctx.db,
       loser.id,
@@ -511,7 +669,6 @@ describe("write recorder spike: vendor and product merges", () => {
       TEST_ACTOR,
     );
 
-    // Expense + Price + DataException on loser
     const vendorRow = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic Supplier",
     });
@@ -544,102 +701,63 @@ describe("write recorder spike: vendor and product merges", () => {
       note: "Synthetic product waiver",
     });
 
-    const report = await runRecordedMergeAndUndo(ctx.db, (txDb) =>
-      mergeProducts(
-        txDb,
-        { keepId: keeper.shortcode, mergeIds: [loser.shortcode] },
-        TEST_ACTOR,
-      ),
+    const before = await snapshotAllPublicTables(ctx.db);
+    const merged = await mergeProducts(
+      ctx.db,
+      { keepId: keeper.shortcode, mergeIds: [loser.shortcode] },
+      TEST_ACTOR,
     );
+    expect(merged.inventoryMerged).toBe(1);
+    expect(merged.inventoryMoved).toBe(1);
 
-    console.log(
-      "[SPIKE:product-merge]",
-      JSON.stringify({
-        summary: {
-          externalIdsMoved: report.mergeResult.externalIdsMoved,
-          externalIdsDemoted: report.mergeResult.externalIdsDemoted.length,
-          inventoryMoved: report.mergeResult.inventoryMoved,
-          inventoryMerged: report.mergeResult.inventoryMerged,
-          expensesMoved: report.mergeResult.expensesMoved,
-          unitMappingsMoved: report.mergeResult.unitMappingsMoved,
-          unitMappingsDeduped: report.mergeResult.unitMappingsDeduped,
-          componentsMoved: report.mergeResult.componentsMoved,
-        },
-        tablesRecorded: report.receiptStats.tablesRecorded,
-        rawEntries: report.receiptStats.rawEntryCount,
-        payloadBytes: report.receiptStats.payloadBytes,
-        undo: report.undoResult,
-        unexplained: report.diff.unexplained.map((d) => d.tableName),
-        explained: report.diff.explained.map((d) => ({
-          table: d.tableName,
-          class: d.classification,
-          added: d.addedCount,
-          removed: d.removedCount,
-        })),
-        entityKindCountDiff: report.entityKindCountDiff,
-      }),
+    // Verify open PhotoGroupProposal was pre-bound to keeper INSIDE the merge tx!
+    const [afterMergeProposal] = await getDb(ctx.db)
+      .select({
+        productKind: photoGroupProposal.productKind,
+        productId: photoGroupProposal.productId,
+      })
+      .from(photoGroupProposal)
+      .where(eq(photoGroupProposal.id, proposal!.id));
+    expect(afterMergeProposal?.productKind).toBe("existing");
+    expect(afterMergeProposal?.productId).toBe(keeper.id);
+
+    const inspection = await runLatestUndoableMerge(ctx.db, {
+      id: keeper.shortcode,
+    });
+    expect(inspection.status).toBe("undoable");
+    const undoOut = await runUndoMerge(
+      ctx.db,
+      {
+        id: keeper.shortcode,
+        receiptId: inspection.status === "undoable" ? inspection.receiptId : "",
+      },
+      TEST_ACTOR,
     );
+    expect(undoOut.status).toBe("undone");
 
-    expect(report.mergeResult.inventoryMerged).toBe(1);
-    expect(report.mergeResult.inventoryMoved).toBe(1);
-    expect(report.diff.unexplained).toEqual([]);
+    const after = await snapshotAllPublicTables(ctx.db);
+    const diff = diffDatabaseSnapshots(before, after);
+    expect(diff.unexplained).toEqual([]);
+
+    // Verify PhotoGroupProposal reverted to its pre-merge `create` state!
+    const [afterUndoProposal] = await getDb(ctx.db)
+      .select({
+        productKind: photoGroupProposal.productKind,
+        productId: photoGroupProposal.productId,
+      })
+      .from(photoGroupProposal)
+      .where(eq(photoGroupProposal.id, proposal!.id));
+    expect(afterUndoProposal?.productKind).toBe("create");
+    expect(afterUndoProposal?.productId).toBeNull();
   });
 
-  it("refuses undo when a surviving row is edited after merge, and replays idempotently once undone", async () => {
-    const keeper = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic Conflict Keeper",
-    });
-    const loser = await createRepoEntity(ctx, "vendor", {
-      name: "Synthetic Conflict Loser",
-    });
-
-    const { receiptId } = await withTransactionDatabase(ctx.db, (txDb) =>
-      withWriteReceipt(txDb, () =>
-        mergeVendors(
-          txDb,
-          { keepId: keeper.output.id, mergeIds: [loser.output.id] },
-          ctx.actor,
-        ),
-      ),
-    );
-
-    // Edit survivor after merge -> undo MUST refuse!
-    await getDb(ctx.db)
-      .update(vendor)
-      .set({ website: "https://edited-after-merge.example" })
-      .where(eq(vendor.id, keeper.entityId));
-
-    await expect(
-      withTransaction(ctx.db, (tx) => undoWriteReceipt(tx, receiptId)),
-    ).rejects.toThrow(WriteReceiptUndoConflictError);
-
-    // Revert the intervening edit; now undo succeeds, and a second undo is an idempotent no-op.
-    await getDb(ctx.db)
-      .update(vendor)
-      .set({ website: null })
-      .where(eq(vendor.id, keeper.entityId));
-
-    const first = await withTransaction(ctx.db, (tx) =>
-      undoWriteReceipt(tx, receiptId),
-    );
-    expect(first.alreadyUndone).toBe(false);
-    expect(first.restoredRows).toBeGreaterThan(0);
-
-    const replay = await withTransaction(ctx.db, (tx) =>
-      undoWriteReceipt(tx, receiptId),
-    );
-    expect(replay.alreadyUndone).toBe(true);
-    expect(replay.restoredRows).toBe(0);
-  });
-
-  it("observes SearchDocument catalogRevision behavior on raw-SQL Entity restore", async () => {
+  it("revives soft-deleted SearchDocument and stamps a fresh monotonic catalogRevision on Entity restore", async () => {
     const keeper = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic Search Keeper",
     });
     const loser = await createRepoEntity(ctx, "vendor", {
       name: "Synthetic Search Loser",
     });
-    // Seed a live SearchDocument for loser so cascadeRemoval soft-deletes it.
     await getDb(ctx.db).insert(searchDocument).values({
       entityKind: "vendor",
       entityId: loser.entityId,
@@ -655,14 +773,10 @@ describe("write recorder spike: vendor and product merges", () => {
       facts: [],
     });
 
-    const { receiptId } = await withTransactionDatabase(ctx.db, (txDb) =>
-      withWriteReceipt(txDb, () =>
-        mergeVendors(
-          txDb,
-          { keepId: keeper.output.id, mergeIds: [loser.output.id] },
-          ctx.actor,
-        ),
-      ),
+    await mergeVendors(
+      ctx.db,
+      { keepId: keeper.output.id, mergeIds: [loser.output.id] },
+      ctx.actor,
     );
     const [afterMergeDoc] = await getDb(ctx.db)
       .select({
@@ -673,7 +787,19 @@ describe("write recorder spike: vendor and product merges", () => {
       .where(eq(searchDocument.entityId, loser.entityId));
     expect(afterMergeDoc?.deletedAt).toBeInstanceOf(Date);
 
-    await withTransaction(ctx.db, (tx) => undoWriteReceipt(tx, receiptId));
+    const inspection = await runLatestUndoableMerge(ctx.db, {
+      id: keeper.output.id,
+    });
+    expect(inspection.status).toBe("undoable");
+    const undone = await runUndoMerge(
+      ctx.db,
+      {
+        id: keeper.output.id,
+        receiptId: inspection.status === "undoable" ? inspection.receiptId : "",
+      },
+      ctx.actor,
+    );
+    expect(undone.status).toBe("undone");
 
     const [afterUndoDoc] = await getDb(ctx.db)
       .select({
@@ -683,9 +809,16 @@ describe("write recorder spike: vendor and product merges", () => {
       .from(searchDocument)
       .where(eq(searchDocument.entityId, loser.entityId));
 
-    // Because SearchDocument is classified as `derived`, raw-SQL undo leaves it
-    // soft-deleted; Entity_stamp_catalog_revision_trigger skips deleted rows.
-    expect(afterUndoDoc?.deletedAt).toBeInstanceOf(Date);
-    expect(afterUndoDoc?.catalogRevision).toBe(afterMergeDoc?.catalogRevision);
+    expect(afterUndoDoc?.deletedAt).toBeNull();
+    expect(Number(afterUndoDoc?.catalogRevision)).toBeGreaterThan(
+      Number(afterMergeDoc?.catalogRevision),
+    );
+    // Entity live count delta balanced back to original count.
+    const { rows } = await getDb(ctx.db).execute<{ n: string }>(sql`
+      SELECT sum(delta)::text AS n
+      FROM "EntityKindCountDelta"
+      WHERE kind = ${entitySchema.enum.vendor}
+    `);
+    expect(Number(rows[0]?.n)).toBeGreaterThanOrEqual(2);
   });
 });

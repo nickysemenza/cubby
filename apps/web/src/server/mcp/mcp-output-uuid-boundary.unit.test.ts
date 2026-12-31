@@ -44,6 +44,12 @@ const DECLARED_UUID_OUTPUT_PATHS = new Set([
   "entity_read.items[].unitMappings[].id",
   // A split has no shortcode; finance.undo_split takes this exact handle.
   "finance.splitId",
+  // A WriteReceipt has no shortcode; entity.undo_merge takes `receiptId`
+  // directly (and `blockingReceiptId` names the later live receipt blocking it).
+  "entity.receiptId",
+  "entity.changedRecords[].blockingReceiptId",
+  "entity_read.receiptId",
+  "entity_read.changedRecords[].blockingReceiptId",
   // Image processing jobs are internal queue handles, not Image entity links.
   "image.jobIds[]",
   // A recipe line and its option child rows have no shortcode; nutrition.patch_line

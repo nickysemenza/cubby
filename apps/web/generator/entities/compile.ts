@@ -1653,6 +1653,10 @@ const validateDeclarationCapabilities = (
     throw new EntityDeclarationError(
       `${context}.capabilities.mergeFlow is specialized without a merge capability.`,
     );
+  if (capabilities.mergeUndo && !mergeCapability)
+    throw new EntityDeclarationError(
+      `${context}.capabilities.mergeUndo requires a merge capability.`,
+    );
   for (const [index, name] of (capabilities.mcp ?? []).entries()) {
     if (!SUPPORTED_MCP_ACTIONS.has(name))
       throw new EntityDeclarationError(
@@ -2880,6 +2884,7 @@ const compileParsedEntity = (
     timeline: declaration.capabilities.timeline,
     suggestionFamilies: declaration.capabilities.suggestions,
     mergeFlow: declaration.capabilities.mergeFlow,
+    mergeUndo: declaration.capabilities.mergeUndo,
     contract,
     descriptor,
     route,

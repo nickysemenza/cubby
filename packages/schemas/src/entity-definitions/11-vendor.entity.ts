@@ -2227,6 +2227,7 @@ const { definition, readSchemas } = defineEntityModel({
     merge: true,
     // Web merges through `vendor.merge`, not the generic kernel dialog.
     mergeFlow: "specialized",
+    mergeUndo: true,
     dataQuality: {
       inputs: [
         {

@@ -1,6 +1,6 @@
 /**
  * Exhaustive classification of every Drizzle `pgTable` for the transaction-scoped
- * write recorder spike. Every table in `drizzleSchema` must appear here once so
+ * write recorder. Every table in `drizzleSchema` must appear here once so
  * adding a new table fails unit checks and DDL generation until classified.
  *
  * Categories:
@@ -9,9 +9,12 @@
  * - `derived`: projections, read snapshots, search/embedding tables, caches,
  *   and derived-write bookkeeping. Recomputed by derived drains or triggers.
  * - `append-only`: immutable audit, decision, delta, event, observation, and
- *   receipt logs. Never rewritten on undo.
+ *   receipt logs. Never deleted on undo; `Decision` is additionally recorded
+ *   so undo appends compensating rows restoring earlier effective choices and
+ *   physically reverses scope rekey updates.
  * - `operational`: auth/OAuth, device/push registrations, browser companion
- *   control/grants, sync cursors, background execution tables.
+ *   control/grants, sync cursors, background execution tables, and the write
+ *   recorder's own receipt storage.
  */
 import { isTable } from "drizzle-orm";
 import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
@@ -103,7 +106,7 @@ export const WRITE_RECORDER_TABLE_CLASSIFICATION: Readonly<
   RunControlEvent: "append-only",
   ShopSyncWindowReceipt: "append-only",
 
-  // Operational control, queue, sync, and device tables
+  // Operational control, queue, sync, device, and write-recorder storage tables
   BrowserAgentCommand: "operational",
   BrowserCompanionGrant: "operational",
   BrowserMediaReservation: "operational",
@@ -122,7 +125,8 @@ export const WRITE_RECORDER_TABLE_CLASSIFICATION: Readonly<
   MailboxMessage: "operational",
   RunOperation: "operational",
   RunPushRegistration: "operational",
-  RunStep: "operational",
+  WriteReceipt: "operational",
+  WriteReceiptEntry: "operational",
 
   // Recorded source-of-truth tables
   AppSettings: "recorded",
@@ -219,6 +223,7 @@ export const WRITE_RECORDER_TABLE_CLASSIFICATION: Readonly<
   RecipeSectionIngredient: "recorded",
   RecipeSectionIngredientOption: "recorded",
   Run: "recorded",
+  RunStep: "recorded",
   Shipment: "recorded",
   ShipmentItem: "recorded",
   ShipmentObservation: "recorded",
@@ -241,13 +246,20 @@ export const WRITE_RECORDER_TABLE_CLASSIFICATION: Readonly<
   WishlistItem: "recorded",
 };
 
+/**
+ * Append-only tables that still carry a write-recorder trigger (`AFTER INSERT
+ * OR UPDATE`) so undo can append compensating rows restoring earlier effective
+ * state and physically reverse scope-rekey updates.
+ */
+const APPEND_ONLY_RECORDED_TABLES = ["Decision"] as const;
+
 /** Tables without a Postgres PRIMARY KEY constraint that have a canonical unique key. */
 const LOGICAL_PRIMARY_KEY_COLUMNS: Readonly<Record<string, readonly string[]>> =
   {
     TransactionImportRecord: ["importId", "statementRowId"],
   };
 
-/** Receipt tables installed by the write recorder itself (excluded from user-table diffs). */
+/** Receipt tables owned by the write recorder itself (excluded from user-table diffs). */
 export const WRITE_RECORDER_INTERNAL_TABLES = [
   "WriteReceipt",
   "WriteReceiptEntry",
@@ -256,6 +268,7 @@ export const WRITE_RECORDER_INTERNAL_TABLES = [
 export type RecordedWriteTable = {
   readonly table: string;
   readonly pkColumns: readonly string[];
+  readonly mode: "recorded" | "append-only";
 };
 
 function schemaTables(): Map<string, PgTable> {
@@ -319,6 +332,7 @@ export function writeRecorderTableClassification(
 }
 
 let cachedRecorded: readonly RecordedWriteTable[] | undefined;
+let cachedTriggered: readonly RecordedWriteTable[] | undefined;
 
 /** Every `recorded` table sorted by SQL name, with its primary-key columns. */
 export function recordedWriteTables(): readonly RecordedWriteTable[] {
@@ -336,10 +350,43 @@ export function recordedWriteTables(): readonly RecordedWriteTable[] {
         `Recorded table "${name}" has no PRIMARY KEY or logical primary key columns.`,
       );
     }
-    recorded.push({ table: name, pkColumns });
+    recorded.push({ table: name, pkColumns, mode: "recorded" });
   }
   cachedRecorded = recorded;
   return recorded;
+}
+
+/**
+ * Every table that carries a write-recorder trigger (`recorded` tables plus
+ * `APPEND_ONLY_RECORDED_TABLES`), sorted by SQL name.
+ */
+export function allTriggeredWriteTables(): readonly RecordedWriteTable[] {
+  if (cachedTriggered) return cachedTriggered;
+  assertAllSchemaTablesClassified();
+  const tables = schemaTables();
+  const appendOnlySet = new Set<string>(APPEND_ONLY_RECORDED_TABLES);
+  const triggered: RecordedWriteTable[] = [];
+  for (const [name, table] of [...tables.entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    const cls = WRITE_RECORDER_TABLE_CLASSIFICATION[name];
+    const mode =
+      cls === "recorded"
+        ? "recorded"
+        : cls === "append-only" && appendOnlySet.has(name)
+          ? "append-only"
+          : null;
+    if (!mode) continue;
+    const pkColumns = primaryKeyColumnsFor(table, name);
+    if (pkColumns.length === 0) {
+      throw new Error(
+        `Triggered table "${name}" has no PRIMARY KEY or logical primary key columns.`,
+      );
+    }
+    triggered.push({ table: name, pkColumns, mode });
+  }
+  cachedTriggered = triggered;
+  return triggered;
 }
 
 /**

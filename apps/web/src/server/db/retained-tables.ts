@@ -12,6 +12,7 @@ export {
   derivedWriteReceiptSettlement,
   derivedWriteReceiptTarget,
 } from "./derived-write-schema";
+export { writeReceipt, writeReceiptEntry } from "./write-recorder-schema";
 export { qualitySnapshot } from "./quality-snapshot-schema";
 export {
   emailPurchaseLink,

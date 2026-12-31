@@ -22,7 +22,10 @@ import {
   runDownstreamConvergence,
   snapAllocatedForeignPurchasesAfterCommit,
 } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
-import { collectForeignPurchaseFxSnaps } from "~/domains/fx/server/repo/fx-snap";
+import {
+  collectForeignPurchaseFxSnaps,
+  withInTransactionForeignPurchaseFx,
+} from "~/domains/fx/server/repo/fx-snap";
 import { checkPurchaseMergeSet } from "~/domains/purchase-money/server/policy/order-identity";
 import { retireMatchingBankLumpBeforeFold } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { pointsConflict } from "~/domains/purchase/server/policy/purchase-points";
@@ -45,6 +48,7 @@ import {
   ledgerTransfer,
   purchase,
 } from "~/server/db/schema";
+import { withWriteReceipt } from "~/server/db/write-recorder";
 import {
   appErrorFromUnknown,
   createAppError,
@@ -471,280 +475,300 @@ export async function mergeFinancialTransactionsCore(
       mergeIds: input.mergeIds,
     });
 
-    const q = repositoryQueries(tx);
-    const deletedIds: FinancialTransactionShortcode[] = [];
-    const foldedPurchases: Array<{
-      keepId: PurchaseShortcode;
-      deletedId: PurchaseShortcode;
-    }> = [];
-    let repointedAllocations = 0;
-    let repointedSourceRecords = 0;
-    let repointedExpenses = 0;
-    let repointedTransfers = 0;
-    let postedKeeperKind: TransactionRow["kind"] | undefined;
+    const { value } = await withWriteReceipt(
+      tx,
+      {
+        entityKind: "financialTransaction",
+        survivorId: keepId,
+        donorIds: loserIds,
+        actor,
+      },
+      () =>
+        withInTransactionForeignPurchaseFx(tx, actor, async () => {
+          const q = repositoryQueries(tx);
+          const deletedIds: FinancialTransactionShortcode[] = [];
+          const foldedPurchases: Array<{
+            keepId: PurchaseShortcode;
+            deletedId: PurchaseShortcode;
+          }> = [];
+          let repointedAllocations = 0;
+          let repointedSourceRecords = 0;
+          let repointedExpenses = 0;
+          let repointedTransfers = 0;
+          let postedKeeperKind: TransactionRow["kind"] | undefined;
 
-    for (const loserId of loserIds) {
-      // Re-read keeper each iteration so multi-loser merges see updated
-      // allocations, ledgerTransferId, and enriched metadata.
-      // includes-deleted: explicit live check reports missing vs deleted cleanly.
-      const rows = await q
-        .select()
-        .from(financialTransaction)
-        .where(inArray(financialTransaction.id, [keepId, loserId]));
+          for (const loserId of loserIds) {
+            // Re-read keeper each iteration so multi-loser merges see updated
+            // allocations, ledgerTransferId, and enriched metadata.
+            // includes-deleted: explicit live check reports missing vs deleted cleanly.
+            const rows = await q
+              .select()
+              .from(financialTransaction)
+              .where(inArray(financialTransaction.id, [keepId, loserId]));
 
-      const keeper = rows.find((r) => r.id === keepId);
-      const loser = rows.find((r) => r.id === loserId);
-      if (!keeper || !loser) {
-        throw createAppError(
-          "REFERENCED_RECORD_MISSING",
-          "One or both financial transactions were not found.",
-        );
-      }
+            const keeper = rows.find((r) => r.id === keepId);
+            const loser = rows.find((r) => r.id === loserId);
+            if (!keeper || !loser) {
+              throw createAppError(
+                "REFERENCED_RECORD_MISSING",
+                "One or both financial transactions were not found.",
+              );
+            }
 
-      const [allocations, transferShortcodes, bookedExpenses] =
-        await Promise.all([
-          q
-            .select()
-            .from(financialTransactionAllocation)
-            .where(
-              and(
-                inArray(financialTransactionAllocation.transactionId, [
-                  keepId,
-                  loserId,
+            const [allocations, transferShortcodes, bookedExpenses] =
+              await Promise.all([
+                q
+                  .select()
+                  .from(financialTransactionAllocation)
+                  .where(
+                    and(
+                      inArray(financialTransactionAllocation.transactionId, [
+                        keepId,
+                        loserId,
+                      ]),
+                      notDeleted(financialTransactionAllocation),
+                    ),
+                  ),
+                loadTransferShortcodes(tx, [
+                  keeper.ledgerTransferId,
+                  loser.ledgerTransferId,
                 ]),
-                notDeleted(financialTransactionAllocation),
-              ),
-            ),
-          loadTransferShortcodes(tx, [
-            keeper.ledgerTransferId,
-            loser.ledgerTransferId,
-          ]),
-          q
-            .selectDistinct({ code: expense.bookingTransactionCode })
-            .from(expense)
-            .where(
-              and(
-                inArray(expense.bookingTransactionCode, [
-                  keeper.shortcode,
+                q
+                  .selectDistinct({ code: expense.bookingTransactionCode })
+                  .from(expense)
+                  .where(
+                    and(
+                      inArray(expense.bookingTransactionCode, [
+                        keeper.shortcode,
+                        loser.shortcode,
+                      ]),
+                      notDeleted(expense),
+                    ),
+                  ),
+              ]);
+
+            const keeperAllocs = allocations.filter(
+              (a) => a.transactionId === keepId,
+            );
+            const loserAllocs = allocations.filter(
+              (a) => a.transactionId === loserId,
+            );
+            const bookedCodes = new Set(
+              bookedExpenses.flatMap((row) => (row.code ? [row.code] : [])),
+            );
+
+            const validation = validateMemberFinancialTransactionPair({
+              keeper,
+              loser,
+              keeperAllocationCount: keeperAllocs.length,
+              loserAllocationCount: loserAllocs.length,
+              keeperHasBookedExpenses: bookedCodes.has(keeper.shortcode),
+              loserHasBookedExpenses: bookedCodes.has(loser.shortcode),
+              transferShortcodes,
+            });
+            if (!validation.ok) {
+              throw createAppError(validation.code, validation.message);
+            }
+
+            const now = new Date();
+
+            // Reconcile allocations when both sides are allocated.
+            const movedPurchaseIdsToTouch: PurchaseId[] = [];
+            if (keeperAllocs.length === 0 && loserAllocs.length > 0) {
+              movedPurchaseIdsToTouch.push(
+                ...loserAllocs.map((a) => a.purchaseId),
+              );
+            } else if (keeperAllocs.length > 0 && loserAllocs.length > 0) {
+              const purchasesById = await loadPurchasesForFold(tx, [
+                ...keeperAllocs.map((a) => a.purchaseId),
+                ...loserAllocs.map((a) => a.purchaseId),
+              ]);
+              const plan = planAllocationReconciliation({
+                keeperShortcode: keeper.shortcode,
+                loserShortcode: loser.shortcode,
+                keeperAllocs,
+                loserAllocs,
+                purchasesById,
+              });
+
+              if (plan.kind === "refuse") {
+                throw createAppError(plan.code, plan.message);
+              }
+
+              if (plan.kind === "same_purchase_dedupe") {
+                const needed = await copyAllocationStillNeeded(
+                  tx,
+                  loserId,
                   loser.shortcode,
-                ]),
-                notDeleted(expense),
-              ),
-            ),
-        ]);
-
-      const keeperAllocs = allocations.filter(
-        (a) => a.transactionId === keepId,
-      );
-      const loserAllocs = allocations.filter(
-        (a) => a.transactionId === loserId,
-      );
-      const bookedCodes = new Set(
-        bookedExpenses.flatMap((row) => (row.code ? [row.code] : [])),
-      );
-
-      const validation = validateMemberFinancialTransactionPair({
-        keeper,
-        loser,
-        keeperAllocationCount: keeperAllocs.length,
-        loserAllocationCount: loserAllocs.length,
-        keeperHasBookedExpenses: bookedCodes.has(keeper.shortcode),
-        loserHasBookedExpenses: bookedCodes.has(loser.shortcode),
-        transferShortcodes,
-      });
-      if (!validation.ok) {
-        throw createAppError(validation.code, validation.message);
-      }
-
-      const now = new Date();
-
-      // Reconcile allocations when both sides are allocated.
-      const movedPurchaseIdsToTouch: PurchaseId[] = [];
-      if (keeperAllocs.length === 0 && loserAllocs.length > 0) {
-        movedPurchaseIdsToTouch.push(...loserAllocs.map((a) => a.purchaseId));
-      } else if (keeperAllocs.length > 0 && loserAllocs.length > 0) {
-        const purchasesById = await loadPurchasesForFold(tx, [
-          ...keeperAllocs.map((a) => a.purchaseId),
-          ...loserAllocs.map((a) => a.purchaseId),
-        ]);
-        const plan = planAllocationReconciliation({
-          keeperShortcode: keeper.shortcode,
-          loserShortcode: loser.shortcode,
-          keeperAllocs,
-          loserAllocs,
-          purchasesById,
-        });
-
-        if (plan.kind === "refuse") {
-          throw createAppError(plan.code, plan.message);
-        }
-
-        if (plan.kind === "same_purchase_dedupe") {
-          const needed = await copyAllocationStillNeeded(
-            tx,
-            loserId,
-            loser.shortcode,
-            keeper.shortcode,
-          );
-          if (needed) throw createAppError("CONSTRAINT_VIOLATION", needed);
-          await dedupeDuplicateAllocationsOnKeeper(
-            tx,
-            keepId,
-            loserId,
-            keeperAllocs,
-            loserAllocs,
-            actor,
-          );
-        } else if (plan.kind === "fold_purchases") {
-          const { survivingPurchase, foldedPurchase } = plan;
-          // A replaceable bank lump on the folded Purchase that holds just this
-          // charge (or the survivor's whole total) is money the survivor
-          // already counts through the twin: retire it before folding.
-          const foldedChargeMinor = [...keeperAllocs, ...loserAllocs]
-            .filter((a) => a.purchaseId === foldedPurchase.id)
-            .reduce((sum, a) => sum + a.amountMinor, 0n);
-          await retireMatchingBankLumpBeforeFold(
-            tx,
-            survivingPurchase.id,
-            foldedPurchase.id,
-            actor,
-            {
-              allowUnitemizedSurvivor: true,
-              matchTotalMinor: foldedChargeMinor,
-            },
-          );
-
-          await mergePurchases(
-            tx,
-            {
-              keepId: survivingPurchase.shortcode,
-              mergeIds: [foldedPurchase.shortcode],
-            },
-            actor,
-          );
-          foldedPurchases.push({
-            keepId: survivingPurchase.shortcode,
-            deletedId: foldedPurchase.shortcode,
-          });
-
-          // Reload live allocations after the fold: both keeper and loser are
-          // now allocated to survivingPurchase, so dedupe loser's slice.
-          const postFoldAllocs = await q
-            .select()
-            .from(financialTransactionAllocation)
-            .where(
-              and(
-                inArray(financialTransactionAllocation.transactionId, [
+                  keeper.shortcode,
+                );
+                if (needed)
+                  throw createAppError("CONSTRAINT_VIOLATION", needed);
+                await dedupeDuplicateAllocationsOnKeeper(
+                  tx,
                   keepId,
                   loserId,
-                ]),
-                notDeleted(financialTransactionAllocation),
+                  keeperAllocs,
+                  loserAllocs,
+                  actor,
+                );
+              } else if (plan.kind === "fold_purchases") {
+                const { survivingPurchase, foldedPurchase } = plan;
+                // A replaceable bank lump on the folded Purchase that holds just this
+                // charge (or the survivor's whole total) is money the survivor
+                // already counts through the twin: retire it before folding.
+                const foldedChargeMinor = [...keeperAllocs, ...loserAllocs]
+                  .filter((a) => a.purchaseId === foldedPurchase.id)
+                  .reduce((sum, a) => sum + a.amountMinor, 0n);
+                await retireMatchingBankLumpBeforeFold(
+                  tx,
+                  survivingPurchase.id,
+                  foldedPurchase.id,
+                  actor,
+                  {
+                    allowUnitemizedSurvivor: true,
+                    matchTotalMinor: foldedChargeMinor,
+                  },
+                );
+
+                await mergePurchases(
+                  tx,
+                  {
+                    keepId: survivingPurchase.shortcode,
+                    mergeIds: [foldedPurchase.shortcode],
+                  },
+                  actor,
+                );
+                foldedPurchases.push({
+                  keepId: survivingPurchase.shortcode,
+                  deletedId: foldedPurchase.shortcode,
+                });
+
+                // Reload live allocations after the fold: both keeper and loser are
+                // now allocated to survivingPurchase, so dedupe loser's slice.
+                const postFoldAllocs = await q
+                  .select()
+                  .from(financialTransactionAllocation)
+                  .where(
+                    and(
+                      inArray(financialTransactionAllocation.transactionId, [
+                        keepId,
+                        loserId,
+                      ]),
+                      notDeleted(financialTransactionAllocation),
+                    ),
+                  );
+                const needed = await copyAllocationStillNeeded(
+                  tx,
+                  loserId,
+                  loser.shortcode,
+                  keeper.shortcode,
+                );
+                if (needed)
+                  throw createAppError("CONSTRAINT_VIOLATION", needed);
+                await dedupeDuplicateAllocationsOnKeeper(
+                  tx,
+                  keepId,
+                  loserId,
+                  postFoldAllocs.filter((a) => a.transactionId === keepId),
+                  postFoldAllocs.filter((a) => a.transactionId === loserId),
+                  actor,
+                );
+              }
+            }
+
+            // Repoint compatible LedgerTransfer evidence before twin merge.
+            // Clear loser.ledgerTransferId first to vacate the partial unique index
+            // (FinancialTransaction_ledgerTransferId_{positive,negative}_evidence_key)
+            // before setting keeper.ledgerTransferId.
+            if (loser.ledgerTransferId !== null) {
+              const transferId = loser.ledgerTransferId;
+              await q
+                .update(financialTransaction)
+                .set({ ledgerTransferId: null, updatedAt: now })
+                .where(eq(financialTransaction.id, loserId));
+
+              const transferAudits: AuditEntryInput[] = [
+                {
+                  entityKind: "financialTransaction",
+                  entityId: loserId,
+                  action: "update",
+                  changes: {
+                    ledgerTransferId: { from: transferId, to: null },
+                  },
+                },
+              ];
+
+              if (keeper.ledgerTransferId === null) {
+                await q
+                  .update(financialTransaction)
+                  .set({ ledgerTransferId: transferId, updatedAt: now })
+                  .where(eq(financialTransaction.id, keepId));
+                transferAudits.push({
+                  entityKind: "financialTransaction",
+                  entityId: keepId,
+                  action: "update",
+                  changes: {
+                    ledgerTransferId: { from: null, to: transferId },
+                  },
+                });
+                await touchUpdatedAt(tx, ledgerTransfer, [transferId]);
+                repointedTransfers += 1;
+              }
+
+              await logAuditEntries(tx, actor, transferAudits);
+            }
+
+            const twinResult = await mergeTwinFinancialTransactions(
+              tx,
+              keepId,
+              loserId,
+              actor,
+              { allowKeeperTransferEvidence: true, skipDownstream: true },
+            );
+            if (twinResult.promotedToPosted) postedKeeperKind = keeper.kind;
+
+            if (movedPurchaseIdsToTouch.length > 0) {
+              await touchUpdatedAt(tx, purchase, movedPurchaseIdsToTouch);
+            }
+
+            deletedIds.push(
+              parseShortcodeFor(
+                "financialTransaction",
+                twinResult.loserShortcode,
               ),
             );
-          const needed = await copyAllocationStillNeeded(
-            tx,
-            loserId,
-            loser.shortcode,
-            keeper.shortcode,
-          );
-          if (needed) throw createAppError("CONSTRAINT_VIOLATION", needed);
-          await dedupeDuplicateAllocationsOnKeeper(
-            tx,
-            keepId,
-            loserId,
-            postFoldAllocs.filter((a) => a.transactionId === keepId),
-            postFoldAllocs.filter((a) => a.transactionId === loserId),
-            actor,
-          );
-        }
-      }
+            repointedAllocations += twinResult.repointedAllocations;
+            repointedSourceRecords += twinResult.repointedSourceRecords;
+            repointedExpenses += twinResult.repointedExpenses;
+          }
 
-      // Repoint compatible LedgerTransfer evidence before twin merge.
-      // Clear loser.ledgerTransferId first to vacate the partial unique index
-      // (FinancialTransaction_ledgerTransferId_{positive,negative}_evidence_key)
-      // before setting keeper.ledgerTransferId.
-      if (loser.ledgerTransferId !== null) {
-        const transferId = loser.ledgerTransferId;
-        await q
-          .update(financialTransaction)
-          .set({ ledgerTransferId: null, updatedAt: now })
-          .where(eq(financialTransaction.id, loserId));
+          // Finish folding every twin before reconciliation can change allocations.
+          if (postedKeeperKind) {
+            await runDownstreamConvergence(
+              tx,
+              { id: keepId, kind: postedKeeperKind },
+              actor,
+            );
+            await snapAllocatedForeignPurchasesAfterCommit(tx, keepId);
+          }
 
-        const transferAudits: AuditEntryInput[] = [
-          {
-            entityKind: "financialTransaction",
-            entityId: loserId,
-            action: "update",
-            changes: {
-              ledgerTransferId: { from: transferId, to: null },
+          return {
+            keepEntityId: keepId,
+            mergeSummary: {
+              keepId: input.keepId,
+              deletedIds,
+              merged: deletedIds.length,
+              foldedPurchases,
+              repointedAllocations,
+              repointedSourceRecords,
+              repointedExpenses,
+              repointedTransfers,
             },
-          },
-        ];
-
-        if (keeper.ledgerTransferId === null) {
-          await q
-            .update(financialTransaction)
-            .set({ ledgerTransferId: transferId, updatedAt: now })
-            .where(eq(financialTransaction.id, keepId));
-          transferAudits.push({
-            entityKind: "financialTransaction",
-            entityId: keepId,
-            action: "update",
-            changes: {
-              ledgerTransferId: { from: null, to: transferId },
-            },
-          });
-          await touchUpdatedAt(tx, ledgerTransfer, [transferId]);
-          repointedTransfers += 1;
-        }
-
-        await logAuditEntries(tx, actor, transferAudits);
-      }
-
-      const twinResult = await mergeTwinFinancialTransactions(
-        tx,
-        keepId,
-        loserId,
-        actor,
-        { allowKeeperTransferEvidence: true, skipDownstream: true },
-      );
-      if (twinResult.promotedToPosted) postedKeeperKind = keeper.kind;
-
-      if (movedPurchaseIdsToTouch.length > 0) {
-        await touchUpdatedAt(tx, purchase, movedPurchaseIdsToTouch);
-      }
-
-      deletedIds.push(
-        parseShortcodeFor("financialTransaction", twinResult.loserShortcode),
-      );
-      repointedAllocations += twinResult.repointedAllocations;
-      repointedSourceRecords += twinResult.repointedSourceRecords;
-      repointedExpenses += twinResult.repointedExpenses;
-    }
-
-    // Finish folding every twin before reconciliation can change allocations.
-    if (postedKeeperKind) {
-      await runDownstreamConvergence(
-        tx,
-        { id: keepId, kind: postedKeeperKind },
-        actor,
-      );
-      await snapAllocatedForeignPurchasesAfterCommit(tx, keepId);
-    }
-
-    return {
-      keepEntityId: keepId,
-      mergeSummary: {
-        keepId: input.keepId,
-        deletedIds,
-        merged: deletedIds.length,
-        foldedPurchases,
-        repointedAllocations,
-        repointedSourceRecords,
-        repointedExpenses,
-        repointedTransfers,
-      },
-    };
+          };
+        }),
+    );
+    return value;
   });
 }
 

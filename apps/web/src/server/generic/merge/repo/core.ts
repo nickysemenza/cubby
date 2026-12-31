@@ -23,6 +23,7 @@ import type { IncomingEdge } from "~/server/db/entity-incoming-edges";
 import type { IncomingEdgeKey } from "~/server/db/entity-incoming-edges";
 import { INCOMING_EDGES } from "~/server/db/entity-incoming-edges";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { currentWriteReceiptId } from "~/server/db/write-recorder";
 import {
   loadPurchaseOrderIdentityGuard,
   loadShipmentIdentityGuard,
@@ -264,7 +265,15 @@ export const finalizeMerge = async <E extends RemovableEntity>(
   // That is the one difference from every other removal path — and the reason
   // `cascadeRemoval`'s audit sink is mandatory rather than optional.
   const entries: AuditEntryInput[] = [];
-  const survivorChanges = args.survivorChanges ?? {};
+  const receiptId = currentWriteReceiptId();
+  const survivorChanges: MergeAuditChanges = {
+    ...args.survivorChanges,
+    ...(receiptId &&
+    args.survivorChanges &&
+    "mergedFrom" in args.survivorChanges
+      ? { mergeReceiptId: { from: null, to: receiptId } }
+      : {}),
+  };
   if (actor && Object.keys(survivorChanges).length > 0) {
     entries.push({
       entityKind: entity,

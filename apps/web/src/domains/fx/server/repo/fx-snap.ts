@@ -87,6 +87,27 @@ export async function collectForeignPurchaseFxSnaps<T>(
   return { value, purchaseIds: [...collected] };
 }
 
+/**
+ * Run `work` inside an already-open money-locked transaction and execute every
+ * collected foreign-Purchase FX snap inside that same transaction (before
+ * commit and before any enclosing write receipt seals). Nested calls defer to
+ * the outer collector so one outer merge snaps once at the end.
+ */
+export async function withInTransactionForeignPurchaseFx<T>(
+  txDb: Database,
+  actor: ActorContext,
+  work: () => Promise<T>,
+): Promise<T> {
+  if (deferredFxSnapCollector.getStore()) {
+    return work();
+  }
+  const { value, purchaseIds } = await collectForeignPurchaseFxSnaps(work);
+  if (purchaseIds.length > 0) {
+    await snapForeignPurchasesFxInTransaction(txDb, purchaseIds, actor);
+  }
+  return value;
+}
+
 async function executeForeignPurchaseFxSnap(
   tx: DrizzleTransaction,
   ids: readonly PurchaseId[],
