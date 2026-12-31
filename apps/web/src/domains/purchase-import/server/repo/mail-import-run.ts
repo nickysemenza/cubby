@@ -3167,7 +3167,7 @@ async function attemptedEmailIdsAtRevision(
     )
     SELECT e.id
     FROM attempted_sources source
-    JOIN "Email" e ON e."orderMailId" = source."orderMailId"::uuid
+    JOIN "Email" e ON e."orderMailId"::text = source."orderMailId"
       AND e."ledgerPartyId" = source."ledgerPartyId"
       AND e.checksum = source.checksum`);
   return rows.map((row) => row.id);
