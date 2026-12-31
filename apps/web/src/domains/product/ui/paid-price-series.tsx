@@ -187,15 +187,26 @@ export function PaidPriceCell({ id }: { id: string }) {
   const context = useContext(Prices);
   const series = context?.byProduct.get(id);
   if (!series && context?.failedIds.has(id)) {
+    const label = context.retrying
+      ? SHARED_COPY.loading.retrying
+      : SHARED_COPY.failure.retry;
+    // A failed cell must not outgrow the loaded column, or every column shifts.
     return (
-      <output className="inline-flex items-center justify-end gap-1.5 text-xs text-warning-ink">
+      <output
+        className="inline-flex items-center justify-end gap-1 text-xs text-warning-ink"
+        title="Receipts unavailable"
+      >
         <WarningIcon aria-hidden className="size-3.5 shrink-0" />
-        <span>Receipts unavailable</span>
+        <span>
+          <span className="sr-only">Receipts </span>Unavailable
+        </span>
         <Button
           type="button"
           variant="link"
           size="xs"
-          className="h-auto px-0 text-xs"
+          className="h-auto px-0"
+          aria-label={label}
+          title={label}
           disabled={context.retrying}
           onClick={(event) => {
             event.stopPropagation();
@@ -203,9 +214,6 @@ export function PaidPriceCell({ id }: { id: string }) {
           }}
         >
           <RefreshIcon aria-hidden className="size-3" />
-          {context.retrying
-            ? SHARED_COPY.loading.retrying
-            : SHARED_COPY.failure.retry}
         </Button>
       </output>
     );
