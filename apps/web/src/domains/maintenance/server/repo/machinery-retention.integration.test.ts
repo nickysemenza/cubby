@@ -4220,7 +4220,7 @@ describe("machinery retention", () => {
     const oldAt = daysAgo(45);
     const olderAt = daysAgo(50);
 
-    const waitForBlockedAdvisoryLock = async () => {
+    const waitForBlockedAdvisoryLock = async (holderPid: number) => {
       const deadline = Date.now() + 5_000;
       while (Date.now() < deadline) {
         const { rows } = await db.execute<{ waiting: boolean }>(sql`
@@ -4228,7 +4228,7 @@ describe("machinery retention", () => {
             SELECT 1 FROM pg_locks
             WHERE locktype = 'advisory'
               AND NOT granted
-              AND pid <> pg_backend_pid()
+              AND ${holderPid}::int = ANY(pg_blocking_pids(pid))
           ) AS waiting
         `);
         if (rows[0]?.waiting) return;
@@ -4274,8 +4274,8 @@ describe("machinery retention", () => {
       })
       .returning({ id: emailClassificationObservation.id });
 
-    let signalCompactGate!: () => void;
-    const compactGateAcquired = new Promise<void>((resolve) => {
+    let signalCompactGate!: (pid: number) => void;
+    const compactGateAcquired = new Promise<number>((resolve) => {
       signalCompactGate = resolve;
     });
     let allowCompactCommit!: () => void;
@@ -4284,12 +4284,15 @@ describe("machinery retention", () => {
     });
 
     const compactPromise = withEmailEvidenceWrite(ctx.db, async (txDb) => {
-      signalCompactGate();
+      const { rows } = await getDb(txDb).execute<{ pid: number }>(
+        sql`SELECT pg_backend_pid()::int AS pid`,
+      );
+      signalCompactGate(rows[0]!.pid);
       await compactCanCommit;
       return compactOldUnrelatedEmails(txDb, { now });
     });
 
-    await compactGateAcquired;
+    const compactHolderPid = await compactGateAcquired;
 
     let compactReviewSettledEarly = false;
     const compactReviewPromise = reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
@@ -4306,7 +4309,7 @@ describe("machinery retention", () => {
       compactReviewSettledEarly = true;
     });
 
-    await waitForBlockedAdvisoryLock();
+    await waitForBlockedAdvisoryLock(compactHolderPid);
     expect(compactReviewSettledEarly).toBe(false);
 
     allowCompactCommit();
@@ -4363,8 +4366,8 @@ describe("machinery retention", () => {
       ])
       .returning({ id: emailClassificationObservation.id });
 
-    let signalPruneGate!: () => void;
-    const pruneGateAcquired = new Promise<void>((resolve) => {
+    let signalPruneGate!: (pid: number) => void;
+    const pruneGateAcquired = new Promise<number>((resolve) => {
       signalPruneGate = resolve;
     });
     let allowPruneCommit!: () => void;
@@ -4373,12 +4376,15 @@ describe("machinery retention", () => {
     });
 
     const prunePromise = withEmailEvidenceWrite(ctx.db, async (txDb) => {
-      signalPruneGate();
+      const { rows } = await getDb(txDb).execute<{ pid: number }>(
+        sql`SELECT pg_backend_pid()::int AS pid`,
+      );
+      signalPruneGate(rows[0]!.pid);
       await pruneCanCommit;
       return pruneOldClassificationObservations(txDb, { now });
     });
 
-    await pruneGateAcquired;
+    const pruneHolderPid = await pruneGateAcquired;
 
     let pruneReviewSettledEarly = false;
     const pruneReviewPromise = reviewEmailEvidence(ctx.db, kernelCtx(ctx), {
@@ -4395,7 +4401,7 @@ describe("machinery retention", () => {
       pruneReviewSettledEarly = true;
     });
 
-    await waitForBlockedAdvisoryLock();
+    await waitForBlockedAdvisoryLock(pruneHolderPid);
     expect(pruneReviewSettledEarly).toBe(false);
 
     allowPruneCommit();
