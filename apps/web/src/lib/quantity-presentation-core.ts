@@ -477,8 +477,6 @@ export type DualCostItemInput = {
   /** Optional shortfall + package metadata so client-filtered subsets recompute checkout cost dynamically. */
   shortfall?: number | null | undefined;
   presentation?: QuantityPresentation | null | undefined;
-  /** True when recorded pantry stock was allocated toward this item's need. */
-  hasAllocatedStock?: boolean;
 };
 
 export type DualCostSummary = {
@@ -490,8 +488,6 @@ export type DualCostSummary = {
   overageDelta: number;
   /** True when `overageDelta` is at least $0.05 either way. */
   hasOverages: boolean;
-  /** True when at least one compared item used recorded pantry stock. */
-  hasAllocatedStock: boolean;
   /** Items with either cost. */
   pricedCount: number;
   totalCount: number;
@@ -524,7 +520,6 @@ export function computeDualCost(
   let checkoutTotal = 0;
   let overageDelta = 0;
   let comparisonScale = 0;
-  let hasAllocatedStock = false;
   let pricedCount = 0;
   let checkoutUnknownCount = 0;
   let usedUnknownCount = 0;
@@ -563,7 +558,6 @@ export function computeDualCost(
     else if (used != null) {
       overageDelta += checkout - used;
       comparisonScale += Math.max(Math.abs(checkout), Math.abs(used));
-      if (item.hasAllocatedStock) hasAllocatedStock = true;
     }
   }
 
@@ -573,10 +567,9 @@ export function computeDualCost(
     checkoutTotal,
     overageDelta,
     // Show dual cost whenever whole-package checkout differs from used cost by
-    // at least $0.05 in either direction (package overage, pantry stock, or a
-    // difference between average unit prices and the package price).
+    // at least $0.05 in either direction: leftovers make it higher, and a
+    // package cheaper than the average price makes it lower.
     hasOverages: isMeaningfulCostDelta(overageDelta, comparisonScale),
-    hasAllocatedStock,
     pricedCount,
     totalCount,
     unpricedCount: totalCount - pricedCount,

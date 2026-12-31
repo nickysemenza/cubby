@@ -2,7 +2,6 @@ import { needRowLabel } from "@cubby/schemas/availability";
 import { cn } from "cn";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { hasAllocatedPantryStock } from "~/lib/meal-shopping-rules";
 import type { UnitSystemPreference } from "~/lib/quantity-presentation";
 import { DualCostCell } from "~/ui/data-ink/dual-cost-display";
 import {
@@ -96,7 +95,6 @@ export function ShoppingCard({
                 <DualCostCell
                   usedCost={item.estimatedCost}
                   checkoutCost={item.checkoutCost}
-                  hasAllocatedStock={hasAllocatedPantryStock(item)}
                   emphasize="checkout"
                   className="text-xs"
                 />

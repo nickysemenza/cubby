@@ -5,29 +5,15 @@ import type { DualCostSummary } from "~/lib/quantity-presentation";
 import { isMeaningfulCostDelta } from "~/lib/quantity-presentation-core";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
-function deltaBreakdown(
-  delta: number,
-  hasAllocatedStock: boolean,
-): { label: string; value: string } | null {
-  if (delta > 0) {
-    return {
-      label: "Package overage",
-      value: `+${formatCurrency(delta)}`,
-    };
-  }
-  if (delta < 0) {
-    if (hasAllocatedStock) {
-      return {
-        label: "Saved from pantry",
-        value: formatCurrency(Math.abs(delta)),
-      };
-    }
-    return {
-      label: "Difference",
-      value: `-${formatCurrency(Math.abs(delta))}`,
-    };
-  }
-  return null;
+/**
+ * Checkout minus used. Both cover the same amount left to buy, so a lower
+ * checkout means this package is cheaper than the average price, not a saving
+ * from the pantry.
+ */
+function deltaBreakdown(delta: number) {
+  return delta < 0
+    ? { label: "Difference", value: `-${formatCurrency(-delta)}` }
+    : { label: "Package overage", value: `+${formatCurrency(delta)}` };
 }
 
 /**
@@ -52,10 +38,7 @@ export function DualCostSummaryInline({
       ? "Unknown"
       : `~${formatCurrency(summary.usedTotal)}${summary.usedUnknownCount > 0 ? " (partial)" : ""}`;
   const checkoutText = `~${formatCurrency(summary.checkoutTotal)}`;
-  const breakdown = deltaBreakdown(
-    summary.overageDelta,
-    Boolean(summary.hasAllocatedStock),
-  );
+  const breakdown = deltaBreakdown(summary.overageDelta);
 
   // A partial checkout total is shown beside the used total, with what it omits.
   const anyCheckout = summary.checkoutUnknownCount < summary.pricedCount;
@@ -127,16 +110,11 @@ export function DualCostSummaryInline({
                 <span className="text-right font-mono font-medium tabular-nums">
                   {checkoutText}
                 </span>
-                {breakdown ? (
-                  <>
-                    <span className="text-background/75">
-                      {breakdown.label}
-                    </span>
-                    <span className="text-right font-mono text-background/75 tabular-nums">
-                      {breakdown.value}
-                    </span>
-                  </>
-                ) : null}
+
+                <span className="text-background/75">{breakdown.label}</span>
+                <span className="text-right font-mono text-background/75 tabular-nums">
+                  {breakdown.value}
+                </span>
               </>
             ) : null}
           </div>
@@ -162,14 +140,11 @@ export function DualCostSummaryInline({
 export function DualCostCell({
   usedCost,
   checkoutCost,
-  hasAllocatedStock = false,
   emphasize = "checkout",
   className,
 }: {
   usedCost: number | null | undefined;
   checkoutCost?: number | null | undefined;
-  /** True when recorded pantry stock was allocated toward this item's need. */
-  hasAllocatedStock?: boolean;
   /** `"checkout"` leads with store cost (Shopping List); `"used"` leads with recipe consumption cost (Meal detail). */
   emphasize?: "checkout" | "used";
   className?: string;
@@ -207,7 +182,7 @@ export function DualCostCell({
     delta,
     Math.max(Math.abs(effectiveUsed), Math.abs(effectiveCheckout)),
   );
-  const breakdown = deltaBreakdown(delta, hasAllocatedStock);
+  const breakdown = deltaBreakdown(delta);
 
   const primary = emphasize === "checkout" ? effectiveCheckout : effectiveUsed;
   const secondary =
@@ -245,14 +220,11 @@ export function DualCostCell({
           <span className="text-right font-mono font-medium tabular-nums">
             ~{formatCurrency(effectiveCheckout)}
           </span>
-          {breakdown ? (
-            <>
-              <span className="text-background/75">{breakdown.label}</span>
-              <span className="text-right font-mono text-background/75 tabular-nums">
-                {breakdown.value}
-              </span>
-            </>
-          ) : null}
+
+          <span className="text-background/75">{breakdown.label}</span>
+          <span className="text-right font-mono text-background/75 tabular-nums">
+            {breakdown.value}
+          </span>
         </div>
       }
     >

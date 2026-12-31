@@ -24,14 +24,9 @@ it("shows a five-cent checkout overage despite subtraction rounding", () => {
   expect(screen.getByText("+$0.05")).toBeTruthy();
 });
 
-it("keeps both cell amounts visible when used exceeds checkout without pantry stock and never prints a negative overage", () => {
+it("keeps both cell amounts visible when used exceeds checkout and never prints a negative overage", () => {
   render(
-    <DualCostCell
-      emphasize="checkout"
-      usedCost={10}
-      checkoutCost={9.6}
-      hasAllocatedStock={false}
-    />,
+    <DualCostCell emphasize="checkout" usedCost={10} checkoutCost={9.6} />,
   );
   expect(screen.getByText("~$9.60")).toBeTruthy();
   expect(screen.getByText("(used ~$10)")).toBeTruthy();
@@ -40,29 +35,12 @@ it("keeps both cell amounts visible when used exceeds checkout without pantry st
   expect(tooltip.textContent).toContain("Difference");
   expect(tooltip.textContent).toContain("-$0.40");
   expect(tooltip.textContent).not.toMatch(/overage/i);
-  expect(tooltip.textContent).not.toMatch(/pantry/i);
 });
 
-it("attributes a negative cell difference to the pantry only when stock was allocated", () => {
-  render(
-    <DualCostCell
-      emphasize="checkout"
-      usedCost={10}
-      checkoutCost={5}
-      hasAllocatedStock
-    />,
-  );
-  fireEvent.pointerEnter(screen.getByText("~$5").parentElement!);
-  const tooltip = screen.getByRole("tooltip");
-  expect(tooltip.textContent).toContain("Saved from pantry");
-  expect(tooltip.textContent).toContain("$5");
-  expect(tooltip.textContent).not.toMatch(/overage/i);
-});
-
-it("shows neutral Difference in summary tooltip when used exceeds checkout with no pantry stock", () => {
+it("shows neutral Difference in summary tooltip when used exceeds checkout", () => {
   const summary = computeDualCost([
-    { estimatedCost: 12, checkoutCost: 9.5, hasAllocatedStock: false },
-    { estimatedCost: 3.5, checkoutCost: 4, hasAllocatedStock: false },
+    { estimatedCost: 12, checkoutCost: 9.5 },
+    { estimatedCost: 3.5, checkoutCost: 4 },
   ]);
   render(<DualCostSummaryInline summary={summary} />);
   expect(screen.getByText("to buy")).toBeTruthy();
@@ -73,20 +51,5 @@ it("shows neutral Difference in summary tooltip when used exceeds checkout with 
   const tooltip = screen.getByRole("tooltip");
   expect(tooltip.textContent).toContain("Difference");
   expect(tooltip.textContent).toContain("-$2");
-  expect(tooltip.textContent).not.toMatch(/overage/i);
-  expect(tooltip.textContent).not.toMatch(/pantry/i);
-});
-
-it("shows Saved from pantry in summary tooltip when stock was allocated", () => {
-  const summary = computeDualCost([
-    { estimatedCost: 10, checkoutCost: 5, hasAllocatedStock: true },
-  ]);
-  render(<DualCostSummaryInline summary={summary} />);
-  fireEvent.pointerEnter(
-    screen.getByText("to buy").closest("span.cursor-help")!,
-  );
-  const tooltip = screen.getByRole("tooltip");
-  expect(tooltip.textContent).toContain("Saved from pantry");
-  expect(tooltip.textContent).toContain("$5");
   expect(tooltip.textContent).not.toMatch(/overage/i);
 });
