@@ -24,6 +24,7 @@ import {
   workflowRunControlledBy,
 } from "~/domains/run/server/repo/control-scope";
 import { runPurposePolicy } from "~/domains/run/server/repo/purpose-policy-rules";
+import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
 import { parkedMailDiscoveryPredicate } from "~/domains/run/server/repo/work-attention";
 import { workRunVisibleTo } from "~/domains/run/server/repo/work-owners";
 import { quietHoursEnd } from "~/lib/household-date";
@@ -70,6 +71,10 @@ type ActiveRunRow = {
   purpose: string;
   failureCode: string | null;
   waitingUntil: string | null;
+  /** When a queued step runs again (`deferRunStep`). */
+  deferredUntil: string | null;
+  /** Set once a member asked for the Run or promoted it with Run now. */
+  memberRequestedAt: string | null;
   routine: boolean;
   /** Narrow owner check so only the Run's member sees the OAuth authorization wait prompt. */
   ownedByViewer: boolean;
@@ -77,15 +82,35 @@ type ActiveRunRow = {
   controlledByViewer: boolean;
 };
 
+/** The queue counts whole seconds, so a quiet-hours deferral lands near its end. */
+const QUIET_END_TOLERANCE_MS = 60_000;
+const QUIET_REASON = "Waiting for quiet hours to end";
+
+/** The instant in ms, or null when absent, invalid or already past. */
+function futureMs(value: string | null, nowMs: number): number | null {
+  const ms = value ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) && ms > nowMs ? ms : null;
+}
+
 function runReason(
   row: ActiveRunRow,
-  quietHold: boolean,
-  rateLimited: boolean,
-  waitingForEligibility: boolean,
+  wait: {
+    rateLimited: boolean;
+    quietHold: boolean;
+    /** The step's deferral, when that is what the Run waits on last. */
+    deferral: "quiet_hours" | "retry" | null;
+    waitingForEligibility: boolean;
+  },
 ): string {
-  if (rateLimited) return "Waiting for a provider rate limit";
-  if (quietHold) return "Waiting for quiet hours to end";
-  if (waitingForEligibility)
+  if (wait.rateLimited) return "Waiting for a provider rate limit";
+  // A sign-in or an offline device needs the member, whatever its next check.
+  const needsMember =
+    row.status === runStatus.enum.paused_auth ||
+    row.status === runStatus.enum.paused_offline;
+  if (wait.deferral === "retry" && !needsMember) return "Waiting to retry";
+  if (wait.quietHold || (wait.deferral === "quiet_hours" && !needsMember))
+    return QUIET_REASON;
+  if (wait.waitingForEligibility)
     return row.purpose === "shop_sync"
       ? "Waiting for Shop to become eligible"
       : "Paused until eligible";
@@ -111,14 +136,23 @@ function runItem(
   viewerCanRunNow: boolean,
   nowMs: number,
 ): Item {
-  const waitingUntilMs = row.waitingUntil ? Date.parse(row.waitingUntil) : NaN;
-  const eligibleAt =
-    Number.isFinite(waitingUntilMs) && waitingUntilMs > nowMs
+  const waitingMs = futureMs(row.waitingUntil, nowMs);
+  const deferredMs = futureMs(row.deferredUntil, nowMs);
+  const deferredLast =
+    deferredMs !== null && (waitingMs === null || deferredMs >= waitingMs);
+  const eligibleAt = deferredLast
+    ? row.deferredUntil
+    : waitingMs !== null
       ? row.waitingUntil
       : null;
+  const deferredToQuietEnd =
+    deferredMs !== null &&
+    quietHoursUntil !== null &&
+    Math.abs(deferredMs - Date.parse(quietHoursUntil)) < QUIET_END_TOLERANCE_MS;
   const rateLimited = row.failureCode === "rate_limited";
+  const routine = row.routine && row.memberRequestedAt === null;
   // A routine Run admitted before quiet hours yields until daylight; a member may promote it.
-  const quietHold = !rateLimited && row.routine && quietHoursUntil !== null;
+  const quietHold = !rateLimited && routine && quietHoursUntil !== null;
   const running = row.status === runStatus.enum.running;
   const parsedPurpose = runPurpose.safeParse(row.purpose);
   const canControl =
@@ -131,19 +165,29 @@ function runItem(
     kind: "run",
     label: row.purpose.replaceAll("_", " "),
     producer: row.purpose,
-    workClass: row.routine ? "routine" : "immediate",
+    workClass: routine ? "routine" : "immediate",
     actor: null,
     state:
       running && !quietHold && !rateLimited && eligibleAt === null
         ? "active"
         : "waiting",
-    reason: runReason(row, quietHold, rateLimited, eligibleAt !== null),
+    reason: runReason(row, {
+      rateLimited,
+      quietHold,
+      deferral: !deferredLast
+        ? null
+        : deferredToQuietEnd
+          ? "quiet_hours"
+          : "retry",
+      waitingForEligibility: waitingMs !== null,
+    }),
     canRunNow:
       viewerCanRunNow &&
       canControl &&
       running &&
       quietHold &&
-      eligibleAt === null &&
+      waitingMs === null &&
+      (deferredMs === null || deferredToQuietEnd) &&
       row.failureCode === null,
     eligibleAt: eligibleAt ?? (quietHold ? quietHoursUntil : null),
     record: null,
@@ -286,7 +330,9 @@ export async function readBackgroundWork(
     readCronGate(),
     q.execute<ActiveRunRow>(sql`
       SELECT r.id::text AS id, r.shortcode, r.status, r.purpose, r."failureCode",
-        r.progress->>'waitingUntil' AS "waitingUntil", r.routine,
+        r.progress->>'waitingUntil' AS "waitingUntil",
+        r.progress->>'deferredUntil' AS "deferredUntil",
+        r.progress->>${PASS_MEMBER_KEY} AS "memberRequestedAt", r.routine,
         ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer.userId)} AS "ownedByViewer",
         ${workflowRunControlledBy(sql`r."actorUserId"`, sql`party."userId"`, viewer)} AS "controlledByViewer"
       FROM "Run" r

@@ -2,6 +2,8 @@ import {
   parseEntityId,
   parseShortcodeFor,
   runEntityId,
+  userId,
+  type UserId,
 } from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
@@ -36,6 +38,7 @@ import { readSenderAttributions } from "~/domains/purchase-money/server/repo/sen
 import { vendorHandlers } from "~/domains/vendor/server/operations.server";
 import { machineryHandlers } from "~/domains/work/server/operations/machinery.server";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { user } from "~/server/db/auth.schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
   account,
@@ -46,6 +49,7 @@ import {
   runOperation,
   vendor as vendorTable,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
@@ -85,6 +89,8 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     subject: string;
     checksum: string;
     claimSenderVendor?: { id: string; name: string } | null;
+    /** The mailbox's member, when not the signed-in one. */
+    userId?: UserId;
   }) {
     const mail = await retainedMailFixture(ctx.db, {
       ledgerPartyId: input.partyId,
@@ -102,7 +108,7 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     });
     const [started] = await startMailImport(ctx.db, {
       ledgerPartyId: input.partyId,
-      userId: ctx.actor.userId,
+      userId: input.userId ?? ctx.actor.userId,
       mailboxId: input.mailboxId,
       messageIds: [mail.id],
     });
@@ -196,6 +202,11 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
       .from(needsYouQuestion)
       .where(eq(needsYouQuestion.kind, "vendor_sender"));
     expect(dbRows).toHaveLength(1);
+    // Senders are the household's, whoever's mailbox raised the question.
+    expect(dbRows[0]).toMatchObject({
+      memberPartyId: null,
+      primaryEntity: "email",
+    });
     expect(dbRows[0]?.dedupeKey).toBe(
       vendorSenderDedupeKey(
         "from@notifications.synth-sport.example",
@@ -1583,6 +1594,156 @@ describe("typed vendor_sender Needs You questions and sender attribution undo", 
     if (retried.ok)
       throw new Error("Expected retry to fail on closed question");
     expect(retried.error.reason).toBe("JOB_NOT_FOUND");
+  });
+
+  it("lets another member confirm and undo a sender, and settle a purchaser, from a mailbox that is not theirs", async () => {
+    vi.spyOn(backgroundJobs, "enqueuePurchaseDiscovery").mockResolvedValue(
+      true,
+    );
+    vi.spyOn(backgroundJobs, "enqueueBackgroundJob").mockResolvedValue(true);
+    const q = getDb(ctx.db);
+    await seedMemberAndMailbox("box-sibling-viewer");
+
+    const ownerId = userId.parse(crypto.randomUUID());
+    await q.insert(user).values({
+      id: ownerId,
+      name: "Synthetic Mailbox Owner",
+      email: "mailbox-owner@example.test",
+    });
+    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Mailbox Owner",
+      kind: "member",
+      userId: ownerId,
+    });
+    const mailboxId = "box-sibling-owner";
+    await q.insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mailboxId,
+      providerId: "google",
+      userId: ownerId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId, enabled: true });
+    const seller = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic Sibling Shop",
+      orderEmailSenders: [],
+    });
+    const sender = "orders@synth-sibling.example";
+    const { emailRow } = await settleUnresolvedIdentityEmail({
+      partyId: owner.id,
+      userId: ownerId,
+      mailboxId,
+      messageId: "msg-sibling-1",
+      sender: `Synthetic Sibling Shop <${sender}>`,
+      subject: "Synthetic Sibling Shop order #601",
+      checksum: "6".repeat(64),
+      claimSenderVendor: null,
+    });
+    const [question] = await q
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.kind, "vendor_sender"));
+    expect(question).toMatchObject({ status: "open", memberPartyId: null });
+
+    const request = {
+      principal: systemPrincipal(
+        requireActor(
+          createTestRequestContext(ctx.db, {
+            auth: { userId: ctx.actor.userId },
+          }),
+        ),
+      ),
+      signal: new AbortController().signal,
+      headers: new Headers(),
+    };
+    const senders = async () =>
+      (
+        await q
+          .select({ senders: vendorTable.orderEmailSenders })
+          .from(vendorTable)
+          .where(eq(vendorTable.id, seller.entityId))
+      )[0]?.senders;
+
+    // A Worker from before this release may still have named the owner.
+    await q
+      .update(needsYouQuestion)
+      .set({ memberPartyId: owner.id })
+      .where(eq(needsYouQuestion.id, question!.id));
+    expect(
+      await machineryHandlers.operations.decide({
+        data: {
+          questionId: question!.id,
+          actionId: `confirm_vendor_sender:${seller.entityId}`,
+        },
+        request,
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await senders()).toEqual([sender]);
+    expect(
+      await q
+        .select({ userId: auditLog.userId })
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.entityId, seller.entityId),
+            eq(auditLog.action, "update"),
+          ),
+        )
+        .limit(1),
+    ).toEqual([{ userId: ctx.actor.userId }]);
+    expect(
+      await purchaseImportHandlers.operations.undoSenderAttribution({
+        data: { questionId: question!.id },
+        request,
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await senders()).toEqual([]);
+
+    const asked = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: `purchaser:email:${emailRow.id}`,
+      kind: "ambiguous_purchaser",
+      clusterKey: `purchaser:email:${emailRow.id}`,
+      prompt: "Who bought this?",
+      primaryEntity: "email",
+      primaryEntityId: emailRow.id,
+      primaryShortcode: emailRow.shortcode,
+      memberPartyId: owner.id,
+      actions: [
+        {
+          id: `purchaser:${owner.id}`,
+          label: "Synthetic Mailbox Owner",
+          kind: "set_purchaser",
+          payload: { emailId: emailRow.id, partyId: owner.id },
+        },
+      ],
+    });
+    expect(
+      await machineryHandlers.operations.decide({
+        data: { questionId: asked!.id, actionId: `purchaser:${owner.id}` },
+        request,
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await q
+        .select()
+        .from(needsYouQuestion)
+        .where(eq(needsYouQuestion.id, asked!.id)),
+    ).toMatchObject([
+      { status: "answered", answeredByUserId: ctx.actor.userId },
+    ]);
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(
+          and(
+            eq(decision.subject, `email:${emailRow.id}`),
+            eq(decision.slot, "purchaser"),
+          ),
+        ),
+    ).toMatchObject([
+      { actorId: ctx.actor.userId, value: { partyId: owner.id } },
+    ]);
   });
 
   it("rejects mixed questionId + receipt fields on purchaseImport.undoSenderAttribution", async () => {

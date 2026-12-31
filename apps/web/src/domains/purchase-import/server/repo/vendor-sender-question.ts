@@ -929,7 +929,8 @@ export async function syncVendorSenderNeedsYouForEmail(
     secondaryEntity: "vendor",
     secondaryEntityId: candidate.id,
     secondaryShortcode: candidate.shortcode,
-    memberPartyId: row.ledgerPartyId,
+    // Vendor senders are household-wide, whoever's mail raised the question.
+    memberPartyId: null,
     actions: [
       {
         id: `confirm_vendor_sender:${candidate.id}`,

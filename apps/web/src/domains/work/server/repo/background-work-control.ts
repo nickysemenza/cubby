@@ -83,6 +83,8 @@ export async function runBackgroundWorkNow(
         eq(runTable.status, runStatus.enum.running),
         isNull(runTable.retiredAt),
         isNull(runTable.failureCode),
+        // Two members may press Run now at once; only the first promotes it.
+        sql`${runTable.progress}->>${PASS_MEMBER_KEY} IS NULL`,
         notDeleted(runTable),
       ),
     )

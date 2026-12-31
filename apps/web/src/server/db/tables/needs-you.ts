@@ -158,22 +158,35 @@ export const needsYouQuestion = pgTable(
  */
 export const isRepairQuestion = sql<boolean>`coalesce(${needsYouQuestion.metadata} ? 'repairAsk' OR ${needsYouQuestion.metadata} ? 'repairAsks', false)`;
 
-/** Repair asks stay private to their member and require a live resolution check. */
+/**
+ * Open questions this viewer may see. `directMember` says the member is acting
+ * (`isDirectMember`), which opens every ordinary question in the household;
+ * without it a viewer gets shared questions and `memberPartyId`'s own. Repair
+ * asks stay private to their member, whose signed-in browser the repair uses,
+ * and require a live resolution check.
+ */
 export const openQuestionForMember = (
   memberPartyId?: string | null,
   pendingRepair?: SQL,
-) =>
-  and(
+  directMember = false,
+) => {
+  const own = memberPartyId
+    ? eq(needsYouQuestion.memberPartyId, memberPartyId)
+    : undefined;
+  return and(
     eq(needsYouQuestion.status, needsYouQuestionStatus.enum.open),
     or(
-      and(isNull(needsYouQuestion.memberPartyId), not(isRepairQuestion)),
-      memberPartyId
-        ? and(
-            eq(needsYouQuestion.memberPartyId, memberPartyId),
-            or(not(isRepairQuestion), pendingRepair),
-          )
+      and(
+        not(isRepairQuestion),
+        own && directMember
+          ? undefined
+          : or(isNull(needsYouQuestion.memberPartyId), own),
+      ),
+      own && pendingRepair
+        ? and(isRepairQuestion, own, pendingRepair)
         : undefined,
     ),
   );
+};
 
 export type NeedsYouQuestionRow = typeof needsYouQuestion.$inferSelect;

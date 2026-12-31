@@ -174,7 +174,8 @@ export async function ensureRun(
   const existingProgress = asProgressObject(input.progress);
   const existingAttempt = readProgressAttempt(existingProgress);
   // Stamp `attempt: 1` for RunDO-hosted runs so fence generation matches from turn 1.
-  // Never add extra keys to `mail_reclassify` progress (`mailReclassificationCheckpoint` is strict).
+  // `mail_reclassify` keeps its receipts beside this recovery metadata
+  // (`mailReclassificationCheckpoint`), but never gets `memberRequestedAt`.
   const stampedProgress: Record<string, unknown> | null = hostedActorPurpose
     ? {
         ...existingProgress,
@@ -185,7 +186,7 @@ export async function ensureRun(
       }
     : null;
   // SAFETY: `Run.progress` is stored as JSONB; stamping `attempt` (and `memberRequestedAt`
-  // for non-strict purposes) onto an existing or fresh progress object preserves typed fields.
+  // except on `mail_reclassify`) onto an existing or fresh progress object preserves typed fields.
   const initialProgress: RunProgress | null = stampedProgress
     ? (stampedProgress as RunProgress)
     : (input.progress ?? null);

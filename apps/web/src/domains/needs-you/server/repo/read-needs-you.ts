@@ -6,7 +6,6 @@ import {
   needsYouMissingFactSchema,
   needsYouQuestionWireSchema,
   shortcodeEntitySchema,
-  type NeedsYouDomain,
   type NeedsYouListResponse,
   type NeedsYouQuestionWire,
   type NeedsYouSummaryGroup,
@@ -17,6 +16,7 @@ import { z } from "zod";
 import {
   countOpenNeedsYouQuestions,
   openNeedsYouInScope,
+  type NeedsYouScope,
 } from "~/domains/needs-you/server/repo/needs-you";
 import type { Database } from "~/server/db/database";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -203,27 +203,25 @@ function toWireQuestion(
  */
 export async function readNeedsYouQuestions(
   db: Database,
-  options?: {
-    memberPartyId?: string | null;
+  options?: NeedsYouScope & {
     questionId?: string;
     clusterKey?: string | null;
     urgency?: NeedsYouQuestionUrgency | null;
-    domain?: NeedsYouDomain | null;
     limit?: number;
     offset?: number;
   },
 ): Promise<NeedsYouListResponse> {
   const q = repositoryQueries(db);
-  const { memberPartyId, domain } = options ?? {};
+  const { memberPartyId, directMember, domain } = options ?? {};
   const baseWhere = and(
-    openNeedsYouInScope({ memberPartyId, domain }),
+    openNeedsYouInScope({ memberPartyId, directMember, domain }),
     options?.urgency
       ? eq(needsYouQuestion.urgency, options.urgency)
       : undefined,
   );
 
   const [bandCounts, clusterRows] = await Promise.all([
-    countOpenNeedsYouQuestions(db, memberPartyId, domain),
+    countOpenNeedsYouQuestions(db, memberPartyId, domain, directMember),
     q
       .select({
         clusterKey: needsYouQuestion.clusterKey,
