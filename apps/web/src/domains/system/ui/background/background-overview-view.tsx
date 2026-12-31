@@ -285,6 +285,7 @@ export function BackgroundOverviewView({
               runsByHour={data.runsByHour}
               activeItems={data.activeNow.items}
               recentEvents={data.recentEvents}
+              stuckItems={data.stuck.items}
               selectedAccountId={selectedAccountId}
               onSelectAccount={(accountId) => setAccount(accountId)}
               onOpenWhyEvent={openWhyEvent}

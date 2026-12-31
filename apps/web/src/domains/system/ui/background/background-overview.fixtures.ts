@@ -987,6 +987,7 @@ export function buildSyntheticBackgroundOverview(
             error: "Blocked until Nov 15, 2:15 PM",
             at: "2026-11-15T20:10:00.000Z",
             controlledByViewer: true,
+            needsMemberAction: false,
           },
           {
             kind: "photo_inventory",
@@ -998,6 +999,7 @@ export function buildSyntheticBackgroundOverview(
             error: "Synthetic extraction error",
             at: "2026-11-13T18:00:00.000Z",
             controlledByViewer: true,
+            needsMemberAction: false,
           },
         ],
       },

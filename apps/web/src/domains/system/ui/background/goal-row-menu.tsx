@@ -26,18 +26,16 @@ import { LazyMoreMenu } from "~/ui/surfaces/more-menu-trigger";
 
 type RowDialogKind = "fill_gaps" | "import_mail_history";
 
-function buildChargesSearch(
-  account: BackgroundGoalAccount,
-  merchant: string | null,
-) {
-  const merchantExact = merchant
-    ? joinFilterList([encodeFilterLiteral(merchant)])
-    : FILTER_NONE;
-  const accountOwner = account.memberShortcode ?? FILTER_NONE;
+/** The transactions filter that lists exactly the charges a merchant row counts. */
+export function chargesSearch(account: BackgroundGoalAccount) {
+  if (account.measures?.kind !== "charges") return null;
+  const { merchant } = account.measures;
   return {
     unmatchedPurchaseCharge: "true",
-    merchantExact,
-    accountOwner,
+    merchantExact: merchant
+      ? joinFilterList([encodeFilterLiteral(merchant)])
+      : FILTER_NONE,
+    accountOwner: account.memberShortcode ?? FILTER_NONE,
   };
 }
 
@@ -143,16 +141,12 @@ function GoalRowMenuItems({
       );
 
     case "match_payments": {
-      if (account?.measures?.kind !== "charges") return null;
+      const search = account && chargesSearch(account);
+      if (!search) return null;
       return (
         <>
           <DropdownMenuItem
-            render={
-              <Link
-                to="/financial-transactions"
-                search={buildChargesSearch(account, account.measures.merchant)}
-              />
-            }
+            render={<Link to="/financial-transactions" search={search} />}
           >
             View charges
           </DropdownMenuItem>

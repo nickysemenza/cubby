@@ -251,6 +251,8 @@ const stuckWorkItemSchema = z.object({
   error: textOrNull,
   at: z.iso.datetime(),
   controlledByViewer: z.boolean().default(false),
+  /** True when only a sign-in or authorization by its member moves it on. */
+  needsMemberAction: z.boolean().default(false),
 });
 export type StuckWorkItem = z.infer<typeof stuckWorkItemSchema>;
 

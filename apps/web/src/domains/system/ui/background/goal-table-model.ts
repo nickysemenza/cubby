@@ -4,6 +4,7 @@ import type {
   BackgroundGoalMeasures,
   BackgroundGoalSource,
   BackgroundRecentEvent,
+  StuckWorkItem,
 } from "@cubby/schemas/background-overview";
 
 import { formatCount } from "~/lib/number-format";
@@ -11,59 +12,7 @@ import type { SortState } from "~/ui/primitives/sortable-head";
 
 export type GoalTableKind = BackgroundGoalMeasures["kind"];
 
-export type SortMailColumn = "member" | "sorted" | "waiting" | "donePct";
-export type ImportMailColumn =
-  | "account"
-  | "waiting"
-  | "triedNoOrder"
-  | "failed"
-  | "lastImport";
-export type ItemizeColumn = "account" | "itemized" | "missing" | "status";
-export type ChargesColumn = "merchant" | "charges" | "total";
-export type ResearchColumn = "account" | "researched" | "left" | "failed";
-
-export type GoalTableSortColumn =
-  | SortMailColumn
-  | ImportMailColumn
-  | ItemizeColumn
-  | ChargesColumn
-  | ResearchColumn;
-
 export const DEFAULT_VISIBLE_TABLE_ROWS = 10;
-
-export const DEFAULT_SORT_BY_KIND: Record<
-  GoalTableKind,
-  SortState<GoalTableSortColumn>
-> = {
-  sort_mail: { key: "waiting", direction: "desc" },
-  import_mail: { key: "waiting", direction: "desc" },
-  itemize: { key: "missing", direction: "desc" },
-  charges: { key: "total", direction: "desc" },
-  research: { key: "left", direction: "desc" },
-};
-
-const TEXT_SORT_COLUMNS = new Set<GoalTableSortColumn>([
-  "member",
-  "account",
-  "merchant",
-]);
-
-/** Next sort state when clicking a column header. */
-export function nextSortState<Key extends GoalTableSortColumn>(
-  current: SortState<Key>,
-  column: Key,
-): SortState<Key> {
-  if (current.key === column) {
-    return {
-      key: column,
-      direction: current.direction === "desc" ? "asc" : "desc",
-    };
-  }
-  return {
-    key: column,
-    direction: TEXT_SORT_COLUMNS.has(column) ? "asc" : "desc",
-  };
-}
 
 /** True when a goal's rows are its member sources in a single `sort_mail` table. */
 export function isSortMailGoal(goal: BackgroundGoalEntry): boolean {
@@ -87,13 +36,22 @@ export function sourceAccountsTableKind(
 
 /**
  * Whether a goal needs a household member right now.
- * Uses only structured fields (`state` and `blocker.actor`), never display text.
  * Deliberately off goals, automatic provider retries, and quiet hours are excluded.
  */
-export function isNeedsYouGoal(goal: BackgroundGoalEntry): boolean {
-  if (goal.state === "off") return false;
-  if (goal.blocker?.actor !== "member") return false;
-  return true;
+export function isNeedsYouGoal(
+  goal: BackgroundGoalEntry,
+  stuckItems: readonly StuckWorkItem[],
+): boolean {
+  return (
+    goal.state !== "off" &&
+    (goal.blocker?.actor === "member" ||
+      stuckItems.some(
+        (item) =>
+          item.goalId === goal.id &&
+          item.controlledByViewer &&
+          item.needsMemberAction,
+      ))
+  );
 }
 
 export function rowNoun(kind: GoalTableKind | null, count: number): string {
@@ -119,20 +77,13 @@ export function splitSourceLabel(label: string): {
   };
 }
 
-/**
- * Compare two nullable numbers or strings with nulls always sorted last
- * regardless of direction.
- */
-export function compareNullable(
-  a: number | string | null | undefined,
-  b: number | string | null | undefined,
+/** Nulls sort last in either direction. */
+function compareNullable(
+  a: number | string | null,
+  b: number | string | null,
   direction: "asc" | "desc",
 ): number {
-  const aNull = a == null || (typeof a === "number" && Number.isNaN(a));
-  const bNull = b == null || (typeof b === "number" && Number.isNaN(b));
-  if (aNull && bNull) return 0;
-  if (aNull) return 1;
-  if (bNull) return -1;
+  if (a === null || b === null) return Number(a === null) - Number(b === null);
   const cmp =
     typeof a === "string" && typeof b === "string"
       ? a.localeCompare(b, "en-US", { sensitivity: "base" })
@@ -140,164 +91,254 @@ export function compareNullable(
   return direction === "asc" ? cmp : -cmp;
 }
 
-/** Stable sort preserving original input order when keys tie. */
-export function stableSort<T>(
-  rows: readonly T[],
-  compare: (a: T, b: T) => number,
-): T[] {
-  return rows
-    .map((item, index) => ({ item, index }))
-    .sort((a, b) => compare(a.item, b.item) || a.index - b.index)
-    .map((entry) => entry.item);
+/** One row of a goal's table: an account or merchant, or a member's whole source. */
+export type GoalTableRow = {
+  key: string;
+  label: string;
+  source: BackgroundGoalSource;
+  account: BackgroundGoalAccount | null;
+  measures: BackgroundGoalMeasures | null;
+};
+
+export type GoalTableColumn = {
+  id: string;
+  label: string;
+  format:
+    | "name"
+    | "count"
+    | "failures"
+    | "charges"
+    | "money"
+    | "percent"
+    | "lastImport"
+    | "status";
+  value: (row: GoalTableRow) => number | string | null;
+};
+
+const measure =
+  <Kind extends GoalTableKind>(
+    kind: Kind,
+    read: (
+      measures: Extract<BackgroundGoalMeasures, { kind: Kind }>,
+    ) => number | null,
+  ) =>
+  ({ measures }: GoalTableRow) =>
+    measures?.kind === kind
+      ? read(measures as Extract<BackgroundGoalMeasures, { kind: Kind }>)
+      : null;
+
+const nameColumn = (label: string): GoalTableColumn => ({
+  id: "name",
+  label,
+  format: "name",
+  value: (row) => row.label,
+});
+
+/** Row states worth a word beside the numbers, most urgent last. */
+const STATUS_RANK: Partial<Record<BackgroundGoalAccount["state"], number>> = {
+  paused: 1,
+  running: 2,
+  failed: 3,
+};
+
+/** Every goal table's columns, its first sort, and the sort that breaks ties. */
+export const GOAL_TABLES: Record<
+  GoalTableKind,
+  { sortBy: string; tieBreak?: string; columns: readonly GoalTableColumn[] }
+> = {
+  sort_mail: {
+    sortBy: "waiting",
+    columns: [
+      nameColumn("Member"),
+      {
+        id: "sorted",
+        label: "Sorted",
+        format: "count",
+        value: measure("sort_mail", (m) => m.sorted),
+      },
+      {
+        id: "waiting",
+        label: "Left to sort",
+        format: "count",
+        value: measure("sort_mail", (m) => m.waiting),
+      },
+      {
+        id: "done",
+        label: "Done %",
+        format: "percent",
+        value: measure("sort_mail", (m) =>
+          m.total > 0 ? m.sorted / m.total : null,
+        ),
+      },
+    ],
+  },
+  import_mail: {
+    sortBy: "waiting",
+    tieBreak: "tried",
+    columns: [
+      nameColumn("Account"),
+      {
+        id: "waiting",
+        label: "Waiting",
+        format: "count",
+        value: measure("import_mail", (m) => m.waiting),
+      },
+      {
+        id: "tried",
+        label: "Tried, no order",
+        format: "count",
+        value: measure("import_mail", (m) => m.triedNoOrder),
+      },
+      {
+        id: "failed",
+        label: "Failed",
+        format: "failures",
+        value: measure("import_mail", (m) => m.failed),
+      },
+      {
+        id: "lastImport",
+        label: "Last import",
+        format: "lastImport",
+        value: measure("import_mail", (m) =>
+          m.lastImportAt ? Date.parse(m.lastImportAt) : null,
+        ),
+      },
+    ],
+  },
+  itemize: {
+    sortBy: "missing",
+    columns: [
+      nameColumn("Account"),
+      {
+        id: "itemized",
+        label: "Itemized",
+        format: "count",
+        value: measure("itemize", (m) => m.itemized),
+      },
+      {
+        id: "missing",
+        label: "Missing items",
+        format: "count",
+        value: measure("itemize", (m) => m.missing),
+      },
+      {
+        id: "status",
+        label: "Status",
+        format: "status",
+        value: ({ account }) =>
+          account ? (STATUS_RANK[account.state] ?? null) : null,
+      },
+    ],
+  },
+  charges: {
+    sortBy: "total",
+    columns: [
+      nameColumn("Merchant"),
+      {
+        id: "charges",
+        label: "Charges",
+        format: "charges",
+        value: measure("charges", (m) => m.charges),
+      },
+      {
+        id: "total",
+        label: "Total",
+        format: "money",
+        value: measure("charges", (m) => m.totalCents),
+      },
+    ],
+  },
+  research: {
+    sortBy: "left",
+    columns: [
+      nameColumn("Account"),
+      {
+        id: "researched",
+        label: "Researched",
+        format: "count",
+        value: measure("research", (m) => m.researched),
+      },
+      {
+        id: "left",
+        label: "Left",
+        format: "count",
+        value: measure("research", (m) => m.left),
+      },
+      {
+        id: "failed",
+        label: "Failed",
+        format: "failures",
+        value: measure("research", (m) => m.failed),
+      },
+    ],
+  },
+};
+
+export const defaultGoalTableSort = (
+  kind: GoalTableKind,
+): SortState<string> => ({ key: GOAL_TABLES[kind].sortBy, direction: "desc" });
+
+/** The same column flips direction; a new one starts A to Z for names, else highest first. */
+export const nextGoalTableSort = (
+  current: SortState<string>,
+  column: string,
+): SortState<string> => ({
+  key: column,
+  direction:
+    current.key === column
+      ? current.direction === "desc"
+        ? "asc"
+        : "desc"
+      : column === "name"
+        ? "asc"
+        : "desc",
+});
+
+export function sortGoalTableRows(
+  rows: readonly GoalTableRow[],
+  kind: GoalTableKind,
+  sort: SortState<string>,
+): GoalTableRow[] {
+  const { columns, tieBreak } = GOAL_TABLES[kind];
+  const by = (id: string | undefined) => (a: GoalTableRow, b: GoalTableRow) => {
+    const column = columns.find((candidate) => candidate.id === id);
+    return column
+      ? compareNullable(column.value(a), column.value(b), sort.direction)
+      : 0;
+  };
+  return rows.toSorted((a, b) => by(sort.key)(a, b) || by(tieBreak)(a, b));
 }
 
-/** Rank row states that add meaningful information in the itemize Status column. */
-export function itemizeStatusRank(
-  account: BackgroundGoalAccount,
-): number | null {
-  switch (account.state) {
-    case "failed":
-      return 3;
-    case "running":
-      return 2;
-    case "paused":
-      return 1;
-    default:
-      return null;
-  }
-}
+/** One merchant can appear once per bank spelling and member, so neither alone is a key. */
+export const accountRows = (
+  source: BackgroundGoalSource,
+  accounts: readonly BackgroundGoalAccount[],
+): GoalTableRow[] =>
+  accounts.map((account) => ({
+    key:
+      account.vendorAccountId ??
+      JSON.stringify([
+        account.memberShortcode,
+        account.measures?.kind === "charges"
+          ? account.measures.merchant
+          : account.label,
+      ]),
+    label: account.label,
+    source,
+    account,
+    measures: account.measures,
+  }));
 
-/** Whether an account's status adds information beyond the table's numeric columns. */
-export function hasActionableRowStatus(
-  account: BackgroundGoalAccount,
-): boolean {
-  return (
-    account.state === "running" ||
-    account.state === "failed" ||
-    account.state === "paused"
-  );
-}
-
-export function sortSortMailRows(
+export const memberRows = (
   sources: readonly BackgroundGoalSource[],
-  sort: SortState<SortMailColumn>,
-): BackgroundGoalSource[] {
-  return stableSort(sources, (a, b) => {
-    const ma = a.measures?.kind === "sort_mail" ? a.measures : null;
-    const mb = b.measures?.kind === "sort_mail" ? b.measures : null;
-    switch (sort.key) {
-      case "member":
-        return compareNullable(
-          splitSourceLabel(a.label).lead,
-          splitSourceLabel(b.label).lead,
-          sort.direction,
-        );
-      case "sorted":
-        return compareNullable(ma?.sorted, mb?.sorted, sort.direction);
-      case "waiting":
-        return compareNullable(ma?.waiting, mb?.waiting, sort.direction);
-      case "donePct": {
-        const pa = ma && ma.total > 0 ? ma.sorted / ma.total : null;
-        const pb = mb && mb.total > 0 ? mb.sorted / mb.total : null;
-        return compareNullable(pa, pb, sort.direction);
-      }
-    }
-  });
-}
-
-export function sortImportMailRows(
-  accounts: readonly BackgroundGoalAccount[],
-  sort: SortState<ImportMailColumn>,
-): BackgroundGoalAccount[] {
-  return stableSort(accounts, (a, b) => {
-    const ma = a.measures?.kind === "import_mail" ? a.measures : null;
-    const mb = b.measures?.kind === "import_mail" ? b.measures : null;
-    switch (sort.key) {
-      case "account":
-        return compareNullable(a.label, b.label, sort.direction);
-      case "waiting":
-        return (
-          compareNullable(ma?.waiting, mb?.waiting, sort.direction) ||
-          compareNullable(ma?.triedNoOrder, mb?.triedNoOrder, sort.direction)
-        );
-      case "triedNoOrder":
-        return compareNullable(
-          ma?.triedNoOrder,
-          mb?.triedNoOrder,
-          sort.direction,
-        );
-      case "failed":
-        return compareNullable(ma?.failed, mb?.failed, sort.direction);
-      case "lastImport": {
-        const ta = ma?.lastImportAt ? Date.parse(ma.lastImportAt) : null;
-        const tb = mb?.lastImportAt ? Date.parse(mb.lastImportAt) : null;
-        return compareNullable(ta, tb, sort.direction);
-      }
-    }
-  });
-}
-
-export function sortItemizeRows(
-  accounts: readonly BackgroundGoalAccount[],
-  sort: SortState<ItemizeColumn>,
-): BackgroundGoalAccount[] {
-  return stableSort(accounts, (a, b) => {
-    const ma = a.measures?.kind === "itemize" ? a.measures : null;
-    const mb = b.measures?.kind === "itemize" ? b.measures : null;
-    switch (sort.key) {
-      case "account":
-        return compareNullable(a.label, b.label, sort.direction);
-      case "itemized":
-        return compareNullable(ma?.itemized, mb?.itemized, sort.direction);
-      case "missing":
-        return compareNullable(ma?.missing, mb?.missing, sort.direction);
-      case "status":
-        return compareNullable(
-          itemizeStatusRank(a),
-          itemizeStatusRank(b),
-          sort.direction,
-        );
-    }
-  });
-}
-
-export function sortChargesRows(
-  accounts: readonly BackgroundGoalAccount[],
-  sort: SortState<ChargesColumn>,
-): BackgroundGoalAccount[] {
-  return stableSort(accounts, (a, b) => {
-    const ma = a.measures?.kind === "charges" ? a.measures : null;
-    const mb = b.measures?.kind === "charges" ? b.measures : null;
-    switch (sort.key) {
-      case "merchant":
-        return compareNullable(a.label, b.label, sort.direction);
-      case "charges":
-        return compareNullable(ma?.charges, mb?.charges, sort.direction);
-      case "total":
-        return compareNullable(ma?.totalCents, mb?.totalCents, sort.direction);
-    }
-  });
-}
-
-export function sortResearchRows(
-  accounts: readonly BackgroundGoalAccount[],
-  sort: SortState<ResearchColumn>,
-): BackgroundGoalAccount[] {
-  return stableSort(accounts, (a, b) => {
-    const ma = a.measures?.kind === "research" ? a.measures : null;
-    const mb = b.measures?.kind === "research" ? b.measures : null;
-    switch (sort.key) {
-      case "account":
-        return compareNullable(a.label, b.label, sort.direction);
-      case "researched":
-        return compareNullable(ma?.researched, mb?.researched, sort.direction);
-      case "left":
-        return compareNullable(ma?.left, mb?.left, sort.direction);
-      case "failed":
-        return compareNullable(ma?.failed, mb?.failed, sort.direction);
-    }
-  });
-}
+): GoalTableRow[] =>
+  sources.map((source) => ({
+    key: source.id,
+    label: splitSourceLabel(source.label).lead,
+    source,
+    account: null,
+    measures: source.measures,
+  }));
 
 /**
  * Quiet footnote line under a table when records appear in multiple rows, in

@@ -631,6 +631,9 @@ function shapeRunRows(
         error: desc.error,
         at: row.updatedAt,
         controlledByViewer: row.controlledByViewer,
+        needsMemberAction:
+          row.failureCode === AGENT_AUTHORIZATION_REQUIRED ||
+          row.status === runStatus.enum.paused_auth,
       });
     }
   }

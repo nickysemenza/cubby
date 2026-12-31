@@ -192,6 +192,7 @@ export function projectBackgroundOverview(
         : null,
       at: new Date(entry.updatedAtMs).toISOString(),
       controlledByViewer: snapshot.directMember,
+      needsMemberAction: false,
     };
   });
   const stuckItems = [

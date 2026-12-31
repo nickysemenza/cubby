@@ -5,14 +5,9 @@ import type {
 } from "@cubby/schemas/background-overview";
 import type { EntityRef } from "@cubby/schemas/entity";
 import type { VendorAccountShortcode } from "@cubby/schemas/identifiers";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
-import {
-  type ComponentProps,
-  type KeyboardEvent,
-  type MouseEvent,
-  useMemo,
-  useRef,
-} from "react";
+import { type ComponentProps, type MouseEvent, useMemo, useRef } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { EntityDisplayImagesProvider } from "~/entity/entity-media/entity-display-images";
@@ -30,28 +25,20 @@ import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
 import { sortableColumn, type SortState } from "~/ui/primitives/sortable-head";
 
 import { GoalProgressCell, GoalStateBadge } from "./goal-progress";
-import { GoalRowMenu } from "./goal-row-menu";
+import { chargesSearch, GoalRowMenu } from "./goal-row-menu";
 import {
+  accountRows,
   buildTableFootnote,
-  DEFAULT_SORT_BY_KIND,
   DEFAULT_VISIBLE_TABLE_ROWS,
+  GOAL_TABLES,
+  type GoalTableColumn,
   type GoalTableKind,
-  type GoalTableSortColumn,
-  hasActionableRowStatus,
-  nextSortState,
+  type GoalTableRow,
+  memberRows,
+  nextGoalTableSort,
   rowNoun,
-  sortChargesRows,
-  sortImportMailRows,
-  sortItemizeRows,
-  sortResearchRows,
-  sortSortMailRows,
-  sourceAccountsTableKind,
+  sortGoalTableRows,
   splitSourceLabel,
-  type ChargesColumn,
-  type ImportMailColumn,
-  type ItemizeColumn,
-  type ResearchColumn,
-  type SortMailColumn,
 } from "./goal-table-model";
 
 const COMPACT_HEAD_CLASS =
@@ -62,7 +49,9 @@ const STICKY_NAME_HEAD_CLASS =
 const MENU_HEAD_CLASS = "h-6 w-7 p-0 max-md:w-11 pointer-coarse:w-11";
 const MENU_CELL_CLASS =
   "size-7 p-0 text-right max-md:size-11 pointer-coarse:size-11";
-const FAILED_UNRECORDED_TITLE = "Failed count is not recorded per account";
+/** The name's share of a wide table; the rest is split evenly so numbers stay near their row. */
+const NAME_WIDTH_PERCENT = 36;
+const OTHER_WIDTH_PERCENT = 60;
 
 function isNestedInteractiveTarget(target: EventTarget | null): boolean {
   return (
@@ -72,183 +61,163 @@ function isNestedInteractiveTarget(target: EventTarget | null): boolean {
   );
 }
 
-function collectAccountRefs(
-  accounts: readonly BackgroundGoalAccount[],
-): EntityRef[] {
-  const refs: EntityRef[] = [];
-  for (const account of accounts) {
-    if (account.vendorAccountId) {
-      refs.push({
-        entityKind: "vendorAccount",
-        entityId: account.vendorAccountId,
-      });
-    } else if (account.vendorId) {
-      refs.push({ entityKind: "vendor", entityId: account.vendorId });
-    }
-  }
-  return refs;
+/** The record a row names: its account, else its store, else its member. */
+function rowRecord({ source, account }: GoalTableRow) {
+  if (!account)
+    return source.memberShortcode
+      ? { entity: "ledgerParty" as const, id: source.memberShortcode }
+      : null;
+  if (account.vendorAccountId)
+    return { entity: "vendorAccount" as const, id: account.vendorAccountId };
+  return account.vendorId
+    ? { entity: "vendor" as const, id: account.vendorId }
+    : null;
 }
 
-function AccountIdentityCell({ account }: { account: BackgroundGoalAccount }) {
-  if (account.vendorAccountId) {
-    return (
-      <div className="flex max-w-full min-w-0 items-center">
-        <EntityRefLink
-          entity="vendorAccount"
-          id={account.vendorAccountId}
-          name={account.label}
-        />
-      </div>
-    );
-  }
-  if (account.vendorId) {
-    return (
-      <div className="flex max-w-full min-w-0 items-center">
-        <EntityRefLink
-          entity="vendor"
-          id={account.vendorId}
-          name={account.label}
-        />
-      </div>
-    );
-  }
-  return (
-    <span
-      className="block truncate text-xs text-foreground"
-      title={account.label}
-    >
-      {account.label}
+function NameCell({ row }: { row: GoalTableRow }) {
+  const record = rowRecord(row);
+  return record ? (
+    <div className="flex max-w-full min-w-0 items-center">
+      <EntityRefLink {...record} name={row.label} />
+    </div>
+  ) : (
+    <span className="block truncate text-xs text-foreground" title={row.label}>
+      {row.label}
     </span>
   );
 }
 
-function MemberIdentityCell({ source }: { source: BackgroundGoalSource }) {
-  const { lead } = splitSourceLabel(source.label);
-  if (source.memberShortcode) {
-    return (
-      <div className="flex max-w-full min-w-0 items-center">
-        <EntityRefLink
-          entity="ledgerParty"
-          id={source.memberShortcode}
-          name={lead}
-        />
-      </div>
-    );
-  }
-  return (
-    <span className="block truncate text-xs text-foreground" title={lead}>
-      {lead}
-    </span>
-  );
-}
+const Missing = ({ title }: { title?: string }) => (
+  <span className="text-xs text-muted-foreground" title={title}>
+    —
+  </span>
+);
 
-function CountValue({
-  value,
-  tone = "default",
+const STATUS_TONE: Partial<
+  Record<
+    BackgroundGoalAccount["state"],
+    { text: string; mark: string; label: string }
+  >
+> = {
+  running: { text: "text-running", mark: "bg-running", label: "Running" },
+  failed: {
+    text: "text-destructive",
+    mark: "bg-destructive",
+    label: "Failed",
+  },
+  paused: {
+    text: "text-warning-ink",
+    mark: "bg-stalled-mark",
+    label: "Paused",
+  },
+};
+
+function RowStatus({
+  account,
+  label,
 }: {
-  value: number;
-  tone?: "default" | "destructive";
+  account: BackgroundGoalAccount;
+  label?: string;
 }) {
+  const tone = STATUS_TONE[account.state];
+  return tone ? (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap",
+        tone.text,
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn("size-1.5 shrink-0 rounded-full", tone.mark)}
+      />
+      {label ?? (account.stateLabel || tone.label)}
+    </span>
+  ) : null;
+}
+
+function LastImport({ row }: { row: GoalTableRow }) {
+  const at =
+    row.measures?.kind === "import_mail" ? row.measures.lastImportAt : null;
+  const title = at
+    ? `Last import ${formatInstant(at, "timestampExact")}`
+    : undefined;
+  if (row.account && STATUS_TONE[row.account.state])
+    return (
+      <span title={title}>
+        <RowStatus
+          account={row.account}
+          label={row.account.state === "running" ? "Now" : undefined}
+        />
+      </span>
+    );
+  return at ? (
+    <span
+      title={title}
+      className="font-mono text-xs text-muted-foreground tabular-nums"
+    >
+      {formatInstant(at, "monthDay")}
+    </span>
+  ) : (
+    <Missing />
+  );
+}
+
+function ValueCell({
+  column,
+  row,
+}: {
+  column: GoalTableColumn;
+  row: GoalTableRow;
+}) {
+  if (column.format === "name") return <NameCell row={row} />;
+  if (column.format === "lastImport") return <LastImport row={row} />;
+  if (column.format === "status")
+    return row.account ? <RowStatus account={row.account} /> : null;
+
+  const value = column.value(row);
+  if (typeof value !== "number")
+    return (
+      <Missing
+        title={
+          column.format === "failures" ? "Not recorded per account" : undefined
+        }
+      />
+    );
+  if (column.format === "money")
+    return (
+      <CurrencyValue value={value / 100} tone={false} interactive={false} />
+    );
+  const text =
+    column.format === "percent"
+      ? formatPercent(value, { maximumFractionDigits: 0 })
+      : formatCount(value);
+  const search = row.account ? chargesSearch(row.account) : null;
+  if (column.format === "charges" && search)
+    return (
+      <Link
+        to="/financial-transactions"
+        search={search}
+        aria-label={`View ${text} charges from ${row.label}`}
+        className="rounded-chip font-mono text-xs text-link tabular-nums hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      >
+        {text}
+      </Link>
+    );
   return (
     <span
       className={cn(
         "font-mono text-xs tabular-nums",
         value === 0
           ? "text-muted-foreground"
-          : tone === "destructive"
+          : column.format === "failures"
             ? "text-destructive"
             : "text-foreground",
       )}
     >
-      {formatCount(value)}
+      {text}
     </span>
   );
-}
-
-function CompactRowStatus({ account }: { account: BackgroundGoalAccount }) {
-  if (account.state === "running") {
-    return (
-      <span className="inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap text-running">
-        <span
-          aria-hidden
-          className="size-1.5 shrink-0 rounded-full bg-running"
-        />
-        <span>{account.stateLabel || "Running"}</span>
-      </span>
-    );
-  }
-  if (account.state === "failed") {
-    return (
-      <span className="inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap text-destructive">
-        <span
-          aria-hidden
-          className="size-1.5 shrink-0 rounded-full bg-destructive"
-        />
-        <span>{account.stateLabel || "Failed"}</span>
-      </span>
-    );
-  }
-  if (account.state === "paused") {
-    return (
-      <span className="inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap text-warning-ink">
-        <span
-          aria-hidden
-          className="size-1.5 shrink-0 rounded-full bg-stalled-mark"
-        />
-        <span>{account.stateLabel || "Paused"}</span>
-      </span>
-    );
-  }
-  return null;
-}
-
-function LastImportCell({ account }: { account: BackgroundGoalAccount }) {
-  const m = account.measures?.kind === "import_mail" ? account.measures : null;
-  if (account.state === "running") {
-    const title = m?.lastImportAt
-      ? `Last import ${formatInstant(m.lastImportAt, "timestampExact")}`
-      : undefined;
-    return (
-      <span
-        title={title}
-        className="inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap text-running"
-      >
-        <span
-          aria-hidden
-          className="size-1.5 shrink-0 rounded-full bg-running"
-        />
-        <span>Now</span>
-      </span>
-    );
-  }
-  if (account.state === "failed") {
-    const title = m?.lastImportAt
-      ? `Last import ${formatInstant(m.lastImportAt, "timestampExact")}`
-      : undefined;
-    return (
-      <span
-        title={title}
-        className="inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap text-destructive"
-      >
-        <span
-          aria-hidden
-          className="size-1.5 shrink-0 rounded-full bg-destructive"
-        />
-        <span>Failed</span>
-      </span>
-    );
-  }
-  if (m?.lastImportAt) {
-    return (
-      <span
-        title={formatInstant(m.lastImportAt, "timestampExact")}
-        className="font-mono text-xs text-muted-foreground tabular-nums"
-      >
-        {formatInstant(m.lastImportAt, "monthDay")}
-      </span>
-    );
-  }
-  return <span className="text-xs text-muted-foreground">—</span>;
 }
 
 function ShowAllFooter({
@@ -302,738 +271,263 @@ function ShowAllFooter({
   );
 }
 
-/** Single compact table for `sort_mail` (one row per member source, no inner twirl). */
-export function SortMailGoalTable({
+type TableControls = {
+  sort: SortState<string>;
+  onSort: (next: SortState<string>) => void;
+  showAll: boolean;
+  onToggleShowAll: () => void;
+  selectedAccountId: VendorAccountShortcode | null;
+  onSelectAccount: (accountId: VendorAccountShortcode) => void;
+};
+
+/** The sorted rows of one goal section, with its Show all control. */
+function GoalRowsTable({
   goal,
-  sources,
-  sort,
-  onSort,
-  expanded,
-  onToggleExpanded,
-}: {
-  goal: BackgroundGoalEntry;
-  sources: readonly BackgroundGoalSource[];
-  sort: SortState<SortMailColumn>;
-  onSort: (next: SortState<SortMailColumn>) => void;
-  expanded: boolean;
-  onToggleExpanded: () => void;
-}) {
-  const isPhone = useIsMobile();
-  const boxRef = useRef<HTMLDivElement>(null);
-  const sorted = useMemo(
-    () => sortSortMailRows(sources, sort),
-    [sources, sort],
-  );
-  const visible = expanded
-    ? sorted
-    : sorted.slice(0, DEFAULT_VISIBLE_TABLE_ROWS);
-
-  const imageRefs = useMemo<EntityRef[]>(
-    () =>
-      visible
-        .filter((s) => s.memberShortcode !== null)
-        .map((s) => ({
-          entityKind: "ledgerParty" as const,
-          entityId: s.memberShortcode!,
-        })),
-    [visible],
-  );
-
-  const handleSort = (column: SortMailColumn) =>
-    onSort(nextSortState(sort, column));
-
-  const memberSort = sortableColumn({
-    column: "member",
-    label: "Member",
-    sort,
-    onSort: handleSort,
-  });
-  const sortedSort = sortableColumn({
-    column: "sorted",
-    label: "Sorted",
-    align: "end",
-    sort,
-    onSort: handleSort,
-  });
-  const waitingSort = sortableColumn({
-    column: "waiting",
-    label: "Left to sort",
-    align: "end",
-    sort,
-    onSort: handleSort,
-  });
-  const donePctSort = sortableColumn({
-    column: "donePct",
-    label: "Done %",
-    align: "end",
-    sort,
-    onSort: handleSort,
-  });
-
-  const columns: readonly StaticTableColumn<BackgroundGoalSource>[] = [
-    {
-      id: "member",
-      header: memberSort.header,
-      headProps: memberSort.headProps,
-      headClassName: STICKY_NAME_HEAD_CLASS,
-      width: isPhone ? "152px" : undefined,
-      cellClassName: cn(COMPACT_CELL_CLASS, "border-r border-border bg-sheet"),
-      cell: (source) => <MemberIdentityCell source={source} />,
-    },
-    {
-      id: "sorted",
-      header: sortedSort.header,
-      headProps: sortedSort.headProps,
-      numeric: true,
-      width: "96px",
-      cell: (source) => {
-        const m =
-          source.measures?.kind === "sort_mail" ? source.measures : null;
-        return m ? (
-          <CountValue value={m.sorted} />
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        );
-      },
-    },
-    {
-      id: "waiting",
-      header: waitingSort.header,
-      headProps: waitingSort.headProps,
-      numeric: true,
-      width: "110px",
-      cell: (source) => {
-        const m =
-          source.measures?.kind === "sort_mail" ? source.measures : null;
-        return m ? (
-          <CountValue value={m.waiting} />
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        );
-      },
-    },
-    {
-      id: "donePct",
-      header: donePctSort.header,
-      headProps: donePctSort.headProps,
-      numeric: true,
-      width: "92px",
-      cell: (source) => {
-        const m =
-          source.measures?.kind === "sort_mail" ? source.measures : null;
-        if (!m || m.total === 0) {
-          return <span className="text-muted-foreground">—</span>;
-        }
-        return (
-          <span className="font-mono text-xs text-foreground tabular-nums">
-            {formatPercent(m.sorted / m.total, { maximumFractionDigits: 0 })}
-          </span>
-        );
-      },
-    },
-    {
-      id: "menu",
-      header: <span className="sr-only">Actions</span>,
-      headClassName: MENU_HEAD_CLASS,
-      cellClassName: MENU_CELL_CLASS,
-      width: isPhone ? "44px" : "28px",
-      cell: (source) => (
-        <div data-row-interactive="" className="flex items-center justify-end">
-          <GoalRowMenu goal={goal} source={source} account={null} />
-        </div>
-      ),
-    },
-  ];
-
-  const handleToggleShowAll = () => {
-    const collapsing = expanded;
-    onToggleExpanded();
-    if (collapsing) {
-      requestAnimationFrame(() => {
-        boxRef.current?.scrollIntoView?.({ block: "nearest" });
-      });
-    }
-  };
-
-  return (
-    <div
-      ref={boxRef}
-      data-goal-table-kind="sort_mail"
-      className="overflow-hidden rounded-well border border-border bg-sheet"
-    >
-      <EntityDisplayImagesProvider refs={imageRefs}>
-        <RecordPillHost host="columns">
-          <StaticTable
-            aria-label={`${goal.label} by member`}
-            rows={visible}
-            columns={columns}
-            rowKey={(source) => source.id}
-            stickyFirstColumn
-            layout="fixed"
-            className="min-w-lg"
-            headClassName={COMPACT_HEAD_CLASS}
-            cellClassName={COMPACT_CELL_CLASS}
-          />
-        </RecordPillHost>
-      </EntityDisplayImagesProvider>
-
-      <ShowAllFooter
-        shownCount={visible.length}
-        totalLoaded={sorted.length}
-        totalServer={sorted.length}
-        serverTruncated={false}
-        expanded={expanded}
-        noun={rowNoun("sort_mail", sorted.length)}
-        onToggle={handleToggleShowAll}
-      />
-    </div>
-  );
-}
-
-/** One collapsible measured section (`import_mail`, `itemize`, `charges`, `research`). */
-export function MeasuredSourceSection({
-  goal,
-  source,
-  accounts,
-  isOpen,
-  onToggleOpen,
+  kind,
+  rows,
+  label,
+  total,
   sort,
   onSort,
   showAll,
   onToggleShowAll,
   selectedAccountId,
   onSelectAccount,
-}: {
+}: TableControls & {
   goal: BackgroundGoalEntry;
-  source: BackgroundGoalSource;
-  accounts: readonly BackgroundGoalAccount[];
-  isOpen: boolean;
-  onToggleOpen: () => void;
-  sort: SortState<GoalTableSortColumn>;
-  onSort: (next: SortState<GoalTableSortColumn>) => void;
-  showAll: boolean;
-  onToggleShowAll: () => void;
-  selectedAccountId: VendorAccountShortcode | null;
-  onSelectAccount: (accountId: VendorAccountShortcode) => void;
+  kind: GoalTableKind;
+  rows: readonly GoalTableRow[];
+  label: string;
+  /** Rows that exist, which can exceed the ones the server sent. */
+  total: number;
 }) {
   const isPhone = useIsMobile();
-  const sectionRef = useRef<HTMLDivElement>(null);
-  const kind = sourceAccountsTableKind(source);
-  const resolvedKind = kind ?? "import_mail";
-
-  const sortedAccounts = useMemo(() => {
-    switch (resolvedKind) {
-      case "import_mail":
-        return sortImportMailRows(
-          accounts,
-          sort as SortState<ImportMailColumn>,
-        );
-      case "itemize":
-        return sortItemizeRows(accounts, sort as SortState<ItemizeColumn>);
-      case "charges":
-        return sortChargesRows(accounts, sort as SortState<ChargesColumn>);
-      case "research":
-        return sortResearchRows(accounts, sort as SortState<ResearchColumn>);
-    }
-  }, [accounts, resolvedKind, sort]);
-
-  const visibleAccounts = showAll
-    ? sortedAccounts
-    : sortedAccounts.slice(0, DEFAULT_VISIBLE_TABLE_ROWS);
-
-  const notImportableSum = useMemo(() => {
-    if (resolvedKind !== "import_mail") return 0;
-    let sum = 0;
-    for (const account of source.accounts) {
-      if (account.measures?.kind === "import_mail") {
-        sum += account.measures.notImportable;
-      }
-    }
-    return sum;
-  }, [resolvedKind, source.accounts]);
-
-  const footnote = useMemo(
-    () => buildTableFootnote(source.overlap, notImportableSum),
-    [source.overlap, notImportableSum],
+  const navigate = useNavigate();
+  const boxRef = useRef<HTMLDivElement>(null);
+  const sorted = useMemo(
+    () => sortGoalTableRows(rows, kind, sort),
+    [rows, kind, sort],
+  );
+  const visible = useMemo(
+    () => (showAll ? sorted : sorted.slice(0, DEFAULT_VISIBLE_TABLE_ROWS)),
+    [showAll, sorted],
+  );
+  const imageRefs = useMemo<EntityRef[]>(
+    () =>
+      visible.flatMap((row) => {
+        const record = rowRecord(row);
+        return record
+          ? [{ entityKind: record.entity, entityId: record.id }]
+          : [];
+      }),
+    [visible],
   );
 
-  const imageRefs = useMemo<EntityRef[]>(() => {
-    const refs = collectAccountRefs(visibleAccounts);
-    if (source.memberShortcode) {
-      refs.push({
-        entityKind: "ledgerParty",
-        entityId: source.memberShortcode,
-      });
-    }
-    return refs;
-  }, [visibleAccounts, source.memberShortcode]);
-
-  const handleSort = (column: GoalTableSortColumn) =>
-    onSort(nextSortState(sort, column));
-
-  const rowClick = (account: BackgroundGoalAccount) =>
-    account.vendorAccountId
-      ? (event: MouseEvent<HTMLTableCellElement>) => {
-          if (isNestedInteractiveTarget(event.target)) return;
-          onSelectAccount(account.vendorAccountId!);
-        }
+  /** An account opens its side panel, a merchant its charges. */
+  const openRow = ({ account }: GoalTableRow) => {
+    if (!account) return undefined;
+    const { vendorAccountId } = account;
+    if (vendorAccountId) return () => onSelectAccount(vendorAccountId);
+    const search = chargesSearch(account);
+    return search
+      ? () => void navigate({ to: "/financial-transactions", search })
       : undefined;
-
-  const nameCellProps = (
-    account: BackgroundGoalAccount,
-  ): ComponentProps<"td"> => {
-    const inspectable = account.vendorAccountId !== null;
-    const selected =
-      inspectable && selectedAccountId === account.vendorAccountId;
-    return {
-      tabIndex: inspectable ? 0 : undefined,
-      "aria-label": inspectable ? `Inspect ${account.label}` : undefined,
-      "aria-selected": inspectable ? selected : undefined,
-      onClick: rowClick(account),
-      onKeyDown: inspectable
-        ? (event: KeyboardEvent<HTMLTableCellElement>) => {
-            if (event.target !== event.currentTarget) return;
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              onSelectAccount(account.vendorAccountId!);
-            }
-          }
-        : undefined,
-      className: cn(
-        COMPACT_CELL_CLASS,
-        "border-r border-border bg-sheet",
-        inspectable &&
-          "cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-        selected && "bg-selection-surface group-hover/row:bg-selection-surface",
-      ),
-    };
   };
+  const isSelected = ({ account }: GoalTableRow) =>
+    account?.vendorAccountId != null &&
+    account.vendorAccountId === selectedAccountId;
 
-  const metricCellProps = (
-    account: BackgroundGoalAccount,
-  ): ComponentProps<"td"> => ({
-    onClick: rowClick(account),
-    className: cn(
-      COMPACT_CELL_CLASS,
-      account.vendorAccountId !== null && "cursor-pointer",
-    ),
+  const cellProps =
+    (isName: boolean) =>
+    (row: GoalTableRow): ComponentProps<"td"> => {
+      const open = openRow(row);
+      const accountName =
+        isName && row.account?.vendorAccountId ? row.label : null;
+      return {
+        onClick: open
+          ? (event: MouseEvent<HTMLTableCellElement>) => {
+              if (!isNestedInteractiveTarget(event.target)) open();
+            }
+          : undefined,
+        className: cn(
+          COMPACT_CELL_CLASS,
+          isName && "border-r border-border bg-sheet",
+          open && "cursor-pointer",
+          accountName !== null &&
+            "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+          isName &&
+            isSelected(row) &&
+            "bg-selection-surface group-hover/row:bg-selection-surface",
+        ),
+        ...(accountName !== null
+          ? {
+              tabIndex: 0,
+              "aria-label": `Inspect ${accountName}`,
+              "aria-selected": isSelected(row),
+              onKeyDown: (event) => {
+                if (event.target !== event.currentTarget) return;
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  open?.();
+                }
+              },
+            }
+          : {}),
+      };
+    };
+
+  const specs = GOAL_TABLES[kind].columns;
+  const columns: StaticTableColumn<GoalTableRow>[] = specs.map((column) => {
+    const isName = column.format === "name";
+    const isText =
+      isName || column.format === "lastImport" || column.format === "status";
+    return {
+      id: column.id,
+      ...sortableColumn({
+        column: column.id,
+        label: column.label,
+        align: isText ? "start" : "end",
+        sort,
+        onSort: (id) => onSort(nextGoalTableSort(sort, id)),
+      }),
+      numeric: !isText,
+      headClassName: isName ? STICKY_NAME_HEAD_CLASS : undefined,
+      width: isName
+        ? isPhone
+          ? "152px"
+          : `${NAME_WIDTH_PERCENT}%`
+        : `${OTHER_WIDTH_PERCENT / (specs.length - 1)}%`,
+      cellProps: cellProps(isName),
+      cell: (row) => <ValueCell column={column} row={row} />,
+    };
   });
-
-  const menuColumn: StaticTableColumn<BackgroundGoalAccount> = {
+  columns.push({
     id: "menu",
     header: <span className="sr-only">Actions</span>,
     headClassName: MENU_HEAD_CLASS,
     cellClassName: MENU_CELL_CLASS,
     width: isPhone ? "44px" : "28px",
-    cell: (account) => (
+    cell: ({ source, account }) => (
       <div data-row-interactive="" className="flex items-center justify-end">
         <GoalRowMenu goal={goal} source={source} account={account} />
       </div>
     ),
-  };
+  });
 
-  const nameWidth = isPhone ? "152px" : undefined;
+  return (
+    <div ref={boxRef}>
+      <EntityDisplayImagesProvider refs={imageRefs}>
+        <RecordPillHost host="columns">
+          <StaticTable
+            aria-label={label}
+            rows={visible}
+            columns={columns}
+            rowKey={(row) => row.key}
+            stickyFirstColumn
+            layout="fixed"
+            className={specs.length > 4 ? "min-w-xl" : "min-w-lg"}
+            headClassName={COMPACT_HEAD_CLASS}
+            cellClassName={COMPACT_CELL_CLASS}
+            rowClassName={(row) =>
+              isSelected(row)
+                ? "bg-selection-surface hover:bg-selection-surface"
+                : undefined
+            }
+          />
+        </RecordPillHost>
+      </EntityDisplayImagesProvider>
+      <ShowAllFooter
+        shownCount={visible.length}
+        totalLoaded={sorted.length}
+        totalServer={total}
+        serverTruncated={total > rows.length}
+        expanded={showAll}
+        noun={rowNoun(kind, sorted.length)}
+        onToggle={() => {
+          onToggleShowAll();
+          if (showAll)
+            requestAnimationFrame(() => {
+              boxRef.current?.scrollIntoView?.({ block: "nearest" });
+            });
+        }}
+      />
+    </div>
+  );
+}
 
-  const columns: readonly StaticTableColumn<BackgroundGoalAccount>[] = (() => {
-    if (resolvedKind === "import_mail") {
-      const s = sort as SortState<ImportMailColumn>;
-      const accountSort = sortableColumn({
-        column: "account",
-        label: "Account",
-        sort: s,
-        onSort: handleSort,
-      });
-      const waitingSort = sortableColumn({
-        column: "waiting",
-        label: "Waiting",
-        align: "end",
-        sort: s,
-        onSort: handleSort,
-      });
-      const triedSort = sortableColumn({
-        column: "triedNoOrder",
-        label: "Tried no order",
-        align: "end",
-        sort: s,
-        onSort: handleSort,
-      });
-      const failedSort = sortableColumn({
-        column: "failed",
-        label: "Failed",
-        align: "end",
-        sort: s,
-        onSort: handleSort,
-      });
-      const lastImportSort = sortableColumn({
-        column: "lastImport",
-        label: "Last import",
-        sort: s,
-        onSort: handleSort,
-      });
-      return [
-        {
-          id: "account",
-          header: accountSort.header,
-          headProps: accountSort.headProps,
-          headClassName: STICKY_NAME_HEAD_CLASS,
-          width: nameWidth,
-          cellProps: nameCellProps,
-          cell: (account) => <AccountIdentityCell account={account} />,
-        },
-        {
-          id: "waiting",
-          header: waitingSort.header,
-          headProps: waitingSort.headProps,
-          numeric: true,
-          width: "84px",
-          cellProps: metricCellProps,
-          cell: (account) => {
-            const m =
-              account.measures?.kind === "import_mail"
-                ? account.measures
-                : null;
-            return m ? (
-              <CountValue value={m.waiting} />
-            ) : (
-              <span className="text-muted-foreground">—</span>
-            );
-          },
-        },
-        {
-          id: "triedNoOrder",
-          header: triedSort.header,
-          headProps: triedSort.headProps,
-          numeric: true,
-          width: "120px",
-          cellProps: metricCellProps,
-          cell: (account) => {
-            const m =
-              account.measures?.kind === "import_mail"
-                ? account.measures
-                : null;
-            return m ? (
-              <CountValue value={m.triedNoOrder} />
-            ) : (
-              <span className="text-muted-foreground">—</span>
-            );
-          },
-        },
-        {
-          id: "failed",
-          header: failedSort.header,
-          headProps: failedSort.headProps,
-          numeric: true,
-          width: "76px",
-          cellProps: metricCellProps,
-          cell: (account) => {
-            const m =
-              account.measures?.kind === "import_mail"
-                ? account.measures
-                : null;
-            return m ? (
-              <CountValue value={m.failed} tone="destructive" />
-            ) : (
-              <span className="text-muted-foreground">—</span>
-            );
-          },
-        },
-        {
-          id: "lastImport",
-          header: lastImportSort.header,
-          headProps: lastImportSort.headProps,
-          width: "108px",
-          cellProps: metricCellProps,
-          cell: (account) => <LastImportCell account={account} />,
-        },
-        menuColumn,
-      ];
-    }
+/** A goal whose rows are its members, so it needs no inner section. */
+export function MemberSourcesTable({
+  goal,
+  sources,
+  ...controls
+}: TableControls & {
+  goal: BackgroundGoalEntry;
+  sources: readonly BackgroundGoalSource[];
+}) {
+  const rows = useMemo(() => memberRows(sources), [sources]);
+  return (
+    <div
+      data-goal-table-kind="sort_mail"
+      className="overflow-hidden rounded-well border border-border bg-sheet"
+    >
+      <GoalRowsTable
+        {...controls}
+        goal={goal}
+        kind="sort_mail"
+        rows={rows}
+        label={`${goal.label} by member`}
+        total={rows.length}
+      />
+    </div>
+  );
+}
 
-    if (resolvedKind === "itemize") {
-      const s = sort as SortState<ItemizeColumn>;
-      const accountSort = sortableColumn({
-        column: "account",
-        label: "Account",
-        sort: s,
-        onSort: handleSort,
-      });
-      const itemizedSort = sortableColumn({
-        column: "itemized",
-        label: "Itemized",
-        align: "end",
-        sort: s,
-        onSort: handleSort,
-      });
-      const missingSort = sortableColumn({
-        column: "missing",
-        label: "Missing items",
-        align: "end",
-        sort: s,
-        onSort: handleSort,
-      });
-      const statusSort = sortableColumn({
-        column: "status",
-        label: "Status",
-        sort: s,
-        onSort: handleSort,
-      });
-      return [
-        {
-          id: "account",
-          header: accountSort.header,
-          headProps: accountSort.headProps,
-          headClassName: STICKY_NAME_HEAD_CLASS,
-          width: nameWidth,
-          cellProps: nameCellProps,
-          cell: (account) => <AccountIdentityCell account={account} />,
-        },
-        {
-          id: "itemized",
-          header: itemizedSort.header,
-          headProps: itemizedSort.headProps,
-          numeric: true,
-          width: "96px",
-          cellProps: metricCellProps,
-          cell: (account) => {
-            const m =
-              account.measures?.kind === "itemize" ? account.measures : null;
-            return m ? (
-              <CountValue value={m.itemized} />
-            ) : (
-              <span className="text-muted-foreground">—</span>
-            );
-          },
-        },
-        {
-          id: "missing",
-          header: missingSort.header,
-          headProps: missingSort.headProps,
-          numeric: true,
-          width: "118px",
-          cellProps: metricCellProps,
-          cell: (account) => {
-            const m =
-              account.measures?.kind === "itemize" ? account.measures : null;
-            return m ? (
-              <CountValue value={m.missing} />
-            ) : (
-              <span className="text-muted-foreground">—</span>
-            );
-          },
-        },
-        {
-          id: "status",
-          header: statusSort.header,
-          headProps: statusSort.headProps,
-          width: "120px",
-          cellProps: metricCellProps,
-          cell: (account) =>
-            hasActionableRowStatus(account) ? (
-              <CompactRowStatus account={account} />
-            ) : null,
-        },
-        menuColumn,
-      ];
-    }
-
-    if (resolvedKind === "charges") {
-      const s = sort as SortState<ChargesColumn>;
-      const merchantSort = sortableColumn({
-        column: "merchant",
-        label: "Merchant",
-        sort: s,
-        onSort: handleSort,
-      });
-      const chargesSort = sortableColumn({
-        column: "charges",
-        label: "Charges",
-        align: "end",
-        sort: s,
-        onSort: handleSort,
-      });
-      const totalSort = sortableColumn({
-        column: "total",
-        label: "Total",
-        align: "end",
-        sort: s,
-        onSort: handleSort,
-      });
-      return [
-        {
-          id: "merchant",
-          header: merchantSort.header,
-          headProps: merchantSort.headProps,
-          headClassName: STICKY_NAME_HEAD_CLASS,
-          width: nameWidth,
-          cellProps: nameCellProps,
-          cell: (account) => <AccountIdentityCell account={account} />,
-        },
-        {
-          id: "charges",
-          header: chargesSort.header,
-          headProps: chargesSort.headProps,
-          numeric: true,
-          width: "96px",
-          cellProps: metricCellProps,
-          cell: (account) => {
-            const m =
-              account.measures?.kind === "charges" ? account.measures : null;
-            return m ? (
-              <CountValue value={m.charges} />
-            ) : (
-              <span className="text-muted-foreground">—</span>
-            );
-          },
-        },
-        {
-          id: "total",
-          header: totalSort.header,
-          headProps: totalSort.headProps,
-          numeric: true,
-          width: "112px",
-          cellProps: metricCellProps,
-          cell: (account) => {
-            const m =
-              account.measures?.kind === "charges" ? account.measures : null;
-            return m ? (
-              <CurrencyValue
-                value={m.totalCents / 100}
-                tone={false}
-                interactive={false}
-              />
-            ) : (
-              <span className="text-muted-foreground">—</span>
-            );
-          },
-        },
-        menuColumn,
-      ];
-    }
-
-    // research
-    const s = sort as SortState<ResearchColumn>;
-    const accountSort = sortableColumn({
-      column: "account",
-      label: "Account",
-      sort: s,
-      onSort: handleSort,
-    });
-    const researchedSort = sortableColumn({
-      column: "researched",
-      label: "Researched",
-      align: "end",
-      sort: s,
-      onSort: handleSort,
-    });
-    const leftSort = sortableColumn({
-      column: "left",
-      label: "Left",
-      align: "end",
-      sort: s,
-      onSort: handleSort,
-    });
-    const failedSort = sortableColumn({
-      column: "failed",
-      label: "Failed",
-      align: "end",
-      sort: s,
-      onSort: handleSort,
-    });
-    return [
-      {
-        id: "account",
-        header: accountSort.header,
-        headProps: accountSort.headProps,
-        headClassName: STICKY_NAME_HEAD_CLASS,
-        width: nameWidth,
-        cellProps: nameCellProps,
-        cell: (account) => <AccountIdentityCell account={account} />,
-      },
-      {
-        id: "researched",
-        header: researchedSort.header,
-        headProps: researchedSort.headProps,
-        numeric: true,
-        width: "108px",
-        cellProps: metricCellProps,
-        cell: (account) => {
-          const m =
-            account.measures?.kind === "research" ? account.measures : null;
-          return m ? (
-            <CountValue value={m.researched} />
-          ) : (
-            <span className="text-muted-foreground">—</span>
-          );
-        },
-      },
-      {
-        id: "left",
-        header: leftSort.header,
-        headProps: leftSort.headProps,
-        numeric: true,
-        width: "84px",
-        cellProps: metricCellProps,
-        cell: (account) => {
-          const m =
-            account.measures?.kind === "research" ? account.measures : null;
-          return m ? (
-            <CountValue value={m.left} />
-          ) : (
-            <span className="text-muted-foreground">—</span>
-          );
-        },
-      },
-      {
-        id: "failed",
-        header: failedSort.header,
-        headProps: failedSort.headProps,
-        numeric: true,
-        width: "84px",
-        cellProps: metricCellProps,
-        cell: (account) => {
-          const m =
-            account.measures?.kind === "research" ? account.measures : null;
-          if (!m || m.failed === null) {
-            return (
-              <span
-                className="text-muted-foreground"
-                title={FAILED_UNRECORDED_TITLE}
-              >
-                —
-              </span>
-            );
-          }
-          return <CountValue value={m.failed} tone="destructive" />;
-        },
-      },
-      menuColumn,
-    ];
-  })();
-
+/** One collapsible section and the table of accounts or merchants in it. */
+export function MeasuredSourceSection({
+  goal,
+  source,
+  kind: resolvedKind,
+  accounts,
+  isOpen,
+  onToggleOpen,
+  ...controls
+}: TableControls & {
+  goal: BackgroundGoalEntry;
+  source: BackgroundGoalSource;
+  kind: GoalTableKind;
+  /** The accounts matching the page's search. */
+  accounts: readonly BackgroundGoalAccount[];
+  isOpen: boolean;
+  onToggleOpen: () => void;
+}) {
+  const rows = useMemo(() => accountRows(source, accounts), [source, accounts]);
+  const footnote = buildTableFootnote(
+    source.overlap,
+    source.accounts.reduce(
+      (sum, { measures }) =>
+        sum + (measures?.kind === "import_mail" ? measures.notImportable : 0),
+      0,
+    ),
+  );
+  const imageRefs = useMemo<EntityRef[]>(
+    () =>
+      source.memberShortcode
+        ? [{ entityKind: "ledgerParty", entityId: source.memberShortcode }]
+        : [],
+    [source.memberShortcode],
+  );
   const { lead, rest } = splitSourceLabel(source.label);
-  const noun = rowNoun(resolvedKind, sortedAccounts.length);
   const totalCountLabel =
     source.accountsTotal > 0
       ? `${formatCount(source.accountsTotal)} ${rowNoun(resolvedKind, source.accountsTotal)}`
       : null;
-
   const progressSummary =
     source.progress.kind === "fraction" && source.progress.percent !== null
       ? `${source.progress.percent}% ${source.progress.unit}`
       : source.progress.label;
 
-  const handleToggleShowAll = () => {
-    const collapsing = showAll;
-    onToggleShowAll();
-    if (collapsing) {
-      requestAnimationFrame(() => {
-        sectionRef.current?.scrollIntoView?.({ block: "nearest" });
-      });
-    }
-  };
-
   return (
-    <div ref={sectionRef} data-source-id={source.id} className="space-y-1">
+    <div data-source-id={source.id} className="space-y-1">
       <div
         data-goal-table-kind={resolvedKind}
         className="overflow-hidden rounded-well border border-border bg-sheet"
@@ -1115,51 +609,22 @@ export function MeasuredSourceSection({
                 ) : null}
               </div>
             </div>
-
-            {isOpen ? (
-              <>
-                <StaticTable
-                  aria-label={source.label}
-                  rows={visibleAccounts}
-                  columns={columns}
-                  rowKey={(account, idx) =>
-                    account.vendorAccountId ??
-                    account.vendorId ??
-                    `${source.id}:${account.label}:${idx}`
-                  }
-                  stickyFirstColumn
-                  layout="fixed"
-                  className={
-                    resolvedKind === "import_mail"
-                      ? "min-w-xl"
-                      : resolvedKind === "charges"
-                        ? "min-w-md"
-                        : "min-w-lg"
-                  }
-                  headClassName={COMPACT_HEAD_CLASS}
-                  cellClassName={COMPACT_CELL_CLASS}
-                  rowClassName={(account) =>
-                    cn(
-                      account.vendorAccountId !== null &&
-                        selectedAccountId === account.vendorAccountId &&
-                        "bg-selection-surface hover:bg-selection-surface",
-                    )
-                  }
-                />
-
-                <ShowAllFooter
-                  shownCount={visibleAccounts.length}
-                  totalLoaded={sortedAccounts.length}
-                  totalServer={source.accountsTotal}
-                  serverTruncated={source.accountsTruncated}
-                  expanded={showAll}
-                  noun={noun}
-                  onToggle={handleToggleShowAll}
-                />
-              </>
-            ) : null}
           </RecordPillHost>
         </EntityDisplayImagesProvider>
+        {isOpen ? (
+          <GoalRowsTable
+            {...controls}
+            goal={goal}
+            kind={resolvedKind}
+            rows={rows}
+            label={source.label}
+            total={
+              accounts.length === source.accounts.length
+                ? source.accountsTotal
+                : accounts.length
+            }
+          />
+        ) : null}
       </div>
 
       {isOpen && footnote ? (
@@ -1308,10 +773,4 @@ export function FallbackSourcesTable({
       </EntityDisplayImagesProvider>
     </div>
   );
-}
-
-export function defaultSortForKind(
-  kind: GoalTableKind,
-): SortState<GoalTableSortColumn> {
-  return DEFAULT_SORT_BY_KIND[kind];
 }

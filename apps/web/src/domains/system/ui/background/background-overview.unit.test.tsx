@@ -214,7 +214,7 @@ describe("BackgroundOverviewView", () => {
     ).toHaveAttribute("aria-sort", "ascending");
     expect(firstColumnTexts(sortTable)).toEqual(["Alex", "Sam"]);
 
-    // 2. import_mail: Account, Waiting, Tried no order, Failed, Last import.
+    // 2. import_mail: Account, Waiting, Tried, no order, Failed, Last import.
     // Default: most waiting, then most tried (Example Grocer 9, Sample Hardware 6, Harbor Pharmacy 4/62, North Roasters 4/15...).
     fireEvent.click(
       screen.getByRole("button", { name: "Expand Import order email" }),
@@ -241,7 +241,9 @@ describe("BackgroundOverviewView", () => {
       within(importTable).getByRole("columnheader", { name: "Waiting" }),
     ).toHaveAttribute("aria-sort", "descending");
     expect(
-      within(importTable).getByRole("columnheader", { name: "Tried no order" }),
+      within(importTable).getByRole("columnheader", {
+        name: "Tried, no order",
+      }),
     ).toHaveAttribute("aria-sort", "none");
 
     // Shows first 10 rows initially and ties on waiting=4 break by triedNoOrder (Harbor 62 before North 15).
@@ -278,12 +280,14 @@ describe("BackgroundOverviewView", () => {
     );
     expect(firstColumnTexts(importTable)).toHaveLength(10);
 
-    // Clicking Tried no order sorts descending with aria-sort and persists across refresh.
+    // Clicking Tried, no order sorts descending with aria-sort and persists across refresh.
     fireEvent.click(
-      within(importTable).getByRole("button", { name: "Tried no order" }),
+      within(importTable).getByRole("button", { name: "Tried, no order" }),
     );
     expect(
-      within(importTable).getByRole("columnheader", { name: "Tried no order" }),
+      within(importTable).getByRole("columnheader", {
+        name: "Tried, no order",
+      }),
     ).toHaveAttribute("aria-sort", "descending");
     expect(firstColumnTexts(importTable)[0]).toBe("Example Grocer · Alex");
     expect(firstColumnTexts(importTable)[1]).toBe("Pine Outdoor · Alex");
@@ -293,7 +297,9 @@ describe("BackgroundOverviewView", () => {
       expect(overviewCalls.length).toBeGreaterThan(callsBeforeExpand);
     });
     expect(
-      within(importTable).getByRole("columnheader", { name: "Tried no order" }),
+      within(importTable).getByRole("columnheader", {
+        name: "Tried, no order",
+      }),
     ).toHaveAttribute("aria-sort", "descending");
     expect(firstColumnTexts(importTable)[1]).toBe("Pine Outdoor · Alex");
 
@@ -343,6 +349,15 @@ describe("BackgroundOverviewView", () => {
     expect(
       within(chargesTable).queryByRole("link", { name: "Unnamed merchant" }),
     ).toBeNull();
+    // Each merchant's count opens exactly its charges.
+    const chargesHref = within(chargesTable)
+      .getByRole("link", { name: /charges from MAPLE BAKERY POS #7/ })
+      .getAttribute("href");
+    expect(
+      Object.fromEntries(
+        new URL(chargesHref!, "http://cubby.test").searchParams,
+      ),
+    ).toMatchObject({ merchantExact: "MAPLE BAKERY POS #7" });
 
     // 5. research: Account, Researched, Left, Failed. Most left first; null failed shows em dash with title.
     fireEvent.click(
@@ -359,7 +374,7 @@ describe("BackgroundOverviewView", () => {
       "Sample Hardware · Sam",
     ]);
     const unrecordedFailed = within(researchTable).getAllByTitle(
-      "Failed count is not recorded per account",
+      "Not recorded per account",
     );
     expect(unrecordedFailed).toHaveLength(2);
     expect(unrecordedFailed[0]!.textContent).toBe("—");
@@ -397,6 +412,41 @@ describe("BackgroundOverviewView", () => {
     expect(
       ledger.querySelector('[data-goal-id="sort_retained_mail"]'),
     ).toBeNull();
+  });
+
+  it("adds a goal to Needs you when its stuck work waits on the viewer's sign-in", async () => {
+    const overview = buildSyntheticBackgroundOverview();
+    const { stuck } = overview.data!;
+    const photoGoal = () =>
+      screen
+        .getByTestId("goal-ledger")
+        .querySelector('[data-goal-id="photos_and_search"]');
+    const openNeedsYou = async () => {
+      await screen.findByTestId("goal-ledger");
+      fireEvent.click(screen.getByRole("button", { name: /^Needs you/ }));
+    };
+
+    const plain = renderOverview(overview);
+    await openNeedsYou();
+    expect(photoGoal()).toBeNull();
+    plain.unmount();
+
+    renderOverview({
+      ...overview,
+      data: {
+        ...overview.data!,
+        stuck: {
+          ...stuck,
+          items: stuck.items.map((item) =>
+            item.goalId === "photos_and_search"
+              ? { ...item, needsMemberAction: true }
+              : item,
+          ),
+        },
+      },
+    });
+    await openNeedsYou();
+    expect(photoGoal()).not.toBeNull();
   });
 
   it("finds accounts beyond the first 10 when searching", async () => {

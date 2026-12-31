@@ -6,6 +6,7 @@ import type {
   BackgroundGoalTrend,
   BackgroundRecentEvent,
   RunsByHourBucket,
+  StuckWorkItem,
 } from "@cubby/schemas/background-overview";
 import type { VendorAccountShortcode } from "@cubby/schemas/identifiers";
 import { Link } from "@tanstack/react-router";
@@ -33,17 +34,16 @@ import type { SortState } from "~/ui/primitives/sortable-head";
 
 import { GoalProgressCell, GoalStateBadge } from "./goal-progress";
 import {
-  defaultSortForKind,
   FallbackSourcesTable,
   MeasuredSourceSection,
-  SortMailGoalTable,
+  MemberSourcesTable,
 } from "./goal-section-table";
 import {
-  type GoalTableSortColumn,
+  defaultGoalTableSort,
+  type GoalTableKind,
   isNeedsYouGoal,
   isSortMailGoal,
   latestEventForGoal,
-  type SortMailColumn,
   sourceAccountsTableKind,
 } from "./goal-table-model";
 import { RunsByHourStrip } from "./runs-by-hour-strip";
@@ -59,7 +59,11 @@ type GoalFilter =
 
 const MAX_ACTIVE_RUN_LINES = 2;
 
-function matchesFilter(goal: BackgroundGoalEntry, filter: GoalFilter): boolean {
+function matchesFilter(
+  goal: BackgroundGoalEntry,
+  filter: GoalFilter,
+  stuckItems: readonly StuckWorkItem[],
+): boolean {
   switch (filter) {
     case "all":
       return true;
@@ -68,7 +72,7 @@ function matchesFilter(goal: BackgroundGoalEntry, filter: GoalFilter): boolean {
     case "stuck":
       return goal.state === "failed" || goal.state === "paused";
     case "needsYou":
-      return isNeedsYouGoal(goal);
+      return isNeedsYouGoal(goal, stuckItems);
     case "waiting":
       return goal.state === "waiting" || goal.state === "off";
     case "done":
@@ -270,6 +274,7 @@ export function GoalLedger({
   runsByHour,
   activeItems = [],
   recentEvents = [],
+  stuckItems = [],
   selectedAccountId,
   onSelectAccount,
   onOpenWhyEvent,
@@ -279,6 +284,7 @@ export function GoalLedger({
   runsByHour: readonly RunsByHourBucket[];
   activeItems?: readonly ActiveWorkRun[];
   recentEvents?: readonly BackgroundRecentEvent[];
+  stuckItems?: readonly StuckWorkItem[];
   selectedAccountId: VendorAccountShortcode | null;
   onSelectAccount: (accountId: VendorAccountShortcode) => void;
   onOpenWhyEvent?: (eventId: string) => void;
@@ -295,7 +301,7 @@ export function GoalLedger({
     () => new Set(),
   );
   const [sortByTable, setSortByTable] = useState<
-    Record<string, SortState<GoalTableSortColumn>>
+    Record<string, SortState<string>>
   >({});
   const [showAllTables, setShowAllTables] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -319,7 +325,7 @@ export function GoalLedger({
       unknown: 0,
     };
     for (const goal of goals) {
-      if (isNeedsYouGoal(goal)) out.needsYou += 1;
+      if (isNeedsYouGoal(goal, stuckItems)) out.needsYou += 1;
       if (goal.state === "running") out.running += 1;
       else if (goal.state === "failed" || goal.state === "paused")
         out.stuck += 1;
@@ -329,7 +335,7 @@ export function GoalLedger({
       else if (goal.state === "unknown") out.unknown += 1;
     }
     return out;
-  }, [goals]);
+  }, [goals, stuckItems]);
 
   const activeByGoal = useMemo(() => {
     const map = new Map<BackgroundGoalEntry["id"], ActiveWorkRun[]>();
@@ -346,10 +352,10 @@ export function GoalLedger({
     () =>
       goals.filter(
         (goal) =>
-          matchesFilter(goal, activeFilter) &&
+          matchesFilter(goal, activeFilter, stuckItems) &&
           (!needle || goalMatchesQuery(goal, needle)),
       ),
-    [goals, activeFilter, needle],
+    [goals, activeFilter, needle, stuckItems],
   );
 
   const expandableGoalIds = useMemo(
@@ -390,12 +396,15 @@ export function GoalLedger({
     });
   };
 
-  const setTableSort = (
-    tableKey: string,
-    next: SortState<GoalTableSortColumn>,
-  ) => {
-    setSortByTable((prev) => ({ ...prev, [tableKey]: next }));
-  };
+  const tableControls = (tableKey: string, kind: GoalTableKind) => ({
+    sort: sortByTable[tableKey] ?? defaultGoalTableSort(kind),
+    onSort: (next: SortState<string>) =>
+      setSortByTable((prev) => ({ ...prev, [tableKey]: next })),
+    showAll: showAllTables.has(tableKey),
+    onToggleShowAll: () => toggleShowAll(tableKey),
+    selectedAccountId,
+    onSelectAccount,
+  });
 
   const toggleExpandAll = () => {
     if (allExpanded) {
@@ -735,20 +744,10 @@ export function GoalLedger({
                       ) : null}
 
                       {sortMail ? (
-                        <SortMailGoalTable
+                        <MemberSourcesTable
                           goal={goal}
                           sources={matchingSources}
-                          sort={
-                            (sortByTable[goal.id] as
-                              | SortState<SortMailColumn>
-                              | undefined) ??
-                            (defaultSortForKind(
-                              "sort_mail",
-                            ) as SortState<SortMailColumn>)
-                          }
-                          onSort={(next) => setTableSort(goal.id, next)}
-                          expanded={showAllTables.has(goal.id)}
-                          onToggleExpanded={() => toggleShowAll(goal.id)}
+                          {...tableControls(goal.id, "sort_mail")}
                         />
                       ) : (
                         <>
@@ -776,15 +775,8 @@ export function GoalLedger({
                                 onToggleOpen={() =>
                                   toggleSourceCollapsed(source.id)
                                 }
-                                sort={
-                                  sortByTable[source.id] ??
-                                  defaultSortForKind(kind)
-                                }
-                                onSort={(next) => setTableSort(source.id, next)}
-                                showAll={showAllTables.has(source.id)}
-                                onToggleShowAll={() => toggleShowAll(source.id)}
-                                selectedAccountId={selectedAccountId}
-                                onSelectAccount={onSelectAccount}
+                                kind={kind}
+                                {...tableControls(source.id, kind)}
                               />
                             );
                           })}
