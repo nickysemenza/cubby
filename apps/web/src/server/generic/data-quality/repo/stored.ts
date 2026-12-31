@@ -790,10 +790,12 @@ export async function publishQualitySnapshots(
       observedAt,
     }),
   );
-  // Hold FOR KEY SHARE on target entity rows before publishing so concurrent
-  // compaction or deletion (which holds FOR UPDATE until commit) cannot race
-  // with snapshot insertion and resurrect a deleted QualitySnapshot.
-  if (covered.length > 0) {
+  // Hold FOR KEY SHARE on Email rows before publishing so concurrent
+  // unrelated-Email compaction (which holds FOR UPDATE and hard-deletes
+  // Email rows) cannot race with snapshot insertion and resurrect a deleted
+  // QualitySnapshot. Other entity kinds are never hard-deleted by compaction
+  // and rely on non-blocking concurrent soft-delete + sweep settlement.
+  if (kind === "email" && covered.length > 0) {
     await unwrapDb(db).execute(sql`
       SELECT 1 FROM ${table}
       WHERE ${table.id} = ANY(${uuidArrayParam(covered)})
