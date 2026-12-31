@@ -1,6 +1,9 @@
 import type { Amount } from "@cubby/schemas/codec";
 import { testShortcode } from "@cubby/schemas/testing";
-import type { UnitMapping } from "@cubby/schemas/unitmapping";
+import {
+  manualUnitMapping,
+  type UnitMapping,
+} from "@cubby/schemas/unitmapping";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -464,5 +467,25 @@ describe("ingredientUnitPrices", () => {
       unit: "each",
       price: 2,
     });
+  });
+
+  it("values part of a package at what was paid, not at the average", () => {
+    const mappings = getAllUnitMappingsFromProduct({
+      id: testShortcode("product", "PRD-SHELF"),
+      unitMappings: [
+        manualUnitMapping(
+          { value: 1, unit: "each" },
+          { value: 120, unit: "g" },
+        ),
+      ],
+      food: null,
+      labelNutrition: null,
+      price: 6,
+      measuredPrices: [],
+      averagePrices: [{ unit: "each", price: 4, count: 2, estimated: false }],
+    });
+    expect(computeInventoryValuation({ value: 60, unit: "g" }, mappings)).toBe(
+      3,
+    );
   });
 });

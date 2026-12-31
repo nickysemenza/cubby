@@ -1,4 +1,5 @@
 import { testShortcode } from "@cubby/schemas/testing";
+import { manualUnitMapping } from "@cubby/schemas/unitmapping";
 import type { FoodSummary } from "@cubby/schemas/usda-food";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -7,6 +8,9 @@ import { convertAmountToPrice, safeConvertAmount } from "~/lib/recipe-costing";
 import {
   getAllUnitMappingsFromProduct,
   getProductDisplays,
+  type ProductQuoteInput,
+  quoteProducts,
+  spendOnProducts,
   toWFoodInput,
   usdaFoodState,
 } from "./unit-mapping-utils";
@@ -136,5 +140,103 @@ describe("nutrition mapping inputs", () => {
     );
     expect(usdaFoodState("WHEY PROTEIN POWDER")).toBeNull();
     expect(usdaFoodState("Oatmeal, prepared from dry, cooked")).toBe("cooked");
+  });
+});
+
+describe("quoteProducts and spendOnProducts", () => {
+  const perPiece = (
+    id: string,
+    overrides: Partial<ProductQuoteInput>,
+  ): ProductQuoteInput => ({
+    id: testShortcode("product", id),
+    name: "Synthetic snack",
+    packageForm: null,
+    unitMappings: [],
+    food: null,
+    labelNutrition: null,
+    price: 6,
+    measuredPrices: [],
+    averagePrices: [{ unit: "each", price: 4, count: 2, estimated: false }],
+    ...overrides,
+  });
+  const sized = perPiece("PRD-SIZED", {
+    unitMappings: [
+      manualUnitMapping({ value: 1, unit: "each" }, { value: 200, unit: "g" }),
+    ],
+    labelNutrition: {
+      servingGrams: 50,
+      nutrients: { kcal: 50 },
+      source: null,
+    },
+  });
+
+  it("answers per product and amount, with the averages and route behind it", () => {
+    const quotes = quoteProducts([
+      {
+        product: perPiece("PRD-UNSIZED", {}),
+        amounts: [{ value: 1, unit: "g" }],
+      },
+      {
+        product: sized,
+        amounts: [
+          { value: 100, unit: "g", upperValue: 200 },
+          { value: 100, unit: "kcal" },
+        ],
+      },
+    ]);
+    expect(quotes[0]).toEqual([null]);
+    expect(quotes[1]?.[0]).toEqual({
+      price: { value: 2, unit: "$", upper_value: 4 },
+      averaged: {
+        count: 2,
+        groups: [{ unit: "each", count: 2, estimated: false }],
+      },
+      steps: [
+        { from_unit: "g", to_unit: "each", factor: 0.005 },
+        { from_unit: "each", to_unit: "cent", factor: 400 },
+      ],
+    });
+    expect(quotes[1]?.[1]?.price.value).toBe(2);
+  });
+
+  it("spends money on the cheapest product for each kind", () => {
+    const [weight, calories, volume] = spendOnProducts(
+      [sized],
+      { value: 6, unit: "dollar" },
+      ["weight", "calories", "volume"],
+    );
+    expect(weight).toMatchObject({
+      productId: sized.id,
+      amount: { value: 300, unit: "g" },
+      rate: { averaged: { count: 2 } },
+    });
+    expect(calories?.amount).toEqual({ value: 300, unit: "kcal" });
+    expect(volume).toBeNull();
+  });
+
+  it("spends money on a count", () => {
+    const [pieces] = spendOnProducts(
+      [perPiece("PRD-PIECE", {})],
+      { value: 8, unit: "dollar" },
+      ["other:each"],
+    );
+    expect(pieces?.amount).toEqual({ value: 2, unit: "each" });
+  });
+
+  it("counts a loose item as one piece in a quote and leaves its unit price alone", () => {
+    const onion = perPiece("PRD-LOOSE", {
+      name: "Synthetic Yellow Onion, 1 Each",
+    });
+    const [loose, bagged] = quoteProducts(
+      [onion, { ...onion, packageForm: "bag" }].map((product) => ({
+        product,
+        amounts: [{ value: 1, unit: "whole" }],
+      })),
+    );
+    expect(loose?.[0]?.price.value).toBe(4);
+    expect(bagged).toEqual([null]);
+    expect(getAllUnitMappingsFromProduct(onion).map((m) => m.source)).toEqual([
+      "price",
+    ]);
   });
 });

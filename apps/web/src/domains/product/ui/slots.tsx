@@ -25,7 +25,11 @@ import {
   priceProductAmounts,
   type ProductMappingInput,
 } from "~/lib/unit-mapping-utils";
-import { averagePricesOf, measuredPricesOf } from "~/lib/unit-price-format";
+import {
+  averagePricesOf,
+  measuredPricesOf,
+  productPriceInputs,
+} from "~/lib/unit-price-format";
 import { Description } from "~/ui/primitives/description";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -42,9 +46,7 @@ function productMappingInput(
   return {
     ...product,
     food,
-    price,
-    measuredPrices,
-    ...(averagePrices !== undefined ? { averagePrices } : {}),
+    ...productPriceInputs({ price, measuredPrices, averagePrices }),
   };
 }
 
@@ -134,7 +136,7 @@ export const ProductNutrition: DetailSlotComponent<"product"> = ({
         basis={evidence.basis}
         nutrients={nutrients}
         mappings={mappings}
-        price={effectiveProductPrice}
+        price={mappingInput.price}
         costPer100Basis={costPer100Basis}
         mappingProduct={{
           id: product.id,

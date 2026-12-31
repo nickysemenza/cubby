@@ -4,7 +4,11 @@ import type {
 } from "@cubby/schemas/product-fields";
 import { describe, expect, it } from "vite-plus/test";
 
-import { averagePricesOf, measuredPricesOf } from "./unit-price-format";
+import {
+  averagePricesOf,
+  measuredPricesOf,
+  productPriceInputs,
+} from "./unit-price-format";
 
 const sampleMeasured: ProductMeasuredPrice = {
   price: 6.99,
@@ -118,5 +122,40 @@ describe("averagePricesOf", () => {
     expect(
       averagePricesOf(envelopeWith({ averagePrices: [sampleAverage] })),
     ).toEqual([sampleAverage]);
+  });
+});
+
+describe("productPriceInputs", () => {
+  const measured: ProductMeasuredPrice = {
+    price: 6,
+    amount: { value: 1, unit: "lb" },
+    basis: "paid",
+    id: null,
+    seller: null,
+    seenOn: null,
+    estimated: false,
+    receiptCount: 1,
+  };
+  const stored = { price: 6, measuredPrices: [measured] };
+  const group = (unit: string) => ({
+    unit,
+    price: 4,
+    count: 1,
+    estimated: false,
+  });
+
+  it("keeps stored prices only until average groups are known", () => {
+    for (const averagePrices of [undefined, null])
+      expect(productPriceInputs({ ...stored, averagePrices })).toEqual(stored);
+    for (const [averagePrices, price] of [
+      [[], null],
+      [[group("lb")], null],
+      [[group("lb"), group("each")], 6],
+    ] as const)
+      expect(productPriceInputs({ ...stored, averagePrices })).toEqual({
+        price,
+        measuredPrices: [],
+        averagePrices,
+      });
   });
 });

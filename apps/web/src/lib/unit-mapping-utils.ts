@@ -1,8 +1,11 @@
 import type {
+  AmountKind,
+  WAveragedPrices,
   WAveragePrice,
   WFoodInput,
   WFoodState,
   WMeasuredPrice,
+  WPriceQuote,
   WProductInput,
   WUnitMapping,
 } from "@cubby/recipebridge";
@@ -273,6 +276,97 @@ const toProductWasmInput = (product: ProductMappingInput): WProductInput => ({
 });
 
 /**
+ * What identifies a loose item sold by the piece, so `1 whole` can cost `1 each`.
+ * Recipe costing and quotes share it; {@link getProductDisplays} and
+ * {@link getAllUnitMappingsFromProduct} leave it out.
+ */
+export const packageIdentity = (product: {
+  name?: string | null;
+  packageForm?: string | null;
+}): Pick<WProductInput, "name" | "package_form"> => ({
+  ...(product.name ? { name: product.name } : {}),
+  ...(product.packageForm ? { package_form: product.packageForm } : {}),
+});
+
+/** Required for the same reason as the rest: a missing name loses a price silently. */
+export type ProductQuoteInput = ProductMappingInput & {
+  name: string | null;
+  packageForm: string | null;
+};
+
+const toQuoteWasmInput = (product: ProductQuoteInput): WProductInput => ({
+  ...toProductWasmInput(product),
+  ...packageIdentity(product),
+});
+
+const toEngineAmount = (amount: Amount) => ({
+  value: amount.value,
+  unit: amount.unit,
+  ...(amount.upperValue != null ? { upper_value: amount.upperValue } : {}),
+});
+
+/**
+ * Price many products in one WASM call, each from its own prices and sizes.
+ * One list per request and one entry per amount, both in input order; `null`
+ * means the product has no price that converts to that amount.
+ */
+export const quoteProducts = (
+  requests: readonly {
+    product: ProductQuoteInput;
+    amounts: readonly Amount[];
+  }[],
+): (WPriceQuote | null)[][] =>
+  requests.length === 0
+    ? []
+    : wasm
+        .quote_products(
+          requests.map(({ product, amounts }) => ({
+            product: toQuoteWasmInput(product),
+            amounts: amounts.map(toEngineAmount),
+          })),
+        )
+        .map((quotes) => quotes.map((quote) => quote ?? null));
+
+type BoughtAmount = {
+  productId: ProductShortcode;
+  amount: Amount;
+  /** The price of one `amount.unit`. */
+  rate: WPriceQuote;
+};
+
+/** A kind of amount, or a count of one unit, such as `other:each`. */
+type SpendTarget = AmountKind | `other:${string}`;
+
+/**
+ * How much of each kind `money` buys, from the cheapest product that reaches
+ * that kind. `null` when none does, or when the cheapest is or may be free.
+ */
+export const spendOnProducts = (
+  products: readonly ProductQuoteInput[],
+  money: Amount,
+  kinds: readonly SpendTarget[],
+): (BoughtAmount | null)[] =>
+  wasm
+    .spend_on_products(products.map(toQuoteWasmInput), toEngineAmount(money), [
+      ...kinds,
+    ])
+    .map((bought) =>
+      bought
+        ? {
+            productId: parseShortcodeFor("product", bought.product_id),
+            amount: {
+              value: bought.amount.value,
+              unit: bought.amount.unit,
+              ...(bought.amount.upper_value != null
+                ? { upperValue: bought.amount.upper_value }
+                : {}),
+            },
+            rate: bought.rate,
+          }
+        : null,
+    );
+
+/**
  * Gets all unit mappings from a product: stored measurement conversions, plus
  * conversions derived from food data (or a label nutrition override, which
  * supersedes it), plus the synthesized per-each price edge. Measured prices
@@ -288,7 +382,17 @@ export const getAllUnitMappingsFromProduct = (
  * products in one WASM call, honoring each product's measured prices without
  * pooling prices across products.
  */
-export const getProductDisplays = (products: readonly ProductMappingInput[]) =>
+export const getProductDisplays = (
+  products: readonly ProductMappingInput[],
+): {
+  unitPriceMappings: UnitMapping[];
+  unitPrice: {
+    natural: { unit: string; price: number } | null;
+    perGram: number | null;
+  };
+  /** The prices averaged into `unitPrice.natural`; null when it is not an average. */
+  averaged: WAveragedPrices | null;
+}[] =>
   wasm
     .product_display_batch(products.map(toProductWasmInput))
     .map((display) => ({
@@ -297,6 +401,8 @@ export const getProductDisplays = (products: readonly ProductMappingInput[]) =>
         natural: display.natural ?? null,
         perGram: display.per_gram ?? null,
       },
+      // Beside `unitPrice`, not in it: that object is a published field.
+      averaged: display.averaged ?? null,
     }));
 
 /**
@@ -311,11 +417,7 @@ export const priceProductAmounts = (
   if (amounts.length === 0) return [];
   const results = wasm.price_product_amounts(
     toProductWasmInput(product),
-    amounts.map((a) => ({
-      value: a.value,
-      unit: a.unit,
-      ...(a.upperValue != null ? { upper_value: a.upperValue } : {}),
-    })),
+    amounts.map(toEngineAmount),
   );
   return results.map((value) =>
     value != null && Number.isFinite(value) ? value : null,
