@@ -37,8 +37,6 @@ import {
 import { shipmentTrackingComparisonKeySql } from "~/domains/shipment/server/repo/shipment-identity-sql";
 import {
   evaluateVendorDuplicateEvidence,
-  vendorDistinctSiteDomains,
-  vendorExclusiveSenderKeys,
   type VendorDuplicateRecord,
 } from "~/domains/vendor/server/policy/duplicates";
 import { readDistinctVendorPairs } from "~/domains/vendor/server/repo/vendor-name-match";
@@ -894,9 +892,6 @@ async function resolveCrossStoreVendorCauses(
         shortcode: vendor.shortcode,
         name: vendor.name,
         aliases: vendor.aliases,
-        website: vendor.website,
-        browserDomains: vendor.browserDomains,
-        orderEmailSenders: vendor.orderEmailSenders,
         systemKey: vendor.systemKey,
       })
       .from(vendor)
@@ -904,81 +899,10 @@ async function resolveCrossStoreVendorCauses(
     readDistinctVendorPairs(db),
   ]);
 
+  // Every vendor in `crossStorePairs` was loaded from a live Purchase in this batch.
   const byVendorId = new Map<VendorId, VendorDuplicateRecord>(
-    vendorRows.map((row) => [row.id, row]),
+    vendorRows.map((row) => [row.id, { ...row, hasLivePurchase: true }]),
   );
-
-  // Count household-wide live Vendor usage for any sender or site domain that
-  // appears on at least two vendors in this cross-store batch.
-  const sharedSenders = new Set<string>();
-  const sharedDomains = new Set<string>();
-  for (const [leftId, rightId] of distinctVendorPairTargets.values()) {
-    const left = byVendorId.get(leftId);
-    const right = byVendorId.get(rightId);
-    if (!left || !right) continue;
-    const rightSenders = new Set(vendorExclusiveSenderKeys(right));
-    for (const sender of vendorExclusiveSenderKeys(left)) {
-      if (rightSenders.has(sender)) sharedSenders.add(sender);
-    }
-    const rightDomains = new Set(vendorDistinctSiteDomains(right));
-    for (const domain of vendorDistinctSiteDomains(left)) {
-      if (rightDomains.has(domain)) sharedDomains.add(domain);
-    }
-  }
-
-  const senderStoreCounts: Record<string, number> = {};
-  const domainStoreCounts: Record<string, number> = {};
-
-  const [senderCountsRes, domainVendorRows] = await Promise.all([
-    sharedSenders.size > 0
-      ? q.execute<{ sender: string; store_count: number }>(sql`
-          SELECT lower(btrim(s)) AS sender, count(DISTINCT v.id)::int AS store_count
-          FROM "Vendor" v, unnest(v."orderEmailSenders") AS s
-          WHERE ${notDeleted("v")}
-            AND lower(btrim(s)) = ANY(ARRAY[${sql.join(
-              [...sharedSenders].map((s) => sql`${s}`),
-              sql`, `,
-            )}]::text[])
-          GROUP BY lower(btrim(s))
-        `)
-      : Promise.resolve({ rows: [] }),
-    sharedDomains.size > 0
-      ? q
-          .select({
-            id: vendor.id,
-            website: vendor.website,
-            browserDomains: vendor.browserDomains,
-          })
-          .from(vendor)
-          .where(
-            and(
-              notDeleted(vendor),
-              sql`(${vendor.website} IS NOT NULL OR cardinality(${vendor.browserDomains}) > 0)`,
-            ),
-          )
-      : Promise.resolve([]),
-  ]);
-
-  for (const row of senderCountsRes.rows) {
-    senderStoreCounts[row.sender] = row.store_count;
-  }
-  if (sharedDomains.size > 0) {
-    const domainHolders = new Map<string, Set<string>>();
-    for (const row of domainVendorRows) {
-      for (const domain of vendorDistinctSiteDomains(row)) {
-        if (!sharedDomains.has(domain)) continue;
-        let set = domainHolders.get(domain);
-        if (!set) {
-          set = new Set();
-          domainHolders.set(domain, set);
-        }
-        set.add(row.id);
-      }
-    }
-    for (const [domain, holders] of domainHolders) {
-      domainStoreCounts[domain] = holders.size;
-    }
-  }
 
   const causes = new Map<string, DuplicateCause>();
   for (const [pairKey, [leftId, rightId]] of distinctVendorPairTargets) {
@@ -992,8 +916,6 @@ async function resolveCrossStoreVendorCauses(
       left,
       right,
       markedDistinct: distinctVendorPairs.has(pairKey),
-      senderStoreCounts,
-      domainStoreCounts,
       likelyPurchasePairCount: likelyCountByVendorPair.get(pairKey) ?? 0,
     });
     if (rankEvidence(vendorEvidence) !== "none") {

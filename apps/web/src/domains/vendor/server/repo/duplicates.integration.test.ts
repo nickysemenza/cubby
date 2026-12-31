@@ -5,7 +5,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  buildVendorCandidatePairsSql,
+  buildVendorCrossPurchaseCandidatePairsSql,
   vendorDuplicateDetector,
 } from "~/domains/vendor/server/repo/duplicates";
 import { decideVendorIdentity } from "~/domains/vendor/server/repo/vendor";
@@ -22,98 +22,35 @@ import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/s
 describe("Store (Vendor) duplicate detector (Postgres integration)", () => {
   const ctx = withTestDb();
 
-  it("finds name, sender, domain, and cross-purchase pairs, enforces exclusivity and vetoes, returns no pair twice, and pages completely", async () => {
-    // 1. Same normalized name -> strong (likely).
-    const normA = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Northstar Supply, Inc.",
-    });
-    const normB = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Northstar Supply",
-    });
-
-    // 2. Containment -> weak (possible).
-    const containA = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Example Store",
-    });
-    const containB = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "SYNTHETIC EXAMPLE STORE ONLINE",
-    });
-
-    // 3. Small spelling difference -> weak (possible).
-    const spellA = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Harbor Goods",
-    });
-    const spellB = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic HarborGoods",
-    });
-
-    // 4. Exclusive shared email sender (2 stores -> strong) vs 3-store sender (nothing).
-    const senderExclA = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Sender Alpha",
-      orderEmailSenders: ["orders@exclusive-syn.example"],
-    });
-    const senderExclB = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Sender Beta",
-      orderEmailSenders: ["orders@exclusive-syn.example"],
-    });
-    const sharedSender1 = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Relay One",
-      orderEmailSenders: ["receipts@shared-relay.example"],
-    });
-    const sharedSender2 = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Relay Two",
-      orderEmailSenders: ["receipts@shared-relay.example"],
-    });
-    const sharedSender3 = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Relay Three",
-      orderEmailSenders: ["receipts@shared-relay.example"],
-    });
-
-    // 5. Exclusive shared site domain (2 stores -> strong) vs 3-store domain (nothing).
-    const domainExclA = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Domain Alpha",
-      website: "https://www.unique-maker.example/shop",
-    });
-    const domainExclB = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Domain Beta",
-      browserDomains: ["checkout.unique-maker.example"],
-    });
-    const sharedDom1 = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Mall One",
-      website: "https://one.shared-mall.example",
-    });
-    const sharedDom2 = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Mall Two",
-      website: "https://two.shared-mall.example",
-    });
-    const sharedDom3 = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Mall Three",
-      website: "https://three.shared-mall.example",
-    });
-
-    // 6. Cross-store likely Purchase pairs: 2 pairs between unrelated names -> strong!
-    const crossA = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Orchard Roasters",
-    });
-    const crossB = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Quartz Espresso",
-    });
+  it("finds normalized-name, extends, shared-alias, and related cross-purchase pairs, enforces live-Purchase gating and vetoes, returns no pair twice, and pages completely", async () => {
     const account = await createRepoIdentity(ctx, "financialAccount", {
       name: "Synthetic Card",
       identity: { kind: "cash" },
     });
-    for (const [date, amountMinor] of [
-      ["2026-04-01", 3_300n],
-      ["2026-04-15", 4_400n],
-    ] as const) {
-      await insertFieldsFixture(ctx.db, "purchase", {
-        vendorId: crossA.id,
+
+    async function addLivePurchase(vendorId: VendorId, date: string) {
+      return insertFieldsFixture(ctx.db, "purchase", {
+        vendorId,
         date,
-        orderId: `ROAST-${date}`,
+        statedTotal: 1_500n,
+      });
+    }
+
+    async function addCrossPurchasePair(
+      orderVendorId: VendorId,
+      bankVendorId: VendorId,
+      date: string,
+      amountMinor: bigint,
+      orderId: string,
+    ) {
+      await insertFieldsFixture(ctx.db, "purchase", {
+        vendorId: orderVendorId,
+        date,
+        orderId,
         statedTotal: amountMinor,
       });
       const bankPur = await insertFieldsFixture(ctx.db, "purchase", {
-        vendorId: crossB.id,
+        vendorId: bankVendorId,
         date,
         orderId: null,
         statedTotal: null,
@@ -124,7 +61,7 @@ describe("Store (Vendor) duplicate detector (Postgres integration)", () => {
         status: "posted",
         postedDate: date,
         amount: amountMinor,
-        merchant: "Synthetic Quartz",
+        merchant: "Synthetic Bank Merchant",
       });
       await getDb(ctx.db).insert(financialTransactionAllocation).values({
         transactionId: tx.id,
@@ -134,12 +71,101 @@ describe("Store (Vendor) duplicate detector (Postgres integration)", () => {
       });
     }
 
-    // 7. Marked distinct pair -> vetoed.
+    // 1. Same normalized name (accents, leading "the", legal suffix, .com) -> strong (likely), even without Purchases.
+    const accentA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Café Lumo",
+    });
+    const accentB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "The Cafe Lumo, Inc.",
+    });
+    const dotComA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "lumobyfern.com",
+    });
+    const dotComB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Lumo by Fern",
+    });
+
+    // Meaningful word ("Market") stays distinct.
+    const pearlA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Pearl",
+    });
+    const pearlB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Pearl Market",
+    });
+
+    // 2. store_name_extends: weak when both have live Purchases, none when one has no Purchases.
+    const extLiveA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Fern Builders",
+    });
+    const extLiveB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Fern Builders Supply",
+    });
+    await addLivePurchase(extLiveA.id, "2026-01-10");
+    await addLivePurchase(extLiveB.id, "2026-01-11");
+
+    const extNoPurA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Cedar Lumber",
+    });
+    const extNoPurB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Cedar Lumber Yard",
+    });
+    await addLivePurchase(extNoPurA.id, "2026-01-12");
+
+    // 3. store_shared_alias: weak when both have live Purchases, none when one has no Purchases.
+    const aliasLiveA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Alpha Holdings",
+      aliases: ["Harbor Roasters"],
+    });
+    const aliasLiveB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Harbor Roasters LLC",
+    });
+    await addLivePurchase(aliasLiveA.id, "2026-02-10");
+    await addLivePurchase(aliasLiveB.id, "2026-02-11");
+
+    const aliasNoPurA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Beta Holdings",
+      aliases: ["Willow Crafts"],
+    });
+    const aliasNoPurB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Willow Crafts",
+    });
+    await addLivePurchase(aliasNoPurA.id, "2026-02-12");
+
+    // 4. Cross-store likely Purchase pair: related names -> strong; unrelated names -> none.
+    const crossRelatedA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Orchard Roasters",
+    });
+    const crossRelatedB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Orchard Coffee",
+    });
+    await addCrossPurchasePair(
+      crossRelatedA.id,
+      crossRelatedB.id,
+      "2026-04-01",
+      3_300n,
+      "ORCH-1",
+    );
+
+    const crossUnrelatedA = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Quartz Marketplace",
+    });
+    const crossUnrelatedB = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Cobalt Maker",
+    });
+    await addCrossPurchasePair(
+      crossUnrelatedA.id,
+      crossUnrelatedB.id,
+      "2026-04-15",
+      4_400n,
+      "QUARTZ-1",
+    );
+
+    // 5. Marked distinct pair -> vetoed.
     const distinctA = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Twin Books LLC",
+      name: "Twin Books LLC",
     });
     const distinctB = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Twin Books",
+      name: "Twin Books",
     });
     await decideVendorIdentity(
       ctx.db,
@@ -147,13 +173,13 @@ describe("Store (Vendor) duplicate detector (Postgres integration)", () => {
       ctx.actor,
     );
 
-    // 8. Two system stores with matching names -> vetoed.
+    // 6. Two system stores with matching names -> vetoed.
     const sysA = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Generic System",
+      name: "Generic System",
       systemKey: "synthetic_sys_a",
     });
     const sysB = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic Generic System Inc",
+      name: "Generic System Inc",
       systemKey: "synthetic_sys_b",
     });
 
@@ -188,39 +214,38 @@ describe("Store (Vendor) duplicate detector (Postgres integration)", () => {
     const byKey = new Map(collected.map((item) => [item.key, item]));
 
     expect(
-      byKey.get(canonicalPairKey("vendor", normA.id, normB.id)),
-    ).toMatchObject({
-      rank: "likely",
-    });
+      byKey.get(canonicalPairKey("vendor", accentA.id, accentB.id)),
+    ).toMatchObject({ rank: "likely" });
     expect(
-      byKey.get(canonicalPairKey("vendor", containA.id, containB.id)),
+      byKey.get(canonicalPairKey("vendor", dotComA.id, dotComB.id)),
+    ).toMatchObject({ rank: "likely" });
+    expect(byKey.has(canonicalPairKey("vendor", pearlA.id, pearlB.id))).toBe(
+      false,
+    );
+
+    expect(
+      byKey.get(canonicalPairKey("vendor", extLiveA.id, extLiveB.id)),
     ).toMatchObject({ rank: "possible" });
     expect(
-      byKey.get(canonicalPairKey("vendor", spellA.id, spellB.id)),
-    ).toMatchObject({
-      rank: "possible",
-    });
+      byKey.has(canonicalPairKey("vendor", extNoPurA.id, extNoPurB.id)),
+    ).toBe(false);
+
     expect(
-      byKey.get(canonicalPairKey("vendor", senderExclA.id, senderExclB.id)),
+      byKey.get(canonicalPairKey("vendor", aliasLiveA.id, aliasLiveB.id)),
+    ).toMatchObject({ rank: "possible" });
+    expect(
+      byKey.has(canonicalPairKey("vendor", aliasNoPurA.id, aliasNoPurB.id)),
+    ).toBe(false);
+
+    expect(
+      byKey.get(canonicalPairKey("vendor", crossRelatedA.id, crossRelatedB.id)),
     ).toMatchObject({ rank: "likely" });
     expect(
-      byKey.has(canonicalPairKey("vendor", sharedSender1.id, sharedSender2.id)),
+      byKey.has(
+        canonicalPairKey("vendor", crossUnrelatedA.id, crossUnrelatedB.id),
+      ),
     ).toBe(false);
-    expect(
-      byKey.has(canonicalPairKey("vendor", sharedSender1.id, sharedSender3.id)),
-    ).toBe(false);
-    expect(
-      byKey.get(canonicalPairKey("vendor", domainExclA.id, domainExclB.id)),
-    ).toMatchObject({ rank: "likely" });
-    expect(
-      byKey.has(canonicalPairKey("vendor", sharedDom1.id, sharedDom2.id)),
-    ).toBe(false);
-    expect(
-      byKey.has(canonicalPairKey("vendor", sharedDom2.id, sharedDom3.id)),
-    ).toBe(false);
-    expect(
-      byKey.get(canonicalPairKey("vendor", crossA.id, crossB.id)),
-    ).toMatchObject({ rank: "likely" });
+
     expect(
       byKey.has(canonicalPairKey("vendor", distinctA.id, distinctB.id)),
     ).toBe(false);
@@ -229,31 +254,35 @@ describe("Store (Vendor) duplicate detector (Postgres integration)", () => {
     // Targeted `ids` scope finds pairs touching requested ids and stays bounded.
     const targeted = await vendorDuplicateDetector.detect(ctx.db, {
       kind: "ids",
-      ids: [crossB.id],
+      ids: [crossRelatedB.id],
     });
     expect(targeted.nextCursor).toBeNull();
     expect(targeted.results.map((item) => item.key)).toContain(
-      canonicalPairKey("vendor", crossA.id, crossB.id),
+      canonicalPairKey("vendor", crossRelatedA.id, crossRelatedB.id),
     );
 
-    // Oversized sweep limit stays bounded and candidate SQL executes cleanly.
+    // Oversized sweep limit stays bounded and cross-purchase SQL executes cleanly.
     const bounded = await vendorDuplicateDetector.candidates(ctx.db, {
       kind: "sweep",
       limit: MAX_SWEEP_PAGE_LIMIT + 10_000,
     });
     expect(bounded.nextCursor).toBeNull();
 
-    const orderedNormLeft = normA.id < normB.id ? normA.id : normB.id;
-    const vendorQuery = buildVendorCandidatePairsSql([orderedNormLeft], true);
+    const orderedCrossLeft =
+      crossRelatedA.id < crossRelatedB.id ? crossRelatedA.id : crossRelatedB.id;
+    const crossQuery = buildVendorCrossPurchaseCandidatePairsSql(
+      [orderedCrossLeft],
+      true,
+    );
     const rows = await getDb(ctx.db).execute<{
       left_id: string;
       right_id: string;
-    }>(vendorQuery);
+    }>(crossQuery);
     expect(rows.rows.length).toBeGreaterThanOrEqual(1);
 
-    const vendorExplain = await getDb(ctx.db).execute<{ "QUERY PLAN": string }>(
-      sql`EXPLAIN ${vendorQuery}`,
+    const explain = await getDb(ctx.db).execute<{ "QUERY PLAN": string }>(
+      sql`EXPLAIN ${crossQuery}`,
     );
-    expect(vendorExplain.rows.length).toBeGreaterThan(0);
+    expect(explain.rows.length).toBeGreaterThan(0);
   });
 });

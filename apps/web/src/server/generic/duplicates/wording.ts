@@ -104,23 +104,16 @@ export type DuplicateEvidenceFactsByCode = {
     readonly leftLabel: string;
     readonly rightLabel: string;
   };
-  readonly store_name_contains: {
-    readonly leftLabel: string;
-    readonly rightLabel: string;
-  };
-  readonly store_small_spelling_difference: {
-    readonly leftLabel: string;
-    readonly rightLabel: string;
-    readonly editDistance: number;
-  };
-  readonly store_shared_email_sender: {
-    readonly senders: readonly string[];
-  };
-  readonly store_shared_site_domain: {
-    readonly domains: readonly string[];
-  };
   readonly store_likely_purchase_pair: { readonly count: number };
-  readonly store_likely_purchase_pairs: { readonly count: number };
+  readonly store_name_extends: {
+    readonly shorterLabel: string;
+    readonly longerLabel: string;
+  };
+  readonly store_shared_alias: {
+    readonly sharedKey: string;
+    readonly leftLabel: string;
+    readonly rightLabel: string;
+  };
 };
 
 export type DuplicateEvidenceCode = keyof DuplicateEvidenceFactsByCode;
@@ -210,22 +203,14 @@ export const DUPLICATE_EVIDENCE_WORDING: EvidenceFormatterMap = {
   two_system_stores: () => "Both records are system stores",
   store_same_normalized_name: ({ normalizedName }) =>
     `Same normalized store name (${normalizedName})`,
-  store_name_contains: ({ leftLabel, rightLabel }) =>
-    `One store name contains the other (${leftLabel} / ${rightLabel})`,
-  store_small_spelling_difference: ({ leftLabel, rightLabel }) =>
-    `Similar store spelling (${leftLabel} / ${rightLabel})`,
-  store_shared_email_sender: ({ senders }) =>
-    senders.length === 1
-      ? `Exclusive email sender ${senders[0]}`
-      : `Exclusive email senders ${senders.join(", ")}`,
-  store_shared_site_domain: ({ domains }) =>
-    domains.length === 1
-      ? `Exclusive website domain ${domains[0]}`
-      : `Exclusive website domains ${domains.join(", ")}`,
   store_likely_purchase_pair: ({ count }) =>
-    `${count} likely duplicate purchase across these stores`,
-  store_likely_purchase_pairs: ({ count }) =>
-    `${count} likely duplicate purchases across these stores`,
+    count === 1
+      ? "1 likely duplicate purchase across similarly named stores"
+      : `${count} likely duplicate purchases across similarly named stores`,
+  store_name_extends: ({ shorterLabel, longerLabel }) =>
+    `"${longerLabel}" extends "${shorterLabel}"`,
+  store_shared_alias: ({ leftLabel, rightLabel }) =>
+    `Shared store name or alias (${leftLabel} / ${rightLabel})`,
 };
 
 /** Format one structured evidence item using the central wording catalog. */

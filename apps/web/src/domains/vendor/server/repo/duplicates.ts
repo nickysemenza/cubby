@@ -1,8 +1,7 @@
 import { emailLinkEvidenceKind } from "@cubby/schemas/email-fields";
 import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
-import { MIN_COMPACT_MERCHANT_KEY_LENGTH } from "@cubby/schemas/statement-answers";
-import { and, asc, gt, inArray, sql, type SQL } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import { identityPairKey } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
@@ -12,11 +11,13 @@ import {
   effectivePurchaseTotalSql,
 } from "~/domains/purchase/server/repo/duplicates";
 import {
+  areStoreNamesRelated,
   evaluateVendorDuplicateEvidence,
-  STORE_SPELLING_LONG_MAX_EDIT_DISTANCE,
-  STORE_SPELLING_MIN_LENGTH,
-  vendorDistinctSiteDomains,
-  vendorExclusiveSenderKeys,
+  matchStoreNameExtends,
+  STORE_NAME_EXTENDS_MIN_WORDS,
+  STORE_SHARED_ALIAS_MIN_LENGTH,
+  storeNameKey,
+  storeNameWords,
   type VendorDuplicateCandidate,
   type VendorDuplicateEvidence,
   type VendorDuplicateRecord,
@@ -26,7 +27,6 @@ import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { vendor } from "~/server/db/schema";
 import {
   clampSweepLimit,
   defineDuplicateDetector,
@@ -34,34 +34,29 @@ import {
   type DuplicateScope,
 } from "~/server/generic/duplicates/core";
 
-/** Minimum trigram similarity guaranteed for 2-edit pairs of 9+ chars and 1-edit pairs of 5+ chars. */
-const STORE_SPELLING_TRIGRAM_FLOOR = 0.25;
-
-/** Minimum normalized name length before whole-word containment can match two stores. */
-const STORE_CONTAINS_MIN_LENGTH = 4;
-
 type VendorPairRow = {
   left_id: string;
   right_id: string;
 };
 
+type LiveVendorRow = {
+  id: string;
+  shortcode: string;
+  name: string;
+  aliases: string[] | null;
+  system_key: string | null;
+  has_live_purchase: boolean;
+};
+
 /**
- * Bounded set-based candidate pair query for Stores (Vendors).
- *
- * Covers every positive Store evidence signal:
- * 1. Name or alias match (same normalized name, compact key equality, whole-word
- *    containment, or small spelling difference via `pg_trgm`).
- * 2. Shared order email sender used by exactly 2 live Vendors (no third store).
- * 3. Shared website or browser domain host/registrable suffix used by 2 live Vendors.
- * 4. Cross-store Purchase pairs that can rank `likely` or `proof` (exact amount
- *    within 1 day, same-day unpaid, or own order number in the other's linked mail).
- *
- * When `enforceOrdered` is true (`sweep` mode), every pair satisfies
- * `left_id < right_id` with `left_id` in `anchorIds`, so a full keyset sweep
- * returns every pair at most once. When `enforceOrdered` is false (`ids` mode),
- * every pair touching `anchorIds` is returned once in `(LEAST, GREATEST)` order.
+ * Bounded set-based SQL query for Store pairs linked by a cross-store Purchase
+ * pair that can rank `likely` or `proof` (exact amount within 1 day, same-day
+ * unpaid, same own order number with equal total, or own order number in the
+ * other Purchase's linked mail). Name/alias/extends candidates are built in
+ * TypeScript from the single-owner `storeNameWords`/`storeNameKey` helpers so
+ * accents, legal suffixes, and `.com` match identically everywhere.
  */
-export function buildVendorCandidatePairsSql(
+export function buildVendorCrossPurchaseCandidatePairsSql(
   anchorIds: readonly VendorId[],
   enforceOrdered: boolean,
 ): SQL {
@@ -82,147 +77,9 @@ export function buildVendorCandidatePairsSql(
       SELECT
         v.id,
         v."systemKey",
-        v.name,
-        v.aliases,
-        v.website,
-        v."browserDomains",
-        v."orderEmailSenders",
         (v.id = ANY(${uuidArrayParam(anchorIds)})) AS is_anchor
       FROM "Vendor" v
       WHERE ${notDeleted("v")}
-    ),
-    vendor_labels AS MATERIALIZED (
-      SELECT DISTINCT
-        v.id,
-        v."systemKey",
-        v.is_anchor,
-        trim(
-          regexp_replace(
-            regexp_replace(
-              regexp_replace(lower(lbl), '[^[:alnum:]]+', ' ', 'g'),
-              '\\m(inc|llc|co|corp|corporation|home improvement|market|america)\\M',
-              ' ',
-              'g'
-            ),
-            '\\s+',
-            ' ',
-            'g'
-          )
-        ) AS norm_name,
-        regexp_replace(lower(lbl), '[^[:alnum:]]+', '', 'g') AS compact_name
-      FROM live_vendors v
-      CROSS JOIN LATERAL unnest(ARRAY[v.name] || v.aliases) AS lbl
-      WHERE btrim(lbl) <> ''
-    ),
-    anchor_labels AS MATERIALIZED (
-      SELECT id, "systemKey", norm_name, compact_name
-      FROM vendor_labels
-      WHERE is_anchor
-    ),
-    name_matches AS (
-      SELECT ${emitPair(sql`a.id`, sql`b.id`)}
-      FROM anchor_labels a
-      JOIN vendor_labels b
-        ON ${pairOrder(sql`a.id`, sql`b.id`)}
-        AND NOT (a."systemKey" IS NOT NULL AND b."systemKey" IS NOT NULL)
-      WHERE (
-        (a.norm_name <> '' AND a.norm_name = b.norm_name)
-        OR (
-          length(a.compact_name) >= ${MIN_COMPACT_MERCHANT_KEY_LENGTH}::int
-          AND a.compact_name = b.compact_name
-        )
-        OR (
-          length(a.norm_name) >= ${STORE_CONTAINS_MIN_LENGTH}::int
-          AND position(' ' || a.norm_name || ' ' in ' ' || b.norm_name || ' ') > 0
-        )
-        OR (
-          length(b.norm_name) >= ${STORE_CONTAINS_MIN_LENGTH}::int
-          AND position(' ' || b.norm_name || ' ' in ' ' || a.norm_name || ' ') > 0
-        )
-        OR (
-          least(length(a.compact_name), length(b.compact_name)) >= ${STORE_SPELLING_MIN_LENGTH}::int
-          AND abs(length(a.compact_name) - length(b.compact_name)) <= ${STORE_SPELLING_LONG_MAX_EDIT_DISTANCE}::int
-          AND similarity(a.compact_name, b.compact_name) >= ${STORE_SPELLING_TRIGRAM_FLOOR}::double precision
-        )
-      )
-    ),
-    vendor_senders AS MATERIALIZED (
-      SELECT DISTINCT v.id, v."systemKey", v.is_anchor, lower(btrim(s)) AS sender
-      FROM live_vendors v
-      CROSS JOIN LATERAL unnest(v."orderEmailSenders") AS s
-      WHERE btrim(s) <> ''
-    ),
-    exclusive_senders AS MATERIALIZED (
-      SELECT sender
-      FROM vendor_senders
-      GROUP BY sender
-      HAVING count(DISTINCT id) = 2
-    ),
-    sender_matches AS (
-      SELECT ${emitPair(sql`a.id`, sql`b.id`)}
-      FROM vendor_senders a
-      JOIN exclusive_senders es ON es.sender = a.sender
-      JOIN vendor_senders b
-        ON b.sender = a.sender
-        AND ${pairOrder(sql`a.id`, sql`b.id`)}
-        AND NOT (a."systemKey" IS NOT NULL AND b."systemKey" IS NOT NULL)
-      WHERE a.is_anchor
-    ),
-    vendor_hosts AS MATERIALIZED (
-      SELECT DISTINCT
-        v.id,
-        v."systemKey",
-        v.is_anchor,
-        CASE
-          WHEN host ~ '\\.(co|com|org|net|gov|edu|ac)\\.[a-z]{2}$'
-            THEN substring(host from '([^.]+\\.[^.]+\\.[^.]+)$')
-          ELSE substring(host from '([^.]+\\.[^.]+)$')
-        END AS reg_domain
-      FROM (
-        SELECT
-          v.id,
-          v."systemKey",
-          v.is_anchor,
-          regexp_replace(
-            regexp_replace(
-              regexp_replace(
-                regexp_replace(lower(btrim(raw_site)), '^https?://', ''),
-                '/.*$',
-                ''
-              ),
-              ':[0-9]+$',
-              ''
-            ),
-            '^www\\.',
-            ''
-          ) AS host
-        FROM live_vendors v
-        CROSS JOIN LATERAL unnest(
-          CASE
-            WHEN v.website IS NOT NULL THEN ARRAY[v.website] || v."browserDomains"
-            ELSE v."browserDomains"
-          END
-        ) AS raw_site
-        WHERE raw_site IS NOT NULL AND btrim(raw_site) <> ''
-      ) v
-      WHERE host LIKE '%.%'
-    ),
-    exclusive_domains AS MATERIALIZED (
-      SELECT reg_domain
-      FROM vendor_hosts
-      WHERE reg_domain IS NOT NULL AND reg_domain <> ''
-      GROUP BY reg_domain
-      HAVING count(DISTINCT id) = 2
-    ),
-    domain_matches AS (
-      SELECT ${emitPair(sql`a.id`, sql`b.id`)}
-      FROM vendor_hosts a
-      JOIN exclusive_domains ed ON ed.reg_domain = a.reg_domain
-      JOIN vendor_hosts b
-        ON b.reg_domain = a.reg_domain
-        AND ${pairOrder(sql`a.id`, sql`b.id`)}
-        AND NOT (a."systemKey" IS NOT NULL AND b."systemKey" IS NOT NULL)
-      WHERE a.is_anchor
     ),
     anchor_purchases AS MATERIALIZED (
       SELECT
@@ -349,12 +206,6 @@ export function buildVendorCandidatePairsSql(
     )
     SELECT left_id::text AS left_id, right_id::text AS right_id
     FROM (
-      SELECT left_id, right_id FROM name_matches
-      UNION
-      SELECT left_id, right_id FROM sender_matches
-      UNION
-      SELECT left_id, right_id FROM domain_matches
-      UNION
       SELECT left_id, right_id FROM cross_purchase_exact
       UNION
       SELECT left_id, right_id FROM cross_purchase_same_order
@@ -363,6 +214,86 @@ export function buildVendorCandidatePairsSql(
     ) pairs
     ORDER BY left_id, right_id
   `;
+}
+
+function addToBucket<T>(map: Map<string, T[]>, key: string, value: T) {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+function collectNameCandidatePairs(
+  allVendors: readonly VendorDuplicateRecord[],
+  anchors: readonly VendorDuplicateRecord[],
+  enforceOrdered: boolean,
+): Map<string, readonly [VendorId, VendorId]> {
+  const byNameKey = new Map<string, VendorDuplicateRecord[]>();
+  const byTwoWordPrefix = new Map<string, VendorDuplicateRecord[]>();
+  const byAliasKey = new Map<string, VendorDuplicateRecord[]>();
+
+  for (const record of allVendors) {
+    const key = storeNameKey(record.name);
+    if (key !== "") addToBucket(byNameKey, key, record);
+
+    if (!record.hasLivePurchase) continue;
+    const words = storeNameWords(record.name);
+    if (words.length >= STORE_NAME_EXTENDS_MIN_WORDS) {
+      addToBucket(byTwoWordPrefix, `${words[0]} ${words[1]}`, record);
+    }
+    const seenKeys = new Set<string>();
+    for (const label of [record.name, ...record.aliases]) {
+      const labelKey = storeNameKey(label);
+      if (
+        labelKey.length < STORE_SHARED_ALIAS_MIN_LENGTH ||
+        seenKeys.has(labelKey)
+      ) {
+        continue;
+      }
+      seenKeys.add(labelKey);
+      addToBucket(byAliasKey, labelKey, record);
+    }
+  }
+
+  const pairs = new Map<string, readonly [VendorId, VendorId]>();
+  const addPair = (
+    anchor: VendorDuplicateRecord,
+    other: VendorDuplicateRecord,
+  ) => {
+    if (anchor.id === other.id) return;
+    if (enforceOrdered && !(anchor.id < other.id)) return;
+    if (anchor.systemKey !== null && other.systemKey !== null) return;
+    const ordered: readonly [VendorId, VendorId] =
+      anchor.id < other.id ? [anchor.id, other.id] : [other.id, anchor.id];
+    pairs.set(identityPairKey("vendor", ordered[0], ordered[1]), ordered);
+  };
+
+  for (const anchor of anchors) {
+    const key = storeNameKey(anchor.name);
+    if (key !== "") {
+      for (const peer of byNameKey.get(key) ?? []) {
+        addPair(anchor, peer);
+      }
+    }
+
+    if (!anchor.hasLivePurchase) continue;
+    const words = storeNameWords(anchor.name);
+    if (words.length >= STORE_NAME_EXTENDS_MIN_WORDS) {
+      for (const peer of byTwoWordPrefix.get(`${words[0]} ${words[1]}`) ?? []) {
+        if (matchStoreNameExtends(anchor.name, peer.name)) {
+          addPair(anchor, peer);
+        }
+      }
+    }
+    for (const label of [anchor.name, ...anchor.aliases]) {
+      const labelKey = storeNameKey(label);
+      if (labelKey.length < STORE_SHARED_ALIAS_MIN_LENGTH) continue;
+      for (const peer of byAliasKey.get(labelKey) ?? []) {
+        addPair(anchor, peer);
+      }
+    }
+  }
+
+  return pairs;
 }
 
 /**
@@ -374,157 +305,126 @@ export async function loadVendorDuplicateCandidates(
   scope: DuplicateScope<VendorId>,
 ): Promise<DuplicateCandidateBatch<VendorDuplicateCandidate, VendorId>> {
   const q = repositoryQueries(db);
-  let anchorIds: VendorId[];
-  let nextCursor: { readonly afterId: VendorId } | null = null;
   const enforceOrdered = scope.kind === "sweep";
+
+  const { rows: liveVendorRows } = await q.execute<LiveVendorRow>(sql`
+    SELECT
+      v.id::text AS id,
+      v.shortcode,
+      v.name,
+      v.aliases,
+      v."systemKey" AS system_key,
+      EXISTS (
+        SELECT 1 FROM "Purchase" p
+        WHERE p."vendorId" = v.id
+          AND ${notDeleted("p")}
+      ) AS has_live_purchase
+    FROM "Vendor" v
+    WHERE ${notDeleted("v")}
+    ORDER BY v.id
+  `);
+
+  const allVendors: VendorDuplicateRecord[] = liveVendorRows.map((row) => ({
+    id: parseEntityId("vendor", row.id),
+    shortcode: row.shortcode,
+    name: row.name,
+    aliases: row.aliases ?? [],
+    systemKey: row.system_key,
+    hasLivePurchase: Boolean(row.has_live_purchase),
+  }));
+  const byId = new Map<VendorId, VendorDuplicateRecord>(
+    allVendors.map((record) => [record.id, record]),
+  );
+
+  let anchors: VendorDuplicateRecord[];
+  let nextCursor: { readonly afterId: VendorId } | null = null;
 
   if (scope.kind === "sweep") {
     const limit = clampSweepLimit(scope.limit);
-    const anchorRows = await q
-      .select({ id: vendor.id })
-      .from(vendor)
-      .where(
-        and(
-          notDeleted(vendor),
-          scope.afterId ? gt(vendor.id, scope.afterId) : undefined,
-        ),
-      )
-      .orderBy(asc(vendor.id))
-      .limit(limit + 1);
-    const hasMore = anchorRows.length > limit;
-    if (hasMore) anchorRows.pop();
-    anchorIds = anchorRows.map((row) => row.id);
-    if (hasMore && anchorIds.length > 0) {
-      nextCursor = { afterId: anchorIds.at(-1)! };
+    const afterId = scope.afterId ?? null;
+    const afterCursor = afterId
+      ? allVendors.filter((record) => record.id > afterId)
+      : allVendors;
+    const hasMore = afterCursor.length > limit;
+    anchors = afterCursor.slice(0, limit);
+    if (hasMore && anchors.length > 0) {
+      nextCursor = { afterId: anchors.at(-1)!.id };
     }
   } else {
-    anchorIds = [...new Set(scope.ids)];
+    const uniqueIds = [...new Set(scope.ids)];
+    anchors = uniqueIds
+      .map((id) => byId.get(id))
+      .filter(
+        (record): record is VendorDuplicateRecord => record !== undefined,
+      );
   }
 
-  if (anchorIds.length === 0) {
+  if (anchors.length === 0) {
     return { candidates: [], nextCursor };
   }
 
-  const pairRowsRes = await q.execute<VendorPairRow>(
-    buildVendorCandidatePairsSql(anchorIds, enforceOrdered),
-  );
-  if (pairRowsRes.rows.length === 0) {
-    return { candidates: [], nextCursor };
-  }
-
-  const rawPairs = pairRowsRes.rows.map(
-    (row) =>
-      [
-        parseEntityId("vendor", row.left_id),
-        parseEntityId("vendor", row.right_id),
-      ] as const,
-  );
-  const allVendorIds = [
-    ...new Set<VendorId>(
-      rawPairs.flatMap(([leftId, rightId]) => [leftId, rightId]),
-    ),
-  ];
-
-  const [vendorRows, distinctPairs, crossPurchaseCounts] = await Promise.all([
-    q
-      .select({
-        id: vendor.id,
-        shortcode: vendor.shortcode,
-        name: vendor.name,
-        aliases: vendor.aliases,
-        website: vendor.website,
-        browserDomains: vendor.browserDomains,
-        orderEmailSenders: vendor.orderEmailSenders,
-        systemKey: vendor.systemKey,
-      })
-      .from(vendor)
-      .where(and(inArray(vendor.id, allVendorIds), notDeleted(vendor))),
-    readDistinctVendorPairs(db),
-    countLikelyCrossStorePurchasePairs(db, rawPairs),
-  ]);
-
-  const byId = new Map<VendorId, VendorDuplicateRecord>(
-    vendorRows.map((row) => [row.id, row]),
+  const anchorIds = anchors.map((record) => record.id);
+  const namePairs = collectNameCandidatePairs(
+    allVendors,
+    anchors,
+    enforceOrdered,
   );
 
-  // Compute exact household-wide store counts for any shared sender or site
-  // domain so the policy verifies no third live store uses it.
-  const sharedSenders = new Set<string>();
-  const sharedDomains = new Set<string>();
-  for (const [leftId, rightId] of rawPairs) {
+  const crossPurchaseRes = await q.execute<VendorPairRow>(
+    buildVendorCrossPurchaseCandidatePairsSql(anchorIds, enforceOrdered),
+  );
+  const relatedCrossPurchasePairs: (readonly [VendorId, VendorId])[] = [];
+  for (const row of crossPurchaseRes.rows) {
+    const leftId = parseEntityId("vendor", row.left_id);
+    const rightId = parseEntityId("vendor", row.right_id);
     const left = byId.get(leftId);
     const right = byId.get(rightId);
     if (!left || !right) continue;
-    const rightSenders = new Set(vendorExclusiveSenderKeys(right));
-    for (const sender of vendorExclusiveSenderKeys(left)) {
-      if (rightSenders.has(sender)) sharedSenders.add(sender);
+    if (!areStoreNamesRelated(left, right)) continue;
+    const ordered: readonly [VendorId, VendorId] =
+      leftId < rightId ? [leftId, rightId] : [rightId, leftId];
+    const key = identityPairKey("vendor", ordered[0], ordered[1]);
+    if (!namePairs.has(key)) {
+      namePairs.set(key, ordered);
     }
-    const rightDomains = new Set(vendorDistinctSiteDomains(right));
-    for (const domain of vendorDistinctSiteDomains(left)) {
-      if (rightDomains.has(domain)) sharedDomains.add(domain);
+    relatedCrossPurchasePairs.push(ordered);
+  }
+
+  if (namePairs.size === 0) {
+    return { candidates: [], nextCursor };
+  }
+
+  // Also count likely Purchase pairs for name-matched candidates whose names
+  // are related and that both have live Purchases.
+  const pairsToCountMap = new Map<string, readonly [VendorId, VendorId]>();
+  for (const pair of relatedCrossPurchasePairs) {
+    pairsToCountMap.set(identityPairKey("vendor", pair[0], pair[1]), pair);
+  }
+  for (const [key, pair] of namePairs) {
+    if (pairsToCountMap.has(key)) continue;
+    const left = byId.get(pair[0]);
+    const right = byId.get(pair[1]);
+    if (
+      left &&
+      right &&
+      left.hasLivePurchase &&
+      right.hasLivePurchase &&
+      areStoreNamesRelated(left, right)
+    ) {
+      pairsToCountMap.set(key, pair);
     }
   }
 
-  const senderStoreCounts: Record<string, number> = {};
-  const domainStoreCounts: Record<string, number> = {};
-
-  const [senderCountsRes, domainVendorRows] = await Promise.all([
-    sharedSenders.size > 0
-      ? q.execute<{ sender: string; store_count: number }>(sql`
-          SELECT lower(btrim(s)) AS sender, count(DISTINCT v.id)::int AS store_count
-          FROM "Vendor" v, unnest(v."orderEmailSenders") AS s
-          WHERE ${notDeleted("v")}
-            AND lower(btrim(s)) = ANY(ARRAY[${sql.join(
-              [...sharedSenders].map((s) => sql`${s}`),
-              sql`, `,
-            )}]::text[])
-          GROUP BY lower(btrim(s))
-        `)
-      : Promise.resolve({ rows: [] }),
-    sharedDomains.size > 0
-      ? q
-          .select({
-            id: vendor.id,
-            website: vendor.website,
-            browserDomains: vendor.browserDomains,
-          })
-          .from(vendor)
-          .where(
-            and(
-              notDeleted(vendor),
-              sql`(${vendor.website} IS NOT NULL OR cardinality(${vendor.browserDomains}) > 0)`,
-            ),
-          )
-      : Promise.resolve([]),
+  const [distinctPairs, crossPurchaseCounts] = await Promise.all([
+    readDistinctVendorPairs(db),
+    countLikelyCrossStorePurchasePairs(db, [...pairsToCountMap.values()]),
   ]);
-
-  for (const row of senderCountsRes.rows) {
-    senderStoreCounts[row.sender] = row.store_count;
-  }
-  if (sharedDomains.size > 0) {
-    const holdersByDomain = new Map<string, Set<string>>();
-    for (const row of domainVendorRows) {
-      for (const domain of vendorDistinctSiteDomains(row)) {
-        if (!sharedDomains.has(domain)) continue;
-        let set = holdersByDomain.get(domain);
-        if (!set) {
-          set = new Set();
-          holdersByDomain.set(domain, set);
-        }
-        set.add(row.id);
-      }
-    }
-    for (const [domain, holders] of holdersByDomain) {
-      domainStoreCounts[domain] = holders.size;
-    }
-  }
 
   const candidates: VendorDuplicateCandidate[] = [];
-  for (const [leftId, rightId] of rawPairs) {
+  for (const [pairKey, [leftId, rightId]] of namePairs) {
     const left = byId.get(leftId);
     const right = byId.get(rightId);
     if (!left || !right) continue;
-    const pairKey = identityPairKey("vendor", leftId, rightId);
     candidates.push({
       kind: "pair",
       leftId,
@@ -532,8 +432,6 @@ export async function loadVendorDuplicateCandidates(
       left,
       right,
       markedDistinct: distinctPairs.has(pairKey),
-      senderStoreCounts,
-      domainStoreCounts,
       likelyPurchasePairCount: crossPurchaseCounts.get(pairKey) ?? 0,
     });
   }

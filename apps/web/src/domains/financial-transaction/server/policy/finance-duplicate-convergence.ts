@@ -330,7 +330,7 @@ const GENERIC_VENDOR_WORDS =
   /\b(?:inc|llc|co|corp|corporation|home improvement|market|america)\b/gu;
 
 /** A vendor name folded for comparison: lowercase words, no legal suffixes. */
-export function normalizeVendorName(name: string | null): string {
+function normalizeVendorName(name: string | null): string {
   return (name ?? "")
     .normalize("NFKC")
     .toLowerCase()

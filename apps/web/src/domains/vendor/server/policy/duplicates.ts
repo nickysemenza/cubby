@@ -1,19 +1,30 @@
 import type { VendorId } from "@cubby/schemas/identifiers";
-import {
-  compactStatementMerchantKey,
-  MIN_COMPACT_MERCHANT_KEY_LENGTH,
-} from "@cubby/schemas/statement-answers";
-import { normalizeBrowserDomain } from "@cubby/schemas/values/browser-domains";
 
-import {
-  normalizeVendorName,
-  vendorNamesMatch,
-} from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
-import { broadcastSender, distinctWebsiteDomain } from "~/lib/vendor/domains";
 import type { DuplicateCandidateBase } from "~/server/generic/duplicates/core";
 import type { KnownDuplicateEvidenceItem } from "~/server/generic/duplicates/wording";
 
-/** Minimum compact alphanumeric length before a spelling typo can match two store names. */
+/** Legal suffixes stripped when normalizing a Store name key (meaningful words stay). */
+export const STORE_LEGAL_SUFFIXES: ReadonlySet<string> = new Set([
+  "inc",
+  "llc",
+  "ltd",
+  "co",
+  "corp",
+  "corporation",
+  "ab",
+  "gmbh",
+]);
+
+/** Minimum leading-word letter count for two store names to count as related on a shared Purchase pair. */
+export const STORE_RELATED_FIRST_WORD_MIN_LETTERS = 4;
+
+/** Minimum word count of the shorter name for `store_name_extends` to fire. */
+export const STORE_NAME_EXTENDS_MIN_WORDS = 2;
+
+/** Minimum normalized key length for a shared name or alias (`store_shared_alias`). */
+export const STORE_SHARED_ALIAS_MIN_LENGTH = 4;
+
+/** Minimum compact key length before a spelling typo can relate two store names on a Purchase pair. */
 export const STORE_SPELLING_MIN_LENGTH = 5;
 
 /** Maximum edit distance for store names of 5–8 alphanumeric characters. */
@@ -25,21 +36,14 @@ export const STORE_SPELLING_LONG_MIN_LENGTH = 9;
 /** Maximum edit distance for store names of 9+ alphanumeric characters. */
 export const STORE_SPELLING_LONG_MAX_EDIT_DISTANCE = 2;
 
-/** Minimum number of likely cross-store Purchase pairs for weak store evidence. */
-export const STORE_CROSS_PURCHASE_WEAK_MIN = 1;
-
-/** Minimum number of likely cross-store Purchase pairs for strong store evidence. */
-export const STORE_CROSS_PURCHASE_STRONG_MIN = 2;
-
 export type VendorDuplicateRecord = {
   readonly id: VendorId;
   readonly shortcode: string;
   readonly name: string;
   readonly aliases: readonly string[];
-  readonly website: string | null;
-  readonly browserDomains: readonly string[];
-  readonly orderEmailSenders: readonly string[];
   readonly systemKey: string | null;
+  /** True when the Store has at least one live (non-deleted) Purchase. */
+  readonly hasLivePurchase: boolean;
 };
 
 export type VendorDuplicateCandidate = Extract<
@@ -49,16 +53,6 @@ export type VendorDuplicateCandidate = Extract<
   readonly left: VendorDuplicateRecord;
   readonly right: VendorDuplicateRecord;
   readonly markedDistinct: boolean;
-  /**
-   * Number of live Vendors using each normalized email sender across the household.
-   * A shared sender counts only when no third store uses it (`count <= 2`).
-   */
-  readonly senderStoreCounts: Readonly<Record<string, number>>;
-  /**
-   * Number of live Vendors using each distinct site domain across the household.
-   * A shared site domain counts only when no third store uses it (`count <= 2`).
-   */
-  readonly domainStoreCounts: Readonly<Record<string, number>>;
   /** Count of likely (or proved) Purchase duplicate pairs connecting these two stores. */
   readonly likelyPurchasePairCount: number;
 };
@@ -67,41 +61,45 @@ export type VendorDuplicateEvidence = KnownDuplicateEvidenceItem<
   | "marked_distinct"
   | "two_system_stores"
   | "store_same_normalized_name"
-  | "store_name_contains"
-  | "store_small_spelling_difference"
-  | "store_shared_email_sender"
-  | "store_shared_site_domain"
   | "store_likely_purchase_pair"
-  | "store_likely_purchase_pairs"
+  | "store_name_extends"
+  | "store_shared_alias"
 >;
 
-/** Normalized non-broadcast order email senders for a store. */
-export function vendorExclusiveSenderKeys(
-  record: Pick<VendorDuplicateRecord, "orderEmailSenders">,
-): readonly string[] {
-  const result = new Set<string>();
-  for (const raw of record.orderEmailSenders) {
-    const normalized = raw.trim().toLowerCase();
-    if (!normalized || broadcastSender(normalized)) continue;
-    result.add(normalized);
+const TRAILING_DOT_COM_RE =
+  /\.com(?=\s*(?:[,.]?\s*(?:inc|llc|ltd|co|corp|corporation|ab|gmbh)\.?\s*)*$)/u;
+
+/**
+ * Normalized words of a Store label: lowercased, accents removed, trailing
+ * `.com` removed, apostrophes elided, split on punctuation/whitespace, leading
+ * `"the"` and trailing legal suffixes stripped (keeping meaningful words).
+ */
+export function storeNameWords(raw: string): readonly string[] {
+  const cleaned = raw
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .trim()
+    .replace(/['’]/gu, "")
+    .replace(TRAILING_DOT_COM_RE, "");
+
+  const words = cleaned.split(/[^a-z0-9]+/u).filter(Boolean);
+  if (words.length > 1 && words[0] === "the") {
+    words.shift();
   }
-  return [...result].sort();
+  while (words.length > 1 && STORE_LEGAL_SUFFIXES.has(words.at(-1)!)) {
+    words.pop();
+  }
+  return words;
 }
 
-/** Distinct (non-platform) registrable site domains from a store's website and browser domains. */
-export function vendorDistinctSiteDomains(
-  record: Pick<VendorDuplicateRecord, "website" | "browserDomains">,
-): readonly string[] {
-  const result = new Set<string>();
-  const site = distinctWebsiteDomain(record.website);
-  if (site) result.add(site);
-  for (const raw of record.browserDomains) {
-    const host = normalizeBrowserDomain(raw);
-    if (!host) continue;
-    const domain = distinctWebsiteDomain(`https://${host}`);
-    if (domain) result.add(domain);
-  }
-  return [...result].sort();
+/**
+ * Single-owner Store duplicate name key: `storeNameWords` joined with no spaces
+ * or punctuation ("The Fern Nursery" = "Fern Nursery", "Café Lumo" = "Cafe Lumo",
+ * "lumobyfern.com" = "Lumo by Fern", while "Pearl" != "Pearl Market").
+ */
+export function storeNameKey(raw: string): string {
+  return storeNameWords(raw).join("");
 }
 
 /** Bounded Damerau-Levenshtein (optimal string alignment) distance. */
@@ -145,88 +143,125 @@ function damerauLevenshtein(
   return prev[bLen]!;
 }
 
-function smallSpellingDistance(left: string, right: string): number | null {
-  const ca = compactStatementMerchantKey(left);
-  const cb = compactStatementMerchantKey(right);
-  if (!ca || !cb) return null;
-  if (ca === cb) {
-    return ca.length >= MIN_COMPACT_MERCHANT_KEY_LENGTH ? 0 : null;
+function smallSpellingDistance(
+  leftKey: string,
+  rightKey: string,
+): number | null {
+  if (!leftKey || !rightKey) return null;
+  if (leftKey === rightKey) {
+    return leftKey.length >= STORE_SHARED_ALIAS_MIN_LENGTH ? 0 : null;
   }
-  const minLen = Math.min(ca.length, cb.length);
+  const minLen = Math.min(leftKey.length, rightKey.length);
   if (minLen < STORE_SPELLING_MIN_LENGTH) return null;
   const maxDist =
     minLen >= STORE_SPELLING_LONG_MIN_LENGTH
       ? STORE_SPELLING_LONG_MAX_EDIT_DISTANCE
       : STORE_SPELLING_SHORT_MAX_EDIT_DISTANCE;
-  const dist = damerauLevenshtein(ca, cb, maxDist);
+  const dist = damerauLevenshtein(leftKey, rightKey, maxDist);
   return dist <= maxDist ? dist : null;
 }
 
-function evaluateNameEvidence(
-  left: VendorDuplicateRecord,
-  right: VendorDuplicateRecord,
-): VendorDuplicateEvidence | null {
+const letterCount = (word: string): number =>
+  word.replace(/[^a-z]/gu, "").length;
+
+function areStoreLabelsRelated(leftLabel: string, rightLabel: string): boolean {
+  const leftWords = storeNameWords(leftLabel);
+  const rightWords = storeNameWords(rightLabel);
+  if (leftWords.length === 0 || rightWords.length === 0) return false;
+
+  // Same first word of 4+ letters.
+  if (
+    leftWords[0] === rightWords[0] &&
+    letterCount(leftWords[0]!) >= STORE_RELATED_FIRST_WORD_MIN_LETTERS
+  ) {
+    return true;
+  }
+
+  // Every word of the shorter name appears in the longer.
+  const [shorter, longer] =
+    leftWords.length <= rightWords.length
+      ? [leftWords, rightWords]
+      : [rightWords, leftWords];
+  const longerSet = new Set(longer);
+  if (shorter.every((word) => longerSet.has(word))) {
+    return true;
+  }
+
+  // Small spelling difference on the compact store-name keys.
+  return (
+    smallSpellingDistance(leftWords.join(""), rightWords.join("")) !== null
+  );
+}
+
+/**
+ * True when two Stores' names or aliases are related enough to corroborate a
+ * likely cross-store Purchase pair.
+ */
+export function areStoreNamesRelated(
+  left: Pick<VendorDuplicateRecord, "name" | "aliases">,
+  right: Pick<VendorDuplicateRecord, "name" | "aliases">,
+): boolean {
   const leftLabels = [left.name, ...left.aliases];
   const rightLabels = [right.name, ...right.aliases];
-
-  // 1. Exact same normalized name (strong).
-  for (const l of leftLabels) {
-    const nl = normalizeVendorName(l);
-    if (!nl) continue;
-    for (const r of rightLabels) {
-      const nr = normalizeVendorName(r);
-      if (nr && nl === nr) {
-        return {
-          code: "store_same_normalized_name",
-          weight: "strong",
-          facts: {
-            normalizedName: nl,
-            leftLabel: l,
-            rightLabel: r,
-          },
-        };
-      }
-    }
-  }
-
-  // 2. One normalized name contains the other (weak, via shared vendorNamesMatch).
   for (const l of leftLabels) {
     for (const r of rightLabels) {
-      if (vendorNamesMatch(l, r)) {
-        return {
-          code: "store_name_contains",
-          weight: "weak",
-          facts: { leftLabel: l, rightLabel: r },
-        };
-      }
+      if (areStoreLabelsRelated(l, r)) return true;
     }
   }
+  return false;
+}
 
-  // 3. Small spelling difference (weak).
-  let bestSpelling: {
-    leftLabel: string;
-    rightLabel: string;
-    editDistance: number;
-  } | null = null;
-  for (const l of leftLabels) {
-    for (const r of rightLabels) {
-      const dist = smallSpellingDistance(l, r);
-      if (
-        dist !== null &&
-        (bestSpelling === null || dist < bestSpelling.editDistance)
-      ) {
-        bestSpelling = { leftLabel: l, rightLabel: r, editDistance: dist };
-      }
+/**
+ * True when the longer Store name starts with all words of the shorter Store
+ * name and the shorter name has at least 2 words.
+ */
+export function matchStoreNameExtends(
+  leftName: string,
+  rightName: string,
+): { readonly shorterLabel: string; readonly longerLabel: string } | null {
+  const leftWords = storeNameWords(leftName);
+  const rightWords = storeNameWords(rightName);
+  if (leftWords.length === rightWords.length) return null;
+  if (leftWords.join("") === rightWords.join("")) return null;
+
+  const [shorterWords, longerWords, shorterLabel, longerLabel] =
+    leftWords.length < rightWords.length
+      ? [leftWords, rightWords, leftName, rightName]
+      : [rightWords, leftWords, rightName, leftName];
+
+  if (shorterWords.length < STORE_NAME_EXTENDS_MIN_WORDS) return null;
+  if (!shorterWords.every((word, idx) => longerWords[idx] === word)) {
+    return null;
+  }
+  return { shorterLabel, longerLabel };
+}
+
+/**
+ * Find a shared normalized name or alias (4+ characters) across two Stores.
+ */
+export function findSharedStoreAlias(
+  left: Pick<VendorDuplicateRecord, "name" | "aliases">,
+  right: Pick<VendorDuplicateRecord, "name" | "aliases">,
+): {
+  readonly sharedKey: string;
+  readonly leftLabel: string;
+  readonly rightLabel: string;
+} | null {
+  const rightByKey = new Map<string, string>();
+  for (const label of [right.name, ...right.aliases]) {
+    const key = storeNameKey(label);
+    if (key.length >= STORE_SHARED_ALIAS_MIN_LENGTH && !rightByKey.has(key)) {
+      rightByKey.set(key, label);
     }
   }
-  if (bestSpelling) {
-    return {
-      code: "store_small_spelling_difference",
-      weight: "weak",
-      facts: bestSpelling,
-    };
+  for (const label of [left.name, ...left.aliases]) {
+    const key = storeNameKey(label);
+    if (key.length < STORE_SHARED_ALIAS_MIN_LENGTH) continue;
+    const rightLabel = rightByKey.get(key);
+    if (rightLabel !== undefined) {
+      return { sharedKey: key, leftLabel: label, rightLabel };
+    }
   }
-
   return null;
 }
 
@@ -255,54 +290,51 @@ export function evaluateVendorDuplicateEvidence(
     });
   }
 
-  const nameEvidence = evaluateNameEvidence(left, right);
-  if (nameEvidence) items.push(nameEvidence);
+  const leftKey = storeNameKey(left.name);
+  const rightKey = storeNameKey(right.name);
+  const sameNormalizedName = leftKey !== "" && leftKey === rightKey;
 
-  // Shared email sender: strong only if no third store uses it (count <= 2).
-  const rightSenders = new Set(vendorExclusiveSenderKeys(right));
-  const exclusiveSenders = vendorExclusiveSenderKeys(left).filter(
-    (sender) =>
-      rightSenders.has(sender) &&
-      (candidate.senderStoreCounts[sender] ?? 2) <= 2,
-  );
-  if (exclusiveSenders.length > 0) {
+  if (sameNormalizedName) {
     items.push({
-      code: "store_shared_email_sender",
+      code: "store_same_normalized_name",
       weight: "strong",
-      facts: { senders: exclusiveSenders },
+      facts: {
+        normalizedName: leftKey,
+        leftLabel: left.name,
+        rightLabel: right.name,
+      },
     });
   }
 
-  // Shared site domain: strong only if no third store uses it (count <= 2).
-  const rightDomains = new Set(vendorDistinctSiteDomains(right));
-  const exclusiveDomains = vendorDistinctSiteDomains(left).filter(
-    (domain) =>
-      rightDomains.has(domain) &&
-      (candidate.domainStoreCounts[domain] ?? 2) <= 2,
-  );
-  if (exclusiveDomains.length > 0) {
-    items.push({
-      code: "store_shared_site_domain",
-      weight: "strong",
-      facts: { domains: exclusiveDomains },
-    });
-  }
-
-  // Likely Purchase pairs across the two stores: 1 = weak, 2+ = strong.
-  if (candidate.likelyPurchasePairCount >= STORE_CROSS_PURCHASE_STRONG_MIN) {
-    items.push({
-      code: "store_likely_purchase_pairs",
-      weight: "strong",
-      facts: { count: candidate.likelyPurchasePairCount },
-    });
-  } else if (
-    candidate.likelyPurchasePairCount >= STORE_CROSS_PURCHASE_WEAK_MIN
+  if (
+    candidate.likelyPurchasePairCount >= 1 &&
+    areStoreNamesRelated(left, right)
   ) {
     items.push({
       code: "store_likely_purchase_pair",
-      weight: "weak",
+      weight: "strong",
       facts: { count: candidate.likelyPurchasePairCount },
     });
+  }
+
+  if (!sameNormalizedName && left.hasLivePurchase && right.hasLivePurchase) {
+    const extendsMatch = matchStoreNameExtends(left.name, right.name);
+    if (extendsMatch) {
+      items.push({
+        code: "store_name_extends",
+        weight: "weak",
+        facts: extendsMatch,
+      });
+    }
+
+    const sharedAlias = findSharedStoreAlias(left, right);
+    if (sharedAlias) {
+      items.push({
+        code: "store_shared_alias",
+        weight: "weak",
+        facts: sharedAlias,
+      });
+    }
   }
 
   return items;

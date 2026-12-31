@@ -463,47 +463,32 @@ describe("duplicate detector core", () => {
         code: "store_same_normalized_name",
         weight: "strong",
         facts: {
-          normalizedName: "northstar supply",
-          leftLabel: "Northstar Supply, Inc.",
-          rightLabel: "northstar supply",
+          normalizedName: "fernnursery",
+          leftLabel: "The Fern Nursery, Inc.",
+          rightLabel: "Fern Nursery",
         },
-      },
-      {
-        code: "store_name_contains",
-        weight: "weak",
-        facts: {
-          leftLabel: "Example Store",
-          rightLabel: "EXAMPLE STORE ONLINE",
-        },
-      },
-      {
-        code: "store_small_spelling_difference",
-        weight: "weak",
-        facts: {
-          leftLabel: "Harbor Goods",
-          rightLabel: "HarborGoods",
-          editDistance: 0,
-        },
-      },
-      {
-        code: "store_shared_email_sender",
-        weight: "strong",
-        facts: { senders: ["orders@example.com"] },
-      },
-      {
-        code: "store_shared_site_domain",
-        weight: "strong",
-        facts: { domains: ["example.com"] },
       },
       {
         code: "store_likely_purchase_pair",
-        weight: "weak",
-        facts: { count: 1 },
-      },
-      {
-        code: "store_likely_purchase_pairs",
         weight: "strong",
         facts: { count: 2 },
+      },
+      {
+        code: "store_name_extends",
+        weight: "weak",
+        facts: {
+          shorterLabel: "Fern Builders",
+          longerLabel: "Fern Builders Supply",
+        },
+      },
+      {
+        code: "store_shared_alias",
+        weight: "weak",
+        facts: {
+          sharedKey: "fernnursery",
+          leftLabel: "Fern Nursery",
+          rightLabel: "The Fern Nursery",
+        },
       },
     ];
 
