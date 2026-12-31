@@ -443,4 +443,106 @@ struct ReportPresentationTests {
         #expect(!row.hasRelativeCompactDate)
         #expect(row.compactDetailSegments == [.text("May 1, 2025"), .text("Paid")])
     }
+
+    /// Byte-equivalent shape to `productPricesReport` on `nicky/prices-list-row-menu-on-web`:
+    /// `muted` is omitted on averaged rows, `savedPrices` is omitted on purchase/kit-only rows,
+    /// and service products emit 5 columns with no footer.
+    @Test func decodesRealServerProductPricesReportAndServiceProductPayloads() throws {
+        let productJSON = #"""
+            {"blocks":[{"kind":"table","columns":["Seller","Date","Type","Price","For","Unit price"],
+              "rows":[
+                {"id":"PRC-1001","ref":{"entity":"price","id":"PRC-1001"},
+                 "cells":["No seller","Jun 1, 2026","Estimate","$9.00","1 each · 2 oz","$4.50/oz · not averaged"],
+                 "presentation":{
+                   "0":{"kind":"records","records":[]},
+                   "2":{"kind":"records","records":[{"label":"Estimate","ref":{"entity":"price","id":"PRC-1001"}}]},
+                   "3":{"kind":"figure"},"5":{"kind":"figure"}},
+                 "compact":{"value":"$4.50/oz","detail":["Jun 1, 2026","Estimate","$9 for 1 each (2 oz)","not averaged"]},
+                 "date":{"column":1,"day":"2026-06-01"},"muted":true,
+                 "savedPrices":[{"id":"PRC-1001","label":"Estimate · $9 for 1 each","estimated":true}]},
+                {"id":"EXP-2001","ref":{"entity":"expense","id":"EXP-2001"},
+                 "cells":["Synthetic Bulk Bins","Apr 10, 2026","Paid, also seen","$6.00","⅛ lb","$3/oz"],
+                 "presentation":{
+                   "0":{"kind":"records","records":[{"label":"Synthetic Bulk Bins","ref":{"entity":"vendor","id":"VEN-2001"}}]},
+                   "2":{"kind":"records","records":[
+                     {"label":"Paid","ref":{"entity":"expense","id":"EXP-2001"}},
+                     {"label":"Seen","ref":{"entity":"price","id":"PRC-2001"}}]},
+                   "3":{"kind":"figure"},"5":{"kind":"figure"}},
+                 "compact":{"value":"$3/oz","detail":["Apr 10, 2026","Paid, also seen","$6 for ⅛ lb"]},
+                 "date":{"column":1,"day":"2026-04-10"},
+                 "savedPrices":[{"id":"PRC-2001","label":"Seen · $48 for 1 lb","estimated":false}]},
+                {"id":"PRC-3001","ref":{"entity":"price","id":"PRC-3001"},
+                 "cells":["No seller","Feb 2, 2026","Seen","$3.00","1 bunch","$3/bunch · not averaged"],
+                 "presentation":{
+                   "0":{"kind":"records","records":[]},
+                   "2":{"kind":"records","records":[{"label":"Seen","ref":{"entity":"price","id":"PRC-3001"}}]},
+                   "3":{"kind":"figure"},"5":{"kind":"figure"}},
+                 "compact":{"value":"$3/bunch","detail":["Feb 2, 2026","Seen","$3 for 1 bunch","not averaged"]},
+                 "date":{"column":1,"day":"2026-02-02"},"muted":true,
+                 "savedPrices":[{"id":"PRC-3001","label":"Seen · $3 for 1 bunch","estimated":false}]},
+                {"id":"EXP-4001","ref":{"entity":"expense","id":"EXP-4001"},
+                 "cells":["No seller","May 1, 2025","Paid","$12.00","3 each · 2 oz each","$2/oz"],
+                 "presentation":{
+                   "0":{"kind":"records","records":[]},
+                   "2":{"kind":"records","records":[{"label":"Paid","ref":{"entity":"expense","id":"EXP-4001"}}]},
+                   "3":{"kind":"figure"},"5":{"kind":"figure"}},
+                 "compact":{"value":"$2/oz","detail":["May 1, 2025","Paid","$12 for 3 each (2 oz each)"]},
+                 "date":{"column":1,"day":"2025-05-01"}},
+                {"id":"EXP-5001","ref":{"entity":"expense","id":"EXP-5001"},
+                 "cells":["No seller","Mar 1, 2025","From a kit","$4.00","1 each · 2 oz","$2/oz"],
+                 "presentation":{
+                   "0":{"kind":"records","records":[]},
+                   "2":{"kind":"records","records":[{"label":"From a kit","ref":{"entity":"expense","id":"EXP-5001"}}]},
+                   "3":{"kind":"figure"},"5":{"kind":"figure"}},
+                 "compact":{"value":"$2/oz","detail":["Mar 1, 2025","From a kit","$4 for 1 each (2 oz)"]},
+                 "date":{"column":1,"day":"2025-03-01"}}
+              ],
+              "footer":{"label":"Average of 3","value":"$2.33/oz"},
+              "empty":"None yet.","holdsRows":true}]}
+            """#
+        let decoded = try JSONDecoder.cubby().decode(EntityReportOut.self, from: Data(productJSON.utf8))
+        guard case .table(let table) = ReportPresentation(decoded).blocks.first else {
+            Issue.record("Expected table")
+            return
+        }
+        #expect(table.rows.count == 5)
+        #expect(table.rows.map(\.muted) == [true, false, true, false, false])
+        #expect(
+            table.rows.map { $0.savedPrices.map(\.id) } == [["PRC-1001"], ["PRC-2001"], ["PRC-3001"], [], []])
+        #expect(
+            table.rows.map { $0.date?.day } == [
+                "2026-06-01", "2026-04-10", "2026-02-02", "2025-05-01", "2025-03-01",
+            ])
+        #expect(table.footer == .init(label: "Average of 3", value: "$2.33/oz"))
+
+        let serviceJSON = #"""
+            {"blocks":[{"kind":"table","columns":["Seller","Date","Type","Price","For"],
+              "rows":[
+                {"id":"PRC-9001","ref":{"entity":"price","id":"PRC-9001"},
+                 "cells":["Synthetic Plumber","Apr 10, 2026","Seen","$120.00","1 each"],
+                 "presentation":{
+                   "0":{"kind":"records","records":[{"label":"Synthetic Plumber","ref":{"entity":"vendor","id":"VEN-9001"}}]},
+                   "2":{"kind":"records","records":[{"label":"Seen","ref":{"entity":"price","id":"PRC-9001"}}]},
+                   "3":{"kind":"figure"}},
+                 "compact":{"value":"$120.00","detail":["Apr 10, 2026","Seen","for 1 each"]},
+                 "date":{"column":1,"day":"2026-04-10"},
+                 "savedPrices":[{"id":"PRC-9001","label":"Seen · $120 for 1 each","estimated":false}]}
+              ],
+              "empty":"None yet.","holdsRows":true}]}
+            """#
+        let serviceDecoded = try JSONDecoder.cubby().decode(
+            EntityReportOut.self, from: Data(serviceJSON.utf8))
+        guard case .table(let serviceTable) = ReportPresentation(serviceDecoded).blocks.first else {
+            Issue.record("Expected service table")
+            return
+        }
+        #expect(serviceTable.columns.count == 5)
+        #expect(serviceTable.footer == nil)
+        #expect(serviceTable.rows.first?.muted == false)
+        #expect(serviceTable.rows.first?.savedPrices.first?.id == "PRC-9001")
+        #expect(
+            serviceTable.rows.first?.compactDetailSegments == [
+                .relativeDate(day: "2026-04-10"), .text("Seen"), .text("for 1 each"),
+            ])
+    }
 }

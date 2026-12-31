@@ -408,10 +408,10 @@ private struct PricesReportTableSpecimen: View {
                     "0":{"kind":"records","records":[]},
                     "2":{"kind":"records","records":[{"label":"Estimate","ref":{"entity":"price","id":"PRC-1111"}}]},
                     "3":{"kind":"figure"},"5":{"kind":"figure"}},
-                  "compact":{"value":"$4.50/oz","detail":["Jun 1, 2026","Estimate","$9.00 for 1 each (2 oz)","not averaged"]},
+                  "compact":{"value":"$4.50/oz","detail":["Jun 1, 2026","Estimate","$9 for 1 each (2 oz)","not averaged"]},
                   "date":{"column":1,"day":"2026-06-01"},
                   "muted":true,
-                  "savedPrices":[{"id":"PRC-1111","label":"Estimate · $9.00","estimated":true}]},
+                  "savedPrices":[{"id":"PRC-1111","label":"Estimate · $9 for 1 each","estimated":true}]},
                  {"id":"EXP-2222","cells":["Spice Market","Apr 10, 2026","Paid, also seen","$6.00","⅛ lb","$3/oz"],
                   "ref":{"entity":"expense","id":"EXP-2222"},
                   "presentation":{
@@ -420,29 +420,27 @@ private struct PricesReportTableSpecimen: View {
                       {"label":"Paid","ref":{"entity":"expense","id":"EXP-2222"}},
                       {"label":"Seen","ref":{"entity":"price","id":"PRC-2222"}}]},
                     "3":{"kind":"figure"},"5":{"kind":"figure"}},
-                  "compact":{"value":"$3/oz","detail":["Apr 10, 2026","Paid, also seen","$6.00 for ⅛ lb"]},
+                  "compact":{"value":"$3/oz","detail":["Apr 10, 2026","Paid, also seen","$6 for ⅛ lb"]},
                   "date":{"column":1,"day":"2026-04-10"},
-                  "muted":false,
-                  "savedPrices":[{"id":"PRC-2222","label":"Seen · $6.00","estimated":false}]},
+                  "savedPrices":[{"id":"PRC-2222","label":"Seen · $48 for 1 lb","estimated":false}]},
                  {"id":"PRC-3333","cells":["Corner Shop","Feb 2, 2026","Seen","$3.00","1 bunch","$3/bunch · not averaged"],
                   "ref":{"entity":"price","id":"PRC-3333"},
                   "presentation":{
                     "0":{"kind":"records","records":[{"label":"Corner Shop","ref":{"entity":"vendor","id":"VEN-3333"}}]},
                     "2":{"kind":"records","records":[{"label":"Seen","ref":{"entity":"price","id":"PRC-3333"}}]},
                     "3":{"kind":"figure"},"5":{"kind":"figure"}},
-                  "compact":{"value":"$3/bunch","detail":["Feb 2, 2026","Seen","$3.00 for 1 bunch","not averaged"]},
+                  "compact":{"value":"$3/bunch","detail":["Feb 2, 2026","Seen","$3 for 1 bunch","not averaged"]},
                   "date":{"column":1,"day":"2026-02-02"},
                   "muted":true,
-                  "savedPrices":[{"id":"PRC-3333","label":"Corner Shop · $3.00","estimated":false}]},
+                  "savedPrices":[{"id":"PRC-3333","label":"Seen · $3 for 1 bunch","estimated":false}]},
                  {"id":"EXP-4444","cells":["Corner Shop","May 1, 2025","Paid","$4.00","1 each · 2 oz","$2/oz"],
                   "ref":{"entity":"expense","id":"EXP-4444"},
                   "presentation":{
                     "0":{"kind":"records","records":[{"label":"Corner Shop","ref":{"entity":"vendor","id":"VEN-3333"}}]},
                     "2":{"kind":"records","records":[{"label":"Paid","ref":{"entity":"expense","id":"EXP-4444"}}]},
                     "3":{"kind":"figure"},"5":{"kind":"figure"}},
-                  "compact":{"value":"$2/oz","detail":["May 1, 2025","Paid","$4.00 for 1 each (2 oz)"]},
-                  "date":{"column":1,"day":"2025-05-01"},
-                  "muted":false}
+                  "compact":{"value":"$2/oz","detail":["May 1, 2025","Paid","$4 for 1 each (2 oz)"]},
+                  "date":{"column":1,"day":"2025-05-01"}}
                ]}
             ]}
             """.utf8
@@ -468,12 +466,11 @@ private struct PricesReportTableSpecimen: View {
                       {"label":"Seen","ref":{"entity":"price","id":"PRC-5551"}},
                       {"label":"Estimate","ref":{"entity":"price","id":"PRC-5552"}}]},
                     "3":{"kind":"figure"},"5":{"kind":"figure"}},
-                  "compact":{"value":"$3/oz","detail":["Apr 10, 2026","Paid, also seen, also estimated","$6.00 for ⅛ lb"]},
+                  "compact":{"value":"$3/oz","detail":["Apr 10, 2026","Paid, also seen, also estimated","$6 for ⅛ lb"]},
                   "date":{"column":1,"day":"2026-04-10"},
-                  "muted":false,
                   "savedPrices":[
-                    {"id":"PRC-5551","label":"Seen · $6.00","estimated":false},
-                    {"id":"PRC-5552","label":"Estimate · $6.00","estimated":true}]}
+                    {"id":"PRC-5551","label":"Seen · $48 for 1 lb","estimated":false},
+                    {"id":"PRC-5552","label":"Estimate · $48 for 1 lb","estimated":true}]}
                ]}
             ]}
             """.utf8
@@ -481,7 +478,21 @@ private struct PricesReportTableSpecimen: View {
     )
 
     var body: some View {
-        ReportBlocksView(report: ReportPresentation(config.pick(Self.standard, Self.grouped)))
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                Text("Unit price")
+                    .font(.subheadline)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                Text("$2.50/oz · $0.088/g · average of 2")
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            ReportBlocksView(report: ReportPresentation(config.pick(Self.standard, Self.grouped)))
+        }
     }
 }
 

@@ -116,6 +116,46 @@ struct ReportTableRenderingTests {
         #expect(compactDark == compactLight)
     }
 
+    @Test func compactTablesReserveMenuWidthOnlyWhenAnyRowHasSavedPrices() throws {
+        func twoRowTable(firstHasMenu: Bool) throws -> ReportPresentation {
+            var firstRow: [String: JSONValue] = [
+                "id": "r0",
+                "cells": ["Spice Market", "$3/oz"],
+                "compact": ["value": "$3/oz", "detail": ["Seen"]],
+            ]
+            if firstHasMenu {
+                firstRow["savedPrices"] = [
+                    ["id": "PRC-2345", "label": "Seen · $6.00", "estimated": false]
+                ]
+            }
+            let secondRow: [String: JSONValue] = [
+                "id": "r1",
+                "cells": ["Corner Market Bulk Spice Co.", "$2.50/oz"],
+                "compact": ["value": "$2.50/oz", "detail": ["Paid"]],
+            ]
+            let payload: JSONValue = [
+                "blocks": [
+                    [
+                        "kind": "table",
+                        "columns": ["Seller", "Unit price"],
+                        "holdsRows": true,
+                        "rows": [.object(firstRow), .object(secondRow)],
+                        "footer": ["label": "Average of 12 saved prices", "value": "$2.75/oz"],
+                    ]
+                ]
+            ]
+            return ReportPresentation(try payload.decoded() as EntityReportOut)
+        }
+
+        // At a tight width where reserving the menu column forces the menu-less row / footer to wrap,
+        // tables with savedPrices grow taller while tables without savedPrices keep their full width.
+        let withoutMenus = try Self.height(
+            try twoRowTable(firstHasMenu: false), width: 250, sizeClass: .compact)
+        let withMenus = try Self.height(
+            try twoRowTable(firstHasMenu: true), width: 250, sizeClass: .compact)
+        #expect(withMenus > withoutMenus)
+    }
+
     @Test func savedPriceMenuLabelsIconsAndGroupingMatchState() throws {
         let real = ReportPresentation.Table.SavedPrice(
             id: "PRC-2345", label: "Seen · $6.00", estimated: false)

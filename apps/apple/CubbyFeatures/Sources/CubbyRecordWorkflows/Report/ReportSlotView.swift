@@ -672,17 +672,34 @@ private struct ReportListTableView: View {
                         ) {
                             compactContextMenu(row)
                         })
-                    if !row.savedPrices.isEmpty {
-                        savedPriceMenuButton(row)
+                    if hasSavedPrices {
+                        if !row.savedPrices.isEmpty {
+                            savedPriceMenuButton(row)
+                        } else {
+                            reservedMenuSpace
+                        }
                     }
                 }
             }
             heldRows
             if let footer = table.footer {
                 Divider()
-                twoLines(title: footer.label, value: footer.value, detail: nil)
+                HStack(alignment: .center, spacing: CubbyTokens.Space.xs) {
+                    twoLines(title: footer.label, value: footer.value, detail: nil)
+                    if hasSavedPrices {
+                        reservedMenuSpace
+                    }
+                }
             }
         }
+    }
+
+    /// Reserves the same trailing width as the row menu on menu-less rows and the footer so
+    /// every price aligns on one right edge whenever any row in the table carries saved prices.
+    private var reservedMenuSpace: some View {
+        Color.clear
+            .frame(width: CubbyTokens.hitTarget, height: 1)
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder private func compactRow(_ row: ReportPresentation.Table.Row) -> some View {
@@ -899,7 +916,7 @@ private struct ReportListTableView: View {
     private var grid: some View {
         Grid(
             alignment: .leadingFirstTextBaseline, horizontalSpacing: CubbyTokens.Space.md,
-            verticalSpacing: CubbyTokens.Space.xs
+            verticalSpacing: 0
         ) {
             GridRow {
                 ForEach(table.columns.indices, id: \.self) { index in
@@ -909,6 +926,7 @@ private struct ReportListTableView: View {
                         .accessibilityAddTraits(.isHeader)
                         // The first column takes the spare width, keeping figures at the edge.
                         .frame(maxWidth: index == 0 ? .infinity : nil, alignment: .leading)
+                        .padding(.bottom, CubbyTokens.Space.sm)
                         .gridColumnAlignment(isFigure(index) ? .trailing : .leading)
                 }
                 if hasSavedPrices {
@@ -924,6 +942,7 @@ private struct ReportListTableView: View {
                         // Whole, or the grid does not fit and the rows are drawn instead.
                         cell(row, index)
                             .fixedSize()
+                            .padding(.vertical, CubbyTokens.Space.sm)
                             .contentShape(Rectangle())
                             .modifier(
                                 OptionalRowContextMenu(enabled: !row.savedPrices.isEmpty) {
@@ -953,8 +972,13 @@ private struct ReportListTableView: View {
             if let footer = table.footer {
                 Divider()
                 GridRow {
-                    Text(footer.label).gridCellColumns(max(1, table.columns.count - 1))
-                    Text(footer.value).monospacedDigit().fixedSize()
+                    Text(footer.label)
+                        .padding(.vertical, CubbyTokens.Space.sm)
+                        .gridCellColumns(max(1, table.columns.count - 1))
+                    Text(footer.value)
+                        .monospacedDigit()
+                        .fixedSize()
+                        .padding(.vertical, CubbyTokens.Space.sm)
                     if hasSavedPrices {
                         Color.clear
                             .gridCellUnsizedAxes([.horizontal, .vertical])
@@ -995,7 +1019,7 @@ private struct ReportListTableView: View {
             figureCell(text, muted: row.muted, primaryInk: primaryInk)
         case nil:
             if let rowDate = row.date, rowDate.column == index {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs / 2) {
                     Text(text)
                         .foregroundStyle(primaryInk)
                         .accessibilityHidden(DatePresentation.value(rowDate.day) != nil)
@@ -1013,7 +1037,7 @@ private struct ReportListTableView: View {
     @ViewBuilder private func figureCell(_ text: String, muted: Bool, primaryInk: Color) -> some View {
         let lines = Self.figureLines(text, muted: muted)
         if lines.count > 1 {
-            VStack(alignment: .trailing, spacing: 0) {
+            VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs / 2) {
                 Text(lines[0])
                     .monospacedDigit()
                     .foregroundStyle(primaryInk)
